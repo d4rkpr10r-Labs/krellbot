@@ -20,13 +20,23 @@ def _digest(value: dict) -> str:
     return hashlib.sha256(_encode(value)).hexdigest()
 
 
-def save(home: Path, tick: dict, pack_sha256: str, *, blocked: bool, reference: str | None) -> None:
+def save(
+    home: Path,
+    tick: dict,
+    pack_sha256: str,
+    *,
+    blocked: bool,
+    reference: str | None,
+    stop_change: dict[str, str] | None = None,
+) -> None:
     """Persist only after the original journal append. No evidence failure can hold a run."""
     if tick["detail"].get("mode") != "paper":
         return
     try:
         key = _digest(sanitize.redact(tick))
         body = {"tick": key, "pack": pack_sha256, "reconcile_blocked": blocked, "modeled_px": reference}
+        if stop_change:
+            body["stop_change"] = stop_change
         path = home / "evidence" / _DIR / (key + ".json")
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
         paths.atomic_write(path, _encode({"version": 1, "body": body, "sha256": _digest(body)}))
@@ -60,6 +70,14 @@ def read(home: Path, tick: dict, pack_sha256: str) -> dict:
             and (not isinstance(price, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]{1,3})?", price))
         ):
             return {}
-        return {"reconcile_blocked": blocked, "modeled_px": price}
+        fields = {"reconcile_blocked": blocked, "modeled_px": price}
+        change = body.get("stop_change")
+        if isinstance(change, dict) and all(
+            isinstance(change.get(key), str)
+            and re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]{1,3})?", change[key])
+            for key in ("from", "to")
+        ):
+            fields["stop_change"] = {"from": change["from"], "to": change["to"]}
+        return fields
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
         return {}

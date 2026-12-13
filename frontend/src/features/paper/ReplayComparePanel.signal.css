@@ -22,3 +22,33 @@
 .kbot-replay-compare select { display: block; width: 100%; min-width: 0; }
 .kbot-replay-compare :is(section, label) { min-width: 0; }
 .kbot-replay-compare section:target { border-color: var(--focus-ring); }
+
+.kbot-decision-track {
+  position: relative;
+  display: grid;
+  grid-auto-columns: 13rem;
+  grid-auto-flow: column;
+  gap: var(--space-2);
+  overflow-x: auto;
+  max-width: 100%;
+  padding-block: var(--space-2);
+}
+.kbot-decision-track > div {
+  padding: var(--space-2);
+  border-top: 2px solid var(--line);
+}
+.kbot-decision-track [aria-current] { border-color: var(--accent); }
+.kbot-decision-track time { color: var(--muted); }
+.kbot-decision-track button {
+  display: block;
+  text-align: start;
+  min-height: var(--control-height);
+  width: 100%;
+  margin-block: var(--space-1);
+  padding: var(--space-2);
+  white-space: normal;
+  font-size: var(--font-size-sm);
+  border-left: 2px solid var(--line);
+}
+.kbot-decision-track [data-kind="fill"] { border-color: var(--seafoam); }
+.kbot-decision-track [data-kind="refusal"] { border-color: var(--caution-text); }

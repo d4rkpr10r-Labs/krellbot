@@ -79,6 +79,7 @@ from krellbot import config as kb_config
 from krellbot import journal as kb_journal
 from krellbot.api.jobs import DATASET_CATALOG_FILENAME, JOB_STATE_SUCCEEDED
 from krellbot.application.comparison_attribution import attribute
+from krellbot.application.comparison_markers import attach_markers
 from krellbot.application.paper import _PAPER_TAKER_BPS, _read_paper_wallet, _tick_mode, _wallet_decimal
 from krellbot.application.research import (
     SOURCE_KIND_USER_CSV,
@@ -1278,12 +1279,19 @@ def project_replay_compare(
         paper = _paper_bar(ticks[bar_ts], armed, bar_ts, by_coid, stops) if bar_ts in ticks else None
         if paper is not None and paper.unreadable is None:
             supplement = paper_tick_evidence.read(home, ticks[bar_ts][0], armed.pack_sha256)
-            paper.detail = {**paper.detail, "reconcile_blocked": None, "modeled_px": None, **supplement}
+            paper.detail = {
+                **paper.detail,
+                "reconcile_blocked": None,
+                "modeled_px": None,
+                "stop_change": None,
+                **supplement,
+            }
         row = _classify(bar_ts, paper, replayed.get(bar_ts) if bar_ts in inside else None, tf_ms=tf_ms)
         if page is not None and paper is not None:
             detail = paper.detail if paper.unreadable is None else {}
             gate = detail.get("reconcile_blocked")
             price = _wallet_decimal(detail.get("modeled_px")) if paper.fill else None
+            row["paper"]["stop_change"] = detail.get("stop_change")
             row["paper"]["reconcile_blocked"] = gate if type(gate) is bool else None
             row["paper"]["modeled_px"] = _exact(price) if price is not None and price > 0 else None
         rows.append(row)
@@ -1299,6 +1307,7 @@ def project_replay_compare(
             "indicators": pack.get("indicators", {}),
         }
         listed = {row["bar_ts"]: row for row in body["bars"]}
+        attach_markers(rows, listed, ticks)
         for stamp, row in listed.items():
             row["input"] = None
             if row["paper"] is not None:

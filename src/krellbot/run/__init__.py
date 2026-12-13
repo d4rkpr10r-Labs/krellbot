@@ -98,7 +98,7 @@ from krellbot.storage.outbox import (
     dispatched_coids,
 )
 from krellbot.venues.base import OrderOutcome, OrderRef, PairRules, ProtectiveStopRejectedError, VenueRejectedError
-from krellbot.venues.paper import SLIPPAGE_BPS
+from krellbot.venues.paper import SLIPPAGE_BPS, PaperVenue
 
 from . import daily_loss as kb_daily_loss
 from .lock import TickLock
@@ -1020,6 +1020,7 @@ def tick(
             ensure_stop_entry = ""
             exit_qty = Decimal(0)
             modeled_px: str | None = None
+            stop_change: dict[str, str] | None = None
             # Stop holds this tick's exit committed (``_commit_unlisted_stop_holds``).
             unlisted_held: list[str] = []
             # The stop cancel marker this tick's exit left (``_commit_stop_cancel``).
@@ -1560,6 +1561,12 @@ def tick(
                 if cur_stop is None or target.stop_price > cur_stop:
                     try:
                         _raise_arm_stop(venue_obj, home, identity, armed.pair, target.stop_price)
+                        # The local wallet rounds the requested level. Keep only an observed
+                        # increase, never a requested or unchanged stop, for read-only markers.
+                        if armed.mode == "paper" and isinstance(venue_obj, PaperVenue) and cur_stop is not None:
+                            after = venue_obj.resting_stop(armed.pair)
+                            if after is not None and after > cur_stop:
+                                stop_change = {"from": str(cur_stop), "to": str(after)}
                     except (RuntimeError, ValueError):
                         pass
 
@@ -1606,7 +1613,12 @@ def tick(
             )
             if recorded and armed.mode == "paper" and journal is kb_journal.append:
                 paper_tick_evidence.save(
-                    home, recorded, armed.pack_sha256, blocked=reconcile_blocked, reference=modeled_px
+                    home,
+                    recorded,
+                    armed.pack_sha256,
+                    blocked=reconcile_blocked,
+                    reference=modeled_px,
+                    stop_change=stop_change,
                 )
             # Journal first, then retire: an interruption in between keeps the
             # hold instead of losing the refusal code. Nothing is resent.
