@@ -74,7 +74,7 @@ Use that case index in a rerun to replay just the disputed
 decision. Compare the draft and actual local evidence side by side.
 `decision_reproduced` applies only to that case. Missing inputs, mismatches
 and unavailable holdouts prevent verification.
-/^>>>>>>> /d
+
 ## Joint v3 paper pack
 
 Open **Markets → Joint BTC paper experiment** in the workstation. Use the
@@ -125,4 +125,3 @@ each have their own digest. Reattach inputs locally and call
 `joint_paper.verify(home, pack, inputs, receipt)` to rerun with local
 holdouts and compare the complete output. Imports arrive as drafts. This
 format has no arm, account or live-order action.
->>>>>>> n1/Q-05b-joint-workstation
