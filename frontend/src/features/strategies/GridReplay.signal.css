@@ -32,3 +32,11 @@
   border-top: 1px solid var(--line);
 }
 .kbot-grid-replay [role="alert"] { color: var(--danger-text); }
+.kbot-forward {
+  min-width: 0;
+  border-block: 1px solid var(--line);
+  padding: 8px 0;
+}
+.kbot-forward summary { cursor: pointer; font-weight: 600; }
+.kbot-forward :is(button, input) { margin-block: 6px; }
+.kbot-forward input { background: var(--navy); border: 1px solid var(--line); }

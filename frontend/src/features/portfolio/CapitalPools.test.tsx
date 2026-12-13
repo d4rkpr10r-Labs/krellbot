@@ -70,3 +70,13 @@ it("keeps a missing bid unknown even when open cost is recorded", async () => {
   expect(row.textContent).toContain("Bid unknown");
   expect(row.textContent).toContain("145 USD");
 });
+
+it("distinguishes submitted marks and collateral from venue wallet prices", async () => {
+  const position={...spot.positions[0],side:"short BTC",valuation:{
+    state:"fresh",price:"100",observed_ms:1700000000000,fresh_for_ms:60000,source:"submitted_mark",
+  }};
+  show({spot:"available",events:"available"},[{...spot,pool_id:"forward:margin:"+"a".repeat(64),positions:[position]}]);
+  const row=await screen.findByRole("article");
+  expect(row.textContent).toContain("Submitted mark");
+  expect(row.textContent).toContain("Isolated collateral");
+});
