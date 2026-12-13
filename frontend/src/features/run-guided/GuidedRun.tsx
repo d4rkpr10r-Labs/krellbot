@@ -61,6 +61,7 @@ import { paperMarketAvailability } from "../paper/marketAvailability";
 import { summarizePaperCommandRefusal } from "../paper/paperCommandRefusalSummary";
 import { isValidLossLimitPct } from "../paper/StatusPanel";
 import type { PackLibraryClient, PackRow } from "../packs/client";
+import { SpotSummary } from "../paper/RunSummary";
 import type { LibraryClient } from "../strategies/libraryClient";
 import { loadUserPolicy, type PolicyRead } from "../settings/userPolicyClient";
 import {
@@ -400,6 +401,7 @@ export function GuidedRun({
   const [draftsEpoch, setDraftsEpoch] = useState(0);
   const [installed, setInstalled] = useState<Load<PackRow[]>>({ status: "loading" });
   const [policy, setPolicy] = useState<Load<PolicyRead>>({ status: "loading" });
+  const [packBytes, setPackBytes] = useState<Record<string, string>>({});
   const [riskCaps, setRiskCaps] = useState<Record<string, Load<number | null>>>({});
   /** Load price data for one market and timeframe (`priceDataKey`); a newer load or a new market supersedes it. */
   const [priceData, setPriceData] = useState<PriceDataLoad | null>(null);
@@ -512,6 +514,9 @@ export function GuidedRun({
     setRiskCaps((caps) => ({ ...caps, [revisionId]: { status: "loading" } }));
     libraryClient.getJson(revisionId).then(
       (revision) => {
+        if (revision.revision_id === revisionId && (revision.state === "validated" || revision.state === "deployed")) {
+          setPackBytes(current => ({ ...current, [revisionId]: revision.bytes }));
+        }
         setRiskCaps((caps) => ({
           ...caps,
           [revisionId]: { status: "ready", value: riskCapFromPack(revision.bytes) },
@@ -1251,6 +1256,7 @@ export function GuidedRun({
             Reading your limits…
           </p>
         ) : null}
+        <SpotSummary bytes={revisionId ? packBytes[revisionId] : undefined} market={choices.market ?? undefined} />
         <p className="kbot-guided-run__hint" data-testid="run-guided-arm-note">
           {canArm
             ? "Arming saves your setup. Check the run here to see whether automatic checks are on."
