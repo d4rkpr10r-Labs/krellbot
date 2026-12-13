@@ -424,3 +424,16 @@ def register(app: FastAPI) -> None:
             return _error(PredictionReadError(409, "capture_busy", "Capture busy."))
         except (OSError, sqlite3.Error):
             return _error(PredictionReadError(503, "capture_unavailable", "Capture unavailable."))
+
+    @app.get("/api/v1/prediction-forecasts/scores")
+    def forecast_scores(request: Request):
+        from krellbot.application.forecast_scores import frozen_scores
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        try:
+            return JSONResponse(frozen_scores(state.home), headers=_NO_STORE)
+        except (ValueError, ArithmeticError):
+            return _error(PredictionReadError(409, "unverified_holdout", "Unverified holdout."))
