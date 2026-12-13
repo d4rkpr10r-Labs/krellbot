@@ -91,7 +91,7 @@ from krellbot.run.reconcile import (
     stop_fill_history,
 )
 from krellbot.storage import live_marker
-from krellbot.storage.database import OperationalStore, StoreError, StoreFull
+from krellbot.storage.database import OperationalStore, StoreError, StoreFull, tick_store_scope
 from krellbot.storage.outbox import (
     ModeError,
     Outbox,
@@ -698,6 +698,7 @@ def _audit_paper_fault_fills(*, home: Path, venue_obj: Any) -> None:
 # ---- tick ----------------------------------------------------------------
 
 
+@tick_store_scope()
 def tick(
     *,
     venue: str,
@@ -1306,6 +1307,23 @@ def tick(
                 venue=venue,
                 now=now,
             )
+            if armed.mode == "paper" and pack.get("risk", {}).get("protections"):
+                from .protections import paper_status
+
+                protections = paper_status(
+                    home,
+                    identity,
+                    pack,
+                    state=loss_updates.get(kb_daily_loss.arm_key(identity)) if loss_states is not None else None,
+                    starting_cash=armed.starting_cash,
+                    bar_ms=bar_ts,
+                    stop_qty=stop_fill_qty,
+                    fills=snap.recent_fills or [],
+                    fee_bps=_fee_bps_for_venue(venue),
+                )
+                trace_extra["protections"] = protections
+                # As in backtesting, a stopped bar cannot also open a new position.
+                loss_refusal = loss_refusal or protections["reason"] or ("same_bar_stop" if stop_fill_qty else None)
             # Unresolved intents on this venue and mode (or of unknown scope),
             # or an unreadable store, hold new entries. Exits and protection
             # are not gated here.
@@ -2677,9 +2695,17 @@ def _default_close_venue(home: Path) -> Callable[[list[kb_config.ArmedPack]], An
 
     def open_venue(armed_list: list[kb_config.ArmedPack]) -> Any:
         from krellbot import cli as kb_cli
+        from krellbot.pack.venue_registry import PUBLIC_MARKETS
 
+        # A public-only paper venue must use its native quote transport.
+        # The default execution transport cannot read Hyperliquid spot candles.
+        arm = armed_list[0]
+        public = arm.mode == "paper" and arm.venue in PUBLIC_MARKETS
         return kb_cli.venue_for_tick(
-            home, armed_list, transport=kb_cli._default_transport(), fetch=kb_cli._default_fetch
+            home,
+            armed_list,
+            transport=kb_cli._default_transport(),
+            fetch=kb_cli._public_tick_fetch if public else kb_cli._default_fetch,
         )
 
     return open_venue
