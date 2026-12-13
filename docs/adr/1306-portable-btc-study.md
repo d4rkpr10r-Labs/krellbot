@@ -24,5 +24,5 @@ verify the entire study. No imported evidence can become a receipt.
 Recipients need authorized original cases. The draft reveals timestamps
 and financial quantities, and low-entropy hashes may be recognizable.
 A changed release, Python minor version or lock prevents verification.
-Retain the v1 reader if the projection changes. Removing the standalone
-command leaves all study computation and persisted ledgers unchanged.
+Retain the v1 reader if the projection changes. Removing the transfer
+service leaves all study computation and persisted ledgers unchanged.

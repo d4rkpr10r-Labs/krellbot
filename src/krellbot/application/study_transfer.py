@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import argparse
 import json
 from copy import deepcopy
 from itertools import pairwise, zip_longest
-from pathlib import Path
 
-from krellbot import paths
 from krellbot.application.cross_market_study import study
 from krellbot.research import experiment_manifest as manifest
-from krellbot.research.holdout_locks import HoldoutLockRefusal
 
 FORMAT = "krellbot.btc-study-transfer.v1"
 _MODES = ("market", "spot", "removed")
@@ -214,44 +210,16 @@ def rerun(home, raw, cases, index):
     return {**result, "draft": before, "actual": actual}
 
 
-def _file(path):
-    with path.open("rb") as stream:
-        return stream.read(manifest.MAX_BYTES + 1)
-
-
-def main(argv=None):
-    parser = argparse.ArgumentParser(description=__doc__)
-    commands = parser.add_subparsers(dest="action", required=True)
-    for name in ("inspect", "export", "verify", "rerun"):
-        command = commands.add_parser(name)
-        command.add_argument("draft", type=Path)
-        if name != "inspect":
-            command.add_argument("cases", type=Path)
-        if name == "rerun":
-            command.add_argument("index", type=int)
-    args = parser.parse_args(argv)
-    try:
-        if args.action == "inspect":
-            result = inspect(_file(args.draft))
-        else:
-            cases = _parse(_file(args.cases))
-            home = paths.home()
-            if args.action == "export":
-                raw = export(home, cases)
-                with args.draft.open("xb") as stream:
-                    stream.write(raw)
-                result = inspect(raw)
-            elif args.action == "verify":
-                result = verify(home, _file(args.draft), cases)
-            else:
-                result = rerun(home, _file(args.draft), cases, args.index)
-    except HoldoutLockRefusal:
-        result = {"status": "unverifiable", "reason": "holdout"}
-    except (OSError, ValueError, ArithmeticError, RecursionError, TypeError, KeyError):
-        result = {"status": "unverifiable", "reason": "check_inputs_or_output"}
-    print(json.dumps(result, sort_keys=True))
-    return int(result["status"] in ("unverifiable", "mismatch"))
-
-
-if __name__ == "__main__":
-    raise SystemExit(main())
+def operate(home, action, *, draft=None, cases=None, index=None):
+    """Byte boundary for explicit workstation actions. Never accept a path or infer verification."""
+    if action == "inspect" and cases is None and index is None:
+        return inspect(draft)
+    items = _parse(cases)
+    if action == "export" and draft is None and index is None:
+        raw = export(home, items)
+        return {**inspect(raw), "document": raw.decode("utf-8")}
+    if action == "verify" and index is None:
+        return verify(home, draft, items)
+    if action == "rerun":
+        return rerun(home, draft, items, index)
+    raise ValueError("Choose one study operation.")

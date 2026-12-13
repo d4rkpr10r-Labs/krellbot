@@ -52,15 +52,11 @@ Prepare a UTF-8 JSON array of the original cases described above in
 recordings. Use the same application version, Python major and minor
 versions and dependency lock on the checking machine.
 
-```sh
-python -m krellbot.application.study_transfer export evidence.json cases.json
-python -m krellbot.application.study_transfer inspect evidence.json
-python -m krellbot.application.study_transfer verify evidence.json cases.json
-python -m krellbot.application.study_transfer rerun evidence.json cases.json 0
-```
+The study transfer service accepts four explicit operations. Export takes
+the bytes of the cases. Inspect takes a draft alone. Verify and rerun
+each take both files. Rerun also takes a zero-based case index.
 
-Export computes the study and creates a new file. A file already at that
-path is left unchanged. The draft contains input hashes, effect labels,
+Export computes the study and returns a new draft. The draft contains input hashes, effect labels,
 timestamps, simulated prices, fills, fees, positions, balances, payouts
 and explicit skip reasons. It omits original market data, names, packs
 and free text. Decide whether the financial detail is appropriate to share.
@@ -74,7 +70,7 @@ digest, including its aggregate scores. This cannot establish authenticity,
 forecast quality or permission to trade.
 
 A mismatch names the zero-based case, alternative and step where available.
-Use that case index in the last command to replay just the disputed
+Use that case index in a rerun to replay just the disputed
 decision. Compare the draft and actual local evidence side by side.
-`decision_reproduced` applies only to that case. Mismatches and
-unverifiable inputs return a nonzero exit status.
+`decision_reproduced` applies only to that case. Missing inputs, mismatches
+and unavailable holdouts prevent verification.

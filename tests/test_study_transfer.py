@@ -148,25 +148,27 @@ def test_locked_windows_on_receiver_block_both_paths(tmp_path, raw):
         transfer.rerun(tmp_path, raw, inputs(), 0)
 
 
-def test_cli_written_draft_and_explicit_verify_in_other_home(tmp_path, monkeypatch, capsys):
+def test_written_draft_and_explicit_verify_in_other_home(tmp_path):
     cases = tmp_path / "cases.json"
     draft = tmp_path / "transfer.json"
     cases.write_bytes(manifest.canonical(inputs()))
-    monkeypatch.setenv("KRELLBOT_HOME", str(tmp_path / "source"))
-    args = ["export", str(draft), str(cases)]
-    assert transfer.main(args) == 0
+    data = cases.read_bytes()
+    response = transfer.operate(tmp_path / "source", "export", cases=data)
+    assert response["status"] == "draft"
+    draft.write_bytes(response["document"].encode())
     first = draft.read_bytes()
-    assert transfer.main(args) != 0 and draft.read_bytes() == first
-    monkeypatch.setenv("KRELLBOT_HOME", str(tmp_path / "fresh"))
-    for command, status in [
-        (["inspect", str(draft)], "draft"),
-        (["verify", str(draft), str(cases)], "verified"),
-        (["rerun", str(draft), str(cases), "0"], "decision_reproduced"),
-    ]:
-        capsys.readouterr()
-        assert transfer.main(command) == 0 and json.loads(capsys.readouterr().out)["status"] == status
+    home = tmp_path / "fresh"
+    with pytest.raises(ValueError):
+        transfer.operate(home, "export", draft=first, cases=data)
+    assert draft.read_bytes() == first
+    assert transfer.operate(home, "inspect", draft=first)["status"] == "draft"
+    assert transfer.operate(home, "verify", draft=first, cases=data)["status"] == "verified"
+    assert transfer.operate(home, "rerun", draft=first, cases=data, index=0)["status"] == "decision_reproduced"
     cases.write_bytes(b'[{"pack":1,"pack":2}]')
-    assert transfer.main(["verify", str(draft), str(cases)]) != 0
+    with pytest.raises(ValueError):
+        transfer.operate(home, "verify", draft=first, cases=cases.read_bytes())
+    assert draft.read_bytes() == first
+    assert not (home / "ops.sqlite").exists()
 
 
 def test_aggregate_tampering_never_looks_like_a_verified_study(tmp_path, raw):
