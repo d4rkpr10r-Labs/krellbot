@@ -131,3 +131,17 @@ def test_a_lower_entry_price_cannot_lower_the_stop(home, monkeypatch):
     (after,) = fixture._wallet(home, "kraken")["open_orders"]
     assert after["stop_price"] == before["stop_price"]
     assert Decimal(after["qty"]) > Decimal(before["qty"])
+
+
+def test_paper_cli_accepts_supported_schedules_only(home):
+    import json
+
+    from krellbot.cli import cmd_arm
+
+    fixture._sol_like_rules(home, "kraken", "SUIUSD")
+    path = home / "plan.json"
+    pack = plan()
+    args = [str(path), "--venue", "kraken", "--mode", "paper", "--paper-balance", "1000"]
+    path.write_text(json.dumps(pack))
+    assert cmd_arm(args) == 0
+    assert config.load_config(home).armed[0].mode == "paper"
