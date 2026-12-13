@@ -43,3 +43,27 @@ it("selecting a different trace row preserves the price chart until the result c
   await screen.findByRole("button", { name: "20000" });
   expect(markerRead.mock.calls.length).toBeGreaterThan(before);
 });
+
+it("keeps every dense signal path and timestamp while bounding SVG nodes", () => {
+  const series = Array.from({ length: 2_400 }, (_, index) => ({
+    index, barTs: 10000 + index, close: index % 2 ? 20 : 10,
+  }));
+  const markers: prices.TradeMarker[] = series.map(point => ({
+    ...point, side: point.index % 2 ? "sell" : "buy", source: "trace.target",
+  }));
+  render(<prices.PriceWithTradesChart series={series} markers={markers} />);
+  const svg = screen.getByTestId("research-price-with-trades-svg");
+  const paths = Array.from(svg.querySelectorAll("path[data-side]"));
+  expect(paths.length).toBeLessThan(400);
+  for (const side of ["buy", "sell"]) {
+    const group = paths.filter(path => path.getAttribute("data-side") === side);
+    const bars = group.flatMap(path => path.getAttribute("data-bar-ts")!.split(" ").map(Number));
+    expect(bars).toEqual(markers.filter(marker => marker.side === side).map(marker => marker.barTs));
+    const origins = group.flatMap(path => Array.from(path.getAttribute("d")!.matchAll(/M ([\d.]+) ([\d.]+)/g),
+      ([, x, y]) => [x, y]));
+    expect(origins).toEqual(bars.map(bar => [
+      (52 + 576 * (bar - 10000) / (series.length - 1)).toFixed(2),
+      side === "buy" ? "166.00" : "22.00",
+    ]));
+  }
+});

@@ -257,6 +257,21 @@ export function PriceWithTradesChart({
   );
 }
 
+// Keep sparse paths individually addressable. For a dense chart, batch by
+// side and provenance within four plot units. Each original triangle remains
+// a closed subpath at its own close and has a corresponding bar timestamp.
+function markerBatches(markers: TradeMarker[], xAt: (index: number) => number): TradeMarker[][] {
+  if (markers.length <= CHART_WIDTH) return markers.map(marker => [marker]);
+  const groups = new Map<string, TradeMarker[]>();
+  for (const marker of markers) {
+    const key = `${Math.floor(xAt(marker.index) / 4)}:${marker.side}:${marker.source}`;
+    const batch = groups.get(key);
+    if (batch) batch.push(marker);
+    else groups.set(key, [marker]);
+  }
+  return Array.from(groups.values());
+}
+
 function PriceWithTradesSvg({
   series,
   markers,
@@ -335,14 +350,17 @@ function PriceWithTradesSvg({
         fill="none"
         points={points}
       />
-      {markers.map((marker) => {
-        const x = xAt(marker.index);
-        const y = yAt(marker.close);
+      {markerBatches(markers, xAt).map((batch) => {
+        const marker = batch[0];
         const isBuy = marker.side === "buy";
-        // Triangles: buy points up, sell points down — at the signal close.
-        const path = isBuy
-          ? `M ${x.toFixed(2)} ${(y - 6).toFixed(2)} L ${(x + 5).toFixed(2)} ${(y + 4).toFixed(2)} L ${(x - 5).toFixed(2)} ${(y + 4).toFixed(2)} Z`
-          : `M ${x.toFixed(2)} ${(y + 6).toFixed(2)} L ${(x + 5).toFixed(2)} ${(y - 4).toFixed(2)} L ${(x - 5).toFixed(2)} ${(y - 4).toFixed(2)} Z`;
+        const path = batch.map((point) => {
+          const x = xAt(point.index);
+          const y = yAt(point.close);
+          // Triangles: buy points up, sell points down — at the signal close.
+          return isBuy
+            ? `M ${x.toFixed(2)} ${(y - 6).toFixed(2)} L ${(x + 5).toFixed(2)} ${(y + 4).toFixed(2)} L ${(x - 5).toFixed(2)} ${(y + 4).toFixed(2)} Z`
+            : `M ${x.toFixed(2)} ${(y + 6).toFixed(2)} L ${(x + 5).toFixed(2)} ${(y - 4).toFixed(2)} L ${(x - 5).toFixed(2)} ${(y - 4).toFixed(2)} Z`;
+        }).join(" ");
         return (
           <path
             key={`${marker.barTs}-${marker.side}-${marker.source}`}
@@ -353,7 +371,7 @@ function PriceWithTradesSvg({
             }
             data-testid={`research-price-trade-marker-${marker.side}`}
             data-side={marker.side}
-            data-bar-ts={String(marker.barTs)}
+            data-bar-ts={batch.map(point => point.barTs).join(" ")}
             d={path}
           />
         );

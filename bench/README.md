@@ -81,3 +81,9 @@ two mutable snapshots and now request zero. A row selection no longer
 recomputes price markers. [ADR 1101](../docs/adr/1101-research-hot-paths.md)
 records the lifetime rules. These checks measure work removed. The full
 matched benchmark is required to establish latency.
+
+On dense charts the renderer can otherwise mount tens of thousands of
+marker nodes. Above 640 markers it combines paths by side and source
+within four SVG units. Each timestamp and triangle remains present at
+its original close. This bounds the number of elements touched during
+selection without changing the trace, the displayed line or the timer.
