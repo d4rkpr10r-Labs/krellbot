@@ -72,6 +72,7 @@ from pathlib import Path
 from krellbot import catalog as kb_catalog
 from krellbot import config as kb_config
 from krellbot import sanitize
+from krellbot import secrets as kb_secrets
 from krellbot.data import TF_MS
 from krellbot.data.instruments import (
     METADATA_UNAVAILABLE,
@@ -987,8 +988,11 @@ def _capital_config(home: Path) -> tuple[str, list[kb_config.ArmedPack], int]:
     if not path.exists():
         return CAPITAL_CONFIG_MISSING, [], 0
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        loaded = kb_config.load_config(home).armed
+        # Use one snapshot. A stop between two reads must not appear as
+        # an invalid record in the capital report.
+        snapshot = kb_config.read_existing_config(home)
+        raw = snapshot.loaded.raw if snapshot.loaded is not None else None
+        loaded = snapshot.armed
     except (OSError, ValueError, ArithmeticError, TypeError, RecursionError):
         return CAPITAL_CONFIG_UNREADABLE, [], 0
     entries = raw.get("armed", []) if isinstance(raw, dict) else None
@@ -1281,7 +1285,14 @@ def _append_paper_command_receipt(
 
 def _names_a_market(venue: object) -> bool:
     """True when a command's venue is one Krellbot knows, as a plain name: only then does it leave a receipt."""
-    return isinstance(venue, str) and venue in paper_venues(2) and _PAPER_WALLET_VENUE.fullmatch(venue) is not None
+    # A known runtime venue still needs a plain wallet name and an
+    # independently qualified market. Public additions use no credentials.
+    return (
+        isinstance(venue, str)
+        and (venue in kb_secrets.VENUES or venue in PUBLIC_MARKETS)
+        and _PAPER_WALLET_VENUE.fullmatch(venue) is not None
+        and venue in paper_venues(2)
+    )
 
 
 def _percent_text(pct: Decimal | None) -> str | None:
@@ -2177,7 +2188,7 @@ def project_asset_exposure(home: Path, *, venue: str | None = None) -> dict | No
     venues: list[str] = []
     for armed in config.armed:
         # Only a known venue names a paper wallet file under <home>/run.
-        if armed.mode == "paper" and armed.venue in paper_venues(2) and armed.venue not in venues:
+        if armed.mode == "paper" and _names_a_market(armed.venue) and armed.venue not in venues:
             venues.append(armed.venue)
     if venue is not None:
         if venue not in venues:
@@ -3680,7 +3691,7 @@ def _revision(home: Path) -> str | None:
     path = kb_config.config_path(home)
     if not path.exists():
         return None
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashlib.sha256(kb_config.read_config_bytes(home)).hexdigest()
 
 
 def _resolve_pair(pack_path: Path, venue: str) -> str:
@@ -4038,7 +4049,7 @@ class PaperService:
                 rev_before,
             )
 
-        if venue not in paper_venues(2):
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -4284,7 +4295,7 @@ class PaperService:
     def disarm(self, *, venue: str, pair: str, correlation_id: str = "") -> CommandResultV1:
         rev_before = _revision(self._home)
 
-        if venue not in paper_venues(2):
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -4411,7 +4422,7 @@ class PaperService:
         rev_before = _revision(self._home)
         command = COMMAND_PAUSE_ENTRIES if paused else COMMAND_RESUME_ENTRIES
 
-        if venue not in paper_venues(2):
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -4546,7 +4557,7 @@ class PaperService:
         """
         rev_before = _revision(self._home)
 
-        if venue not in paper_venues(2):
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -4820,7 +4831,7 @@ class PaperService:
 
         rev = _revision(self._home)
 
-        if venue not in paper_venues(2):
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
