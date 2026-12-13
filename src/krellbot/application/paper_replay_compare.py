@@ -81,7 +81,7 @@ from krellbot.api.jobs import DATASET_CATALOG_FILENAME, JOB_STATE_SUCCEEDED
 from krellbot.application.comparison_attribution import attribute
 from krellbot.application.comparison_history import attach_history
 from krellbot.application.comparison_markers import attach_markers
-from krellbot.application.comparison_refusals import collect
+from krellbot.application.comparison_refusals import PROTECTIONS, collect
 from krellbot.application.paper import _PAPER_TAKER_BPS, _read_paper_wallet, _tick_mode, _wallet_decimal
 from krellbot.application.research import (
     SOURCE_KIND_USER_CSV,
@@ -177,6 +177,7 @@ UNAVAILABLE_MESSAGES: dict[str, str] = {
 _DECISIONS = frozenset({"warmup", "exit", "entry", "flat"})
 
 GATE_TEXT: dict[str, str] = {
+    **PROTECTIONS,
     "kill_switch": "The kill switch held new paper entries.",
     "entries_paused": "New buys were paused (Pause new buys, or the hold after Close position).",
     "license": "The license gate held new entries.",
@@ -523,6 +524,8 @@ def _entry_gate(detail: dict) -> tuple[str, str] | None:
     refused = _text(detail.get("intent_refused"))
     if refused in (CODE_DAILY_LOSS_LIMIT, CODE_LOSS_LIMIT_UNAVAILABLE):
         return "daily_loss", refused
+    if refused in PROTECTIONS:
+        return refused, refused
     if refused == OWNERSHIP_AMBIGUOUS:
         return "ownership_ambiguous", refused
     if refused is not None:
@@ -561,7 +564,7 @@ class _ReplayBar:
     # A stop that filled on this bar on its own, not as the fill of an exit queued the bar before.
     stop: dict | None
     action: str = "none"
-    # Why an actionable signal was not queued: ``stop_bar`` or ``dataset_ends``.
+    # Why an actionable signal was not queued: a pack protection, ``stop_bar`` or ``dataset_ends``.
     held_by: str | None = None
     # The modelled fill of this bar's decision, on the next bar.
     fill: dict | None = None
@@ -637,6 +640,8 @@ def _replay(
                 bar.held_by = "stop_bar"
             elif t + 1 >= len(candles):
                 bar.held_by = "dataset_ends"
+            elif signal == "entry" and engine.protections:
+                bar.held_by = engine.protections[-1]["reason"]
         out[bar_ts] = bar
     return out
 
@@ -881,7 +886,7 @@ def _replay_view(bar: _ReplayBar) -> dict:
         "signal": bar.signal,
         "position": bar.position,
         "action": bar.action,
-        # Why an actionable signal was not queued: ``stop_bar`` or ``dataset_ends``; else ``None``.
+        # Why an actionable signal was not queued: a pack protection, ``stop_bar`` or ``dataset_ends``; else ``None``.
         "held_by": bar.held_by,
         "stop": copy.deepcopy(bar.stop),
         "fill": copy.deepcopy(bar.fill),
@@ -997,6 +1002,8 @@ def _classify(bar_ts: int, paper: _PaperBar | None, replay: _ReplayBar | None, *
     if not paper_acted:
         gate = _entry_gate(paper.detail) if paper.signal == "entry" else _exit_gate(paper.detail)
         if gate is not None:
+            if gate[0] in PROTECTIONS and gate[0] != "protection_unavailable" and replay.held_by == gate[0]:
+                return _row(bar_ts, CLASS_MATCH, "gated", side=SIDE_PAPER, gate=gate, comparisons=comparisons, **both)
             return _row(
                 bar_ts, CLASS_SIGNAL_GATED, "gated", side=SIDE_PAPER, gate=gate, comparisons=comparisons, **both
             )
@@ -1008,13 +1015,13 @@ def _classify(bar_ts: int, paper: _PaperBar | None, replay: _ReplayBar | None, *
         else:
             code, cls = "entry_hold_not_journaled", CLASS_UNKNOWN
         return _row(bar_ts, cls, code, side=SIDE_PAPER, comparisons=comparisons, **both)
-    if replay.held_by == "stop_bar":
+    if replay.held_by == "stop_bar" or replay.held_by in PROTECTIONS:
         return _row(
             bar_ts,
             CLASS_SIGNAL_GATED,
             "gated",
             side=SIDE_REPLAY,
-            gate=("stop_bar", None),
+            gate=(replay.held_by, None),
             comparisons=comparisons,
             **both,
         )
@@ -1224,6 +1231,12 @@ def project_replay_compare(
     if refusal is not None:
         return _unavailable(body, CODE_REPLAY_REFUSED, refusal_code=refusal)
 
+    protections = pack.get("risk", {}).get("protections")
+    if protections:
+        for item in body["model_differences"]:
+            if item["id"] == "entry_gates":
+                item["paper"] += " Configured pack protections use paper fills."
+                item["backtest"] = "Pack protections use the replay's own closed trades, costs and stop fills."
     identity = receipt_pack_sha256(strip_editor(pack))
     runs = _market_runs(read_runs(), armed, tf) if read_runs is not None else []
     linked = _linked_runs(runs, identity)
@@ -1335,6 +1348,17 @@ def project_replay_compare(
         rows.append(row)
     _publish_rows(body, rows, page)
     if page is not None:
+        if protections:
+            for code, text in refusals["rules"].items():
+                if code in PROTECTIONS and code in protections:
+                    rule = protections[code]
+                    # Only validated integer fields leave the pack.
+                    settings = ", ".join(
+                        f"{key.replace('_', ' ')} {rule[key]}"
+                        for key in ("lock_bars", "trades", "stops", "max_drawdown_bps", "min_profit_bps")
+                        if type(rule.get(key)) is int
+                    )
+                    refusals["rules"][code] = f"{text} Configured {settings}."
         body["comparison"]["refusals"] = refusals
         # Only expose the rules and evidence for the listed bars. No
         # descriptions, operator notes, pack paths or raw journal payloads.
