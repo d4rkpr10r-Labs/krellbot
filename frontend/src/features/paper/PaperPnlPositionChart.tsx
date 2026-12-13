@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type JSX } from "react";
+import { useLayoutEffect, useRef, useState, type JSX } from "react";
 import "./PaperPnlPositionChart.signal.css";
 import { axisDecimals, formatTick } from "../../components/format/decimalFormat";
 import type { PaperChart, PaperClient, PaperStatusSelect } from "./client";
@@ -60,7 +60,9 @@ export function PaperPnlPositionChart({
   const venue = market?.venue;
   const pair = market?.pair;
 
-  useEffect(() => {
+  // Register this market's read in the same commit as its loading row.
+  // The parent can observe the new selection before passive effects run.
+  useLayoutEffect(() => {
     if (!armed) {
       setState({ status: "idle" });
       return;
