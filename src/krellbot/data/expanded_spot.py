@@ -106,10 +106,16 @@ class Rules(PairRules):
             quote_fee = notional * self.fee_rate if self.venue == "hyperliquid" else Decimal(0)
             return price, protect, trigger, base_fee, quote_fee
 
-    def sale(self, quantity, price, owned):
+    def sale(self, quantity, price, owned, *, resting=False):
         with localcontext(_terms_context()):
             execution = self.price(price)
-            self.check(quantity, execution)
+            if resting:
+                # The order met the placement limits when accepted. A later
+                # gap or execution slippage cannot cancel its protection.
+                if quantity <= 0 or execution <= 0:
+                    raise ValueError("invalid triggered amount")
+            else:
+                self.check(quantity, execution)
             if quantity > owned:
                 raise ValueError("insufficient spendable base")
             return execution, quantity * execution * self.fee_rate

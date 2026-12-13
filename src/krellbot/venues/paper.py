@@ -560,7 +560,10 @@ class PaperVenue:
         base, quote = _base_quote(pair)
         if isinstance(rules, PublicRules):
             q = qty
-            p, fee = rules.sale(q, price, self.owned_qty(pair))
+            linked_qty, linked_coid = self._resting_stop_order(pair)
+            if q != linked_qty or (order_coid is not None and order_coid != linked_coid):
+                raise ValueError("unmatched stop execution")
+            p, fee = rules.sale(q, price, self.owned_qty(pair), resting=True)
             proceeds = q * p
         else:
             q = _quantize(qty, rules.lot_decimals)
@@ -695,15 +698,16 @@ class PaperVenue:
                 if int(candle.ts_ms) <= last_applied:
                     continue
                 last_applied = int(candle.ts_ms)
-                self._advance_pair_cursor(pair, last_applied)
                 changed = True
                 stop = self.resting_stop(pair)
                 if stop is None or Decimal(str(candle.low)) > stop:
+                    self._advance_pair_cursor(pair, last_applied)
                     continue
                 qty, order_coid = self._resting_stop_order(pair)
                 fill = min(stop, Decimal(str(candle.open))) * (Decimal(1) - self._slip)
                 fill_id = self._unique_stop_fill_id(f"stop-{pair}-{candle.ts_ms}")
                 self.record_stop_fill(fill_id, qty, fill, pair=pair, order_coid=order_coid)
+                self._advance_pair_cursor(pair, last_applied)
             if self.resting_stop(pair) is not None and forming:
                 candle = forming[-1]
                 if int(candle.ts_ms) > last_applied:

@@ -119,3 +119,23 @@ def test_daily_loss_counts_exact_cash_debit_and_credit(home, monkeypatch, venue)
     fills = wallet(home, rules).snapshot().recent_fills
     assert _cash(rules.pair, "buy", managed, fills, {"bid"}, set(), str, D(0), whole=True) == after_buy - D(5000)
     assert _cash(rules.pair, "sell", managed, fills, {"sale"}, set(), str, D(0)) == after_sale - after_buy
+
+
+@pytest.mark.parametrize("opening", [1000, 800])
+def test_minimum_resting_stop_still_fills_after_slippage_or_gap(home, monkeypatch, opening):
+    mocked(monkeypatch)
+    rules = qualify(home, "hyperliquid")
+    price = D("1234.567")
+    data = [Candle(1, price, price, price, price, D(1))]
+    paper = PaperVenue(
+        rules.venue, home=home, candle_reader=lambda *_: data, rules_provider=lambda _: rules, starting_cash=D(5000)
+    )
+    paper.place_entry_with_stop("bid", D("0.01"), D(1000), pair=rules.pair)
+    data.append(Candle(2, D(opening), D(opening), D(790), D(800), D(1)))
+    evidence = paper.snapshot()
+    assert not evidence.open_orders
+    [_, stop_fill] = evidence.recent_fills
+    assert stop_fill.price == rules.price(D(opening) * D("0.9995"))
+    assert stop_fill.order_coid == "bid"
+    assert paper.balances()[rules.base] == 0
+    assert wallet(home, rules).snapshot().recent_fills == evidence.recent_fills
