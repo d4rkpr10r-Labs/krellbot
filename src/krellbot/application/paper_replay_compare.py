@@ -1078,12 +1078,28 @@ def _unavailable(body: dict, code: str, *, refusal_code: str | None = None) -> d
     return body
 
 
+@dataclass(frozen=True)
+class ReplayInputs:
+    """A validated paper replay window. Earlier candles supply indicator history only."""
+
+    venue: str
+    pair: str
+    pack: dict
+    pack_sha256: str
+    data_manifest_sha256: str
+    candles: list[Candle]
+    start: int
+    starting_cash: Decimal
+    fee_bps: int
+
+
 def project_replay_compare(
     home: Path,
     *,
     venue: str,
     pair: str,
     read_runs: RunReader | None = None,
+    variant: Callable[[ReplayInputs], dict] | None = None,
 ) -> dict | None:
     """Classify every bar the paper run armed on ``(venue, pair)`` evaluated since arm; ``None`` for no paper arm.
 
@@ -1165,6 +1181,13 @@ def project_replay_compare(
         body["notes"].append(NOTE_DEFAULT_CASH)
     fee_bps = _PAPER_TAKER_BPS[armed.venue]
     try:
+        # A variant must pass every original pack, data and holdout check.
+        if variant is not None:
+            return variant(
+                ReplayInputs(
+                    venue, pair, strip_editor(pack), identity, chosen.digest, candles, start, starting_cash, fee_bps
+                )
+            )
         replayed = _replay(strip_editor(pack), candles, start, starting_cash=starting_cash, fee_bps=fee_bps)
     except (ArithmeticError, OverflowError):
         return _unavailable(body, CODE_REPLAY_REFUSED, refusal_code="numeric_out_of_range")
