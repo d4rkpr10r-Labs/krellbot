@@ -845,3 +845,30 @@
     min-width: 420px;
   }
 }
+
+.kbot-ops .ops-paper-health {
+  overflow-wrap: anywhere;
+  color: var(--text);
+  font-size: var(--font-size-sm);
+  line-height: 1.55;
+}
+
+.ops-paper-health ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ops-paper-health li:has(strong) {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2);
+  padding: var(--space-2) 0;
+  border-top: 1px solid var(--line);
+}
+
+@container operations (max-width: 600px) {
+  .ops-paper-health li:has(strong) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

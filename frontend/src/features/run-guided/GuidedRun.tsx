@@ -1,3 +1,4 @@
+import { SpotStartContract } from "../paper/PaperContract";
 /**
  * Guided run (M39.12, owner decision 9): a paper run set up one decision at
  * a time. Contract: KRELL-SIGNAL-20261010.
@@ -1240,6 +1241,7 @@ export function GuidedRun({
             </dd>
           </div>
         </dl>
+        {choices.market && <SpotStartContract venue={choices.market.venue} pair={choices.market.pair} timeframe={timeframe} />}
         {paperBlock !== null ? (
           <div className="kbot-guided-run__policy">
             <PaperBlockLine block={paperBlock} />
@@ -1253,7 +1255,9 @@ export function GuidedRun({
         ) : null}
         <p className="kbot-guided-run__hint" data-testid="run-guided-arm-note">
           {canArm
-            ? "Arming saves your setup. Check the run here to see whether automatic checks are on."
+            ? availability.includes("offline candle replay")
+              ? "Arming saves your setup. Only a file replay can check this market."
+              : "Arming saves your setup. Check the run here to see whether automatic checks are on."
             : "Starting a paper run isn't available on this screen. Switch to Advanced to see why."}
         </p>
         {armState.kind === "refused" ? (
