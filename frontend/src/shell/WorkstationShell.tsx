@@ -1,3 +1,4 @@
+import { EntryFreezeBanner } from "../features/operations/EntryFreeze";
 import {
   useCallback,
   useEffect,
@@ -1422,6 +1423,7 @@ export function WorkstationShell({
       data-bootstrap-done={bootstrapDone ? "1" : "0"}
     >
       <header className="kbot-shell__header" inert={krellModal || undefined}>
+        <EntryFreezeBanner />
         <div className="kbot-shell__brandbar">
           <button
             type="button"

@@ -1,3 +1,4 @@
+import { useEntryFreeze } from "./EntryFreeze";
 import {
   useCallback,
   useEffect,
@@ -88,9 +89,9 @@ const MARKET_LABEL = "Market";
 const MODE_LABEL = "Mode";
 const ENTRIES_LABEL = "Entries";
 const PAGE_SUB_LIVE_IN_PLACE =
-  "Live status, kill switch, and deployment controls first. Scheduler, notifications, journal, and live authorization stay under Advanced.";
+  "Live status, entry freeze, and deployment controls first. Scheduler, notifications, journal, and live authorization stay under Advanced.";
 const PAGE_SUB_LIVE_GROUPED =
-  "Live status, kill switch, and deployment controls first. Scheduler, notifications, and journal stay under Advanced.";
+  "Live status, entry freeze, and deployment controls first. Scheduler, notifications, and journal stay under Advanced.";
 const PROMOTE_LABEL = "Promote to live candidate";
 // What the live section holds, named as the person sees it (M46.A3).
 const LIVE_SECTION_CONTENTS = "Promote to live candidate, Live authorization and the link to Deploy.";
@@ -367,6 +368,8 @@ export function OperationsView({
   const agentActivity = agentActivityClient ?? defaultAgentActivityClient;
   const outerRelease = useReleasePolicy();
   const alertsHeading = useRef<HTMLHeadingElement>(null);
+  const freeze = useEntryFreeze();
+  const refreshFreeze = freeze?.refresh;
   const [killReason, setKillReason] = useState<string>("");
   const killInFlight = useRef(false);
   const [killPending, setKillPending] = useState(false);
@@ -545,10 +548,11 @@ export function OperationsView({
         err instanceof Error ? err.message : String(err)
       } — ${UNKNOWN_OUTCOME_TEXT}`);
     } finally {
+      refreshFreeze?.();
       killInFlight.current = false;
       setKillPending(false);
     }
-  }, [client, killReason, refresh]);
+  }, [client, killReason, refresh, refreshFreeze]);
 
   const handleAck = useCallback(
     async (alertId: string): Promise<void> => {
@@ -750,10 +754,10 @@ export function OperationsView({
 
           <section
             className="kbot-ops__panel kbot-ops__panel--kill"
-            aria-label="Kill switch"
+            aria-label={freeze ? "Freeze new entries" : "Kill switch"}
             data-testid="ops-kill"
           >
-            <h2 className="kbot-ops__panel-title">Kill switch</h2>
+            <h2 className="kbot-ops__panel-title">{freeze ? "Freeze new entries" : "Kill switch"}</h2>
             <p className="kbot-ops__kill-state" data-testid="ops-kill-state">
               {killStateText(view.live.kill_switch.engaged, view.live.kill_switch.reason)}
             </p>
@@ -786,7 +790,7 @@ export function OperationsView({
                   void handleKill("engage");
                 }}
               >
-                Engage kill switch
+                {freeze ? "Freeze new entries" : "Engage kill switch"}
               </button>
               {killEngaged ? (
                 <button
@@ -798,7 +802,7 @@ export function OperationsView({
                     void handleKill("release");
                   }}
                 >
-                  Release kill switch
+                  {freeze ? "Release entry freeze" : "Release kill switch"}
                 </button>
               ) : null}
             </div>
@@ -807,7 +811,9 @@ export function OperationsView({
                 {killFeedback}
               </p>
             ) : null}
-            <p className="kbot-ops__kill-helper">{KILL_HELPER}</p>
+            <p className="kbot-ops__kill-helper">{freeze
+              ? "Blocks arms, resumes and buys across spot, Kalshi and Polymarket. Protective exits, manual close, settlement, reconciliation, recording and research continue. Earlier fills stand."
+              : KILL_HELPER}</p>
           </section>
         </div>
 
@@ -916,7 +922,7 @@ export function OperationsView({
                         <button
                           type="button"
                           data-testid={resumeButtonId(deployment.venue, deployment.pair)}
-                          disabled={resumePending}
+                          disabled={resumePending || killEngaged}
                           onClick={() => {
                             void handleResume(deployment.venue, deployment.pair);
                           }}

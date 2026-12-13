@@ -1,3 +1,4 @@
+import { useEntryFreeze } from "../operations/EntryFreeze";
 import { useEffect, useId, useMemo, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import "./ArmedRecordsList.signal.css";
 import type { PaperArmedClient, PaperArmedRecord, PaperClient, PaperDailyLossLimitClient } from "./client";
@@ -92,6 +93,7 @@ export function ArmedRecordsList({
   runRefreshKey = 0,
   onCommandConfirmed,
 }: ArmedRecordsListProps): JSX.Element {
+  const frozen = useEntryFreeze()?.state?.engaged === true;
   const [state, setState] = useState<LoadState>({ kind: "loading" });
   const [selected, setSelected] = useState<PaperArmedRecord | null>(null);
   const [inFlight, setInFlight] = useState(false);
@@ -612,7 +614,7 @@ export function ArmedRecordsList({
                   className="kbot-paper-armed__row-action"
                   data-testid="paper-armed-row-resume"
                   aria-label={`Resume new buys on ${selected.venue} ${selected.pair}`}
-                  disabled={rowActionInFlight || !selected || selected.entries_paused === false}
+                  disabled={frozen || rowActionInFlight || !selected || selected.entries_paused === false}
                   onClick={() => { void runRowAction("resume"); }}
                 >
                   Resume new buys

@@ -228,3 +228,18 @@ The scheduler still visits armed packs. It discards a signal if the generation
 changed before the local paper purchase, even when the freeze was released
 during that tick. Protective stops, exits, manual close, reconciliation,
 prediction settlement and isolated research continue.
+
+### Freeze new entries in Operations
+
+Enter a reason and choose **Freeze new entries**. The banner on each page
+shows the last confirmed state. A failed refresh shows a warning. Open
+**What continues?** to see the actions that keep running and the local record
+of work committed before the freeze. The summary counts registered paper arms
+and retained buy fills by venue and market. Spot evidence is limited to recent
+fills. Event counts include earlier runs and settled contracts. Counts span
+generations and do not measure current holdings. The summary omits the freeze
+reason, forecasts and paths. A changed generation invalidates the read.
+
+**Release entry freeze** in Operations allows fresh decisions. It does not
+resume paused runs. A busy or damaged gate reports a control error separately
+from an invalid reason. Check the current state before retrying.
