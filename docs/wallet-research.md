@@ -25,3 +25,9 @@ Each experiment reads up to 500 recent local captures for that contract. The fir
 The simulation cannot arm a strategy or place a real order. It makes no public requests and cannot change operational balances, even during an entry freeze.
 
 When several intents reach the same later book, earlier buys reserve their full maximum debit and earlier sales reserve their requested inventory. Their proceeds and new positions cannot fund another intent until the recorded capture arrives. A dependent intent gets a pending-fill skip. Independent intents still share the available depth.
+
+## Using Markets
+
+Choose **Open wallet research** in Markets. Enter a public proxy address and choose **Track locally**. Only **Refresh public trades** contacts Polymarket. Read **Observed trades** to compare public trade times with first local visibility and inspect token, condition and transaction identifiers.
+
+Use **Run paper copy** with the numeric market ID from a Polymarket recording. Opening a Polymarket contract supplies its ID. Review each receipt alongside the entered settings. Changing the settings clears the old result. Expand **Evidence fingerprints** to compare histories, books and results across reruns. Removing history requires a separate confirmation.

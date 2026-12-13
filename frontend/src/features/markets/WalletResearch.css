@@ -1,0 +1,19 @@
+.wallet-research, .wallet-research article, .wallet-research li {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.wallet-research article, .wallet-research li {
+  display: grid;
+  gap: 0.5rem;
+  margin-block: 0.75rem;
+  grid-template-columns: minmax(0, 1fr);
+}
+.wallet-research fieldset, .wallet-research .market-field {
+  min-width: 0;
+  max-width: 100%;
+}
+.wallet-research input, .wallet-research select {
+  max-width: 100%;
+  min-width: 0;
+}
+.wallet-research summary { cursor: pointer; }
