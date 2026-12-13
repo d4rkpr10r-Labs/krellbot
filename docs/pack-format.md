@@ -531,3 +531,25 @@ installment buy or scaled sale on these two markets before changing any
 cash, protected quantity or recorded fills. A v1 entry still keeps its
 protective stop. The original markets retain recurring buys, scaled sales
 and timed exits where supported.
+
+### Choosing the right workflow and sharing a revision
+
+| Validated document | Where to use it |
+| --- | --- |
+| Spot v1 | Run or spot research |
+| Scheduled spot 1.1 | Run when all instructions are supported |
+| Grid, basket or margin 1.1 | Strategies with a recording |
+| Event v2 | Markets |
+| Joint v3 | Isolated paper replay in Markets with a recording and matching spot data |
+
+**Export pack** keeps public v1 draft text intact. For a versioned plan, event or
+joint pack, save and validate first. The download is the exact saved revision.
+A private field, local path, credential, changed digest or new edit can block
+the download. Review the file yourself before sharing any free text.
+
+A strategy bundle checks every revision separately. Use an ID of up to 32
+lowercase letters, digits or hyphens beginning with a letter or digit. The
+recipient reviews the bundle before importing new revisions as drafts. The
+recipient's existing validation is preserved for identical bytes. Imported
+receipts stay separate from local evidence. Validate and reproduce with local
+inputs before using any result. See [ADR 1010](adr/1010-pack-export-and-routing.md).

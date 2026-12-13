@@ -3,6 +3,7 @@ import "./Editor.signal.css";
 import "./Editor.saveKeyboard.signal.css";
 import { PlanBehavior } from "./PlanBehavior";
 import { GridReplay } from "./GridReplay";
+import { checkedDownload, plainSpot, publicDraft, publicText } from "./packDownload";
 import { EditorCsvExport } from "./EditorCsvExport";
 import { summarizeDraftState } from "./draftStateLabel";
 import type {
@@ -35,6 +36,7 @@ import { summarizeSaveOutcome } from "./saveOutcomeSummary";
 export type { DraftState, DraftSummary, Pack, StrategyClient, ValidationError };
 
 export type LoadedRevision = {
+  runnable?: boolean;
   revision_id: string;
   state: DraftState;
   bytes: string;
@@ -161,6 +163,7 @@ export function Editor({
     return {
       revision_id: initial.revision_id,
       state: initial.state,
+      runnable: initial.runnable,
       pack: pack ?? {},
       errors: [],
     };
@@ -605,23 +608,51 @@ export function Editor({
     importPackFile(file);
   };
 
-  const handleExport = (): void => {
-    const blob = new Blob([rawJson], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = "pack.json";
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
+  const [downloadError, setDownloadError] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const editedSinceSave = lastSummary !== null && rawJson !== savedBytes;
+  const exactSaved = !!lastSummary && !editedSinceSave
+    && ["validated", "deployed"].includes(lastSummary.state)
+    && [1.1, 2, 3].includes(lastSummary.pack.schema_version as number);
+  const publicV1 = useMemo(() => publicDraft(rawJson, currentPack), [rawJson, currentPack]);
+  const downloadText = useRef(rawJson);
+  downloadText.current = rawJson;
+  const handleExport = async (): Promise<void> => {
+    if (downloading || !(exactSaved || publicV1)) return;
+    const scope = captureDraftOpScope();
+    setDownloadError(false);
+    setDownloading(true);
+    try {
+      const blob = exactSaved && lastSummary
+        ? await checkedDownload(lastSummary.revision_id)
+        : new Blob([rawJson], { type: "application/json" });
+      if (!draftOpScopeIsCurrent(scope) || downloadText.current !== rawJson) return;
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      try {
+        anchor.href = url;
+        anchor.download = "pack.json";
+        document.body.appendChild(anchor);
+        anchor.click();
+      } finally {
+        anchor.remove();
+        URL.revokeObjectURL(url);
+      }
+    } catch {
+      if (draftOpScopeIsCurrent(scope)) setDownloadError(true);
+    } finally {
+      setDownloading(false);
+    }
   };
 
+  const isJoint = lastSummary?.pack.schema_version === 3 && lastSummary.pack.asset_class === "joint";
+  const isEvent = lastSummary?.pack.schema_version === 2 && lastSummary.pack.asset_class === "event_contract";
   const isPlan = lastSummary?.pack.schema_version === 1.1;
   const timing = lastSummary?.pack.execution as {limit_model?: unknown; time_exit_bars?: unknown} | undefined;
   const planOnly = isPlan && !lastSummary?.runnable;
   const canOpenInRun =
-    lastSummary !== null && lastSummary.state === "validated" && !planOnly;
-  const editedSinceSave = lastSummary !== null && rawJson !== savedBytes;
+    lastSummary !== null && lastSummary.state === "validated"
+    && (isPlan ? !planOnly && !editedSinceSave : plainSpot(lastSummary.pack) && (!currentPack || plainSpot(currentPack)));
   const execution = lastSummary?.pack.execution;
   const replayKind = isPlan && lastSummary?.state === "validated" && !editedSinceSave &&
     execution && typeof execution === "object"
@@ -789,7 +820,9 @@ export function Editor({
             <div className="kbot-strategy-editor__technical-body">
               <p className="kbot-strategy-editor__hint">
                 Edit the JSON directly for rules the form cannot display.
-                Export pack downloads the current draft.
+                Export pack downloads public v1 text. For 1.1 plans, v2 events and v3 joint packs,
+                save and validate first to download the exact saved file.
+                Remove credentials, private notes and local paths before sharing.
               </p>
               <label
                 className="kbot-strategy-editor__field"
@@ -849,12 +882,14 @@ export function Editor({
                 <button
                   type="button"
                   className="kbot-strategy-editor__action"
+                  disabled={downloading || !(exactSaved || publicV1)}
                   onClick={handleExport}
                 >
                   Export pack
                 </button>
+                {downloadError && <p role="alert">Could not verify or download this revision. Check the saved pack and retry.</p>}
                 <EditorCsvExport
-                  lastSummary={lastSummary}
+                  lastSummary={lastSummary && publicText(readLabel(lastSummary.pack)) ? lastSummary : null}
                   currentPack={lastSummary ? lastSummary.pack : null}
                 />
               </div>
@@ -982,7 +1017,11 @@ export function Editor({
             </header>
             <div className="kbot-strategy-editor__group-body">
               <p className="kbot-strategy-editor__hint">
-                {replayKind === "margin"
+                {isJoint
+                  ? "Joint v3 pack. Use Markets for isolated paper replay with the matching event recording and spot input."
+                  : isEvent
+                  ? "Event v2 pack. Open Markets to review prediction market paper execution."
+                  : replayKind === "margin"
                   ? "Margin replay only. Review isolated margin, carrying costs and liquidation using recorded marks."
                   : replayKind === "basket"
                   ? "Basket replay only. Compare the target weights to the allocation in a shared simulated wallet."
