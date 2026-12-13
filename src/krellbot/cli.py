@@ -1674,11 +1674,10 @@ def _deliver_alerts_after_tick(home) -> None:
 
 def _tick_venues(home, *, venue, offline, fetch, transport) -> int:
     """Tick ``venue``, or every armed venue when it is None."""
-    from krellbot.config import load_config
+    from krellbot.config import tick_records
 
     if venue is None:
-        config = load_config(home)
-        venues = sorted({a.venue for a in config.armed if a.venue})
+        venues = sorted({a.venue for a in tick_records(home) if a.venue})
         if not venues:
             print("no armed packs", flush=True)
             return 0
@@ -1720,7 +1719,7 @@ def _tick_one_venue(
     The tick itself is unchanged: it evaluates only the latest closed bar
     and outbox coids prevent a duplicate send for a bar that was already sent.
     """
-    from krellbot.config import load_config
+    from krellbot.config import tick_records
     from krellbot.service import supervise
     from krellbot.venues.paper import PaperVenue
 
@@ -1729,8 +1728,7 @@ def _tick_one_venue(
 
         supervise.record_wake_gap(home, venue, now=int(_run_now_seconds()))
 
-    config = load_config(home)
-    armed_list = [a for a in config.armed if a.venue == venue]
+    armed_list = [a for a in tick_records(home) if a.venue == venue]
     if not armed_list:
         print(f"no armed packs for {venue}", flush=True)
         return 0

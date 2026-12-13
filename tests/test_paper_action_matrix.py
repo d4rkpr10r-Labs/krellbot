@@ -1,0 +1,161 @@
+"""Local run controls compose with a home-wide freeze on every paper surface."""
+
+import json
+from decimal import Decimal
+
+import pytest
+
+from krellbot import cli, config
+from krellbot.application import live_gate
+from krellbot.application.markets import prediction_providers
+from krellbot.application.paper import PaperService
+from krellbot.application.prediction_runs import tick_scheduled_predictions
+from tests import test_agent_confirm_tickets as tickets
+from tests import test_agent_paper_change_tools as changes
+from tests import test_live_kill_switch_keeps_exits_and_stops as spot
+from tests import test_prediction_market_workflow as events
+from tests.test_managed_paper_exits import eth, held
+from tests.test_markets_read_api import PAPER, _build_app, call, session
+
+workstation = events.workstation
+states = pytest.mark.parametrize("frozen", [False, True])
+providers = pytest.mark.parametrize("provider", ["kalshi", "polymarket"])
+actions = pytest.mark.parametrize("action", ["pause", "resume", "stop"])
+
+
+@states
+@actions
+@pytest.mark.parametrize("surface", ["api", "mcp", "krell"])
+def test_spot_run_controls(home, fresh_keyring, surface, action, frozen):
+    changes._write_policy(home, mcp_allow_pause_resume=True, mcp_allow_disarm=True)
+    changes._save(home, changes._paper(home, entries_paused=action == "resume"))
+    params = changes.PAPER_MARKET
+    tool = {"pause": "pause_entries", "resume": "resume_entries", "stop": "disarm"}[action]
+    core = changes._core(home)
+    if surface == "krell":
+        ticket = tickets._ticket(core.call(tickets.KRELL, tool, params))
+    if frozen:
+        spot._kill(home)
+    if surface == "api":
+        app = _build_app(home)
+        request = {"schema_version": "1", "command": "paper." + tool, "payload": params}
+        status, _, result = call(
+            app, "/api/v1/commands", session(app), method="POST", body=json.dumps(request).encode()
+        )
+        assert status == 200
+    elif surface == "krell":
+        result = core.call(tickets.KRELL, tool, params, confirm_token=ticket)
+    else:
+        result = core.call(changes.CURSOR, tool, params)
+    assert result["ok"] is not (frozen and action == "resume"), result
+    armed = config.load_config(home).armed
+    if action == "stop":
+        assert not armed
+        assert not PaperService(home).resume_entries(**params).ok
+    else:
+        assert armed[0].entries_paused is (action == "pause" or frozen)
+    assert live_gate.freeze_state(home).engaged is frozen
+
+
+@states
+@pytest.mark.parametrize("action", ["pause", "stop"])
+def test_spot_exits_still_run_after_a_pause_or_cli_stop(home, fresh_keyring, action, frozen):
+    _, service, header, rows, wallet = held(home)
+    if frozen:
+        spot._kill(home)
+    if action == "stop":
+        assert cli.cmd_disarm(["--venue", "coinbase", "--pair", "ETH-USD"]) == 0
+    else:
+        assert service.pause_entries(venue="coinbase", pair="ETH-USD").ok
+    before = len(wallet["recent_fills"])
+    for n in range(19, 21):
+        result = eth._engine_tick(home, header, rows[:n])
+    assert Decimal(result["balances"].get("ETH", "0")) == 0
+    assert len(result["recent_fills"]) == before + 1
+    assert result["recent_fills"][-1]["side"] == "sell"
+
+
+@pytest.mark.parametrize("method", ["pause_entries", "disarm"])
+def test_a_command_committed_after_sizing_wins_before_a_spot_buy(home, monkeypatch, method):
+    spot._arm(home, mode="paper")
+    venue = spot._Venue()
+    original = venue.order_by_coid
+
+    def intercept(coid):
+        assert getattr(PaperService(home), method)(venue=spot.VENUE, pair=spot.PAIR).ok
+        return original(coid)
+
+    monkeypatch.setattr(venue, "order_by_coid", intercept)
+    assert spot._tick(home, venue, spot.ENTRY) == 0
+    assert not venue.sent()
+    detail = spot._tick_records(home)[-1]["detail"]
+    assert detail["entries_paused"] and not detail["kill_switch"]
+    assert not detail["entry_coid"]
+
+
+@providers
+@states
+@actions
+def test_event_controls_and_scheduled_buys(workstation, tmp_path, provider, action, frozen):
+    app, headers, venues = workstation
+    cfg = events.config(provider)
+    events.command(app, headers, "arm", **cfg)
+    params = {"run_id": cfg["run_id"]}
+    if action == "resume":
+        events.command(app, headers, "pause", **params)
+    if frozen:
+        spot._kill(tmp_path)
+    status, _, _ = call(app, PAPER + action, headers, method="POST", body=json.dumps(params).encode())
+    resumed = action == "resume" and not frozen
+    assert (status == 200) == (action != "resume" or resumed)
+    if action == "stop":
+        assert call(app, PAPER + "resume", headers, method="POST", body=json.dumps(params).encode())[0] != 200
+    if frozen:
+        live_gate.release_kill(tmp_path)
+    assert tick_scheduled_predictions(tmp_path, providers=prediction_providers(transport=venues)) == 0
+    (row,) = call(app, PAPER + "runs", headers)[2]["runs"]
+    assert row["state"] == ("armed" if resumed else "stopped" if action == "stop" else "paused")
+    assert len(row["account"]["orders"]) == int(resumed)
+    if not resumed:
+        tick = events.command(app, headers, "tick", **params, request_id="direct")
+        assert tick["last_decision"]["reason"] == "entries_" + row["state"]
+        assert not tick["account"]["orders"]
+
+
+@providers
+@states
+@pytest.mark.parametrize("action", ["pause", "stop"])
+def test_event_settlement_survives_run_controls(workstation, tmp_path, provider, action, frozen):
+    app, headers, venues = workstation
+    cfg = events.config(provider)
+    events.command(app, headers, "arm", **cfg)
+    params = {"run_id": cfg["run_id"]}
+    events.command(app, headers, "tick", **params, request_id="first")
+    if frozen:
+        spot._kill(tmp_path)
+    events.command(app, headers, action, **params)
+    if provider == "kalshi":
+        venues.kalshi.update(status="finalized", result="yes", settlement_value_dollars="1.0000")
+    else:
+        venues.poly.row.update(closed=True, outcomePrices='["1","0"]', umaResolutionStatus="resolved")
+    assert tick_scheduled_predictions(tmp_path, providers=prediction_providers(transport=venues)) == 0
+    (row,) = call(app, PAPER + "runs", headers)[2]["runs"]
+    assert row["last_decision"]["status"] == "settled"
+    assert len(row["account"]["orders"]) == 1
+
+
+def test_a_pause_and_resume_between_signal_and_commit_cannot_revive_that_signal(home, monkeypatch):
+    spot._arm(home, mode="paper")
+    venue = spot._Venue()
+    original = venue.order_by_coid
+
+    def intercept(coid):
+        assert PaperService(home).pause_entries(venue=spot.VENUE, pair=spot.PAIR).ok
+        assert PaperService(home).resume_entries(venue=spot.VENUE, pair=spot.PAIR).ok
+        return original(coid)
+
+    monkeypatch.setattr(venue, "order_by_coid", intercept)
+    assert spot._tick(home, venue, spot.ENTRY) == 0
+    assert not venue.sent()
+    assert not config.load_config(home).armed[0].entries_paused
+    assert live_gate.freeze_state(home).generation == 0
