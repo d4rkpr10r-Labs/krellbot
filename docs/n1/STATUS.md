@@ -6,15 +6,15 @@
 
 | Item | PR | Status |
 | --- | --- | --- |
-| F-01 | [#896](https://github.com/d4rkpr10r-Labs/krellbot/pull/896) | Draft |
-| R-01 | [#897](https://github.com/d4rkpr10r-Labs/krellbot/pull/897) | Draft |
+| F-01 | [#896](https://github.com/d4rkpr10r-Labs/krellbot/pull/896) | In review |
+| R-01 | [#897](https://github.com/d4rkpr10r-Labs/krellbot/pull/897) | In review |
 | C-03 | [#898](https://github.com/d4rkpr10r-Labs/krellbot/pull/898) | Draft |
-| F-03 | [#899](https://github.com/d4rkpr10r-Labs/krellbot/pull/899) | Draft |
-| F-02 | [#900](https://github.com/d4rkpr10r-Labs/krellbot/pull/900) | Draft |
+| F-03 | [#899](https://github.com/d4rkpr10r-Labs/krellbot/pull/899) | In review |
+| F-02 | [#900](https://github.com/d4rkpr10r-Labs/krellbot/pull/900) | In review |
 | E-05 | [#901](https://github.com/d4rkpr10r-Labs/krellbot/pull/901) | Draft |
-| O-01 | [#902](https://github.com/d4rkpr10r-Labs/krellbot/pull/902) | Draft |
+| O-01 | [#902](https://github.com/d4rkpr10r-Labs/krellbot/pull/902) | In review |
 | F-04 | [#903](https://github.com/d4rkpr10r-Labs/krellbot/pull/903) | Draft |
-| C-01 | [#904](https://github.com/d4rkpr10r-Labs/krellbot/pull/904) | Draft |
+| C-01 | [#904](https://github.com/d4rkpr10r-Labs/krellbot/pull/904) | In review |
 | X-04 | [#905](https://github.com/d4rkpr10r-Labs/krellbot/pull/905) | Draft |
 | P-01 | [#906](https://github.com/d4rkpr10r-Labs/krellbot/pull/906) | Draft |
 | R-02 | [#907](https://github.com/d4rkpr10r-Labs/krellbot/pull/907) | Draft |
@@ -75,11 +75,11 @@
 
 ### Decisions on open branches
 
-- [0031-entry-freeze-generation](https://github.com/d4rkpr10r-Labs/krellbot/blob/a7586aa0ba33f6a04947b7c56573e6b8793a9ebe/docs/adr/0031-entry-freeze-generation.md) · #897
+- [0031-entry-freeze-generation](https://github.com/d4rkpr10r-Labs/krellbot/blob/e5f64cb6add438a4c075e906d9e2162bf46fa080/docs/adr/0031-entry-freeze-generation.md) · #897
 - [0032-benchmark-pairs](https://github.com/d4rkpr10r-Labs/krellbot/blob/051f8d66469c7517b54bb1679d275f85ac1ca500/docs/adr/0032-benchmark-pairs.md) · #900
-- [0035-managed-paper-exits](https://github.com/d4rkpr10r-Labs/krellbot/blob/ec80a9a6e0e300e9e2f90c4389bc5f3e89eca3f9/docs/adr/0035-managed-paper-exits.md) · #915
+- [0035-managed-paper-exits](https://github.com/d4rkpr10r-Labs/krellbot/blob/52c313e5149a6177fc674651c38a983a29a39818/docs/adr/0035-managed-paper-exits.md) · #915
 - [0045-research-stage-clocks](https://github.com/d4rkpr10r-Labs/krellbot/blob/4b8473645cf08ef6a0b3d6e9f31b50394dfd71b6/docs/adr/0045-research-stage-clocks.md) · #906
-- [0102-spot-model-receipts](https://github.com/d4rkpr10r-Labs/krellbot/blob/f85bcc3e2490e3e67e6e66a6ee3dd1e5ce4b4481/docs/adr/0102-spot-model-receipts.md) · #912
+- [0102-spot-model-receipts](https://github.com/d4rkpr10r-Labs/krellbot/blob/132b378f891d8e153173654d666570511ec3c07a/docs/adr/0102-spot-model-receipts.md) · #912
 - [0104-pack-evidence-projections](https://github.com/d4rkpr10r-Labs/krellbot/blob/8bb74e8e097a7d1d42c44dc22d82aa499f77dd10/docs/adr/0104-pack-evidence-projections.md) · #905
 - [0401-market-search](https://github.com/d4rkpr10r-Labs/krellbot/blob/6fa5ac22dd8fd4a25d50c6f4d0d3f5221899a3ef/docs/adr/0401-market-search.md) · #908
 - [0501-chat-egress](https://github.com/d4rkpr10r-Labs/krellbot/blob/166795298b2f5ba65aad7ad77dae7f1bf0500528/docs/adr/0501-chat-egress.md) · #902
@@ -99,5 +99,5 @@ No entries awaiting Joe.
 
 ## Blockers and parallel work
 
-- Hosted CI found two concurrent arm failures on R-03. The corrected stack passed 329 Python checks in the combined Wave 0 rehearsal, including both regressions. TypeScript passed on the combined UI. GitHub checks are still running.
+- CI caught concurrency, Windows line ending, UI and journal compatibility failures. Fixes are on the stacked branches. The combined worktree passed 441 Python checks, 27 new UI checks and TypeScript. GitHub checks are still running.
 - Concurrent local browser suites caused timeouts in the 100,000-row workload. Retained completed pairs and resumed serial measurement with the same deadlines.
