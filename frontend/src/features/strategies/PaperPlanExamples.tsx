@@ -1,3 +1,4 @@
+import { PinnedPlanTrial } from "./PinnedPlanTrial";
 import { useState } from "react";
 import type { StarterExample } from "./StarterPicker.client";
 import plans from "./paperPlanExamples.json";
@@ -55,6 +56,7 @@ export function PaperPlanExamples({ editor, onPick }: {
           : <p>After validation, choose Forward paper account. Supply the data yourself, including every new
             observation needed to exit. To return, reopen the same revision in the Library and read its account.</p>}
       </div>
+      <PinnedPlanTrial key={choice} plan={choice} />
       <p className="kbot-strategy-editor__hint">Illustrative settings for paper only. Starting a draft makes no trades.</p>
       {replacing === editor ? <>
         <p role="alert">Replace the editor with {plan.label}? Unsaved edits will be lost. Saved versions stay in the Library.</p>
