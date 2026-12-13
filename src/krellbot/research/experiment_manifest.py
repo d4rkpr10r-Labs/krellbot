@@ -7,6 +7,7 @@ import itertools
 import json
 import sys
 from decimal import Decimal
+from pathlib import Path
 
 from jsonschema import Draft202012Validator, validators
 
@@ -16,10 +17,23 @@ from krellbot.pack.event_contract import check_event, run_from_pack
 from krellbot.pack.formats import pack_format
 
 FORMAT = "krellbot.experiment.v1"
-# Release input pinned for packaged builds, which need not ship the repository's uv.lock.
-UV_LOCK_SHA256 = "255d52155cd6a8acc630e198acc6371004cdf2df2e8c4a2c0a94cb837dcd949a"
 MAX_BYTES = 64 * 1024 * 1024
 MAX_STEPS = 100_000
+
+
+def dependency_digest(module: Path = Path(__file__)) -> str:
+    """Hash the lock shipped with this build, or the editable project's checked-out lock."""
+    directory = module.resolve().parent
+    lock = directory / "uv.lock"
+    if directory.parent.parent.name == "src" and not lock.is_file():
+        lock = directory.parent.parent.parent / "uv.lock"
+    try:
+        data = lock.read_bytes()
+    except OSError:
+        raise ValueError("Experiment dependency lock unavailable.") from None
+    if not data:
+        raise ValueError("Empty experiment dependency lock.")
+    return hashlib.sha256(data.replace(b"\r\n", b"\n")).hexdigest()
 
 
 def _object(**properties):
@@ -201,7 +215,7 @@ def engine_identity():
     return {
         "version": __version__,
         "python": f"{sys.version_info.major}.{sys.version_info.minor}",
-        "uv_lock_sha256": UV_LOCK_SHA256,
+        "uv_lock_sha256": dependency_digest(),
     }
 
 
