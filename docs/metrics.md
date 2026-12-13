@@ -422,6 +422,13 @@ simulated backtest, never market performance.
   to use the setup costs. Each completed trial updates a bounded
   checkpoint. A full fold save absorbs those checkpoints. A restart
   reads recorded trials and leaves an interrupted job stopped.
+- **Trial workers.** For an expanded walk-forward, configure two to four
+  workers as described below. They can score independent trials within
+  each fold. The parent records results in declaration order and scores
+  the chosen variant alone. Declaring holdout bounds requires serial
+  scoring. An existing lock still applies to every trial. After a cancel
+  or timeout, already dispatched work can finish but uncommitted results
+  beyond the stop point are discarded.
 - **The locked holdout.** No fold may touch it. A request with a fold window
   over the strategy's locked holdout, or over the holdout bounds it
   declares, is refused before any job exists (`holdout_overlap`), and so are

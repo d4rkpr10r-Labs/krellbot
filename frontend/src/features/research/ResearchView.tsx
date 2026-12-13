@@ -5847,6 +5847,8 @@ function WalkForwardPanel({
               <input className="kbot-research__input" value={pairs} onChange={(e) => setPairs(e.target.value)}
                 placeholder="10/5, 10/10, 20/5, 20/10" />
             </label>
+            <p>Up to four research workers can score trials together. Results always use the declared order.
+              Declaring a holdout here uses one worker to protect the lock.</p>
             <p>Leave blank for the setup costs. Enter up to nine distinct pairs to replace them.
               For example, 64 declared variants with four pairs produce 256 trials per fold.</p>
           </>
