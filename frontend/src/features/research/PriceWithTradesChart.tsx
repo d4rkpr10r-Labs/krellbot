@@ -160,7 +160,7 @@ export function readTradeMarkers(
       continue;
     }
     const point = series[index];
-    const key = `${point.barTs}:${side}:trace`;
+    const key = `${point.index}:${side}:trace`;
     if (seen.has(key)) {
       continue;
     }
@@ -360,7 +360,7 @@ function markerBatches(
   const groups = new Map<string, ChartMarker[]>();
   for (const marker of markers) {
     const shared = marker.source === "fills" ? marker.leg.is_stop
-      : marker.source === "receipt.trades" && signalBars.has(marker.barTs);
+      : marker.source === "receipt.trades" && signalBars.has(marker.index);
     const key = `${Math.floor(xAt(marker.index) / 4)}:${marker.side}:${marker.source}:${shared}`;
     const batch = groups.get(key);
     if (batch) batch.push(marker);
@@ -413,7 +413,7 @@ function PriceWithTradesSvg({
   const exits = markers.filter((marker) => marker.source === "trace.target" && marker.side === "sell").length;
   const fills = markers.filter(m => m.source === "fills").length;
   const receipts = markers.length - entries - exits - fills;
-  const signalBars = new Set(markers.filter(m => m.source === "trace.target").map(m => m.barTs));
+  const signalBars = new Set(markers.filter(m => m.source === "trace.target").map(m => m.index));
   const count = (n: number, label: string) => n + " " + label + (n === 1 ? "" : "s");
   const description = [
     "Price and signals", count(series.length, "bar"), count(entries, "entry signal"),
@@ -471,7 +471,7 @@ function PriceWithTradesSvg({
         const title = batch.length === 1 || marker.source !== "fills" ? titleFor(marker)
           : batch.length + " simulated fills · choose a bar below";
         const filled = marker.source === "fills";
-        const shared = marker.source === "receipt.trades" && signalBars.has(marker.barTs);
+        const shared = marker.source === "receipt.trades" && signalBars.has(marker.index);
         const open = (row: ChartMarker) => onSelectBar?.(row.barTs, row.index);
         function click(event: MouseEvent<SVGPathElement>) {
           if (batch.length === 1) return open(marker);

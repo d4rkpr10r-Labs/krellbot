@@ -501,7 +501,7 @@ function readBarTs(bar: TraceBar, index: number): string {
   if (typeof bar.bar_ts === "string") {
     return bar.bar_ts;
   }
-  return String(index);
+  return "Bar " + index + " · time unavailable";
 }
 
 function readBarClose(bar: TraceBar): string {

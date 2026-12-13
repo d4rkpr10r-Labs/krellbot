@@ -88,3 +88,23 @@ it("never treats the fallback x index as an execution timestamp", () => {
   render(<PriceWithTradesChart series={series} markers={[]} fills={fills} />);
   expect(screen.queryByTestId("research-price-fill-buy")).toBeNull();
 });
+
+it("keeps an undated decision separate from the same numeric timestamp", async () => {
+  const client: ResearchClient = {
+    submitRun: vi.fn(), getJob: vi.fn(), cancelJob: vi.fn(), getResultDownload: vi.fn(),
+    getResult: async () => ({
+      legacy_receipt: {},
+      trace: [
+        { bar_ts: 1, input: { close: 40 }, target: { reason: "entry" } },
+        { input: { close: 77 }, target: { reason: "entry" } },
+      ],
+    }),
+  };
+  render(<ResearchView client={client} openedJob={{ id: "mixed" }} />);
+  const markers = await screen.findAllByTestId("research-price-trade-marker-buy");
+  expect(markers.length).toBe(2);
+  fireEvent.click(markers[1]);
+  expect(screen.getByTestId("research-bar-detail").textContent).toContain("close: 77");
+  const scroll = screen.getByTestId("research-trace-scroll");
+  expect(within(scroll).getAllByRole("button", { pressed: true })).toHaveLength(1);
+});
