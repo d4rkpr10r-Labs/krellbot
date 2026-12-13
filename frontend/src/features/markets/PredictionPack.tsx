@@ -65,6 +65,8 @@ export function ImportPredictionPack({ provider, market, canArm, arm }: {
     <label>Strategy pack JSON<input type="file" accept=".json,application/json" disabled={busy} onChange={event => {
       const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) void load(file);
     }} /></label>
+    {pack && <EventSummary provider={provider} market={market} probability={pack.forecast.probability_yes}
+        edge={pack.minimum_edge} risk={pack.risk} canArm={canArm} />}
     {pack && <>
       <h3>{pack.id}</h3>
       <p>{PROVIDERS[provider]} · {market} · Best edge across YES and NO</p>
@@ -77,8 +79,6 @@ export function ImportPredictionPack({ provider, market, canArm, arm }: {
           ["Capital per run", pack.risk.per_run_capital], ["Maximum loss", pack.risk.max_loss],
         ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       </dl>
-      <EventSummary provider={provider} market={market} probability={pack.forecast.probability_yes}
-        edge={pack.minimum_edge} risk={pack.risk} canArm={canArm} />
       <button type="button" className="market-arm--primary" disabled={busy || !canArm} onClick={() => void start()}>{busy ? "Starting…" : "Start paper run from pack"}</button>
     </>}
     {error && <p role="alert">{error}</p>}
