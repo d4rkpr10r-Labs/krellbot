@@ -3,7 +3,11 @@
 from __future__ import annotations
 
 EVENT_ARM_REFUSAL = "this pack trades prediction markets; start it from Markets"
-PLAN_ARM_REFUSAL = "Spot plan 1.1 supports inspection only. The single-order engine cannot execute its orders."
+PLAN_ARM_REFUSAL = (
+    "The single-order engine cannot use a spot plan 1.1 directly. "
+    "Validate in Strategies to see supported actions. Recurring plans can use scheduled paper. "
+    "Grid, basket and margin plans can use forward paper or replay. Other combinations are for inspection only."
+)
 JOINT_ARM_REFUSAL = "This joint pack supports isolated paper replay only. Use krellbot joint."
 UNKNOWN_REFUSAL = "unsupported pack format"
 

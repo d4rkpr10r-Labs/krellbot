@@ -12,6 +12,16 @@ When a new start would replace a running revision, keyboard focus moves
 to the comparison heading as the question opens. Review the changes
 before confirming or cancel to leave the current run alone.
 
+## Choose a paper account
+
+Scheduled spot strategies in Run use a shared venue wallet. For grid, basket or
+margin plans, open the validated revision in Strategies and choose
+[Forward paper account](forward-paper.md). For maker quotes, select a venue and pair
+under Run → Spot order books → Record watched pairs and open **Forward quotes**.
+These accounts use separate simulated balances. They require a manual check for each
+observation, including while closing. The Paper risk dashboard reports holdings,
+marks and loss policy by pool. Replay starts a separate simulation.
+
 ## Check a paper market
 
 The Run picker uses the same coverage list as the local paper service.
