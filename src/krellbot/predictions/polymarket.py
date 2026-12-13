@@ -168,9 +168,11 @@ def _summary(row: dict) -> dict:
     if not title.strip():
         raise PolymarketDataError("Polymarket: missing question")
     end = row.get("endDate")
+    category = row.get("category")
     return {
         **_identity(row),
         "title": title,
+        **({"category": category} if isinstance(category, str) and 0 < len(category) <= 128 else {}),
         "status": lifecycle_from_polymarket(_signal(row)),
         "close_time": None if end is None else _date(end).isoformat().replace("+00:00", "Z"),
     }

@@ -2,7 +2,31 @@
 
 Choose **Browse markets** on the welcome screen, **Browse prediction markets** in Workspace, or **Prediction markets** in the header. You can also use **More → Markets** or search for either provider with Ctrl+K (⌘K on Mac). No crypto strategy or exchange key is needed.
 
-Choose **Kalshi** or **Polymarket**, open a contract, and inspect its question, resolution rules, close time and YES/NO quotes. Search filters the page you have loaded. Use the page controls to fetch more markets. The URL identifies both the provider and market, so a saved link reopens that contract.
+Choose **Kalshi** or **Polymarket**, open a contract, and inspect its question, resolution rules, close time and YES/NO quotes. The URL identifies both the provider and market, so a saved link reopens that contract.
+
+## Search across pages
+
+Type a question fragment, outcome, group or ID to preview the loaded page.
+Choose a category, series or event where available. You can also limit the
+list to contracts closing within an hour, a day or a week. Press Enter
+or choose **Search across pages** to apply the filters from the start
+of the selected provider's list. **Next page** continues that search.
+**Clear filters** leaves search. Each provider keeps its own filters when
+you open a contract and return.
+
+Each request searches up to eight provider pages and returns up to 20
+matches in the workstation. The status shows how many contracts and pages
+were checked. Missing close times are excluded from time filters and
+counted separately. Results cover only the fields in public list data.
+For example, Kalshi may supply the YES outcome and event ticker without
+the full question. Opening a contract still fetches its details and book.
+The list can change while you page. A busy provider can leave a partial,
+dated list on screen while the workstation retries.
+
+The authenticated list endpoint accepts `q` (case-insensitive substring),
+`group` (case-insensitive exact match) and `closes` (`1h`, `24h` or `7d`).
+The local server applies the filters. Providers receive only ordinary
+public list requests. [Search bounds and evidence](adr/0401-market-search.md)
 
 ## Read the book
 
@@ -115,6 +139,10 @@ The workstation reads the current archive cutoffs before each request. For trade
 
 A completed response means the available pages were exhausted. A period with no returned prints or bars does not establish provider coverage or inactivity. The export contains neither historical book depth nor queue position. Simulated prediction fills require recorded book observations.
 
+### Save contracts across pages
+
+Choose **Watch** beside a Kalshi or Polymarket search result. **Open watchlist** brings back both providers after a restart. The two counts describe the saved contracts in this workstation home. A title and save time are bookmarks only. Select the contract to check its current rules, quote time and available depth. A missing book remains unknown. **Remove** forgets the bookmark without stopping or changing a paper run.
+
 ### Entry freeze
 
 A workstation freeze blocks arming, resuming and buying on Kalshi and Polymarket.
@@ -123,6 +151,12 @@ resume attempt. Checks can still read resolutions and settle existing positions.
 A signal saved before a freeze is invalid even after release and restart. A check
 that loses the race after reserving cash cancels the order and releases the
 reservation without filling it. Fills committed earlier stand.
+
+### Capture watched observations
+
+From an authenticated workstation session, POST a JSON object such as `{"kalshi":5,"polymarket":5}` to `/api/v1/prediction-watchlist/capture` with the session CSRF header. This makes a single pass over due contracts, even during an entry freeze. Omit a provider or set its budget to zero to leave it untouched. Each provider accepts up to ten **capture attempts** per pass. An attempt can require several public requests for terms, fees and depth. A failed read spends an attempt.
+
+GET the same route to see each contract’s latest sequence, capture time, gap, rule digest, close and next due time. An empty history is unknown. A pass prioritizes the oldest due time and breaks ties by earlier close. The next observation is due after 15 seconds. The remaining count is due work beyond the budget. A gap is a missing observation. Never treat it as evidence of a fill or an unchanged book. The home-local archive is separate from paper orders. Reopening the workstation resumes the same sequence.
 
 ## Compare and export replay evidence
 
@@ -200,3 +234,39 @@ Add `"rerun_index":1` inside `comparison` to rebuild the first two checks
 in an isolated temporary account and return only index 1 and its balance.
 The entire recording and scenario are validated before simulation. The
 engine sees only one observation at a time and stops at that index.
+
+### Run continuous observation
+
+Start `python -m krellbot.application.observation_scheduler --kalshi-reads 10 --polymarket-reads 10` in the intended workstation home. Use `--once` for one pass or press Ctrl+C to stop the foreground worker. No automatic installation occurs. Running the worker checks existing armed paper runs, including simulated entries if permitted. Freeze new entries to keep observing without new purchases. It also checks paused or stopped positions awaiting settlement. Offline mode makes no public reads.
+
+Each pass tries two eligible runs and one due watch per provider, then waits one second. Limits apply independently to each provider’s public requests in a rolling second. Failures spend a slot. Repeated checks within a minute reuse the same trading key. The output lists checked runs, captures, gaps and due work still waiting. A zero count does not certify a current book. Manual reads and other processes can also consume provider capacity.
+
+### Check observation age and provider delays
+
+The worker’s `age` section counts watched markets, unknown books and the shortfall against the under-30-second target. Missing observations count toward the shortfall. A null p95 means that coverage is incomplete or the watchlist is empty. Age uses the older timestamp of the market and the book. After a rate limit, the worker waits for at least the provider’s retry delay. Repeated failures double the delay from one to 64 seconds. The pause survives restart. The next pass can still serve the other provider. A failed later book cannot justify a fill.
+
+### Stream and REST book evidence
+
+The capture adapter accepts full Kalshi order book snapshots, paired Polymarket token book events, Coinbase snapshots and Kraken v2 books. It falls back once to the existing REST read for disconnects, stale data, wrong instruments, unreadable messages and incremental updates. A failed REST read stays a failure. No old book fills a gap. Counters distinguish completed stream reads, REST attempts and fallbacks.
+
+Streams without a native book clock use local receipt time. Polymarket uses the older of its two native book times. These observations do not authorize any change to paper positions. An unknown, incomplete or tied transport comparison leaves REST selected.
+
+### Public book subscriptions
+
+The foreground observation worker accepts `--book-mode stream` for explicit, bounded full-book subscriptions. The usual spot and event budgets still apply. Each due watch gets its own subscription and closes after a complete snapshot. No delta is reused across checks. The worker reports cumulative successful stream reads, REST attempts and fallbacks under `transport`. Market identity, fees and contract metadata still come from the usual public reads. The offline setting suppresses all public subscriptions.
+
+A refusal, disconnect or invalid message falls back to REST within the remaining provider budget. If the budget is exhausted the sample stays missing. Kalshi may require authentication for the websocket handshake. This public mode sends no credentials and falls back on refusal. An observed receipt time cannot establish upstream network delay. Existing paper checks use the ordinary providers independently.
+
+An event subscription spends a public request slot before connection. A fallback read needs another available request. A spot budget counts due watches per venue, so a single watch can attempt one subscription and one REST request. It never retries a second time in the same pass.
+
+#### Optional Kalshi stream authentication
+
+The observation worker can use a separately provisioned market-data-only identity when the provider requires handshake authentication. Leave `KRELLBOT_KALSHI_BOOK_AUTH` unset for keyless operation. To opt in for streaming, the worker process must have the value `keyring` and access to the dedicated OS keyring service `krellbot:kalshi-book-read` with entries `id` (UUID) and `pem` (the RSA private key). Keep secret material out of pack files, shell arguments and environment values. Restrict the identity at the provider before enabling it. The application cannot infer or change account permissions.
+
+The subscription uses the fixed Kalshi market data socket only. Authentication is never sent to another venue, REST, an order endpoint or a proxy. A failed attempt uses the public fallback when budget remains. Disable the opt-in to return to keyless subscriptions. The ordinary public REST mode has no keyring requirement.
+
+### Alerts for watched markets
+
+Save the contract, then select **Watchlist unusual activity** for the desired chat destination in Operations. The foreground observation worker compares the latest two consecutive public YES midpoints. An absolute change of at least ten percentage points can raise an alert. A longer move in Discovery need not qualify. A manual scan of an unsaved market, an offline example, missing depth, a gap or changed terms cannot establish the comparison. After saving a watch again, collect two fresh books.
+
+The worker uses the existing opt-in notification settings. Each destination receives the occurrence at most once after successful delivery. Delivery attempts use the existing retry schedule. A busy sender leaves the alert available for the next pass. The local alert is visible for 24 hours. No additional market request or simulated order is needed.
