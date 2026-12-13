@@ -573,7 +573,12 @@ def _dispatch_place(
                 **({"order": scheduled} if scheduled is not None else {}),
             )
         elif kind == "exit":
-            captured[0] = venue_obj.place_exit(c, Decimal(str(payload["qty"])), pair=str(payload["pair"]))
+            captured[0] = venue_obj.place_exit(
+                c,
+                Decimal(str(payload["qty"])),
+                pair=str(payload["pair"]),
+                **({"order": scheduled} if scheduled is not None else {}),
+            )
         elif kind == "stop":
             captured[0] = venue_obj.place_stop(
                 c,
@@ -1274,6 +1279,40 @@ def tick(
                         else metadata_refusal or loss_refusal
                     ),
                 )
+                if ensure_stop_entry:
+                    order.stop_coid = ensure_stop_entry
+                elif owned and not order.stop_coid and resting is not None:
+                    # A prior arm may predate stop IDs in the installment receipt.
+                    known, _ = stop_fill_history(home, identity)
+                    order.stop_coid = next(
+                        (o.coid for o in snap_orders if o.pair == armed.pair and o.coid in known), ""
+                    )
+                current_stops = [
+                    (o.coid, o.side, o.qty) for o in snap_orders if o.pair == armed.pair and o.stop_price is not None
+                ]
+                if (
+                    not ensure_stop_entry
+                    and not order.protected_by(current_stops)
+                    and not (target.reason == "exit" and resting is None)
+                ):
+                    order.reason = "protection_mismatch"
+                    exits_held = True
+                elif order.ladder is not None:
+                    target = order.ladder.evaluate(
+                        order,
+                        schedule["execution"],
+                        latest,
+                        target,
+                        rules,
+                        (Decimal(str(latest.close)) * (10000 - SLIPPAGE_BPS) / 10000).quantize(
+                            Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
+                        )
+                        if rules is not None and owned
+                        else None,
+                    )
+            stop_to_raise = None if order and order.reason == "protection_mismatch" else target.stop_price
+            if order and order.ladder and order.ladder.trailing_price and target.reason == "flat":
+                stop_to_raise = order.ladder.trailing_price
             entry_ready = (
                 not blocked
                 and not entries_suppressed
@@ -1429,7 +1468,12 @@ def tick(
             elif target.reason == "exit" and owned > Decimal(0) and not exits_held and not repair_exited:
                 # What the exit sells, and whether it may sell at all.
                 exit_sell: Decimal | None = owned
-                if _tells_own_stops(venue_obj):
+                scaled = order.ladder if order is not None and order.ladder and order.ladder.sell else None
+                if scaled:
+                    # The paper venue atomically resizes the stop with the
+                    # sale. Cancelling first would expose the unsold units.
+                    exit_sell = scaled.sell
+                elif _tells_own_stops(venue_obj):
                     # A live venue: cancel only this arm's stops, and sell only
                     # once the venue shows none of them open. Otherwise the
                     # exit is held: the stop still protects the position, and
@@ -1553,6 +1597,7 @@ def tick(
                     try:
                         exit_state, _exit_ref = _dispatch_place(
                             home=home,
+                            scheduled=order if scaled else None,
                             mode=armed.mode,
                             venue=venue,
                             identity=_intent_identity(armed, bar_ts),
@@ -1587,9 +1632,8 @@ def tick(
                     if exit_tracked:
                         obligations_view = kb_obligations.read_obligations(home)
             elif (
-                target.long
-                and owned > Decimal(0)
-                and target.stop_price is not None
+                owned > Decimal(0)
+                and stop_to_raise is not None
                 and not repair_exited
                 and not stops_unexplained
                 and not attribution_held
@@ -1601,9 +1645,9 @@ def tick(
                     # pair rests below the target: the first stop listed may be
                     # the person's own, higher or lower than the arm's.
                     cur_stop = _lowest_sell_stop(snap_orders, armed.pair)
-                if cur_stop is None or target.stop_price > cur_stop:
+                if cur_stop is None or stop_to_raise > cur_stop:
                     try:
-                        _raise_arm_stop(venue_obj, home, identity, armed.pair, target.stop_price)
+                        _raise_arm_stop(venue_obj, home, identity, armed.pair, stop_to_raise)
                     except (RuntimeError, ValueError):
                         pass
 

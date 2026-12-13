@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from decimal import Decimal
 
 from krellbot.data.candles import TF_MS
+from krellbot.execution.ladder import Ladder, progress
 
 
 @dataclass
@@ -21,6 +22,8 @@ class Installment:
     allocated: Decimal
     budget: Decimal
     reason: str
+    ladder: Ladder | None = None
+    stop_coid: str = ""
     coid: str = ""
     debit: Decimal = Decimal(0)
 
@@ -28,13 +31,21 @@ class Installment:
     def ready(self) -> bool:
         return self.reason == "due"
 
+    def protected_by(self, stops: list[tuple[str, str, Decimal]]) -> bool:
+        """Only the arm's exact resting sell may cover its inventory."""
+        if not self.owned:
+            return not stops
+        return bool(self.stop_coid) and stops == [(self.stop_coid, "sell", self.owned)]
+
     def finish(self, refusal: str | None) -> dict:
         if self.ready:
             self.reason = refusal or "not_filled"
         outcome = {"filled": "filled", "not_due": "waiting"}.get(self.reason, "skipped")
         return {
+            **({"ladder": self.ladder.receipt()} if self.ladder else {}),
             "version": 1,
             "arm_id": self.arm_id,
+            "stop_coid": self.stop_coid,
             "anchor_ms": self.anchor,
             "bar_ms": self.bar_ts,
             "period_ms": self.step_ms,
@@ -61,6 +72,8 @@ def previous_installment(wallet: dict, records: list[dict], arm_id: str) -> dict
         if slot["bar_ms"] > previous.get("bar_ms", -1):
             previous.setdefault("anchor_ms", slot["anchor_ms"])
             previous["bar_ms"] = slot["bar_ms"]
+            if "ladder" in previous and "ladder" in slot:
+                previous["ladder"] = {**previous["ladder"], "peak": slot["ladder"]["peak"]}
         break
     return previous
 
@@ -73,7 +86,11 @@ def installment(armed, pack: dict, prior: dict, *, bar_ts: int, owned: Decimal, 
     missed = max(0, (bar_ts - 1 - anchor) // period - (last - anchor) // period)
     cap = min(Decimal(schedule["cap_quote"]), Decimal(armed.starting_cash or 0) * armed.cap / 100)
     allocated = Decimal(prior.get("allocated", "0"))
-    budget = min(Decimal(schedule["installment_quote"]), max(Decimal(0), cap - allocated))
+    ladder = progress(pack["execution"], prior, owned)
+    amount = Decimal(schedule["installment_quote"])
+    if ladder:
+        amount = amount * pack["execution"]["entries"][ladder.level]["weight_bps"] / 10000
+    budget = min(amount, max(Decimal(0), cap - allocated))
     if bar_ts <= last:
         reason = "already_processed"
     elif (bar_ts - anchor) % period:
@@ -84,4 +101,18 @@ def installment(armed, pack: dict, prior: dict, *, bar_ts: int, owned: Decimal, 
         reason = "cap_reached"
     else:
         reason = "due"
-    return Installment(armed.arm_id, armed.pair, owned, anchor, bar_ts, period, missed, cap, allocated, budget, reason)
+    return Installment(
+        armed.arm_id,
+        armed.pair,
+        owned,
+        anchor,
+        bar_ts,
+        period,
+        missed,
+        cap,
+        allocated,
+        budget,
+        reason,
+        ladder,
+        prior.get("stop_coid", "") if owned else "",
+    )
