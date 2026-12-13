@@ -39,3 +39,22 @@ it("distinguishes signals from dated receipt rows in text and in the chart", () 
   expect(screen.getAllByTestId("research-price-trade-marker-buy").map((node) => node.textContent))
     .toEqual(["Entry signal", "Buy receipt at bar close · fill price unknown"]);
 });
+
+it("keeps a dated receipt visible around a same-side signal at the same bar", () => {
+  const trace = ["entry", "exit"].map((reason, index) => ({
+    bar_ts: 1000 + index, input: { close: 10 }, target: { reason },
+  }));
+  const markers = readTradeMarkers({ trades: [
+    { side: "buy", bar_ts: 1000 }, { side: "sell", ts_ms: 1001 }, { side: "sell" },
+  ] }, trace);
+  render(<PriceWithTradesChart series={readPriceSeries(trace)} markers={markers} />);
+  expect(screen.getByRole("img").getAttribute("aria-label")).toContain("1 entry signal, 1 exit signal, 2 receipt markers");
+  for (const side of ["buy", "sell"]) {
+    const [signal, receipt] = screen.getAllByTestId("research-price-trade-marker-" + side);
+    expect(signal.textContent).toContain("signal");
+    expect(receipt.textContent).toContain("receipt at bar close · fill price unknown");
+    expect(receipt.getAttribute("data-bar-ts")).toBe(signal.getAttribute("data-bar-ts"));
+    expect(receipt.getAttribute("data-shared")).toBe("true");
+    expect(receipt.getAttribute("d")).not.toEqual(signal.getAttribute("d"));
+  }
+});

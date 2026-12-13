@@ -194,7 +194,7 @@ export function readTradeMarkers(
         continue;
       }
       const key = `${point.barTs}:${side}:receipt`;
-      if (seen.has(key) || seen.has(`${point.barTs}:${side}:trace`)) {
+      if (seen.has(key)) {
         continue;
       }
       seen.add(key);
@@ -242,7 +242,7 @@ export function PriceWithTradesChart({
         <p className="kbot-research__price-trades-source">
           Triangles show entry and exit signals. A signal can occur without a fill.
           {markers.some((marker) => marker.source === "receipt.trades")
-            ? " Diamonds show receipt rows at the bar close. Fill prices are unknown here."
+            ? " Diamonds show receipt rows at the bar close. A hollow diamond surrounds a signal at the same time. Fill prices are unknown here."
             : null}
         </p>
         <p className="kbot-research__price-trades-source">
@@ -298,6 +298,7 @@ function PriceWithTradesSvg({
   const entries = markers.filter((marker) => marker.source === "trace.target" && marker.side === "buy").length;
   const exits = markers.filter((marker) => marker.source === "trace.target" && marker.side === "sell").length;
   const receipts = markers.length - entries - exits;
+  const signalBars = new Set(markers.filter(m => m.source === "trace.target").map(m => m.barTs));
   const count = (n: number, label: string) => n + " " + label + (n === 1 ? "" : "s");
   const description = [
     "Price and signals", count(series.length, "bar"), count(entries, "entry signal"),
@@ -356,7 +357,11 @@ function PriceWithTradesSvg({
         const title = signal
           ? (isBuy ? "Entry signal" : "Exit signal")
           : (isBuy ? "Buy" : "Sell") + " receipt at bar close · fill price unknown";
-        const path = !signal
+        // A hollow diamond surrounds the signal at their shared close.
+        const shared = !signal && signalBars.has(marker.barTs);
+        const path = shared
+          ? `M ${x} ${y - 11} l 10 11 -10 11 -10 -11 Z`
+          : !signal
           ? `M ${x} ${y - 6} l 5 6 -5 6 -5 -6 Z`
           : isBuy
           ? `M ${x.toFixed(2)} ${(y - 6).toFixed(2)} L ${(x + 5).toFixed(2)} ${(y + 4).toFixed(2)} L ${(x - 5).toFixed(2)} ${(y + 4).toFixed(2)} Z`
@@ -372,6 +377,7 @@ function PriceWithTradesSvg({
             data-testid={`research-price-trade-marker-${marker.side}`}
             data-side={marker.side}
             data-bar-ts={String(marker.barTs)}
+            data-shared={shared ? "true" : undefined}
             d={path}
           >
             <title>{title}</title>

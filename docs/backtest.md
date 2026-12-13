@@ -7,7 +7,8 @@ sent. No network is touched.
 
 In Research, triangles mark entry and exit signals at the bar close. A
 signal can occur without a fill. If a receipt includes dated trade rows,
-diamonds mark their bars at the closing price. Check the fill details for
+diamonds mark their bars at the closing price. A hollow diamond surrounds
+a signal on the same bar. Both count in the chart summary. Check the fill details for
 simulated execution prices.
 
 ## CLI
