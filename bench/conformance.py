@@ -35,8 +35,12 @@ def compare(native, independent):
         state = "incomplete"
     elif any(row["workload_sha256"] != WORKLOAD_SHA256 for row in (native, independent)):
         state = "different_workload"
+    elif differences:
+        state = "divergent"
     else:
-        state = "divergent" if differences else "conformant"
+        pinned = json.loads((FIXTURES / "reference.json").read_bytes())
+        differences = [key for key in domain if native[key] != pinned.get(key)]
+        state = "reference_drift" if differences else "conformant"
     return {
         "format": "krellbot.cross-engine.v1",
         "state": state,

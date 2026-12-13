@@ -78,3 +78,12 @@ def test_report_is_reproducible_with_an_isolated_standard_library():
     published = json.loads((FIXTURES / "conformance.json").read_bytes())
     assert result == published["independent"]
     assert published == report()
+
+
+@pytest.mark.parametrize("key", ["final_ledger_sha256", "fill_count"])
+def test_identical_drift_in_both_interpreters_still_fails_the_public_contract(key):
+    altered = report()["native"]
+    altered[key] = 9 if key == "fill_count" else "0" * 64
+    result = compare(altered, altered)
+    assert result["state"] == "reference_drift"
+    assert key in result["differences"]
