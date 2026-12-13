@@ -56,6 +56,35 @@ def check_execution(pack: dict) -> list[dict]:
 
     if "limit_model" in plan and not any(row["order_type"] == "limit" for row in plan["entries"]):
         reject("execution.limit_model", "include at least one limit entry")
+    if "basket" in plan:
+        mode, markets, risk = pack.get("mode"), pack.get("markets"), pack.get("risk")
+        if (
+            not isinstance(mode, dict)
+            or mode.get("kind") != "rebalance"
+            or set(plan) != {"entries", "basket"}
+            or plan["entries"] != [{"order_type": "market", "time_in_force": "ioc", "weight_bps": 10000}]
+            or not isinstance(markets, list)
+            or not all(isinstance(row, dict) for row in markets)
+            or not any(row.get("pair") == plan["basket"]["signal_pair"] for row in markets)
+            or not isinstance(risk, dict)
+            or set(risk) != {"stop", "max_account_pct"}
+            or not isinstance(risk.get("stop"), dict)
+            or risk["stop"].get("type") != "pct"
+        ):
+            reject(
+                "execution.basket",
+                "use rebalance targets, a declared signal pair, one IOC market order and a percentage stop",
+            )
+        else:
+            if any(row.get("venue") != markets[0].get("venue") for row in markets):
+                reject("markets", "basket assets must share one venue")
+            targets = mode.get("targets")
+            if (
+                isinstance(targets, list)
+                and all(isinstance(t, dict) and isinstance(t.get("symbol"), str) for t in targets)
+                and len({t["symbol"] for t in targets}) != len(targets)
+            ):
+                reject("mode.targets", "use each basket symbol once")
     if "grid" in plan:
         entries = plan["entries"]
         sells = plan["grid"]["sell_limits"]

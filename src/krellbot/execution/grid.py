@@ -54,9 +54,9 @@ def _depth(book, expected_ms):
     return depth
 
 
-def _inputs(pack, tape, depth):
+def recording_inputs(pack, tape, depth):
     if not isinstance(tape, dict) or set(tape) != {"venue", "pair", "timeframe", "cash", "fee_bps", "frames"}:
-        raise ValueError("invalid grid recording")
+        raise ValueError("invalid spot recording")
     market = {"venue": tape["venue"], "pair": tape["pair"]}
     if market not in pack["markets"] or tape["timeframe"] != pack["timeframe"]:
         raise ValueError("recording market or timeframe mismatch")
@@ -153,7 +153,7 @@ def _replay(pack: dict, tape: dict) -> dict:
     plan = pack["execution"]
     grid = plan["grid"]
     depth = grid["model"] == "depth_constrained"
-    cash, fee_rate, bars = _inputs(pack, tape, depth)
+    cash, fee_rate, bars = recording_inputs(pack, tape, depth)
     capital = cash * int(pack["risk"]["max_account_pct"]) / 100
     targets = evaluate.run_series(signal_rules(pack), bars)
     levels = [
