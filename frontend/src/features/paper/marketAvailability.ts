@@ -1,18 +1,33 @@
+import expanded from "./expandedCoverage.json";
 import coverage from "./paperCoverage.json";
 
 // This offline copy is pinned to application.venue_capabilities.coverage()
 // by test_paper_capabilities. It contains no scheduler state or last checks.
-export type SpotCoverage = (typeof coverage.spot)[keyof typeof coverage.spot] & {
+export type SpotCoverage = Omit<(typeof coverage.spot)[keyof typeof coverage.spot], "fee_bps" | "instruments"> & {
+  fee_bps: number | null;
   instruments: Record<string, readonly string[]>;
 };
 
-const venues: Record<string, SpotCoverage> = coverage.spot;
+const venues: Record<string, SpotCoverage> = { ...coverage.spot, ...expanded };
+
+export const EXTRA_VENUES = ["hyperliquid", "hollaex"] as const;
+export type PublicVenue = typeof EXTRA_VENUES[number];
+export function publicVenue(venue: unknown): venue is PublicVenue {
+  return venue === "hyperliquid" || venue === "hollaex";
+}
+export function publicPair(venue: PublicVenue): string {
+  return Object.keys(expanded[venue].instruments)[0];
+}
 
 function venueCoverage(venue: string): SpotCoverage | undefined {
   return Object.hasOwn(venues, venue) ? venues[venue] : undefined;
 }
 
-export function paperPairOptions(venue: string): readonly string[] {
+export function paperPairOptions(venue: string, version: 1 | 2 = 1): readonly string[] {
+  if (version === 1) {
+    const original: Record<string, SpotCoverage> = coverage.spot;
+    return Object.hasOwn(original, venue) ? Object.keys(original[venue].instruments) : [];
+  }
   return Object.keys(venueCoverage(venue)?.instruments ?? {});
 }
 

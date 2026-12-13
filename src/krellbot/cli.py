@@ -855,7 +855,7 @@ def cmd_backtest(args):
 
 def usage():
     print(
-        "Usage: krellbot list | show <plan> | search <text> | setup <license-key> | setup-kraken <key-file> | keys add <venue> --file <path> | run <plan> | lint <pack.json> | margin <pack.json> <recording.json> | basket <pack.json> <recording.json> | grid <pack.json> <recording.json> | backtest <pack.json> [--venue kraken|coinbase] [--data csv] [--json] | data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF | arm <pack.json> --venue kraken|coinbase --mode paper|live [--paper-balance USD] | disarm --venue NAME --pair PAIR | stop --venue NAME --pair PAIR --price N | tick [--venue NAME] [--offline-candles csv] | status [--venue NAME] | journal --tail N | service install|uninstall|status [--dry-run] [--root PATH] | backup create --out PATH | backup restore --from PATH | doctor [--json] | workstation|ui [--port N] [--dist PATH] [--open] | community list | community install <id> | telemetry enable | telemetry disable | telemetry show | mcp",
+        "Usage: krellbot list | show <plan> | search <text> | setup <license-key> | setup-kraken <key-file> | keys add <venue> --file <path> | run <plan> | lint <pack.json> | tradingview-send | margin <pack.json> <recording.json> | basket <pack.json> <recording.json> | grid <pack.json> <recording.json> | backtest <pack.json> [--venue kraken|coinbase] [--data csv] [--json] | data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF | arm <pack.json> --venue kraken|coinbase --mode paper|live [--paper-balance USD] | disarm --venue NAME --pair PAIR | stop --venue NAME --pair PAIR --price N | tick [--venue NAME] [--offline-candles csv] | status [--venue NAME] | journal --tail N | service install|uninstall|status [--dry-run] [--root PATH] | backup create --out PATH | backup restore --from PATH | doctor [--json] | workstation|ui [--port N] [--dist PATH] [--open] | community list | community install <id> | telemetry enable | telemetry disable | telemetry show | mcp",
         file=sys.stderr,
     )
     return 2
@@ -1321,7 +1321,19 @@ def _ensure_paper_instrument_rules(home, armed_list, *, transport) -> None:
     by_venue: dict[str, list[str]] = {}
     for armed in paper:
         by_venue.setdefault(armed.venue, []).append(armed.pair)
+    from krellbot.data.expanded_spot import MARKETS, load, refresh
+
     for venue, pairs in by_venue.items():
+        if venue in MARKETS:
+            for pair in pairs:
+                try:
+                    load(home, venue, pair)
+                except ValueError:
+                    try:
+                        refresh(home, venue, pair)
+                    except (OSError, ValueError, RuntimeError):
+                        pass  # The rules provider emits the typed refusal.
+            continue
         ensure_instrument_rules(home, venue=venue, pairs=pairs, transport=transport)
 
 
@@ -2570,6 +2582,10 @@ def main(argv):
         return 0
     if len(argv) < 2 or argv[1] in {"-h", "--help", "help"}:
         return usage()
+    if argv[1] == "tradingview-send":
+        from krellbot.tradingview_sender import run
+
+        return run() if len(argv) == 2 else usage()
     if argv[1] in {"grid", "basket", "margin"}:
         if argv[1] == "margin":
             from krellbot.application.margin_replay import replay_margin as replay
