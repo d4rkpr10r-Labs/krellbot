@@ -2386,7 +2386,12 @@ def close_position(
         return ClosePositionResult(code="tick_running", mode=armed.mode)
     try:
         now = clock() if clock is not None else _now_seconds()
-        return _close_locked(home, venue, pair, open_venue=open_venue, now=now)
+        result = _close_locked(home, venue, pair, open_venue=open_venue, now=now)
+        if result.mode == "paper" and result.effect == "changed":
+            # The operator may never run another tick. Include the settled
+            # exit fee (or a stop that filled first) before returning.
+            live_gate.check_paper_loss(home)
+        return result
     finally:
         lock.release()
 
@@ -2683,6 +2688,12 @@ def _close_locked(
             "intent_refused": intent_refused,
         },
     )
+    if mode == "paper" and sold > 0:
+        # A managed lot may leave base dust behind. Price the residual
+        # from the close command's last closed candle, never the sale.
+        from krellbot.application import global_loss
+
+        global_loss.record_close(home, venue, pair, close_pack, candles[-1])
     # Journal first, then retire the refused intent, as the tick does.
     for refused_coid, refused_code in venue_refusals:
         try:
