@@ -88,3 +88,17 @@ within four SVG units. Each timestamp and triangle remains present at
 its original close. Within each dense column the color on top can change
 where triangles overlap. This bounds the number of elements touched during
 selection without changing the trace, the displayed line or the timer.
+
+## Repeated navigation through 100,000 bars
+
+Run `python -m bench.navigation /tmp/history.json` with the browser
+prerequisites above. Choose a fresh output path. This runs a normal NS20
+pair, checks its receipt against the control and visits 30 distinct offsets
+on the same warm result. The timer begins at the click command with the
+target already on screen. It ends when that button is pressed and the
+visible detail matches the timestamp and formatted CSV close. The report
+retains every duration, number of mounted buttons, environment and four
+evidence hashes. The command fails if nearest-rank p95 reaches 250 ms.
+This diagnostic has its own workload ID and does not replace the cold/warm
+comparison. [ADR 1106](../docs/adr/1106-large-history-lines.md) describes
+how dense price and equity lines preserve extrema and restore detail.

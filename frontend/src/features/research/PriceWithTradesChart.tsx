@@ -1,3 +1,4 @@
+import { envelopeIndices } from "./historyEnvelope";
 import { useMemo, useState, type JSX, type MouseEvent } from "react";
 import type { FillLeg } from "./client";
 import { axisDecimals, formatTick } from "../../components/format/decimalFormat";
@@ -324,6 +325,12 @@ export function PriceWithTradesChart({
         </p>
       ) : (
         <>
+          {shown.length > (CHART_WIDTH - PAD_LEFT - PAD_RIGHT) * 4 && (
+            <p className="kbot-research__price-trades-source">
+              Dense line shows the first, highest, lowest and last prices in each column.
+              Zoom in for individual closes. All signals remain available.
+            </p>
+          )}
           <div className="kbot-research__zoom">
             <label>Start bar
               <input type="range" min={0} max={endIndex} value={startIndex}
@@ -402,8 +409,8 @@ function PriceWithTradesSvg({
   const yAt = (value: number): number =>
     PAD_TOP + ((max - value) / range) * plotHeight;
 
-  const points = series
-    .map((point) => `${xAt(point.index).toFixed(2)},${yAt(point.close).toFixed(2)}`)
+  const points = envelopeIndices(series.length, plotWidth, index => series[index].close)
+    .map(index => `${xAt(series[index].index).toFixed(2)},${yAt(series[index].close).toFixed(2)}`)
     .join(" ");
 
   const yTicks = [max, (max + min) / 2, min];

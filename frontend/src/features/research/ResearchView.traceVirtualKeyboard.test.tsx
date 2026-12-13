@@ -102,3 +102,15 @@ describe("virtual trace logical keyboard navigation", () => {
     expect(screen.queryByTestId("research-bar-detail")).toBeNull();
   });
 });
+
+it("keeps a bounded virtual list and exposes the actual 100,000th bar in detail", async () => {
+  const scroll = await loadTrace(100_000);
+  within(scroll).getByRole("button", { name: "1000" }).focus();
+  key("End");
+  const last = await within(scroll).findByRole("button", { name: "100000000" });
+  expect(scroll.querySelectorAll("button").length).toBeLessThan(500);
+  fireEvent.click(last);
+  const detail = screen.getByTestId("research-bar-detail");
+  expect(detail.getAttribute("data-bar-ts")).toBe("100000000");
+  expect(detail.textContent).toContain("condition-99999");
+});
