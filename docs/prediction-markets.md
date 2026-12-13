@@ -292,6 +292,6 @@ Polymarket recordings keep separate copies of the contract and order-book identi
 
 ### Read foreground worker health
 
-Open **Operations → Paper run health** while the optional observation command is running. The hourly scheduler has its own capacity, last checks and estimates. A separate line identifies the last single pass or continuous worker pass, its configured read budgets and any offline or failed result. A completed pass counts runs checked, captures, gaps and due work still waiting. The watched book age and under-30-second shortfall describe the evidence at that pass. Incomplete coverage leaves p95 unknown.
+Open **Operations → Paper run health** while the optional observation command is running. The hourly scheduler has its own capacity, last checks and estimates. A separate line identifies the last single pass or continuous worker pass, its configured read budgets and any offline or failed result. A completed pass counts runs checked, captures, gaps and due work still waiting. The watched book age and under-30-second shortfall describe the evidence at that pass. Incomplete coverage leaves p95 unknown. If every watched book has an observation, the report checks the nearest-rank p95 against the number outside the target.
 
 This report cannot establish whether the process is still running. It becomes stale after 30 seconds. Missing or invalid reports, including a time ahead of the workstation clock, show unknown. Opening Operations neither launches the worker nor refreshes its report.
