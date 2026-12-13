@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type JSX } from "react";
 import "./Editor.signal.css";
 import "./Editor.saveKeyboard.signal.css";
+import { PlanBehavior } from "./PlanBehavior";
 import { GridReplay } from "./GridReplay";
 import { EditorCsvExport } from "./EditorCsvExport";
 import { summarizeDraftState } from "./draftStateLabel";
@@ -982,19 +983,25 @@ export function Editor({
             <div className="kbot-strategy-editor__group-body">
               <p className="kbot-strategy-editor__hint">
                 {replayKind === "margin"
-                  ? "Review isolated margin, carrying costs and liquidation using recorded marks."
+                  ? "Margin replay only. Review isolated margin, carrying costs and liquidation using recorded marks."
                   : replayKind === "basket"
-                  ? "Compare the target weights to the allocation in a shared simulated wallet."
+                  ? "Basket replay only. Compare the target weights to the allocation in a shared simulated wallet."
                   : replayKind === "grid"
-                  ? "Replay this saved grid against closed bars or a recorded book."
+                  ? "Grid replay only. Replay this saved grid against closed bars or a recorded book."
+                  : planOnly && lastSummary?.state === "validated" && !editedSinceSave
+                  ? "Spot plan 1.1. Inspection only. This combination cannot start scheduled paper orders or run a replay."
                   : planOnly
                   ? "Spot plan 1.1. Validate to check whether the paper engine supports every instruction."
                   : isPlan && canOpenInRun
-                  ? "Recurring paper buys can add to a position. Entry weights split each cycle. Take-profit sales keep the remaining units protected. See Operations for each fill or skip. Backtesting is unavailable for this plan."
+                  ? "Recurring paper buys can add to a position. See Operations for each fill or skip. Backtesting is unavailable for this plan."
                   : canOpenInRun
                   ? "Choose a market and simulated balance in Run. Review both before you start."
                   : "Needs a validated revision"}
               </p>
+              {replayKind && <p className="kbot-strategy-editor__hint">
+                This recording uses an isolated wallet and does not start a scheduled run.
+              </p>}
+              {isPlan && canOpenInRun && !editedSinceSave && <PlanBehavior execution={execution} />}
               {canOpenInRun && timing?.limit_model === "close_confirmed_v1" && (
                 <p className="kbot-strategy-editor__hint">
                   Limits check closed bars and the simulated fill price. Pausing or freezing entries cancels waiting orders on the next tick.

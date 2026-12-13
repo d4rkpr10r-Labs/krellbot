@@ -193,18 +193,42 @@ def print_pack(pack, paid):
 def _print_dsl_pack(pack):
     """Print a DSL pack summary for `list`/`show`. Label is sanitize.text'd."""
     label = kb_sanitize.text(pack.get("label") or pack.get("id") or "pack")
-    print(label)
+    if pack.get("schema_version") == 1 and pack.get("mode"):
+        from krellbot.packs.mode_packs import list_mode_catalogue_rows
+
+        builtin = next((row for row in list_mode_catalogue_rows() if row["pack"] == pack), None)
+        if builtin:
+            print(builtin["label"])
+            print(f"  Stored label {label}. One position per market.")
+        else:
+            print(label)
+    else:
+        print(label)
     if pack.get("schema_version") == 1.1:
         from krellbot.pack.spot_plan import recurring_plan
 
-        if "margin" in pack.get("execution", {}):
+        if kb_pack_lint.check_document(pack):
+            print("  Invalid execution plan. Cannot run. Check the file with krellbot lint.")
+        elif "margin" in pack.get("execution", {}):
             print("  Isolated paper replay. Use krellbot margin with contract terms, marks and rates.")
         elif "basket" in pack.get("execution", {}):
             print("  Shared-wallet paper replay. Use krellbot basket with a local recording. No orders are armed.")
         elif "grid" in pack.get("execution", {}):
             print("  Spot grid replay only. Use krellbot grid with a local recording. No orders are armed.")
         elif recurring_plan(pack):
-            print("  Spot execution plan 1.1. Recurring paper buys. See Operations for installment receipts.")
+            execution = pack["execution"]
+            budget = execution["budget_schedule"]
+            count = int(budget["every_bars"])
+            cadence = "every bar" if count == 1 else f"every {count} bars"
+            print(f"  Spot execution plan 1.1. Recurring paper buys {cadence}.")
+            print(
+                f"  Cycle {budget['installment_quote']} quote units. Total cap {budget['cap_quote']} before account limits."
+            )
+            if execution.get("take_profits"):
+                print(f"  Take-profit targets {len(execution['take_profits'])}.")
+            if execution.get("trailing_stop_bps"):
+                print(f"  Trailing stop {execution['trailing_stop_bps']} basis points.")
+            print("  See Operations for installment receipts.")
         else:
             print("  Spot execution plan 1.1. Inspection only. Cannot arm or backtest.")
     timeframe = pack.get("timeframe") or "?"

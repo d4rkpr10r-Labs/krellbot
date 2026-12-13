@@ -1,12 +1,23 @@
 # Trading-mode packs
 
-Built-in trading modes (DCA, grid, rebalance) are **ordinary schema_version 1
-DSL packs** plus a small optional `mode` object. They reuse validate-before-arm,
-Research pins, receipts, and paper — not a parallel engine. Modes do not invent
-live market performance; Research/fixture results stay labelled as backtest or
-pinned data.
+Start with the action you need. The three Studio examples are ordinary
+v1 spot packs. Their saved mode names and parameters describe teaching
+examples. Orders use the entry, exit and risk instructions.
 
-See also: [Pack format](pack-format.md).
+| Goal | What to validate in Strategies | Where it runs |
+| --- | --- | --- |
+| Buy once while flat | Original v1 rules | Run or a historical backtest |
+| Recurring buys | 1.1 `execution.budget_schedule` and entry weights | Scheduled paper in Run |
+| Scaled profit sales | A recurring plan with `take_profits` | Scheduled paper in Run |
+| Trailing stop | A recurring plan with `trailing_stop_bps` | Scheduled paper in Run |
+| [Grid](grid-replay.md) | 1.1 limits with `execution.grid` | Isolated replay in Strategies |
+| [Basket rebalance](basket-replay.md) | 1.1 targets and `execution.basket` | Isolated replay in Strategies |
+| Short or perpetual | 1.1 `execution.margin`, terms, marks and rates | Isolated replay in Strategies |
+
+A valid document may support inspection only. Read the saved revision's
+execution summary after validation. Replay needs a recording and starts
+no scheduler. Budget, ladder and exit changes require a new validation.
+See [Pack format](pack-format.md).
 
 ## Names in Studio
 
@@ -186,8 +197,7 @@ Requires:
 - `mode.targets`: 1–8 `{ "symbol": "...", "weight_pct": N }` rows
 - `mode.threshold_pct`: drift band (exclusive of 0, ≤ 100)
 
-Target weights must sum to 100 (±0.01). The pack validator checks thresholds and targets. The built-in execution rule uses the moving average; strategy-owned versus external inventory separation is
-unchanged. Entry/exit still express when a rebalance decision is eligible.
+Target weights must sum to 100 (±0.01). The pack validator checks thresholds and targets. The built-in moving average switch trades one pair. Target-weight orders require the separate basket execution plan.
 
 ```json
 "mode": {
