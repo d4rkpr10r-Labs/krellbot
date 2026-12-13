@@ -22,9 +22,9 @@ def _digest(value: object) -> str:
     return hashlib.sha256(_encode(value)).hexdigest()
 
 
-def stop_variant(replay: ReplayInputs, stop_model: str) -> dict:
+def stop_variant(replay: ReplayInputs, stop_model: str, *, selected_ms: int | None = None) -> dict:
     """Step the same pack and fee model on a new ledger. Only the stop rule varies."""
-    return _simulate(replay, stop_model, "next_open", replay.fee_bps, SLIPPAGE_BPS)
+    return _simulate(replay, stop_model, "next_open", replay.fee_bps, SLIPPAGE_BPS, selected_ms=selected_ms)
 
 
 def variant_settings(replay: ReplayInputs, stop_model: str, timing: str, fee: int, slip: int) -> dict:
@@ -51,7 +51,14 @@ def variant_settings(replay: ReplayInputs, stop_model: str, timing: str, fee: in
 
 
 def _simulate(
-    replay: ReplayInputs, stop_model: str, timing: str, fee: int, slip: int, decisions: list[tuple] | None = None
+    replay: ReplayInputs,
+    stop_model: str,
+    timing: str,
+    fee: int,
+    slip: int,
+    decisions: list[tuple] | None = None,
+    *,
+    selected_ms: int | None = None,
 ) -> dict:
     if replay.starting_cash > MAX_MONEY:
         raise NumericRangeExceeded
@@ -68,7 +75,7 @@ def _simulate(
     state = LoopState()
     ledger = Ledger(cash=replay.starting_cash)
     ordered = hashlib.sha256()
-    first_stop = None
+    first_stop = selected = None
     stop_count = raises = 0
     for t in range(replay.start, len(replay.candles)):
         candle = replay.candles[t]
@@ -97,17 +104,51 @@ def _simulate(
                         "trigger": str(before),
                         "price": str(leg["price"]),
                     }
+        if candle.ts_ms == selected_ms:
+            # Inspect the requested candle in the original sequence. A pending
+            # order can carry a future stop, but a flat ledger has no resting stop.
+            selected = {
+                "bar_ts": candle.ts_ms,
+                "index": t - replay.start,
+                "signal": targets[t].reason,
+                "queued": state.pending.side if state.pending else None,
+                "position_before": "long" if held_at_open else "flat",
+                "position_after": "long" if ledger.qty > 0 else "flat",
+                "stop_before": str(before) if held_at_open and before is not None else None,
+                "stop_after": str(state.stop_price) if ledger.qty > 0 and state.stop_price is not None else None,
+                "fills": [
+                    {
+                        "kind": "stop" if leg["is_stop"] else leg["side"],
+                        "trigger": str(before) if leg["is_stop"] and before is not None else None,
+                        "price": str(leg["price"]),
+                        "qty": str(leg["qty"]),
+                    }
+                    for leg in legs
+                    if leg["qty"] > 0
+                ],
+                "unfunded": any(leg["qty"] == 0 for leg in legs),
+            }
         if decisions is not None:
             # Count changed actions and position direction separately from prices or quantity changes.
             actions = tuple((leg["side"], leg["is_stop"], leg["qty"] > 0) for leg in legs)
             decisions.append((actions, ledger.qty > 0))
         ordered.update(_encode([candle.ts_ms, targets[t].reason, state.stop_price, legs, ledger.qty]) + b"\n")
+    if selected_ms is not None and selected is None:
+        return {
+            "schema_version": "1",
+            "status": "unavailable",
+            "unavailable": {
+                "code": "selected_bar_unavailable",
+                "message": "The selected bar is missing from the verified replay window.",
+            },
+        }
     equity = ledger.equity(replay.candles[-1].close)
     scenario = variant_settings(replay, stop_model, timing, fee, slip)
     return {
         "schema_version": "1",
         "status": "simulated",
         **scenario,
+        **({"selected": selected} if selected is not None else {}),
         "scenario_sha256": _digest(scenario),
         "ordered_decision_sha256": ordered.hexdigest(),
         "cash_sha256": _digest([ledger.cash, ledger.qty, equity]),
