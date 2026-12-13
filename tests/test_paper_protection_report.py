@@ -61,3 +61,19 @@ def test_unprotected_spot_run_and_missing_pack_are_distinct(home):
     assert call(app, PATH, headers)[2]["runs"][0]["status"] == "not_configured"
     Path(arm.pack_path).unlink()
     assert call(app, PATH, headers)[2]["runs"][0]["status"] == "unknown"
+
+
+@pytest.mark.parametrize("version", [True, 1.0, "1", None])
+def test_unsupported_receipt_version_stays_unknown(home, monkeypatch, version):
+    from krellbot import journal
+
+    arm = fixture._arm(home)
+    Path(arm.pack_path).write_text(json.dumps(pack(**RULES)))
+    fixture._Paper(home).tick("10", "12", at=fixture.T0 + 3600)
+    rows = journal.read_records_lenient(home)
+    tick = next(row for row in rows if "protections" in row.get("detail", {}))
+    assert tick["detail"]["protections"]["status"] == "clear"
+    tick["detail"]["protections"]["version"] = version
+    monkeypatch.setattr(journal, "read_records_lenient", lambda _: rows)
+    app = _build_app(home)
+    assert call(app, PATH, session(app))[2]["runs"][0]["status"] == "unknown"

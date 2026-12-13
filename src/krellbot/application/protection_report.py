@@ -12,7 +12,13 @@ def _check(row, rules, record):
     if record is None:
         return
     bar, status = record
-    if type(bar) is not int or bar < 0 or not isinstance(status, dict) or status.get("version") != 1:
+    if (
+        type(bar) is not int
+        or bar < 0
+        or not isinstance(status, dict)
+        or type(status.get("version")) is not int
+        or status.get("version") != 1
+    ):
         return
     locks = status.get("locks")
     state = status.get("status")
@@ -33,6 +39,8 @@ def _check(row, rules, record):
         ):
             return
         rows.append({"rule": name, "resume_ms": until})
+    if status.get("reason") != (rows[0]["rule"] if rows else None):
+        return
     row.update(status=state, bar_ms=bar, locks=rows)
 
 
