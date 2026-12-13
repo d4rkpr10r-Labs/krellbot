@@ -446,6 +446,8 @@ def disarm_pack(
         if guard.blocked:
             print(f"live refused: {guard.message(venue)}", flush=True)
             return 1
+    if found.mode == "paper":
+        config.retiring = found
     config.armed = [a for a in config.armed if not (a.venue == venue and a.pair == pair)]
     try:
         kb_config.save_config(home, config)
@@ -700,8 +702,7 @@ def tick(
 
     try:
         kb_paths.ensure_layout()
-        config = kb_config.load_config(home)
-        armed_for_venue = [a for a in config.armed if a.venue == venue]
+        armed_for_venue = [a for a in kb_config.tick_records(home) if a.venue == venue]
         if not armed_for_venue:
             print(f"no armed packs for {venue}", flush=True)
             return 0
