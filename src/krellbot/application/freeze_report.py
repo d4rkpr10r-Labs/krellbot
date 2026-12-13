@@ -7,13 +7,45 @@ from collections import Counter
 from pathlib import Path
 
 from krellbot.config import load_config
+from krellbot.pack.venue_registry import paper_venues
 
-from . import live_gate
+from . import forward, forward_maker, live_gate
 from .prediction_runs import PredictionRuns
 
 
+def _accounts(home):
+    """Read only retained entry fills. A short cover is an exit, even when it is a buy."""
+    for path in sorted(forward._root(home).glob("*.json")):
+        row, receipt = forward._load(path)
+        result, tape = row["result"], row["tape"]
+        kind = "margin" if "marks" in tape else "basket" if "series" in tape else "grid"
+        fills = result["fills"]
+        count = (
+            sum(f["reason"] == "entry" for f in fills) if kind == "margin" else sum(f["side"] == "buy" for f in fills)
+        )
+        yield {
+            "kind": kind,
+            "venue": tape["venue"],
+            "markets": sorted(tape["series"]) if kind == "basket" else [tape["pair"]],
+            "state": forward._view(row, receipt)["status"],
+            "direction": result["side"] if kind == "margin" else "long",
+            "entry_fills": count,
+        }
+    for path in sorted((home / "run" / "maker-v1").glob("*.json")):
+        steps = forward_maker._load(path)["steps"]
+        current = steps[-1]
+        yield {
+            "kind": "maker",
+            "venue": current["market"]["venue"],
+            "markets": [current["market"]["pair"]],
+            "state": current["status"],
+            "direction": "long",
+            "entry_fills": sum(f["side"] == "buy" for step in steps for f in step["fills"]),
+        }
+
+
 def committed(home: Path) -> dict:
-    """Include active paper arms and known buys only. Never query providers.
+    """Include registered arms, known buys and forward accounts. Never query providers.
 
     Check the generation on both sides of the read instead of blocking a
     release on ledger I/O. A release, even followed by another freeze, makes
@@ -31,9 +63,13 @@ def committed(home: Path) -> dict:
         if arm.mode == "paper":
             counts[arm.venue, arm.pair] += 0
             arms += 1
-    for path in sorted((home / "run").glob("paper-*.json")):
-        venue = path.stem.removeprefix("paper-")
-        state = json.loads(path.read_bytes())
+    # A configured loss policy also lives under paper-*.json.
+    for venue in sorted(paper_venues(2)):
+        path = home / "run" / f"paper-{venue}.json"
+        try:
+            state = json.loads(path.read_bytes())
+        except FileNotFoundError:
+            continue
         for fill in state["recent_fills"]:
             if fill["side"] == "buy":
                 counts[venue, fill["pair"]] += 1
@@ -43,11 +79,16 @@ def committed(home: Path) -> dict:
         buys = sum(len(order["fills"]) for order in run["account"]["orders"] if order["intent"].startswith("buy_"))
         if buys or run["state"] != "stopped":
             counts[run["provider"], run["market_id"]] += buys
+    try:
+        accounts = list(_accounts(home))
+    except (IndexError, RecursionError) as exc:
+        raise ValueError("unreadable_forward_ledger") from exc
     if live_gate.freeze_state(home) != freeze:
         raise live_gate.EntryFrozen("freeze_changed")
     return {
         "generation": freeze.generation,
         "arms": arms,
+        "forward": accounts,
         "markets": [
             {"venue": venue, "market": market, "buy_fills": count} for (venue, market), count in sorted(counts.items())
         ],
