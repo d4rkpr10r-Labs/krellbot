@@ -31,7 +31,7 @@ The ledger remains temporary. Published experiment bytes for eligible
 cases do not change. Draft inspection and a count-only preview of the
 operator's own recording can run without producing decisions or scores.
 Offline arithmetic calls without a workstation home have no local policy.
-All workstation entry points supply that home.
+Direct replay, recording import, study and experiment routes supply that home.
 
 The final read checks the latest committed policy at response preparation.
 This does not promise atomic delivery against a subsequent lock in another
