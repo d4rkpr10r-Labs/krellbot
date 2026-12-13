@@ -46,7 +46,7 @@ def test_draft_lint_explicit_save_and_isolated_paper_under_freeze(tmp_path, post
     assert not (tmp_path / "drafts").exists()
     for _ in range(2):
         status, _, result = post("import", {"pack": pack, "revision_id": revision})
-        assert status == 200 and result == {"status": "saved", "revision_id": revision}
+        assert status == 200 and result == {"status": "saved", "revision_id": revision, "state": "draft"}
     store = StrategyDraftService(tmp_path)
     assert store.get(revision)["state"] == "draft" and not store.get(revision)["runnable"]
     live_gate.engage_kill(tmp_path, reason="private", now=7)
@@ -99,3 +99,13 @@ def test_orphan_revision_never_counts_as_an_owned_draft(tmp_path, post):
     revision = store.create(pack)["revision_id"]
     store.revision_path(revision).with_suffix(".meta.json").unlink()
     assert post("replay", {"revision_id": revision, "inputs": inputs})[0] == 409
+
+
+def test_saving_an_existing_validated_revision_preserves_its_actual_state(tmp_path, post):
+    pack, _ = example()
+    store = StrategyDraftService(tmp_path)
+    revision = store.create(pack)["revision_id"]
+    store.validate(revision)
+    status, _, reply = post("import", {"pack": pack, "revision_id": revision})
+    assert status == 200 and reply["state"] == "validated"
+    assert store.get(revision)["state"] == "validated"
