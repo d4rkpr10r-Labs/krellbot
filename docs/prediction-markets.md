@@ -177,3 +177,9 @@ entry freeze remains available in its own temporary ledger.
 After approving the two exact snapshots, use the local authenticated POST `/api/v1/research/paired-simulation` with `contracts` from that review, UTC millisecond `at_ms`, decimal-string `quantity`, `kalshi_side` of `yes` or `no` and an `observations` object. Name both `kalshi` and `polymarket`. Each value is a captured frame, null for absent evidence, or a quote object with `quote` and `observed_ms`. The second side is the opposite of the first.
 
 The study checks rules, close time, Polymarket source and native token identity. Kalshi settlement-source review relies on the operator’s declaration. Each price level estimates a separate immediate purchase. Recorded size caps every fill. A quote never supplies size. Check **unmatched** even when both books filled something. Seven simulated contracts on one leg and two on the other would leave five unmatched on the first. USD and pUSD charges stay separate. No account, order or settlement is created.
+
+### Shortlist related questions
+
+The authenticated local POST `/api/v1/research/candidates` accepts a UTC reference time `at_ms`, up to 16 `kalshi` items and 16 `polymarket` items, plus an `exclude` list of two-element arrays (Kalshi ticker followed by Polymarket ID). Each item has a `title`, its Q-03 `terms` and a captured `frame` or null. A shared vocabulary and matching numerical thresholds nominate pairs. The text comparison cannot confer equivalence.
+
+Inspect orientation, shared words, blocked rule fields and the review digest. Local rejection removes the pair from subsequent scans. Recheck any updated terms. Quotes show the displayed ask, minimum order size, estimated fee and cost in each venue’s own settlement currency. They do not assume available size. Stale frames or unsupported fees stay unknown. Only the separate two-leg study evaluates recorded size.
