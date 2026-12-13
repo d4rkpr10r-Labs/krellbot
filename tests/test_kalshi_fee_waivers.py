@@ -17,12 +17,15 @@ from krellbot.predictions.fees import (
 )
 from krellbot.predictions.kalshi import KalshiPublic
 from krellbot.predictions.replay import capture, replay
+from tests import test_prediction_market_workflow as workflow
 from tests.fakes.fake_kalshi import FakeKalshi, binary_market
 from tests.test_kalshi_public_markets import EVENT, MARKET, SERIES, _change
 from tests.test_prediction_market_workflow import command, config
 from tests.test_prediction_record_replay import NOW, observation, recording, strategy
 
-pytest_plugins = ["tests.test_prediction_market_workflow"]
+# Keep this fixture local. Registering its module globally changes which
+# workstation fixture later prediction-pack tests receive after spot tests.
+workstation = workflow.workstation
 
 D = Decimal
 
