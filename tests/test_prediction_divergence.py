@@ -172,3 +172,16 @@ def test_invalid_observation_clock_cannot_appear_as_complete_evidence(tmp_path):
     result = post(tmp_path, request())
     assert result["same"] == 0 and result["counts"]["unmatched"] == 3
     assert result["first_difference"]["paper"] is None
+
+
+@pytest.mark.parametrize(("key", "value"), [("version", "true"), ("version", "1.0"), ("native_sha256", '"secret"')])
+def test_unknown_receipt_identity_is_unmatched_and_never_echoed(tmp_path, key, value):
+    service = paper(tmp_path)
+    with closing(sqlite3.connect(service.path)) as db, db:
+        db.execute(
+            "UPDATE prediction_ticks SET decision=json_replace(decision,?,json(?))",
+            ("$.comparison." + key, value),
+        )
+    result = post(tmp_path, request())
+    assert result["same"] == 0 and result["counts"]["unmatched"] == 3
+    assert result["first_difference"]["paper"] is None and "secret" not in json.dumps(result)

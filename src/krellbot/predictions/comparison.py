@@ -65,7 +65,10 @@ def _summary(decision):
     if trace["provider"] == "polymarket":
         digests.append(trace["native_sha256"])
     if (
-        trace["version"] != 1
+        type(trace["version"]) is not int
+        or trace["version"] != 1
+        or trace["provider"] not in ("kalshi", "polymarket")
+        or (trace["provider"] == "kalshi" and trace["native_sha256"] is not None)
         or any(type(stamp) is not int or not 0 <= stamp <= 253402300799999 for stamp in stamps)
         or any(not isinstance(h, str) or not re.fullmatch("[0-9a-f]{64}", h) for h in digests)
         or any(not isinstance(decision[key], str) for key in ("status", "reason"))
