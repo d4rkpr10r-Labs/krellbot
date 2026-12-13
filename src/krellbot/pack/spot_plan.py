@@ -12,7 +12,8 @@ from jsonschema import Draft202012Validator
 
 # Free-text metadata must be portable. Never repeat a rejected value in the message.
 _PRIVATE = re.compile(
-    r"(?:^|\s)(?:/|[a-z]:[\\/]|\\\\)|(?:api[_ -]?key|password|secret|token|private[_ -]?notes?)\s*[:=]|"
+    r"(?:^|[\s=,;('\"<])(?:(?:~|\.{1,2}|[a-z]:)?[\\/])|file:[\\/]+|\bbearer\s+\S|"
+    r"(?:api[_ -]?key|password|secret|token|private[_ -]?notes?)\s*[:=]|"
     r"-----BEGIN .*PRIVATE KEY|hooks\.slack\.com/services/|discord\.com/api/webhooks/|api\.telegram\.org/bot",
     re.IGNORECASE,
 )

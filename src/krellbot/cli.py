@@ -194,6 +194,8 @@ def _print_dsl_pack(pack):
     """Print a DSL pack summary for `list`/`show`. Label is sanitize.text'd."""
     label = kb_sanitize.text(pack.get("label") or pack.get("id") or "pack")
     print(label)
+    if pack.get("schema_version") == 1.1:
+        print("  Spot execution plan 1.1. Inspection only. Cannot arm or backtest.")
     timeframe = pack.get("timeframe") or "?"
     author = kb_sanitize.text(pack.get("author") or "")
     markets = pack.get("markets") or []

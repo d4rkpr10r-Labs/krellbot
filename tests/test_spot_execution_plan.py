@@ -121,7 +121,19 @@ def test_changed_budget_cannot_reuse_evidence(home, plan):
         pack_evidence.bind(record, local_pack_sha256=pack_sha256(plan))
 
 
-@pytest.mark.parametrize("value", ["/home/test/key", r"C:\devices\key", "api_key=PRIVATE"])
+@pytest.mark.parametrize(
+    "value",
+    [
+        "/home/test/key",
+        r"C:\devices\key",
+        "api_key=PRIVATE",
+        "~/private/file.csv",
+        "file:///home/demo/test.csv",
+        "source=/home/demo/test.csv",
+        "../private/file.csv",
+        "bearer DEMO",
+    ],
+)
 def test_nonportable_plans_never_export(tmp_path, plan, value):
     plan["origin"] = value
     StrategyDraftService(tmp_path).create(plan)
@@ -154,3 +166,10 @@ def test_minimal_plan_and_sweep_variants(tmp_path, plan):
     assert check_document(plan) == []
     plan["parameters"] = [{"path": "risk.stop.pct", "type": "number", "values": [3, -1]}]
     assert check_document(plan)
+
+
+def test_cli_marks_plan_inspection_only(capsys, plan):
+    from krellbot.cli import _print_dsl_pack
+
+    _print_dsl_pack(plan)
+    assert "inspection only" in capsys.readouterr().out.lower()
