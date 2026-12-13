@@ -67,3 +67,9 @@ resume attempt. Checks can still read resolutions and settle existing positions.
 A signal saved before a freeze is invalid even after release and restart. A check
 that loses the race after reserving cash cancels the order and releases the
 reservation without filling it. Fills committed earlier stand.
+
+### Record a forecast before testing it
+
+A new paper run registers its first prediction for that contract at the resolution horizon, even if it never buys. A new strategy name, update or retry cannot replace it. The workstation also accepts research declarations without arming. Use the authenticated session and CSRF header to POST to `/api/v1/prediction-forecasts`. Include provider, market_id, horizon, source, input_version, probability_yes as a decimal string, as_of_ms and expires_at_ms. For an explicit skip send a null probability and a short lowercase skip_reason such as `insufficient_history`. A reply of `registered: false` preserves the earlier record.
+
+Horizons are `resolution`, `1h`, `24h` and `7d`. The last three require at least that much time between registration and cutoff. GET the same path to inspect pending, skipped and resolved records. POST only provider and market_id to `/api/v1/prediction-forecasts/observe` to check the public outcome. Missing results, conflicting outcomes, late declarations and voids have no binary target. The registry does not report trading returns.

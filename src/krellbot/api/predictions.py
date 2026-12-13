@@ -249,3 +249,50 @@ def register(app: FastAPI) -> None:
         except ValueError as exc:
             return _error(PredictionReadError(400, "prediction_paper_refused", str(exc)))
         return JSONResponse(reply, headers=_NO_STORE)
+
+    @app.get("/api/v1/prediction-forecasts")
+    def forecast_registry(request: Request):
+        from krellbot.application.forecasts import ForecastRegistry
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        return JSONResponse({"forecasts": ForecastRegistry(state.home).rows()}, headers=_NO_STORE)
+
+    @app.post("/api/v1/prediction-forecasts")
+    async def declare_forecast(request: Request):
+        from krellbot.application.forecasts import ForecastRegistry
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 8192)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            saved = await run_in_threadpool(ForecastRegistry(state.home).declare, body)
+            return JSONResponse({"registered": saved}, headers=_NO_STORE)
+        except ValueError:
+            return _error(PredictionReadError(400, "invalid_forecast", "Invalid forecast declaration."))
+
+    @app.post("/api/v1/prediction-forecasts/observe")
+    async def observe_forecast(request: Request):
+        from krellbot.application.forecasts import ForecastRegistry
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 1024)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            providers = prediction_providers(transport=state.prediction_transport)
+            await run_in_threadpool(ForecastRegistry(state.home).refresh, providers, body)
+            return JSONResponse({"checked": True}, headers=_NO_STORE)
+        except PredictionReadError as exc:
+            return _error(exc)
+        except ValueError:
+            return _error(PredictionReadError(400, "invalid_observation", "Invalid observation."))
