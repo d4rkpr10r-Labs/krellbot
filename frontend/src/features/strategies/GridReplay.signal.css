@@ -52,3 +52,10 @@
   gap: 8px;
 }
 .kbot-observation input { padding-inline: 8px; }
+.kbot-observation select {
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+}
+.kbot-observation .kbot-observation__confirm { grid-template-columns: 44px 1fr; align-items: center; }
+.kbot-observation__confirm input { width: 44px; height: 44px; margin: 0; }
