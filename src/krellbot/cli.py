@@ -2268,15 +2268,22 @@ def cmd_workstation(args):
         return 2
     server.start()
 
+    # The desktop browser may take time to open. The server is already ready.
+    print(f"Workstation running at {server.url}", file=sys.stdout if sys.stdout is not None else sys.stderr, flush=True)
     if do_open:
-        import webbrowser  # only needed when the user asked to launch
-
         try:
-            webbrowser.open(server.url)
-        except (OSError, RuntimeError):
-            pass
+            import webbrowser
 
-    print(f"Workstation running at {server.url}", flush=True)
+            opened = webbrowser.open(server.url)
+        except Exception:  # A browser handler failure must not close the local workstation.
+            opened = False
+        if not opened:
+            print(
+                f"Krellbot could not open your browser automatically. Open {server.url} in your browser "
+                "and keep this window open while you use Krellbot.",
+                file=sys.stderr,
+                flush=True,
+            )
 
     stopped = threading.Event()
 

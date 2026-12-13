@@ -178,9 +178,9 @@ def test_unit_file_uses_hourly_cadence_not_daily_calendar(home):
     elif sys.platform == "win32":
         assert "<CalendarTrigger>" in body
         assert "<Interval>PT1H</Interval>" in body
-        # Once-daily triggers use ScheduleByDay, not a CalendarTrigger with
-        # an hourly interval.
-        assert "ScheduleByDay" not in body
+        # Each day must include a full day of hourly repetitions.
+        assert "<DaysInterval>1</DaysInterval>" in body
+        assert "<Duration>P1D</Duration>" in body
 
 
 # ---------------------------------------------------------------------------

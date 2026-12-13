@@ -6,9 +6,9 @@ included strategy and no exchange account.
 
 ## Install
 
-Run the command for your system. [Install details](#install-details) below
-cover what it writes and how to remove it. Use the Linux command on Linux and
-the macOS command on macOS; they are different installers.
+On Windows, use the [portable ZIP](#windows-x86-64-portable-zip).
+On Linux or macOS, run the command for your system. [Install details](#install-details)
+cover what the installer writes and how to remove it.
 
 ```sh
 # Linux
@@ -17,13 +17,36 @@ curl -fsSL 'https://krellbot.dev/api/install?os=linux' | sh
 curl -fsSL 'https://krellbot.dev/api/install?os=mac' | sh
 ```
 
-```powershell
-# Windows
-irm 'https://krellbot.dev/api/install?os=win' | iex
-```
-
 Then run `krellbot`. It starts the workstation on your computer only
 (loopback) and opens it in your browser.
+
+### Windows x86-64 portable ZIP
+
+1. Download `krellbot-windows-x86_64.zip` from
+   [Krellbot releases](https://github.com/d4rkpr10r-Labs/krellbot/releases).
+   Open a regular PowerShell window in the download folder and run
+
+   ```powershell
+   Get-FileHash -Algorithm SHA256 .\krellbot-windows-x86_64.zip
+   ```
+
+2. Compare the hash with the SHA-256 for that ZIP on the same release page.
+   Stop if it differs or is missing. This beta is unsigned.
+3. Right-click the ZIP, choose **Extract All** and select a new, empty
+   folder. Keep `krellbot.exe` and the entire `_internal` folder together.
+4. In File Explorer, open the extracted folder containing `krellbot.exe`.
+   Type `powershell` in the address bar, press Enter and run
+
+   ```powershell
+   .\krellbot.exe workstation --open
+   ```
+
+Keep PowerShell open while using Krellbot. If the browser doesn't open,
+copy the full `http://127.0.0.1` address and port from PowerShell into your
+browser. Press Ctrl+C in PowerShell to stop. Repeat step 4 to reopen.
+
+If Windows blocks the download or launch, stop. Keep your security settings
+unchanged and save the exact error message for a [bug report](#report-a-bug).
 
 ## Your first run
 
@@ -208,6 +231,10 @@ or an idea.
 
 ## Install details
 
+The Windows portable ZIP runs from its extracted folder. It uses the default
+data home below and adds no launcher to `PATH`. For terminal commands in
+this guide, use `.\krellbot.exe` in that folder in place of `krellbot`.
+
 The site installer downloads a per-user, one-directory frozen release,
 verifies its SHA-256 digest before staging anything, and writes the
 launcher next to your shell's `PATH`.
@@ -222,6 +249,8 @@ the keyring, then an explicitly configured `KRELLBOT_<VEN>_KEYFILE` if no
 keyring pair exists. A partial environment pair is an error.
 
 ### What gets written
+
+These paths apply to the site installer.
 
 | What | POSIX | Windows |
 | --- | --- | --- |
@@ -307,7 +336,7 @@ Linux policy: [docs/signing.md](signing.md).
 
 ### PATH check
 
-If the launcher is not on your `PATH`:
+If the site installer's launcher is not on your `PATH`:
 
 - POSIX: add `~/.local/bin` to your shell's `PATH`. The installer's
   README prints the exact line for `bash`, `zsh`, and `fish`.

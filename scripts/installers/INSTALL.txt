@@ -18,26 +18,26 @@ publisher signature.
 Windows
 -------
 Signing: this Windows build is NOT signed (no Authenticode
-signature). SmartScreen may say "Windows protected your PC". Choose
-More info, then Run anyway, only after the SHA-256 check passed.
+signature). If Windows blocks installation or launch, stop. Keep your
+security settings unchanged and save the exact error message.
 
-1. Extract the FULL archive (the folder with krellbot.exe,
-   _internal\, Install-Krellbot.cmd, Install-Krellbot.ps1, and this
-   file) anywhere you like — for example your Downloads folder.
-2. Double-click Install-Krellbot.cmd.
-   - It installs the program to %LOCALAPPDATA%\Krellbot (per-user;
-     no administrator rights are requested or required).
-   - It creates a "Krellbot" Start menu shortcut.
-   - It never downloads anything, never elevates, and never changes
-     your PowerShell execution policy. If your policy blocks the
-     installer script, it tells you so and changes nothing.
-3. Launch Krellbot from the Start menu. You can also run
-   "%LOCALAPPDATA%\Krellbot\krellbot.exe" directly.
+1. Check the ZIP's SHA-256 against the Windows ZIP hash on the official
+   release page. Stop if the hash is missing or differs.
+2. Choose Extract All and use a new, empty folder. Keep krellbot.exe
+   and the entire _internal folder together.
+3. In File Explorer, open the extracted folder containing krellbot.exe.
+   Type powershell in the address bar and press Enter. In that regular
+   PowerShell window, run
 
-If your PowerShell execution policy blocks the installer, it will
-say so. Allowing your own local scripts is your choice, for example:
-  powershell Set-ExecutionPolicy -Scope CurrentUser RemoteSigned
-and then run Install-Krellbot.cmd again.
+     .\krellbot.exe workstation --open
+
+4. Keep PowerShell open. If the browser doesn't open, copy the full
+   http://127.0.0.1 address including its port into your browser.
+   Press Ctrl+C in PowerShell to stop. Repeat step 3 to reopen.
+
+The portable program stays in the extracted folder. If you used
+Install-Krellbot.cmd instead, it installs to %LOCALAPPDATA%\Krellbot
+and creates a Start menu shortcut. Open Krellbot from the Start menu.
 
 macOS
 -----
