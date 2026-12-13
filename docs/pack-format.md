@@ -521,3 +521,13 @@ when expanded. Its drafts retain the default pack format.
 Save and validate before selecting the revision in Run. Check the
 quote currency, budget and fee assumption before starting. Expand a
 fill in Paper runs to see its native fee amount and coin.
+
+### Public market orders and recurring plans
+
+The extra Hyperliquid and HollaEx contracts accept single-entry v1
+strategies. They use exact venue increments and fee assets. A recurring
+1.1 plan on either stays a draft. The paper wallet also rejects a direct
+installment buy or scaled sale on these two markets before changing any
+cash, protected quantity or recorded fills. A v1 entry still keeps its
+protective stop. The original markets retain recurring buys, scaled sales
+and timed exits where supported.
