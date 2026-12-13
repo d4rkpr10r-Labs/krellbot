@@ -55,7 +55,7 @@ export function PaperPlanExamples({ editor, onPick }: {
           : <p>After validation, choose Forward paper account. Supply the data yourself, including every new
             observation needed to exit. To return, reopen the same revision in the Library and read its account.</p>}
       </div>
-      <p className="kbot-strategy-editor__hint">Illustrative settings for paper only. Starting a draft makes no trades.</p>
+      <p className="kbot-strategy-editor__hint">These examples use simulated funds. Copying a draft places no orders.</p>
       {replacing === editor ? <>
         <p role="alert">Replace the editor with {plan.label}? Unsaved edits will be lost. Saved versions stay in the Library.</p>
         <div className="kbot-strategy-editor__actions">
