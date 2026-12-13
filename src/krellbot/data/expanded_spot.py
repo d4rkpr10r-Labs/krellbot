@@ -7,7 +7,7 @@ import json
 import re
 import time
 from dataclasses import dataclass
-from decimal import Decimal, localcontext
+from decimal import Context, Decimal, localcontext
 from types import MappingProxyType
 
 from krellbot.data.hyperliquid_public import SpotInfoTransport, _spot_name
@@ -38,8 +38,7 @@ def _number(raw, *, zero=False):
 def _floor(value, step):
     if not isinstance(value, Decimal) or not value.is_finite() or value < 0 or abs(value.adjusted()) > 40:
         raise ValueError("invalid amount")
-    with localcontext() as ctx:
-        ctx.prec = 80
+    with localcontext(Context(prec=80)):
         return (value // step) * step
 
 
@@ -75,7 +74,8 @@ class Rules(PairRules):
         return _floor(value, self.size_increment)
 
     def spendable(self, gross):
-        return self.size(gross * (1 - self.fee_rate) if self.venue == "hollaex" else gross)
+        with localcontext(Context(prec=80)):
+            return self.size(gross * (1 - self.fee_rate) if self.venue == "hollaex" else gross)
 
     def check(self, quantity, price):
         if (
@@ -85,7 +85,7 @@ class Rules(PairRules):
             or price < self.min_price
             or (self.max_price is not None and price > self.max_price)
             or (self.max_size is not None and quantity > self.max_size)
-            or quantity * price < self.costmin
+            or Context(prec=80).multiply(quantity, price) < self.costmin
         ):
             raise ValueError("outside paper instrument rules")
 
@@ -123,6 +123,11 @@ def _terms(venue):
 
 
 def _rules(doc):
+    with localcontext(Context(prec=80)):
+        return _contract(doc)
+
+
+def _contract(doc):
     venue, pair, at, terms = doc["venue"], doc["pair"], doc["retrieved_at"], doc["terms"]
     source = terms["source_sha256"]
     if not re.fullmatch("[a-f0-9]{64}", source):
@@ -193,6 +198,7 @@ def load(home, venue, pair, *, now=None):
         doc = json.loads(path.read_bytes())
         if (
             doc.pop("sha256") != _digest(doc)
+            or type(doc["version"]) is not int
             or doc["version"] != 2
             or doc["venue"] != venue
             or doc["pair"] != pair

@@ -152,3 +152,29 @@ def test_bad_economics_do_not_create_a_usable_snapshot(home, monkeypatch, bad):
     with pytest.raises(ValueError):
         qualify(home, venue)
     assert not (home / "run" / f"public-spot-v2-{venue}.json").exists()
+
+
+def test_lot_and_fee_arithmetic_ignore_ambient_precision(home, monkeypatch):
+    from decimal import localcontext
+
+    mocked(monkeypatch)
+    expected = qualify(home, "hollaex")
+    with localcontext() as context:
+        context.prec = 3
+        actual = qualify(home, "hollaex")
+        assert actual == expected
+        assert actual.spendable(D(1)) == D("0.99875")
+
+
+def test_integral_float_cannot_select_registry(home, monkeypatch):
+    from krellbot.data.expanded_spot import _digest, load
+
+    mocked(monkeypatch)
+    qualify(home, "hollaex")
+    path = home / "run/public-spot-v2-hollaex.json"
+    doc = json.loads(path.read_bytes())
+    doc.pop("sha256")
+    doc["version"] = 2.0
+    path.write_text(json.dumps({**doc, "sha256": _digest(doc)}))
+    with pytest.raises(ValueError):
+        load(home, "hollaex", MARKETS["hollaex"], now=NOW)
