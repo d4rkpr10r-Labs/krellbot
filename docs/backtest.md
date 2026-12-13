@@ -49,18 +49,6 @@ return_to_dd, per_year, trade_count, exposure_pct, buy_and_hold`. The
 `equity_curve` is at most 64 numbers; its last point equals
 `metrics.total_return_pct` within 0.01.
 
-## Fill rules
-
-* Signal on the close of bar `t` fills at the open of bar `t+1`.
-* Stop, while long, fills on the bar that triggers it (its low at or below
-  the stop), at `min(stop, open)` of that bar less sell slippage
-  (`backtest/engine.py`). It fills before any signal fill of that bar, which
-  is skipped.
-* A fresh long is protected on its entry bar: if that bar's low reaches the
-  stop, the position is stopped on the same bar it was bought.
-* A flat-price, zero-cost round trip changes equity by exactly 0.
-* `cash` stays `>= 0` on every bar; `equity == cash + qty * close`.
-
 ## Export an exact intraday window
 
 On a Research result, choose **Export result**. The JSON includes the
@@ -81,6 +69,18 @@ a single backtest to set its default download format. The header on
 or `canonical` for one read. Without opt-in the default remains canonical.
 An unavailable exact window returns HTTP 409. The inline result endpoint
 and CLI continue to use the original receipt.
+
+## Fill rules
+
+* Signal on the close of bar `t` fills at the open of bar `t+1`.
+* Stop, while long, fills on the bar that triggers it (its low at or below
+  the stop), at `min(stop, open)` of that bar less sell slippage
+  (`backtest/engine.py`). It fills before any signal fill of that bar, which
+  is skipped.
+* A fresh long is protected on its entry bar: if that bar's low reaches the
+  stop, the position is stopped on the same bar it was bought.
+* A flat-price, zero-cost round trip changes equity by exactly 0.
+* `cash` stays `>= 0` on every bar; `equity == cash + qty * close`.
 
 ## Cache
 
