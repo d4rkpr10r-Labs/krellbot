@@ -17,13 +17,13 @@ def recorded_book(row):
     book = row["sample"]
     if (
         not book
-        or book["schema_version"] != "1"
+        or book["schema_version"] not in ("1", "stream/1")
         or not book["asks"]
         or not book["bids"]
         or not re.fullmatch("[0-9a-f]{64}", book["payload_sha256"])
         or book["max_levels_per_side"] != DEPTH
         or type(book["truncated"]) is not bool
-        or (book["venue"] == "coinbase") != (book["source_sequence"] is not None)
+        or (book["venue"] == "coinbase" and book["schema_version"] == "1") != (book["source_sequence"] is not None)
     ):
         raise ValueError
     return book
