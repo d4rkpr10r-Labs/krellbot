@@ -614,7 +614,8 @@ export function Editor({
     document.body.removeChild(anchor);
   };
 
-  const planOnly = lastSummary?.pack.schema_version === 1.1;
+  const isPlan = lastSummary?.pack.schema_version === 1.1;
+  const planOnly = isPlan && !lastSummary?.runnable;
   const canOpenInRun =
     lastSummary !== null && lastSummary.state === "validated" && !planOnly;
   const editedSinceSave = lastSummary !== null && rawJson !== savedBytes;
@@ -974,7 +975,9 @@ export function Editor({
             <div className="kbot-strategy-editor__group-body">
               <p className="kbot-strategy-editor__hint">
                 {planOnly
-                  ? "Spot plan 1.1 supports inspection and sharing. Its orders cannot run in the single-order simulator."
+                  ? "Spot plan 1.1. Validate to check whether the paper engine supports every instruction."
+                  : isPlan && canOpenInRun
+                  ? "Recurring paper buys can add to a position. Each installment and skip is recorded in Operations. Backtesting is unavailable for this plan."
                   : canOpenInRun
                   ? "Choose a market and simulated balance in Run. Review both before you start."
                   : "Needs a validated revision"}
@@ -989,7 +992,7 @@ export function Editor({
                 >
                   Open in Run →
                 </button>
-                {onOpenResearch && canOpenInRun ? (
+                {onOpenResearch && canOpenInRun && !isPlan ? (
                   <button
                     type="button"
                     className="kbot-strategy-editor__action"

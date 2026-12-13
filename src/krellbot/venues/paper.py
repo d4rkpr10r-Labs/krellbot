@@ -33,6 +33,7 @@ from typing import Any, Protocol
 from krellbot import paths as kb_paths
 from krellbot.data.candles import TF_MS, drop_forming, is_forming, pricing_close
 from krellbot.data.instruments import InstrumentMetadataError
+from krellbot.execution.recurring import Installment
 from krellbot.venues.base import (
     Balance,
     Fill,
@@ -236,6 +237,7 @@ class PaperVenue:
         self._validate_transport = validate_transport
         self._clock = clock
         self._timeframe_for_pair = timeframe_for_pair
+        self._installment: Installment | None = None
         self._state = self._load_state()
         self._cursor_migration_pending = False
         cursors = self._state.setdefault("last_applied_ts_by_pair", {})
@@ -265,6 +267,21 @@ class PaperVenue:
     def snapshot(self) -> Truth:
         self._apply_triggered_stops()
         return _to_truth(self._state)
+
+    def last_installment(self, arm_id: str) -> dict:
+        return dict(self._state.get("installments", {}).get(arm_id, {}))
+
+    def prepare_installment(self, order: Installment, coid: str) -> None:
+        order.coid = coid
+        self._installment = order
+
+    def finish_installment(self, order: Installment, refusal: str | None) -> dict:
+        self._installment = None
+        receipt = order.finish(refusal)
+        if order.reason not in {"already_processed", "filled"}:
+            self._state.setdefault("installments", {})[order.arm_id] = receipt
+            self._persist()
+        return receipt
 
     def place_entry_with_stop(
         self,
@@ -321,6 +338,27 @@ class PaperVenue:
         available = self._state["balances"].get(quote, Decimal(0))
         if notional + fee > available:
             raise InsufficientQuoteCash("paper: insufficient quote cash for execution price and fee")
+        order = self._installment
+        protected = qty
+        if order is not None:
+            if (coid, pair) != (order.coid, order.pair) or not order.ready or notional + fee > order.budget:
+                order.reason = "budget_exceeded"
+                raise InsufficientQuoteCash("paper: installment refused")
+            # One stop covers the whole campaign. Never lower the previous
+            # protection or absorb unrelated holdings into the order.
+            old = [o for o in self._state["open_orders"] if o["pair"] == pair and o.get("stop_price") is not None]
+            if len(old) > 1 or sum((Decimal(str(o["qty"])) for o in old), Decimal(0)) != order.owned:
+                order.reason = "protection_mismatch"
+                raise ValueError("paper: protection mismatch")
+            if old:
+                stop = max(stop, Decimal(str(old[0]["stop_price"])))
+                self._state["open_orders"].remove(old[0])
+            protected += order.owned
+            order.allocated += order.budget
+            order.debit = notional + fee
+            order.reason = "filled"
+            # Same atomic write as the cash, fill and replacement stop.
+            self._state.setdefault("installments", {})[order.arm_id] = order.finish(None)
         self._state["balances"][quote] = available - notional - fee
         self._state["balances"][base] = self._state["balances"].get(base, Decimal(0)) + qty
 
@@ -346,7 +384,7 @@ class PaperVenue:
                 "coid": coid,
                 "pair": pair,
                 "side": "sell",
-                "qty": _quantize(qty, rules.lot_decimals),
+                "qty": _quantize(protected, rules.lot_decimals),
                 "stop_price": stop_q,
                 "ts_ms": ts_ms,
             }

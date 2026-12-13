@@ -195,7 +195,12 @@ def _print_dsl_pack(pack):
     label = kb_sanitize.text(pack.get("label") or pack.get("id") or "pack")
     print(label)
     if pack.get("schema_version") == 1.1:
-        print("  Spot execution plan 1.1. Inspection only. Cannot arm or backtest.")
+        from krellbot.pack.spot_plan import recurring_plan
+
+        if recurring_plan(pack):
+            print("  Spot execution plan 1.1. Recurring paper buys. See Operations for installment receipts.")
+        else:
+            print("  Spot execution plan 1.1. Inspection only. Cannot arm or backtest.")
     timeframe = pack.get("timeframe") or "?"
     author = kb_sanitize.text(pack.get("author") or "")
     markets = pack.get("markets") or []

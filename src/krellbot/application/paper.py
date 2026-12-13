@@ -4896,6 +4896,8 @@ class _PreviewRun:
     timeframe: object
     cap: Decimal
     entries_held: bool = False
+    scheduled: bool = False
+    scheduled_budget: Decimal | None = None
 
 
 def _plain(value: Decimal | None) -> str | None:
@@ -4910,12 +4912,19 @@ def _preview_run(armed: kb_config.ArmedPack) -> _PreviewRun:
     except (OSError, ValueError):
         pack = {}
     timeframe = pack.get("timeframe") if isinstance(pack, dict) else None
+    schedule = isinstance(pack, dict) and pack.get("schema_version") == 1.1
+    try:
+        amount = Decimal(pack["execution"]["budget_schedule"]["installment_quote"]) if schedule else None
+    except (KeyError, TypeError, InvalidOperation):
+        amount = None
     return _PreviewRun(
         pack_id=armed.pack_id,
         pair=armed.pair,
         timeframe=timeframe,
         cap=armed.cap,
         entries_held=bool(armed.entries_paused) or armed.closed_by_operator_at is not None,
+        scheduled=schedule,
+        scheduled_budget=_finite_positive(amount),
     )
 
 
@@ -5111,7 +5120,12 @@ def _earlier_runs_buy_first(
         _base, quote = base_quote(run.pair)
         cash = _positive(after.get(quote))
         spend = Decimal(0)
-        if _held_qty(home, venue, run, balances) > 0:
+        if run.scheduled and not run.entries_held:
+            # The exact remaining allocation belongs to the wallet at tick
+            # time. Reserve a full installment in this worst-case projection.
+            sizing = EARLIER_RUN_UNPRICED
+            spend = min(cash, run.scheduled_budget or cash)
+        elif _held_qty(home, venue, run, balances) > 0:
             sizing = EARLIER_RUN_HOLDS
         elif run.entries_held:
             sizing = EARLIER_RUN_PAUSED
@@ -5157,6 +5171,9 @@ def _size_preview(
     now_ms = int(now * 1000)
     body = _preview_body(venue=venue, pair=run.pair, pack_id=run.pack_id, state=SIZE_PREVIEW_SIZED)
     body["cap_pct"] = _plain(run.cap)
+    if run.scheduled:
+        body["state"] = "scheduled"
+        return body
     balances = _paper_wallet(home, venue, seed)
     if balances is None:
         body["state"] = SIZE_PREVIEW_WALLET_UNREADABLE
@@ -5298,7 +5315,13 @@ def project_pack_size_preview(
     return _size_preview(
         home,
         venue=venue,
-        run=_PreviewRun(pack_id=pack_id, pair=pair, timeframe=pack.get("timeframe"), cap=cap),
+        run=_PreviewRun(
+            pack_id=pack_id,
+            pair=pair,
+            timeframe=pack.get("timeframe"),
+            cap=cap,
+            scheduled=pack.get("schema_version") == 1.1,
+        ),
         earlier=[_preview_run(a) for a in _paper_arms_on(config, venue)],
         seed=paper_balance if seed is None else seed,
         now=now,
