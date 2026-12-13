@@ -287,3 +287,5 @@ The scheduler still visits armed packs. It discards a signal if the generation
 changed before the local paper purchase, even when the freeze was released
 during that tick. Protective stops, exits, manual close, reconciliation,
 prediction settlement and isolated research continue.
+
+When switching markets, the position chart starts the new read as soon as it displays the market’s loading state. Old responses cannot replace the new chart. A delayed read leaves the market visible with a loading message.
