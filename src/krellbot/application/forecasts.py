@@ -159,7 +159,7 @@ class ForecastRegistry:
                     "close_ms": market.close_ts_ms,
                     "event_ticker": market.event_ticker,
                 }
-                cutoff = min(market.close_ts_ms, market.settled_ts_ms or market.close_ts_ms)
+                cutoff = min(market.observed_at_ms, market.close_ts_ms, market.settled_ts_ms or market.close_ts_ms)
                 if declared >= cutoff or declared + HORIZONS[horizon] > cutoff:
                     new.update(outcome="late", target_yes=None)
                 if old["outcome"] != "pending":
