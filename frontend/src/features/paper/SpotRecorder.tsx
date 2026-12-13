@@ -1,3 +1,4 @@
+import { MakerReplay } from "./MakerReplay";
 import { DepthFill } from "./DepthFill";
 import { useEffect, useRef, useState } from "react";
 import { getCsrf } from "../../session";
@@ -126,6 +127,7 @@ function Recording({ venue, pair }: Market) {
                 {item.venue} {item.pair} · Last five observations
               </h4>
               {item.recent.length > 0 && <DepthFill item={item} key={item.recent.at(-1)?.sequence} />}
+              {item.recent.length >= 2 && <MakerReplay item={item} key={"maker-" + item.recent.at(-1)?.sequence} />}
               {item.recent.length === 0 ? (
                 <p>No observations yet.</p>
               ) : (
