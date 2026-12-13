@@ -24,7 +24,7 @@ export type View =
   | "operations"
   | "deployments";
 
-type NavItem = { id: View; label: string; description?: string };
+type NavItem = { id: View; label: string };
 
 /**
  * Primary strip — Krell (M38.16) first, then core destinations plus
@@ -41,12 +41,20 @@ export const PRIMARY_VIEWS: ReadonlyArray<NavItem> = [
 
 /** Overflow under More — power destinations; route ids unchanged. */
 export const MORE_VIEWS: ReadonlyArray<NavItem> = [
-  { id: "research", label: "Research", description: "Backtest crypto strategies and replay candles" },
-  { id: "markets", label: "Markets", description: "Prediction markets on Kalshi and Polymarket" },
-  { id: "studio", label: "Strategy studio", description: "Edit strategy rules as a graph" },
-  { id: "operations", label: "Operations", description: "Manage alerts, the scheduler and running strategies" },
-  { id: "deployments", label: "Deploy", description: "Check deployment requirements and limits" },
+  { id: "research", label: "Research" },
+  { id: "markets", label: "Markets" },
+  { id: "studio", label: "Strategy studio" },
+  { id: "operations", label: "Operations" },
+  { id: "deployments", label: "Deploy" },
 ];
+
+const VIEW_DESCRIPTIONS: Partial<Record<View, string>> = {
+  research: "Backtest crypto strategies and replay candles",
+  markets: "Prediction markets on Kalshi and Polymarket",
+  studio: "Edit strategy rules as a graph",
+  operations: "Manage alerts, the scheduler and running strategies",
+  deployments: "Check deployment requirements and limits",
+};
 
 const INDICATOR_HEIGHT = 2;
 
@@ -440,8 +448,8 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
         key={view.id}
         type="button"
         data-view={view.id}
-        title={view.description}
-        aria-description={view.description}
+        title={VIEW_DESCRIPTIONS[view.id]}
+        aria-description={VIEW_DESCRIPTIONS[view.id]}
         className={
           "kbot-nav__item kbot-shell__nav-item" +
           (isActive
