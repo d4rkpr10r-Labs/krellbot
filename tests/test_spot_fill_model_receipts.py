@@ -127,3 +127,50 @@ def test_paper_operator_close_records_its_pricing_model(home):
     (detail,) = [row["detail"] for row in _records(home) if row["detail"].get("reason") == CLOSE_REASON]
     assert detail["fill_model"]["id"] == "bar_close"
     assert detail["fill_model"]["timeframe"] == "1h"
+
+
+def test_paper_model_is_bound_to_the_exact_journal_line_and_occurrence(home):
+    from krellbot import journal
+    from krellbot.domain.spot_fill_models import declaration
+
+    detail = {"mode": "paper", "pair": "ETH-USD", "reason": "entry"}
+    tick = {"ts": 1700000000, "kind": "tick", "venue": "coinbase", "pack": "demo", "bar_ts": 1, "detail": detail}
+    path = journal.append(tick)
+    model = declaration("bar_close", "1h")
+    journal.append({**tick, "detail": {**detail, "fill_model": model}})
+    lines = path.read_bytes().splitlines()
+    assert lines[0] == lines[1] and b"fill_model" not in lines[1]
+    first, second = journal.read_records_lenient(home)
+    assert "fill_model" not in first["detail"]
+    assert second["detail"]["fill_model"] == model
+    evidence = home / "paper-fill-models" / path.name
+    original = evidence.read_bytes()
+    evidence.write_bytes(original.replace(b"1h", b"4h"))
+    assert "fill_model" not in journal.read_records_lenient(home)[1]["detail"]
+    evidence.write_bytes(original)
+    path.write_bytes(path.read_bytes().replace(b"ETH-USD", b"BTC-USD"))
+    assert "fill_model" not in journal.read_records_lenient(home)[1]["detail"]
+
+
+def test_failed_paper_model_write_preserves_journal_and_unknown_evidence(home):
+    from krellbot import journal
+    from krellbot.domain.spot_fill_models import declaration
+
+    (home / "paper-fill-models").write_bytes(b"file")
+    detail = {"mode": "paper", "pair": "ETH-USD", "fill_model": declaration("bar_close", "1h")}
+    path = journal.append(
+        {"ts": 1700000000, "kind": "tick", "venue": "coinbase", "pack": "demo", "bar_ts": 1, "detail": detail}
+    )
+    assert b"ETH-USD" in path.read_bytes()
+    assert "fill_model" not in journal.read_records_lenient(home)[0]["detail"]
+
+
+def test_paper_sidecar_never_copies_unrecognized_model_data(home):
+    from krellbot import journal
+
+    detail = {"mode": "paper", "fill_model": {"id": "bar_close", "private_note": "must stay local"}}
+    path = journal.append(
+        {"ts": 1700000000, "kind": "tick", "venue": "coinbase", "pack": "demo", "bar_ts": 1, "detail": detail}
+    )
+    assert not (home / "paper-fill-models" / path.name).exists()
+    assert "fill_model" not in journal.read_records_lenient(home)[0]["detail"]

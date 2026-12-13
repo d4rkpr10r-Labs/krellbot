@@ -10,8 +10,15 @@ for historical and imported runs.
 ## Decision
 
 Record a versioned declaration at result creation. Each new forward paper
-tick carries its pricing policy, including a tick without candles. The policy
-alone never establishes that a fill occurred. Each completed research job
+tick has a pricing policy, including a tick without candles. The original
+journal line determines the daily-loss cash-flow key. After flushing that
+line, append its model to a separate monthly file under
+`paper-fill-models/`. Bind the model to the exact redacted line and its
+ending byte offset with SHA-256. This distinguishes repeated identical
+lines. Readers attach only matching registered assumptions. The sidecar
+is local and the declaration alone never establishes a fill.
+
+Each completed research job
 stores a separate ordered list of declarations for scored runs, bound by run
 ID and the recorded canonical receipt digest where available. The shared
 portfolio has a single input-derived ID and no individual receipt digest.

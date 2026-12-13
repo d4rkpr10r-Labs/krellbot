@@ -148,7 +148,10 @@ The forward paper ledger shows **Bar close v1**, the pack timeframe and
 the pricing assumptions on newly recorded ticks. The model describes a
 pricing rule even when no order filled. **Executable size unknown** means
 bars cannot tell you whether the simulated quantity was available at that
-price. Historical ticks without a declaration show an unknown model.
+price. The monthly model evidence is stored separately under
+`$KRELLBOT_HOME/paper-fill-models/`. The original journal and daily-loss
+cash-flow keys stay unchanged. Missing or mismatched declarations show
+an unknown model, including on older ticks.
 Compare the [backtest fill rules](backtest.md#fill-rules) before comparing
 the two sets of fills.
 
