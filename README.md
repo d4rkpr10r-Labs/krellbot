@@ -27,10 +27,25 @@ curl -fsSL 'https://krellbot.dev/api/install?os=linux' | sh
 curl -fsSL 'https://krellbot.dev/api/install?os=mac' | sh
 ```
 
+### Windows x86-64 portable ZIP
+
+These steps assume a fresh machine. If you previously installed Krellbot,
+use the separate trial data folder in the quickstart. Leave hourly checks off.
+
+Follow the [Windows quickstart](docs/getting-started.md#windows-x86-64-portable-zip)
+to verify the download and extract the entire ZIP to a new, empty folder.
+Open a regular PowerShell window in the folder containing `krellbot.exe`
+and `_internal`, then run
+
 ```powershell
-# Windows
-irm 'https://krellbot.dev/api/install?os=win' | iex
+.\krellbot.exe workstation --open
 ```
+
+Keep PowerShell open. If the browser doesn't open, use the printed
+`http://127.0.0.1` address including its port. If Windows blocks the app,
+stop and leave your security settings unchanged.
+
+### Site installer
 
 The site installer downloads a per-user, one-directory frozen release
 (artifact + SHA-256 manifest pinned by the site), verifies the digest
@@ -55,7 +70,8 @@ build**.
 
 ## Update policy
 
-Re-run the same install command. Each release is staged under
+For the portable Windows ZIP, repeat the quickstart in a new folder.
+For a site install, re-run the same install command. Each release is staged under
 `~/.local/share/krellbot/versions/<version>/` (or the Windows
 equivalent) and the launcher swaps only after a smoke check. The prior
 launcher is kept at `~/.local/bin/krellbot.prior` until the new one
@@ -72,6 +88,9 @@ retained by default.
 
 ## Where things live
 
+The table covers site installs. The portable Windows program stays in
+the folder you extracted and uses the same default data home.
+
 | What | POSIX | Windows |
 | --- | --- | --- |
 | Data home (`$KRELLBOT_HOME`, default) | `~/.krellbot/` | `%USERPROFILE%\.krellbot\` |
@@ -84,7 +103,7 @@ state, the journal, and receipts. The workstation uses the operating system’s 
 
 ## Arm your first paper strategy
 
-Run `krellbot` to open the local workstation. Follow the [first paper strategy walkthrough](https://krellbot.dev/docs/getting-started) for the version installed by the website. It shows how to save and validate a free starter, arm it with simulated cash, and check its first candle. An armed row confirms the configuration. A completed tick tells you that the engine evaluated the strategy. A strategy can complete a tick without making a trade.
+Once the workstation opens, follow the [first paper strategy walkthrough](https://krellbot.dev/docs/getting-started). It shows how to save and validate a free starter, arm it with simulated cash, and check its first candle. An armed row confirms the configuration. A completed tick tells you that the engine evaluated the strategy. A strategy can complete a tick without making a trade.
 
 A research run is optional before arming. If you want an offline demonstration,
 [paper trading](docs/paper.md) documents the public repository pack/candle
