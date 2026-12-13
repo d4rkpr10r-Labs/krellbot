@@ -85,5 +85,6 @@ matched benchmark is required to establish latency.
 On dense charts the renderer can otherwise mount tens of thousands of
 marker nodes. Above 640 markers it combines paths by side and source
 within four SVG units. Each timestamp and triangle remains present at
-its original close. This bounds the number of elements touched during
+its original close. Within each dense column the color on top can change
+where triangles overlap. This bounds the number of elements touched during
 selection without changing the trace, the displayed line or the timer.
