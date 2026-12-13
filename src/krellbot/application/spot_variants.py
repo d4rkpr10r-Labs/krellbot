@@ -7,7 +7,7 @@ from itertools import pairwise
 
 from krellbot import __version__
 from krellbot.application.paper_replay_compare import ReplayInputs
-from krellbot.backtest.engine import MAX_MONEY, STOP_MODELS, Backtester, LoopState, NumericRangeExceeded
+from krellbot.backtest.engine import MAX_MONEY, RATCHETED_STOP, STOP_MODELS, Backtester, LoopState, NumericRangeExceeded
 from krellbot.backtest.ledger import Ledger
 from krellbot.data.candles import TF_MS
 from krellbot.domain.spot_fill_models import declaration
@@ -50,10 +50,19 @@ def _simulate(
     for t in range(replay.start, len(replay.candles)):
         candle = replay.candles[t]
         before = state.stop_price
+        held_at_open = ledger.qty > 0
         legs = engine.step_bar(t, targets[t], ledger, state)
         if ledger.equity(candle.close) > MAX_MONEY:
             raise NumericRangeExceeded
-        if ledger.qty > 0 and before is not None and state.stop_price is not None and state.stop_price > before:
+        # A fresh close entry sets its first stop. Ignore the previous long's stale stop.
+        if (
+            stop_model == RATCHETED_STOP
+            and (held_at_open or timing == "next_open")
+            and ledger.qty > 0
+            and before is not None
+            and state.stop_price is not None
+            and state.stop_price > before
+        ):
             raises += 1
         for leg in legs:
             if leg["is_stop"]:
