@@ -1,6 +1,16 @@
 """Collect evidenced blockers by global input bar, independently of replay attribution."""
 
+PROTECTIONS = {
+    "cooldown": "The cooldown after a closed trade held new entries.",
+    "stoploss_guard": "The number of recent stop exits reached the configured limit.",
+    "drawdown_lock": "The drawdown on recent closed trades reached the configured limit.",
+    "low_profit_lock": "Net profit across the required closed trades fell below the configured minimum.",
+    "protection_unavailable": "The prior evidence needed to evaluate entry protections was unavailable.",
+    "same_bar_stop": "A stop already fired on this paper bar. New entries were held.",
+}
+
 RULES = {
+    **PROTECTIONS,
     "kill_switch": "The kill switch held new paper entries.",
     "entries_paused": "New buys were paused when this entry signal fired.",
     "entries_blocked": "The license gate held new entries.",
@@ -56,5 +66,5 @@ def collect(report: dict, *, index: int, stamp: int, paper, replay, entry_gate, 
             emit("paper", paper.signal, gate[1])
     if replay and replay.action == "entry_not_funded":
         emit("replay", "entry", "entry_not_funded")
-    if replay and replay.held_by == "stop_bar":
-        emit("replay", "entry", "stop_bar")
+    if replay and (replay.held_by == "stop_bar" or replay.held_by in PROTECTIONS):
+        emit("replay", "entry", replay.held_by)

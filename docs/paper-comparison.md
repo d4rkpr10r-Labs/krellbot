@@ -205,3 +205,11 @@ entry, each can have an entry in the list even when the headline
 classification describes just one. The same paper gate priority used
 for comparison determines the displayed rule when multiple holds apply.
 An unsupported recorded reason appears as unknown.
+
+For a pack with entry protections, look for **cooldown**,
+**stoploss_guard**, **drawdown_lock** or **low_profit_lock**. The
+inspector names the primary recorded blocker on each side. If both
+simulations block the same entry for the same rule, the decision can
+match while both refusal markers remain visible. A same-bar stop or
+unavailable protection history has its own explanation. See
+[ADR 0816](adr/0816-protection-inspection.md).
