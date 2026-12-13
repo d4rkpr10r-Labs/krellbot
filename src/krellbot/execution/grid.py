@@ -154,10 +154,15 @@ def _replay(pack: dict, tape: dict) -> dict:
     grid = plan["grid"]
     depth = grid["model"] == "depth_constrained"
     cash, fee_rate, bars = _inputs(pack, tape, depth)
-    capital = cash * pack["risk"]["max_account_pct"] / 100
+    capital = cash * int(pack["risk"]["max_account_pct"]) / 100
     targets = evaluate.run_series(signal_rules(pack), bars)
     levels = [
-        Level(i + 1, Decimal(row["limit_price"]), Decimal(grid["sell_limits"][i]), capital * row["weight_bps"] / 10000)
+        Level(
+            i + 1,
+            Decimal(row["limit_price"]),
+            Decimal(grid["sell_limits"][i]),
+            capital * int(row["weight_bps"]) / 10000,
+        )
         for i, row in enumerate(plan["entries"])
     ]
     events = []

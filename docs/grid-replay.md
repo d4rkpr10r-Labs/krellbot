@@ -16,6 +16,8 @@ Add the following top-level field.
 
 Run `krellbot grid grid.json recording.json`. The command reads local JSON.
 It never arms a wallet. V1 teaching packs retain their original behavior.
+The grid accepts the account cap and protective stop. It refuses packs
+with additional risk controls that cannot be modeled in this replay.
 
 The recording market must match the pack. Use consecutive bars, integer
 timestamps in milliseconds and decimal strings for prices, volumes and cash.

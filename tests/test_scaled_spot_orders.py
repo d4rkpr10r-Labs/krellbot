@@ -172,3 +172,17 @@ def test_profit_sale_after_a_repair_and_a_later_non_due_bar(home, monkeypatch):
     assert resumed["reason"] == "take_profit"
     (stop,) = fixture._wallet(home, "kraken")["open_orders"]
     assert stop["coid"] == fixed["stop_coid"]
+
+
+def test_integral_execution_numbers_survive_json_float_round_trip(home, monkeypatch):
+    grid = ladder()
+    execution = grid["execution"]
+    execution["entries"][0]["weight_bps"] = 4000.0
+    execution["take_profits"][0]["gain_bps"] = 500.0
+    execution["take_profits"][0]["weight_bps"] = 3000.0
+    execution["budget_schedule"]["every_bars"] = 1.0
+    execution["trailing_stop_bps"] = 200.0
+    arm(home, grid)
+    first = step(home, monkeypatch, "10")
+    assert first["budget"] == "40" and type(first["period_ms"]) is int
+    assert step(home, monkeypatch, "10", "10.6")["reason"] == "take_profit"

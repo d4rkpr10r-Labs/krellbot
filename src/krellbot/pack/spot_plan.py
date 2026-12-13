@@ -58,6 +58,10 @@ def check_execution(pack: dict) -> list[dict]:
         entries = plan["entries"]
         sells = plan["grid"]["sell_limits"]
         mode = pack.get("mode")
+        if isinstance(pack.get("risk"), dict) and set(pack["risk"]) - {"stop", "max_account_pct"}:
+            reject(
+                "execution.grid", "grid replay requires the account cap and stop without additional protection rules"
+            )
         if mode is not None and mode != {"kind": "grid", "levels": len(entries)}:
             reject("mode", "grid levels must match the entry count")
         if set(plan) != {"entries", "grid"} or any(row["time_in_force"] != "gtc" for row in entries):

@@ -154,3 +154,17 @@ def test_consecutive_bars_and_depth_price_priority_are_mandatory():
         frame["book"] = {"observed_at_ms": frame["ts_ms"] + 3600000, "asks": [], "bids": []}
     with pytest.raises(ValueError, match="unordered book"):
         simulate(pack("depth_constrained"), tape)
+
+
+def test_integer_json_numbers_with_decimal_points_still_have_exact_allocation():
+    grid = pack()
+    grid["risk"]["max_account_pct"] = 20.0
+    grid["execution"]["entries"][0]["weight_bps"] = 5000.0
+    assert check_document(grid) == []
+    assert simulate(grid, recording())["levels"] == simulate(pack(), recording())["levels"]
+
+
+def test_expanded_risk_controls_cannot_silently_drop_out_of_grid_replay():
+    grid = pack()
+    grid["risk"]["protections"] = {"cooldown_bars": 3}
+    assert any(error["field"] == "execution.grid" for error in check_document(grid))
