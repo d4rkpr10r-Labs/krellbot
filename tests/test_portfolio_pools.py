@@ -117,3 +117,51 @@ def test_reject_nested_or_unbound_ledger_in_unreadable_group(home):
     for invalid in ({}, {"pools": [first, stored]}, {"pools": [first, {**second, "job_id": "other"}]}):
         path.write_text(json.dumps({**stored, "result": invalid}), encoding="utf8")
         assert app.state.krellbot.jobs.portfolio_for(key) is None
+
+
+def test_flattened_attribution_and_pool_results_must_match_hashed_inputs(home):
+    app, *auth = _session(home)
+    manager = app.state.krellbot.jobs
+    job = _run(app, *auth, _request(home))
+    path = home / "research-portfolios" / f"{job}.json"
+    stored = _side_car(home, job)
+    inputs = stored["run_inputs"]
+    original = inputs["packs"][0]["pack_sha256"]
+    assert manager.linked_research(strategy_id="pack-a", pack_sha256=original)["linked_jobs"]
+
+    # The flattened list feeds pack evidence. Its own hash alone cannot establish pool membership.
+    unrelated = "f" * 64
+    forged = {**inputs, "packs": [{**inputs["packs"][0], "pack_sha256": unrelated}, *inputs["packs"][1:]]}
+    path.write_text(
+        json.dumps({**stored, "run_inputs": forged, "run_id": compute_portfolio_run_id(forged)}),
+        encoding="utf8",
+    )
+    projection = manager.linked_research(strategy_id="other", pack_sha256=unrelated)
+    assert not projection["linked_jobs"] and projection["unverifiable_jobs"] == 1
+
+    for document in (
+        {**stored, "declared_order": stored["declared_order"][::-1]},
+        {**stored, "status": "cancelled"},
+        {k: v for k, v in stored.items() if k != "profile"},
+    ):
+        path.write_text(json.dumps(document), encoding="utf8")
+        assert manager.portfolio_for(job) is None
+
+    first, second = stored["result"]["pools"]
+    for patch in (
+        {"venue": "coinbase"},
+        {"quote": "USDC"},
+        {"timeframe": "4h"},
+        {"starting_capital": "999"},
+        {"fee_bps": 999},
+        {"declared_order": first["declared_order"][::-1]},
+        {"result": second["result"]},
+        {"result": {**first["result"], "timeframe": "4h"}},
+        {"result": {**first["result"], "fee_bps": 999}},
+        {"result": {**first["result"], "slippage_mult": "2"}},
+        {"result": {**first["result"], "packs": first["result"]["packs"][::-1]}},
+        {"result": {**first["result"], "starting_capital": "999"}},
+    ):
+        path.write_text(json.dumps({**stored, "result": {"pools": [{**first, **patch}, second]}}), encoding="utf8")
+        assert manager.portfolio_for(job) is None
+        assert not manager.linked_research(strategy_id="pack-a", pack_sha256=original)["linked_jobs"]

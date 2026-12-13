@@ -85,6 +85,11 @@ records can be checked. Expand a sweep, walk-forward or shared-capital
 backtest to see its job ID, run IDs and whether each run names the current
 pack bytes. A search may have tested other variants under the same pack ID.
 A portfolio appears once when its ordered inputs include these bytes.
+For separately funded pools, those inputs must match the packs assigned
+to each ledger. If a ledger lists a different market, interval, capital,
+cost or pack order, the entire study becomes unavailable. It counts as an
+unverifiable job. This checks internal consistency. Anyone who can rewrite
+all the local evidence can also replace a hash.
 Unverifiable jobs are counted across the home because their membership may
 be unknown. Related jobs keep their own outcomes and cannot validate a pack
 or turn a development fold into a holdout result.
