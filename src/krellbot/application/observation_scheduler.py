@@ -236,7 +236,7 @@ def main(argv=None):
     spot_budgets = dict.fromkeys(SPOT_PROVIDERS, args.spot_budget) if args.spot_budget else None
 
     from krellbot import notifications
-    from krellbot.application import alerts, watch_activity
+    from krellbot.application import alerts, observation_status, watch_activity
 
     def deliver():
         now = int(time.time())
@@ -248,6 +248,13 @@ def main(argv=None):
 
     def emit(result):
         nonlocal pending
+        observation_status.publish(
+            home,
+            result,
+            once=args.once,
+            limits={p: getattr(args, p + "_reads") for p in PROVIDERS},
+            spot_budget=args.spot_budget,
+        )
         if "capture" in result and (pending is None or pending.done()):
             pending = sender.submit(deliver)
         print(json.dumps(result, sort_keys=True), flush=True)

@@ -289,3 +289,9 @@ Save the contract, then select **Watchlist unusual activity** for the desired ch
 The worker uses the existing opt-in notification settings. Each destination receives the occurrence at most once after successful delivery. Delivery attempts use the existing retry schedule. A busy sender leaves the alert available for the next pass. The local alert is visible for 24 hours. No additional market request or simulated order is needed.
 
 Polymarket recordings keep separate copies of the contract and order-book identifiers even before saving a file. A change to either outcome token invalidates the comparison on the same capture path used for REST, streaming and fallback. The serialized evidence stays unchanged.
+
+### Read foreground worker health
+
+Open **Operations → Paper run health** while the optional observation command is running. The hourly scheduler has its own capacity, last checks and estimates. A separate line identifies the last single pass or continuous worker pass, its configured read budgets and any offline or failed result. A completed pass counts runs checked, captures, gaps and due work still waiting. The watched book age and under-30-second shortfall describe the evidence at that pass. Incomplete coverage leaves p95 unknown.
+
+This report cannot establish whether the process is still running. It becomes stale after 30 seconds. Missing or invalid reports, including a time ahead of the workstation clock, show unknown. Opening Operations neither launches the worker nor refreshes its report.
