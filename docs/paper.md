@@ -140,7 +140,10 @@ This is what the engine does today.
   file holds purchases. Operations → Journal says which rules remain
   available. The journal records `paper_rules` as
   `pinned_exits_only` when the verified copy can still supply the candle
-  interval, timed exits and stop rules. Restore the original bytes to make
+  interval, timed exits and protective raises. If the resting stop also
+  disappears, repair uses the entry record and raises the critical
+  `stop_price_unavailable` alert described above. A later check can raise
+  the restored stop. Restore the original strategy bytes to make
   the next eligible entry possible. Any pause or freeze still applies.
   If neither copy matches, automatic strategy exits cannot be verified.
   An offline check records `unavailable`. An online check without a trusted
