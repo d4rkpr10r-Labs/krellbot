@@ -1957,15 +1957,19 @@ def reconcile_intents(*, venue: str, venue_obj: Any, home: Path | None = None, c
         return "busy"
     try:
         now = clock() if clock is not None else _now_seconds()
-        _resolve_obligations(
-            home,
-            venue=venue,
-            venue_obj=venue_obj,
-            snap=venue_obj.snapshot(),
-            journal=kb_journal.append,
-            now=now,
-            paper_intents_only=guard.blocked,
-        )
+        from krellbot.venues.paper import PaperVenue
+
+        # Explicit reconciliation has no outer tick to release its temporary writer.
+        with tick_store_scope() if isinstance(venue_obj, PaperVenue) else nullcontext():
+            _resolve_obligations(
+                home,
+                venue=venue,
+                venue_obj=venue_obj,
+                snap=venue_obj.snapshot(),
+                journal=kb_journal.append,
+                now=now,
+                paper_intents_only=guard.blocked,
+            )
         return "done"
     finally:
         lock.release()
@@ -2386,7 +2390,8 @@ def close_position(
         return ClosePositionResult(code="tick_running", mode=armed.mode)
     try:
         now = clock() if clock is not None else _now_seconds()
-        return _close_locked(home, venue, pair, open_venue=open_venue, now=now)
+        with tick_store_scope() if armed.mode == "paper" else nullcontext():
+            return _close_locked(home, venue, pair, open_venue=open_venue, now=now)
     finally:
         lock.release()
 

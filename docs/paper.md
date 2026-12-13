@@ -187,6 +187,11 @@ the two sets of fills.
 
 ## State file
 
+Explicit paper closes and local paper reconciliation release their temporary
+SQLite connections before another command can acquire the venue lock.
+Other active readers or writers can keep the log open. Leave the log and
+shared-memory files in place.
+
 The paper venue's state lives at
 `$KRELLBOT_HOME/run/paper-<venue>.json` and is written via
 `paths.atomic_write`. A crash mid-write leaves the previous file intact
