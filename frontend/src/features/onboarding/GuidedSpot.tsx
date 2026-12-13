@@ -32,7 +32,7 @@ export function GuidedSpot() {
     <p>The breakout strategy buys after a rise on high volume. On bar 11 the price drops from
       {" "}{formatPrice(bars[9].close)} to an opening price of {formatPrice(bar.open)} USD.
       The low is {formatPrice(bar.low)} USD. Would a higher stop have sold sooner?</p>
-    <p>Try a wider stop. Each step is one average true range (ATR), a measure of recent price movement.
+    <p>Try a wider stop. Distance is measured in multiples of average true range (ATR), a measure of recent price movement.
       A wider stop can ride out a dip, but it can also allow a larger loss.</p>
     <div className="kbot-guided-spot__controls">
       <label>Stop distance
