@@ -108,3 +108,14 @@ def test_authenticated_comparison_rebinds_queue_scenario_and_refuses_unknown_fie
     )
     assert post(assumptions("9"))[2]["event"] == result["events"][1]
     assert post(assumptions("8"))[0] == 400
+
+
+def test_competition_cannot_hide_invalid_prices_on_the_execution_book():
+    data = tape()
+    book = data["observations"][1]["book"]
+    book["yes_asks"].insert(0, {"price": "0.495", "quantity": "1"})
+    book["no_bids"].insert(0, {"price": "0.505", "quantity": "1"})
+    for options in ({}, {"execution": assumptions("1")}):
+        result = replay(data, exact(), **options)
+        assert result["events"][1]["reason"] == "off_grid_depth"
+        assert result["account"]["orders"] == []

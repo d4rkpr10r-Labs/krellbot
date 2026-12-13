@@ -260,7 +260,7 @@ class PredictionRuns:
             self._save(tx, run)
         return self._view(run, store)
 
-    def _execution_book(self, book, intent, elapsed_ms):
+    def _execution_book(self, book, intent, elapsed_ms, grid):
         """The workstation always passes the unmodified post-intent book to the ledger."""
         return book
 
@@ -353,7 +353,7 @@ class PredictionRuns:
             return {"status": "refused", "reason": live_gate.CODE_KILL_SWITCH}
         if when <= created:
             return {**choice, "status": "waiting", "reason": "awaiting_post_intent_book"}
-        fresh = self._execution_book(fresh, choice["intent"], when - created)
+        fresh = self._execution_book(fresh, choice["intent"], when - created, market.price_grid)
         if fresh is None:
             return {**choice, "status": "waiting", "reason": "awaiting_simulated_latency"}
         provenance = OrderProvenance(owner, run["run_id"], run["pack_revision"], signal["decision_id"], request_id)

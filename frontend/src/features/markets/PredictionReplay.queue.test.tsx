@@ -52,3 +52,15 @@ it("keeps queue changes opt in and binds Why different to the same execution ass
   fireEvent.click(enable);
   expect(screen.queryByLabelText("Contracts ahead")).toBeNull();
 });
+
+it("suppresses incomplete queue evidence and its export", async () => {
+  const {ReplayHashes} = await import("./ReplayEvidence");
+  render(<ReplayHashes evidence={{
+    format:"krellbot.prediction-evidence.v1", kind:"exact", pack_sha256:"1".repeat(64),
+    recording_sha256:"2".repeat(64), scenario_sha256:"3".repeat(64), effective_pack_sha256:"1".repeat(64),
+    ordered_decisions_sha256:"5".repeat(64), cash_sha256:"6".repeat(64), metadata_sha256:"7".repeat(64),
+    scenario:{changes:{}, execution:{queue_ahead:"1", latency_ms:-1}},metadata:{},
+  }} />);
+  expect(screen.queryByText("Export replay evidence")).toBeNull();
+  expect(screen.getByText(/evidence unavailable/)).toBeDefined();
+});

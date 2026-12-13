@@ -23,12 +23,14 @@ def validate(execution):
 
 
 @exact
-def _remaining(leg, side, ahead):
+def _remaining(leg, side, ahead, grid):
     # Never make an invalid crossed book tradable by discarding its best level.
     if leg.crossed:
         return leg
     remaining = []
     for level in getattr(leg, side):
+        if ahead and not grid.check(level.price).ok:
+            raise ValueError("off_grid_depth")
         used = min(ahead, level.qty)
         ahead -= used
         if used < level.qty:
@@ -44,13 +46,13 @@ class QueueReplay(PredictionRuns):
         self.ahead = Decimal(execution["queue_ahead"])
         self.latency = execution["latency_ms"]
 
-    def _execution_book(self, book, intent, elapsed_ms):
+    def _execution_book(self, book, intent, elapsed_ms, grid):
         if elapsed_ms < self.latency:
             return None
         if intent not in (BUY_YES, BUY_NO):
             raise ValueError("unsupported_scenario_intent")
         if isinstance(book, OutcomeBooks):
             side = "yes" if intent == BUY_YES else "no"
-            return replace(book, **{side: _remaining(getattr(book, side), "asks", self.ahead)})
+            return replace(book, **{side: _remaining(getattr(book, side), "asks", self.ahead, grid)})
         # Kalshi NO purchases consume the highest YES bid first.
-        return _remaining(book, "asks" if intent == BUY_YES else "bids", self.ahead)
+        return _remaining(book, "asks" if intent == BUY_YES else "bids", self.ahead, grid)

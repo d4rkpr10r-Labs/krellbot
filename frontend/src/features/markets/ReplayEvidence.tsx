@@ -60,12 +60,16 @@ function download(evidence: ReplayEvidence) {
 export function ReplayHashes({ evidence, compare }: {
   evidence?: ReplayEvidence; compare?: (manifest: ReplayEvidence) => React.ReactNode;
 }) {
+  const execution = evidence?.scenario?.execution;
   if (evidence?.format !== "krellbot.prediction-evidence.v1" ||
     !["exact", "manual", "variant"].includes(evidence.kind) ||
     ![evidence.pack_sha256, evidence.effective_pack_sha256, evidence.recording_sha256, evidence.scenario_sha256,
       evidence.ordered_decisions_sha256, evidence.cash_sha256, evidence.metadata_sha256]
       .every(value => typeof value === "string" && /^[0-9a-f]{64}$/.test(value)) ||
     !evidence.scenario?.changes || !evidence.metadata ||
+    (execution !== undefined && (!execution || typeof execution.queue_ahead !== "string" ||
+      !/^(0|[1-9][0-9]{0,6})([.][0-9]{1,2})?$/.test(execution.queue_ahead) || Number(execution.queue_ahead) > 1000000 ||
+      !Number.isSafeInteger(execution.latency_ms) || execution.latency_ms < 0 || execution.latency_ms > 60000)) ||
     (evidence.kind === "variant") !== (evidence.pack_sha256 !== evidence.effective_pack_sha256))
     return <p>Replay evidence unavailable. Recompute the recording to compare inputs.</p>;
   const names = [
