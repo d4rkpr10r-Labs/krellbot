@@ -31,6 +31,19 @@ For a decision at 1796256000101 and an as-of time of 1796256000100, the example 
 
 Call `krellbot.application.cross_market_study.study(home, cases)` with one to 128 distinct contracts. Each case contains `recording`, `mapping`, `spot`, `pack`, `decision_ms` and `as_of_ms`. The prediction pack supplies a time-valid prior forecast, cash, size, risk and minimum edge. The receiving home's spot holdout and withheld event forecasts remain protected.
 
+Until the forecast sample is revealed, a sibling strike in a withheld event
+is also unavailable. The check follows linked events across providers,
+including indirect links from the frozen or current family policy. Changing
+today's settings cannot reopen a sealed group. If an older policy is missing,
+restore the original home before retrying. These checks apply to joint replay,
+comparison, export and verification against local inputs.
+
+Use an unlabelled recording that remained open on the same terms through
+the decision. A quote exactly at the decision may invalidate a case, but
+it cannot supply the baseline or a fill. A result visible by the decision
+or a reopening after finalization invalidates the case. See
+[ADR 0820](adr/0820-study-eligibility.md).
+
 Each decision has three alternatives.
 
 | Alternative | YES probability |
