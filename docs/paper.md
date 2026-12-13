@@ -27,6 +27,12 @@ absent check means the check time is unknown. The paper fee is the taker
 estimate on each side, without a fee-token discount. Slippage is separate.
 The history fetch flag refers to the Research download form.
 
+**Status checked** shows when this workstation last read the running pack's
+status, in local time. The price and resting stop have their own observations.
+If a refresh fails, the earlier status stays marked stale. Use **Refresh status**
+to check again before repeating an action. An unavailable first read has no
+confirmed time.
+
 Kalshi and Polymarket identify each binary contract by provider and market
 ID. The workstation reads public book snapshots and estimates taker fees
 from the applicable schedule. Missing fee evidence blocks new entries.

@@ -189,6 +189,9 @@ type RestingStopRead =
   | { kind: "unavailable"; identity: string };
 
 type PanelState = {
+  /** Receipt time of a successful status read, independent of price and stop evidence. */
+  checkedAt: Date | null;
+  statusStale: boolean;
   status: PaperStatus | null;
   sentence: EntriesSentence;
   errorMessage: string | null;
@@ -208,6 +211,8 @@ type PanelState = {
 };
 
 const INITIAL_STATE: PanelState = {
+  checkedAt: null,
+  statusStale: false,
   status: null,
   sentence: "Entries active",
   errorMessage: null,
@@ -222,10 +227,10 @@ const INITIAL_STATE: PanelState = {
 };
 
 type PanelAction =
-  | { type: "status"; status: PaperStatus }
+  | { type: "status"; status: PaperStatus; checkedAt: Date }
   | { type: "unavailable" }
   | { type: "command-start"; command: CommandName }
-  | { type: "command-refused"; message: string }
+  | { type: "command-refused"; message: string; changed: boolean }
   | { type: "unknown-outcome"; message: string }
   | { type: "position"; position: PaperPosition }
   | { type: "position-failed"; message: string }
@@ -956,6 +961,8 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
       return {
         ...state,
         status: next,
+        checkedAt: action.checkedAt,
+        statusStale: false,
         unavailable: false,
         unknownOutcome: null,
         sentence: next.armed ? sentenceFor(next.entries_paused) : state.sentence,
@@ -970,6 +977,8 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
       return {
         ...state,
         status: null,
+        checkedAt: null,
+        statusStale: false,
         unavailable: true,
         unknownOutcome: null,
         position: null,
@@ -996,13 +1005,18 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
       };
     }
     case "command-refused": {
-      return { ...state, pending: null, errorMessage: action.message };
+      return {
+        ...state,
+        pending: null,
+        errorMessage: action.message,
+        statusStale: state.statusStale || action.changed,
+      };
     }
     case "unknown-outcome": {
       // Transport threw: the command may or may not have been applied.
       // Keep the last confirmed state, never claim success or disarm, and
       // never retry the command automatically.
-      return { ...state, pending: null, unknownOutcome: action.message };
+      return { ...state, pending: null, statusStale: true, unknownOutcome: action.message };
     }
     case "position": {
       // An independent position read is accepted only when its
@@ -1040,6 +1054,9 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
         errorMessage: null,
         unknownOutcome: null,
         status: nextStatus,
+        // A command response is not a new status snapshot.
+        checkedAt: nextStatus?.armed && marketIdentity(state.status) === marketIdentity(nextStatus) &&
+          state.status?.pack_id === nextStatus.pack_id ? state.checkedAt : null,
         sentence: action.sentence ?? state.sentence,
         raiseStopEcho: action.raiseStopEcho ?? state.raiseStopEcho,
         closeEcho: action.closeEcho ?? state.closeEcho,
@@ -2170,7 +2187,7 @@ function ClientStatusPanel({
             }
           }).catch(() => { /* The form reports a failed listing and offers retry. */ });
         }
-        dispatch({ type: "status", status: next });
+        dispatch({ type: "status", status: next, checkedAt: new Date(Date.now()) });
       })
       .catch(() => {
         if (epoch !== epochRef.current) {
@@ -2206,7 +2223,7 @@ function ClientStatusPanel({
         if (cancelled || epoch !== epochRef.current) {
           return;
         }
-        dispatch({ type: "status", status: next });
+        dispatch({ type: "status", status: next, checkedAt: new Date(Date.now()) });
       })
       .catch(() => {
         if (cancelled || epoch !== epochRef.current) {
@@ -2437,7 +2454,7 @@ function ClientStatusPanel({
       return "none";
     }
     setFollowed({ propKey, market: { venue: next.venue, pair: next.pair } });
-    dispatch({ type: "status", status: next });
+    dispatch({ type: "status", status: next, checkedAt: new Date(Date.now()) });
     const still = ` Showing ${marketLabel(next)}, still running.`;
     setStoppedNote({
       text: `${note}${still}`,
@@ -2474,7 +2491,7 @@ function ClientStatusPanel({
           return;
         }
       }
-      dispatch({ type: "status", status: next });
+      dispatch({ type: "status", status: next, checkedAt: new Date(Date.now()) });
     } catch (reason) {
       if (epoch !== epochRef.current) {
         return;
@@ -2578,6 +2595,7 @@ function ClientStatusPanel({
         dispatch({
           type: "command-refused",
           message: refusalMessage(command, result),
+          changed: result?.effect === "changed",
         });
         if (command === "close" && result?.effect === "changed") {
           // The stop was cancelled and new buys held even though nothing
@@ -2586,10 +2604,10 @@ function ClientStatusPanel({
           try {
             const next = await client.getStatus(statusSelect);
             if (epoch === epochRef.current) {
-              dispatch({ type: "status", status: next });
+              dispatch({ type: "status", status: next, checkedAt: new Date(Date.now()) });
             }
           } catch {
-            // The refusal message stays; the panel remains refreshable.
+            // A changed refusal already marked the read stale. Keep the error and allow refresh.
           }
         }
         return;
@@ -2618,7 +2636,7 @@ function ClientStatusPanel({
         try {
           const next = await client.getStatus(statusSelect);
           if (epoch === epochRef.current) {
-            dispatch({ type: "status", status: next });
+            dispatch({ type: "status", status: next, checkedAt: new Date(Date.now()) });
           }
         } catch (reason) {
           // The sentence already reflects the backend-confirmed command;
@@ -2841,6 +2859,12 @@ function ClientStatusPanel({
                 {entriesStatusText(state.sentence === "Entries paused", lossLimitHold)}
               </p>
             </div>
+            {state.checkedAt && (
+              <p className="kbot-paper-status__pack" data-testid="paper-status-checked">
+                Status checked <time dateTime={state.checkedAt.toISOString()}>{state.checkedAt.toLocaleString()}</time>
+                {state.statusStale && " · Stale. Refresh to confirm."}
+              </p>
+            )}
             {client.getHealth ? <PaperHealthDetails health={health} /> : null}
             {typeof state.status?.armed_count === "number" &&
             state.status.armed_count > 1 ? (
