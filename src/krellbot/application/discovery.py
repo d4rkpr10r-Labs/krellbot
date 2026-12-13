@@ -121,6 +121,7 @@ def _project(db, key, now):
         return {**item, "reason": "stale"}, None
     item.update(midpoint=_text(mid), book_ms=frame.book["observed_at_ms"])
     accepted = [current["observations"][0]]
+    frames = [frame]
     older = frame
     for index, row in enumerate(rows[1:], 1):
         if (
@@ -133,6 +134,7 @@ def _project(db, key, now):
         try:
             sample, candidate = _book(row, key)
             price = _midpoint(candidate)
+            replay._fee_identity(provider, [*frames, candidate])
             if (
                 sample["source"] != current["source"]
                 or candidate.book["observed_at_ms"] >= older.book["observed_at_ms"]
@@ -143,6 +145,7 @@ def _project(db, key, now):
             break
         older, first = candidate, price
         accepted.append(sample["observations"][0])
+        frames.append(candidate)
     if len(accepted) < 2:
         return {**item, "reason": "need_comparable_book"}, None
     change = (mid - first) * 100

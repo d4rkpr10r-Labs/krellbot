@@ -157,3 +157,20 @@ def test_public_page_scan_is_bounded_watchlist_independent_and_honors_capture_in
     assert post(app, headers, report["items"][0]["trial"])[0] == 200
     assert not watchlist.saved_markets(tmp_path)["items"]
     assert not (tmp_path / "ops.sqlite").exists()
+
+
+def test_fee_version_boundary_never_offers_an_unreplayable_trial(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from krellbot.application.observation_store import ObservationStore
+    from krellbot.predictions.fees import WAIVER_MODEL
+
+    app, headers = read_pair(tmp_path)
+    with closing(sqlite3.connect(ObservationStore(tmp_path).path)) as db, db:
+        db.execute(
+            "UPDATE observation_v1 SET sample=json_set(sample,'$.observations[0].fees.model_version',?) WHERE sequence=2",
+            (WAIVER_MODEL,),
+        )
+    (row,) = call(app, BASE, headers)[2]["items"]
+    assert row["trial"] is None and row["reason"] == "need_comparable_book"

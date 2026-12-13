@@ -15,7 +15,7 @@ a list of distinct `market_ids`. The scan shares the local capture lock and
 15-second interval. Repeating it inside that interval reads existing evidence.
 
 The latest book and market must be no older than 60 seconds. A missing,
-crossed, repeated or off-grid book, changed rules, an invalid native token
+crossed, repeated or off-grid book, changed rules or fee model, an invalid native token
 mapping or a gap breaks the comparison. The feed uses up to twelve
 consecutive captures and records the actual start and end. Check the
 timestamps before comparing two different windows.
