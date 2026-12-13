@@ -132,3 +132,25 @@ inspect its scenario, decisions and final ledger.
 The stop-variant route accepts an optional `selected_ms` timestamp for
 this view. A bar absent from the verified interval stays unavailable.
 A new bar selection closes the previous pair of simulations.
+
+## Compare three modes at the same time
+
+Choose a timestamp on any of the three rows or use the arrow keys on
+**Shared bar cursor**. The marker strip, bar picker and all rows move
+together. Horizontal distance follows elapsed time within this window.
+Up and down triangles identify entry and exit signals. A ring marks a
+recorded execution. A dot marks a different signal such as warmup.
+
+- **Backtest** reads a completed research job for the same pack and data.
+  A missing or ambiguous trace row, or a conflicting candle, leaves the
+  bar unavailable. An older job can also lack its separate fill file.
+- **Paper** shows the accounting tick, even when a stop fired on a
+  different candle.
+- **Replay** reconstructs the armed window using the paper starting
+  balance and assumed next-open fills.
+
+The stored backtest and replay can have different starting balances
+and indicator history. On the synthetic ETH fixture the index 5 purchases
+both use 3051.5650200. Their quantities are 1.06858924 and 0.10685892
+respectively. These are simulated results. A recorded trade does not
+prove that size was available in the market.

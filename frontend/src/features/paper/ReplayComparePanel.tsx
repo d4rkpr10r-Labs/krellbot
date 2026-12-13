@@ -4,6 +4,7 @@ import { useSnapshot } from "../markets/useSnapshot";
 import { conditionSentence, explainPack } from "../strategies/explainPack";
 import { DecisionMarkers, type DecisionMarker } from "./DecisionMarkers";
 import { RerunDecision, type ReplayReference } from "./RerunDecision";
+import { SynchronizedModes, type HistoricalBar } from "./SynchronizedModes";
 import "./ReplayComparePanel.signal.css";
 
 type Market = { venue: string; pair: string; pack: string };
@@ -14,6 +15,7 @@ type Fill = { kind: string; qty: string | null; price: string | null; bar_ts?: n
 type Side = { signal: string; action: string | null; position: string | null; fill: Fill | null };
 type Bar = {
   markers?: DecisionMarker[];
+  backtest?: HistoricalBar | null;
   bar_ts: number;
   class: string;
   reason: string;
@@ -166,6 +168,8 @@ function Window({ market, request, open, prefix }: {
       {page.previous !== null && <button type="button" onClick={() => move(page.previous!)}>Earlier bars</button>}
       {page.next !== null && <button type="button" onClick={() => move(page.next!)}>Later bars</button>}
     </div>
+    <SynchronizedModes bars={data.bars} start={page.start} active={index}
+      open={input => { clearLink(prefix); select(input); }} />
     <DecisionMarkers bars={data.bars} start={page.start} active={index} open={input => {
       if (input < page.start || input >= page.start + data.bars.length) move(input);
       else { clearLink(prefix); select(input); }

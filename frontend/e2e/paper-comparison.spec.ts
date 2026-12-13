@@ -83,3 +83,33 @@ _journal(home, *_flat_until_entry(arm, intent_refused="daily_loss_limit"))
   await expect(panel).toContainText("Paper · No recorded market order fill");
   journey.assertGuards();
 });
+
+test("A restored backtest aligns on bar time with both paper and replay", async ({ journey }) => {
+  const { page, workstation } = journey;
+  const seed = runGuardedCli(["-c", `
+import os
+from pathlib import Path
+from tests.test_synchronized_modes import _with_backtest
+_with_backtest(Path(os.environ["KRELLBOT_HOME"]))
+`], { home: workstation.homeDir, commandLog: workstation.commandLog });
+  expect(seed.status, seed.stderr).toBe(0);
+  await workstation.restartSameHome();
+  await page.addInitScript(() => localStorage.setItem("krellbot.run.mode.v1", '{"mode":"advanced"}'));
+  await page.goto(workstation.baseURL.replace(/\/$/, "") + "/?view=workstation");
+  await journey.waitForSessionReady(page);
+  await page.getByRole("button", { name: "Why different?" }).click({ timeout: 5000 });
+  const chart = page.getByRole("region", { name: "Synchronized modes" });
+  const cursor = chart.getByRole("slider", { name: "Shared bar cursor" });
+  await expect(cursor).toHaveValue("10", { timeout: 5000 });
+  await cursor.press("ArrowRight");
+  await expect(page.getByLabel("Inspect bar")).toHaveValue("11");
+  await expect(chart).toContainText("stop");
+  await page.getByLabel("Inspect bar").selectOption("5");
+  await expect(cursor).toHaveValue("5");
+  await expect(chart).toContainText("1.06858924");
+  await expect(chart).toContainText("0.10685892");
+  await expect(chart).toContainText("3051.5650200");
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await chart.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  journey.assertGuards();
+});
