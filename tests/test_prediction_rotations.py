@@ -56,3 +56,12 @@ def test_both_rotation_representations_retain_decisions_and_marks(monkeypatch):
             bad["runs"][index][field] = "0" * 64 if field != "elapsed_ns" else True
             with pytest.raises(ValueError):
                 prediction_marks.validate(bad)
+
+
+def test_published_mark_evidence_contains_both_complete_modes():
+    from bench.prediction_marks import validate
+
+    report = json.loads((prediction.FIXTURES / "marks-report.json").read_bytes())
+    validate(report)
+    assert report["revision"] == "c6b0491d79dea790152eeba428d991ef17bd4eeb"
+    assert all(row["elapsed_ns"] > 0 for row in report["runs"])

@@ -63,3 +63,9 @@ ledgers. The original depth replay and rotation checks remain required.
 [ADR 1113](../../docs/adr/1113-prediction-comparison-storage.md) describes
 both supported representations. Their clocks and receipt shapes differ,
 so no speed comparison across them is valid.
+
+[Measured rotations](marks-report.json) at `c6b0491d` took 3,890.6 ms with
+the combined frame and 3,184.3 ms with separate depth. Each captured
+60 frames, made 10 simulated orders and recorded a p95 age of 15,249 ms
+over 810 synthetic ages, with zero gaps. These are individual observations
+on shared Cloud hardware.
