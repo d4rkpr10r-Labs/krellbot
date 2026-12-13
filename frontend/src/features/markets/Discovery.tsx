@@ -176,7 +176,9 @@ export function DiscoveryFeed({discovery, url}:{
           <p className="market-caution">Partial scan · {feed.items.length} of {group.market_ids.length} contracts returned.
             The other contracts are unknown.</p>}
         {items?.length ? <ul className="market-list">{items.map(row=>{
-          const stale = row.book_ms !== null && feed.now_ms + elapsed - row.book_ms > 60000;
+          const asOf = feed.now_ms + elapsed;
+          const stale = (row.book_ms !== null && asOf - row.book_ms > 60000)
+            || (row.close_ms !== null && asOf >= row.close_ms);
           return <li key={row.provider+":"+row.market_id} className="discovery-item">
             <span className="market-note">{PROVIDERS[row.provider]} · {row.market_id} · {row.source ?? "Source unknown"}</span>
             <a href={url(row)}>{row.title}</a>

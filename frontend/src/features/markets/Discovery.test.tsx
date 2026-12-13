@@ -5,7 +5,7 @@ import { MarketsView } from "./MarketsView";
 vi.mock("../../session", () => ({ getCsrf: () => "fixture-token" }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
-function setup(broken = false) {
+function setup(broken = false, untilClose = 90000) {
   const now = Date.now();
   const trial = { provider: "kalshi", market_id: "KX-0", evidence_sha256: "a".repeat(64) };
   const calls: {url: string; body?: unknown}[] = [];
@@ -16,7 +16,7 @@ function setup(broken = false) {
       if (url.endsWith("/trial")) return Response.json({}, {status:409});
       return Response.json({version: 1, now_ms: now, items: [{
         ...trial, title:"Moved contract", matches:["mover","closing_soon"], from_ms:now-15000, at_ms:now,
-        open_ms:now-90000000, close_ms:now+90000, book_ms:now, source:"Fixture",
+        open_ms:now-90000000, close_ms:now+untilClose, book_ms:now, source:"Fixture",
         change_points:"-16", midpoint:"0.29", reason:null, trial: broken ? {...trial,market_id:"OTHER"} : trial,
       }]});
     }
@@ -49,5 +49,15 @@ it("refuses a mismatched trial identity before rendering an action",async()=>{
   fireEvent.click(await screen.findByRole("button",{name:"Read watchlist feed"}));
   await screen.findByText(/Discovery unavailable/);
   expect(screen.queryByRole("button",{name:"Try on paper"})).toBeNull();
+  expect(calls).toHaveLength(1);
+});
+
+it("expires a fresh book at contract close", async () => {
+  const {calls} = setup(false, 0);
+  fireEvent.click(await screen.findByRole("button",{name:"Read watchlist feed"}));
+  const button = await screen.findByRole("button",{name:"Try on paper"});
+  expect(button.hasAttribute("disabled")).toBe(true);
+  expect(screen.getByText(/Snapshot expired/)).toBeDefined();
+  fireEvent.click(button);
   expect(calls).toHaveLength(1);
 });
