@@ -887,8 +887,8 @@ def project_left_in_place(home: Path) -> list[dict]:
     One ``{"venue", "pair", "pack_id", "left_in_place"}`` per run, where
     ``left_in_place`` is ``{"asset", "qty", "stop"}``: the strategy-owned
     quantity and the resting stop's price (``None`` when none rests) as exact
-    Decimal strings from ``<home>/run/paper-<venue>.json``. Stop paper run
-    leaves these unmanaged. Read-only: never constructs a venue or writes.
+    Decimal strings from ``<home>/run/paper-<venue>.json``. New stops retain
+    an exit-only manager until flat. Read-only: never constructs a venue or writes.
     """
     home = Path(home)
     try:
@@ -4195,6 +4195,13 @@ class PaperService:
                     correlation_id,
                     rev_before,
                 )
+            if any(a.venue == venue and a.pair == pair for a in kb_config.tick_records(self._home)):
+                return self._refusal(
+                    CODE_ALREADY_ARMED,
+                    f"{venue} {pair} still has managed paper exits. Start the original strategy or wait until flat.",
+                    correlation_id,
+                    rev_before,
+                )
             return self._refusal(
                 CODE_MINIMUM_NOT_MET,
                 "cap cannot meet the pair minimum",
@@ -4315,8 +4322,12 @@ class PaperService:
                 )
 
             disarmed_pack_id = armed.pack_id
+            config.retiring = armed
             config.armed = [a for a in config.armed if not (a.venue == venue and a.pair == pair)]
-            kb_config.save_config(self._home, config)
+            try:
+                kb_config.save_config(self._home, config)
+            except kb_config.ConfigConflict as exc:
+                return refuse(CODE_INVALID_REQUEST, str(exc), armed)
             # Receipts land inside the lock, in the order the changes did.
             if self._undoing_arm is not None:
                 # Not a stop: an agent's arm that must not stand, removed again. Never an arm row or an end time.
@@ -4426,7 +4437,9 @@ class PaperService:
                 armed,
             )
 
-        if not paused and generation is None:
+        from krellbot.domain.paper_actions import spot_state, transition
+
+        if transition(spot_state(armed), "pause" if paused else "resume", frozen=generation is None) is None:
             return refuse(CODE_KILL_SWITCH_ENGAGED, "new entries are frozen", armed)
 
         # Resume also lifts an operator close's entry hold
@@ -4453,10 +4466,16 @@ class PaperService:
 
         armed.entries_paused = paused
         if paused:
-            kb_config.save_config(self._home, config)
+            config.holding_entries = True
+            try:
+                kb_config.save_config(self._home, config)
+            except kb_config.ConfigConflict as exc:
+                return refuse(CODE_INVALID_REQUEST, str(exc), armed)
         else:
             try:
                 with live_gate.entry_commit(self._home, generation):
+                    # Releasing a pause or close permits fresh decisions only.
+                    armed.hold_generation += 1
                     armed.closed_by_operator_at = None
                     kb_config.save_config(self._home, config)
             except live_gate.EntryFrozen:

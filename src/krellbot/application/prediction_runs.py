@@ -23,6 +23,7 @@ from krellbot.domain.event_contract import (
     trading_eligibility,
 )
 from krellbot.domain.event_prices import EventContractBook
+from krellbot.domain.paper_actions import transition
 from krellbot.execution.event_contracts import OutcomeBooks, PredictionPaperLedger
 from krellbot.pack.event_contract import RUN_FIELDS, pack_from_run
 from krellbot.predictions.edge import MAX_AGE_MS, decide, prepare_arm, require_current_forecast
@@ -128,7 +129,9 @@ class PredictionRuns:
         if action not in ("arm", "tick", "pause", "resume", "stop") or not isinstance(body, dict):
             raise ValueError("Invalid prediction paper command.")
         freeze = live_gate.freeze_state(self.home)
-        if action in ("arm", "resume") and freeze.engaged:
+        if action in ("arm", "resume") and not transition(
+            "new" if action == "arm" else "paused", action, frozen=freeze.engaged
+        ):
             raise live_gate.EntryFrozen(live_gate.CODE_KILL_SWITCH)
         if action == "arm":
             config, pack = prepare_arm(body)
@@ -177,9 +180,10 @@ class PredictionRuns:
                 elif action == "tick":
                     return self._tick(store, db, run, request_id, freeze)
                 else:
-                    if run["state"] == "stopped" and action != "stop":
+                    next_state = transition(run["state"], action, frozen=freeze.engaged)
+                    if next_state is None:
                         raise ValueError("A stopped run cannot resume.")
-                    run["state"] = {"pause": "paused", "resume": "armed", "stop": "stopped"}[action]
+                    run["state"] = next_state
                     run.pop("signal", None)
                     with live_gate.entry_commit(self.home, freeze.generation) if action == "resume" else nullcontext():
                         self._save(db, run)
@@ -268,12 +272,12 @@ class PredictionRuns:
                 "reason": "observe_position",
                 "position": position,
             }
-        if run["state"] != "armed":
+        if not transition(run["state"], "buy"):
             return {"status": "no_trade", "reason": "entries_" + run["state"]}
         # Reconciliation and final payouts above remain available. A retained
         # decision may span a freeze/release or restart between observations.
         if (
-            freeze.engaged
+            not transition(run["state"], "buy", frozen=freeze.engaged)
             or freeze != live_gate.freeze_state(self.home)
             or (run.get("signal") and run["signal"].get("freeze_generation") != freeze.generation)
         ):
@@ -370,7 +374,7 @@ def tick_scheduled_predictions(home, *, providers=None, clock_ms=None):
     try:
         runs = []
         for run in _read_runs(store.path):
-            if run["state"] != "armed":
+            if not transition(run["state"], "buy"):
                 snapshot = _ledger(store, run).snapshot(strategy_owner(run["run_id"]))
                 if not snapshot["positions"] and not Decimal(snapshot["reserved"]):
                     continue
