@@ -231,7 +231,7 @@ above the current stop — the engine never lowers a stop.
 
 ## Paper exposure by capital pool
 
-Open **Run → Advanced → Paper exposure by capital pool** to compare available
+Open **Run → Advanced → Paper risk dashboard** to compare available
 cash and the cost of open holdings. Refresh pools after a check or settlement.
 A spot venue shares one wallet across runs. USD and USDT on that wallet have
 separate rows. Each prediction run has a separate allocation. Kalshi uses USD
