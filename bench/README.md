@@ -6,13 +6,33 @@ runner with power and concurrency settings held constant. Never use a live
 home. The browser harness creates a fresh temporary home, runs with the
 fake keyring and restricts the Python workstation to loopback.
 
+For a full repeat from the repository root, prepare two detached
+worktrees. The control predates the observers. Copy only the candidate's
+measurement files onto the original application. Keep the two raw result
+files outside the worktrees and retain any failed comparison.
+
 ```sh
-uv sync --frozen --group dev --python 3.13
-(cd frontend && npm ci --include=dev)
-uv run --no-sync python -m bench.runner baseline.json
-# After applying the change on the same machine
-uv run --no-sync python -m bench.runner candidate.json --against baseline.json
+set -eu
+run_dir=$(mktemp -d)
+git worktree add --detach "$run_dir/control" 19cf7caeca5fe41788a93a7069b1444061490a49
+git worktree add --detach "$run_dir/candidate" HEAD
+mkdir -p "$run_dir/control/bench"
+cp "$run_dir/candidate"/bench/*.py "$run_dir/control/bench/"
+cp "$run_dir/candidate/frontend/e2e/ns20-100k-rows.spec.ts" "$run_dir/control/frontend/e2e/"
+for tree in control candidate
+do
+    (cd "$run_dir/$tree" && uv sync --frozen --group dev --python 3.13 &&
+        cd frontend && npm ci --include=dev)
+done
+echo "$run_dir"
+(cd "$run_dir/control" && uv run --no-sync python -m bench.runner "$run_dir/control.json")
+(cd "$run_dir/candidate" && uv run --no-sync python -m bench.runner "$run_dir/candidate.json" --against "$run_dir/control.json")
 ```
+
+After saving both results, remove the two temporary worktrees with
+`git worktree remove` from the original checkout. The copied control
+harness is untracked or modified in that worktree. Remove the temporary
+copies and restore its original browser spec before removing the worktree.
 
 Each invocation rebuilds the frontend. The [paired workload](../docs/adr/0032-benchmark-pairs.md)
 uses 30 cold starts and 30 warm repeats. The input is the NS20 seed,
@@ -131,3 +151,23 @@ subsequent run. Its measurements are provisional until repeated on
 fixed hardware. The next renderer shares its parsed close series,
 avoids the timestamp join table when there are no receipt trades and
 uses relative triangle edges to reduce SVG parsing.
+
+### Indexed results on the shared Cloud machine
+
+The [complete candidate](candidate.json) at `2f5530cf` and
+[control](baseline.json) at `19cf7cae` each contain 30 cold
+and 30 warm runs of NS20 v2. Times are milliseconds. Reductions use
+the corresponding control median.
+
+| Population | Control median | Candidate median | Reduction | Bottom median | Middle median | Detail p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold | 41,418 | 14,988 | 63.8% | 64 | 31 | 232 |
+| Warm | 40,706 | 18,269 | 55.1% | 34.5 | 23 | 143 |
+
+All four hashes match across the 120 submissions. Each navigation
+selected bar 50,000 and displayed 69.6489. Each candidate stage total
+reconciles to its first visible summary within 0.01 ms. Both populations
+passed the median, scroll and p95 checks on this computer. The shared CPU
+also ran intermittent low-priority work. These measurements are provisional.
+The fixed self-hosted runner must repeat the full comparison before a
+release claim.

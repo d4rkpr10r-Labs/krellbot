@@ -167,3 +167,25 @@ def test_initial_population_is_preserved_as_a_failed_attempt():
     assert initial["summary"]["cold"]["p95_detail_ms"] == 316
     with pytest.raises(ValueError, match="cold detail p95"):
         verify(initial, control)
+
+
+def test_measured_indexed_workstation_matches_control_and_beats_both_targets():
+    import json
+    from math import isfinite
+
+    from bench.runner import ROOT, summary, verify
+
+    control = json.loads((ROOT / "bench/baseline.json").read_bytes())
+    candidate = json.loads((ROOT / "bench/candidate.json").read_bytes())
+    stages = json.loads((ROOT / "bench/stages-smoke.json").read_bytes())["runs"][0]["stages_ms"]
+    assert candidate["revision"] == "2f5530cf0b73108e38ff507c97cfc76dd83073fe"
+    assert candidate["summary"] == summary(candidate["runs"])
+    assert len(candidate["runs"]) == 60
+    for run in candidate["runs"]:
+        assert run["node"] == candidate["machine"]["node"]
+        assert run["browser"] == candidate["machine"]["chromium"]
+        assert run["stages_ms"].keys() == stages.keys()
+        assert all(type(d) in (int, float) and isfinite(d) and d >= 0 for d in run["stages_ms"].values())
+        assert abs(sum(run["stages_ms"].values()) - run["first_summary_ms"]) <= 0.01
+        assert 0 < run["first_summary_ms"] <= run["run_ms"]
+    verify(candidate, control)
