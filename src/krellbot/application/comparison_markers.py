@@ -6,7 +6,13 @@ from krellbot.application.comparison_refusals import PROTECTIONS
 from krellbot.application.paper import _wallet_decimal
 
 
-def attach_markers(rows: list[dict], visible: dict[int, dict], ticks: dict[int, list[dict]]) -> None:
+def attach_markers(
+    rows: list[dict],
+    visible: dict[int, dict],
+    ticks: dict[int, list[dict]],
+    *,
+    paper_blockers: dict[int, str] | None = None,
+) -> None:
     for row in visible.values():
         row["markers"] = []
 
@@ -55,5 +61,8 @@ def attach_markers(rows: list[dict], visible: dict[int, dict], ticks: dict[int, 
             if prior is not None and after is not None and 0 < prior < after:
                 emit("paper", "stop_change", "raise", index, stamp, **{"from": str(prior), "to": str(after)})
         gate = row["gate"]
-        if gate and row["side"] == "paper":
+        if paper_blockers is not None:
+            if index in paper_blockers:
+                emit("paper", "refusal", paper_blockers[index], index, stamp)
+        elif gate and row["side"] == "paper":
             emit("paper", "refusal", gate["journaled"] or gate["code"], index, stamp)

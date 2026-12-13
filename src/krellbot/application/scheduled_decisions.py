@@ -5,7 +5,7 @@ import json
 import re
 from decimal import Decimal
 
-from krellbot.application.comparison_refusals import RULES
+from krellbot.application.comparison_refusals import PAPER_RULE_HOLDS, RULES, paper_rule_hold
 from krellbot.data import TF_MS
 
 _DESCRIPTIONS = {
@@ -17,28 +17,28 @@ _DESCRIPTIONS = {
     "exit": "The exit rule took priority over a new buy.",
     "take_profit": "The scheduled profit target sold units.",
     "time_exit": "The maximum holding time triggered an exit decision.",
-    "frozen": "The entry freeze held the scheduled buy.",
-    "freeze_changed": "The freeze state changed after this limit was placed.",
-    "pause_changed": "The entry hold changed after this limit was placed.",
-    "paused": "New buys were paused or the run was stopped.",
-    "license": "The license gate held this buy.",
-    "reconciliation": "Outstanding orders or uncertain ownership prevented this buy.",
-    "protection": "An existing stop or a protection repair prevented a new buy.",
-    "protection_mismatch": "The resting stop could not be matched to the owned quantity.",
-    "cap_reached": "No allocation remained under the schedule or arm cap.",
-    "budget_exceeded": "The price and fees would exceed the installment budget.",
-    "already_processed": "This installment was already processed.",
+    "frozen": "The entry freeze held the scheduled buy. Check the recorded freeze and this installment’s due time.",
+    "freeze_changed": "The freeze state changed after this limit was placed. Check the freeze history since limit placement.",
+    "pause_changed": "The entry hold changed after this limit was placed. Check the pause history since limit placement.",
+    "paused": "New buys were paused or the run was stopped. Check the run status and last pause or stop command.",
+    "license": "The license gate held this buy. Check the license status for this run.",
+    "reconciliation": "Outstanding orders or uncertain ownership prevented this buy. Check open orders and holdings attribution.",
+    "protection": "An existing stop or a protection repair prevented a new buy. Check the resting stop and any repair receipts.",
+    "protection_mismatch": "The resting stop could not be matched to the owned quantity. Check the stop size against attributed holdings.",
+    "cap_reached": "No allocation remained under the schedule or arm cap. Check cumulative allocation against both caps.",
+    "budget_exceeded": "The price and fees would exceed the installment budget. Check the installment amount against price and fees.",
+    "already_processed": "This installment was already processed. Check the prior receipt for this slot.",
     "not_filled": "The due order has no confirmed fill. The cause is unknown.",
-    "holding_age_unknown": "The time of the first buy could not be established.",
+    "holding_age_unknown": "The time of the first buy could not be established. Check whether the first entry has a dated fill.",
     "limit_waiting": "The limit remains open. No fill was recorded on this bar.",
-    "limit_cancelled": "The limit was cancelled without a fill.",
-    "limit_expired": "The limit reached its deadline without a fill.",
-    "limit_price_exceeded": "The execution quote exceeded the buy limit.",
-    "basis_unknown": "The cost basis for the profit target was unavailable.",
-    "scaling_out": "The remaining position is reserved for later profit exits.",
-    "profit_price_not_met": "The execution price did not meet the profit target.",
-    "profit_below_minimum": "The scaled sale or remaining quantity fell below the venue minimum.",
-    "profit_pending": "The profit exit is awaiting a confirmed fill.",
+    "limit_cancelled": "The limit was cancelled without a fill. Check the time in force and cancellation bar.",
+    "limit_expired": "The limit reached its deadline without a fill. Check the limit deadline against observed bars.",
+    "limit_price_exceeded": "The execution quote exceeded the buy limit. Check the modeled purchase price against the limit.",
+    "basis_unknown": "The cost basis for the profit target was unavailable. Check the original buys and their costs.",
+    "scaling_out": "The remaining position is reserved for later profit exits. Check the remaining quantity and later targets.",
+    "profit_price_not_met": "The execution price did not meet the profit target. Check the modeled sale price against the target.",
+    "profit_below_minimum": "The scaled sale or remaining quantity fell below the venue minimum. Check both portions against the instrument minimum.",
+    "profit_pending": "The profit exit is awaiting a confirmed fill. Check the outstanding sale receipt.",
 }
 _ORDINARY = {"flat", "warmup", "exit", "time_exit", "take_profit", "filled", "limit_waiting", "not_due", "not_filled"}
 
@@ -75,6 +75,7 @@ def _receipt(tick, stamp, armed, plan, exit_gate):
         or not 0 <= missed <= 2**53 - 1
         or (deadline is not None and (type(deadline) is not int or not 0 < deadline <= 8_640_000_000_000_000))
         or signal not in ("warmup", "flat", "entry", "exit")
+        or reason in PAPER_RULE_HOLDS
         or reason not in _DESCRIPTIONS
         or reason in ("entry_not_funded", "stop_bar", "unknown")
         or slot["outcome"] != outcome
@@ -87,6 +88,8 @@ def _receipt(tick, stamp, armed, plan, exit_gate):
         or (reason == "take_profit" and not sale)
     ):
         raise ValueError
+    if reason == "paused":
+        reason = paper_rule_hold(detail) or reason
     # A held sale can occur between buy slots. An explicit exit blocker
     # takes priority over an incidental "not_due" installment status.
     if (

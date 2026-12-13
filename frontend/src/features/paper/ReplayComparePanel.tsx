@@ -157,6 +157,8 @@ function Window({ market, request, open, prefix }: {
     return <p role="alert">The evidence changed. Close and reopen the comparison.</p>;
   }
   const coverage = info.attribution.coverage;
+  const blockers = bar.markers?.filter(m =>
+    m.kind === "refusal" && m.at_ms === bar.bar_ts && m.input_index === index);
   const move = (start: number | "first") => {
     clearLink(prefix);
     if (start === request.start) select(null);
@@ -196,6 +198,12 @@ function Window({ market, request, open, prefix }: {
     </label>
     <h4 aria-live="polite">Bar {index} · {labels[bar.class] ?? "Unknown"}</h4>
     <p>{bar.reason ?? "Reason unknown."}</p>
+    {!!blockers?.length && <section aria-label="Selected blockers">
+      {blockers.map(m => <div key={m.source + m.action}>
+        <strong>{m.source === "paper" ? "Paper" : "Replay"} · <code>{m.action}</code></strong>
+        <p>{info.refusals?.rules[m.action] ?? "Rule unknown."}</p>
+      </div>)}
+    </section>}
     <dl>{Object.entries(bar.attribution).map(([key, value]) =>
       <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd>{value.replaceAll("_", " ")}</dd></div>)}</dl>
     {bar.replay && <RerunDecision market={market} stamp={bar.bar_ts} replay={data.replay} />}

@@ -82,7 +82,7 @@ from krellbot.application import scheduled_decisions
 from krellbot.application.comparison_attribution import attribute
 from krellbot.application.comparison_history import attach_history
 from krellbot.application.comparison_markers import attach_markers
-from krellbot.application.comparison_refusals import PROTECTIONS, collect
+from krellbot.application.comparison_refusals import PAPER_RULE_HOLDS, PROTECTIONS, RULES, collect, paper_rule_hold
 from krellbot.application.paper import _PAPER_TAKER_BPS, _read_paper_wallet, _tick_mode, _wallet_decimal
 from krellbot.application.research import (
     SOURCE_KIND_USER_CSV,
@@ -182,6 +182,7 @@ _DECISIONS = frozenset({"warmup", "exit", "entry", "flat"})
 
 GATE_TEXT: dict[str, str] = {
     **PROTECTIONS,
+    **PAPER_RULE_HOLDS,
     "kill_switch": "The kill switch held new paper entries.",
     "entries_paused": "New buys were paused (Pause new buys, or the hold after Close position).",
     "license": "The license gate held new entries.",
@@ -519,6 +520,8 @@ def _entry_gate(detail: dict) -> tuple[str, str] | None:
     """The gate a tick journaled on a new entry, as ``(gate, journaled key or code)``; ``None`` for none."""
     if detail.get("kill_switch") is True:
         return "kill_switch", "kill_switch"
+    if hold := paper_rule_hold(detail):
+        return hold, hold
     if detail.get("entries_paused") is True:
         return "entries_paused", "entries_paused"
     if detail.get("entries_blocked") is True:
@@ -1368,6 +1371,8 @@ def project_replay_compare(
                 exit_gate=_exit_gate,
             )
         row = _classify(bar_ts, paper, replay, tf_ms=tf_ms)
+        if row["gate"] and row["gate"]["journaled"] is not None and row["gate"]["journaled"] not in RULES:
+            row["gate"]["journaled"] = "unknown"
         if page is not None and paper is not None:
             detail = paper.detail if paper.unreadable is None else {}
             gate = detail.get("reconcile_blocked")
@@ -1390,7 +1395,12 @@ def project_replay_compare(
             "indicators": pack.get("indicators", {}),
         }
         listed = {row["bar_ts"]: row for row in body["bars"]}
-        attach_markers(rows, listed, ticks)
+        # A position or signal difference can take priority over a refusal
+        # as the comparison reason. Keep every independently recorded gate.
+        blockers = {
+            e["index"]: e["code"] for e in refusals["events"] if e["source"] == "paper" and e["bar_ts"] in listed
+        }
+        attach_markers(rows, listed, ticks, paper_blockers=blockers)
         for stamp, row in listed.items():
             row["input"] = None
             if row["paper"] is not None:
