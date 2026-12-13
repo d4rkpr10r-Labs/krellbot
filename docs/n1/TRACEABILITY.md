@@ -38,32 +38,32 @@
 
 | ID | Title | Depends | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| F-01 | n+1 control files | none | Open | [Acceptance](PLAN.md#L197) |
-| F-02 | Benchmark harness | none | Open | [Acceptance](PLAN.md#L198) |
-| F-03 | Runs-sheet regression fixtures | none | Open | [Acceptance](PLAN.md#L199) |
-| F-04 | PR template and status script | F-01 | Open | [Acceptance](PLAN.md#L200) |
-| R-01 | Authoritative freeze gate | F-01 | Open | [Acceptance](PLAN.md#L201) |
-| R-02 | Freeze in prediction paths | R-01, F-03 | Open | [Acceptance](PLAN.md#L202) |
-| R-03 | Freeze everywhere | R-02 | Open | [Acceptance](PLAN.md#L203) |
-| R-04 | Freeze UI | R-03 | Open | [Acceptance](PLAN.md#L204) |
-| R-05 | No orphaned positions | R-03 | Open | [Acceptance](PLAN.md#L205) |
-| C-01 | Capability registry | F-01 | Open | [Acceptance](PLAN.md#L206) |
-| C-02 | Start explains the contract | C-01 | Open | [Acceptance](PLAN.md#L207) |
-| C-03 | Truthful labels | none | Open | [Acceptance](PLAN.md#L208) |
-| C-04 | PM freshness display | C-01 | Open | [Acceptance](PLAN.md#L209) |
-| E-05 | Kalshi fee revalidation | none | Open | [Acceptance](PLAN.md#L210) |
-| X-04 | Complete projections | none | Open | [Acceptance](PLAN.md#L211) |
-| T-01 | Pack v1.1 schema | F-01 | Open | [Acceptance](PLAN.md#L212) |
-| M-02 | Fill-model registry | F-01 | Open | [Acceptance](PLAN.md#L213) |
-| D-01 | Cross-page market search | none | Open | [Acceptance](PLAN.md#L214) |
-| O-01 | Outbound notifications | none | Open | [Acceptance](PLAN.md#L215) |
-| P-01 | Stage instrumentation | F-02 | Open | [Acceptance](PLAN.md#L216) |
+| F-01 | n+1 control files | none | In review | [Acceptance](PLAN.md#L197) · [#896](https://github.com/d4rkpr10r-Labs/krellbot/pull/896) |
+| F-02 | Benchmark harness | none | In review | [Acceptance](PLAN.md#L198) · [#900](https://github.com/d4rkpr10r-Labs/krellbot/pull/900) |
+| F-03 | Runs-sheet regression fixtures | none | In review | [Acceptance](PLAN.md#L199) · [#899](https://github.com/d4rkpr10r-Labs/krellbot/pull/899) |
+| F-04 | PR template and status script | F-01 | Draft | [Acceptance](PLAN.md#L200) · [#903](https://github.com/d4rkpr10r-Labs/krellbot/pull/903) |
+| R-01 | Authoritative freeze gate | F-01 | In review | [Acceptance](PLAN.md#L201) · [#897](https://github.com/d4rkpr10r-Labs/krellbot/pull/897) |
+| R-02 | Freeze in prediction paths | R-01, F-03 | Draft | [Acceptance](PLAN.md#L202) · [#907](https://github.com/d4rkpr10r-Labs/krellbot/pull/907) |
+| R-03 | Freeze everywhere | R-02 | Draft | [Acceptance](PLAN.md#L203) · [#910](https://github.com/d4rkpr10r-Labs/krellbot/pull/910) |
+| R-04 | Freeze UI | R-03 | Draft | [Acceptance](PLAN.md#L204) · [#914](https://github.com/d4rkpr10r-Labs/krellbot/pull/914) |
+| R-05 | No orphaned positions | R-03 | Draft | [Acceptance](PLAN.md#L205) · [#915](https://github.com/d4rkpr10r-Labs/krellbot/pull/915) |
+| C-01 | Capability registry | F-01 | In review | [Acceptance](PLAN.md#L206) · [#904](https://github.com/d4rkpr10r-Labs/krellbot/pull/904) |
+| C-02 | Start explains the contract | C-01 | Draft | [Acceptance](PLAN.md#L207) · [#911](https://github.com/d4rkpr10r-Labs/krellbot/pull/911) |
+| C-03 | Truthful labels | none | In review | [Acceptance](PLAN.md#L208) · [#898](https://github.com/d4rkpr10r-Labs/krellbot/pull/898) |
+| C-04 | PM freshness display | C-01 | Draft | [Acceptance](PLAN.md#L209) · [#913](https://github.com/d4rkpr10r-Labs/krellbot/pull/913) |
+| E-05 | Kalshi fee revalidation | none | Draft | [Acceptance](PLAN.md#L210) · [#901](https://github.com/d4rkpr10r-Labs/krellbot/pull/901) |
+| X-04 | Complete projections | none | In review | [Acceptance](PLAN.md#L211) · [#905](https://github.com/d4rkpr10r-Labs/krellbot/pull/905) |
+| T-01 | Pack v1.1 schema | F-01 | In review | [Acceptance](PLAN.md#L212) · [#909](https://github.com/d4rkpr10r-Labs/krellbot/pull/909) |
+| M-02 | Fill-model registry | F-01 | Draft | [Acceptance](PLAN.md#L213) · [#912](https://github.com/d4rkpr10r-Labs/krellbot/pull/912) |
+| D-01 | Cross-page market search | none | Draft | [Acceptance](PLAN.md#L214) · [#908](https://github.com/d4rkpr10r-Labs/krellbot/pull/908) |
+| O-01 | Outbound notifications | none | In review | [Acceptance](PLAN.md#L215) · [#902](https://github.com/d4rkpr10r-Labs/krellbot/pull/902) |
+| P-01 | Stage instrumentation | F-02 | In review | [Acceptance](PLAN.md#L216) · [#906](https://github.com/d4rkpr10r-Labs/krellbot/pull/906) |
 
 ## Wave 1: explain every decision
 
 | ID | Title | Depends | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| V-01 | Full-interval divergence | F-01 | Open | [Acceptance](PLAN.md#L222) |
+| V-01 | Full-interval divergence | F-01 | Draft | [Acceptance](PLAN.md#L222) · [#916](https://github.com/d4rkpr10r-Labs/krellbot/pull/916) |
 | V-02 | Attribution categories | V-01 | Open | [Acceptance](PLAN.md#L223) |
 | V-03 | Evidence on future ticks | V-02 | Open | [Acceptance](PLAN.md#L224) |
 | V-04 | Run → Why different? | V-02 | Open | [Acceptance](PLAN.md#L225) |
@@ -73,7 +73,7 @@
 | V-08 | Research visuals | V-05 | Open | [Acceptance](PLAN.md#L229) |
 | V-09 | Batch compare | V-08, X-04 | Open | [Acceptance](PLAN.md#L230) |
 | V-10 | Rejected-decision inspector | V-05 | Open | [Acceptance](PLAN.md#L231) |
-| E-01 | Replay this pack | R-02 | Open | [Acceptance](PLAN.md#L232) |
+| E-01 | Replay this pack | R-02 | Draft | [Acceptance](PLAN.md#L232) · [#917](https://github.com/d4rkpr10r-Labs/krellbot/pull/917) |
 | E-02 | Named hash domains | E-01 | Open | [Acceptance](PLAN.md#L233) |
 | E-03 | Replay refusal matrix | E-01 | Open | [Acceptance](PLAN.md#L234) |
 | E-04 | Event Why different? | E-02, V-02 | Open | [Acceptance](PLAN.md#L235) |

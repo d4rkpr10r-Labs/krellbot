@@ -52,3 +52,24 @@ def test_template_collects_plan_fields():
     template = (Path(__file__).resolve().parents[1] / ".github/pull_request_template.md").read_text(encoding="utf-8")
     for field in ("Backlog ID", "Delta", "Roadmap", "Acceptance", "Parent", "Benchmark", "Decisions", "DEFERRED.md"):
         assert field in template
+
+
+def test_tracker_keeps_plan_links_and_parent_gates_open():
+    from scripts.n1_status import update_trace
+
+    path = ROOT / "docs/n1/TRACEABILITY.md"
+    text = path.read_text(encoding="utf-8")
+    inputs = [
+        pull(941, "n1/M-04a-variants"),
+        pull(942, "n1/R-05-exits", draft=False),
+        pull(943, "n1/V-01-compare", "MERGED", False),
+    ]
+    result = update_trace(text, inputs)
+    assert result.split("## Wave 0")[0] == text.split("## Wave 0")[0]
+    assert result.count("[Acceptance]") == text.count("[Acceptance]") == 107
+    for row, state, pr in [("M-04a", "Draft", 941), ("R-05", "In review", 942), ("V-01", "Merged", 943)]:
+        found = next(line for line in result.splitlines() if line.startswith(f"| {row} |"))
+        assert f"| {state} |" in found
+        assert f"[#{pr}]" in found
+    assert update_trace(result, inputs) == result
+    assert "## Waiting on Joe" in render(inputs, "2026-12-13", [], [], waiting=["Owner review of AGENTS.md"])

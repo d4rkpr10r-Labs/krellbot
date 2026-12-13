@@ -14,7 +14,34 @@ BASELINE = (
 )
 
 
-def render(pulls, date, blockers, benchmarks, root=ROOT):
+def update_trace(text, pulls):
+    """Update only individual PR cells. Never infer parent completion or erase evidence."""
+    rows = {}
+    for pr in sorted(pulls, key=lambda pr: pr["number"]):
+        match = re.match(r"^n1/([A-Z]-[0-9]{2}[a-z]?)-", pr["headRefName"])
+        if not match:
+            continue
+        state = {"MERGED": "Merged", "CLOSED": "Closed unmerged", "OPEN": "Draft" if pr["isDraft"] else "In review"}[
+            pr["state"]
+        ]
+        rows.setdefault(match.group(1), []).append((state, pr["number"]))
+    out = []
+    for line in text.splitlines():
+        cells = line.split(" | ")
+        if len(cells) == 5 and cells[0].removeprefix("| ") in rows:
+            items = rows[cells[0][2:]]
+            cells[3] = items[-1][0]
+            evidence = cells[4].removesuffix(" |")
+            for _, number in items:
+                link = f"[#{number}]({REPO}/pull/{number})"
+                if link not in evidence:
+                    evidence += " · " + link
+            cells[4] = evidence + " |"
+        out.append(" | ".join(cells))
+    return "\n".join(out) + "\n"
+
+
+def render(pulls, date, blockers, benchmarks, root=ROOT, waiting=(), decisions=()):
     folder = root / "docs/n1"
     trace = (folder / "TRACEABILITY.md").read_text(encoding="utf-8")
     ledger = (folder / "DEFERRED.md").read_text(encoding="utf-8").strip()
@@ -62,6 +89,9 @@ def render(pulls, date, blockers, benchmarks, root=ROOT):
     for file in sorted((root / "docs/adr").glob("[0-9][0-9][0-9][0-9]-*.md")):
         if int(file.name[:4]) >= 6:
             lines.append(f"- [{file.stem}](../adr/{file.name})")
+    lines.extend(f"- {decision}" for decision in decisions)
+    lines.extend(["", "## Waiting on Joe", ""])
+    lines.extend(f"- {note}" for note in waiting or ["None reported."])
     lines.extend(
         ["", "## Deferred ledger", "", ledger or "No entries awaiting Joe.", "", "## Appendix E", "", BASELINE, ""]
     )
@@ -77,9 +107,15 @@ def main():
     parser.add_argument("--date", required=True, type=datetime.date.fromisoformat)
     parser.add_argument("--blocker", action="append", default=[])
     parser.add_argument("--benchmark", action="append", default=[])
+    parser.add_argument("--waiting", action="append", default=[])
+    parser.add_argument("--decision", action="append", default=[])
+    parser.add_argument("--update-trace", action="store_true")
     args = parser.parse_args()
     pulls = json.loads(args.snapshot.read_text(encoding="utf-8"))
-    content = render(pulls, args.date, args.blocker, args.benchmark)
+    content = render(pulls, args.date, args.blocker, args.benchmark, waiting=args.waiting, decisions=args.decision)
+    if args.update_trace:
+        trace = ROOT / "docs/n1/TRACEABILITY.md"
+        trace.write_text(update_trace(trace.read_text(encoding="utf-8"), pulls), encoding="utf-8")
     (ROOT / "docs/n1/STATUS.md").write_text(content, encoding="utf-8")
 
 
