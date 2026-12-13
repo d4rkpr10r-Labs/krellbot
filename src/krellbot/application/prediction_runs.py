@@ -97,10 +97,14 @@ def _book(provider, run, now):
     return (OutcomeBooks(yes, native("no")) if run["provider"] == "polymarket" else yes), stamp
 
 
-def _record_bid(home, run, book, stamp, side):
+def _record_bid(home, run, market, book, stamp, side):
     levels = book.executable("sell_" + side)
     native = getattr(book, side) if isinstance(book, OutcomeBooks) else book
     price = levels[0].price if levels and not native.crossed else None
+    if price is not None:
+        coordinate = native.payout - price if run["provider"] == "kalshi" and side == "no" else price
+        if not market.price_grid.check(coordinate).ok:
+            price = None
     try:
         global_loss.record_mark(home, run["provider"], run["market_id"], side, price, stamp)
     except OSError as exc:
@@ -275,7 +279,7 @@ class PredictionRuns:
             status = position["status"]
             if status == "open" and global_loss.enabled(self.home):
                 current, stamp = _book(client, run, self.now)
-                _record_bid(self.home, run, current, stamp, position["leg"])
+                _record_bid(self.home, run, market, current, stamp, position["leg"])
             return {
                 "status": "holding" if status == "open" else status,
                 "reason": "observe_position",
@@ -352,7 +356,7 @@ class PredictionRuns:
         if now >= run["expires_at_ms"]:
             return {"status": "refused", "reason": "forecast_expired"}
         if global_loss.enabled(self.home):
-            _record_bid(self.home, run, fresh, when, choice["intent"].removeprefix("buy_"))
+            _record_bid(self.home, run, market, fresh, when, choice["intent"].removeprefix("buy_"))
         order = ledger.execute(
             market=market,
             book=fresh,

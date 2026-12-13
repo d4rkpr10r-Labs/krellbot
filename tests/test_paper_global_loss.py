@@ -162,3 +162,26 @@ def test_damaged_policy_never_opens_a_gate_or_discloses_local_data(workstation, 
     with live_gate.entry_decision(tmp_path, state.generation) as allowed:
         assert not allowed
     assert live_gate.freeze_state(tmp_path).engaged
+
+
+def test_off_grid_best_bid_is_not_a_fresh_mark(workstation, monkeypatch):
+    app, headers, venues = workstation
+    policy(app, headers, {"USD": "8"})
+    pm.command(app, headers, "arm", **pm.config("kalshi"))
+    assert (
+        pm.command(app, headers, "tick", run_id="weather-kalshi", request_id="priced")["last_decision"]["status"]
+        == "filled"
+    )
+    get = venues.get_json
+
+    def malformed(url):
+        response = get(url)
+        if "/orderbook" in url:
+            response["orderbook_fp"]["yes_dollars"].append(["0.4990", "10.00"])
+        return response
+
+    monkeypatch.setattr(venues, "get_json", malformed)
+    pm.command(app, headers, "tick", run_id="weather-kalshi", request_id="offgrid")
+    status = call(app, PATH, headers)[2]
+    assert status["usage"]["USD"] == {"state": "unknown", "loss": None}
+    assert status["frozen"]
