@@ -17,6 +17,8 @@ BASELINE = (
 def update_trace(text, pulls):
     """Update only individual PR cells. Never infer parent completion or erase evidence."""
     rows = {}
+    slices = {}
+    planned = set(re.findall(r"^\| ([A-Z]-\d\d[a-z]?) \|", text, re.MULTILINE))
     for pr in sorted(pulls, key=lambda pr: pr["number"]):
         match = re.match(r"^n1/([A-Z]-[0-9]{2}[a-z]?)-", pr["headRefName"])
         if not match:
@@ -24,16 +26,26 @@ def update_trace(text, pulls):
         state = {"MERGED": "Merged", "CLOSED": "Closed unmerged", "OPEN": "Draft" if pr["isDraft"] else "In review"}[
             pr["state"]
         ]
-        rows.setdefault(match.group(1), []).append((state, pr["number"]))
+        item = match.group(1)
+        if item in planned:
+            rows.setdefault(item, []).append((state, pr["number"]))
+        elif item[:-1] in planned and item[-1].islower():
+            slices.setdefault(item[:-1], []).append((item, pr["number"]))
     out = []
     for line in text.splitlines():
         cells = line.split(" | ")
-        if len(cells) == 5 and cells[0].removeprefix("| ") in rows:
-            items = rows[cells[0][2:]]
-            cells[3] = items[-1][0]
+        parent = cells[0].removeprefix("| ")
+        if len(cells) == 5 and (parent in rows or parent in slices):
+            items = rows.get(parent, [])
+            if items:
+                cells[3] = items[-1][0]
             evidence = cells[4].removesuffix(" |")
             for _, number in items:
                 link = f"[#{number}]({REPO}/pull/{number})"
+                if link not in evidence:
+                    evidence += " · " + link
+            for item, number in slices.get(parent, []):
+                link = f"[{item} #{number}]({REPO}/pull/{number})"
                 if link not in evidence:
                     evidence += " · " + link
             cells[4] = evidence + " |"

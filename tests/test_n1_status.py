@@ -73,3 +73,15 @@ def test_tracker_keeps_plan_links_and_parent_gates_open():
         assert f"[#{pr}]" in found
     assert update_trace(result, inputs) == result
     assert "## Waiting on Joe" in render(inputs, "2026-12-13", [], [], waiting=["Owner review of AGENTS.md"])
+
+
+def test_extra_slices_link_to_the_parent_without_changing_its_status():
+    from scripts.n1_status import update_trace
+
+    text = (ROOT / "docs/n1/TRACEABILITY.md").read_text(encoding="utf-8")
+    inputs = [pull(2041, "n1/F-02-benchmark"), pull(2042, "n1/F-02a-guided-readiness", "MERGED", False)]
+    result = update_trace(text, inputs)
+    row = next(line for line in result.splitlines() if line.startswith("| F-02 |"))
+    assert "| Draft |" in row and "[#2041]" in row and "[F-02a #2042]" in row
+    assert result.count("[Acceptance]") == 107
+    assert update_trace(result, inputs) == result
