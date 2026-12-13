@@ -127,7 +127,8 @@ def test_changed_entry_count_cannot_strand_the_remnant(home, monkeypatch):
     assert last(home)["reason"] == "take_profit"
 
 
-def test_disputed_prior_allocation_cannot_authorize_new_spending(home, monkeypatch):
+@pytest.mark.parametrize("key,value", [("allocated", "0"), ("version", True), ("version", 1.0)])
+def test_disputed_prior_allocation_cannot_authorize_new_spending(home, monkeypatch, key, value):
     plan = examples()["recurring"]
     paper.arm(home, plan)
     step(home, monkeypatch, "10")
@@ -135,7 +136,7 @@ def test_disputed_prior_allocation_cannot_authorize_new_spending(home, monkeypat
     rearm(home, plan)
     path = home / "run" / "paper-kraken.json"
     wallet = json.loads(path.read_bytes())
-    wallet["installments"][old.arm_id]["allocated"] = "0"
+    wallet["installments"][old.arm_id][key] = value
     path.write_text(json.dumps(wallet), encoding="utf-8")
     state = step(home, monkeypatch, "10", "10")
     assert len(state["recent_fills"]) == len(state["open_orders"]) == 1
@@ -224,3 +225,20 @@ def test_matching_symbol_and_qty_are_insufficient_for_handoff(home, monkeypatch)
     assert previous_installment(wallet["installments"], [tick, prior_close], active, owned=qty) == {
         "schedule_unknown": True
     }
+
+
+def test_interrupted_feed_does_not_erase_the_prior_holding_clock(home, monkeypatch):
+    plan = examples()["timed"]
+    paper.arm(home, plan)
+    step(home, monkeypatch, "9")
+    opened = last(home)["first_buy_ms"]
+    rearm(home, plan)
+    live_gate.engage_kill(home, reason="reduce", now=1)
+    fixture = paper.fixture
+    csv = fixture._cache(home, "kraken", "SUIUSD")
+    fixture._real_tick(home, "kraken", csv, monkeypatch, now=fixture.NOW_S + 3600)
+    assert fixture._tick_records(home)[-1]["detail"]["reason"] == "no_candles"
+    state = step(home, monkeypatch, *(["9"] * 7))
+    assert last(home)["first_buy_ms"] == opened
+    assert last(home)["reason"] == "time_exit"
+    assert not Decimal(state["balances"]["SUI"]) and not state["open_orders"]

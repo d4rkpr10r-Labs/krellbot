@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from dataclasses import dataclass
 from decimal import Decimal, InvalidOperation
 
@@ -62,6 +63,11 @@ class Installment:
         }
 
 
+def _receipt(value: dict | None) -> str:
+    # Dict equality would treat a boolean or a float as an integer.
+    return json.dumps(value, sort_keys=True, allow_nan=False)
+
+
 def _handoff(wallet: dict, records: list[dict], armed, owned: Decimal) -> dict | None:
     """Recover only facts about the open lot. Never inherit a prior arm's buy instructions."""
     for tick in reversed(records):
@@ -73,6 +79,12 @@ def _handoff(wallet: dict, records: list[dict], armed, owned: Decimal) -> dict |
             or not isinstance(detail, dict)
             or detail.get("mode") != "paper"
             or detail.get("pair") != armed.pair
+        ):
+            continue
+        if (
+            detail.get("reason") == "no_candles"
+            and tick.get("bar_ts") == 0
+            and not detail.keys() & {"installment", "entry_qty", "exit_qty", "stop_qty", "owned_qty_after"}
         ):
             continue
         try:
@@ -89,7 +101,7 @@ def _handoff(wallet: dict, records: list[dict], armed, owned: Decimal) -> dict |
                 not isinstance(owner, str)
                 or not owner.isdecimal()
                 or not 0 < int(owner) < int(armed.arm_id)
-                or wallet.get(owner) != slot
+                or _receipt(wallet.get(owner)) != _receipt(slot)
                 or type(slot["version"]) is not int
                 or slot["version"] != 1
                 or type(slot["bar_ms"]) is not int
