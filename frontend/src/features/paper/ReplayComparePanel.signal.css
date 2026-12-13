@@ -72,3 +72,7 @@
 .kbot-sync > div p { grid-column: 2; font-variant-numeric: tabular-nums; }
 .kbot-sync svg { width: 100%; cursor: crosshair; }
 .kbot-sync input { display: block; width: 100%; accent-color: var(--accent); }
+
+.kbot-refusal-inspector li { padding-block: var(--space-2); }
+.kbot-refusal-inspector select { max-width: 100%; }
+.kbot-refusal-inspector label { flex: 1 1 10rem; }

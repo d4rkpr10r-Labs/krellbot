@@ -81,6 +81,7 @@ from krellbot.api.jobs import DATASET_CATALOG_FILENAME, JOB_STATE_SUCCEEDED
 from krellbot.application.comparison_attribution import attribute
 from krellbot.application.comparison_history import attach_history
 from krellbot.application.comparison_markers import attach_markers
+from krellbot.application.comparison_refusals import collect
 from krellbot.application.paper import _PAPER_TAKER_BPS, _read_paper_wallet, _tick_mode, _wallet_decimal
 from krellbot.application.research import (
     SOURCE_KIND_USER_CSV,
@@ -1300,6 +1301,7 @@ def project_replay_compare(
     by_coid, stops = _wallet_fills(home, armed.venue, armed.pair)
     inside = {ts for ts in replayed if window[0] <= ts <= window[1]}
     rows = []
+    refusals = {"events": [], "rules": {}}
     for bar_ts in sorted(set(ticks) | inside):
         paper = _paper_bar(ticks[bar_ts], armed, bar_ts, by_coid, stops) if bar_ts in ticks else None
         if paper is not None and paper.unreadable is None:
@@ -1311,7 +1313,18 @@ def project_replay_compare(
                 "stop_change": None,
                 **supplement,
             }
-        row = _classify(bar_ts, paper, replayed.get(bar_ts) if bar_ts in inside else None, tf_ms=tf_ms)
+        replay = replayed.get(bar_ts) if bar_ts in inside else None
+        if page is not None:
+            collect(
+                refusals,
+                index=len(rows),
+                stamp=bar_ts,
+                paper=paper,
+                replay=replay,
+                entry_gate=_entry_gate,
+                exit_gate=_exit_gate,
+            )
+        row = _classify(bar_ts, paper, replay, tf_ms=tf_ms)
         if page is not None and paper is not None:
             detail = paper.detail if paper.unreadable is None else {}
             gate = detail.get("reconcile_blocked")
@@ -1322,6 +1335,7 @@ def project_replay_compare(
         rows.append(row)
     _publish_rows(body, rows, page)
     if page is not None:
+        body["comparison"]["refusals"] = refusals
         # Only expose the rules and evidence for the listed bars. No
         # descriptions, operator notes, pack paths or raw journal payloads.
         body["comparison"]["rules"] = {
