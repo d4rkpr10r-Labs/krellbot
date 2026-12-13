@@ -46,3 +46,11 @@ most 8.10 in paper funds. A qualifying YES or NO decision still needs a
 newer book before a fill. Unknown fees, expired forecasts or missing
 depth can leave a run with no purchase. The engine checks the submitted
 inputs when you press Start.
+
+## If the review disappears while editing
+
+Check that each object gives only one value for each field. For example,
+two spending caps in a single schedule leave the amount unknown. Use
+finite numbers and remove the extra field. The preview and CSV export
+become available again when the document is readable. Review the corrected
+terms before saving and validating a new revision.
