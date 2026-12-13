@@ -126,3 +126,19 @@ def test_confirmation_after_split_freeze_cannot_add_a_new_forecast(tmp_path, fix
         evaluate(registry, {**body, "confirm": review["sha256"]})
     assert len(registry.rows()) == 2
     assert registry.rows()[1]["outcome"] == "withheld"
+
+
+def test_review_digest_survives_changed_decimal_defaults(tmp_path, monkeypatch):
+    from decimal import ROUND_DOWN, DefaultContext, Inexact
+
+    from krellbot.application.local_model import evaluate
+
+    registry = ForecastRegistry(tmp_path, clock_ms=lambda: NOW)
+    body = {"inputs": counts(yes=1, total=1)}
+    review = evaluate(registry, body)
+    assert review["forecast"]["probability_yes"] == "0.666666666667"
+    monkeypatch.setattr(DefaultContext, "rounding", ROUND_DOWN)
+    assert evaluate(registry, body) == review
+    monkeypatch.setitem(DefaultContext.traps, Inexact, True)
+    assert evaluate(registry, body) == review
+    assert evaluate(registry, {**body, "confirm": review["sha256"]})["registered"]
