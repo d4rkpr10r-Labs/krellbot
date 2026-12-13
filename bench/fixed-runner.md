@@ -5,7 +5,7 @@ Python 3.13, uv, Node 24 and the pinned Playwright Chromium available.
 Use a trusted clean integration revision containing all the harnesses
 below. A single stacked PR may carry only part of the set. Record the
 candidate SHA. Keep power, CPU limits, memory, browser and concurrency
-unchanged. Stop unrelated jobs. Run serially from Bash, with no credentials,
+unchanged. Stop unrelated jobs. Run serially from Bash 4 or newer, with no credentials,
 live home, or production account. All market inputs here are synthetic.
 
 ## Prepare detached checkouts and an evidence directory
@@ -39,7 +39,10 @@ printf 'Results in %s\n' "$out"
 
 ## Collect both NS20 populations
 
-Run the copied v2 harness on the original application first. Keep the
+Run the copied v2 harness on the original application first. The copied
+workstation launcher installs the stage observers in the test subprocess
+and the copied NS20 spec supplies browser marks. The original application
+needs no code changes. Keep the
 original files even when a gate fails. A failed comparison still writes
 the two complete JSON files. An interrupted run may have only its log.
 Use a new directory for a new attempt. Never combine attempts.
@@ -76,6 +79,7 @@ cd "$root/candidate"
 .venv/bin/python -m bench.navigation "$out/navigation.json"
 .venv/bin/python -m bench.prediction "$out/prediction.json"
 .venv/bin/python -m bench.prediction_marks "$out/rotations.json"
+.venv/bin/python -m bench.large_replay "$out/large-replay.json"
 .venv/bin/python -m bench.walk_forward "$out/walk-forward.json"
 ```
 
@@ -90,6 +94,9 @@ cd "$root/candidate"
 * **Prediction** measures both 100-frame, 20-level replays and a 10-market
   rotation. The second command for rotations captures both holding-book
   paths. Synthetic observation ages do not represent provider freshness.
+* **Large replay** captures the authenticated 10,000-frame Kalshi upload
+  with 50 levels on each side. The original seven digests and coverage
+  must agree. The 250-frame test exercises the route separately.
 * **Walk-forward** compares 16 folds of 256 trials with one worker and
   two workers, including 16 held-out scores on each side.
 
