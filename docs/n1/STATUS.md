@@ -4,7 +4,7 @@
 
 ## Pull requests
 
-191 PRs opened · 0 merged · 164 in review · 27 drafts.
+201 PRs opened · 0 merged · 189 in review · 12 drafts.
 
 107 in flight across 107 plan items. Landing alone does not establish acceptance.
 
@@ -162,47 +162,57 @@
 | Q-07b | [#1044](https://github.com/d4rkpr10r-Labs/krellbot/pull/1044) | In review |
 | D-08b | [#1045](https://github.com/d4rkpr10r-Labs/krellbot/pull/1045) | In review |
 | Q-06c | [#1046](https://github.com/d4rkpr10r-Labs/krellbot/pull/1046) | In review |
-| T-10b | [#1047](https://github.com/d4rkpr10r-Labs/krellbot/pull/1047) | Draft |
+| T-10b | [#1047](https://github.com/d4rkpr10r-Labs/krellbot/pull/1047) | In review |
 | R-10a | [#1048](https://github.com/d4rkpr10r-Labs/krellbot/pull/1048) | In review |
-| O-02a | [#1049](https://github.com/d4rkpr10r-Labs/krellbot/pull/1049) | Draft |
+| O-02a | [#1049](https://github.com/d4rkpr10r-Labs/krellbot/pull/1049) | In review |
 | E-07c | [#1050](https://github.com/d4rkpr10r-Labs/krellbot/pull/1050) | In review |
 | O-04b | [#1051](https://github.com/d4rkpr10r-Labs/krellbot/pull/1051) | In review |
-| P-05a | [#1052](https://github.com/d4rkpr10r-Labs/krellbot/pull/1052) | Draft |
+| P-05a | [#1052](https://github.com/d4rkpr10r-Labs/krellbot/pull/1052) | In review |
 | Q-06d | [#1053](https://github.com/d4rkpr10r-Labs/krellbot/pull/1053) | In review |
-| F-04b | [#1054](https://github.com/d4rkpr10r-Labs/krellbot/pull/1054) | Draft |
+| F-04b | [#1054](https://github.com/d4rkpr10r-Labs/krellbot/pull/1054) | In review |
 | M-03b | [#1055](https://github.com/d4rkpr10r-Labs/krellbot/pull/1055) | In review |
 | T-03c | [#1056](https://github.com/d4rkpr10r-Labs/krellbot/pull/1056) | In review |
 | T-05c | [#1057](https://github.com/d4rkpr10r-Labs/krellbot/pull/1057) | In review |
-| R-09a | [#1058](https://github.com/d4rkpr10r-Labs/krellbot/pull/1058) | Draft |
+| R-09a | [#1058](https://github.com/d4rkpr10r-Labs/krellbot/pull/1058) | In review |
 | T-06c | [#1059](https://github.com/d4rkpr10r-Labs/krellbot/pull/1059) | In review |
-| P-04a | [#1060](https://github.com/d4rkpr10r-Labs/krellbot/pull/1060) | Draft |
+| P-04a | [#1060](https://github.com/d4rkpr10r-Labs/krellbot/pull/1060) | In review |
 | C-08a | [#1061](https://github.com/d4rkpr10r-Labs/krellbot/pull/1061) | In review |
 | T-03d | [#1062](https://github.com/d4rkpr10r-Labs/krellbot/pull/1062) | In review |
 | X-10b | [#1063](https://github.com/d4rkpr10r-Labs/krellbot/pull/1063) | In review |
 | T-08c | [#1064](https://github.com/d4rkpr10r-Labs/krellbot/pull/1064) | In review |
-| R-12a | [#1065](https://github.com/d4rkpr10r-Labs/krellbot/pull/1065) | Draft |
+| R-12a | [#1065](https://github.com/d4rkpr10r-Labs/krellbot/pull/1065) | In review |
 | X-06a | [#1066](https://github.com/d4rkpr10r-Labs/krellbot/pull/1066) | In review |
-| X-08a | [#1067](https://github.com/d4rkpr10r-Labs/krellbot/pull/1067) | Draft |
-| D-07b | [#1068](https://github.com/d4rkpr10r-Labs/krellbot/pull/1068) | Draft |
+| X-08a | [#1067](https://github.com/d4rkpr10r-Labs/krellbot/pull/1067) | In review |
+| D-07b | [#1068](https://github.com/d4rkpr10r-Labs/krellbot/pull/1068) | In review |
 | D-03a | [#1069](https://github.com/d4rkpr10r-Labs/krellbot/pull/1069) | In review |
-| T-08d | [#1070](https://github.com/d4rkpr10r-Labs/krellbot/pull/1070) | Draft |
-| S-06b | [#1071](https://github.com/d4rkpr10r-Labs/krellbot/pull/1071) | Draft |
-| M-04b | [#1072](https://github.com/d4rkpr10r-Labs/krellbot/pull/1072) | Draft |
-| T-10c | [#1073](https://github.com/d4rkpr10r-Labs/krellbot/pull/1073) | Draft |
-| Q-02a | [#1074](https://github.com/d4rkpr10r-Labs/krellbot/pull/1074) | Draft |
-| R-04a | [#1075](https://github.com/d4rkpr10r-Labs/krellbot/pull/1075) | Draft |
-| D-03b | [#1076](https://github.com/d4rkpr10r-Labs/krellbot/pull/1076) | Draft |
-| D-03c | [#1077](https://github.com/d4rkpr10r-Labs/krellbot/pull/1077) | Draft |
-| T-10d | [#1078](https://github.com/d4rkpr10r-Labs/krellbot/pull/1078) | Draft |
-| R-10b | [#1079](https://github.com/d4rkpr10r-Labs/krellbot/pull/1079) | Draft |
+| T-08d | [#1070](https://github.com/d4rkpr10r-Labs/krellbot/pull/1070) | In review |
+| S-06b | [#1071](https://github.com/d4rkpr10r-Labs/krellbot/pull/1071) | In review |
+| M-04b | [#1072](https://github.com/d4rkpr10r-Labs/krellbot/pull/1072) | In review |
+| T-10c | [#1073](https://github.com/d4rkpr10r-Labs/krellbot/pull/1073) | In review |
+| Q-02a | [#1074](https://github.com/d4rkpr10r-Labs/krellbot/pull/1074) | In review |
+| R-04a | [#1075](https://github.com/d4rkpr10r-Labs/krellbot/pull/1075) | In review |
+| D-03b | [#1076](https://github.com/d4rkpr10r-Labs/krellbot/pull/1076) | In review |
+| D-03c | [#1077](https://github.com/d4rkpr10r-Labs/krellbot/pull/1077) | In review |
+| T-10d | [#1078](https://github.com/d4rkpr10r-Labs/krellbot/pull/1078) | In review |
+| R-10b | [#1079](https://github.com/d4rkpr10r-Labs/krellbot/pull/1079) | In review |
 | C-04a | [#1080](https://github.com/d4rkpr10r-Labs/krellbot/pull/1080) | Draft |
-| T-10e | [#1081](https://github.com/d4rkpr10r-Labs/krellbot/pull/1081) | Draft |
-| R-10c | [#1082](https://github.com/d4rkpr10r-Labs/krellbot/pull/1082) | Draft |
-| X-10c | [#1083](https://github.com/d4rkpr10r-Labs/krellbot/pull/1083) | Draft |
-| V-10b | [#1084](https://github.com/d4rkpr10r-Labs/krellbot/pull/1084) | Draft |
-| O-02b | [#1085](https://github.com/d4rkpr10r-Labs/krellbot/pull/1085) | Draft |
+| T-10e | [#1081](https://github.com/d4rkpr10r-Labs/krellbot/pull/1081) | In review |
+| R-10c | [#1082](https://github.com/d4rkpr10r-Labs/krellbot/pull/1082) | In review |
+| X-10c | [#1083](https://github.com/d4rkpr10r-Labs/krellbot/pull/1083) | In review |
+| V-10b | [#1084](https://github.com/d4rkpr10r-Labs/krellbot/pull/1084) | In review |
+| O-02b | [#1085](https://github.com/d4rkpr10r-Labs/krellbot/pull/1085) | In review |
 | S-06c | [#1086](https://github.com/d4rkpr10r-Labs/krellbot/pull/1086) | Draft |
-| F-04c | [#1087](https://github.com/d4rkpr10r-Labs/krellbot/pull/1087) | Draft |
+| F-04c | [#1087](https://github.com/d4rkpr10r-Labs/krellbot/pull/1087) | In review |
+| E-03b | [#1088](https://github.com/d4rkpr10r-Labs/krellbot/pull/1088) | Draft |
+| T-10f | [#1089](https://github.com/d4rkpr10r-Labs/krellbot/pull/1089) | Draft |
+| Q-06e | [#1090](https://github.com/d4rkpr10r-Labs/krellbot/pull/1090) | Draft |
+| R-11a | [#1091](https://github.com/d4rkpr10r-Labs/krellbot/pull/1091) | Draft |
+| Q-06f | [#1092](https://github.com/d4rkpr10r-Labs/krellbot/pull/1092) | Draft |
+| Q-06g | [#1093](https://github.com/d4rkpr10r-Labs/krellbot/pull/1093) | Draft |
+| Q-06h | [#1094](https://github.com/d4rkpr10r-Labs/krellbot/pull/1094) | Draft |
+| T-10g | [#1095](https://github.com/d4rkpr10r-Labs/krellbot/pull/1095) | Draft |
+| C-08b | [#1096](https://github.com/d4rkpr10r-Labs/krellbot/pull/1096) | Draft |
+| T-10h | [#1097](https://github.com/d4rkpr10r-Labs/krellbot/pull/1097) | Draft |
 
 ## Appendix A
 
@@ -219,7 +229,7 @@
 | Risk and portfolio | in progress |
 | Forecast validity | in progress |
 | Access to both markets | in progress |
-| Funded operations | met with evidence · [main and 191 open heads](PAPER_BOUNDARY.md) |
+| Funded operations | met with evidence · [main and 201 open heads](PAPER_BOUNDARY.md) |
 | Speed | in progress |
 
 ## Decision records
@@ -386,19 +396,29 @@
 - [0911-watch-replay-controls](https://github.com/d4rkpr10r-Labs/krellbot/blob/b904d9960ab6fc800e9cfe173b9eb3044be95a22/docs/adr/0911-watch-replay-controls.md) · #1076
 - [0912-watch-forecast-holdout](https://github.com/d4rkpr10r-Labs/krellbot/blob/c186332a9705500ea96c98908b7413e330908216/docs/adr/0912-watch-forecast-holdout.md) · #1077
 - [0621-observed-loss-expiry](https://github.com/d4rkpr10r-Labs/krellbot/blob/c4ff1b72b18919b7e52ac37874ea86a468b773ee/docs/adr/0621-observed-loss-expiry.md) · #1079
-- [0421-paper-status-read](https://github.com/d4rkpr10r-Labs/krellbot/blob/23b19b8e7b922d8ca150b8e1a7967ad438b97486/docs/adr/0421-paper-status-read.md) · #1080
+- [0421-paper-status-read](https://github.com/d4rkpr10r-Labs/krellbot/blob/2c8e7fa9324e7fbdce2b346c15482758681433ba/docs/adr/0421-paper-status-read.md) · #1080
 - [0622-forward-cash-and-basis](https://github.com/d4rkpr10r-Labs/krellbot/blob/79795fe93f3a63900b39707f131c4b5894bb5f1f/docs/adr/0622-forward-cash-and-basis.md) · #1082
 - [0718-exact-research-window](https://github.com/d4rkpr10r-Labs/krellbot/blob/3147033c515344a9e2dd651aa02620acb5c077c7/docs/adr/0718-exact-research-window.md) · #1083
 - [0821-scheduled-decision-evidence](https://github.com/d4rkpr10r-Labs/krellbot/blob/fe0219876ff288e2a8a067b230aae218565f9e1e/docs/adr/0821-scheduled-decision-evidence.md) · #1084
 - [0623-manual-health](https://github.com/d4rkpr10r-Labs/krellbot/blob/252da9e5afe040cd69fed84f0f1d908bd7cb2276/docs/adr/0623-manual-health.md) · #1085
 - [0913-forecast-contract-evidence](https://github.com/d4rkpr10r-Labs/krellbot/blob/f9a5a9ba385ae899383f4270b8bc2a44bb2fffa5/docs/adr/0913-forecast-contract-evidence.md) · #1086
+- [0914-settlement-clock](https://github.com/d4rkpr10r-Labs/krellbot/blob/fd327b5dd0a86f034d99d1582f9515f7962f5e73/docs/adr/0914-settlement-clock.md) · #1088
+- [0719-draft-identity-on-use](https://github.com/d4rkpr10r-Labs/krellbot/blob/e5d24a5a281d134a2aaba9729af13b7149c8bf06/docs/adr/0719-draft-identity-on-use.md) · #1089
+- [0822-event-replay-holdouts](https://github.com/d4rkpr10r-Labs/krellbot/blob/1edc2a337cb58f5061d06022d7cd5d6125298aea/docs/adr/0822-event-replay-holdouts.md) · #1090
+- [0624-forward-resumption](https://github.com/d4rkpr10r-Labs/krellbot/blob/4eac188c8e55fc7e2943499a6523cfc520cb29a1/docs/adr/0624-forward-resumption.md) · #1091
+- [0823-frozen-study-source](https://github.com/d4rkpr10r-Labs/krellbot/blob/c7db39bc024ccbff5c76d4ce1406b8225828077c/docs/adr/0823-frozen-study-source.md) · #1092
+- [0824-disputed-study-values](https://github.com/d4rkpr10r-Labs/krellbot/blob/2a6f6066ade2971bdf761365956b8cb8efad8e12/docs/adr/0824-disputed-study-values.md) · #1093
+- [0825-discovery-trial-eligibility](https://github.com/d4rkpr10r-Labs/krellbot/blob/d8af6590f932e15cc15fd71bb8b833f421ece170/docs/adr/0825-discovery-trial-eligibility.md) · #1094
+- [1013-paper-plan-examples](https://github.com/d4rkpr10r-Labs/krellbot/blob/03480a4b28d9ae4b57076ae702fa3f4a76fd70bf/docs/adr/1013-paper-plan-examples.md) · #1095
+- [0422-welcome-choices](https://github.com/d4rkpr10r-Labs/krellbot/blob/6b6c6d4936d455cf3ef8418526ded40a4b116168/docs/adr/0422-welcome-choices.md) · #1096
+- [1014-basket-preflight](https://github.com/d4rkpr10r-Labs/krellbot/blob/d9805cf0eebc640f18817b294d0e9f06434e9e71/docs/adr/1014-basket-preflight.md) · #1097
 
 ## Waiting on Joe
 
 - Joe reviews and merges the instruction changes in #896, including n+1 workflow precedence and corrective test additions such as #933. Hex requested an independently verifiable scope decision there. Joe owns the .github changes in #900 and #903. M46 remains unchanged.
 - Joe runs the ten-user comprehension study with the kit in #1003 and the matched competitor trials in #1014. No automated result counts as a participant.
 - Confirm access to a designated self-hosted bench machine for matched F-02 and P-02 trials. The runner inventory is unavailable to this integration (HTTP 403). Local workloads continue in parallel.
-- The public data hosts returned HTTP 403 to this machine. D-10 needs a network with provider access before it can compare live observation ages. Joe controls provider demonstration policy and data redistribution rights. Continue using local and synthetic recordings for the automated checks.
+- The Cloud network policy allows package managers only. Its proxy returned HTTP 403 before public market or installer connections could open. D-10 needs a permitted provider network to compare observation ages. The default installer probes still run on GitHub. Joe controls provider demonstration policy and data redistribution rights. Continue using local and synthetic recordings for the automated checks.
 
 ## Deferred ledger
 
@@ -420,11 +440,13 @@ No entries awaiting Joe.
 - E-07b #1025 replayed the same 86,870,762 bytes in 49.207 s with 101,284 KiB peak RSS. All seven hashes matched #968. One paired observation, no median or percentile claim.
 - P-02 #927 second candidate finished 30 cold and 30 warm runs. On the shared host, median result times were 14.988 s cold and 18.269 s warm. Detail p95 was 232 ms cold and 143 ms warm. Bottom medians were 64 and 34.5 ms, middle 31 and 23 ms. The four hashes were unchanged. Both shared-host populations passed. Fixed self-hosted verification remains open.
 - #1052 verified both 110 and 120 dispatches at 15,249 ms p95 over 810 synthetic ages. Both preserved all 20 comparisons, ten holding marks and ten paper orders with no gaps. Each workload has its own expected hashes. Timings across workloads are incomparable.
-- P-04a #1060 at 1dde3cbe measured 30 warm selections across a 100,000-bar history. Median was 66.5 ms, p95 was 98 ms and maximum was 281 ms. All four hashes matched. The matched 30-pair workstation test at bed95bbb began on a separate clean checkout. It is independent of the selection sample.
+- P-04a #1060 at 1dde3cbe measured 30 warm selections across a 100,000-bar history. Median was 66.5 ms, p95 was 98 ms and maximum was 281 ms. All four hashes matched.
+- The [187-head rehearsal](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04c-snapshot/docs/n1/measurements/README.md) passed the original v2 checks against 30 cold and 30 warm controls on this shared machine. Cold median fell 61.4% to 15.974 s and warm median fell 50.7% to 20.069 s. Detail p95 was 195/235 ms. The 495 ms warm outlier remains in the data. All 60 submissions preserved the four hashes and navigation identity. The designated host still needs its own matched control and candidate.
 
 ## Blockers and parallel work
 
-- The corrected #1080 restart check passed on GitHub. Its separate frontend job exposed a race between the status and stop requests in the new test and a first-frame highlight problem already fixed in C-07. The added checks exercise pending and rejected detail reads independently. Branch correction is in progress.
+- The combined workstation ff8ea0cb covers all 191 PRs through #1087. It passed 114 Python checks, 48 UI tests across 11 files, all 15 Chromium scenarios, Ruff, format, TypeScript and build. This covers forecast identity, manual health, scheduled decisions, risk, precise exports and the ETH comparison. A full run of the updated 201 heads on 65726879 is in progress. This includes the sealed study, forward recovery, basket and welcome changes. Ruff, formatting, TypeScript and the build passed.
+- The corrected #1080 restart check passed on GitHub. Its separate frontend job exposed a race between status and stop replies in the new test and a first-frame highlight problem already fixed in C-07. The new test now checks the pending and rejected detail states explicitly. On 2c8e7fa9 the original Krell highlight regression failed before inheriting the C-07 fix, then 57 checks and TypeScript passed.
 - The 356e87a3 rehearsal includes 190 PRs through #1086. #1084 exposes scheduled refusals without claiming a synthetic match, #1085 identifies manual accounts in Operations and #1086 checks outcome tokens and market identity before scoring. No files were deleted relative to 19cf7ca. Combined execution checks are pending.
 - The complete 1acb220c Linux 3.13 run passed 10,653 tests. The two existing Windows checks require Windows. The only two setup errors were the default live installer checks after three HTTP 403 refusals by the Cloud proxy. All five separately executed installer fixture checks passed. The release download and its tests remain unchanged.
 - The 321fc2fc rehearsal through #1081 passed all 335 Python checks in the original ten files in 56.42 seconds. Seven Chromium checks passed in 51.4 seconds, including a guarded inspection of 100,000 bars. These runs validate behavior only.
@@ -461,4 +483,4 @@ No entries awaiting Joe.
 - #1065 enforces the original Polymarket condition and both outcome tokens through execution, valuation and settlement. Legacy holdings without verifiable identity remain unknown. With #1058, 183 combined safety, joint replay and cadence cases passed.
 - An expanded 175-PR rehearsal at bff90c21 passed Ruff, format, TypeScript and production build. Vite still flags a large bundle. Runtime integration and fixed-runner verification remain open.
 - The eedcd67e journey rehearsal had 49 passes, a failed status refresh J5.4 and the original expected failure J7.3. #1080 fixed the absent timestamp and the changed-close case. The new probes failed first, then 73 component checks and J5.4 passed.
-- #1047 Windows 3.13 hit the unchanged 35-minute ceiling at 98% with 9,667 passes and no failed assertion. Requeued that exact job against 8f80a99d. No test, baseline or time limit changed.
+- #1047 Windows 3.13 hit the unchanged 35-minute ceiling at 98% with 9,667 passes and no failed assertion. [The same Windows job](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49147895840/job/151201594888) passed on 8f80a99d in 24 minutes 36 seconds. No test, baseline or time limit changed.
