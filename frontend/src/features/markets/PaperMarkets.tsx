@@ -1,3 +1,4 @@
+import { FillExplanation, type PaperDecision } from "./FillExplanation";
 import { EventWaitGuide, WaitingCondition } from "./EventWaitGuide";
 import { forecastWindow, hasScheduledWork, observationAge, rotation, type Slot } from "./predictionFreshness";
 import coverage from "../paper/paperCoverage.json";
@@ -20,10 +21,7 @@ type Run = {
   pack?: PredictionPack; pack_revision?: string;
   run_id: string; provider: Provider; market_id: string; state: "armed" | "paused" | "stopped";
   capital: string; probability_yes: string; minimum_edge: string; source: string; as_of_ms: number; expires_at_ms: number; last_check_ms: number;
-  last_decision: {
-    status: string; reason?: string; decision_book_ms?: number;
-    order?: { book_observed_ms?: number };
-  } | null;
+  last_decision: PaperDecision | null;
   signal?: { created_ms: number };
   account: Account;
 };
@@ -145,6 +143,7 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh,
     <div id={id} className="market-setup" hidden={!show}>
       {draft !== "empty" && <>
         {show && closeTime !== undefined && <EventContract provider={provider} market={market} closeTime={closeTime} />}
+        <EventWaitGuide key={provider} pinnedProvider={provider} />
         <label className="market-field">Strategy setup
           <select value={setup} disabled={busy} onChange={event => setSetup(event.target.value)}>
             <option value="manual">Enter a forecast</option><option value="pack">Import a strategy pack</option>
@@ -258,6 +257,7 @@ function RunCard({ run, onChange, now, slot }: { run: Run; onChange: () => void;
     <p>{run.last_decision
       ? <>Last decision · {run.last_decision.status.replaceAll("_", " ")}{run.last_decision.reason && " · " + run.last_decision.reason.replaceAll("_", " ")}</>
       : "Waiting for the first paper check."}</p>
+    <FillExplanation run={run} />
     <WaitingCondition provider={run.provider} state={run.state} status={run.last_decision?.status}
       reason={run.last_decision?.reason} expired={now >= run.expires_at_ms} />
     <RunTiming run={run} now={now} slot={slot} />

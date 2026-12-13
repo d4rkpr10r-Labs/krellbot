@@ -19,8 +19,12 @@ export function WaitingCondition({provider, state, status, reason, expired}: {
     It still needs enough size at the limit or better to fill in full. A book with the original timestamp cannot confirm a fill.</p>;
 }
 
-export function EventWaitGuide() {
-  const [provider, setProvider] = useState<Provider>("kalshi");
+export function EventWaitGuide({ pinnedProvider }: { pinnedProvider?: Provider }) {
+  const [selection, setProvider] = useState<Provider>("kalshi");
+  const provider = pinnedProvider ?? selection;
+  const { recording, strategy } = examples[provider];
+  const first = recording.observations[0];
+  const price = first.book.yes_asks[0].price;
   const [phase, setPhase] = useState<Phase>("ready");
   const [balance, setBalance] = useState<Balance>();
   const [busy, setBusy] = useState(false);
@@ -72,15 +76,22 @@ export function EventWaitGuide() {
   }
 
   return <details className="market-wait-guide">
-    <summary>Why is the paper run waiting?</summary>
+    <summary>{pinnedProvider ? "Try the pinned " + PROVIDERS[provider] + " example" : "Why is the paper run waiting?"}</summary>
     <p>Try a synthetic replay offline. No provider calls or changes to paper holdings.</p>
-    <label className="market-field">Example venue
+    {!pinnedProvider && <label className="market-field">Example venue
       <select disabled={busy} value={provider} onChange={e=>{reset();setProvider(e.target.value as Provider);}}>
         <option value="kalshi">{PROVIDERS.kalshi}</option>
         <option value="polymarket">{PROVIDERS.polymarket}</option>
       </select>
-    </label>
-    <p>Start with 100 {unit}. The example estimates a 90% chance of YES and asks for 5 contracts at 0.50 each.</p>
+    </label>}
+    <p>Synthetic market · {first.market.title} · {recording.market_id}.
+      This example uses its own forecast and does not edit your setup.</p>
+    <p>Start with {strategy.capital} {unit}. The example estimates a {Number(strategy.probability_yes) * 100}% chance
+      of YES and asks for {strategy.quantity} contracts at {price} each.</p>
+    <p>Buy the side with the highest positive advantage after fees, at least {strategy.minimum_edge} per contract.
+      A fill needs a later book with enough size before the forecast expires.</p>
+    <p>If YES pays zero, the maximum loss on this example purchase including fees is{" "}
+      {provider === "kalshi" ? "2.5875 USD" : "2.5625 pUSD"}.</p>
     <div role="status">
       {phase === "ready" && <p>First, see what happens when the second check returns the original book.</p>}
       {phase === "waiting" && <p>Both books have the same timestamp. The decision is waiting. No cash was spent.
