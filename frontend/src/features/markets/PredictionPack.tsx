@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { parsePackJson } from "../strategies/packJson";
 import { plainTime } from "../../components/format/timeFormat";
 import { PROVIDERS, readJson, type Provider } from "./client";
+import { parsePackJson } from "../strategies/packJson";
 
 export type PredictionPack = {
   schema_version: 2; asset_class: "event_contract"; id: string;
