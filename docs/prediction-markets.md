@@ -207,6 +207,19 @@ Open **Markets → Compare two venues** and try the synthetic example. You can a
 
 Select a candidate, compare the verbatim rules, sources and cutoffs and inspect each indicative cost. Confirm only after checking both sets of terms, then **Approve exact terms** to make that decision locally. A mismatch or unknown field blocks approval. Rejection suppresses this exact pair and revokes any previous decision. Rejection does not change any order.
 
+Compare the recorded YES labels, event identifiers, Polymarket condition
+and the separate YES and NO asset IDs before consenting. A changed
+condition, swapped outcomes or revised label needs a fresh local decision.
+A later book for the same contracts can use that decision. Its available
+quantities, fees and unmatched amounts are checked again.
+
+The workstation sends `X-Krellbot-Pair-Review: native-pair/v2` to the
+`candidates`, `rule-review` and `paired-simulation` routes under
+`/api/v1/research/native-v2/`. Review includes both observations and the
+comparison time. Simulation includes the exact approval `sha256`. The
+original routes under `/api/v1/research/` cover declarations only. Their
+`review_scope` is `declarations_only` and cannot authorize a native study.
+
 Select the Kalshi side and enter the number of contracts per leg. **Simulate pair** computes independent recorded fills. The synthetic five-contract example has three matched and two unmatched on Polymarket. Changing size or direction clears the previous result. The study does not fund either side or imply that two prices were executable together.
 
 **No opposing asks** means neither direction has two usable prices. The

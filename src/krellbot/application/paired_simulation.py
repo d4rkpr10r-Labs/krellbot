@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from decimal import Context, Decimal, localcontext
 
-from krellbot.application.rule_mapping import VENUES, RuleReview
+from krellbot.application.rule_mapping import NATIVE, VENUES, RuleReview, native_legs
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
 from krellbot.execution.event_contracts import estimate_buy_cost
 from krellbot.predictions.edge import MAX_AGE_MS
@@ -111,9 +111,10 @@ def _leg(provider, terms, raw, side, at, quantity):
     }
 
 
-def simulate(home, *, contracts, observations, at_ms, quantity, kalshi_side):
-    review = RuleReview(home).inspect(contracts)
-    if not review["equivalent"]:
+def simulate(home, *, contracts, observations, at_ms, quantity, kalshi_side, sha256=None):
+    native = None if sha256 is None else native_legs(contracts, observations)
+    review = RuleReview(home, native=native).inspect(contracts)
+    if not review["equivalent"] or (native is not None and review["sha256"] != sha256):
         raise ValueError("Review these exact contracts first.")
     if not isinstance(observations, dict) or set(observations) != set(VENUES) or kalshi_side not in ("yes", "no"):
         raise ValueError("Two named legs and one direction are required.")
@@ -144,4 +145,7 @@ def simulate(home, *, contracts, observations, at_ms, quantity, kalshi_side):
             "matched": _text(matched),
             "unmatched": residual,
         }
-        return {**data, "result_sha256": _digest(data)}
+        # Keep v1 result digests reproducible. The versioned native result binds the scope itself.
+        if native is not None:
+            data.update(format="paired-research/v2", review_scope=NATIVE)
+        return {**data, "review_scope": review["review_scope"], "result_sha256": _digest(data)}

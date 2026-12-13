@@ -102,6 +102,15 @@ async def _payload(request: Request, limit: int):
 def register(app: FastAPI) -> None:
     from krellbot.api.app import _gate_get, _gate_state_change
 
+    def native_review(request: Request) -> bool:
+        from krellbot.application.rule_mapping import NATIVE
+
+        native = request.url.path.startswith("/api/v1/research/native-v2/")
+        if request.headers.getlist("x-krellbot-pair-review") != ([NATIVE] if native else []):
+            raise ValueError
+        return native
+
+    @app.post("/api/v1/research/native-v2/candidates")
     @app.post("/api/v1/research/candidates")
     async def venue_candidates(request: Request):
         from krellbot.application.cross_venue import scan
@@ -116,13 +125,14 @@ def register(app: FastAPI) -> None:
         try:
             if set(body) != {"kalshi", "polymarket", "exclude", "at_ms"}:
                 raise ValueError
-            result = await run_in_threadpool(scan, state.home, **body)
+            result = await run_in_threadpool(scan, state.home, native=native_review(request), **body)
             return JSONResponse(result, headers=_NO_STORE)
         except (TypeError, ValueError, KeyError, ArithmeticError, RecursionError):
             return _error(
                 PredictionReadError(400, "invalid_candidates", "Check both sets of contracts and exclusions.")
             )
 
+    @app.post("/api/v1/research/native-v2/paired-simulation")
     @app.post("/api/v1/research/paired-simulation")
     async def paired_simulation(request: Request):
         from krellbot.application.paired_simulation import simulate
@@ -135,7 +145,12 @@ def register(app: FastAPI) -> None:
         if isinstance(body, JSONResponse):
             return body
         try:
-            if set(body) != {"contracts", "observations", "at_ms", "quantity", "kalshi_side"}:
+            expected = {"contracts", "observations", "at_ms", "quantity", "kalshi_side"}
+            if native_review(request):
+                expected.add("sha256")
+                if not isinstance(body.get("sha256"), str):
+                    raise ValueError
+            if set(body) != expected:
                 raise ValueError
             result = await run_in_threadpool(simulate, state.home, **body)
             return JSONResponse(result, headers=_NO_STORE)
@@ -144,6 +159,7 @@ def register(app: FastAPI) -> None:
                 PredictionReadError(400, "invalid_pair", "Review both legs and check the paired observations.")
             )
 
+    @app.post("/api/v1/research/native-v2/rule-review")
     @app.post("/api/v1/research/rule-review")
     async def rule_review(request: Request):
         from krellbot.application.rule_mapping import RuleReview
@@ -156,7 +172,14 @@ def register(app: FastAPI) -> None:
         if isinstance(body, JSONResponse):
             return body
         try:
-            review = RuleReview(state.home)
+            if native_review(request):
+                from krellbot.application.cross_venue import reviewed_frames
+
+                review = await run_in_threadpool(
+                    reviewed_frames, state.home, body["contracts"], body.pop("observations"), body.pop("at_ms")
+                )
+            else:
+                review = RuleReview(state.home)
             if set(body) == {"contracts"}:
                 data = await run_in_threadpool(review.inspect, **body)
             elif set(body) == {"contracts", "sha256", "decision"}:
@@ -164,7 +187,7 @@ def register(app: FastAPI) -> None:
             else:
                 raise ValueError
             return JSONResponse(data, headers=_NO_STORE)
-        except (ValueError, OSError, RecursionError):
+        except (ValueError, TypeError, KeyError, ArithmeticError, AttributeError, OSError, RecursionError):
             return _error(
                 PredictionReadError(400, "invalid_pair", "Check both contracts and review their exact terms.")
             )

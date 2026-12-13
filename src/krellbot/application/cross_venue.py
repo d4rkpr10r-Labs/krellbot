@@ -7,7 +7,7 @@ from decimal import Context, Decimal, localcontext
 
 from krellbot.application.markets import _MARKET_IDS
 from krellbot.application.paired_simulation import CURRENCIES, _current_fees, _text
-from krellbot.application.rule_mapping import FIELDS, VENUES, RuleReview, _known
+from krellbot.application.rule_mapping import FIELDS, VENUES, RuleReview, _known, native_leg, native_legs
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
 from krellbot.execution.event_contracts import estimate_buy_cost
 from krellbot.predictions.edge import MAX_AGE_MS
@@ -104,7 +104,18 @@ def _quotes(provider, terms, raw, at):
     return {side: _quote(frame, provider, side, at) for side in ("yes", "no")}
 
 
-def _index(provider, rows, at):
+def reviewed_frames(home, contracts, observations, at_ms):
+    """A new native decision needs current, independently validated snapshots."""
+    if type(at_ms) is not int or at_ms < 0:
+        raise ValueError("Invalid comparison time.")
+    native = native_legs(contracts, observations)
+    for p in VENUES:
+        if _quotes(p, contracts[p], observations[p], at_ms) is None:
+            raise ValueError("Unverified contract snapshot.")
+    return RuleReview(home, native=native)
+
+
+def _index(provider, rows, at, native):
     if not isinstance(rows, list) or len(rows) > 16:
         raise ValueError("Choose at most 16 contracts from each venue.")
     entries = {}
@@ -125,14 +136,15 @@ def _index(provider, rows, at):
         if not isinstance(key, str) or not _MARKET_IDS[provider].fullmatch(key) or key in entries:
             raise ValueError("Invalid or duplicate market.")
         try:
+            signature = native_leg(provider, terms, row["frame"]) if native else None
             quotes = _quotes(provider, terms, row["frame"], at)
         except (TypeError, ValueError, KeyError, ArithmeticError, AttributeError):
-            quotes = None
-        entries[key] = (terms, *_tokens(title), quotes)
+            quotes = signature = None
+        entries[key] = (terms, *_tokens(title), quotes, signature)
     return entries
 
 
-def scan(home, *, kalshi, polymarket, at_ms, exclude):
+def scan(home, *, kalshi, polymarket, at_ms, exclude, native=False):
     if (
         type(at_ms) is not int
         or at_ms < 0
@@ -147,16 +159,17 @@ def scan(home, *, kalshi, polymarket, at_ms, exclude):
     ):
         raise ValueError("Invalid comparison boundary or exclusion.")
     excluded = {tuple(key) for key in exclude}
-    review = RuleReview(home)
     output = []
     with localcontext(Context(prec=48)):
-        left = _index("kalshi", kalshi, at_ms)
-        right = _index("polymarket", polymarket, at_ms)
-        for a, (x, words, nums, k_quotes) in left.items():
-            for b, (y, other, values, p_quotes) in right.items():
+        left = _index("kalshi", kalshi, at_ms, native)
+        right = _index("polymarket", polymarket, at_ms, native)
+        for a, (x, words, nums, k_quotes, k_leg) in left.items():
+            for b, (y, other, values, p_quotes, p_leg) in right.items():
                 common = words & other
                 if (a, b) in excluded or nums != values or not common or len(common) * 2 < len(words | other):
                     continue
+                legs = {"kalshi": k_leg, "polymarket": p_leg} if native else None
+                review = RuleReview(home, native=legs)
                 item = review.inspect({"kalshi": x, "polymarket": y})
                 if item["decision"] == "reject":
                     continue
@@ -174,6 +187,7 @@ def scan(home, *, kalshi, polymarket, at_ms, exclude):
                         "shared_words": sorted(common),
                         "orientation": orientation,
                         "review": item["decision"],
+                        "review_scope": item["review_scope"],
                         "review_sha256": item["sha256"],
                         "blocked": item["blocked"] + ([] if current else ["unverified_frame"]),
                         "equivalent": item["equivalent"] and opposing,
