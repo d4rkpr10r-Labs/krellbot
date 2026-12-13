@@ -38,7 +38,10 @@ def structure(source):
                 raise ValueError(f"Duplicate definition {node.name}")
             names[node.name] = ast.dump(node)
         elif isinstance(node, (ast.Import, ast.ImportFrom)):
-            rest.extend((getattr(node, "module", ""), item.name, item.asname) for item in node.names)
+            rest.extend(
+                ("." * getattr(node, "level", 0) + (getattr(node, "module", "") or ""), item.name, item.asname)
+                for item in node.names
+            )
         else:
             rest.append(ast.dump(node))
     return names, rest

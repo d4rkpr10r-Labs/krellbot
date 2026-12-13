@@ -80,3 +80,8 @@ def test_lock_helpers_preserve_the_gate_and_private_rebinding_refuses():
 def test_reordered_setup_is_not_identical():
     with pytest.raises(ValueError, match="initialization"):
         inspect_release(b"a = 1\nb = a", b"b = a\na = 1")
+
+
+def test_absolute_import_cannot_turn_into_relative_import():
+    with pytest.raises(ValueError, match="initialization"):
+        inspect_release(b"from krellbot import release_policy", b"from .krellbot import release_policy")
