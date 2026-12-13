@@ -116,6 +116,14 @@ Open **Markets → Frozen BTC studies**.
    decision** and **Replay selected decision**. Review the draft and
    local replay for each alternative, including skips and fees.
 
+When the selected decision differs, **First changed field** shows the
+draft value and the local value above both traces. A timing difference
+uses UTC milliseconds. Inspect the intent, limit, position or model even
+when the cash balances agree. A reason SHA-256 lets you distinguish
+different decisions while the original source text stays private.
+Reproducing one decision leaves the rest of the study unverified.
+See [ADR 0824](adr/0824-disputed-study-values.md).
+
 Export computes the study and returns a new draft. The draft contains input hashes, effect labels,
 timestamps, simulated prices, fills, fees, positions, balances, payouts
 and explicit skip reasons. It omits original market data, names, packs
