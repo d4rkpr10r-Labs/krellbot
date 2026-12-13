@@ -14,6 +14,8 @@ from krellbot import paths
 from krellbot.application.capture import CaptureService
 from krellbot.application.markets import PROVIDERS, _provider, prediction_offline
 from krellbot.application.prediction_runs import PredictionRuns, _RunBusy
+from krellbot.application.spot_capture import PROVIDERS as SPOT_PROVIDERS
+from krellbot.application.spot_capture import SpotCaptureService
 from krellbot.predictions.public_http import PredictionReadError, PublicPredictionTransport
 from krellbot.predictions.replay import capture
 from krellbot.run.lock import TickLock
@@ -138,6 +140,14 @@ class ObservationScheduler:
 def main(argv=None):
     parser = argparse.ArgumentParser(description="Watch public books and check existing paper runs. No live orders.")
     parser.add_argument("--once", action="store_true", help="run a single bounded pass")
+    parser.add_argument(
+        "--spot-budget",
+        type=int,
+        choices=range(11),
+        default=0,
+        metavar="0..10",
+        help="also record this many due spot books per exchange per pass (0 disables spot reads)",
+    )
     for p in PROVIDERS:
         parser.add_argument(
             "--" + p + "-reads",
@@ -148,16 +158,22 @@ def main(argv=None):
             help="maximum public requests each rolling second",
         )
     args = parser.parse_args(argv)
-    worker = ObservationScheduler(paths.home(), limits={p: getattr(args, p + "_reads") for p in PROVIDERS})
+    home = paths.home()
+    worker = ObservationScheduler(
+        home,
+        limits={p: getattr(args, p + "_reads") for p in PROVIDERS},
+        spot=SpotCaptureService(home) if args.spot_budget else None,
+    )
+    spot_budgets = dict.fromkeys(SPOT_PROVIDERS, args.spot_budget) if args.spot_budget else None
 
     def emit(result):
         print(json.dumps(result, sort_keys=True), flush=True)
 
     try:
         if args.once:
-            emit(worker.step())
+            emit(worker.step(spot_budgets=spot_budgets))
         else:
-            worker.serve(wait=threading.Event().wait, emit=emit)
+            worker.serve(wait=threading.Event().wait, emit=emit, spot_budgets=spot_budgets)
     except KeyboardInterrupt:
         return 0
     except (StoreError, sqlite3.Error, ValueError, OSError, PredictionReadError):

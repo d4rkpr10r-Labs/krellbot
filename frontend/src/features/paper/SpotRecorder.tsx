@@ -79,8 +79,12 @@ function Recording({ venue, pair }: Market) {
   return (
     <div>
       <p>
-        Watch up to 64 pairs. Each pass reads up to two due pairs per venue. Pairs become due after 15
+        Watch up to 64 pairs. Each manual pass reads up to two due pairs per venue. Pairs become due after 15
         seconds. Stopping keeps the recording.
+      </p>
+      <p>
+        For continuous capture, the observation worker accepts <code>--spot-budget</code> from 0 to 10 per
+        exchange. It also checks existing prediction paper runs. Freeze new entries to prevent simulated buys.
       </p>
       <button type="button" disabled={busy} className="kbot-paper-runs__action" onClick={() => request()}>
         Refresh recordings
