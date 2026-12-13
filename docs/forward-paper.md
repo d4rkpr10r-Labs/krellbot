@@ -61,3 +61,25 @@ paper**. Paste the single observation for the displayed UTC close before choosin
 To stop, type CLOSE and select **Request closure**. Continue until the account says closed.
 Check each holding and the freshness of its submitted close or mark in Paper risk.
 The separate replay control never changes this account.
+
+## Maker accounts
+
+POST a JSON object to `/api/v1/paper/forward-maker` through the authenticated local
+session with CSRF. Include venue, pair and action. For `start`, include settings with
+cash, quantity and max_inventory as fixed-point strings, lifetime in observations
+and reprice_bps as integers. The market must be supported by the spot recorder and
+have a known quote currency. A market has one account starting with zero units.
+A close permanently retires that account. Use `read` to recover its latest receipt.
+
+Use `advance` with that receipt to check the newest fresh local snapshot. Books must
+be less than 30 seconds old. Only a later, distinct book can support a fill. A skipped
+sequence, a recording gap or a 30-second interval cancels both quotes before the next
+match. A freeze cancels bids on the next check. A frozen offer may still sell inventory.
+Risk shows cash, reserves and holdings valued at the last processed bid. Fee assumptions
+use the initial paper venue rate. Global loss checks run during admission and after each
+commit. Positive results cannot offset losses in other pools.
+
+Use `close` with the last receipt to cancel quotes immediately. Supply another check
+to sell existing inventory against observed bids. Keep advancing until the response
+shows closed. Each advance returns only that check's transitions and the current
+balance. The local maker-v1 ledger retains earlier steps and book fingerprints.
