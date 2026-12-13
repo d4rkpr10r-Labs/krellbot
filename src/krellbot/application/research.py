@@ -98,8 +98,8 @@ from krellbot.backtest.metrics import (
 )
 from krellbot.backtest.receipt import build_receipt
 from krellbot.backtest.trades import legs_by_bar_ts, record_legs, round_trips, trade_list_to_json
-from krellbot.data import TF_MS, GapError, check_gaps
-from krellbot.data.cache import CsvParse, dataset_version_path, parse_csv_with_counts, sha256_bytes
+from krellbot.data import TF_MS, GapError, cache, check_gaps
+from krellbot.data.cache import dataset_version_path, parse_csv_with_counts, sha256_bytes
 from krellbot.domain.trace import shared_decision_trace
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle
@@ -274,10 +274,10 @@ class _CostReuse:
     """One nominal run and its two cost variants. No state survives this call."""
 
     body: bytes | None = None
-    parsed: CsvParse | None = None
+    parsed: cache.CsvParse | None = None
     nominal: Backtester | None = None
 
-    def read(self, body: bytes) -> CsvParse:
+    def read(self, body: bytes) -> cache.CsvParse:
         # Read and compare every byte again. Any change takes the normal
         # independent parse path and must also pass the receipt digest check.
         if self.parsed is None:
@@ -626,7 +626,7 @@ class ResearchService:
                 slippage_bps=slippage_bps,
                 slippage_mult=slippage_mult,
             )
-            if _reuse is not None:
+            if _reuse is not None and isinstance(runner, backtest_engine.Backtester):
                 if _reuse.nominal is None:
                     _reuse.nominal = runner
                 else:

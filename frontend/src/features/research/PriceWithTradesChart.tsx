@@ -1,3 +1,4 @@
+import { envelopeIndices } from "./historyEnvelope";
 import type { JSX } from "react";
 import { axisDecimals, formatTick } from "../../components/format/decimalFormat";
 
@@ -241,6 +242,8 @@ export function PriceWithTradesChart({
         <h2 className="kbot-research__price-trades-title">Price with trades</h2>
         <p className="kbot-research__price-trades-source">
           trace.input.close · markers from trace.target / receipt.trades
+          {series && series.length > (CHART_WIDTH - PAD_LEFT - PAD_RIGHT) * 4 &&
+            " · first, high, low and last close per column"}
         </p>
       </div>
       {series === null ? (
@@ -297,8 +300,8 @@ function PriceWithTradesSvg({
   const yAt = (value: number): number =>
     PAD_TOP + ((max - value) / range) * plotHeight;
 
-  const points = series
-    .map((point) => `${xAt(point.index).toFixed(2)},${yAt(point.close).toFixed(2)}`)
+  const points = envelopeIndices(series.length, plotWidth, index => series[index].close)
+    .map(index => `${xAt(series[index].index).toFixed(2)},${yAt(series[index].close).toFixed(2)}`)
     .join(" ");
 
   const yTicks = [max, (max + min) / 2, min];
@@ -370,6 +373,7 @@ function PriceWithTradesSvg({
                 : "kbot-research__price-trades-marker kbot-research__price-trades-marker--sell"
             }
             data-testid={`research-price-trade-marker-${marker.side}`}
+            shapeRendering={markers.length > CHART_WIDTH ? "crispEdges" : "auto"}
             data-side={marker.side}
             data-bar-ts={batch.map(point => point.barTs).join(" ")}
             d={path}

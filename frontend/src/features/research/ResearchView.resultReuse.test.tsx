@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ResearchView, type ResearchClient } from "./ResearchView";
+import { EquityCurveChart } from "./EquityCurveChart";
 import * as prices from "./PriceWithTradesChart";
 
 afterEach(() => {
@@ -62,6 +63,7 @@ it("keeps every dense signal path and timestamp while bounding SVG nodes", () =>
   const svg = screen.getByTestId("research-price-with-trades-svg");
   const paths = Array.from(svg.querySelectorAll("path[data-side]"));
   expect(paths.length).toBeLessThan(400);
+  expect(paths.every(path => path.getAttribute("shape-rendering") === "crispEdges")).toBe(true);
   for (const side of ["buy", "sell"]) {
     const group = paths.filter(path => path.getAttribute("data-side") === side);
     const bars = group.flatMap(path => path.getAttribute("data-bar-ts")!.split(" ").map(Number));
@@ -72,5 +74,21 @@ it("keeps every dense signal path and timestamp while bounding SVG nodes", () =>
       (52 + 576 * (bar - 10000) / (series.length - 1)).toFixed(2),
       side === "buy" ? "166.00" : "22.00",
     ]));
+  }
+});
+
+
+it("bounds dense chart lines to exact column extrema and endpoints", () => {
+  const series = Array.from({ length: 100_000 }, (_, index) => ({
+    barTs: 10000 + index, index, close: index === 90_001 ? 6 : 10,
+  }));
+  render(<>
+    <prices.PriceWithTradesChart series={series} markers={[]} />
+    <EquityCurveChart series={series.map(r => r.close)} />
+  </>);
+  for (const id of ["research-price-with-trades-line", "research-equity-curve-line"]) {
+    const points = screen.getByTestId(id).getAttribute("points")!.split(" ");
+    expect(points.length).toBeLessThanOrEqual(640 * 4);
+    expect(new Set(points.map(p => p.split(",")[1])).size).toBe(2);
   }
 });
