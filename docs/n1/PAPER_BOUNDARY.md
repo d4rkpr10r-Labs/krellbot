@@ -1,6 +1,6 @@
 # Paper-only boundary at the checked revisions
 
-[Control](https://github.com/d4rkpr10r-Labs/krellbot/commit/19cf7caeca5fe41788a93a7069b1444061490a49) · [main](https://github.com/d4rkpr10r-Labs/krellbot/commit/19cf7caeca5fe41788a93a7069b1444061490a49) · 156 open PRs.
+[Control](https://github.com/d4rkpr10r-Labs/krellbot/commit/19cf7caeca5fe41788a93a7069b1444061490a49) · [main](https://github.com/d4rkpr10r-Labs/krellbot/commit/19cf7caeca5fe41788a93a7069b1444061490a49) · 166 open PRs.
 
 Regenerate in a trusted reporting checkout. Fetch main and the PR heads, then run `python scripts/n1_release.py snapshot.json` with the same GitHub PR metadata as n1_waves.py.
 
@@ -174,6 +174,16 @@ The shared live_gate.py also contains paper freeze logic. Every original class a
 | [#1050 · 748ffc5f4c](https://github.com/d4rkpr10r-Labs/krellbot/commit/748ffc5f4ce77ec8c1175ff9af5c5ed3d74ef831) | f73668fbfd74 |
 | [#1051 · 1a1715e389](https://github.com/d4rkpr10r-Labs/krellbot/commit/1a1715e389338e06c66d6e7edb11389d800ec075) | 9b21d5f9a2d4 |
 | [#1052 · f05c06c5c2](https://github.com/d4rkpr10r-Labs/krellbot/commit/f05c06c5c23d5d43a9bff1b28a73f2cc4ada708d) | 9b21d5f9a2d4 |
+| [#1053 · dda75b2cfa](https://github.com/d4rkpr10r-Labs/krellbot/commit/dda75b2cfa21fb22d330e99990209410516e1829) | 605aa46fbddc |
+| [#1054 · 54b34d5847](https://github.com/d4rkpr10r-Labs/krellbot/commit/54b34d584711379e4881c51d7b9b919f55376dc2) | 3c3b87ba2c99 |
+| [#1055 · 9f4d58220c](https://github.com/d4rkpr10r-Labs/krellbot/commit/9f4d58220ca53598c7f37e040dad8851e5d4e614) | f73668fbfd74 |
+| [#1056 · d59567efda](https://github.com/d4rkpr10r-Labs/krellbot/commit/d59567efda6d3ec5a6d2a669ad59585a5120376a) | 9b21d5f9a2d4 |
+| [#1057 · 6134b28ff2](https://github.com/d4rkpr10r-Labs/krellbot/commit/6134b28ff238a30f7dd652d6d0e29ac9d8eb85a9) | 9b21d5f9a2d4 |
+| [#1058 · 542773c979](https://github.com/d4rkpr10r-Labs/krellbot/commit/542773c979a223344f5f626a7704327b4613b7a7) | 9b21d5f9a2d4 |
+| [#1059 · d22a5478f4](https://github.com/d4rkpr10r-Labs/krellbot/commit/d22a5478f49b270967964297179ae340ce4b6f18) | 9b21d5f9a2d4 |
+| [#1060 · e476c80168](https://github.com/d4rkpr10r-Labs/krellbot/commit/e476c80168252d4de95942849571922ed8533cd4) | 3c3b87ba2c99 |
+| [#1061 · 0820a39ea9](https://github.com/d4rkpr10r-Labs/krellbot/commit/0820a39ea9d9fbb94b65cdf1883b40c3c0f20dcd) | f73668fbfd74 |
+| [#1062 · 7f870c684d](https://github.com/d4rkpr10r-Labs/krellbot/commit/7f870c684d4a788783c3e26ab71529b8c2c931e1) | 9b21d5f9a2d4 |
 
 ## Gate variants
 
