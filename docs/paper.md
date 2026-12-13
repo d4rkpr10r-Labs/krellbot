@@ -156,6 +156,13 @@ This is what the engine does today.
   Starting another revision of the same strategy transfers management to
   that revision. A different strategy cannot take a held position.
   Historical records from earlier builds alone cannot confirm protection.
+  A verified open scheduled position keeps its spent budget, original
+  ceiling, first fill and completed profit targets when you start it again.
+  A lower cap applies immediately. The new revision sets exit rules and
+  intervals. An earlier waiting buy is discarded. If the wallet and journal
+  cannot confirm the open lot, check Operations for `schedule_unknown`,
+  `holding_age_unknown` or `basis_unknown`. Existing protection, ordinary
+  exit signals and manual close remain available.
 - **Close position** (`positions.close`, the pair typed back) runs the
   tick's exit now, under the venue's tick lock, without waiting for a bar.
   It cancels the pair's stop, sells exactly the quantity the strategy owns
