@@ -12,6 +12,7 @@ import itertools
 import json
 import tempfile
 import time
+from copy import deepcopy
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -162,12 +163,72 @@ class _RecordedObservation:
         return self.fees or FeeUnavailable("no_recorded_fee_schedule")
 
 
+_VARIANT_FIELDS = frozenset(
+    {
+        "minimum_edge",
+        "forecast.probability_yes",
+        "risk.per_order_contracts",
+        "risk.max_loss",
+        "risk.per_run_capital",
+        "risk.per_market_capital",
+    }
+)
+
+
+def _variant(pack, edits):
+    """Edits apply to a private copy. Preserve even changes in decimal precision."""
+    if not isinstance(edits, dict) or edits.keys() - _VARIANT_FIELDS:
+        raise ValueError("Invalid replay variant.")
+    updated = deepcopy(pack)
+    changes = {}
+    for path, value in edits.items():
+        group, _, key = path.rpartition(".")
+        target = updated[group] if group else updated
+        if target[key] != value:
+            target[key] = changes[path] = value
+    prepare_arm({"pack": updated})
+    return updated, changes
+
+
+def _evidence(report, saved, changes):
+    """Allowlisted manifest only. Forecast text and the ledger stay on this workstation."""
+    metadata = {
+        key: report[key]
+        for key in ("provider", "market_id", "source", "first_ms", "last_ms", "observation_count", "gaps_over_60s")
+    }
+    identity = {
+        "pack_sha256": saved or report["pack_sha256"],
+        "effective_pack_sha256": report["pack_sha256"],
+        "recording_sha256": report["sha256"],
+    }
+    kind = "variant" if changes else "exact" if saved else "manual"
+    scenario = {
+        "format": "krellbot.prediction-scenario.v1",
+        "kind": kind,
+        **identity,
+        "fill_model": report["fill_model"],
+        "fee_model": report["fee_model"],
+        "changes": changes,
+    }
+    return {
+        "format": "krellbot.prediction-evidence.v1",
+        "kind": kind,
+        **identity,
+        "scenario": scenario,
+        "metadata": metadata,
+        "scenario_sha256": _digest(scenario),
+        "ordered_decisions_sha256": _digest(report["events"]),
+        "cash_sha256": _digest(report["account"]),
+        "metadata_sha256": _digest(metadata),
+    }
+
+
 def _strategy(strategy, identity):
     """An exact replay preserves the saved bytes. Manual requests keep their old digest."""
     if not isinstance(strategy, dict):
         raise TypeError("Invalid recording or replay strategy.")
     market = {"provider": identity.provider, "market_id": identity.market_ticker}
-    if set(strategy) == {"pack", "pack_revision"}:
+    if set(strategy) - {"changes"} == {"pack", "pack_revision"}:
         payload = {"pack": strategy["pack"]}
         _, pack = prepare_arm(payload)
         revision = _digest(pack)
@@ -175,11 +236,12 @@ def _strategy(strategy, identity):
             raise ValueError("The strategy pack does not match its saved revision.")
         if pack["market"] != market:
             raise ValueError("The recording does not match the strategy pack market.")
-        return payload, revision
+        effective, changes = _variant(pack, strategy.get("changes", {}))
+        return {"pack": effective}, _digest(effective), changes
     if set(strategy) & {"provider", "market_id", "run_id", "pack", "pack_revision"}:
         raise ValueError("Invalid recording or replay strategy.")
     config = {**strategy, **market, "run_id": "offline-replay"}
-    return config, _digest(config)
+    return config, _digest(config), {}
 
 
 def replay(recording: dict, strategy: dict) -> dict:
@@ -208,7 +270,7 @@ def replay(recording: dict, strategy: dict) -> dict:
     stamps = [f.at_ms for f in frames]
     if any(b <= a for a, b in itertools.pairwise(stamps)):
         raise ValueError("Order observations by strictly increasing capture time.")
-    config, revision = _strategy(strategy, identity)
+    config, revision, changes = _strategy(strategy, identity)
     with tempfile.TemporaryDirectory(prefix="krellbot-prediction-replay-") as folder:
         # The live run engine retains an unfilled decision until a later book.
         # A replay tick can see only its own frame, including on repeated reads.
@@ -227,7 +289,7 @@ def replay(recording: dict, strategy: dict) -> dict:
                 order = decision["order"]
                 event["order"] = {key: order[key] for key in ("intent", "requested", "filled", "fee", "cash_change")}
             events.append(event)
-    return {
+    report = {
         "label": "Replay of recorded data",
         "source": recording["source"],
         "provider": provider,
@@ -245,3 +307,5 @@ def replay(recording: dict, strategy: dict) -> dict:
         "events": events,
         "account": result["account"],
     }
+    report["evidence"] = _evidence(report, strategy.get("pack_revision"), changes)
+    return report
