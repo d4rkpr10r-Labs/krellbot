@@ -153,7 +153,7 @@ export function PortfolioHistoryPanel({
         <div>
           <h2 className="kbot-portfolio__title">Portfolio history</h2>
           <p className="kbot-portfolio__source">
-            Follow the value of your paper runs in each currency.
+            Portfolio value by currency, based on simulated paper fills.
           </p>
         </div>
         <div className="kbot-portfolio__header-actions">
