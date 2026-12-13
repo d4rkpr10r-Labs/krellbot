@@ -90,7 +90,7 @@ export function StrategyReviewCard(market: Market) {
   return <section className="kbot-strategy-review" aria-label="Strategy review">
     <button type="button" className="kbot-paper-status__action" disabled={pending}
       onClick={() => void load()}>{data ? "Refresh review" : "Review strategy"}</button>
-    <div role="status">{message}</div>
+    <div aria-live="polite" aria-atomic="true">{message}</div>
     {data && <>
       <h3>{market.venue} · {market.pair} · Strategy review</h3>
       <div className="kbot-strategy-review__comparison">
