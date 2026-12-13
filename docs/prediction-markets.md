@@ -156,3 +156,26 @@ first observation is refused. If it expires during replay, an earlier
 pending decision cannot fill. A repeated, absent or empty later book cannot
 supply fills. Check the decision list for the reason. Local replay under an
 entry freeze remains available in its own temporary ledger.
+
+## Compare paper checks with replay
+
+Send the saved pack and recording to the authenticated replay endpoint again
+with the replay's `recording_sha256` and
+`"comparison":{"scenario_sha256":"<scenario digest>"}`. The workstation
+reads local paper checks for this pack ID in insertion order. It compares
+each with the replay check at the same zero-based index. Timestamps are
+compared exactly, including the end of each check and every book read.
+A paper check can consume two books while a replay checks one recorded
+observation. Differences describe evidence and cannot establish cause.
+
+The first difference includes both sides where available. Divide each
+category count by `total`, the longer sequence length. Data, timing, gate
+or decision, fill, cost and settlement can overlap. Unmatched includes a
+different pack revision, provider, event, market or native token mapping,
+extra checks and incomplete evidence, including older paper checks. An
+unchanged ending balance cannot hide a reordered decision.
+
+Add `"rerun_index":1` inside `comparison` to rebuild the first two checks
+in an isolated temporary account and return only index 1 and its balance.
+The entire recording and scenario are validated before simulation. The
+engine sees only one observation at a time and stops at that index.
