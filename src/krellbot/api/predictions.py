@@ -180,6 +180,10 @@ def register(app: FastAPI) -> None:
             return _error(exc)
         return JSONResponse(recording, headers=_NO_STORE)
 
+    from krellbot.api import discovery as _discovery
+
+    _discovery.register(app)
+
     @app.post("/api/v1/prediction-replay")
     async def prediction_replay(request: Request):
         denied = _gate_state_change(request, request.app.state.krellbot)

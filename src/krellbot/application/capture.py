@@ -40,13 +40,14 @@ class CaptureService:
         self.reader = reader
         self.clock = clock_ms or (lambda: time.time_ns() // 1_000_000)
 
-    def run_once(self, budgets):
+    def run_once(self, budgets, *, keys=None):
         if set(budgets) - PROVIDERS.keys() or any(type(n) is not int or n < 0 for n in budgets.values()):
             raise ValueError("Use nonnegative whole capture budgets per provider.")
         with TickLock(self.home, "observation-capture") as acquired:
             if not acquired:
                 raise BlockingIOError("A capture pass is in progress.")
-            keys = [(row["provider"], row["market_id"]) for row in saved_markets(self.home)["items"]]
+            if keys is None:
+                keys = [(row["provider"], row["market_id"]) for row in saved_markets(self.home)["items"]]
             heads = self.store.heads(keys)
             now = self.clock()
 
