@@ -212,3 +212,14 @@ Check latency separately with the guarded NS20 pair and large-history
 workload above. The warm history p95 covers 30 selections on one loaded
 result. The full NS20 comparison still needs 30 cold and 30 warm
 submissions on each revision.
+
+### Checking the history result in a log
+
+`bench.navigation` prints a `[bench-evidence]` JSON line for
+`ns20-warm-100k-navigation-v1` immediately before the existing p95
+number. Match its `artifact_sha256` against the complete history JSON.
+The line identifies the revision, machine, 30 selections and shared
+ordered events, fills, receipt and ending ledger. Keep that file.
+The preliminary cold and warm submission is a different workload.
+A p95 of 250 ms or higher still fails after the file is saved.
+See [ADR 1118](../docs/adr/1118-benchmark-output.md).
