@@ -3868,7 +3868,7 @@ def paper_entry_generation(home: Path) -> int | None:
     from krellbot.application import live_gate
 
     state = live_gate.freeze_state(home)
-    return None if state.engaged else state.generation
+    return None if state.engaged or live_gate.kill_state(home).engaged else state.generation
 
 
 class PaperService:
@@ -3882,6 +3882,7 @@ class PaperService:
         last_close: Callable[[str, str], Decimal | None] | None = None,
         actor: str = ACTOR_PERSON,
         undoing_arm: str | None = None,
+        entry_generation: int | None = None,
     ) -> None:
         """``last_close(venue, pair)`` is the last closed bar's close, or None when unknown.
 
@@ -3902,6 +3903,13 @@ class PaperService:
         self._last_close = last_close
         self._actor = actor
         self._undoing_arm = undoing_arm
+        self._entry_generation = entry_generation
+
+    def _request_generation(self) -> int | None:
+        current = paper_entry_generation(self._home)
+        if self._entry_generation is not None and current != self._entry_generation:
+            return None
+        return current
 
     def for_undoing_arm(self, refusal_code: str) -> PaperService:
         """This service for undoing an agent's new arm that ``refusal_code`` refused.
@@ -3981,7 +3989,7 @@ class PaperService:
                 rev_before,
             )
 
-        generation = paper_entry_generation(self._home)
+        generation = self._request_generation()
         if generation is None:
             return self._refusal(
                 CODE_KILL_SWITCH_ENGAGED,
@@ -4329,7 +4337,7 @@ class PaperService:
 
     def _set_entries_paused(self, *, venue: str, pair: str, paused: bool, correlation_id: str) -> CommandResultV1:
         command = COMMAND_PAUSE_ENTRIES if paused else COMMAND_RESUME_ENTRIES
-        generation = None if paused else paper_entry_generation(self._home)
+        generation = None if paused else self._request_generation()
         with kb_config._paper_command_transaction(self._home) as acquired:
             if not acquired:
                 stored = self._stored(venue, pair)

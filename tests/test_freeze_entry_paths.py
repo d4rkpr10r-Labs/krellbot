@@ -129,3 +129,29 @@ def test_busy_generation_lock_refuses_arm_without_a_minimum_size_error(home, mon
     result = PaperService(home).arm(tickets._arm_pack(home), venue="kraken", mode="paper", paper_balance=Decimal(1000))
     assert not result.ok and result.code == live_gate.CODE_KILL_SWITCH
     assert not config.load_config(home).armed
+
+
+@pytest.mark.parametrize("action", ["resume_entries", "paper_arm"])
+def test_freeze_race_after_confirmation(home, fresh_keyring, monkeypatch, action):
+    if action == "paper_arm":
+        _, ledger, core = tickets._krell_core(home)
+        params = tickets._arm_params(home)
+    else:
+        changes._save(home, changes._paper(home, entries_paused=True))
+        core = changes._core(home)
+        ledger = core._confirm
+        params = changes.PAPER_MARKET
+    ticket = tickets._ticket(core.call(tickets.KRELL, action, params))
+    consume = ledger.consume
+
+    def intercept(*args, **kwargs):
+        verdict = consume(*args, **kwargs)
+        assert verdict == "ok"
+        spot._kill(home)
+        live_gate.release_kill(home)
+        return verdict
+
+    monkeypatch.setattr(ledger, "consume", intercept)
+    response = core.call(tickets.KRELL, action, params, confirm_token=ticket)
+    assert not response["ok"] and response["code"] == live_gate.CODE_KILL_SWITCH
+    assert not [a for a in config.load_config(home).armed if not a.entries_paused]
