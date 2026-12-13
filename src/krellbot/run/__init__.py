@@ -74,8 +74,8 @@ from krellbot import secrets as kb_secrets
 from krellbot.application import entitlements as kb_entitlements
 from krellbot.application import live_gate
 from krellbot.data.instruments import InstrumentMetadataError
+from krellbot.domain import paper_actions
 from krellbot.domain import trace as kb_trace
-from krellbot.domain.paper_actions import spot_state, transition
 from krellbot.execution import obligations as kb_obligations
 from krellbot.pack import evaluate as kb_evaluate
 from krellbot.pack import lint as kb_pack_lint
@@ -630,7 +630,7 @@ def _dispatch_place(
                     current is None
                     or not _same_run(current, entry_arm)
                     or current.hold_generation != entry_arm.hold_generation
-                    or not transition(spot_state(current), "buy")
+                    or not paper_actions.transition(paper_actions.spot_state(current), "buy")
                 ):
                     raise _RunHeld
             state = Outbox(store).dispatch(coid, body, _send, mode=mode, venue=venue)
@@ -1261,7 +1261,7 @@ def tick(
             # marker, never with ``entries_paused``: on live that flag is the
             # restore fence's mark, which would halt the whole venue's tick.
             entries_suppressed = (
-                not transition(spot_state(armed), "buy", frozen=kill_engaged)
+                not paper_actions.transition(paper_actions.spot_state(armed), "buy", frozen=kill_engaged)
                 if armed.mode == "paper"
                 else armed.entries_paused or kill_engaged or armed.closed_by_operator_at is not None
             )
