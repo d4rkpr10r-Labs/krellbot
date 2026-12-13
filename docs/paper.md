@@ -125,11 +125,16 @@ This is what the engine does today.
   placing the stop fails, the tick market-exits the owned qty.
 - **Pause new buys** sets `entries_paused`. It stops new entries only.
   Exits, stop repair and `raise_stop` keep running.
-- **Stop paper run** (`paper.disarm`) removes the armed record only. The
-  paper position and its resting stop stay in the state file, unmanaged.
-  Ticks evaluate armed records only, so nothing raises or re-places that stop
-  or acts on an exit signal for it. To sell the position first, use Close
-  position.
+- **Stop paper run** ends new buys. The default keeps managed exits.
+  The run leaves the active list. With a position, its pinned strategy
+  continues to check exits, repair its stop and raise it on paper ticks
+  until flat. Keep the scheduler running or supply fresh candles manually.
+  A stopped computer cannot check exits. For an immediate sale, choose
+  **Close position**, confirm the pair and stop the run after the sale.
+  If the sale is refused, the existing run stays in place.
+  Starting another revision of the same strategy transfers management to
+  that revision. A different strategy cannot take a held position.
+  Historical records from earlier builds alone cannot confirm protection.
 - **Close position** (`positions.close`, the pair typed back) runs the
   tick's exit now, under the venue's tick lock, without waiting for a bar.
   It cancels the pair's stop, sells exactly the quantity the strategy owns
@@ -260,7 +265,7 @@ On Run, an immediately available market status takes precedence over the fleet s
 
 ## Paper exposure by capital pool
 
-Open **Run → Advanced → Paper exposure by capital pool** to compare available
+Open **Run → Advanced → Paper risk dashboard** to compare available
 cash and the cost of open holdings. Refresh pools after a check or settlement.
 A spot venue shares one wallet across runs. USD and USDT on that wallet have
 separate rows. Each prediction run has a separate allocation. Kalshi uses USD
@@ -314,3 +319,15 @@ during that tick. Protective stops, exits, manual close, reconciliation,
 prediction settlement and isolated research continue.
 
 When switching markets, the position chart starts the new read as soon as it displays the market’s loading state. Old responses cannot replace the new chart. A delayed read leaves the market visible with a loading message.
+
+### Stops and a pending installment
+
+A pause or stop accepted before the next paper purchase commits holds that purchase. Look for a skipped installment marked paused. Its budget remains unspent. The existing protective sale can still run. This applies to both locally armed and signed alert strategies.
+
+Hyperliquid and HollaEx paper positions support the same choice between keeping managed exits and closing with a typed pair. Close uses the public candle source of the selected venue and the strategy's managed quantity. Residual base dust remains in the local wallet.
+
+### Public wallets in the risk dashboard
+
+Hyperliquid spot uses a separate USDC pool. HollaEx spot uses USDT. Its public tier sets the simulated fee, charged in BTC on buys and USDT on sells. The screen explains the fee basis before the public read. The ledger accounts for the BTC charge and any remaining dust when a managed exit sells less than the total wallet balance.
+
+The risk dashboard includes these paper wallets even after removal of a run. A loss limit uses only observations within its configured age. An expired bar with a residual holding makes that value stale and blocks new entries when the loss policy applies. Existing exits continue. Operations shows scheduled checks for the supported public instruments.

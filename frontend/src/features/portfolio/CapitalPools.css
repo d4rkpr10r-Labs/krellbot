@@ -19,3 +19,41 @@
   margin-inline-start: 0;
   font-variant-numeric: tabular-nums;
 }
+.kbot-risk h3 {
+  padding-block-start: var(--space-3);
+  border-block-start: 1px solid var(--line);
+}
+.kbot-risk :is(fieldset, form, label) {
+  min-width: 0;
+  min-inline-size: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+.kbot-risk fieldset {
+  margin: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: var(--space-3);
+}
+.kbot-risk__line {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  align-items: end;
+}
+.kbot-risk__line > * { flex: 1 1 145px; }
+.kbot-risk :is(input, textarea, button) {
+  min-width: 0;
+  min-height: 44px;
+  box-sizing: border-box;
+  padding: var(--space-2);
+  font: inherit;
+  color: var(--text);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+}
+.kbot-risk :is(input, textarea) { width: 100%; }
+.kbot-risk button { cursor: pointer; }
+.kbot-risk button[type="submit"] { border-color: var(--accent); font-weight: 700; }
+.kbot-risk button:disabled { cursor: default; opacity: .6; }

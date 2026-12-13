@@ -80,7 +80,7 @@ export type ExplainResult = {
     author: string | null;
     origin: string | null;
   };
-  timeframe: { text: string; supported: boolean };
+  timeframe: { text: string; supported: boolean; interval?: string };
   indicators: IndicatorExplanation[];
   entry: ConditionExplanation;
   exit: ConditionExplanation;
@@ -372,12 +372,12 @@ function describeIndicator(name: string, value: Json): IndicatorExplanation {
   };
 }
 
-function describeTimeframe(value: Json): { text: string; supported: boolean } {
+function describeTimeframe(value: Json): ExplainResult["timeframe"] {
   if (typeof value !== "string" || !(KNOWN_TIMEFRAMES as readonly string[]).includes(value)) {
     return { supported: false, text: `unsupported timeframe (${safelyStringify(value)})` };
   }
   const perBar = value === "1h" ? "hour" : value === "4h" ? "4 hours" : "day";
-  return { supported: true, text: `${value} (one bar per ${perBar})` };
+  return { supported: true, interval: value, text: `${value} (one bar per ${perBar})` };
 }
 
 function describeMarkets(value: Json, registry: unknown): MarketExplanation[] {
