@@ -292,7 +292,7 @@ Polymarket recordings keep separate copies of the contract and order-book identi
 
 ### A Polymarket contract changed
 
-If Krellbot reports a market identity mismatch, compare the original condition and both outcome token IDs with the current public listing. The original pairing controls pending orders, observed prices and settlement for that paper run. A different contract cannot complete the order or pay the holding. A missing bid leaves the valuation unknown and can freeze new entries under your loss policy. Recheck after the provider restores the original pairing.
+If Krellbot reports a market identity mismatch, compare the original condition and both outcome token IDs with the current public listing. The original pairing controls pending orders, observed prices and settlement for that paper run. A different contract cannot complete the order or pay the holding. A missing bid leaves the valuation unknown and can freeze new entries under your loss policy. Recheck after the provider restores the original pairing. A run created before comparison recording, or one missing its original comparison, cannot use a new listing to identify an old holding. Restore the original records from a known-good backup if available. Otherwise the holding remains unpriced and cannot settle automatically. Krellbot discards any waiting order it cannot verify.
 
 ### Read foreground worker health
 

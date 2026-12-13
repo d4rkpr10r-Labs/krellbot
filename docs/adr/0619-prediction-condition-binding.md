@@ -6,7 +6,7 @@ The same public market ID can appear with a different condition or an exchanged 
 
 ## Decision
 
-Reuse the provider, market, condition, version and ordered token digest from the existing comparison evidence. Persist it on a run's first validated market observation under a local write transaction. Check sibling allocations at that time because their bid cache uses the same instrument. Read previous inline or separately stored comparisons when an older run lacks this binding. No network I/O occurs within that transaction.
+Reuse the provider, market, condition, version and ordered token digest from the existing comparison evidence. Persist it on a run's first validated market observation under a local write transaction. Check sibling allocations at that time because their bid cache uses the same instrument. Read previous inline or separately stored comparisons when an older run lacks this binding. If no prior identity can be verified, consult the ledger in the same transaction. A pre-comparison position cannot adopt the current public listing as evidence of its origin. Discard an unverified waiting signal. Only an unbound run without such commitments may adopt its first identity. No network I/O occurs within that transaction.
 
 Require the same identity for each market observation and both book reads. On a mismatch, discard any waiting order and refuse the new contract. An affected holder loses its observed mark. A loss policy with missing valuation continues to hold new entries. Settlement can still proceed once the original contract is restored, including during a freeze.
 

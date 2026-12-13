@@ -319,7 +319,7 @@ class PredictionRuns:
             raise ValueError("stale_market")
         observe_market(trace, market, native_ids)
         if run["provider"] == "polymarket" and not prediction_identity.bind(
-            ledger.store, run, trace["native_sha256"], self._save
+            ledger, run, trace["native_sha256"], self._save
         ):
             # Never settle a different condition, reuse its price, or let it
             # complete a retained decision. Only invalidate this owner's mark.

@@ -85,7 +85,7 @@ def test_second_owner_cannot_publish_a_substitute_bid_before_ledger_rejects_its_
     assert global_loss.read_mark(tmp_path, "polymarket", "123", "no", now_ms=venues.ms, age=300) == prior
 
 
-@pytest.mark.parametrize("storage", ["inline-v1", "sidecar-v1", "corrupt"])
+@pytest.mark.parametrize("storage", ["inline-v1", "sidecar-v1", "corrupt", "missing", "no-ticks"])
 def test_historical_binding_is_recovered_from_the_first_fill_across_restart(workstation, tmp_path, storage):
     import sqlite3
     from contextlib import closing
@@ -96,7 +96,7 @@ def test_historical_binding_is_recovered_from_the_first_fill_across_restart(work
     _, _, venues = workstation
     clients = prediction_providers(transport=venues)
 
-    mode = "sidecar-v1" if storage == "corrupt" else storage
+    mode = "sidecar-v1" if storage in ("corrupt", "missing", "no-ticks") else storage
 
     def restarted():
         return PredictionRuns(tmp_path, clients, clock_ms=lambda: venues.ms, comparison_storage=mode)
@@ -112,6 +112,10 @@ def test_historical_binding_is_recovered_from_the_first_fill_across_restart(work
         )
         if storage == "corrupt":
             db.execute("UPDATE prediction_tick_observations SET sha256='invalid'")
+        if storage in ("missing", "no-ticks"):
+            db.execute("DELETE FROM prediction_tick_observations")
+        if storage == "no-ticks":
+            db.execute("DELETE FROM prediction_ticks")
         db.commit()
     substitute(venues)
     result = restarted().command("tick", {"run_id": run_id, "request_id": "next"})
@@ -141,3 +145,24 @@ def test_replaced_token_pair_cannot_settle_and_restored_pair_pays_once_under_fre
         paid = tick(request_id)
         assert Decimal(paid["account"]["cash"]) == Decimal(funded["account"]["cash"]) + 5
     assert live_gate.freeze_state(tmp_path).engaged
+
+
+def test_signal_cannot_bind_without_the_original_comparison(workstation, tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    _, _, venues = workstation
+    tick = begin(workstation)
+    venues.pinned_token_times[venues.poly.yes["asset_id"]] = events.NOW - 500
+    assert tick("old")["last_decision"]["status"] == "waiting"
+    venues.pinned_token_times.clear()
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db:
+        db.execute(
+            "UPDATE prediction_runs SET payload=json_remove(payload,'$.native_sha256','$.last_decision.comparison')"
+        )
+        db.execute("UPDATE prediction_ticks SET decision=json_remove(decision,'$.comparison')")
+        db.commit()
+    substitute(venues)
+    refused = tick("new")
+    assert refused["last_decision"]["status"] == "refused"
+    assert refused["account"]["orders"] == [] and "signal" not in refused
