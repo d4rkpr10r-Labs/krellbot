@@ -165,7 +165,11 @@ Each buy adds to one protected position. A lower price cannot lower its stop.
 See **Operations → Journal** for each installment or skip. Missed intervals,
 paused or frozen entries, insufficient cash, minimums and false signals
 never queue delayed buys. The next tick records how many scheduled slots
-were missed. A restart keeps the budget. A new arm starts a new schedule.
+were missed. A restart keeps the budget. Starting a new arm while flat
+starts a new schedule. When the same strategy takes over a verified open
+lot, the new interval counts from the original anchor and spending still
+counts against the earlier ceiling. See [managed exits](paper.md) for
+recovery when the latest wallet and journal receipts disagree.
 
 #### Weighted entries and profit sales
 
