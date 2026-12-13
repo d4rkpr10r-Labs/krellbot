@@ -116,8 +116,8 @@ class SpotCaptureService:
                 if gap:
                     sample = None
                 elif sample["source_sequence"] is not None:
-                    prior = store.history(provider, pair, limit=1, samples_only=True)
-                    if prior and int(prior[0]["sample"]["source_sequence"]) > int(sample["source_sequence"]):
+                    prior = store.last_source_sequence(provider, pair)
+                    if prior is not None and prior > int(sample["source_sequence"]):
                         gap, sample = "source_regression", None
                 if not gap and due and at >= due + INTERVAL_MS:
                     gap = "missed_interval"

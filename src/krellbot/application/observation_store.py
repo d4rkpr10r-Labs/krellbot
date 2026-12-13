@@ -83,6 +83,20 @@ class ObservationStore:
         with closing(self._connect()) as conn:
             return {key: dict(row) for key in keys if (row := self._last(conn, *key))}
 
+    def last_source_sequence(self, provider, market_id):
+        """Ignore unsequenced stream snapshots when comparing native REST sequences."""
+        with closing(self._connect(read_only=True)) as conn:
+            rows = conn.execute(
+                """SELECT sample FROM observation_v1 WHERE provider=? AND market_id=?
+                   AND sample IS NOT NULL ORDER BY sequence DESC""",
+                (provider, market_id),
+            )
+            for row in rows:
+                sample = json.loads(row[0])
+                if sample["schema_version"] != "stream/1":
+                    return int(sample["source_sequence"])
+        return None
+
     def latest_samples(self, keys):
         with closing(self._connect()) as conn:
             for key in keys:

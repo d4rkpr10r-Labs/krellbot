@@ -73,7 +73,7 @@ def _spot(provider, key, raw, at, blob):
             raise ValueError
         sides = {side: [[str(row["price"]), str(row["qty"])] for row in message[side]] for side in ("asks", "bids")}
     else:
-        if raw["product_id"] != key:
+        if raw["product_id"] != key or raw.get("auction_mode", False) is not False:
             raise ValueError
         sides = {side: raw[side] for side in ("asks", "bids")}
     result = {}
@@ -84,7 +84,7 @@ def _spot(provider, key, raw, at, blob):
     if Decimal(result["bids"][0][0]) >= Decimal(result["asks"][0][0]):
         raise ValueError
     return {
-        "schema_version": "1",
+        "schema_version": "stream/1",
         "venue": provider,
         "pair": key,
         "status": "observed",
