@@ -35,6 +35,11 @@ function when(ms: number | undefined): string {
 export function SpotContract({ venue, pair, timeframe, wizard }: Spot) {
   const spec = paperCoverage(venue, pair, timeframe);
   if (!spec) return <p>Paper coverage unverified. Costs and checks are unknown for this selection.</p>;
+  if (spec.fee_bps === null) return <p data-testid="spot-contract">
+    {venue} · {pair} · {timeframe} · {spec.source}. Public candles, hourly checks if enabled.{" "}
+    Simulated fee rate unknown until the public tier is read ({spec.fee_basis}).
+    {" "}{spec.slippage_bps} bps slippage per fill. A bar cannot verify available size.
+  </p>;
   if (wizard && !spec.file_only) return <p data-testid="spot-contract">
     Public prices from {spec.source}. Simulated cost per buy or sale · {spec.fee_bps / 100}% fee
     {" "}and {spec.slippage_bps / 100}% price adjustment. Candle data cannot show how much was available.

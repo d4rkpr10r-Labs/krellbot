@@ -325,3 +325,9 @@ When switching markets, the position chart starts the new read as soon as it dis
 A pause or stop accepted before the next paper purchase commits holds that purchase. Look for a skipped installment marked paused. Its budget remains unspent. The existing protective sale can still run. This applies to both locally armed and signed alert strategies.
 
 Hyperliquid and HollaEx paper positions support the same choice between keeping managed exits and closing with a typed pair. Close uses the public candle source of the selected venue and the strategy's managed quantity. Residual base dust remains in the local wallet.
+
+### Public wallets in the risk dashboard
+
+Hyperliquid spot uses a separate USDC pool. HollaEx spot uses USDT. Its public tier sets the simulated fee, charged in BTC on buys and USDT on sells. The screen explains the fee basis before the public read. The ledger accounts for the BTC charge and any remaining dust when a managed exit sells less than the total wallet balance.
+
+The risk dashboard includes these paper wallets even after removal of a run. A loss limit uses only observations within its configured age. An expired bar with a residual holding makes that value stale and blocks new entries when the loss policy applies. Existing exits continue. Operations shows scheduled checks for the supported public instruments.

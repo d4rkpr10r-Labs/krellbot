@@ -9,6 +9,7 @@ from krellbot import journal
 from krellbot.application import alerts, markets, paper, prediction_runs, venue_capabilities
 from krellbot.data.scheduled_venues import PUBLIC_CANDLE_HOSTS
 from krellbot.domain.event_contract import strategy_owner
+from krellbot.pack.venue_registry import PUBLIC_MARKETS
 from krellbot.service.container import TICK_PERIOD_SECONDS
 from krellbot.storage.database import OperationalStore, StoreError
 from krellbot.storage.read_only import read_sqlite_snapshot
@@ -52,7 +53,7 @@ def _spots(home, now, first):
                 health = "held"
             else:
                 health = "checked"
-        scheduled = arm.venue in PUBLIC_CANDLE_HOSTS
+        scheduled = arm.venue in PUBLIC_CANDLE_HOSTS or PUBLIC_MARKETS.get(arm.venue) == arm.pair
         rows.append(
             {
                 "venue": arm.venue,
