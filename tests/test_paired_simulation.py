@@ -127,3 +127,30 @@ def test_disordered_ladder_cannot_offer_only_its_favorable_first_row(tmp_path, w
     raw = data["observations"]["polymarket"]
     raw["book"]["no_asks"].append({"price": "0.35", "quantity": "10"})
     assert simulate(tmp_path, **data)["matched"] == "0"
+
+
+def test_no_price_uses_native_yes_grid_without_changing_debit(tmp_path, workstation):
+    _, _, venues = workstation
+    data = scenario(tmp_path, venues)
+    approve(tmp_path, data)
+    data["kalshi_side"] = "no"
+    raw = data["observations"]["kalshi"]
+    raw["market"]["price_grid"]["bands"] = [
+        {"start": "0", "end": "0.5", "step": "0.01"},
+        {"start": "0.5", "end": "1", "step": "0.05"},
+    ]
+    raw["book"]["yes_bids"][0]["price"] = "0.41"
+    raw["book"]["no_asks"][0]["price"] = "0.59"
+    leg = simulate(tmp_path, **data)["legs"]["kalshi"]
+    assert leg["filled"] == "5"
+    assert leg["notional"] == "2.95"
+
+
+def test_substep_dust_does_not_hide_a_valid_second_level(tmp_path, workstation):
+    _, _, venues = workstation
+    data = scenario(tmp_path, venues)
+    approve(tmp_path, data)
+    raw = data["observations"]["polymarket"]
+    raw["market"]["quantity_rule"]["step"] = "1"
+    raw["book"]["no_asks"].insert(0, {"price": "0.39", "quantity": "0.1"})
+    assert simulate(tmp_path, **data)["matched"] == "5"

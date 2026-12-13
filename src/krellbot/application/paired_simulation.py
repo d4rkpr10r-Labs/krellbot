@@ -61,7 +61,9 @@ def _leg(provider, terms, raw, side, at, quantity):
     for rows, descending in ((asks, False), (bids, True)):
         prices = [Decimal(row["price"]) for row in rows]
         if prices != sorted(set(prices), reverse=descending) or any(
-            not market.price_grid.check(price).ok or not 0 < price < 1 for price in prices
+            not market.price_grid.check(1 - price if provider == "kalshi" and side == "no" else price).ok
+            or not 0 < price < 1
+            for price in prices
         ):
             return unfilled("invalid_depth")
     if bids and Decimal(bids[0]["price"]) >= Decimal(asks[0]["price"]):
@@ -74,7 +76,7 @@ def _leg(provider, terms, raw, side, at, quantity):
             return unfilled("invalid_depth")
         count = rule.floor(min(quantity - filled, size))
         if count <= 0:
-            break
+            continue
         cost = estimate_buy_cost(frame.fees, price, count)
         levels.append({"price": _text(price), "quantity": _text(count), "debit": _text(cost)})
         filled += count
