@@ -2502,6 +2502,13 @@ def _close_locked(
     fills, unresolved_sells = _fills_named_as(venue_obj, snap.recent_fills or [], pair)
     debited_rows = _stop_fill_rows(home, identity, fills)
     stop_fill_qty = sum((Decimal(row["qty"]) for row in debited_rows), Decimal(0))
+    if mode == "paper" and stop_fill_qty > 0:
+        # The snapshot itself can fill the resting stop. A subsequent
+        # nothing_to_close result must not hide that change to the wallet.
+        from krellbot.application import global_loss
+
+        global_loss.record_close(home, venue, pair, close_pack, candles[-1])
+        live_gate.check_paper_loss(home)
     journal_qty = max(ownership.attributable_qty - stop_fill_qty, Decimal(0))
     if journal_qty > 0 and unresolved_sells:
         # The venue could not say which pair a sell was on, so it may be this
