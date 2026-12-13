@@ -27,4 +27,4 @@ def register(app: FastAPI) -> None:
             return denied
         if request.query_params:
             return JSONResponse({"code": "unexpected_parameter"}, status_code=400, headers=_NO_STORE)
-        return JSONResponse(paper_exposure(state.home), headers=_NO_STORE)
+        return JSONResponse(paper_exposure(state.home, observed=True), headers=_NO_STORE)

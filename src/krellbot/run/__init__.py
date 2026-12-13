@@ -834,9 +834,9 @@ def tick(
             if armed.mode == "paper":
                 from krellbot.application import global_loss
 
+                if latest:
+                    global_loss.record_close(home, venue, armed.pair, pack, latest)
                 if global_loss.enabled(home):
-                    if latest:
-                        global_loss.record_close(home, venue, armed.pair, pack, latest)
                     live_gate.check_paper_loss(home)
             if candles and _already_journaled(home, armed.pack_id, bar_ts, venue=venue, pair=armed.pair):
                 if on_pack_completed is not None:

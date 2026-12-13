@@ -80,7 +80,7 @@ def _read_runs(path, run_id=None):
     return read_sqlite_snapshot(path, select, missing=[])
 
 
-def _book(provider, run, now, trace):
+def _book(provider, run, now, trace=None):
     if run["provider"] == "polymarket" and hasattr(provider, "get_recording_book"):
         raw, native_ids = provider.get_recording_book(run["market_id"])
     else:
@@ -98,18 +98,25 @@ def _book(provider, run, now, trace):
         return EventContractBook.from_yes_coordinate(bids=levels("bids"), asks=levels("asks"))
 
     yes = native("yes")
-    observe_book(trace, raw, native_ids)
+    if trace is not None:
+        observe_book(trace, raw, native_ids)
     return (OutcomeBooks(yes, native("no")) if run["provider"] == "polymarket" else yes), stamp
 
 
-def _record_bid(home, run, market, book, stamp, side):
+def _record_bid(home, run, market, book, stamp, side, trace=None):
     levels = book.executable("sell_" + side)
     native = getattr(book, side) if isinstance(book, OutcomeBooks) else book
     price = levels[0].price if levels and not native.crossed else None
+    if run["provider"] == "polymarket" and trace is not None and not trace.get("native_sha256"):
+        price = None
     if price is not None:
         coordinate = native.payout - price if run["provider"] == "kalshi" and side == "no" else price
         if not market.price_grid.check(coordinate).ok:
             price = None
+    _store_bid(home, run, side, price, stamp)
+
+
+def _store_bid(home, run, side, price, stamp):
     try:
         global_loss.record_mark(home, run["provider"], run["market_id"], side, price, stamp)
     except OSError as exc:
@@ -275,7 +282,9 @@ class PredictionRuns:
         live_gate.check_paper_loss(self.home)
         return self._view(run, store)
 
-    def _decide(self, run, ledger, owner, request_id, freeze, trace):
+    def _decide(self, run, ledger, owner, request_id, freeze, trace=None):
+        if trace is None:
+            trace = {}
         client = self.providers[run["provider"]]
         if run["provider"] == "polymarket" and hasattr(client, "get_recording_market"):
             market, native_ids = client.get_recording_market(run["market_id"])
@@ -289,9 +298,14 @@ class PredictionRuns:
         position = ledger.observe(market, owner=owner)
         if position["status"] != "no_position":
             status = position["status"]
-            if status == "open" and global_loss.enabled(self.home):
-                current, stamp = _book(client, run, self.now)
-                _record_bid(self.home, run, market, current, stamp, position["leg"])
+            if status == "open":
+                try:
+                    current, stamp = _book(client, run, self.now, trace)
+                except (PredictionReadError, ValueError, KeyError, ArithmeticError, TypeError):
+                    # Missing depth is a valuation gap. The position is still open.
+                    _store_bid(self.home, run, position["leg"], None, self.now())
+                else:
+                    _record_bid(self.home, run, market, current, stamp, position["leg"], trace)
             return {
                 "status": "holding" if status == "open" else status,
                 "reason": "observe_position",
@@ -372,8 +386,7 @@ class PredictionRuns:
         now = self.now()
         if now >= run["expires_at_ms"]:
             return {"status": "refused", "reason": "forecast_expired"}
-        if global_loss.enabled(self.home):
-            _record_bid(self.home, run, market, fresh, when, choice["intent"].removeprefix("buy_"))
+        _record_bid(self.home, run, market, fresh, when, choice["intent"].removeprefix("buy_"), trace)
         order = ledger.execute(
             market=market,
             book=fresh,
