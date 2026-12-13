@@ -57,6 +57,7 @@ import { SpotStartContract } from "../paper/PaperContract";
  * connection it stored but did not finish.
  */
 import { SavedRunSummary } from "../paper/RunSummary";
+import { PinnedStarterRun } from "./PinnedStarterRun";
 import type { OwnedRevisionBytes } from "../strategies/libraryClient";
 import {
   useCallback,
@@ -1681,6 +1682,7 @@ export function FirstRunWizard({
                         >
                           {busy ? "Saving…" : `Try ${card.title}`}
                         </button>
+                        <PinnedStarterRun id={id} />
                       </li>
                     );
                   })}

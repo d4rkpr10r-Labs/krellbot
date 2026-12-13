@@ -26,3 +26,25 @@ The source is the J10 ETH breakout fixture in tests/fixtures/candles.
 For an intentional refresh, `python -m tests.test_guided_spot` rewrites
 only the example JSON. Review changes to all eight receipts and confirm
 the explanation still matches before accepting the update.
+
+## Try the three starter strategies
+
+In the first-run wizard or the Workspace starter chooser, expand
+**Explore a pinned run** on any starter. All three use the same 49
+synthetic hourly Kraken SUI/USD candles even if you plan to run on a
+different market. Each example shows a buy signal, the next open fill,
+a same-bar stop if one occurred, and the final value including open
+positions.
+
+Select 5%, 10% or the original allocation. This changes how much of
+1,000 simulated USD the example can use for a buy. The original rules,
+your saved settings and any active paper account remain unchanged. A
+smaller order limits exposure on that trade. It cannot guarantee a
+maximum loss.
+
+The inputs extend the J11 moving-average crossover fixture with five
+synthetic bars that include a high-volume rise and reversal. Run
+`python -m pytest tests/test_pinned_starter_runs.py` to reproduce all
+nine results and check catalogue coverage. Use
+`python -m tests.test_pinned_starter_runs` for a deliberate refresh
+and review each changed receipt.

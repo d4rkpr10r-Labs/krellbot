@@ -1,3 +1,4 @@
+import { PinnedStarterRun } from "../onboarding/PinnedStarterRun";
 import { useEffect, useRef, useState, type JSX } from "react";
 import { formatStrategyName } from "../../components/format/strategyName";
 import type { StarterCatalogue, StarterExample } from "./StarterPicker.client";
@@ -236,6 +237,7 @@ export function StarterPicker({
                 >
                   {compact ? card.title : "Use"}
                 </button>
+                {consumer && <PinnedStarterRun id={example.id} pack={example.pack} />}
               </li>
             );
           })}
