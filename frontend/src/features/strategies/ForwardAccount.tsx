@@ -1,9 +1,12 @@
 import { useState, type ReactNode } from "react";
 import { getCsrf } from "../../session";
 import type { Kind, Result } from "./GridReplay";
+import { ObservationFields } from "./ObservationFields";
+import { validInput, type NextInput } from "./observationInput";
 import { isMargin } from "./MarginSummary";
 
 type Account = {
+  next_input?: NextInput | null;
   revision_id: string; receipt: string; next_close_ms: number; blocked: boolean;
   status: "active" | "closing" | "closed"; result: Result;
 };
@@ -21,6 +24,8 @@ function matches(row: Account, revision: string, kind: Kind) {
       typeof data.model?.assumptions !== "string" || !Array.isArray(data.fills) ||
       !data.fills.every(f => typeof f?.reason === "string" && ["buy", "sell"].includes(f.side) &&
         [f.qty, f.price, f.fee, f.cash].every(amount))) return false;
+  if (row.next_input !== undefined && (row.status === "closed" ? row.next_input !== null :
+      !row.next_input || !validInput(row.next_input,data.model.id,row.next_close_ms))) return false;
   if (kind === "margin") return "funding" in data && isMargin(data);
   if (kind === "basket") return "weights" in data && Array.isArray(data.weights) &&
     data.weights.every(w => typeof w?.symbol === "string" && amount(w.quantity)) &&
@@ -37,10 +42,11 @@ export function ForwardAccount({ revision, kind, render }: {
   const [account, setAccount] = useState<Account | null>(null);
   const [raw, setRaw] = useState("");
   const [confirmation, setConfirmation] = useState("");
+  const [technical,setTechnical]=useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
-  async function apply(action: "read" | "start" | "advance" | "close") {
+  async function apply(action: "read" | "start" | "advance" | "close", rawInput=raw) {
     const authenticated = action === "advance" || action === "close";
     if (busy || (authenticated && !account) || (action === "close" && confirmation !== "CLOSE")) return;
     setBusy(true);
@@ -53,13 +59,13 @@ export function ForwardAccount({ revision, kind, render }: {
       if (action === "start" || action === "advance") {
         // Keep numeric spellings and duplicate keys intact for validation on the server.
         try {
-          const value = JSON.parse(raw);
+          const value = JSON.parse(rawInput);
           if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error();
         } catch {
           setError("Enter one JSON object.");
           return;
         }
-        body = body.slice(0, -1) + ',"observation":' + raw + '}';
+        body = body.slice(0, -1) + ',"observation":' + rawInput + '}';
         if (new TextEncoder().encode(body).length > 1024 * 1024) {
           setError("Use less than 1 MiB, including the request fields.");
           return;
@@ -69,6 +75,10 @@ export function ForwardAccount({ revision, kind, render }: {
         method: "POST", credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal,
         headers: { "Content-Type": "application/json", "X-Krellbot-CSRF": getCsrf() }, body,
       });
+      if (response.status === 400 && action === "advance") {
+        setError("Check that the bar has closed and all values match the account.");
+        return;
+      }
       if (!response.ok) {
         setAccount(null);
         setError(response.status === 409 ? "Check the saved revision, freeze and account status. Use Read account before retrying."
@@ -106,6 +116,14 @@ export function ForwardAccount({ revision, kind, render }: {
       {account.status === "closing" && <p>Keep submitting observations until every exit fills.</p>}
     </>}
     {account?.status !== "closed" && <>
+      {account?.next_input && <button type="button" disabled={busy} className={button}
+        onClick={()=>{setTechnical(!technical); setError(""); setRaw("");}}>
+        {technical ? "Enter observed fields" : "Enter observation as JSON"}
+      </button>}
+      {account?.next_input && !technical ?
+        <ObservationFields input={account.next_input} model={account.result.model.id} busy={busy}
+          key={account.receipt} borrow={"funding" in account.result && account.result.product==="spot_margin_short"}
+          send={observation=>apply("advance",JSON.stringify(observation))}/> : <>
       {account ? <p>Submit venue, timeframe and the next closed observation. Use opening timestamps in milliseconds.
         Leave out cash, fees, instrument terms and frozen_ms.</p> : <p>To start, paste the recording format with
         starting cash, fees and 2–2048 warm-up bars ending at the latest close. Omit frozen_ms. Bars already open
@@ -119,6 +137,7 @@ export function ForwardAccount({ revision, kind, render }: {
         onClick={() => apply(account ? "advance" : "start")}>
         {account ? "Process next close" : "Start forward paper"}
       </button>
+      </>}
     </>}
     {account?.status === "active" && <>
       <p>Stop entries now and request an exit at the next eligible observation. Closed accounts cannot restart.</p>
