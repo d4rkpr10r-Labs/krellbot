@@ -532,6 +532,10 @@ cash, protected quantity or recorded fills. A v1 entry still keeps its
 protective stop. The original markets retain recurring buys, scaled sales
 and timed exits where supported.
 
+In Guided Run, the additional Coinbase pairs keep the optional manual price
+history load alongside scheduled prices. Changing markets stops following
+that request. Return to the original market to check the same pending job.
+
 ### Choosing the right workflow and sharing a revision
 
 | Validated document | Where to use it |
