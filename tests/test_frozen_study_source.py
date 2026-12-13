@@ -65,3 +65,21 @@ def test_repeated_equivalent_final_observations_preserve_one_settlement(tmp_path
         study_transfer.rerun(tmp_path / "other", original, [item], 0),
     ):
         assert (result["status"], result["reason"]) == ("mismatch", "input")
+
+
+@pytest.mark.parametrize("later", [{"settlement_value": "0"}, {"rules_primary": "Alternate rules."}])
+def test_an_invalid_final_clock_cannot_hide_a_later_dispute(tmp_path, later):
+    item = _repeated()
+    rows = item["recording"]["observations"]
+    rows[-2]["market"]["settled_ts_ms"] = item["decision_ms"]
+    rows[-1]["market"].update(later)
+    with pytest.raises(ValueError):
+        study(tmp_path, [item])
+
+
+def test_a_second_clock_cannot_lift_an_earlier_timing_dispute(tmp_path):
+    item = _repeated()
+    item["recording"]["observations"][-2]["market"]["settled_ts_ms"] = item["decision_ms"]
+    row = study(tmp_path, [item])["decisions"][0]
+    assert row["target_yes"] is None and row["effect"] == "unknown"
+    assert all(step["status"] != "settled" for step in row["executions"]["spot"]["sequence"])
