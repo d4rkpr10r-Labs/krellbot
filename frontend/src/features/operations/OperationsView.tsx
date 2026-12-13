@@ -1,4 +1,3 @@
-import { useEntryFreeze } from "./EntryFreeze";
 import {
   useCallback,
   useEffect,
@@ -7,6 +6,7 @@ import {
   useState,
   type JSX,
 } from "react";
+import { useEntryFreeze } from "./EntryFreeze";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { formatMarket } from "../../components/format/marketName";
 import { NameDetails } from "../../components/format/NameDetails";

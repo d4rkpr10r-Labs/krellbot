@@ -1,4 +1,3 @@
-import { EntryFreezeBanner } from "../features/operations/EntryFreeze";
 import {
   useCallback,
   useEffect,
@@ -7,6 +6,7 @@ import {
   useState,
   type JSX,
 } from "react";
+import { EntryFreezeBanner } from "../features/operations/EntryFreeze";
 import { createPortal } from "react-dom";
 import type { Connection } from "@xyflow/react";
 import type {

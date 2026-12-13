@@ -1,5 +1,5 @@
-import { useEntryFreeze } from "../operations/EntryFreeze";
 import { useEffect, useId, useMemo, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEntryFreeze } from "../operations/EntryFreeze";
 import "./ArmedRecordsList.signal.css";
 import type { PaperArmedClient, PaperArmedRecord, PaperClient, PaperDailyLossLimitClient } from "./client";
 import { entriesStatusText, marketKey, useLossLimitHolds } from "./entriesHold";

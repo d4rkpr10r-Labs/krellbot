@@ -1,4 +1,3 @@
-import { EntryFreezeBanner } from "../operations/EntryFreeze";
 /**
  * Full-screen Krell first-run wizard (KRELL-SIGNAL-20261010).
  *
@@ -64,6 +63,7 @@ import {
   useState,
   type JSX,
 } from "react";
+import { EntryFreezeBanner } from "../operations/EntryFreeze";
 import { releaseCopy } from "../../release/releaseCopy";
 import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import { getCsrf } from "../../session";
