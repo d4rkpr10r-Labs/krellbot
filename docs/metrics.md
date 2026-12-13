@@ -404,7 +404,7 @@ simulated backtest, never market performance.
   the in-sample and out-of-sample windows hold different numbers of bars,
   their figures are not like for like (a total return over 6 bars against
   one over 4), and Research says so beside the gap.
-- **Caps.** At most 8 folds and at least one; each fold's grid is a sweep's
+- **Default caps.** At most 8 folds and at least one; each fold's grid is a sweep's
   (at most 64 trials and 9 cost scenarios); so at most 512 in-sample trials
   and 8 out-of-sample runs. One run at a time inside the one job, and 15
   minutes of wall time for the whole walk-forward, checked before each
@@ -412,6 +412,16 @@ simulated backtest, never market performance.
   before any job exists, with the arithmetic. The grid's size is checked
   before the pack is linted; a pack that then fails lint, or nests too deep
   to lint, is refused `invalid_pack` before any job exists.
+- **Expanded walk-forward.** Select the checkbox or submit
+  `profile: "expanded_v1"` to allow up to 16 folds and 256 trials each
+  in the same 15-minute window. The pack still declares at most 64
+  variants. A trial combines one variant and one cost scenario. For
+  example, 64 variants at four fee/slippage pairs in basis points
+  (`10/5, 10/10, 20/5, 20/10`) make 256 trials. The first scenario
+  selects the variant for the next unseen bars. Leave the list blank
+  to use the setup costs. Each completed trial updates a bounded
+  checkpoint. A full fold save absorbs those checkpoints. A restart
+  reads recorded trials and leaves an interrupted job stopped.
 - **The locked holdout.** No fold may touch it. A request with a fold window
   over the strategy's locked holdout, or over the holdout bounds it
   declares, is refused before any job exists (`holdout_overlap`), and so are

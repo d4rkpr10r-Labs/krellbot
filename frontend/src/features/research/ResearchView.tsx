@@ -5608,6 +5608,8 @@ function WalkForwardPanel({
   market,
 }: SweepPanelProps): JSX.Element {
   const [metric, setMetric] = useState(RESEARCH_SWEEP_SELECTION_METRICS[0].key);
+  const [expanded, setExpanded] = useState(false);
+  const [pairs, setPairs] = useState("");
   const [inSampleBars, setInSampleBars] = useState("");
   const [outOfSampleBars, setOutOfSampleBars] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
@@ -5685,6 +5687,22 @@ function WalkForwardPanel({
       inSampleBars: inBars.value,
       outOfSampleBars: outBars.value,
     };
+    if (expanded) {
+      request.profile = "expanded_v1";
+      if (pairs.trim()) {
+        const scenarios = pairs.split(",").map((pair) => pair.trim());
+        const valid = /^(0|[1-9][0-9]{0,2}|1000)\/(0|[1-9][0-9]{0,2}|1000)$/;
+        if (scenarios.length > RESEARCH_SWEEP_MAX_COST_SCENARIOS ||
+          new Set(scenarios).size !== scenarios.length || scenarios.some((s) => !valid.test(s))) {
+          setFormError("Enter up to nine different fee/slippage pairs from 0 to 1000, separated by commas.");
+          return;
+        }
+        request.costScenarios = scenarios.map((s) => {
+          const [feeBps, slippageBps] = s.split("/").map(Number);
+          return { feeBps, slippageBps };
+        });
+      }
+    }
     const holdoutFromText = holdoutFrom.trim();
     const holdoutToText = holdoutTo.trim();
     if ((holdoutFromText === "") !== (holdoutToText === "")) {
@@ -5779,7 +5797,24 @@ function WalkForwardPanel({
         forceOpen={load !== null || jobError !== null || formError !== null}
         data-testid="research-walk-forward-disclosure"
       >
-        <p className="kbot-research__panel-note">{WALK_FORWARD_NOTE}</p>
+        <p className="kbot-research__panel-note">{expanded
+          ? "Score up to 16 rolling folds and 256 trials per fold within 15 minutes. The first cost scenario selects the winner. The next bars test that choice. Locked holdouts remain protected."
+          : WALK_FORWARD_NOTE}</p>
+        <label>
+          <input type="checkbox" checked={expanded} onChange={(e) => setExpanded(e.target.checked)} />
+          Expanded walk-forward
+        </label>
+        {expanded ? (
+          <>
+            <label className="kbot-research__field">
+              Fee and slippage pairs in basis points
+              <input className="kbot-research__input" value={pairs} onChange={(e) => setPairs(e.target.value)}
+                placeholder="10/5, 10/10, 20/5, 20/10" />
+            </label>
+            <p>Leave blank for the setup costs. Enter up to nine distinct pairs to replace them.
+              For example, 64 declared variants with four pairs produce 256 trials per fold.</p>
+          </>
+        ) : null}
         <p className="kbot-research__panel-note" data-testid="research-walk-forward-basis-note">
           {WALK_FORWARD_BASIS}
         </p>

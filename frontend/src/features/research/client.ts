@@ -1145,6 +1145,10 @@ function readSweepHoldout(value: unknown, metric: string): ResearchSweepHoldout 
  * that invents or drops a trial.
  */
 export function readResearchSweep(raw: unknown): ResearchSweep | null {
+  return readSweep(raw, RESEARCH_SWEEP_MAX_TRIALS);
+}
+
+function readSweep(raw: unknown, trialLimit: number): ResearchSweep | null {
   if (!isRecord(raw) || typeof raw.state !== "string" || !isRecord(raw.sweep)) {
     return null;
   }
@@ -1168,7 +1172,7 @@ export function readResearchSweep(raw: unknown): ResearchSweep | null {
     !Array.isArray(s.trials) ||
     s.trials.length !== s.trial_count ||
     s.trials.length === 0 ||
-    s.trials.length > RESEARCH_SWEEP_MAX_TRIALS ||
+    s.trials.length > trialLimit ||
     !Array.isArray(s.neighbours) ||
     !Array.isArray(s.best_by_cost_scenario)
   ) {
@@ -1269,7 +1273,8 @@ export function readResearchSweep(raw: unknown): ResearchSweep | null {
 export const RESEARCH_WALK_FORWARD_MAX_FOLDS = 8;
 
 /** A research.walk_forward request: a sweep's setup, at the setup's costs, and the fold lengths in bars. */
-export type WalkForwardRunRequest = Omit<SweepRunRequest, "costScenarios"> & {
+export type WalkForwardRunRequest = SweepRunRequest & {
+  profile?: "expanded_v1";
   inSampleBars: number;
   outOfSampleBars: number;
 };
@@ -1375,6 +1380,7 @@ function readWalkForwardFold(
   position: number,
   state: string,
   metric: string,
+  expanded: boolean,
 ): ResearchWalkForwardFold | null {
   if (!isRecord(value) || value.fold !== position + 1) {
     return null;
@@ -1384,7 +1390,7 @@ function readWalkForwardFold(
   const chosen = readSweepRef(value.chosen);
   const result = value.out_of_sample_result;
   // The fold's in-sample sweep reads exactly as a sweep body does: a malformed trial makes it unavailable.
-  const sweep = readResearchSweep({ state, sweep: value.sweep });
+  const sweep = readSweep({ state, sweep: value.sweep }, expanded ? 256 : RESEARCH_SWEEP_MAX_TRIALS);
   const gap = value.gap;
   if (
     inSample === null ||
@@ -1493,7 +1499,8 @@ export function readResearchWalkForward(raw: unknown): ResearchWalkForward | nul
       (!isRecord(stopped) || typeof stopped.code !== "string" || typeof stopped.message !== "string")) ||
     !Array.isArray(w.folds) ||
     w.folds.length === 0 ||
-    w.folds.length > RESEARCH_WALK_FORWARD_MAX_FOLDS ||
+    (w.profile !== undefined && w.profile !== "expanded_v1") ||
+    w.folds.length > (w.profile === "expanded_v1" ? 16 : RESEARCH_WALK_FORWARD_MAX_FOLDS) ||
     w.folds.length !== plan.fold_count
   ) {
     return null;
@@ -1501,7 +1508,7 @@ export function readResearchWalkForward(raw: unknown): ResearchWalkForward | nul
   const metric = selection.metric;
   const folds: ResearchWalkForwardFold[] = [];
   for (const [position, entry] of w.folds.entries()) {
-    const fold = readWalkForwardFold(entry, position, raw.state, metric);
+    const fold = readWalkForwardFold(entry, position, raw.state, metric, w.profile === "expanded_v1");
     if (fold === null) {
       return null;
     }
@@ -2841,11 +2848,19 @@ export function createHttpClient(): ResearchClient {
       const body = gridJobBody("research.walk_forward", request);
       body.in_sample_bars = request.inSampleBars;
       body.out_of_sample_bars = request.outOfSampleBars;
-      if (typeof request.feeBps === "number") {
-        body.fee_bps = request.feeBps;
-      }
-      if (typeof request.slippageBps === "number") {
-        body.slippage_bps = request.slippageBps;
+      if (request.profile) body.profile = request.profile;
+      if (request.costScenarios !== undefined && request.costScenarios.length > 0) {
+        body.cost_scenarios = request.costScenarios.map((scenario) => ({
+          fee_bps: scenario.feeBps,
+          slippage_bps: scenario.slippageBps,
+        }));
+      } else {
+        if (typeof request.feeBps === "number") {
+          body.fee_bps = request.feeBps;
+        }
+        if (typeof request.slippageBps === "number") {
+          body.slippage_bps = request.slippageBps;
+        }
       }
       return await postRefusableJob(body, (code, message) => new WalkForwardRefused(code, message));
     },
