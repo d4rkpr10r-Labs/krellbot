@@ -3,6 +3,7 @@ import { plainTime } from "../../components/format/timeFormat";
 import { useSnapshot } from "../markets/useSnapshot";
 import { conditionSentence, explainPack } from "../strategies/explainPack";
 import { DecisionMarkers, type DecisionMarker } from "./DecisionMarkers";
+import { RerunDecision, type ReplayReference } from "./RerunDecision";
 import "./ReplayComparePanel.signal.css";
 
 type Market = { venue: string; pair: string; pack: string };
@@ -32,7 +33,7 @@ type Answer = {
   venue: string; pair: string; pack_id: string;
   unavailable?: { message: string };
   window: { from_bar_ms: number; to_bar_ms: number };
-  replay: { pack_sha256: string; data_manifest_sha256: string };
+  replay: ReplayReference;
   research_run: { run_id: string; same_dataset: boolean } | null;
   comparison: {
     version: string;
@@ -180,6 +181,7 @@ function Window({ market, request, open, prefix }: {
     <p>{bar.reason ?? "Reason unknown."}</p>
     <dl>{Object.entries(bar.attribution).map(([key, value]) =>
       <div key={key}><dt>{key.replaceAll("_", " ")}</dt><dd>{value.replaceAll("_", " ")}</dd></div>)}</dl>
+    {bar.replay && <RerunDecision market={market} stamp={bar.bar_ts} replay={data.replay} />}
     <Evidence bar={bar} anchor={anchor} rules={info.rules} />
     <details>
       <summary>All counts and model differences</summary>

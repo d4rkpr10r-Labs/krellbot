@@ -20,6 +20,15 @@ def _digest(value: dict) -> str:
     return hashlib.sha256(_encode(value)).hexdigest()
 
 
+def _tick_key(tick: dict) -> str:
+    # Bind exactly the redacted journal record. The optional fill model lives
+    # in its own digest-bound line, appended to detail only after reading.
+    if tick.get("kind") == "tick" and "fill_model" in tick["detail"]:
+        detail = {key: value for key, value in tick["detail"].items() if key != "fill_model"}
+        tick = {**tick, "detail": detail}
+    return _digest(tick)
+
+
 def save(
     home: Path,
     tick: dict,
@@ -33,7 +42,7 @@ def save(
     if tick["detail"].get("mode") != "paper":
         return
     try:
-        key = _digest(sanitize.redact(tick))
+        key = _tick_key(sanitize.redact(tick))
         body = {"tick": key, "pack": pack_sha256, "reconcile_blocked": blocked, "modeled_px": reference}
         if stop_change:
             body["stop_change"] = stop_change
@@ -49,7 +58,7 @@ def read(home: Path, tick: dict, pack_sha256: str) -> dict:
     if tick["detail"].get("mode") != "paper":
         return {}
     try:
-        key = _digest(tick)
+        key = _tick_key(tick)
         path = home / "evidence" / _DIR / (key + ".json")
         with path.open("rb") as stream:
             data = stream.read(4097)

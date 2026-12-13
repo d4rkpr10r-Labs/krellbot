@@ -114,3 +114,21 @@ In the synthetic ETH example the wallet raised the stop to 3403.11 at
 index 9. The next candle opened at 3061.52, below the trigger, and the
 paper sale filled at 3059.98. The stop price was never a guaranteed fill.
 A blank column alone cannot establish whether a trade was possible.
+
+## Rerun the other stop rule
+
+On a bar with replay data choose **Rerun the other rule**. Static v1 keeps
+the entry stop. Ratcheted v1 can raise it after continuing entry signals.
+Both simulations start with the original window and history. Neither
+changes the paper run. They share the next-open fill model and costs.
+Available trading size is unknown.
+
+At ETH index 10 the static replay stays long and queues a sale. Its stop
+fires at 11. The ratcheted replay stops at 10 and exits at 3059.9892400.
+The paper wallet reported 3059.98. Matching the stop bar does not make
+the fill prices identical. Use **Reproduction hashes** under each rule to
+inspect its scenario, decisions and final ledger.
+
+The stop-variant route accepts an optional `selected_ms` timestamp for
+this view. A bar absent from the verified interval stays unavailable.
+A new bar selection closes the previous pair of simulations.

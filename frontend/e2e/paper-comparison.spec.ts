@@ -20,8 +20,15 @@ _store_dataset(home, J10_ROWS)
   await expect(panel).toContainText("23 matching decisions");
   await expect(panel).toContainText("3403.11");
   await expect(panel).toContainText("3059.98");
+  await panel.getByRole("button", { name: "Rerun the other rule" }).click({ timeout: 5000 });
+  const variants = panel.getByRole("region", { name: "Stop rule comparison" });
+  await expect(variants).toContainText("First stop at replay index 11");
+  await expect(variants).toContainText("First stop at replay index 10");
+  await expect(variants).toContainText("3059.9892400");
+  await expect(variants).toContainText("3403.11301269531268");
   await panel.getByRole("button", { name: /Paper.*stop change.*3403.11/ }).click();
   await expect(panel.getByLabel("Inspect bar")).toHaveValue("9");
+  await expect(variants).toHaveCount(0);
   await panel.getByRole("button", { name: /Replay.*fill.*entry.*3051.5650200/ }).click();
   await expect(panel.getByLabel("Inspect bar")).toHaveValue("4");
   await panel.getByRole("button", { name: /Paper.*fill.*stop.*3059.98/ }).click();
