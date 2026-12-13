@@ -398,8 +398,8 @@ def _transfer_paper_exits(home: Path, payload: dict, retiring: ArmedPack | None,
         old = existing.get(key)
         if old is not None:
             with TickLock(home, old.venue) as idle:
-                held = _still_held(home, old)
-                if not idle or (held and (new.mode != "paper" or new.pack_id != old.pack_id)):
+                held = not idle or _still_held(home, old)
+                if held and (new.mode != "paper" or new.pack_id != old.pack_id):
                     raise ConfigConflict(*key, "has managed paper exits")
                 # Dormant while rearmed. A failed loss-limit write can roll the new
                 # arm back at any point, so retain the original until flat.

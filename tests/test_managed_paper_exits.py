@@ -86,3 +86,18 @@ def test_unnumbered_position_refuses_to_detach_without_valid_exit_rules(home, ba
     path.write_text(json.dumps(bad_pack), encoding="utf-8")
     assert not service.disarm(venue="coinbase", pair="ETH-USD").ok
     assert config.load_config(home).armed
+
+
+def test_same_strategy_can_rearm_during_a_tick_without_losing_its_manager(home):
+    from krellbot.run.lock import TickLock
+
+    path, service, *_ = held(home)
+    with TickLock(home, "coinbase") as acquired:
+        assert acquired
+        assert service.disarm(venue="coinbase", pair="ETH-USD").ok
+        (old,) = config.tick_records(home)
+        assert old.entries_paused
+        assert service.arm(path, venue="coinbase", mode="paper", paper_balance=Decimal(1000)).ok
+        (current,) = config.tick_records(home)
+        assert current.arm_id != old.arm_id
+        assert not current.entries_paused and current.owned_qty == 0
