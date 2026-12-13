@@ -16,11 +16,12 @@ closed observation. No timer, remote venue, keys, or real funds are involved.
    interval, even when catching up. Catch-up bars a full interval late allow reductions
    only. Verify the observations yourself. Other positions never use these marks.
 3. Submit `{"action":"close","receipt":"..."}` to stop future buys and request a sale on
-   the next observation. Keep advancing until closed. Missing bids can delay a depth sale.
+   the first bar opening at or after the request. Keep advancing until closed. Missing bids can delay a depth sale.
    A freeze blocks new exposure and preserves exits. A freeze followed by release invalidates
    the preceding bar's instruction. Reload after a conflict before submitting another step.
 
 Paper risk reports the account separately with observed value, cash and fees, including
 any realized loss after close. Submitted marks expire according to the paper loss policy.
 A stale position under a configured loss limit holds new entries. Positive returns never
-offset losses on other accounts. One account accepts up to 100,000 bars including warm-up.
+offset losses on other accounts. At 100,000 bars including warm-up, an account automatically starts closing.
+Keep submitting observations until the last reduction fills.
