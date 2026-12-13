@@ -11,6 +11,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+WORKLOAD = "ns20-100k-sma2-kraken-suiusd-10bps-v2"
 
 
 def digest(obj):
@@ -76,6 +77,11 @@ def matching_evidence(runs):
             raise ValueError(f"Missing or changed {field}")
 
 
+def matching_navigation(runs):
+    if any(r.get("selected_bar_ts") != "1880000000000" or r.get("detail_close") != "69.6489" for r in runs):
+        raise ValueError("Missing or incorrect navigation identity")
+
+
 def verify(candidate, baseline, *, smoke=False):
     for result in (candidate, baseline):
         if not result.get("machine") or digest(result["machine"]) != result["machine_sha256"]:
@@ -83,6 +89,8 @@ def verify(candidate, baseline, *, smoke=False):
     for key in ("workload", "machine_sha256"):
         if not baseline[key] or candidate[key] != baseline[key]:
             raise ValueError(f"Cannot compare different {key}")
+    if candidate["workload"] == WORKLOAD:
+        matching_navigation(candidate["runs"] + baseline["runs"])
     matching_evidence(candidate["runs"] + baseline["runs"])
     left, right = summary(candidate["runs"]), summary(baseline["runs"])
     for state, current in left.items():
@@ -127,12 +135,13 @@ def fingerprint(first):
 
 def document(runs, revision):
     matching_evidence(runs)
+    matching_navigation(runs)
     machine = fingerprint(runs[0])
     if any((r["node"], r["browser"]) != (machine["node"], machine["chromium"]) for r in runs):
         raise ValueError("runtime changed")
     return {
         "schema_version": 1,
-        "workload": "ns20-100k-sma2-kraken-suiusd-10bps-v1",
+        "workload": WORKLOAD,
         "revision": revision,
         "machine": machine,
         "machine_sha256": digest(machine),
