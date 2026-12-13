@@ -1564,9 +1564,7 @@ def tick(
                         # The local wallet rounds the requested level. Keep only an observed
                         # increase, never a requested or unchanged stop, for read-only markers.
                         if armed.mode == "paper" and isinstance(venue_obj, PaperVenue) and cur_stop is not None:
-                            after = venue_obj.resting_stop(armed.pair)
-                            if after is not None and after > cur_stop:
-                                stop_change = {"from": str(cur_stop), "to": str(after)}
+                            stop_change = _paper_stop_change(venue_obj, snap_orders, armed.pair, cur_stop)
                     except (RuntimeError, ValueError):
                         pass
 
@@ -3473,6 +3471,24 @@ def _lowest_sell_stop(orders: list, pair: str) -> Decimal | None:
         and getattr(o, "stop_price", None) is not None
     ]
     return min(triggers) if triggers else None
+
+
+def _paper_stop_change(venue_obj: PaperVenue, orders: list, pair: str, prior: Decimal) -> dict[str, str] | None:
+    """Read only the same single sell order. A second snapshot could trigger fills."""
+    before = [order for order in orders if order.pair == pair and order.stop_price is not None]
+    if len(before) != 1 or not before[0].coid or before[0].side != "sell" or before[0].stop_price != prior:
+        return None
+    after = venue_obj.order_by_coid(before[0].coid)
+    if (
+        after is not None
+        and after.coid == before[0].coid
+        and after.pair == pair
+        and after.side == "sell"
+        and after.stop_price is not None
+        and after.stop_price > prior
+    ):
+        return {"from": str(prior), "to": str(after.stop_price)}
+    return None
 
 
 def _raise_arm_stop(venue_obj: Any, home: Path, identity: OwnershipIdentity, pair: str, stop_price: Decimal) -> None:
