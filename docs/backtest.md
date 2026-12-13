@@ -105,6 +105,13 @@ The shared portfolio uses its run ID alone and a null receipt digest.
 Missing or inconsistent local model evidence returns `fill_models: null`.
 Legacy receipt downloads retain their exact contents.
 
+### Entry locks under different costs
+
+Gross and stressed runs recalculate the pack's entry protections from
+their own fills and fees. A changed cost can move a lock even when every
+signal stays the same. The bar trace explains the nominal run. The cost
+comparison reports each alternate return separately.
+
 ## Cache
 
 `krellbot data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF`
