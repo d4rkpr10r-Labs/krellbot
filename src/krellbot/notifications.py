@@ -208,6 +208,7 @@ def _load(home: Path) -> dict:
     except ValueError:
         chat_events = chat_alerts.subscriptions({})
     return {
+        "chat_revision": _as_int(data.get("chat_revision")) or 0,
         "chat_events": chat_events,
         "desktop_enabled": bool(data.get("desktop_enabled")),
         "email_enabled": bool(data.get("email_enabled")),
@@ -217,6 +218,7 @@ def _load(home: Path) -> dict:
 
 def _save(home: Path, data: dict) -> None:
     payload = {
+        "chat_revision": data["chat_revision"],
         "chat_events": data["chat_events"],
         "desktop_enabled": bool(data.get("desktop_enabled")),
         "email_enabled": bool(data.get("email_enabled")),
@@ -248,10 +250,15 @@ def get_settings(home: Path) -> dict:
         },
         "smtp_password_env": SMTP_PASSWORD_ENV,
         "chat_event_labels": dict(chat_alerts.EVENTS),
+        "chat_revision": data["chat_revision"],
         "chat_events": data["chat_events"],
         "chat_configured": {name: chat_alerts.configured(name) for name in chat_alerts.CHANNELS},
         "telemetry_separate": True,
     }
+
+
+class SettingsConflict(ValueError):
+    """A stale snapshot or another writer prevents a safe settings update."""
 
 
 def update_settings(home: Path, patch: dict) -> dict:
@@ -259,9 +266,21 @@ def update_settings(home: Path, patch: dict) -> dict:
 
     if not isinstance(patch, dict):
         raise TypeError("settings patch must be an object")
+    # Serialize *all* writers. Even email-only saves read and replace the same
+    # file. A separate lock lets opt-outs proceed during provider delivery.
+    with _store_lock(home, filename="notification-settings.lock") as acquired:
+        if not acquired:
+            raise SettingsConflict
+        return _update_locked(home, patch)
+
+
+def _update_locked(home: Path, patch: dict) -> dict:
     data = _load(home)
     if "chat_events" in patch:
+        if _as_int(patch.get("chat_revision")) != data["chat_revision"]:
+            raise SettingsConflict
         data["chat_events"] = chat_alerts.subscriptions(patch["chat_events"])
+        data["chat_revision"] += 1
     if "desktop_enabled" in patch:
         data["desktop_enabled"] = bool(patch["desktop_enabled"])
     if "email_enabled" in patch:
@@ -372,7 +391,7 @@ def _save_store(home: Path, store: dict) -> None:
 
 
 @contextmanager
-def _store_lock(home: Path) -> Iterator[bool]:
+def _store_lock(home: Path, *, filename: str = SENT_LOCK_FILE) -> Iterator[bool]:
     """Hold the occurrence store's lock for one read-send-record pass.
 
     Yields True when held. The lock is never waited for: when another
@@ -384,7 +403,7 @@ def _store_lock(home: Path) -> Iterator[bool]:
     inode; the kernel releases the lock if its holder exits.
     """
 
-    path = Path(home) / "run" / SENT_LOCK_FILE
+    path = Path(home) / "run" / filename
     fd: int | None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)

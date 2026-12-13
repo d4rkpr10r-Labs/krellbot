@@ -170,3 +170,13 @@ contract. A change of at least ten percentage points in the YES bid/ask midpoint
 qualifies. Empty or crossed books supply no evidence. Operations lists the
 latest qualifying move per contract for 24 hours. Enabling a notification
 does not start data collection.
+
+A desktop or email edit leaves chat subscriptions unchanged. When editing chat
+from multiple windows, refresh before retrying a refused save and review the
+current selections. Krellbot never retries a subscription change for you.
+
+For local API clients, `GET /api/v1/notifications` returns `chat_revision`.
+Include that integer with a replacement `chat_events` in the PUT request.
+Omit both fields when changing other settings. If the revision is missing
+or stale, or another writer holds the settings lock, the response is 409 and
+none of the patch is saved.

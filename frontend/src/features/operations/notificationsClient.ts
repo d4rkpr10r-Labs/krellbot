@@ -21,6 +21,7 @@ function chatMap<T>(value: (name: ChatName) => T): Record<ChatName, T> {
 }
 
 export type NotificationSettings = {
+  chat_revision?: number;
   chat_events?: ChatEvents;
   chat_event_labels?: Record<string, string>;
   chat_configured?: Record<ChatName, boolean>;
@@ -34,6 +35,7 @@ export type NotificationSettings = {
 };
 
 export type NotificationSettingsPatch = {
+  chat_revision?: number;
   chat_events?: ChatEvents;
   desktop_enabled?: boolean;
   email_enabled?: boolean;
@@ -153,6 +155,8 @@ export function adaptNotificationSettings(raw: unknown): NotificationSettings {
     ),
   );
   return {
+    chat_revision: typeof obj.chat_revision === "number" && Number.isSafeInteger(obj.chat_revision)
+      ? obj.chat_revision : undefined,
     chat_event_labels: labels,
     chat_configured: chatMap((name) => (obj.chat_configured as Record<string, unknown>)?.[name] === true),
     chat_events: chatMap((name) => {

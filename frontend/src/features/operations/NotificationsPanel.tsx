@@ -243,8 +243,15 @@ export function NotificationsPanel({
     setFeedback(null);
     const portNum = Number.parseInt(smtpPort, 10);
     try {
+      // Membership matters, not checkbox order. A stale panel editing only
+      // desktop or email must never resubmit a previous chat opt-in.
+      const changedChat = chatEvents && chatNames.some((name) => {
+        const before = settings?.chat_events?.[name] ?? [];
+        return before.length !== chatEvents[name].length ||
+          before.some((event) => !chatEvents[name].includes(event));
+      });
       const next = await client.updateNotificationSettings({
-        chat_events: chatEvents,
+        ...(changedChat ? { chat_events: chatEvents, chat_revision: settings?.chat_revision } : {}),
         desktop_enabled: desktopEnabled,
         email_enabled: emailEnabled,
         email: {
@@ -268,6 +275,7 @@ export function NotificationsPanel({
   }, [
     applySettings,
     chatEvents,
+    settings,
     loadDelivery,
     client,
     desktopEnabled,
