@@ -26,6 +26,7 @@ import {
   type PaperLeftInPlace,
 } from "./leftInPlace";
 import { refusalHistory, summaryWithPlainRefusal } from "./refusalWords";
+import { SpotBooks } from "./SpotBooks";
 import { SpotStopVariant } from "./SpotStopVariant";
 
 export type { PaperClient, PaperRunsClient } from "./client";
@@ -929,6 +930,7 @@ export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsP
           </section>
         ) : null}
       </div>
+      <SpotBooks />
       {exportPaperFills !== undefined ? <PaperFillsCsvExport exportFills={exportPaperFills} /> : null}
     </section>
   );
