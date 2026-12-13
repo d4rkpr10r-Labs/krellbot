@@ -1,3 +1,4 @@
+import { SpotStartContract } from "../paper/PaperContract";
 /**
  * Full-screen Krell first-run wizard (KRELL-SIGNAL-20261010).
  *
@@ -1685,9 +1686,9 @@ export function FirstRunWizard({
                   <strong>{groupedDecimal(WIZARD_PAPER_BALANCE)} USD</strong> simulated balance
                 </p>
                 <p>
-                  {paperMarketAvailability(state.marketVenue, WIZARD_MARKETS[state.marketVenue], "1h")}
-                  {" "}The next step shows whether automatic checks are on.
+                  {paperMarketAvailability(state.marketVenue, WIZARD_MARKETS[state.marketVenue], "1h")} Checks run hourly if enabled.
                 </p>
+                <SpotStartContract wizard venue={state.marketVenue} pair={WIZARD_MARKETS[state.marketVenue]} timeframe="1h" />
               </div>
             ) : null}
           </WizardScrollBody>
