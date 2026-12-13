@@ -43,6 +43,10 @@ sell 30% at a 5% gain and 70% at a 10% gain. The trailing stop distance is
   immediate-or-cancel (`ioc`) or fill-or-kill (`fok`). Limit orders also
   accept good-till-cancelled (`gtc`) and good-till-date (`gtd`). Only
   `gtd` requires and permits `timeout_bars`.
+- For [scheduled limits and time exits](trading-modes.md#limits-and-time-exits),
+  choose `"limit_model": "close_confirmed_v1"` for a plan containing a limit
+  order. Optional `time_exit_bars` takes an integer from 1 to 1,000,000
+  counted from the first buy.
 - Optional take-profit gains must be strictly increasing from 1 to 1,000,000
   basis points. The optional trailing distance is 1–9,999 basis points.
 - A schedule is optional. Bar counts are integers from 1 to 1,000,000.
@@ -52,8 +56,8 @@ sell 30% at a 5% gain and 70% at a 10% gain. The trailing stop distance is
 **Validate** checks the signals and order instructions. The paper engine
 accepts [recurring market buys](trading-modes.md#recurring-paper-buys-in-11),
 including [weighted entries, profit sales and trailing protection](trading-modes.md#weighted-entries-and-profit-sales).
-A plan with any unsupported instruction, including the combined illustration
-above, stays inspection-only. The v1 backtester refuses execution plans.
+For a scheduled limit, explicitly choose the limit model. The illustration
+above omits that choice and stays inspection-only. The v1 backtester refuses execution plans.
 Saving or importing a bundle creates drafts only. A changed instruction changes the pack digest and
 invalidates the previous evidence binding. The original v1 document and its
 digest stay unchanged. See the [execution schema](../src/krellbot/pack/schema-execution-v1.1.json).

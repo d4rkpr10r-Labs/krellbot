@@ -615,6 +615,7 @@ export function Editor({
   };
 
   const isPlan = lastSummary?.pack.schema_version === 1.1;
+  const timing = lastSummary?.pack.execution as {limit_model?: unknown; time_exit_bars?: unknown} | undefined;
   const planOnly = isPlan && !lastSummary?.runnable;
   const canOpenInRun =
     lastSummary !== null && lastSummary.state === "validated" && !planOnly;
@@ -982,6 +983,16 @@ export function Editor({
                   ? "Choose a market and simulated balance in Run. Review both before you start."
                   : "Needs a validated revision"}
               </p>
+              {canOpenInRun && timing?.limit_model === "close_confirmed_v1" && (
+                <p className="kbot-strategy-editor__hint">
+                  Limits check closed bars and the simulated fill price. Pausing or freezing entries cancels waiting orders on the next tick.
+                </p>
+              )}
+              {canOpenInRun && typeof timing?.time_exit_bars === "number" && (
+                <p className="kbot-strategy-editor__hint">
+                  Time exit after {timing.time_exit_bars} {timing.time_exit_bars === 1 ? "bar" : "bars"} from the first fill.
+                </p>
+              )}
               <div className="kbot-strategy-editor__actions">
                 <button
                   type="button"

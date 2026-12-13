@@ -54,6 +54,8 @@ def check_execution(pack: dict) -> list[dict]:
             elif i and row["gain_bps"] <= rows[i - 1]["gain_bps"]:
                 reject(f"execution.take_profits.{i}.gain_bps", "profit targets must be strictly increasing")
 
+    if "limit_model" in plan and not any(row["order_type"] == "limit" for row in plan["entries"]):
+        reject("execution.limit_model", "include at least one limit entry")
     if "grid" in plan:
         entries = plan["entries"]
         sells = plan["grid"]["sell_limits"]
@@ -90,10 +92,18 @@ def recurring_plan(pack: dict) -> bool:
     entries = plan.get("entries")
     return (
         "budget_schedule" in plan
-        and set(plan) <= {"entries", "budget_schedule", "take_profits", "trailing_stop_bps"}
+        and set(plan)
+        <= {"entries", "budget_schedule", "take_profits", "trailing_stop_bps", "limit_model", "time_exit_bars"}
         and isinstance(entries, list)
         and bool(entries)
-        and all(isinstance(row, dict) and row.get("order_type") == "market" for row in entries)
+        and all(
+            isinstance(row, dict)
+            and (
+                row.get("order_type") == "market"
+                or (row.get("order_type") == "limit" and plan.get("limit_model") == "close_confirmed_v1")
+            )
+            for row in entries
+        )
     )
 
 
