@@ -14,7 +14,7 @@ Bind canonical spot or event pack bytes, engine and Python versions, the release
 
 ## Consequences
 
-The v1 scope is a single instrument starting flat. Decimal strings and a deterministic JSON encoding avoid conversion loss. Any release dependency lock change requires refreshing the pinned digest. An untrusted author can reseal a fabricated record. A valid hash never authenticates inputs, qualifies paper trading for live use or authorizes a run.
+The v1 scope is a single instrument starting flat. Decimal strings and a deterministic JSON encoding avoid conversion loss. The source checkout, wheel and frozen binary identify their own uv.lock, normalizing only CRLF to LF. A dependency update changes verification identity automatically. A missing lock refuses verification. An untrusted author can reseal a fabricated record. A valid hash never authenticates inputs, qualifies paper trading for live use or authorizes a run.
 
 ## Reversal
 
