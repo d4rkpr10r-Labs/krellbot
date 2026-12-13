@@ -93,3 +93,11 @@ it("asks which market to fund for a multi-market grid",()=>{
   submit();
   expect(JSON.parse(post.mock.calls[0][1].body).observation).toMatchObject({venue:"coinbase",pair:"SOL-USD"});
 });
+
+it("refuses a full-balance commission on a basket before submitting",()=>{
+  const post=setup({basket:{}},[...one,{venue:"kraken",pair:"ETHUSD"}]);
+  enter("SUIUSD candles",bars);enter("ETHUSD candles",bars);
+  enter("Trading fee (bps)","10000");submit();
+  expect(post).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert").textContent).toContain("9999");
+});
