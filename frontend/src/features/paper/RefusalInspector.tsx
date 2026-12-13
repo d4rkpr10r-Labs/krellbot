@@ -36,7 +36,7 @@ export function RefusalInspector({ data, open }: { data: Refusals; open: (index:
       <p>Showing {start + 1}–{Math.min(start + limit, matching.length)} of {matching.length}</p>
       <ol start={start + 1}>
         {matching.slice(start, start + limit).map(e => <li key={e.source + e.index + e.code}>
-          <p>{e.source === "paper" ? "Paper" : "Replay"} · {e.signal} · {new Date(e.bar_ts).toISOString()}</p>
+          <p>{e.source === "paper" ? "Paper" : "Replay"} · {e.signal} · {Number.isSafeInteger(e.bar_ts) && Math.abs(e.bar_ts) <= 8.64e15 ? new Date(e.bar_ts).toISOString() : "Time unknown"}</p>
           <code>{e.code}</code>
           <p>{data.rules[e.code] ?? "Rule unknown."}</p>
           <button type="button" onClick={() => open(e.index)}>Inspect bar {e.index}</button>

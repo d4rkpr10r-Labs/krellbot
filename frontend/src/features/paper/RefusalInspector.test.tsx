@@ -23,3 +23,12 @@ it("filters blocked orders by source, direction and rule and opens the original 
   fireEvent.click(screen.getByRole("button", { name: "Inspect bar 333" }));
   expect(open).toHaveBeenCalledWith(333);
 });
+
+it("leaves an invalid event time unknown", () => {
+  render(<RefusalInspector open={vi.fn()} data={{
+    rules: { stop_bar: "Replay stop bar." },
+    events: [{ index: 5, bar_ts: 1e17, signal: "entry", source: "replay", code: "stop_bar" }],
+  }} />);
+  fireEvent.click(screen.getByText(/Rejected decisions/));
+  screen.getByText(/Time unknown/);
+});
