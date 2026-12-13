@@ -58,6 +58,7 @@ def _receipt(tick, stamp, armed, plan, exit_gate):
     missed = slot["missed_slots"]
     deadline = slot.get("limit", {}).get("expires_ms")
     cap, allocated = _number(slot["cap"]), _number(slot["allocated"])
+    debit, budget = _number(slot["debit"]), _number(slot["budget"])
     entry, sale, stop = (_number(detail[k]) for k in ("entry_qty", "exit_qty", "stop_qty"))
     schedule = plan["execution"]["budget_schedule"]
     if (
@@ -79,6 +80,9 @@ def _receipt(tick, stamp, armed, plan, exit_gate):
         or slot["outcome"] != outcome
         or cap != min(Decimal(schedule["cap_quote"]), (armed.starting_cash or Decimal(0)) * armed.cap / 100)
         or allocated > cap
+        or (reason == "filled" and not 0 < debit <= budget <= allocated)
+        or (reason != "filled" and debit != 0)
+        or (reason == "limit_expired" and (deadline is None or deadline > stamp))
         or (reason == "filled") != (entry > 0)
         or (reason == "take_profit" and not sale)
     ):

@@ -163,3 +163,28 @@ def test_recorded_exit_hold_is_explicit_even_between_installments(home, monkeypa
     assert last["reason"] == "exits_pending" and last["blocked"]
     assert "earlier exit" in result["rules"]["exits_pending"]
     assert "private-id" not in json.dumps(result)
+
+
+@pytest.mark.parametrize(
+    "kind", ["zero_allocation", "over_budget", "false_debit", "missing_deadline", "future_deadline"]
+)
+def test_contradictory_spending_or_deadline_evidence_is_unknown(home, monkeypatch, kind):
+    purchased = kind in ("zero_allocation", "over_budget")
+    paper.arm(home, paper.plan(every=1) if purchased else scheduled(timeout=1))
+    paper.step(home, monkeypatch, "11")
+    if not purchased:
+        paper.step(home, monkeypatch, "11", "11")
+    rows = deepcopy(paper.fixture._tick_records(home))
+    slot = rows[-1]["detail"]["installment"]
+    if kind == "zero_allocation":
+        slot["allocated"] = "0"
+    elif kind == "over_budget":
+        slot["debit"] = "26"
+    elif kind == "false_debit":
+        slot["debit"] = "1"
+    elif kind == "missing_deadline":
+        del slot["limit"]["expires_ms"]
+    else:
+        slot["limit"]["expires_ms"] = slot["bar_ms"] + 1
+    monkeypatch.setattr(journal, "read_records_lenient", lambda _: rows)
+    assert read(home)["unknown"] == 1
