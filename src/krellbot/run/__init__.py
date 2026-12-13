@@ -90,7 +90,7 @@ from krellbot.run.reconcile import (
     stop_fill_history,
 )
 from krellbot.storage import live_marker
-from krellbot.storage.database import OperationalStore, StoreError, StoreFull
+from krellbot.storage.database import OperationalStore, StoreError, StoreFull, tick_store_scope
 from krellbot.storage.outbox import (
     ModeError,
     Outbox,
@@ -676,6 +676,7 @@ def _audit_paper_fault_fills(*, home: Path, venue_obj: Any) -> None:
 # ---- tick ----------------------------------------------------------------
 
 
+@tick_store_scope()
 def tick(
     *,
     venue: str,

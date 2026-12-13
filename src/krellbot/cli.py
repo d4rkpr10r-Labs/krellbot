@@ -259,7 +259,10 @@ def _is_community_path(path) -> bool:
 def _print_prediction_pack(pack):
     name = pack.get("id")
     print(" ".join(kb_sanitize.text(name).split()) if isinstance(name, str) else "pack")
-    print("  Prediction market paper strategy. Start from Markets.")
+    if pack.get("asset_class") == "joint":
+        print("  Joint BTC input and event contract. Use krellbot joint for isolated paper replay.")
+    else:
+        print("  Prediction market paper strategy. Start from Markets.")
 
 
 def _print_legacy_pack(pack, paid):
@@ -295,7 +298,7 @@ def cmd_list():
                 if _is_community_path(path):
                     print(f"  {COMMUNITY_BANNER}")
                 print()
-            elif kind == "event_contract":
+            elif kind in ("event_contract", "joint"):
                 _print_prediction_pack(pack)
                 if _is_community_path(path):
                     print(f"  {COMMUNITY_BANNER}")
@@ -341,7 +344,7 @@ def cmd_show(key):
                 print(f"  {COMMUNITY_BANNER}")
             print()
             print("No order sent. A pack file is not an order.")
-        elif found_kind == "event_contract":
+        elif found_kind in ("event_contract", "joint"):
             _print_prediction_pack(pack)
             if _is_community_path(found_path):
                 print(f"  {COMMUNITY_BANNER}")
@@ -855,7 +858,7 @@ def cmd_backtest(args):
 
 def usage():
     print(
-        "Usage: krellbot list | show <plan> | search <text> | setup <license-key> | setup-kraken <key-file> | keys add <venue> --file <path> | run <plan> | lint <pack.json> | tradingview-send | margin <pack.json> <recording.json> | basket <pack.json> <recording.json> | grid <pack.json> <recording.json> | backtest <pack.json> [--venue kraken|coinbase] [--data csv] [--json] | data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF | arm <pack.json> --venue kraken|coinbase --mode paper|live [--paper-balance USD] | disarm --venue NAME --pair PAIR | stop --venue NAME --pair PAIR --price N | tick [--venue NAME] [--offline-candles csv] | status [--venue NAME] | journal --tail N | service install|uninstall|status [--dry-run] [--root PATH] | backup create --out PATH | backup restore --from PATH | doctor [--json] | workstation|ui [--port N] [--dist PATH] [--open] | community list | community install <id> | telemetry enable | telemetry disable | telemetry show | mcp",
+        "Usage: krellbot list | show <plan> | search <text> | setup <license-key> | setup-kraken <key-file> | keys add <venue> --file <path> | run <plan> | lint <pack.json> | tradingview-send | joint <pack.json> <inputs.json> | margin <pack.json> <recording.json> | basket <pack.json> <recording.json> | grid <pack.json> <recording.json> | backtest <pack.json> [--venue kraken|coinbase] [--data csv] [--json] | data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF | arm <pack.json> --venue kraken|coinbase --mode paper|live [--paper-balance USD] | disarm --venue NAME --pair PAIR | stop --venue NAME --pair PAIR --price N | tick [--venue NAME] [--offline-candles csv] | status [--venue NAME] | journal --tail N | service install|uninstall|status [--dry-run] [--root PATH] | backup create --out PATH | backup restore --from PATH | doctor [--json] | workstation|ui [--port N] [--dist PATH] [--open] | community list | community install <id> | telemetry enable | telemetry disable | telemetry show | mcp",
         file=sys.stderr,
     )
     return 2
@@ -2605,6 +2608,19 @@ def main(argv):
             )
             return 1
         print(json.dumps(result, separators=(",", ":")))
+        return 0
+    if argv[1] == "joint":
+        from krellbot.application.joint_paper import from_files
+        from krellbot.research.holdout_locks import HoldoutLockRefusal
+
+        if len(argv) != 4:
+            return usage()
+        try:
+            result = from_files(kb_paths.home(), Path(argv[2]), Path(argv[3]))
+        except (ValueError, TypeError, ArithmeticError, RecursionError, OSError, HoldoutLockRefusal):
+            print("Joint replay refused. Check pack, data, clocks and holdout locks.", file=sys.stderr)
+            return 1
+        print(json.dumps(result, sort_keys=True, allow_nan=False))
         return 0
     if argv[1] == "uninstall":
         # Thin honesty pointer only — before migrate, and never a product
