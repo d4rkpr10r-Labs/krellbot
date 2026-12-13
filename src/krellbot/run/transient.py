@@ -20,7 +20,7 @@ def _persistent(home: Path, venue: str) -> bool:
 
 
 def remember(home: Path, engine: object, record: config.ArmedPack) -> None:
-    if record.mode != "paper" or isinstance(engine, PaperVenue) or _persistent(home, record.venue):
+    if record.mode != "paper" or isinstance(engine, PaperVenue):
         return
     key = id(engine), home.resolve(), record.venue, record.pair
 
@@ -32,6 +32,8 @@ def remember(home: Path, engine: object, record: config.ArmedPack) -> None:
     with _lock:
         if record.owned_qty <= 0:
             _owners.pop(key, None)
+            return
+        if _persistent(home, record.venue):
             return
         try:
             ref = weakref.ref(engine, forget)
@@ -57,7 +59,7 @@ def bound(home: Path, record: config.ArmedPack) -> bool:
 
 
 def for_engine(home: Path, venue: str, engine: object, records: list[config.ArmedPack]) -> list[config.ArmedPack]:
-    if any(a.mode == "live" for a in records) or _persistent(home, venue):
+    if any(a.mode == "live" for a in records):
         return records
     overrides: dict[str, config.ArmedPack] = {}
     with _lock:

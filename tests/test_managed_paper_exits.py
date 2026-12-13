@@ -122,3 +122,19 @@ def test_separate_in_memory_paper_engines_keep_their_own_exits(home):
     assert first.calls.count("exit") == 1
     assert second.held() > 0
     assert config.load_config(home).armed[0].pack_id == "two"
+
+
+def test_in_memory_exit_survives_an_independent_wallet_appearing(home):
+    from krellbot.run import disarm_pack
+    from tests import test_entitlement_disclosure_matches_gate as sim
+
+    engine = sim._Venue()
+    sim._arm(home, sim._write_pack(home, "own", "separate"))
+    assert sim._tick(home, engine, sim.ENTRY_BARS) == 0
+    assert engine.held() > 0
+    assert disarm_pack(home=home, venue="kraken", pair=sim.PAIR) == 0
+    wallet = home / "run" / "paper-kraken.json"
+    wallet.write_bytes(b"{}")
+    assert sim._tick(home, engine, sim.EXIT_BARS) == 0
+    assert engine.held() == 0
+    assert wallet.read_bytes() == b"{}"
