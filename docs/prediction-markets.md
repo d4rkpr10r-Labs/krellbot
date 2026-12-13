@@ -208,3 +208,10 @@ Open **Markets → Compare two venues** and try the synthetic example. You can a
 Select a candidate, compare the verbatim rules, sources and cutoffs and inspect each indicative cost. Confirm only after checking both sets of terms, then **Approve exact terms** to make that decision locally. A mismatch or unknown field blocks approval. Rejection suppresses this exact pair and revokes any previous decision. Rejection does not change any order.
 
 Select the Kalshi side and enter the number of contracts per leg. **Simulate pair** computes independent recorded fills. The synthetic five-contract example has three matched and two unmatched on Polymarket. Changing size or direction clears the previous result. The study does not fund either side or imply that two prices were executable together.
+
+Kalshi fee terms must cover the comparison time as well as the capture.
+A waiver can expire or a known fee change can take effect while a book
+is still fresh. At that instant the ask may remain visible, but the fee
+and cost are unknown. The simulated Kalshi leg remains unfilled and any
+other fill stays unmatched. Supply a new fee observation before trying
+a later comparison. The settlement review remains separate.

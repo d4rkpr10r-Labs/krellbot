@@ -6,7 +6,7 @@ import re
 from decimal import Context, Decimal, localcontext
 
 from krellbot.application.markets import _MARKET_IDS
-from krellbot.application.paired_simulation import _text
+from krellbot.application.paired_simulation import _current_fees, _text
 from krellbot.application.rule_mapping import FIELDS, VENUES, RuleReview, _known
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
 from krellbot.execution.event_contracts import estimate_buy_cost
@@ -48,7 +48,7 @@ def _tokens(title):
     return words, numbers
 
 
-def _quote(frame, provider, side):
+def _quote(frame, provider, side, at):
     book = frame.book
     asks, bids = book[side + "_asks"], book[side + "_bids"]
     if not asks:
@@ -65,7 +65,8 @@ def _quote(frame, provider, side):
     size = frame.market.quantity_rule.minimum
     if frame.market.quantity_rule.check(size) is not None:
         return None
-    cost = estimate_buy_cost(frame.fees, ask, size) if frame.fees is not None else None
+    fees = _current_fees(frame, at)
+    cost = estimate_buy_cost(fees, ask, size) if fees is not None else None
     return {
         "ask": _text(ask),
         "size": _text(size),
@@ -99,7 +100,7 @@ def _quotes(provider, terms, raw, at):
         or at - min(market.observed_at_ms, frame.book["observed_at_ms"]) > MAX_AGE_MS
     ):
         return None
-    return {side: _quote(frame, provider, side) for side in ("yes", "no")}
+    return {side: _quote(frame, provider, side, at) for side in ("yes", "no")}
 
 
 def _index(provider, rows, at):
