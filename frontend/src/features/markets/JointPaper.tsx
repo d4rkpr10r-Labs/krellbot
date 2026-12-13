@@ -70,6 +70,10 @@ function Result({ receipt: r }: { receipt: Receipt }) {
 }
 
 // Preserve the file's original object and duplicate keys for the server's strict JSON reader.
+async function decode(file: File) {
+  return new TextDecoder("utf-8", { fatal: true }).decode(await file.arrayBuffer());
+}
+
 async function request(action: string, body: string) {
   const response = await fetch("/api/v1/prediction-joint/" + action, {
     method: "POST", credentials: "same-origin", redirect: "error", cache: "no-store",
@@ -82,7 +86,7 @@ async function request(action: string, body: string) {
 export function JointPaper() {
   const [pack, setPack] = useState<File>();
   const [review, setReview] = useState<Preview>();
-  const [saved, setSaved] = useState(false);
+  const [saved, setSaved] = useState<"draft" | "validated">();
   const [inputs, setInputs] = useState<File>();
   const [receipt, setReceipt] = useState<Receipt>();
   const [busy, setBusy] = useState(false);
@@ -96,19 +100,19 @@ export function JointPaper() {
     try {
       if (action === "inspect") {
         if (pack.size > 65536) throw new Error();
-        const data = await request(action, '{"pack":' + await pack.text() + '}');
+        const data = await request(action, '{"pack":' + await decode(pack) + '}');
         if (!validPreview(data)) throw new Error();
         setReview(data);
       } else if (review) {
         const revision = review.revision_id;
         const prefix = '{"revision_id":"' + revision + '",';
         if (action === "import") {
-          const reply = await request(action, prefix + '"pack":' + await pack.text() + '}');
-          if (reply.status !== "saved" || reply.revision_id !== revision) throw new Error();
-          setSaved(true);
+          const reply = await request(action, prefix + '"pack":' + await decode(pack) + '}');
+          if (reply.status !== "saved" || reply.revision_id !== revision || !["draft","validated"].includes(reply.state)) throw new Error();
+          setSaved(reply.state);
         } else if (saved && inputs) {
           if (inputs.size > 64 * 1024 * 1024) throw new Error();
-          const result = await request(action, prefix + '"inputs":' + await inputs.text() + '}');
+          const result = await request(action, prefix + '"inputs":' + await decode(inputs) + '}');
           if (!validReceipt(result, revision)) throw new Error();
           setReceipt(result);
         }
@@ -126,7 +130,7 @@ export function JointPaper() {
       <p>Review a version 3 pack and test one event decision against recorded BTC prices.
         This isolated simulation never arms a strategy. The fixed spot model is uncalibrated.</p>
       <label>Joint pack JSON<input type="file" accept=".json" disabled={busy} onChange={e=>{
-        setPack(e.currentTarget.files?.[0]); setReview(undefined); setSaved(false);
+        setPack(e.currentTarget.files?.[0]); setReview(undefined); setSaved(undefined);
         setInputs(undefined); setReceipt(undefined); setError("");
       }} /></label>
       {!review ? <button type="button" disabled={busy || !pack} onClick={()=>void run("inspect")}>Inspect joint pack</button>
@@ -141,7 +145,7 @@ export function JointPaper() {
           <p>Pack SHA-256 · {review.revision_id}</p>
           {!saved ? <button type="button" disabled={busy} onClick={()=>void run("import")}>Save as draft</button>
             : <>
-              <p role="status">Saved locally as a draft. Supply the matching spot history and event recording together, up to 64 MiB.</p>
+              <p role="status">{saved === "draft" ? "Saved locally as a draft." : "This revision was already validated and stays unarmed."} Supply the matching spot history and event recording together, up to 64 MiB.</p>
               <label>Spot and event inputs JSON<input type="file" accept=".json" disabled={busy} onChange={e=>{
                 setInputs(e.currentTarget.files?.[0]); setReceipt(undefined); setError("");
               }} /></label>

@@ -16,7 +16,7 @@ const skipped = {
   study_sha256:hash, contract_sha256:hash, probability_yes:null, paper:{skip:"no_available_close", sequence:[]},
 };
 function change(label:string, text:string) {
-  fireEvent.change(screen.getByLabelText(label), {target:{files:[{size:text.length,text:async()=>text}]}});
+  fireEvent.change(screen.getByLabelText(label), {target:{files:[{size:text.length,arrayBuffer:async()=>new TextEncoder().encode(text).buffer}]}});
 }
 function setup(receipt:unknown=skipped) {
   const calls:string[]=[];
@@ -30,7 +30,7 @@ function setup(receipt:unknown=skipped) {
       return Response.json(preview);
     }
     expect(JSON.parse(payload).revision_id).toBe(hash);
-    if (path.endsWith("/import")) return Response.json({status:"saved", revision_id:hash});
+    if (path.endsWith("/import")) return Response.json({status:"saved", revision_id:hash, state:"draft"});
     return Response.json(receipt);
   }));
   render(<JointPaper />);
@@ -69,3 +69,15 @@ it.each([{...skipped,pack_sha256:"c".repeat(64)}, {...skipped,paper:{skip:null, 
     expect(screen.queryByText(/no available close/i)).toBeNull();
   },
 );
+
+it("rejects invalid UTF-8 before sending an altered reference to inspection", async () => {
+  const fetch = vi.fn();
+  vi.stubGlobal("fetch", fetch);
+  render(<JointPaper />);
+  fireEvent.click(screen.getByText("Joint BTC paper experiment"));
+  const file = {size:1, text:async()=>"�", arrayBuffer:async()=>new Uint8Array([255]).buffer};
+  fireEvent.change(screen.getByLabelText("Joint pack JSON"),{target:{files:[file]}});
+  fireEvent.click(screen.getByText("Inspect joint pack"));
+  await screen.findByRole("alert");
+  expect(fetch).not.toHaveBeenCalled();
+});
