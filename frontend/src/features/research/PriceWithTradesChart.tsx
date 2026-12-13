@@ -1,3 +1,4 @@
+import { envelopeIndices } from "./historyEnvelope";
 import { useMemo, useState, type JSX, type MouseEvent } from "react";
 import type { FillLeg } from "./client";
 import { axisDecimals, formatTick } from "../../components/format/decimalFormat";
@@ -133,16 +134,11 @@ export function readPriceSeries(
 export function readTradeMarkers(
   receipt: Record<string, unknown>,
   trace: Array<Record<string, unknown>>,
+  series: PricePoint[] | null = readPriceSeries(trace),
 ): TradeMarker[] {
-  const series = readPriceSeries(trace);
   if (series === null) {
     return [];
   }
-  const byTs = new Map<number, PricePoint>();
-  for (const point of series) {
-    if (!point.indexOnly) byTs.set(point.barTs, point);
-  }
-
   const markers: TradeMarker[] = [];
   const seen = new Set<string>();
 
@@ -175,7 +171,11 @@ export function readTradeMarkers(
   }
 
   const trades = receipt.trades;
-  if (Array.isArray(trades)) {
+  if (Array.isArray(trades) && trades.length) {
+    const byTs = new Map<number, PricePoint>();
+    for (const point of series) {
+      if (!point.indexOnly) byTs.set(point.barTs, point);
+    }
     for (const raw of trades) {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
         continue;
@@ -324,6 +324,12 @@ export function PriceWithTradesChart({
         </p>
       ) : (
         <>
+          {shown.length > (CHART_WIDTH - PAD_LEFT - PAD_RIGHT) * 4 && (
+            <p className="kbot-research__price-trades-source">
+              Dense line shows the first, highest, lowest and last prices in each column.
+              Zoom in for individual closes. All signals remain available.
+            </p>
+          )}
           <div className="kbot-research__zoom">
             <label>Start bar
               <input type="range" min={0} max={endIndex} value={startIndex}
@@ -402,8 +408,8 @@ function PriceWithTradesSvg({
   const yAt = (value: number): number =>
     PAD_TOP + ((max - value) / range) * plotHeight;
 
-  const points = series
-    .map((point) => `${xAt(point.index).toFixed(2)},${yAt(point.close).toFixed(2)}`)
+  const points = envelopeIndices(series.length, plotWidth, index => series[index].close)
+    .map(index => `${xAt(series[index].index).toFixed(2)},${yAt(series[index].close).toFixed(2)}`)
     .join(" ");
 
   const yTicks = [max, (max + min) / 2, min];
@@ -487,9 +493,10 @@ function PriceWithTradesSvg({
           if (filled) return `M ${x - 4} ${y - 4} h 8 v 8 h -8 Z`;
           if (shared) return `M ${x} ${y - 11} l 10 11 -10 11 -10 -11 Z`;
           if (!signal) return `M ${x} ${y - 6} l 5 6 -5 6 -5 -6 Z`;
+          // Relative edges preserve the triangle at its original tip.
           return isBuy
-            ? `M ${x.toFixed(2)} ${(y - 6).toFixed(2)} L ${(x + 5).toFixed(2)} ${(y + 4).toFixed(2)} L ${(x - 5).toFixed(2)} ${(y + 4).toFixed(2)} Z`
-            : `M ${x.toFixed(2)} ${(y + 6).toFixed(2)} L ${(x + 5).toFixed(2)} ${(y - 4).toFixed(2)} L ${(x - 5).toFixed(2)} ${(y - 4).toFixed(2)} Z`;
+            ? `M ${x.toFixed(2)} ${(y - 6).toFixed(2)} l5 10h-10Z`
+            : `M ${x.toFixed(2)} ${(y + 6).toFixed(2)} l5 -10h-10Z`;
         }).join(" ");
         return (
           <path
@@ -509,6 +516,8 @@ function PriceWithTradesSvg({
                 open(marker);
               }
             }}
+            data-dense={markers.length > CHART_WIDTH ? "true" : undefined}
+            shapeRendering={markers.length > CHART_WIDTH ? "crispEdges" : "auto"}
             data-side={marker.side}
             data-shared={shared || (filled && marker.leg.is_stop) ? "true" : undefined}
             data-bar-ts={batch.map(point => point.barTs).join(" ")}
