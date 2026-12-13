@@ -39,7 +39,7 @@
 | ID | Title | Depends | Status | Evidence |
 | --- | --- | --- | --- | --- |
 | F-01 | n+1 control files | none | In review | [Acceptance](PLAN.md#L197) · [#896](https://github.com/d4rkpr10r-Labs/krellbot/pull/896) |
-| F-02 | Benchmark harness | none | In review | [Acceptance](PLAN.md#L198) · [#900](https://github.com/d4rkpr10r-Labs/krellbot/pull/900) |
+| F-02 | Benchmark harness | none | In review | [Acceptance](PLAN.md#L198) · [#900](https://github.com/d4rkpr10r-Labs/krellbot/pull/900) · [F-02a #933](https://github.com/d4rkpr10r-Labs/krellbot/pull/933) |
 | F-03 | Runs-sheet regression fixtures | none | In review | [Acceptance](PLAN.md#L199) · [#899](https://github.com/d4rkpr10r-Labs/krellbot/pull/899) |
 | F-04 | PR template and status script | F-01 | Draft | [Acceptance](PLAN.md#L200) · [#903](https://github.com/d4rkpr10r-Labs/krellbot/pull/903) |
 | R-01 | Authoritative freeze gate | F-01 | In review | [Acceptance](PLAN.md#L201) · [#897](https://github.com/d4rkpr10r-Labs/krellbot/pull/897) |
@@ -54,7 +54,7 @@
 | E-05 | Kalshi fee revalidation | none | In review | [Acceptance](PLAN.md#L210) · [#901](https://github.com/d4rkpr10r-Labs/krellbot/pull/901) |
 | X-04 | Complete projections | none | In review | [Acceptance](PLAN.md#L211) · [#905](https://github.com/d4rkpr10r-Labs/krellbot/pull/905) |
 | T-01 | Pack v1.1 schema | F-01 | In review | [Acceptance](PLAN.md#L212) · [#909](https://github.com/d4rkpr10r-Labs/krellbot/pull/909) |
-| M-02 | Fill-model registry | F-01 | Draft | [Acceptance](PLAN.md#L213) · [#912](https://github.com/d4rkpr10r-Labs/krellbot/pull/912) |
+| M-02 | Fill-model registry | F-01 | In review | [Acceptance](PLAN.md#L213) · [#912](https://github.com/d4rkpr10r-Labs/krellbot/pull/912) |
 | D-01 | Cross-page market search | none | Draft | [Acceptance](PLAN.md#L214) · [#908](https://github.com/d4rkpr10r-Labs/krellbot/pull/908) |
 | O-01 | Outbound notifications | none | In review | [Acceptance](PLAN.md#L215) · [#902](https://github.com/d4rkpr10r-Labs/krellbot/pull/902) |
 | P-01 | Stage instrumentation | F-02 | In review | [Acceptance](PLAN.md#L216) · [#906](https://github.com/d4rkpr10r-Labs/krellbot/pull/906) |
@@ -66,7 +66,7 @@
 | V-01 | Full-interval divergence | F-01 | Draft | [Acceptance](PLAN.md#L222) · [#916](https://github.com/d4rkpr10r-Labs/krellbot/pull/916) |
 | V-02 | Attribution categories | V-01 | Draft | [Acceptance](PLAN.md#L223) · [#919](https://github.com/d4rkpr10r-Labs/krellbot/pull/919) |
 | V-03 | Evidence on future ticks | V-02 | Draft | [Acceptance](PLAN.md#L224) · [#923](https://github.com/d4rkpr10r-Labs/krellbot/pull/923) |
-| V-04 | Run → Why different? | V-02 | Open | [Acceptance](PLAN.md#L225) |
+| V-04 | Run → Why different? | V-02 | Draft | [Acceptance](PLAN.md#L225) · [#931](https://github.com/d4rkpr10r-Labs/krellbot/pull/931) |
 | V-05 | Decision markers | V-02 | Open | [Acceptance](PLAN.md#L226) |
 | V-06 | Rerun the other rule | V-04, M-06 | Open | [Acceptance](PLAN.md#L227) |
 | V-07 | Synchronized modes | V-05 | Open | [Acceptance](PLAN.md#L228) |
@@ -91,7 +91,7 @@
 
 | ID | Title | Depends | Status | Evidence |
 | --- | --- | --- | --- | --- |
-| D-02 | Saved watchlists | D-01 | Open | [Acceptance](PLAN.md#L250) |
+| D-02 | Saved watchlists | D-01 | Draft | [Acceptance](PLAN.md#L250) · [#930](https://github.com/d4rkpr10r-Labs/krellbot/pull/930) |
 | D-03 | Observation capture service | D-02, R-02, C-01, E-01 | Open | [Acceptance](PLAN.md#L251) |
 | D-04 | Budgeted scheduler | D-03 | Open | [Acceptance](PLAN.md#L252) |
 | D-05 | Fault injection | D-04 | Open | [Acceptance](PLAN.md#L253) |
@@ -114,7 +114,7 @@
 | R-10 | Risk dashboard | R-07, R-08, R-09 | Open | [Acceptance](PLAN.md#L270) |
 | M-01 | Spot book recorder | D-03 | Open | [Acceptance](PLAN.md#L271) |
 | M-03 | Depth-constrained fills | M-01, M-02 | Open | [Acceptance](PLAN.md#L272) |
-| M-05 | Intrabar detail | M-02 | Open | [Acceptance](PLAN.md#L273) |
+| M-05 | Intrabar detail | M-02 | Draft | [Acceptance](PLAN.md#L273) · [#932](https://github.com/d4rkpr10r-Labs/krellbot/pull/932) |
 | M-07 | Spot queue and liquidity consumption | M-03 | Open | [Acceptance](PLAN.md#L274) |
 | P-02 | Profile and fix | P-01 | Draft | [Acceptance](PLAN.md#L275) · [#927](https://github.com/d4rkpr10r-Labs/krellbot/pull/927) |
 | P-03 | Correctness fingerprint | P-01 | Draft | [Acceptance](PLAN.md#L276) · [#928](https://github.com/d4rkpr10r-Labs/krellbot/pull/928) |
