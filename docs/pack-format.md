@@ -574,6 +574,15 @@ In Guided Run, the additional Coinbase pairs keep the optional manual price
 history load alongside scheduled prices. Changing markets stops following
 that request. Return to the original market to check the same pending job.
 
+### Check a file before importing
+
+Give each field one value per object. For example, use one maximum loss
+in a risk section. Separate orders can each name their own price.
+The Strategies editor and Markets reject JSON that repeats a field,
+including escaped spellings of the same name. Correct the original file
+before selecting it again. Opening a file never starts a paper run.
+See [ADR 0720](adr/0720-unambiguous-pack-input.md).
+
 ### Choosing the right workflow and sharing a revision
 
 | Validated document | Where to use it |
@@ -595,3 +604,15 @@ recipient reviews the bundle before importing new revisions as drafts. The
 recipient's existing validation is preserved for identical bytes. Imported
 receipts stay separate from local evidence. Validate and reproduce with local
 inputs before using any result. See [ADR 1010](adr/1010-pack-export-and-routing.md).
+
+If a saved revision disappears from the library, check its original file
+and matching metadata. A changed or incomplete pair cannot be validated,
+reused as an existing import or scored under the previous ID. A damaged
+sibling also blocks exporting the whole strategy. Restore both original
+files or save your changes as a fresh draft. A paper run started from a
+revision uses a snapshot of the approved bytes. Editing the draft later
+cannot change that run. See [ADR 0719](adr/0719-draft-identity-on-use.md).
+
+Krell may still show a paper confirmation card for a revision whose file
+changed after validation. Confirming that card cannot start a run. Save
+and validate the intended strategy as a new revision.

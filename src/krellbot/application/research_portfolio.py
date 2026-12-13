@@ -493,20 +493,16 @@ def _identify(home: Path, number: int, entry: dict, order: list[dict]) -> dict:
     ``order[number - 1]`` is kept up to date with what resolved, so a refusal lists it.
     """
 
-    from krellbot.application.research import ResearchService
     from krellbot.application.strategy import RevisionNotFound, StrategyDraftService
     from krellbot.data import TF_MS
     from krellbot.pack import lint as pack_lint
     from krellbot.strategy_ir.v1 import strip_editor
 
     try:
-        path = StrategyDraftService(home=home).revision_path(entry["revision_id"])
+        _, pack = StrategyDraftService(home=home).research_snapshot(entry["revision_id"])
     except (RevisionNotFound, OSError):
         # A draft store that cannot be walked holds no revision this run can read.
         raise _pack_refused(CODE_REVISION_NOT_FOUND, number, order) from None
-    pack = ResearchService(home=home).load_pack(path)
-    if pack is None:
-        raise _pack_refused("missing_pack", number, order)
     if pack_lint.is_legacy(pack):
         raise _pack_refused("legacy_pack_not_runnable", number, order)
     try:
