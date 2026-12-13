@@ -88,6 +88,16 @@ open between them, order stays unknown. The local check retains no CSV,
 changes no fills and treats your input as unverified. Keep the pasted
 text and inspection hash to repeat the check.
 
+### Preview a spot book
+
+In **Paper runs**, open **Spot order books**, select Kraken or Coinbase,
+and enter the exchange pair such as `XXBTZUSD` or `ETH-USD`. **Read public
+book** contacts only that exchange's public service. The preview lists
+up to 50 bid and ask prices with their reported quantities. Its time is
+when the workstation observed the snapshot. Coinbase also supplies a
+sequence number. Kraken's sequence stays unknown. A failed or unusable
+response clears the preview. These sizes can change between snapshots.
+
 ### Workstation model receipts
 
 New research results show **Next open v1**, the timeframe, pricing rule
