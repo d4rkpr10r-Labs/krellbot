@@ -142,7 +142,8 @@ evidence again when the trial starts.
 See [ADR 1161](adr/1161-discovery-evidence-age.md).
 Review the ordered decisions, fees and cash beside the decision digest.
 The result tests the engine on recorded books. It is not a forecast or
-market performance. If the evidence changed or expired, read the feed
+market performance. The local forecast holdout is checked before scoring and before returning the result.
+If the evidence changed, expired or became withheld, read the feed
 again. For a row from a scan, scan the group again.
 
 The page refuses a reply that names other contracts, another window or

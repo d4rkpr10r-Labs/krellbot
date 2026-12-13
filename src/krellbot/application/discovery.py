@@ -328,7 +328,13 @@ def trial(home, now, body):
             "as_of_ms": start,
             "expires_at_ms": start + 3600000,
         }
-        report = replay.replay(tape, strategy, recording_sha256=body["evidence_sha256"])
+        try:
+            report = replay.replay(tape, strategy, home=home, recording_sha256=body["evidence_sha256"])
+            # A freeze can be recorded while a trial scores. Check again before releasing its result.
+            events = {row["market"].get("event_ticker") for row in tape["observations"]}
+            watch_recording.refuse_withheld(home, key, events)
+        except watch_recording.Refused:
+            raise ValueError("evidence_changed") from None
     return {"version": 1, "strategy": strategy, "report": report}
 
 
