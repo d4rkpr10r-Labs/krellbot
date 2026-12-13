@@ -11,7 +11,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from krellbot import paths
-from krellbot.application.capture import CaptureService
+from krellbot.application.capture import CaptureService, observation_age
 from krellbot.application.markets import PROVIDERS, _provider, prediction_offline
 from krellbot.application.prediction_runs import PredictionRuns, _RunBusy
 from krellbot.predictions.public_http import PredictionReadError, PublicPredictionTransport
@@ -27,6 +27,7 @@ class RequestWindow:
         if provider not in PROVIDERS or type(limit) is not int or not 1 <= limit <= 100:
             raise ValueError("Invalid provider or read budget.")
         self.path = Path(home) / "run" / f"observation-requests-{provider}.json"
+        self.backoff = self.path.with_name(f"observation-backoff-{provider}.json")
         self.home, self.provider, self.limit = home, provider, limit
         self.transport, self.clock = transport, clock_ms
 
@@ -39,26 +40,51 @@ class RequestWindow:
             raise ValueError("Unreadable provider request budget.")
         return [t for t in times if t > now - 1000]
 
+    def _pause(self):
+        try:
+            data = json.loads(self.backoff.read_bytes())
+        except FileNotFoundError:
+            return 0, 0
+        if not isinstance(data, list) or len(data) != 2 or not all(type(t) is int and t >= 0 for t in data):
+            raise ValueError("Unreadable provider retry state.")
+        return data
+
     def remaining(self):
-        return max(0, self.limit - len(self._recent(self.clock())))
+        now = self.clock()
+        if self._pause()[1] > now:
+            return 0
+        return max(0, self.limit - len(self._recent(now)))
 
     def _reserve(self):
         with TickLock(self.home, "observation-requests-" + self.provider) as locked:
             now = self.clock()
             stamps = self._recent(now)
+            if self._pause()[1] > now:
+                raise PredictionReadError(429, "provider_backoff", "Provider retry budget is on hold.")
             if not locked or len(stamps) >= self.limit:
                 raise PredictionReadError(
                     429, "local_read_budget", "Local provider read budget exhausted.", retry_after=1
                 )
             paths.atomic_write(self.path, json.dumps([*stamps, now]).encode())
 
-    def get_json(self, url):
+    def _read(self, method, url):
         self._reserve()
-        return self.transport.get_json(url)
+        try:
+            data = method(url)
+        except (PredictionReadError, OSError) as exc:
+            count, _ = self._pause()
+            retry = exc.retry_after if isinstance(exc, PredictionReadError) else None
+            delay = max(2 ** min(count, 6), retry or 0)
+            paths.atomic_write(self.backoff, json.dumps([count + 1, self.clock() + delay * 1000]).encode())
+            raise
+        self.backoff.unlink(missing_ok=True)
+        return data
+
+    def get_json(self, url):
+        return self._read(self.transport.get_json, url)
 
     def get_json_with_metadata(self, url):
-        self._reserve()
-        return self.transport.get_json_with_metadata(url)
+        return self._read(self.transport.get_json_with_metadata, url)
 
 
 class ObservationScheduler:
@@ -119,6 +145,7 @@ class ObservationScheduler:
             available = {p: min(n, self.windows[p].remaining()) for p, n in captures.items()}
             service = CaptureService(self.home, reader=self._capture, clock_ms=self.clock)
             report["capture"] = service.run_once(available)
+            report["age"] = observation_age(self.home, service.store, self.clock())
             if self.spot is not None and spot_budgets:
                 report["spot"] = self.spot.run_once(spot_budgets)
             return report

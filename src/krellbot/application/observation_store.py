@@ -83,6 +83,15 @@ class ObservationStore:
         with closing(self._connect()) as conn:
             return {key: dict(row) for key in keys if (row := self._last(conn, *key))}
 
+    def latest_samples(self, keys):
+        with closing(self._connect()) as conn:
+            for key in keys:
+                row = conn.execute(
+                    "SELECT sample FROM observation_v1 WHERE provider=? AND market_id=? ORDER BY sequence DESC LIMIT 1",
+                    key,
+                ).fetchone()
+                yield key, json.loads(row[0]) if row and row[0] else None
+
     def history(self, provider, market_id):
         with closing(self._connect()) as conn:
             rows = conn.execute(
