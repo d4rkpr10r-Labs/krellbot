@@ -16,7 +16,9 @@ sized at execution. No cash is reserved in advance. One pending instruction
 holds additional scheduled exposure. Keep its original timestamp across
 restarts. Expire a dated instruction after its final eligible bar. A stop,
 exit, paused or frozen tick cancels the remaining instruction. No missed
-bar is re-created.
+bar is re-created. Retain the freeze and local hold generations at bid
+creation. A changed or absent generation cancels the instruction even
+after release. The outbox still checks for a racing freeze before purchase.
 
 **Consequences** Bar data has unknown executable size. Immediate-or-cancel
 and fill-or-kill have the same all-or-none behavior. The holding clock

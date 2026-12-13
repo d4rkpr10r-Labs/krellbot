@@ -1320,6 +1320,8 @@ def tick(
                         if rules is not None
                         else None,
                         target.stop_price if target.long else kb_evaluate.stop_price(pack, candles),
+                        freeze_generation=initial_freeze.generation,
+                        hold_generation=getattr(armed, "hold_generation", 0),
                     )
                 if ensure_stop_entry:
                     order.stop_coid = ensure_stop_entry
@@ -1477,6 +1479,8 @@ def tick(
                                         owned = Decimal(str(dedup_fill.qty))
                                         entry_qty = Decimal(str(dedup_fill.qty))
                             except live_gate.EntryFrozen:
+                                if order is not None:
+                                    order.reason = "frozen"
                                 kill_engaged = entries_suppressed = True
                                 entry_coid_for_signal = ""
                             except StoreError as exc:

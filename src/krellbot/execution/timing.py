@@ -35,7 +35,17 @@ class Timing:
             details["limit"] = {**self.limit, "state": state}
         return details
 
-    def evaluate(self, order, row, target: Target, modeled: Decimal | None, stop: Decimal | None) -> Target:
+    def evaluate(
+        self,
+        order,
+        row,
+        target: Target,
+        modeled: Decimal | None,
+        stop: Decimal | None,
+        *,
+        freeze_generation: int,
+        hold_generation: int,
+    ) -> Target:
         """A time exit preempts all new exposure. An exit or safety hold cancels an open bid."""
         self.signal = target.reason
         if target.reason == "exit" or order.reason == "already_processed":
@@ -50,13 +60,23 @@ class Timing:
         if row["order_type"] != "limit" or not (self.limit or order.ready):
             return target
         if not self.limit:
-            self.limit = {"placed_ms": self.bar_ms, "price": row["limit_price"], "duration": row["time_in_force"]}
+            self.limit = {
+                "placed_ms": self.bar_ms,
+                "price": row["limit_price"],
+                "duration": row["time_in_force"],
+                "freeze_generation": freeze_generation,
+                "hold_generation": hold_generation,
+            }
         placed = self.limit["placed_ms"]
         tif = row["time_in_force"]
         deadline = placed + self.step * int(row.get("timeout_bars", 0)) if tif == "gtd" else None
         self.limit["expires_ms"] = deadline
         if self.blocked and self.blocked != "flat":
             order.reason = self.blocked
+        elif self.limit.get("freeze_generation") != freeze_generation:
+            order.reason = "freeze_changed"
+        elif self.limit.get("hold_generation") != hold_generation:
+            order.reason = "pause_changed"
         elif order.budget <= 0:
             order.reason = "cap_reached"
         elif self.limit["price"] != row["limit_price"] or placed > self.bar_ms:
