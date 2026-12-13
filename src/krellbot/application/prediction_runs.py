@@ -12,7 +12,7 @@ from dataclasses import asdict
 from decimal import Decimal
 from pathlib import Path
 
-from krellbot.application import global_loss, live_gate
+from krellbot.application import global_loss, live_gate, prediction_identity
 from krellbot.domain.event_contract import (
     LOCAL_PAPER,
     PRODUCTION,
@@ -108,6 +108,9 @@ def _book(provider, run, now, trace=None, *, holding_at=None):
     yes = native("yes")
     if trace is not None:
         observe_book(trace, raw, native_ids)
+        if "native_sha256" in run and trace["native_sha256"] != run["native_sha256"]:
+            run.pop("signal", None)
+            raise ValueError("market_identity_mismatch")
         if combined:
             trace["books"][-1]["source"] = "market-snapshot-v1"
     return (OutcomeBooks(yes, native("no")) if run["provider"] == "polymarket" else yes), stamp
@@ -315,6 +318,16 @@ class PredictionRuns:
         if not 0 <= self.now() - market.observed_at_ms <= MAX_AGE_MS:
             raise ValueError("stale_market")
         observe_market(trace, market, native_ids)
+        if run["provider"] == "polymarket" and not prediction_identity.bind(
+            ledger.store, run, trace["native_sha256"], self._save
+        ):
+            # Never settle a different condition, reuse its price, or let it
+            # complete a retained decision. Only invalidate this owner's mark.
+            run.pop("signal", None)
+            for held in ledger.snapshot(owner)["positions"]:
+                if Decimal(held["quantity"]):
+                    _store_bid(self.home, run, held["leg"], None, self.now())
+            raise ValueError("market_identity_mismatch")
         position = ledger.observe(market, owner=owner)
         if position["status"] != "no_position":
             status = position["status"]
