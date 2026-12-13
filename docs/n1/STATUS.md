@@ -4,7 +4,7 @@
 
 ## Pull requests
 
-201 PRs opened · 0 merged · 189 in review · 12 drafts.
+212 PRs opened · 0 merged · 189 in review · 23 drafts.
 
 107 in flight across 107 plan items. Landing alone does not establish acceptance.
 
@@ -213,6 +213,17 @@
 | T-10g | [#1095](https://github.com/d4rkpr10r-Labs/krellbot/pull/1095) | Draft |
 | C-08b | [#1096](https://github.com/d4rkpr10r-Labs/krellbot/pull/1096) | Draft |
 | T-10h | [#1097](https://github.com/d4rkpr10r-Labs/krellbot/pull/1097) | Draft |
+| C-08d | [#1098](https://github.com/d4rkpr10r-Labs/krellbot/pull/1098) | Draft |
+| C-08c | [#1099](https://github.com/d4rkpr10r-Labs/krellbot/pull/1099) | Draft |
+| D-06d | [#1100](https://github.com/d4rkpr10r-Labs/krellbot/pull/1100) | Draft |
+| P-06a | [#1101](https://github.com/d4rkpr10r-Labs/krellbot/pull/1101) | Draft |
+| T-10i | [#1102](https://github.com/d4rkpr10r-Labs/krellbot/pull/1102) | Draft |
+| C-05a | [#1103](https://github.com/d4rkpr10r-Labs/krellbot/pull/1103) | Draft |
+| E-07d | [#1104](https://github.com/d4rkpr10r-Labs/krellbot/pull/1104) | Draft |
+| D-06e | [#1105](https://github.com/d4rkpr10r-Labs/krellbot/pull/1105) | Draft |
+| C-05b | [#1106](https://github.com/d4rkpr10r-Labs/krellbot/pull/1106) | Draft |
+| R-05a | [#1107](https://github.com/d4rkpr10r-Labs/krellbot/pull/1107) | Draft |
+| C-05c | [#1108](https://github.com/d4rkpr10r-Labs/krellbot/pull/1108) | Draft |
 
 ## Appendix A
 
@@ -229,7 +240,7 @@
 | Risk and portfolio | in progress |
 | Forecast validity | in progress |
 | Access to both markets | in progress |
-| Funded operations | met with evidence · [main and 201 open heads](PAPER_BOUNDARY.md) |
+| Funded operations | met with evidence · [main and 212 open heads](PAPER_BOUNDARY.md) |
 | Speed | in progress |
 
 ## Decision records
@@ -403,15 +414,26 @@
 - [0623-manual-health](https://github.com/d4rkpr10r-Labs/krellbot/blob/252da9e5afe040cd69fed84f0f1d908bd7cb2276/docs/adr/0623-manual-health.md) · #1085
 - [0913-forecast-contract-evidence](https://github.com/d4rkpr10r-Labs/krellbot/blob/f9a5a9ba385ae899383f4270b8bc2a44bb2fffa5/docs/adr/0913-forecast-contract-evidence.md) · #1086
 - [0914-settlement-clock](https://github.com/d4rkpr10r-Labs/krellbot/blob/fd327b5dd0a86f034d99d1582f9515f7962f5e73/docs/adr/0914-settlement-clock.md) · #1088
-- [0719-draft-identity-on-use](https://github.com/d4rkpr10r-Labs/krellbot/blob/e5d24a5a281d134a2aaba9729af13b7149c8bf06/docs/adr/0719-draft-identity-on-use.md) · #1089
+- [0719-draft-identity-on-use](https://github.com/d4rkpr10r-Labs/krellbot/blob/ebaf927eee2094bb0b7267bee7b13bac3a4a717a/docs/adr/0719-draft-identity-on-use.md) · #1089
 - [0822-event-replay-holdouts](https://github.com/d4rkpr10r-Labs/krellbot/blob/1edc2a337cb58f5061d06022d7cd5d6125298aea/docs/adr/0822-event-replay-holdouts.md) · #1090
 - [0624-forward-resumption](https://github.com/d4rkpr10r-Labs/krellbot/blob/4eac188c8e55fc7e2943499a6523cfc520cb29a1/docs/adr/0624-forward-resumption.md) · #1091
 - [0823-frozen-study-source](https://github.com/d4rkpr10r-Labs/krellbot/blob/c7db39bc024ccbff5c76d4ce1406b8225828077c/docs/adr/0823-frozen-study-source.md) · #1092
 - [0824-disputed-study-values](https://github.com/d4rkpr10r-Labs/krellbot/blob/2a6f6066ade2971bdf761365956b8cb8efad8e12/docs/adr/0824-disputed-study-values.md) · #1093
 - [0825-discovery-trial-eligibility](https://github.com/d4rkpr10r-Labs/krellbot/blob/d8af6590f932e15cc15fd71bb8b833f421ece170/docs/adr/0825-discovery-trial-eligibility.md) · #1094
-- [1013-paper-plan-examples](https://github.com/d4rkpr10r-Labs/krellbot/blob/03480a4b28d9ae4b57076ae702fa3f4a76fd70bf/docs/adr/1013-paper-plan-examples.md) · #1095
+- [1013-paper-plan-examples](https://github.com/d4rkpr10r-Labs/krellbot/blob/0521fc6a0e5f449a66e7fc48fe889e3c5ebbcabe/docs/adr/1013-paper-plan-examples.md) · #1095
 - [0422-welcome-choices](https://github.com/d4rkpr10r-Labs/krellbot/blob/6b6c6d4936d455cf3ef8418526ded40a4b116168/docs/adr/0422-welcome-choices.md) · #1096
-- [1014-basket-preflight](https://github.com/d4rkpr10r-Labs/krellbot/blob/d9805cf0eebc640f18817b294d0e9f06434e9e71/docs/adr/1014-basket-preflight.md) · #1097
+- [1014-basket-preflight](https://github.com/d4rkpr10r-Labs/krellbot/blob/38feb23979141a5360c2b24e87fe1a516a491280/docs/adr/1014-basket-preflight.md) · #1097
+- [1016-editor-starter-runs](https://github.com/d4rkpr10r-Labs/krellbot/blob/d994dc67279c33c26dad255eb8f4a54a8b4bb729/docs/adr/1016-editor-starter-runs.md) · #1098
+- [1015-pinned-paper-plans](https://github.com/d4rkpr10r-Labs/krellbot/blob/0f2e9690467f7ae2d65a299b514adbfde03368bc/docs/adr/1015-pinned-paper-plans.md) · #1099
+- [0915-browser-observation](https://github.com/d4rkpr10r-Labs/krellbot/blob/3eb96f7f0297b26783a40dfe3bc7d3ef7969e12c/docs/adr/0915-browser-observation.md) · #1100
+- [1114-spot-execution-evidence](https://github.com/d4rkpr10r-Labs/krellbot/blob/8cf0b7eeb3f2fe17a16434a1017b094403e75598/docs/adr/1114-spot-execution-evidence.md) · #1101
+- [0720-unambiguous-pack-input](https://github.com/d4rkpr10r-Labs/krellbot/blob/53d2f25019925437b3cde567fb6df6ccf02c0634/docs/adr/0720-unambiguous-pack-input.md) · #1102
+- [1114-scheduled-plan-review](https://github.com/d4rkpr10r-Labs/krellbot/blob/a0f9c6679f5820a3d8562d2af2738ba85e8a3e46/docs/adr/1114-scheduled-plan-review.md) · #1103
+- [1115-large-replay-evidence](https://github.com/d4rkpr10r-Labs/krellbot/blob/fca74643ddec838e2db98d3bdb2a868d96608bbc/docs/adr/1115-large-replay-evidence.md) · #1104
+- [0916-watch-controls](https://github.com/d4rkpr10r-Labs/krellbot/blob/810ec7ef2888c6ecaf6e12649efde4c7b3ec1e04/docs/adr/0916-watch-controls.md) · #1105
+- [1116-forward-plan-review](https://github.com/d4rkpr10r-Labs/krellbot/blob/fb40eaefd359d4732d98ad29d4d4bfe3294cfd2f/docs/adr/1116-forward-plan-review.md) · #1106
+- [0625-active-paper-exits](https://github.com/d4rkpr10r-Labs/krellbot/blob/2b8177fcd516f82ea8bb941b20174d094bafbbac/docs/adr/0625-active-paper-exits.md) · #1107
+- [1117-ambiguous-review](https://github.com/d4rkpr10r-Labs/krellbot/blob/e25b7c3a90c4518318386372913bb5458b7d5c8c/docs/adr/1117-ambiguous-review.md) · #1108
 
 ## Waiting on Joe
 
@@ -445,6 +467,10 @@ No entries awaiting Joe.
 
 ## Blockers and parallel work
 
+- The combined branch run at 65726879 and job 151214577535 reproduced four older Krell card failures. #1089 restored the display-only refusal when the revision changes. The changed file cannot be confirmed or executed. All 107 focused checks passed and #1102 passed the combined ticket and draft audit.
+- Job 151216706186 rejected independent release wording in the paper example chooser. #1095 corrected the copy and the change was carried into #1097, #1099, #1102, #1103 and their dependent reviews. The original eleven release checks passed. No public gate changes.
+- Windows 3.10 job 151205613019 reached 99% without a failed assertion and was cancelled at the unchanged 35-minute limit. Requeued that job at f9a5a9ba on #1086.
+- The combined tree f74e605b includes the 212 PRs through #1108. The original broad suites remain on 65726879. The newer tree is being checked independently for integration regressions.
 - The combined workstation ff8ea0cb covers all 191 PRs through #1087. It passed 114 Python checks, 48 UI tests across 11 files, all 15 Chromium scenarios, Ruff, format, TypeScript and build. This covers forecast identity, manual health, scheduled decisions, risk, precise exports and the ETH comparison. A full run of the updated 201 heads on 65726879 is in progress. This includes the sealed study, forward recovery, basket and welcome changes. Ruff, formatting, TypeScript and the build passed.
 - The corrected #1080 restart check passed on GitHub. Its separate frontend job exposed a race between status and stop replies in the new test and a first-frame highlight problem already fixed in C-07. The new test now checks the pending and rejected detail states explicitly. On 2c8e7fa9 the original Krell highlight regression failed before inheriting the C-07 fix, then 57 checks and TypeScript passed.
 - The 356e87a3 rehearsal includes 190 PRs through #1086. #1084 exposes scheduled refusals without claiming a synthetic match, #1085 identifies manual accounts in Operations and #1086 checks outcome tokens and market identity before scoring. No files were deleted relative to 19cf7ca. Combined execution checks are pending.
