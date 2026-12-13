@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import time
@@ -88,10 +89,16 @@ def _list_page(client, provider, limit, cursor):
     return body
 
 
-def _search(client, transport, provider, limit, cursor, q, group, closes):
+def _cursor_tag(cursor):
+    return hashlib.sha256(cursor.encode()).hexdigest()[:24]
+
+
+def _search(client, transport, provider, limit, cursor, q, group, closes, prior):
     """Filter validated provider pages locally. Never send search text upstream."""
     q, group = q.strip().casefold(), group.strip().casefold()
     seen = {cursor}
+    history = [prior[i : i + 24] for i in range(0, len(prior), 24)]
+    cycle = False
     matches = {}
     checked = missing_close = 0
     groups = set()
@@ -102,10 +109,14 @@ def _search(client, transport, provider, limit, cursor, q, group, closes):
     for count in range(1, SEARCH_PAGE_CAP + 1):
         # Request only as many additional rows as we can return. A cursor
         # always points beyond a fully examined page, even on broad queries.
+        if cursor is not None:
+            history.append(_cursor_tag(cursor))
         page = _list_page(client, provider, limit - len(matches), cursor)
         cursor = page.get("next_cursor")
         if cursor is not None and cursor in seen:
             raise ValueError("repeated market cursor")
+        if cursor is not None and _cursor_tag(cursor) in history:
+            cycle, cursor = True, None
         seen.add(cursor)
         stamp = page.get("observed_at_ms", as_of)
         if type(stamp) is not int or stamp < 0:
@@ -139,7 +150,9 @@ def _search(client, transport, provider, limit, cursor, q, group, closes):
             "as_of_ms": as_of,
             "contracts_checked": checked,
             "pages_checked": count,
-            "complete": cursor is None and not busy,
+            "complete": cursor is None and not busy and not cycle,
+            "cycle": cycle,
+            "prior": "".join(history[-96:]),
             "groups": sorted(groups),
             "missing_close": missing_close,
         },
@@ -157,6 +170,7 @@ def read_market(
     q: str = "",
     group: str = "",
     closes: str = "",
+    prior: str = "",
     transport=None,
     use_cache: bool = True,
 ) -> dict:
@@ -174,6 +188,13 @@ def read_market(
     if closes and closes not in _CLOSE_WINDOWS:
         raise _invalid("Choose a closing window of 1h, 24h or 7d.")
     searching = bool(q.strip() or group.strip() or closes)
+    if prior and (
+        not searching
+        or not cursor
+        or not re.fullmatch(r"(?:[a-f0-9]{24}){1,96}", prior)
+        or _cursor_tag(cursor) in [prior[i : i + 24] for i in range(0, len(prior), 24)]
+    ):
+        raise _invalid("Invalid search continuation.")
     if searching and (market_id is not None or book):
         raise _invalid("Search is available on contract lists only.")
     offline = prediction_offline()
@@ -187,7 +208,7 @@ def read_market(
     try:
         if market_id is None:
             if searching:
-                body = _search(client, transport, provider, int(limit), cursor, q, group, closes)
+                body = _search(client, transport, provider, int(limit), cursor, q, group, closes, prior)
             else:
                 body = _list_page(client, provider, int(limit), cursor)
         else:

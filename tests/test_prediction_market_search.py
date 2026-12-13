@@ -133,3 +133,17 @@ def test_busy_provider_returns_a_partial_stale_list_and_stops_fetching(app):
     assert status == 200 and len(body["markets"]) == 1 and len(pages.requests) == 1
     assert body["provider_busy"] and body["stale"] and not body["search"]["complete"]
     assert body["observed_at_ms"] == 1000 and body["next_cursor"] == "next"
+
+
+@pytest.mark.parametrize("provider", ["kalshi", "polymarket"])
+def test_continuation_cannot_return_to_an_earlier_search_page(app, provider):
+    pages = Pages(provider, {"A": ([B], "B"), "B": ([C], "A")})
+    app.state.krellbot.prediction_transport = pages
+    headers = session(app)
+    path = BASE + "?" + urlencode({"provider": provider, "limit": 1, "q": "wind"})
+    first = call(app, path + "&cursor=A", headers)[2]
+    assert first["next_cursor"] == "B"
+    second = call(app, path + "&cursor=B&prior=" + first["search"]["prior"], headers)[2]
+    assert second["next_cursor"] is None and second["search"]["cycle"]
+    assert not second["search"]["complete"] and second["markets"][0]["title"] == C[1]
+    assert len(pages.requests) == 2 and all("prior" not in req for req in pages.requests)

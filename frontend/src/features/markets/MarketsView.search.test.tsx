@@ -35,3 +35,33 @@ it.each(["kalshi", "polymarket"])("searches %s beyond loaded contracts and keeps
   expect(calls[3].has("cursor")).toBe(false);
   expect(calls[3].has("q")).toBe(false);
 });
+
+it.each(["loop", "busy"])("does not announce a complete or reusable continuation on a %s response", async mode => {
+  const cursors: string[] = [];
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => {
+    const query = new URL(path, window.location.href).searchParams;
+    const cursor = query.get("cursor") ?? "";
+    if (query.has("q")) cursors.push(cursor);
+    const next_cursor = mode === "busy" ? null : cursor === "A" ? "B" : "A";
+    return Response.json({ ...source, markets: [], next_cursor, provider_busy: mode === "busy" && query.has("q"),
+      search: query.has("q") ? { pages_checked: 1,contracts_checked: 1,complete: false,missing_close:0,groups:[] } : undefined });
+  }));
+  render(<MarketsView />);
+  await screen.findByText("No contracts on this page.");
+  fireEvent.change(screen.getByRole("searchbox"), {target:{value:"wind"}});
+  fireEvent.click(screen.getByRole("button", {name:"Search across pages"}));
+  if (mode === "loop") {
+    for (let n=1;n<=2;n++) {
+      await screen.findByText(new RegExp("Page "+n));
+      await screen.findByText(/More pages available/);
+      fireEvent.click(screen.getByRole("button",{name:"Next page"}));
+    }
+    await screen.findByText(/repeated a page/i);
+    const next=screen.getByRole("button",{name:"Next page"}) as HTMLButtonElement;
+    expect(next.disabled).toBe(true);
+    fireEvent.click(next);
+    expect(cursors).toEqual(["","A","B"]);
+  }
+  await screen.findByText(/Search incomplete/);
+  expect(screen.queryByText(/More pages available/)).toBeNull();
+});

@@ -82,7 +82,7 @@ function Source({ snapshot, aged = false, busy = false }: { snapshot: Snapshot; 
   </p>;
 }
 
-type BrowseState = MarketSearch & { pages: string[]; applied?: MarketSearch };
+type BrowseState = MarketSearch & { pages: string[]; history?: string[]; applied?: MarketSearch };
 const firstPage: BrowseState = { search: "", group: "", closes: "", pages: [""] };
 
 function Browse({ provider, navigate, filters, onFilter }: {
@@ -94,16 +94,20 @@ function Browse({ provider, navigate, filters, onFilter }: {
   const { search, group, closes, applied, pages } = filters;
   const heading = useRef<HTMLHeadingElement>(null);
   const changePage = (next: string[]) => {
-    onFilter({ ...filters, pages: next, group: applied?.group ?? "" });
+    const history = (filters.history ?? [""]).slice(0, next.length);
+    if (next.length > pages.length) history.push(checked?.prior ?? "");
+    onFilter({ ...filters, pages: next, history, group: applied?.group ?? "" });
     heading.current?.focus();
   };
   const [revision, setRevision] = useState(0);
   // While the server serves the last list a busy provider left, the list is read again on a timer.
-  const page = useSnapshot<MarketPage>(marketPath(provider, undefined, false, pages[pages.length - 1], applied), revision, true);
+  const page = useSnapshot<MarketPage>(marketPath(provider, undefined, false, pages[pages.length - 1], applied, filters.history?.[pages.length - 1]), revision, true);
   const needle = search.trim().toLowerCase();
   const loaded = !page.loading && "value" in page ? page.value.markets : [];
   const groupNames = (market: MarketPage["markets"][number]) => [market.category, market.series_ticker, market.event_ticker].filter((name): name is string => Boolean(name));
   const checked = "value" in page ? page.value.search : undefined;
+  const nextCursor = "value" in page ? page.value.next_cursor : null;
+  const repeated = checked?.cycle || (nextCursor !== null && pages.includes(nextCursor));
   const groups = [...new Set([...(checked?.groups ?? []), ...loaded.flatMap(groupNames)])].sort();
   const submitted = applied && search === applied.search && group === applied.group && closes === applied.closes;
   const hasFilter = Boolean(needle || group || closes);
@@ -118,7 +122,7 @@ function Browse({ provider, navigate, filters, onFilter }: {
     <form className="market-filters" role="search" aria-label="Find contracts" onSubmit={event => {
       event.preventDefault();
       if (!hasFilter || page.loading) return;
-      onFilter({ ...filters, pages: [""], applied: { search, group, closes } });
+      onFilter({ ...filters, pages: [""], history: [""], applied: { search, group, closes } });
       setRevision(n => n + 1);
     }}>
       <label className="market-field">Search contracts
@@ -161,7 +165,9 @@ function Browse({ provider, navigate, filters, onFilter }: {
       </div>
       {checked && submitted && <p className="market-note" role="status">
         Checked {checked.contracts_checked} {checked.contracts_checked === 1 ? "contract" : "contracts"} across {checked.pages_checked} {checked.pages_checked === 1 ? "page" : "pages"}.
-        {page.value.next_cursor && " More pages available. Choose Next page to keep searching."}
+        {repeated ? " Search incomplete. The provider repeated a page. Refresh the list or change the search."
+          : !checked.complete && nextCursor ? " More pages available. Choose Next page to keep searching."
+          : !checked.complete ? " Search incomplete. Refresh the list to check for more contracts." : " Search complete."}
         {checked.missing_close > 0 && ` Excluded ${checked.missing_close} with unknown closing times.`}
       </p>}
       {page.value.provider_busy && <p className="market-caution">{PROVIDERS[provider]} is busy. Showing the last list while Krellbot retries.</p>}
@@ -185,8 +191,8 @@ function Browse({ provider, navigate, filters, onFilter }: {
       {(pages.length > 1 || page.value.next_cursor) && <div className="market-controls market-pagination">
         <button type="button" disabled={pages.length === 1} onClick={() => changePage(pages.slice(0, -1))}>Previous page</button>
         <span>Page {pages.length}</span>
-        <button type="button" disabled={!page.value.next_cursor || pages.includes(page.value.next_cursor)}
-          onClick={() => { if (page.value.next_cursor) changePage([...pages, page.value.next_cursor]); }}>Next page</button>
+        <button type="button" disabled={!nextCursor || repeated}
+          onClick={() => { if (nextCursor && !repeated) changePage([...pages, nextCursor]); }}>Next page</button>
       </div>}
     </>}
   </section>;

@@ -32,3 +32,7 @@ page. The server never forwards search terms or issues per-row detail
 requests. Reverting the optional query parameters and submit action
 restores single-page reads without changing stored accounts, packs or
 recordings.
+
+### Cross-request continuation
+
+A scan also returns a bounded trail of 96 recently visited cursor fingerprints. Pass it back only to the workstation on continuation. The browser tracks the complete list of page cursors separately. If a provider returns an earlier cursor across two requests, retain the current results, stop pagination and display incomplete coverage. A busy cached list without a next cursor also remains incomplete. Refresh or restart the search to obtain a new provider response.
