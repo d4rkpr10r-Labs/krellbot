@@ -67,3 +67,20 @@ def test_paper_commands_close_only_owned_handles(home, monkeypatch, command, int
     contents = (home / "ops.sqlite").read_bytes()
     gc.collect()
     assert (home / "ops.sqlite").read_bytes() == contents
+
+
+def test_closed_arm_is_rechecked_under_lock_before_selecting_cleanup(home, monkeypatch):
+    """An arm removed after input validation no longer owns the command's storage."""
+    paper = _PaperMarket(home)
+    config = run.kb_config.load_config(home)
+    reads = iter([config, run.kb_config.Config()])
+    monkeypatch.setattr(run.kb_config, "load_config", lambda _: next(reads))
+    calls = []
+
+    def record():
+        calls.append("paper")
+        return tick_store_scope()
+
+    monkeypatch.setattr(run, "tick_store_scope", record)
+    assert paper.close().code == "not_armed"
+    assert not calls and not paper.opened

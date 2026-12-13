@@ -60,7 +60,7 @@ import json
 import os
 import time
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from pathlib import Path
@@ -2394,14 +2394,16 @@ def close_position(
         return ClosePositionResult(code="tick_running", mode=armed.mode)
     try:
         now = clock() if clock is not None else _now_seconds()
-        with tick_store_scope() if armed.mode == "paper" else nullcontext():
+        with ExitStack() as cleanup:
             pending = False
 
             def check_settlement() -> None:
                 nonlocal pending
                 pending = not live_gate.check_paper_loss(home)
 
-            result = _close_locked(home, venue, pair, open_venue=open_venue, now=now, check_settlement=check_settlement)
+            result = _close_locked(
+                home, venue, pair, open_venue=open_venue, now=now, cleanup=cleanup, check_settlement=check_settlement
+            )
             if result.mode == "paper" and result.effect == "changed":
                 check_settlement()
             return dataclasses.replace(result, loss_check_pending=True) if pending else result
@@ -2442,6 +2444,7 @@ def _close_locked(
     *,
     open_venue: Callable[[list[kb_config.ArmedPack]], Any] | None,
     now: float,
+    cleanup: ExitStack,
     check_settlement: Callable[[], None],
 ) -> ClosePositionResult:
     """Everything after the tick lock; see ``close_position``."""
@@ -2450,6 +2453,8 @@ def _close_locked(
     if armed is None:
         return ClosePositionResult(code="not_armed")
     mode = armed.mode
+    if mode == "paper":
+        cleanup.enter_context(tick_store_scope())
     identity = _ownership_identity(armed, venue)
     view = kb_obligations.read_obligations(home)
     if not view.available:
