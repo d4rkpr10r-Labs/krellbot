@@ -24,6 +24,11 @@ REGISTRY = MappingProxyType(
             "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. "
             "Protection starts on the entry bar. Costs follow the run settings.",
         ),
+        "isolated_mark": FillModel(
+            "bar",
+            "Next-open trades with isolated collateral. Carry applies before trading. "
+            "Adverse mark extremes trigger liquidation before an ambiguous stop. Size is unknown.",
+        ),
         "grid_cross": FillModel(
             "bar",
             "Only a strict crossing fills a resting limit at its price. Stops take precedence at the lower "

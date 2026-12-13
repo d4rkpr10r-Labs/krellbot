@@ -56,6 +56,21 @@ def check_execution(pack: dict) -> list[dict]:
 
     if "limit_model" in plan and not any(row["order_type"] == "limit" for row in plan["entries"]):
         reject("execution.limit_model", "include at least one limit entry")
+    if "margin" in plan:
+        margin, risk = plan["margin"], pack.get("risk")
+        if (
+            set(plan) != {"entries", "margin"}
+            or plan["entries"] != [{"order_type": "market", "time_in_force": "ioc", "weight_bps": 10000}]
+            or "mode" in pack
+            or not isinstance(pack.get("markets"), list)
+            or len(pack["markets"]) != 1
+            or not isinstance(risk, dict)
+            or set(risk) != {"max_account_pct", "stop"}
+            or not isinstance(risk.get("stop"), dict)
+            or risk["stop"].get("type") != "pct"
+            or (margin["product"] == "spot_margin_short" and margin["side"] != "short")
+        ):
+            reject("execution.margin", "use one market, one IOC entry, a percentage stop and a valid product direction")
     if "basket" in plan:
         mode, markets, risk = pack.get("mode"), pack.get("markets"), pack.get("risk")
         if (

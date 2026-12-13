@@ -36,6 +36,9 @@ sell 30% at a 5% gain and 70% at a 10% gain. The trailing stop distance is
 
 - `entries` is required. Each list contains 1–50 rows whose integer
   `weight_bps` total exactly 10,000. Rows keep their order.
+- For [isolated short or perpetual replay](margin-replay.md), choose
+  `execution.margin` with a single IOC market order. Recorded contract
+  economics, mark candles and carrying rates are required.
 - For [basket replay](basket-replay.md), add `execution.basket` to a
   rebalance pack and choose the market that drives its signals.
 - For [grid replay](grid-replay.md), pair two or more GTC limit entries with
