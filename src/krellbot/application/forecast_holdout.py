@@ -1,9 +1,27 @@
 """Look up local forecast holdouts without revealing outcomes to callers."""
 
+import sqlite3
+
 from krellbot.application.forecast_split import _groups, _read
 from krellbot.application.forecasts import ForecastRegistry
 from krellbot.execution.family_risk import archived_limits, policy
 from krellbot.storage.read_only import read_sqlite_snapshot
+
+
+class ForecastHoldoutRefusal(ValueError):
+    """The receiving workstation cannot release this event's simulation."""
+
+
+def require_available(home, anchors):
+    """Check a complete set against one current family view without revealing which event failed."""
+    try:
+        blocked = withheld_events(home)
+        if not any(blocked(anchor) for anchor in anchors):
+            return
+    except (sqlite3.Error, OSError, ValueError, TypeError, LookupError, AttributeError, RecursionError):
+        # A damaged seal or unavailable historical policy must not release protected rows.
+        pass
+    raise ForecastHoldoutRefusal("The local forecast holdout blocks this replay.")
 
 
 def withheld_events(home):

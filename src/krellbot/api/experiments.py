@@ -12,6 +12,7 @@ from starlette.concurrency import run_in_threadpool
 from krellbot.application import experiment_transfer as transfer
 from krellbot.application.experiment_causality import diagnose
 from krellbot.application.experiment_verifier import csv_attachment, record, verify
+from krellbot.application.forecast_holdout import ForecastHoldoutRefusal
 from krellbot.research import experiment_manifest as manifest
 from krellbot.research.holdout_locks import HoldoutLockRefusal
 
@@ -87,7 +88,7 @@ def register(app: FastAPI):
             if not isinstance(body, dict):
                 return response({"code": "invalid_experiment"}, 400)
             return response(await run_in_threadpool(_run, state.home, action, body))
-        except HoldoutLockRefusal:
+        except (HoldoutLockRefusal, ForecastHoldoutRefusal):
             return response({"code": "holdout_refused"}, 409)
         except (OSError, ValueError, TypeError, AttributeError, LookupError, ArithmeticError, RecursionError):
             return response({"code": "invalid_experiment"}, 400)

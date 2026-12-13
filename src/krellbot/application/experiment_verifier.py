@@ -169,7 +169,7 @@ def _spot(home, pack, data, cash, costs):
     )
 
 
-def _event(pack, data, execution):
+def _event(home, pack, data, execution):
     rows = []
 
     def step(at, decision, account):
@@ -201,7 +201,9 @@ def _event(pack, data, execution):
             }
         )
 
-    report = replay(data, {"pack": pack, "pack_revision": manifest.digest(pack)}, execution=execution, _step=step)
+    report = replay(
+        data, {"pack": pack, "pack_revision": manifest.digest(pack)}, home=home, execution=execution, _step=step
+    )
     return manifest.build(
         pack=pack,
         provider=report["provider"],
@@ -227,7 +229,7 @@ def record(home, pack, data, *, starting_cash=None, costs=None, execution=None):
     if kind == "spot" and execution is None:
         return _spot(home, pack, data, starting_cash, costs)
     if kind == "event_contract" and starting_cash is None and costs is None:
-        return _event(pack, data, execution)
+        return _event(home, pack, data, execution)
     raise ValueError("Invalid experiment settings.")
 
 

@@ -30,6 +30,20 @@ Use the same venue, pair and timeframe as the strategy. A spot record takes init
 
 The verifier checks engine and data identities before reproducing a run. Spot uses the actual research bar loop and checks the receiving workstation's holdout lock. Contract replay uses a new temporary ledger. Each local comparison starts from the recorded initial state. A mismatch identifies the first differing zero-based step and includes the two projections. Input, version and final ledger differences are reported separately without a step index. A match means these inputs reproduced these actions. It says nothing about whether the inputs are genuine or the forecast profitable.
 
+## A sealed event on the receiving workstation
+
+A prediction experiment uses the receiving workstation's forecast holdout.
+This includes withheld sibling markets and family links from both the
+original and current risk policies. Inspecting a draft remains possible.
+Creating or verifying it, replaying a previously saved recording and
+rerunning a selected decision all require eligible local evidence.
+If a new split covers a result while the simulation is running, the
+workstation withholds the result. A damaged seal also blocks release.
+Check the local forecast split and family policy before retrying.
+Revealing the test sample is a separate permanent decision.
+
+See [ADR 0822](adr/0822-event-replay-holdouts.md).
+
 ## Reusing a Research CSV
 
 In **Portable experiments**, choose **Spot strategy** and set **Spot data format** to **Research CSV**. Attach the original JSON strategy and candle file. Enter the exact venue and pair from the pack, for example `kraken` and `SUIUSD`. Check them against your data source. The file contains prices and times only. The interval comes from the pack.
