@@ -2,6 +2,8 @@ import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getCsrf } from "../../session";
 import { PROVIDERS, readJson, type Provider } from "./client";
 
+import { PackFacts, type PredictionPack } from "./PredictionPack";
+
 const FORMAT = "krellbot.prediction-recording.v1";
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 type Observation = { captured_at_ms: number };
@@ -34,7 +36,11 @@ function timeLabel(at: number) {
   return new Date(at).toLocaleString();
 }
 
-export function PredictionReplay({ provider, market_id }: { provider: Provider; market_id: string }) {
+type SavedPack = { pack: PredictionPack; pack_revision: string };
+
+export function PredictionReplay({ provider, market_id, saved }: {
+  provider: Provider; market_id: string; saved?: SavedPack;
+}) {
   const [recording, setRecording] = useState<Recording | null>(null);
   const [imported, setImported] = useState(false);
   const [result, setResult] = useState<ReplayResult | null>(null);
@@ -75,6 +81,8 @@ export function PredictionReplay({ provider, market_id }: { provider: Provider; 
       try { parsed = JSON.parse(contents); }
       catch { throw new Error("Choose a valid Krellbot JSON recording."); }
       const data = recordingFrom(parsed);
+      if (saved && (data.provider !== provider || data.market_id !== market_id))
+        throw new Error("The recording does not match the saved pack market.");
       if (!signal.aborted) { setRecording(data); setImported(true); setResult(null); }
     });
   }
@@ -99,7 +107,7 @@ export function PredictionReplay({ provider, market_id }: { provider: Provider; 
       const response = await fetch("/api/v1/prediction-replay", {
         method: "POST", signal, credentials: "same-origin", redirect: "error",
         headers: {"Content-Type":"application/json","X-Krellbot-CSRF":getCsrf()},
-        body: JSON.stringify({recording, strategy}),
+        body: JSON.stringify({recording, strategy: saved ?? strategy}),
       });
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
@@ -110,7 +118,13 @@ export function PredictionReplay({ provider, market_id }: { provider: Provider; 
     });
   }
   const count = recording?.observations.length ?? 0;
-  return <details className="market-panel"><summary>Record and replay observations</summary>
+  const content = <>
+    {saved && <>
+      <p className="market-note">Using the exact saved pack. The smallest capital or loss limit bounds this simulation.
+        The forecast must have been current at the first observation.</p>
+      <PackFacts pack={saved.pack} />
+      <p>Saved pack SHA-256 <code>{saved.pack_revision}</code></p>
+    </>}
     <p className="market-note">Capture at least two observations at different times, or import a recording up to 2 MiB. Replay uses a separate simulated balance.</p>
     <div className="market-controls market-recording">
       <button type="button" disabled={busy || imported || count >= 100} onClick={capture}>Capture observation</button>
@@ -124,6 +138,7 @@ export function PredictionReplay({ provider, market_id }: { provider: Provider; 
     {recording && <p role="status">{imported ? "Imported file · declared source " : "Captured source "}{recording.source} · {PROVIDERS[recording.provider]} · {recording.market_id} · {count} observation{count===1?"":"s"} · {timeLabel(recording.observations[0].captured_at_ms)} – {timeLabel(recording.observations[count-1].captured_at_ms)}</p>}
     {count === 1 && <p className="market-note">{imported ? "Import a recording with at least two observations to run a replay." : "Capture a newer observation to unlock the replay form."}</p>}
     {count >= 2 && <form className="market-arm" onChange={() => setResult(null)} onSubmit={run}>
+      {!saved && <>
       <fieldset disabled={busy}><legend>Forecast for replay</legend>
         <p className="market-note">Use a forecast available by the first observation. Enter its observation and expiry in local time.</p>
         <label>YES probability <input name="probability_yes" type="number" min="0" max="1" step="0.000001" required /></label>
@@ -136,6 +151,7 @@ export function PredictionReplay({ provider, market_id }: { provider: Provider; 
         <label>Maximum contracts <input name="quantity" defaultValue="1" type="number" min="0.01" max="1000000" step="0.01" required /></label>
         <label>Minimum edge per contract <input name="minimum_edge" defaultValue="0.02" type="number" min="0" max="0.999999" step="0.000001" required /></label>
       </fieldset>
+      </>}
       <button disabled={busy} type="submit">Replay recording</button>
     </form>}
     {result && <section className="market-result" aria-label="Replay result"><h3>{result.label}</h3>
@@ -150,5 +166,6 @@ export function PredictionReplay({ provider, market_id }: { provider: Provider; 
       <details><summary>Model and recording details</summary><p>{result.fill_model} · {result.fee_model}</p><p>Recording SHA-256 <code>{result.sha256}</code></p>
         <p>Strategy SHA-256 <code>{result.strategy_sha256}</code></p></details>
     </section>}
-  </details>;
+  </>;
+  return saved ? content : <details className="market-panel"><summary>Record and replay observations</summary>{content}</details>;
 }
