@@ -873,6 +873,7 @@ export type SweepCostScenario = { feeBps: number; slippageBps: number };
 
 /** A research.sweep request: the setup's strategy, data, window and holdout, and the sweep's own fields. */
 export type SweepRunRequest = {
+  optimizer?: { model: "gp_ucb_v1"; budget: number };
   selectionMetric: string;
   datasetPath: string;
   /** Without scenarios the sweep runs at these costs (the engine's default slippage when unset). */
@@ -941,6 +942,12 @@ export type ResearchSweepHoldout = {
 
 /** A research sweep: the job's state now, every trial, and what the sweep chose. */
 export type ResearchSweep = {
+  optimizer?: {
+    model: "gp_ucb_v1";
+    budget: number;
+    candidates: number;
+    proposals: Array<{ trial_id: string; prior_scores: number; mean: string; spread: string; upper_bound: string }>;
+  };
   state: string;
   basis: string;
   /** Honesty labels the engine sent, e.g. "simulated". */
@@ -1208,6 +1215,47 @@ function readSweep(raw: unknown, trialLimit: number): ResearchSweep | null {
     }
     trials.push(trial);
   }
+  let optimizer: ResearchSweep["optimizer"];
+  if (s.optimizer !== undefined) {
+    const o = s.optimizer;
+    const bounded = (n: unknown): n is number =>
+      typeof n === "number" && Number.isSafeInteger(n) && n >= 1 && n <= 64;
+    if (
+      !isRecord(o) ||
+      o.model !== "gp_ucb_v1" ||
+      !bounded(o.budget) ||
+      !bounded(o.candidates) ||
+      !Array.isArray(o.proposals) ||
+      o.proposals.length > Math.min(o.budget, o.candidates) ||
+      (s.complete && o.proposals.length !== Math.min(o.budget, o.candidates)) ||
+      o.proposals.length * scenarios.length !== trials.length
+    )
+      return null;
+    const proposals = [];
+    for (const [index, step] of o.proposals.entries()) {
+      if (
+        !isRecord(step) ||
+        typeof step.trial_id !== "string" ||
+        step.trial_id !== trials[index * scenarios.length].trial_id ||
+        typeof step.prior_scores !== "number" ||
+        !Number.isSafeInteger(step.prior_scores) ||
+        step.prior_scores < 0 ||
+        step.prior_scores > index ||
+        ![step.mean, step.spread, step.upper_bound].every(
+          (v) => typeof v === "string" && /^-?\d+(?:\.\d+)?$/.test(v),
+        )
+      )
+        return null;
+      proposals.push({
+        trial_id: step.trial_id,
+        prior_scores: step.prior_scores,
+        mean: String(step.mean),
+        spread: String(step.spread),
+        upper_bound: String(step.upper_bound),
+      });
+    }
+    optimizer = { model: "gp_ucb_v1", budget: o.budget, candidates: o.candidates, proposals };
+  }
   const best = readSweepRef(s.best);
   if (best === undefined) {
     return null;
@@ -1234,7 +1282,7 @@ function readSweep(raw: unknown, trialLimit: number): ResearchSweep | null {
     bestByScenario.push({ ...scenario, best: scenarioBest });
   }
   const holdout = readSweepHoldout(s.holdout, metric);
-  if (holdout === undefined) {
+  if (holdout === undefined || (optimizer && holdout && holdout.status !== "not_scored")) {
     return null;
   }
   // A server from before notes existed sends none: that reads as no note.
@@ -1245,6 +1293,7 @@ function readSweep(raw: unknown, trialLimit: number): ResearchSweep | null {
   return {
     state: raw.state,
     basis: s.basis,
+    ...(optimizer ? { optimizer } : {}),
     labels: s.labels as string[],
     selection: {
       metric,
@@ -1273,7 +1322,7 @@ function readSweep(raw: unknown, trialLimit: number): ResearchSweep | null {
 export const RESEARCH_WALK_FORWARD_MAX_FOLDS = 8;
 
 /** A research.walk_forward request: a sweep's setup, at the setup's costs, and the fold lengths in bars. */
-export type WalkForwardRunRequest = SweepRunRequest & {
+export type WalkForwardRunRequest = Omit<SweepRunRequest, "optimizer"> & {
   profile?: "expanded_v1";
   inSampleBars: number;
   outOfSampleBars: number;
@@ -2823,6 +2872,7 @@ export function createHttpClient(): ResearchClient {
     },
     async submitSweep(request: SweepRunRequest): Promise<ResearchJobSummary> {
       const body = gridJobBody("research.sweep", request);
+      if (request.optimizer) body.optimizer = request.optimizer;
       if (request.costScenarios !== undefined && request.costScenarios.length > 0) {
         body.cost_scenarios = request.costScenarios.map((scenario) => ({
           fee_bps: scenario.feeBps,

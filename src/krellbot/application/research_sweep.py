@@ -303,6 +303,17 @@ def sweep_request_refusal(payload: Any) -> dict | None:
 
     if not isinstance(payload, dict):
         return _refusal(SWEEP_STRATEGY_MESSAGE)
+    if "optimizer" in payload:
+        optimizer = payload["optimizer"]
+        if (
+            payload.get("kind") != "research.sweep"
+            or not isinstance(optimizer, dict)
+            or set(optimizer) != {"model", "budget"}
+            or optimizer["model"] != "gp_ucb_v1"
+            or type(optimizer["budget"]) is not int
+            or not 1 <= optimizer["budget"] <= MAX_SWEEP_TRIALS
+        ):
+            return _refusal("Use gp_ucb_v1 with a variant budget from 1 to 64 on research.sweep only.")
     if payload.get("pin_id") is not None:
         return _refusal(SWEEP_PIN_MESSAGE)
     if payload.get("confirmation") is True:
@@ -388,6 +399,8 @@ def sweep_size_refusal(pack: Any, payload: dict) -> dict | None:
     if grid is None:
         return None
     scenarios = len(cost_scenarios(payload))
+    if "optimizer" in payload:
+        grid = min(grid, payload["optimizer"]["budget"])
     total = grid * scenarios
     if total <= MAX_SWEEP_TRIALS:
         return None
@@ -887,6 +900,7 @@ def sweep_view(ledger: dict, results: dict, *, state: str | None = None) -> dict
     scored = isinstance(holdout, dict) and holdout.get("status") == HOLDOUT_SCORED
     note = CANCELLED_AFTER_HOLDOUT_NOTE if state == TRIAL_CANCELLED and scored else None
     return {
+        **({"optimizer": results["optimizer"]} if "optimizer" in results else {}),
         "basis": results.get("basis"),
         "labels": results.get("labels"),
         "selection": results.get("selection"),

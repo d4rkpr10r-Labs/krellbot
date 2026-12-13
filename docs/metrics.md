@@ -368,6 +368,29 @@ performance (`src/krellbot/application/research_sweep.py`).
   toward the run record's variants tried. `GET /api/v1/jobs/{job_id}/sweep`
   serves it all, with each trial's label.
 
+### Bayesian search on development data
+
+Enable **Bayesian search** in Research → Parameter and cost sweep and
+choose a variant budget from 1 to 64. The equivalent `research.sweep`
+option is `"optimizer": {"model":"gp_ucb_v1","budget":8}`. Each proposed
+variant runs at every requested cost scenario. The smaller of the grid
+size and budget, multiplied by the number of scenarios, must fit within
+64 trials. The 15-minute deadline applies.
+
+Only successful development trials with a finite value of the selected
+metric under the first scenario inform the next proposal. Lower drawdown
+is better. The remaining metrics prefer higher values. Rejected variants
+stay in the ledger and are never proposed twice. The list of proposals
+shows how many scores informed each step, its predicted mean, uncertainty
+and upper bound. No score means an uninformative prior, with the earliest
+available variant selected. An untested neighbour has no score.
+
+This mode never submits a confirmation, scores a holdout or records a
+reveal. Each trial meets the existing lock checks before simulation.
+Declaring bounds still locks them. A selected winner is a development
+result. A small budget can miss the best choice in the declared grid and
+search over many variants can overfit the development data.
+
 ## Walk-forward evaluation
 
 A walk-forward (`research.walk_forward`, in Research under Advanced, beside

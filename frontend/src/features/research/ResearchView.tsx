@@ -4658,6 +4658,18 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
       <p className="kbot-research__status" data-testid="research-sweep-summary">
         {`${state}: ${ran} of ${sweep.trial_count} trials on record.`}
       </p>
+      {sweep.optimizer ? (
+        <details>
+          <summary>Bayesian search · {sweep.optimizer.proposals.length} of {sweep.optimizer.candidates} variants proposed</summary>
+          <p>Budget {sweep.optimizer.budget}. A Gaussian process ranks the next proposal by predicted score
+            plus 1.5 times its uncertainty. Scores are normalized within each step, so bounds cannot be
+            compared across steps. Untested choices could perform better.</p>
+          <ol>{sweep.optimizer.proposals.map(step => (
+            <li key={step.trial_id}>{step.trial_id} · {step.prior_scores} prior scores · mean {step.mean}
+              {" "}· uncertainty {step.spread} · upper bound {step.upper_bound}</li>
+          ))}</ol>
+        </details>
+      ) : null}
       {sweep.note !== null ? (
         <p className="kbot-research__sweep-note" data-testid="research-sweep-note">
           {sweep.note}
@@ -4724,7 +4736,7 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
                     <span key={side} className="kbot-research__sweep-step">
                       {`${side === "lower" ? "One step lower" : "One step higher"}: `}
                       {step === null ? (
-                        <span data-testid={testId}>none declared</span>
+                        <span data-testid={testId}>{sweep.optimizer ? "not sampled or outside grid" : "none declared"}</span>
                       ) : (
                         <SweepRefText metricKey={sweep.selection.metric} reference={step} testId={testId} />
                       )}
@@ -4947,6 +4959,8 @@ function SweepPanel({
   market,
 }: SweepPanelProps): JSX.Element {
   const [metric, setMetric] = useState(RESEARCH_SWEEP_SELECTION_METRICS[0].key);
+  const [bayesian, setBayesian] = useState(false);
+  const [budget, setBudget] = useState("8");
   const [scenarioFee, setScenarioFee] = useState("");
   const [scenarioSlippage, setScenarioSlippage] = useState("");
   const [scenarios, setScenarios] = useState<SweepCostScenario[]>([]);
@@ -5040,6 +5054,13 @@ function SweepPanel({
       return;
     }
     const request: SweepRunRequest = { selectionMetric: metric, datasetPath };
+    if (bayesian) {
+      if (!/^[1-9][0-9]?$/.test(budget) || Number(budget) > RESEARCH_SWEEP_MAX_TRIALS) {
+        setFormError("Choose a variant budget from 1 to 64.");
+        return;
+      }
+      request.optimizer = { model:"gp_ucb_v1", budget:Number(budget) };
+    }
     const fields: Array<[OptionalInteger, (value: number | undefined) => void]> = [
       [parseOptionalIntegerField(fromMs, "From must be an integer timestamp"), (v) => (request.fromMs = v)],
       [parseOptionalIntegerField(toMs, "To must be an integer timestamp"), (v) => (request.toMs = v)],
@@ -5139,7 +5160,22 @@ function SweepPanel({
         forceOpen={load !== null || jobError !== null || formError !== null}
         data-testid="research-sweep-disclosure"
       >
-        <p className="kbot-research__panel-note">{SWEEP_NOTE}</p>
+        <label>
+          <input type="checkbox" checked={bayesian} onChange={(e) => setBayesian(e.target.checked)} />
+          Bayesian search
+        </label>
+        {bayesian ? (
+          <>
+            <label className="kbot-research__field">
+              Variant budget
+              <input className="kbot-research__input" inputMode="numeric" value={budget}
+                onChange={(e) => setBudget(e.target.value)} />
+            </label>
+            <p>This search never scores a holdout. It learns from completed development trials to choose
+              promising or uncertain variants within the declared grid. Each choice runs at every cost
+              scenario, up to 64 trials and 15 minutes in all. The first cost scenario guides selection.</p>
+          </>
+        ) : <p className="kbot-research__panel-note">{SWEEP_NOTE}</p>}
         <p className="kbot-research__panel-note" data-testid="research-sweep-basis-note">
           {SWEEP_BASIS}
         </p>
