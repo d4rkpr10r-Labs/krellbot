@@ -3,7 +3,7 @@
 import sqlite3
 import tempfile
 import threading
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from typing import Annotated
 
 from fastapi import Depends, Request
@@ -19,6 +19,11 @@ def register(app):
     from krellbot.api.predictions import _NO_STORE, _payload
 
     busy = threading.Lock()
+
+    @contextmanager
+    def private_file():
+        with tempfile.TemporaryFile() as stream:
+            yield stream
 
     async def resources():
         # Request scope covers streaming, including cancellation or disconnect.
@@ -47,7 +52,7 @@ def register(app):
             return unavailable(409)
         stack.callback(busy.release)
         try:
-            stream = stack.enter_context(tempfile.TemporaryFile())
+            stream = stack.enter_context(private_file())
             meta, chunks = await run_in_threadpool(watch_recording.prepare, state.home, body, stream)
             if "sha256" not in body:
                 return JSONResponse(meta, headers=_NO_STORE)
