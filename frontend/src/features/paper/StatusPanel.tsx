@@ -1,3 +1,4 @@
+import { EXTRA_VENUES, publicVenue } from "./marketAvailability";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type JSX } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { formatMarket, formatVenueName } from "../../components/format/marketName";
@@ -1529,7 +1530,7 @@ type InitialDrafts = {
 function firstChoice(rows: PaperArmDraftSummary[], preferred: string | null) {
   const draft = rows.find(row => row.revision_id === preferred) ?? rows[0];
   const venue = draft?.markets?.[0]?.venue;
-  return { revisionId: draft?.revision_id ?? "", venue: venue && ARM_VENUES.includes(venue) ? venue : undefined };
+  return { revisionId: draft?.revision_id ?? "", venue: venue && (ARM_VENUES.includes(venue) || publicVenue(venue)) ? venue : undefined };
 }
 
 /**
@@ -1894,7 +1895,7 @@ function ArmForm({
                 const nextRevision = event.target.value;
                 setRevisionId(nextRevision);
                 const firstMarket = drafts.find((row) => row.revision_id === nextRevision)?.markets?.[0];
-                if (firstMarket && ARM_VENUES.includes(firstMarket.venue)) {
+                if (firstMarket && (ARM_VENUES.includes(firstMarket.venue) || publicVenue(firstMarket.venue))) {
                   setVenue(firstMarket.venue);
                 }
               }}
@@ -1929,7 +1930,7 @@ function ArmForm({
                 }}
                 disabled={pending}
               >
-                {ARM_VENUES.map((name) => {
+                {[...ARM_VENUES, ...EXTRA_VENUES.filter(v => selectedDraft?.markets?.some(m => m.venue === v))].map((name) => {
                   const market = selectedDraft?.markets?.find((entry) => entry.venue === name);
                   return (
                     <option key={name} value={name} disabled={selectedDraft?.markets !== undefined && !market?.pair}>

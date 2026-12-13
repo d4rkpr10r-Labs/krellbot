@@ -222,7 +222,8 @@ export type PaperRunFillAmounts = {
   kind: string;
   qty: string | null;
   price: string | null;
-  /** What the paper wallet charged, in the quote asset. */
+  /** The wallet defaults to quote fees. Public v2 fills name the fee asset. */
+  fee_asset?: string;
   fee: string | null;
   /** A stop fill's trigger price, when the engine recorded one. */
   trigger: string | null;
@@ -871,6 +872,7 @@ function adaptRunFills(raw: Record<string, unknown>): PaperRunFills {
       qty: exactDecimal(fill.qty),
       price: exactDecimal(fill.price),
       fee: exactDecimal(fill.fee),
+      ...(typeof fill.fee_asset === "string" && [raw.base, raw.quote].includes(fill.fee_asset) ? { fee_asset:fill.fee_asset } : {}),
       trigger: exactDecimal(fill.trigger),
       ts_ms: num(fill.ts_ms),
     });
