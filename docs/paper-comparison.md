@@ -75,3 +75,20 @@ A small file under `evidence/paper-ticks-v1` links these fields to the
 redacted journal record and armed pack by SHA-256. A missing, corrupt or
 mismatched file leaves the fields unknown. Paper execution, the wallet
 and the journal remain independent of these optional files.
+
+## Open a decision in Run
+
+In **Run → Advanced**, select the active paper market and choose **Why
+different?**. The first differing bar opens automatically, even when it
+predates the latest 1,000 bars. Bar indexes start at zero. Choose a bar
+or page through the interval to investigate another decision.
+
+- **Journal** shows the paper tick time, decision and recorded hold.
+- **Rule** reads the entry, exit and stop from the verified pack.
+- **Trigger** shows the replay candle and any recorded paper stop trigger.
+- **Fill** keeps the paper reference, wallet price and replay fill apart.
+
+These links open local evidence. Reopening a link checks the bar timestamp,
+pack and dataset digests. A changed comparison asks you to reopen it.
+**All counts and model differences** includes the research run ID if one
+is available. Opening the panel never starts a run.
