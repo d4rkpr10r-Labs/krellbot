@@ -405,6 +405,17 @@ export function OperationsView({
   const { view, viewSession, fetchError, refreshing, lastSuccessAgeMs, refresh } =
     useOperationsRefresh(client, { session: outerRelease.session });
 
+  // A scheduler or another tab can change the gate between Operations polls.
+  // Refresh the reason and age too, even if a freeze was released and re-engaged.
+  const generation = freeze?.state?.generation;
+  const previousGeneration = useRef(generation);
+  useEffect(() => {
+    if (previousGeneration.current !== generation) {
+      previousGeneration.current = generation;
+      void refresh();
+    }
+  }, [generation, refresh]);
+
   const handlePromote = useCallback(
     async (venue: string, pair: string): Promise<void> => {
       const key = promoteButtonId(venue, pair);

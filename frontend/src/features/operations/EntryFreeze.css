@@ -19,3 +19,8 @@
 .kbot-freeze p, .kbot-freeze ul {
   margin: 0 0 0.65rem;
 }
+.kbot-first-run-wizard .kbot-freeze {
+  flex: none;
+  text-align: left;
+  max-height: 30dvh;
+}

@@ -1,3 +1,4 @@
+import { EntryFreezeBanner } from "../operations/EntryFreeze";
 /**
  * Full-screen Krell first-run wizard (KRELL-SIGNAL-20261010).
  *
@@ -1423,6 +1424,7 @@ export function FirstRunWizard({
       aria-labelledby="kbot-first-run-wizard-sentence"
     >
       <div className="kbot-first-run-wizard__chrome" data-testid="first-run-wizard-card">
+        <EntryFreezeBanner />
         <div
           className="kbot-first-run-wizard__progress"
           data-testid="first-run-wizard-progress"

@@ -3394,7 +3394,7 @@ def create_app(
             summary = committed(s.home)
         except live_gate.EntryFrozen:
             return JSONResponse({"code": "freeze_changed"}, status_code=409)
-        except (OSError, ValueError, TypeError, KeyError, AttributeError, sqlite3.Error, StoreError):
+        except (OSError, ValueError, ArithmeticError, TypeError, KeyError, AttributeError, sqlite3.Error, StoreError):
             return JSONResponse({"code": "freeze_report_unavailable"}, status_code=503)
         return JSONResponse(summary, headers={"Cache-Control": "no-store"})
 

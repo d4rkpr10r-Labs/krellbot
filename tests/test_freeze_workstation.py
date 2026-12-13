@@ -44,3 +44,12 @@ def test_busy_freeze_lock_is_distinct_from_invalid_input(workstation, monkeypatc
     status, _, response = call(app, "/api/v1/commands", headers, method="POST", body=json.dumps(payload).encode())
     assert status == 200
     assert response["ok"] is False and response["code"] == "freeze_lock_busy"
+
+
+@pytest.mark.parametrize("broken", ["{", '{"armed":[null]}', '{"armed":{}}'])
+def test_unreadable_paper_history_never_looks_empty(workstation, tmp_path, broken):
+    app, headers, _ = workstation
+    live_gate.engage_kill(tmp_path, reason="test", now=events.NOW // 1000)
+    (tmp_path / "config.json").write_text(broken)
+    status, _, response = call(app, PATH, headers)
+    assert status == 503 and response["code"] == "freeze_report_unavailable"

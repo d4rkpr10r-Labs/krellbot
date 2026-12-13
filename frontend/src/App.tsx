@@ -22,7 +22,7 @@
  * The wizard and the shell share one ReleasePolicyProvider, so every
  * screen's release copy follows the engine's release flag.
  */
-import { EntryFreezeBanner, EntryFreezeProvider } from "./features/operations/EntryFreeze";
+import { EntryFreezeProvider } from "./features/operations/EntryFreeze";
 import { useRef, useState, type JSX } from "react";
 import {
   FirstRunWizard,
@@ -69,7 +69,6 @@ export function App(): JSX.Element {
   return (
     <ReleasePolicyProvider sessionReady={sessionReadyRef.current}>
       <EntryFreezeProvider sessionReady={sessionReadyRef.current}>
-      {!wizardDismissed && <EntryFreezeBanner />}
       {!wizardDismissed ? (
         <FirstRunWizard
           strategyClient={strategyClientRef.current}

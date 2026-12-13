@@ -24,7 +24,10 @@ def committed(home: Path) -> dict:
         raise live_gate.EntryFrozen("freeze_changed")
     counts: Counter[tuple[str, str]] = Counter()
     arms = 0
-    for arm in load_config(home).armed:
+    config = load_config(home)
+    if config.loaded is None or config.unread or not isinstance(config.loaded.raw.get("armed", []), list):
+        raise ValueError("unreadable_paper_arms")
+    for arm in config.armed:
         if arm.mode == "paper":
             counts[arm.venue, arm.pair] += 0
             arms += 1

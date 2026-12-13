@@ -88,10 +88,10 @@ function Committed({ generation }: { generation: number }) {
     {report === undefined ? <p>Reading local receipts…</p> : report === null ?
       <p>Receipts unavailable. Review the run history before taking action.</p> :
       <>
-        <p>{report.arms} paper arms still registered. Earlier buys stand. Counts span retained history, including closed positions. Spot counts cover recent recorded fills.</p>
+        <p>{report.arms} paper {report.arms === 1 ? "arm" : "arms"} still registered. Earlier buys stand. Counts span retained history, including closed positions. Spot counts cover recent recorded fills.</p>
         {report.markets.length > 0 && <ul>{report.markets.map(row =>
           <li key={row.venue + "/" + row.market}>
-            {row.venue} · {row.market} · {row.buy_fills} recorded buy fills
+            {row.venue} · {row.market} · {row.buy_fills} recorded buy {row.buy_fills === 1 ? "fill" : "fills"}
           </li>)}</ul>}
       </>}
   </>;
