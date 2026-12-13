@@ -107,3 +107,68 @@ it("keeps FIFO consumption off until selected and reports the competing and repe
   fireEvent.click(toggle);
   expect(screen.queryByText(/Consumed ahead/)).toBeNull();
 });
+
+async function compareBooks(baseline_sha256: string) {
+  const delayed = (levels: number) => ({
+    levels,
+    delay_ms: 20000,
+    status: "unavailable",
+    reason: "gap",
+  });
+  const immediate = (levels: number) => ({
+    levels,
+    delay_ms: 0,
+    effective_delay_ms: 0,
+    sequence: 1,
+    book_sha256: sha,
+    ledger_delta_sha256: sha,
+    ordered_fill_sha256: sha,
+    status: "partial",
+    filled: "2",
+    remaining: "3",
+    fee: "0.802",
+    cash_delta: "-201.302",
+  });
+  const sensitivity = {
+    model: "recorded_latency_v1",
+    baseline_sha256,
+    delay_ms: 20000,
+    study_sha256: sha,
+    variants: [immediate(1), immediate(50), delayed(1), delayed(50)],
+  };
+  const fetch = vi
+    .fn()
+    .mockResolvedValueOnce(Response.json({ schema_version: "1", items: [{ ...market, recent }] }))
+    .mockResolvedValueOnce(Response.json({ ...receipt, sensitivity }));
+  vi.stubGlobal("fetch", fetch);
+  render(<SpotBooks />);
+  fireEvent.click(screen.getByText("Spot order books"));
+  fireEvent.click(await screen.findByText("Record watched pairs"));
+  fireEvent.click(await screen.findByText("Simulate against recorded depth"));
+  fireEvent.change(await screen.findByLabelText("Book sequence"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("Base quantity"), { target: { value: "5" } });
+  fireEvent.click(screen.getByLabelText("Compare depth and delay"));
+  fireEvent.change(screen.getByLabelText("Delay in milliseconds"), { target: { value: "20000" } });
+  fireEvent.click(screen.getByRole("button", { name: "Simulate fill" }));
+  return fetch;
+}
+
+it("shows the four depth and latency variants and labels gaps explicitly", async () => {
+  const fetch = await compareBooks(sha);
+  const table = await screen.findByRole("table", { name: "Depth and delay variants" });
+  expect(table.querySelectorAll("tbody tr")).toHaveLength(4);
+  expect(table.textContent).toContain("Recording gap");
+  expect(table.textContent).toContain("-201.302");
+  expect(JSON.parse(fetch.mock.calls[1][1].body).sensitivity).toEqual({
+    model: "recorded_latency_v1",
+    delay_ms: 20000,
+  });
+  fireEvent.change(screen.getByLabelText("Delay in milliseconds"), { target: { value: "25000" } });
+  expect(screen.queryByRole("table", { name: "Depth and delay variants" })).toBeNull();
+});
+
+it("refuses a comparison for another order", async () => {
+  await compareBooks("d".repeat(64));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/unavailable/);
+  expect(screen.queryByText(/Filled 2/)).toBeNull();
+});
