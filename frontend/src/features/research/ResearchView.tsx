@@ -1,3 +1,4 @@
+import { FillModel, ScoredModels } from "./FillModel";
 import {
   useEffect,
   useLayoutEffect,
@@ -2174,6 +2175,11 @@ export function ResearchView({
         </h2>
       ) : null}
       {storedResult ? (
+        <p className="kbot-research__panel-note">
+          <FillModel value={storedResult.fill_model} />
+        </p>
+      ) : null}
+      {storedResult ? (
         <ResultPanel
           receipt={storedResult.legacy_receipt}
           trace={trace}
@@ -3957,6 +3963,7 @@ function BatchTable({
       <p className="kbot-research__result-honesty" data-testid="research-batch-honesty">
         {RESULT_HONESTY_COPY}
       </p>
+      <ScoredModels values={batch.fill_models} />
       <p className="kbot-research__status" data-testid="research-batch-summary">
         {describeBatch(batch)}
       </p>
@@ -4621,6 +4628,7 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
       <p className="kbot-research__result-honesty" data-testid="research-sweep-honesty">
         {RESULT_HONESTY_COPY}
       </p>
+      <ScoredModels values={sweep.fill_models} />
       <p className="kbot-research__status" data-testid="research-sweep-summary">
         {`${state}: ${ran} of ${sweep.trial_count} trials on record.`}
       </p>
@@ -5455,6 +5463,7 @@ function WalkForwardResult({ walkForward }: { walkForward: ResearchWalkForward }
       <p className="kbot-research__result-honesty" data-testid="research-walk-forward-honesty">
         {RESULT_HONESTY_COPY}
       </p>
+      <ScoredModels values={walkForward.fill_models} />
       <p className="kbot-research__panel-note" data-testid="research-walk-forward-note">
         {walkForward.out_of_sample_note}
       </p>
@@ -6376,6 +6385,7 @@ function PortfolioResultView({ portfolio }: { portfolio: ResearchPortfolio }): J
       <p className="kbot-research__result-honesty" data-testid="research-portfolio-honesty">
         {RESULT_HONESTY_COPY}
       </p>
+      <ScoredModels values={portfolio.fill_models} />
       <p className="kbot-research__status" data-testid="research-portfolio-summary">
         {portfolioStateWords(portfolio)}
       </p>
