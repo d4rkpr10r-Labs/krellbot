@@ -30,7 +30,8 @@ function valid(value: unknown): value is Report {
       || !counts.every(key => whole(data[key]))
       || data.unknown > data.shortfall || data.shortfall > data.watched) return false;
   return data.unknown || !data.watched ? data.p95_ms === null
-    : data.p95_ms !== null && whole(data.p95_ms, data.at_ms);
+    : data.p95_ms !== null && whole(data.p95_ms, data.at_ms)
+      && (data.p95_ms >= 30_000) === (data.shortfall > Math.floor(data.watched / 20));
 }
 
 /** A report shows what the worker last finished. Only the separate scheduler has an estimated next tick. */

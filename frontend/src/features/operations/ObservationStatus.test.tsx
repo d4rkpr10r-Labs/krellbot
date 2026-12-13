@@ -37,6 +37,8 @@ it("distinguishes a completed single pass from the continuing service", () => {
 for (const value of [
   undefined, null, {}, { ...observed, observed: "private" }, { ...observed, watched: true },
   { ...observed, p95_ms: 5 }, { ...observed, fresh_for_ms: 31_000 }, { ...observed, unknown: 7 },
+  { ...observed, unknown: 0, watched: 20, p95_ms: 29999, shortfall: 2 },
+  { ...observed, unknown: 0, watched: 20, p95_ms: 30000, shortfall: 1 },
 ]) {
   it("withholds unverified or missing worker evidence " + JSON.stringify(value), () => {
     const { container } = render(<ObservationStatus value={value} />);
