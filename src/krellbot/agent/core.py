@@ -104,12 +104,14 @@ from krellbot.agent.limits import (
 from krellbot.application import packs as packs_app
 from krellbot.application import user_policy
 from krellbot.application.paper import (
+    CODE_KILL_SWITCH_ENGAGED,
     CODE_LOSS_LIMIT_ROLLBACK_FAILED,
     CODE_NOT_ARMED,
     PaperService,
     arm_keys,
     arm_terms,
     new_arms_of,
+    paper_entry_generation,
     parse_daily_loss_limit_pct,
 )
 from krellbot.application.strategy import (
@@ -612,16 +614,25 @@ class AgentToolCore:
         if ledger is None:
             return ToolRefusal(CODE_CONFIRM_REQUIRED, MESSAGE_CONFIRM_UNAVAILABLE, spec.name).to_dict(), None
         pack_sha256 = _prepared_pack_sha256(ctx)
+        generation = None
+        if spec.name in (limits.TOOL_PAPER_ARM, "resume_entries"):
+            generation = paper_entry_generation(ctx.home)
+            if generation is None:
+                return ToolRefusal(CODE_KILL_SWITCH_ENGAGED, "New entries are frozen.", spec.name).to_dict(), None
         if confirm_token is None:
             # Read the limits first: a failing policy read must not leave a ticket behind.
             agent_limits = confirm_limits(ctx.home, spec.name)
             shown = _card_fields(ctx, spec)
             try:
-                ticket = ledger.issue(ctx.actor, spec.name, params, now=ctx.clock(), pack_sha256=pack_sha256)
+                ticket = ledger.issue(
+                    ctx.actor, spec.name, params, now=ctx.clock(), pack_sha256=pack_sha256, entry_generation=generation
+                )
             except ConfirmParamsError:
                 return invalid_request(spec.name, MESSAGE_CONFIRM_PARAMS).to_dict(), None
             return _needs_confirm(ticket, cost.to_dict(), agent_limits, shown), None
-        verdict = ledger.consume(confirm_token, spec.name, params, now=ctx.clock(), pack_sha256=pack_sha256)
+        verdict = ledger.consume(
+            confirm_token, spec.name, params, now=ctx.clock(), pack_sha256=pack_sha256, entry_generation=generation
+        )
         if verdict == "ok":
             return None, confirm_token
         if verdict == "mismatch":

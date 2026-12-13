@@ -220,3 +220,11 @@ of an engaged freeze. A malformed generation reports `null` and holds
 entries. A snapshot is informational. For an entry writer the gate must
 still be clear at the same generation when the transaction commits.
 See [ADR 0031](adr/0031-entry-freeze-generation.md).
+
+An entry freeze also prevents the direct paper arm command, a resume from
+Operations, and entry requests from MCP clients and Krell. A Krell confirmation
+for an arm or resume made before a freeze needs a fresh request after release.
+The scheduler still visits armed packs. It discards a signal if the generation
+changed before the local paper purchase, even when the freeze was released
+during that tick. Protective stops, exits, manual close, reconciliation,
+prediction settlement and isolated research continue.
