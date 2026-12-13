@@ -373,6 +373,7 @@ function PriceWithTradesSvg({
                 : "kbot-research__price-trades-marker kbot-research__price-trades-marker--sell"
             }
             data-testid={`research-price-trade-marker-${marker.side}`}
+            data-dense={markers.length > CHART_WIDTH ? "true" : undefined}
             shapeRendering={markers.length > CHART_WIDTH ? "crispEdges" : "auto"}
             data-side={marker.side}
             data-bar-ts={batch.map(point => point.barTs).join(" ")}

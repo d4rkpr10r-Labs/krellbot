@@ -64,6 +64,7 @@ it("keeps every dense signal path and timestamp while bounding SVG nodes", () =>
   const paths = Array.from(svg.querySelectorAll("path[data-side]"));
   expect(paths.length).toBeLessThan(400);
   expect(paths.every(path => path.getAttribute("shape-rendering") === "crispEdges")).toBe(true);
+  expect(paths.every(path => path.getAttribute("data-dense") === "true")).toBe(true);
   for (const side of ["buy", "sell"]) {
     const group = paths.filter(path => path.getAttribute("data-side") === side);
     const bars = group.flatMap(path => path.getAttribute("data-bar-ts")!.split(" ").map(Number));
