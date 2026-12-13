@@ -4,7 +4,7 @@
 
 ## Pull requests
 
-190 PRs opened · 0 merged · 161 in review · 29 drafts.
+191 PRs opened · 0 merged · 164 in review · 27 drafts.
 
 107 in flight across 107 plan items. Landing alone does not establish acceptance.
 
@@ -177,14 +177,14 @@
 | T-06c | [#1059](https://github.com/d4rkpr10r-Labs/krellbot/pull/1059) | In review |
 | P-04a | [#1060](https://github.com/d4rkpr10r-Labs/krellbot/pull/1060) | Draft |
 | C-08a | [#1061](https://github.com/d4rkpr10r-Labs/krellbot/pull/1061) | In review |
-| T-03d | [#1062](https://github.com/d4rkpr10r-Labs/krellbot/pull/1062) | Draft |
+| T-03d | [#1062](https://github.com/d4rkpr10r-Labs/krellbot/pull/1062) | In review |
 | X-10b | [#1063](https://github.com/d4rkpr10r-Labs/krellbot/pull/1063) | In review |
-| T-08c | [#1064](https://github.com/d4rkpr10r-Labs/krellbot/pull/1064) | Draft |
+| T-08c | [#1064](https://github.com/d4rkpr10r-Labs/krellbot/pull/1064) | In review |
 | R-12a | [#1065](https://github.com/d4rkpr10r-Labs/krellbot/pull/1065) | Draft |
 | X-06a | [#1066](https://github.com/d4rkpr10r-Labs/krellbot/pull/1066) | In review |
 | X-08a | [#1067](https://github.com/d4rkpr10r-Labs/krellbot/pull/1067) | Draft |
 | D-07b | [#1068](https://github.com/d4rkpr10r-Labs/krellbot/pull/1068) | Draft |
-| D-03a | [#1069](https://github.com/d4rkpr10r-Labs/krellbot/pull/1069) | Draft |
+| D-03a | [#1069](https://github.com/d4rkpr10r-Labs/krellbot/pull/1069) | In review |
 | T-08d | [#1070](https://github.com/d4rkpr10r-Labs/krellbot/pull/1070) | Draft |
 | S-06b | [#1071](https://github.com/d4rkpr10r-Labs/krellbot/pull/1071) | Draft |
 | M-04b | [#1072](https://github.com/d4rkpr10r-Labs/krellbot/pull/1072) | Draft |
@@ -202,6 +202,7 @@
 | V-10b | [#1084](https://github.com/d4rkpr10r-Labs/krellbot/pull/1084) | Draft |
 | O-02b | [#1085](https://github.com/d4rkpr10r-Labs/krellbot/pull/1085) | Draft |
 | S-06c | [#1086](https://github.com/d4rkpr10r-Labs/krellbot/pull/1086) | Draft |
+| F-04c | [#1087](https://github.com/d4rkpr10r-Labs/krellbot/pull/1087) | Draft |
 
 ## Appendix A
 
@@ -218,7 +219,7 @@
 | Risk and portfolio | in progress |
 | Forecast validity | in progress |
 | Access to both markets | in progress |
-| Funded operations | met with evidence · [main and 190 open heads](PAPER_BOUNDARY.md) |
+| Funded operations | met with evidence · [main and 191 open heads](PAPER_BOUNDARY.md) |
 | Speed | in progress |
 
 ## Decision records
@@ -397,6 +398,7 @@
 - Joe reviews and merges the instruction changes in #896, including n+1 workflow precedence and corrective test additions such as #933. Hex requested an independently verifiable scope decision there. Joe owns the .github changes in #900 and #903. M46 remains unchanged.
 - Joe runs the ten-user comprehension study with the kit in #1003 and the matched competitor trials in #1014. No automated result counts as a participant.
 - Confirm access to a designated self-hosted bench machine for matched F-02 and P-02 trials. The runner inventory is unavailable to this integration (HTTP 403). Local workloads continue in parallel.
+- The public data hosts returned HTTP 403 to this machine. D-10 needs a network with provider access before it can compare live observation ages. Joe controls provider demonstration policy and data redistribution rights. Continue using local and synthetic recordings for the automated checks.
 
 ## Deferred ledger
 
@@ -406,10 +408,10 @@ No entries awaiting Joe.
 
 19cf7ca · 29.428 s visible result, 591/313 ms bottom/middle. ETH index 10, two erroneous frozen fills. 335 Python and seven browser checks passed.
 
-- The #900 v2 control has 30 cold and 30 warm trials. Medians are 41.418 s cold and 40.706 s warm. Detail p95 is 4.368 s and 4.568 s on this shared Cloud machine. Matched P-02 comparison and fixed-runner gates remain open.
+- The #900 v2 control has 30 cold and 30 warm trials. Medians are 41.418 s cold and 40.706 s warm. Detail p95 is 4.368 s and 4.568 s on this shared Cloud machine. The designated fixed-runner check remains open.
 - The ETH check retains one difference at index 10. The new V-01 test finds it beyond the most recent 1,000 bars. Both R-02 prediction probes refuse the arm and create no fills.
 - D-05 recorded 14.250 s p95 age over 810 measurements across 10 mocked contracts, and 37.250 s at 40 with explicit shortfalls. P-05 with simulated entries measured 15.249 s. Live provider observations remain separate.
-- The V-08a 100k-bar smoke pair matched the four expected hashes and selected bar. Its detail times of 695 and 1,102 ms exceed the 250 ms gate. Profiling continues. A single pair cannot establish p95 or a median improvement.
+- The V-08a 100k-bar smoke pair matched the four expected hashes and selected bar. Its detail times of 695 and 1,102 ms exceed the 250 ms gate. A single pair cannot establish p95 or a median improvement.
 - #968 replayed 10,000 frames at 50 levels on all four sides, 86,870,762 input bytes in 1,583.463 s with 136,924 KiB peak RSS. See the PR for exact digests.
 - D-10 #1015 observed two gaps, one each on Coinbase and Kraken, with zero qualifying REST and streaming comparisons. The network returned HTTP 403 on public Coinbase, Kraken, Kalshi and Polymarket data requests. Provider p95 is unknown.
 - P-02 trial cad0f36 finished all 60 checks with matching hashes. Cold/warm medians 17.3825/20.653 s versus control 41.418/40.706 s on the shared host. Detail p95 316/231 ms. Cold missed 250 ms. All samples retained. New candidate testing follows the independent navigation and replay checks. Fixed self-hosted gates still open.
@@ -422,6 +424,8 @@ No entries awaiting Joe.
 
 ## Blockers and parallel work
 
+- The corrected #1080 restart check passed on GitHub. Its separate frontend job exposed a race between the status and stop requests in the new test and a first-frame highlight problem already fixed in C-07. The added checks exercise pending and rejected detail reads independently. Branch correction is in progress.
+- The 356e87a3 rehearsal includes 190 PRs through #1086. #1084 exposes scheduled refusals without claiming a synthetic match, #1085 identifies manual accounts in Operations and #1086 checks outcome tokens and market identity before scoring. No files were deleted relative to 19cf7ca. Combined execution checks are pending.
 - The complete 1acb220c Linux 3.13 run passed 10,653 tests. The two existing Windows checks require Windows. The only two setup errors were the default live installer checks after three HTTP 403 refusals by the Cloud proxy. All five separately executed installer fixture checks passed. The release download and its tests remain unchanged.
 - The 321fc2fc rehearsal through #1081 passed all 335 Python checks in the original ten files in 56.42 seconds. Seven Chromium checks passed in 51.4 seconds, including a guarded inspection of 100,000 bars. These runs validate behavior only.
 - At bed95bbb all 187 heads through #1083 are present. Ruff, format, TypeScript and the production build passed. Vite reports a large bundle. #1080 fixed the refresh timestamp and its restart rendering. #1083 exports precise intraday boundaries without changing stored receipts. J5.4, J7.3 and J10.2 passed together with no expected failures or skips. These are branch results.

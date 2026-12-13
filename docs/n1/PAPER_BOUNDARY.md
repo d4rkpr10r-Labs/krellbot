@@ -1,6 +1,6 @@
 # Paper-only boundary at the checked revisions
 
-[Control](https://github.com/d4rkpr10r-Labs/krellbot/commit/19cf7caeca5fe41788a93a7069b1444061490a49) · [main](https://github.com/d4rkpr10r-Labs/krellbot/commit/19cf7caeca5fe41788a93a7069b1444061490a49) · 190 open PRs.
+[Control](https://github.com/d4rkpr10r-Labs/krellbot/commit/19cf7caeca5fe41788a93a7069b1444061490a49) · [main](https://github.com/d4rkpr10r-Labs/krellbot/commit/19cf7caeca5fe41788a93a7069b1444061490a49) · 191 open PRs.
 
 Regenerate in a trusted reporting checkout. Fetch main and the PR heads, then run `python scripts/n1_release.py snapshot.json` with the same GitHub PR metadata as n1_waves.py.
 
@@ -208,6 +208,7 @@ The shared live_gate.py also contains paper freeze logic. Every original class a
 | [#1084 · fe0219876f](https://github.com/d4rkpr10r-Labs/krellbot/commit/fe0219876ff288e2a8a067b230aae218565f9e1e) | 605aa46fbddc |
 | [#1085 · 252da9e5af](https://github.com/d4rkpr10r-Labs/krellbot/commit/252da9e5afe040cd69fed84f0f1d908bd7cb2276) | 9b21d5f9a2d4 |
 | [#1086 · f9a5a9ba38](https://github.com/d4rkpr10r-Labs/krellbot/commit/f9a5a9ba385ae899383f4270b8bc2a44bb2fffa5) | 9b21d5f9a2d4 |
+| [#1087 · dfcf82a0b8](https://github.com/d4rkpr10r-Labs/krellbot/commit/dfcf82a0b8e310775e7d5b8f0f8408665b2f38e8) | 3c3b87ba2c99 |
 
 ## Gate variants
 

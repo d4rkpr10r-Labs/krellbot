@@ -41,7 +41,7 @@
 | F-01 | n+1 control files | none | In review | [Acceptance](PLAN.md#L197) · [#896](https://github.com/d4rkpr10r-Labs/krellbot/pull/896) |
 | F-02 | Benchmark harness | none | In review | [Acceptance](PLAN.md#L198) · [#900](https://github.com/d4rkpr10r-Labs/krellbot/pull/900) · [F-02a #933](https://github.com/d4rkpr10r-Labs/krellbot/pull/933) |
 | F-03 | Runs-sheet regression fixtures | none | In review | [Acceptance](PLAN.md#L199) · [#899](https://github.com/d4rkpr10r-Labs/krellbot/pull/899) |
-| F-04 | PR template and status script | F-01 | In review | [Acceptance](PLAN.md#L200) · [#903](https://github.com/d4rkpr10r-Labs/krellbot/pull/903) · [F-04a #1040](https://github.com/d4rkpr10r-Labs/krellbot/pull/1040) · [F-04b #1054](https://github.com/d4rkpr10r-Labs/krellbot/pull/1054) |
+| F-04 | PR template and status script | F-01 | In review | [Acceptance](PLAN.md#L200) · [#903](https://github.com/d4rkpr10r-Labs/krellbot/pull/903) · [F-04a #1040](https://github.com/d4rkpr10r-Labs/krellbot/pull/1040) · [F-04b #1054](https://github.com/d4rkpr10r-Labs/krellbot/pull/1054) · [F-04c #1087](https://github.com/d4rkpr10r-Labs/krellbot/pull/1087) |
 | R-01 | Authoritative freeze gate | F-01 | In review | [Acceptance](PLAN.md#L201) · [#897](https://github.com/d4rkpr10r-Labs/krellbot/pull/897) |
 | R-02 | Freeze in prediction paths | R-01, F-03 | In review | [Acceptance](PLAN.md#L202) · [#907](https://github.com/d4rkpr10r-Labs/krellbot/pull/907) |
 | R-03 | Freeze everywhere | R-02 | In review | [Acceptance](PLAN.md#L203) · [#910](https://github.com/d4rkpr10r-Labs/krellbot/pull/910) |
