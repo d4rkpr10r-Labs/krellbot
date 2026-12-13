@@ -263,6 +263,15 @@ class PredictionPaperLedger:
     def snapshot(self, owner: str) -> dict:
         _owner(owner)
         state = read_sqlite_snapshot(self.store.path, self._read, missing=_State())
+        return self._owner_snapshot(state, owner)
+
+    @exact
+    def allocations(self, conn: sqlite3.Connection) -> dict[str, dict]:
+        """Read each strategy's independently funded allocation at one SQLite snapshot."""
+        state = self._read(conn)
+        return {owner: self._owner_snapshot(state, _owner(owner)) for owner in state.funding}
+
+    def _owner_snapshot(self, state: _State, owner: str) -> dict:
         positions = [_public(p) for (who, _), p in state.positions.items() if who == owner]
         cash = state.cash.get(owner, ZERO)
         reserved = sum((Decimal(o["reservation"]) for o in state.pending(owner)), ZERO)
