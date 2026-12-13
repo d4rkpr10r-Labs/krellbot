@@ -176,3 +176,28 @@ def test_freeze_during_processing_cancels_a_candidate_not_the_observation(home, 
     row = s.tick(3)
     assert not row["result"]["fills"] and row["blocked"]
     assert row["next_close_ms"] == 5 * H
+
+
+def test_active_limit_rejects_stale_first_purchase(home, monkeypatch):
+    s = Session(home, monkeypatch)
+    s.start()
+    live_gate.check_paper_loss(home, update={"revision": 0, "limits": {"USD": "10"}, "max_age_seconds": 60})
+    s.now = 4 * H + 61000
+    row = s.post({"action": "advance", "receipt": s.receipt, "observation": s.sample(3)})
+    assert row["blocked"] and not row["result"]["fills"]
+
+
+def test_history_limit_only_forces_reductions_and_still_advances(home, monkeypatch):
+    from krellbot.application import forward
+
+    monkeypatch.setattr(forward, "MAX_BARS", 5)
+    tape = recording()
+    for frame in tape["frames"]:
+        frame["book"] = {"observed_at_ms": frame["ts_ms"] + H, "asks": [], "bids": []}
+    tape["frames"][3]["book"]["asks"] = [["9", "3"]]
+    tape["frames"][5]["book"]["bids"] = [["10", "3"]]
+    s = Session(home, monkeypatch, pack("depth_constrained"), tape)
+    s.start()
+    s.tick(3)
+    assert s.tick(4)["status"] == "closing"
+    assert s.tick(5)["status"] == "closed"
