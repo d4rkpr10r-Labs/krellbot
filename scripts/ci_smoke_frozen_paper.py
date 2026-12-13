@@ -112,6 +112,20 @@ _RC_UPGRADE = 17
 MCP_PROTOCOL_VERSION = "2025-11-25"
 MCP_SERVER_NAME = "krellbot"
 MCP_CLIENT_NAME = "krellbot-frozen-smoke"
+MCP_WORKSTATION_TOOLS = (
+    "watchlist",
+    "forecasts",
+    "experiment",
+    "paper_risk",
+    "why_different",
+    "event_why_different",
+    "draft_watchlist",
+    "draft_forecast",
+    "draft_experiment",
+    "draft_paper_risk",
+    "draft_why_different",
+    "workstation_draft",
+)
 # Every tool in the docs/mcp.md tools table, in its order.
 # tests/test_frozen_build_collects_mcp.py keeps the two in step.
 MCP_DOCUMENTED_TOOLS = (
@@ -125,18 +139,7 @@ MCP_DOCUMENTED_TOOLS = (
     "prediction_market",
     "prediction_paper_status",
     "prediction_pack_schema",
-    "watchlist",
-    "forecasts",
-    "experiment",
-    "paper_risk",
-    "why_different",
-    "event_why_different",
-    "draft_watchlist",
-    "draft_forecast",
-    "draft_experiment",
-    "draft_paper_risk",
-    "draft_why_different",
-    "workstation_draft",
+    *MCP_WORKSTATION_TOOLS,
     "catalogue",
     "explain_bar",
     "tour_step",
@@ -937,6 +940,23 @@ def mcp_handshake(
                 fh.write(f"[exit {proc.returncode}]\n")
 
 
+def _mcp_inventory(tools: tuple[str, ...]) -> str:
+    """Count distinct tools returned by the server, including any extensions."""
+    names = set(tools)
+    workstation = names.intersection(MCP_WORKSTATION_TOOLS)
+    base = names.intersection(MCP_DOCUMENTED_TOOLS) - workstation
+    other = names.difference(MCP_DOCUMENTED_TOOLS)
+
+    def count(size: int, prefix: str = "") -> str:
+        return f"{size} {prefix}tool" + ("" if size == 1 else "s")
+
+    extra = f", including {count(len(other), 'additional ')}" if other else ""
+    return (
+        f"{count(len(base))} in the base set and {count(len(workstation), 'workstation ')} "
+        f"({count(len(names), 'distinct ')} over stdio{extra})"
+    )
+
+
 def _phase_mcp(ctx: _Context) -> None:
     result = mcp_handshake(
         [*_binary_argv(ctx.binary), "mcp"],
@@ -946,7 +966,7 @@ def _phase_mcp(ctx: _Context) -> None:
     )
     print(
         f"ok: mcp -> {result.server_name} {result.server_version} answered initialize "
-        f"(protocol {result.protocol_version}) and listed {len(result.tools)} tools over stdio"
+        f"(protocol {result.protocol_version}) and listed {_mcp_inventory(result.tools)}"
     )
 
 
