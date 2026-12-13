@@ -21,6 +21,8 @@ it("dates the last confirmed status even without a details read and never advanc
   render(<StatusPanel client={client} />);
   const clock = await screen.findByTestId("paper-status-checked");
   expect(clock.textContent).toMatch(/status checked/i);
+  expect(clock.textContent).toMatch(/, as of .+$/);
+  expect(clock.lastElementChild?.tagName).toBe("TIME");
   expect(clock.querySelector("time")?.dateTime).toBe(confirmed);
   expect(screen.getByTestId("paper-resting-stop").textContent).toMatch(/unavailable/i);
   now.mockReturnValue(Date.parse(retry));
@@ -29,6 +31,7 @@ it("dates the last confirmed status even without a details read and never advanc
   expect(alert.textContent).toMatch(/last confirmed state/i);
   expect(clock.querySelector("time")?.dateTime).toBe(confirmed);
   expect(clock.textContent).toMatch(/stale/i);
+  expect(clock.textContent?.split(", as of ")[0]).toMatch(/stale/i);
   fireEvent.click(screen.getByRole("button",{name:"Refresh status"}));
   await waitFor(() => expect(screen.getByTestId("paper-status-checked").querySelector("time")?.dateTime).toBe(retry));
   expect(screen.getByTestId("paper-status-checked").textContent).not.toMatch(/stale/i);

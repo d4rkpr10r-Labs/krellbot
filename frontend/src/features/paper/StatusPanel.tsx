@@ -2861,8 +2861,8 @@ function ClientStatusPanel({
             </div>
             {state.checkedAt && (
               <p className="kbot-paper-status__pack" data-testid="paper-status-checked">
-                Status checked <time dateTime={state.checkedAt.toISOString()}>{state.checkedAt.toLocaleString()}</time>
-                {state.statusStale && " · Stale. Refresh to confirm."}
+                {state.statusStale && "Stale. Refresh to confirm. "}
+                Status checked, as of <time dateTime={state.checkedAt.toISOString()}>{state.checkedAt.toLocaleString()}</time>
               </p>
             )}
             {client.getHealth ? <PaperHealthDetails health={health} /> : null}
