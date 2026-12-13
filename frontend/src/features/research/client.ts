@@ -1556,6 +1556,7 @@ export function readResearchWalkForward(raw: unknown): ResearchWalkForward | nul
 
 /** At most this many saved revisions share one ledger in one research.portfolio job. */
 export const RESEARCH_PORTFOLIO_MAX_PACKS = 8;
+export const MAX_POOL_PACKS = 16;
 /** The largest starting capital a portfolio takes, as the server's plain decimal text. */
 export const RESEARCH_PORTFOLIO_MAX_CAPITAL = "1000000000";
 
@@ -1564,6 +1565,7 @@ export type PortfolioPackRequest = { revisionId: string; datasetPath: string };
 
 /** A research.portfolio request: packs in declared order on one balance, over one window. */
 export type PortfolioRunRequest = {
+  pools?: Array<{ packs: PortfolioPackRequest[]; startingCapital: string }>;
   packs: PortfolioPackRequest[];
   /** Plain decimal text, sent exactly as typed. */
   startingCapital: string;
@@ -1707,6 +1709,7 @@ export type ResearchPortfolioPackCounts = {
 
 /** `GET /api/v1/jobs/{id}/portfolio`: the job's state and run label, and its side-car. */
 export type ResearchPortfolio = {
+  pools?: ResearchPortfolio[];
   state: string;
   label: string | null;
   basis: string;
@@ -1971,10 +1974,16 @@ function readEquityPoint(value: unknown): ResearchPortfolioEquityPoint | null {
  * makes the whole body unreadable (`null`) rather than showing a guessed figure.
  */
 export function readResearchPortfolio(raw: unknown): ResearchPortfolio | null {
+  return readLedger(raw, false);
+}
+
+function readLedger(raw: unknown, child: boolean): ResearchPortfolio | null {
   if (!isRecord(raw) || typeof raw.state !== "string" || !isRecord(raw.portfolio)) {
     return null;
   }
   const p = raw.portfolio;
+  const grouped = !child && p.profile === "pools_v1";
+  if (!grouped && p.profile !== undefined) return null;
   const label = readNullableText(raw.label);
   const code = readNullableText(p.code);
   const message = readNullableText(p.message);
@@ -1997,7 +2006,7 @@ export function readResearchPortfolio(raw: unknown): ResearchPortfolio | null {
     (p.from_ms !== null && !isWhole(p.from_ms)) ||
     (p.to_ms !== null && !isWhole(p.to_ms)) ||
     !Array.isArray(p.declared_order) ||
-    p.declared_order.length > RESEARCH_PORTFOLIO_MAX_PACKS ||
+    p.declared_order.length > (grouped || child ? MAX_POOL_PACKS : RESEARCH_PORTFOLIO_MAX_PACKS) ||
     (p.refusal_count !== null && !isWhole(p.refusal_count))
   ) {
     return null;
@@ -2010,7 +2019,34 @@ export function readResearchPortfolio(raw: unknown): ResearchPortfolio | null {
     }
     order.push(read);
   }
-  const result = readPortfolioResult(p.result);
+  let pools: ResearchPortfolio[] | undefined;
+  if (grouped) {
+    if (capital !== null || quote !== null || p.equity_summary !== null || !Array.isArray(p.pool_sizes) ||
+        p.pool_sizes.length < 1 || p.pool_sizes.length > MAX_POOL_PACKS ||
+        p.pool_sizes.some((size) => !isWhole(size) || size < 1) ||
+        p.pool_sizes.reduce((a, b) => a + b, 0) !== order.length) return null;
+    if (p.status === "scored") {
+      if (raw.state !== "succeeded" || !runId || !isRecord(p.result) || !Array.isArray(p.result.pools) ||
+          p.result.pools.length !== p.pool_sizes.length) return null;
+      pools = [];
+      let offset = 0;
+      for (const [index, ledger] of p.result.pools.entries()) {
+        const read = readLedger({ ...raw, portfolio: ledger }, true);
+        if (!isRecord(ledger) || ledger.job_id !== p.job_id || !read?.result || !read.run_id ||
+            read.status !== "scored" || !read.quote || read.starting_capital !== read.result.starting_capital ||
+            read.from_ms !== p.from_ms || read.to_ms !== p.to_ms ||
+            read.declared_order.length !== p.pool_sizes[index]) return null;
+        for (const entry of read.declared_order) {
+          if (!entry.venue || entry.venue !== ledger.venue || entry.timeframe !== read.result.timeframe ||
+              !entry.market?.endsWith("/" + read.quote) ||
+              JSON.stringify({ ...entry, index: offset }) !== JSON.stringify(order[offset])) return null;
+          offset++;
+        }
+        pools.push(read);
+      }
+    } else if (p.result !== null || raw.state === "succeeded") return null;
+  }
+  const result = grouped ? null : readPortfolioResult(p.result);
   if (result === undefined || (result !== null && result.packs.length !== order.length)) {
     return null;
   }
@@ -2030,6 +2066,7 @@ export function readResearchPortfolio(raw: unknown): ResearchPortfolio | null {
     summary = { low, high };
   }
   return {
+    ...(pools ? { pools } : {}),
     state: raw.state,
     label,
     basis: p.basis,
@@ -2874,8 +2911,16 @@ export function createHttpClient(): ResearchClient {
       const body: Record<string, unknown> = {
         kind: "research.portfolio",
         correlation_id: "research-ui",
-        packs: request.packs.map((pack) => ({ revision_id: pack.revisionId, dataset_csv: pack.datasetPath })),
-        starting_capital: request.startingCapital,
+        ...(request.pools ? {
+          profile: "pools_v1",
+          pools: request.pools.map((pool) => ({
+            starting_capital: pool.startingCapital,
+            packs: pool.packs.map((pack) => ({ revision_id: pack.revisionId, dataset_csv: pack.datasetPath })),
+          })),
+        } : {
+          packs: request.packs.map((pack) => ({ revision_id: pack.revisionId, dataset_csv: pack.datasetPath })),
+          starting_capital: request.startingCapital,
+        }),
         from_ms: request.fromMs,
         to_ms: request.toMs,
       };

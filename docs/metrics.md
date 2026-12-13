@@ -28,6 +28,32 @@ hand: `tests/test_backtest_trade_excursions.py`,
 `tests/test_backtest_risk_metrics_reference.py` and
 `tests/test_research_trade_uncertainty_reference.py`.
 
+## Compare separately funded portfolios
+
+In Research, under **Shared-capital backtest**, select **Separate capital
+pools**. Add saved revisions and their datasets for a single venue, quote
+and interval. Set that pool’s capital in its quote units. Use **Save pool**
+to set it aside, then add the next group. Run the study when ready.
+Unsaved packs form the final group. All groups together can hold 16 packs.
+
+The study applies one requested window and any explicit cost overrides to
+each ledger. Otherwise fees follow the venue defaults. Within a group, bars
+must align and markets must be distinct. The first pack in order has first
+access to cash on a bar. Different groups cannot fund each other. For
+example, nine hourly Kraken USD packs can compete for one USD balance
+while a Coinbase four-hour USDC pack spends its own allocation.
+
+Use **Inspect pool** to see the separate balances, fills and unfunded
+requests. Check each group’s actual bars before comparing percentages.
+There is no conversion between quotes or consolidated equity series.
+A holdout overlap in any group blocks the entire study.
+
+API clients can send `profile: "pools_v1"` on `research.portfolio`.
+Replace the top-level packs and capital with a `pools` array. Each member
+contains only `packs` and `starting_capital` in the existing format. The
+portfolio result contains `pools` in the same order. Each is a portfolio
+with its own run ID and results. See [ADR 0713](adr/0713-independent-portfolio-ledgers.md).
+
 ## Fee totals and fee impact
 
 Fee totals, the zero-cost rerun (gross return) and the rerun at twice the
