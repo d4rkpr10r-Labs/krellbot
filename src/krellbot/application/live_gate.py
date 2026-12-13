@@ -417,9 +417,12 @@ def kill_state(home: Path) -> KillState:
     return legacy
 
 
+_ENTRY_LOCK = ".entry-freeze.lock"
+
+
 @contextmanager
 def _freeze_lock(home: Path) -> Iterator[None]:
-    with home_file_lock(home, ".entry-freeze.lock") as acquired:
+    with home_file_lock(home, _ENTRY_LOCK) as acquired:
         if not acquired:
             raise EntryFrozen("freeze_lock_busy")
         yield
@@ -428,11 +431,23 @@ def _freeze_lock(home: Path) -> Iterator[None]:
 @contextmanager
 def entry_commit(home: Path, expected: int | None) -> Iterator[None]:
     """Compare and hold the generation through a local paper commit. Never hold across network I/O."""
-    with _freeze_lock(home):
-        state = freeze_state(home)
-        if state.engaged or type(expected) is not int or state.generation != expected:
+    with entry_decision(home, expected) as permitted:
+        if not permitted:
             raise EntryFrozen(CODE_KILL_SWITCH)
         yield
+
+
+@contextmanager
+def entry_decision(home: Path, expected: int | None) -> Iterator[bool]:
+    """Keep freeze writers out while a ledger commits a fill or releases its reservation."""
+    with home_file_lock(home, _ENTRY_LOCK) as acquired:
+        if not acquired:
+            # A timeout is a denial too. The caller can still cancel a
+            # previous reservation without obtaining permission to buy.
+            yield False
+            return
+        state = freeze_state(home)
+        yield not state.engaged and type(expected) is int and state.generation == expected
 
 
 def _advance(home: Path, *, engaged: bool) -> None:
