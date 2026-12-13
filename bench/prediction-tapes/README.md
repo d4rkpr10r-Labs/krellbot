@@ -34,3 +34,5 @@ ledger as well as counts, charges and coverage. The rotation includes
 every stored paper decision in execution order. Any change requires
 investigation before comparing timings. See
 [ADR 1105](../../docs/adr/1105-prediction-workloads.md).
+
+[Measured report](report.json) records a shared Cloud run. Kalshi replay took 2,116.3 ms, Polymarket replay took 719.2 ms and the 90-pass synthetic rotation took 2,356.9 ms. These are single elapsed observations. The 15,249 ms age p95 uses the synthetic scheduler clock.

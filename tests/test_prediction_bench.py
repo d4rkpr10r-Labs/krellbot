@@ -1,10 +1,11 @@
 """Mocked market data, real replay and persisted 10-market rotation."""
 
+import json
 from copy import deepcopy
 
 import pytest
 
-from bench.prediction import document, observe_loop, observe_replay, replay_inputs, validate
+from bench.prediction import FIXTURES, document, observe_loop, observe_replay, replay_inputs, validate
 
 
 @pytest.mark.parametrize("provider", ["kalshi", "polymarket"])
@@ -59,3 +60,9 @@ def test_timing_without_full_workload_and_digests_is_rejected(monkeypatch):
         altered["runs"][2][key] = "0" * 64
         with pytest.raises(ValueError):
             validate(altered)
+
+
+def test_measured_prediction_report_matches_published_workloads():
+    measured = json.loads((FIXTURES / "report.json").read_bytes())
+    validate(measured)
+    assert len(measured["revision"]) == 40
