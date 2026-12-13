@@ -182,17 +182,45 @@ entry that needs an event waits for a new crossing.
   decides, and the tick then decides the latest closed bar with nothing
   owned, so the same tick can buy again. On paper the stop bar's own entry
   signal counts, and a stop on the bar still forming can be followed by a
-  buy during that bar. Here the backtest and paper differ, and no test pins
-  the paper side or the difference yet (see `docs/milestones/PARKING.md`).
+  buy during that bar.
 
-**No cooldown today.** No pack field makes a strategy wait after an exit or
-a stop: the schema has none, and neither the backtest nor the paper tick
-counts bars since the last exit. A strategy whose entry still holds can buy
-again on the first bar the rules above allow. On paper, controls outside the
-pack can still hold that buy, the same-tick buy after a stop included: Pause
-new buys, a daily loss limit, Close position (which pauses new buys until
-you resume them), the kill switch, and a lapsed license for a pack that
-needs one.
+**Entry protections.** The default behavior above applies when the pack
+omits `risk.protections`. Add one or more rules in Technical JSON, save and
+validate the pack. A block inside `risk` can look like this.
+
+```json
+"protections": {
+  "version": 1,
+  "cooldown": {"lock_bars": 2},
+  "stoploss_guard": {"trades": 5, "stops": 2, "lock_bars": 6},
+  "drawdown_lock": {"trades": 10, "max_drawdown_bps": 500, "lock_bars": 24},
+  "low_profit_lock": {"trades": 4, "min_profit_bps": 0, "lock_bars": 8}
+}
+```
+
+A protected pack always waits through a stop bar, even below a threshold.
+A triggered rule holds purchases on the closing fill's bar and for the next
+`lock_bars` closed candle intervals (1 to 1,000). With a two-bar cooldown,
+a close on bar 3 allows the next entry signal on bar 6. Pausing a run does
+not reset this clock. A skipped crossing must happen again. Exits and
+protective stops continue.
+
+- Cooldown applies after each closed trade.
+- The stop-loss guard counts stopped trades among the last `trades` closures.
+  It engages as soon as the count reaches `stops`.
+- Drawdown measures the drop from the peak of realized results in the window
+  to its latest close. The lock engages at or above the limit.
+- Low profit requires the full window. The lock engages if the combined net
+  result is below the threshold.
+
+Windows hold 1 to 100 trades. Both money thresholds are in basis points of
+starting capital after accounting for fees. A drawdown of 500 means 5%.
+Paper uses the attributed history of this pack ID, venue, pair and mode.
+Missing fill evidence holds new entries and shows an unknown status.
+Research starts with its own simulated history. Different fill timing and
+prices can change the start of a lock. The paper journal and Research trace
+record each active lock and its earliest eligible bar in milliseconds.
+Select a Research bar to see why a signal stayed flat.
 
 **Exit precedence.** On one closed bar the evaluator decides in this order:
 
