@@ -1,5 +1,6 @@
 """M35.2 and V-08. Per-bar evidence cannot change a receipt or cross a run boundary."""
 
+import hashlib
 from decimal import Decimal
 
 from krellbot.backtest.engine import Backtester
@@ -59,7 +60,13 @@ def test_equity_absent_corrupt_or_wrong_receipt_is_unavailable(home):
     path = f"/api/v1/jobs/{job}/equity"
     data = jobs.equity_for(job)
     run = jobs._jobs[job].run
-    sidecar = home / "research-equity-v1" / run["run_id"] / (run["receipt_canonical_sha256"] + ".json")
+    sidecar = (
+        home
+        / "research-equity-v1"
+        / run["run_id"]
+        / hashlib.sha256(job.encode()).hexdigest()
+        / (run["receipt_canonical_sha256"] + ".json")
+    )
     assert data and sidecar.is_file()
     run["receipt_canonical_sha256"] = "0" * 64
     assert jobs.equity_for(job) is None
@@ -108,3 +115,38 @@ def test_equity_write_failure_leaves_the_job_available(home):
     jobs = app.state.krellbot.jobs
     assert jobs.equity_for(job) is None
     assert jobs.result_for(job)["legacy_receipt"]
+
+
+def test_identical_receipts_still_keep_their_own_cash_marks(home):
+    from tests.test_research_trace_fills import _submit_job, _wait_terminal, _write_inputs
+
+    candles = [(i * 3600000, "100", "100", "100", "100") for i in range(24)]
+    pack, csv = _write_inputs(home, candles)
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    jobs = app.state.krellbot.jobs
+
+    def submit(cash):
+        status, body = _submit_job(
+            app,
+            *auth,
+            {
+                "pack_path": str(pack),
+                "dataset_csv": str(csv),
+                "venue": "kraken",
+                "pair": "SUIUSD",
+                "fee_bps": 0,
+                "slippage_bps": 0,
+                "starting_cash": cash,
+            },
+        )
+        assert status == 200
+        assert _wait_terminal(app, *auth, body["id"])["state"] == "succeeded"
+        return body["id"]
+
+    left, right = submit(10000), submit(50000)
+    assert jobs.run_for(left)["run"]["run_id"] == jobs.run_for(right)["run"]["run_id"]
+    assert jobs.result_for(left) == jobs.result_for(right)
+    for service in (jobs, _build_app(home).state.krellbot.jobs):
+        assert Decimal(service.equity_for(left)["rows"][0][1]) == 10000
+        assert Decimal(service.equity_for(right)["rows"][0][1]) == 50000

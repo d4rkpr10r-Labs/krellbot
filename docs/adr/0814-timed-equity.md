@@ -14,8 +14,10 @@ Changing the receipt would invalidate earlier hashes.
 
 For a nominal target backtest with analytics, capture exact ledger marks
 and apply the existing buy-and-hold calculation to the same records.
-An optional local sidecar uses the run ID and the canonical receipt hash
-as its path keys. The jobs service checks those keys again on read. A
+An optional local sidecar uses the run ID, job ID hash and canonical
+receipt hash as its path keys. The legacy run ID omits starting cash.
+Flat, cost-free runs with different cash can share both a run ID and a
+receipt, so the series must also name its job. The jobs service checks those keys again on read. A
 SHA-256 digest detects accidental damage to the stored series. The digest
 is in the same file, so it does not authenticate a local author.
 

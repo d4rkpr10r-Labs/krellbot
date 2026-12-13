@@ -27,7 +27,7 @@ the bar sequence have unknown returns. Entirely missing months have no
 row. A zero or negative starting mark also leaves the return unknown.
 
 The sidecar uses
-`research-equity-v1/<run_id>/<receipt_sha256>.json` under the local
+`research-equity-v1/<run_id>/<job_id_sha256>/<receipt_sha256>.json` under the local
 Krellbot home. Its digest detects accidental edits. Keep the original
 job and receipt with it. Deleting the sidecar makes timed charts
 unavailable without changing the job's result.

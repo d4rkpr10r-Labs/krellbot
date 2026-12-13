@@ -15,28 +15,29 @@ _DIGEST = re.compile("[a-f0-9]{64}")
 _MONEY = re.compile(r"-?[0-9]{1,64}(?:\.[0-9]{1,128})?")
 
 
-def _file(home: Path, run: dict) -> Path:
+def _file(home: Path, run: dict, job_id: str) -> Path:
     key, digest = run["run_id"], run["receipt_canonical_sha256"]
     if not _DIGEST.fullmatch(key) or not _DIGEST.fullmatch(digest):
         raise ValueError
-    return home / _DIR / key / (digest + ".json")
+    return home / _DIR / key / hashlib.sha256(job_id.encode()).hexdigest() / (digest + ".json")
 
 
 def _encode(body: dict) -> bytes:
     return json.dumps(body, separators=(",", ":"), allow_nan=False).encode()
 
 
-def write(home: Path, run: dict | None, rows: list) -> None:
+def write(home: Path, run: dict | None, job_id: str, rows: list) -> None:
     """A chart write can fail independently of the receipt."""
     if not run:
         return
     try:
-        path = _file(home, run)
+        path = _file(home, run, job_id)
         data = _encode(
             {
                 "schema_version": "1",
                 "run_id": run["run_id"],
                 "receipt_canonical_sha256": run["receipt_canonical_sha256"],
+                "job_id": job_id,
                 "rows": rows,
             }
         )
@@ -46,15 +47,16 @@ def write(home: Path, run: dict | None, rows: list) -> None:
         return
 
 
-def read(home: Path, run: dict, trace: list) -> dict | None:
+def read(home: Path, run: dict, job_id: str, trace: list) -> dict | None:
     try:
-        path = _file(home, run)
+        path = _file(home, run, job_id)
         if not isinstance(trace, list) or not trace or path.stat().st_size > 1024 + 512 * len(trace):
             return None
         document = json.loads(path.read_bytes())
         body = document["body"]
         if (
             body["schema_version"] != "1"
+            or body["job_id"] != job_id
             or body["run_id"] != run["run_id"]
             or body["receipt_canonical_sha256"] != run["receipt_canonical_sha256"]
             or hashlib.sha256(_encode(body)).hexdigest() != document["sha256"]

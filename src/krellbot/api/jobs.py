@@ -1744,7 +1744,7 @@ class JobManager:
                 or receipt_canonical_sha256(result["legacy_receipt"]) != run["receipt_canonical_sha256"]
             ):
                 return None
-            return read(self._home, run, result["trace"])
+            return read(self._home, run, job_id, result["trace"])
         except (ValueError, KeyError, TypeError, RecursionError, ArithmeticError):
             return None
 
@@ -2583,7 +2583,7 @@ class JobManager:
                         if internal.kind == JOB_KIND_RESEARCH_BACKTEST and outcome.get("timed_equity"):
                             from krellbot.application.timed_equity import write
 
-                            write(self._home, internal.run, outcome["timed_equity"])
+                            write(self._home, internal.run, internal.id, outcome["timed_equity"])
                     else:
                         self._finalize_failed(
                             internal,
