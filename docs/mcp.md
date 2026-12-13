@@ -131,7 +131,7 @@ strategies only. Cost `heavy` work can take a while.
 | `paper_arm` | change | `paper` | heavy | Arm a validated draft or pack on paper within the agent limits (`mode` must be `paper`) |
 | `pause_entries` | change | `paper` | light | Pause new entries on an armed paper strategy; off for MCP agents unless the operator allows it |
 | `resume_entries` | change | `paper` | light | Resume entries on a paused paper strategy (also lifts a close-by-operator entry hold); off for MCP agents unless the operator allows it |
-| `disarm` | change | `paper` | light | Disarm a paper strategy without selling its holdings; off for MCP agents unless the operator allows it |
+| `disarm` | change | `paper` | light | End new buys and keep paper exits managed on ticks until flat. Off by default for MCP agents |
 
 A change tool aimed at a live (or non-paper) strategy refuses with
 `agent_live_change_refused` before anything changes. The full parameter
