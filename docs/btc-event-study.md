@@ -1,0 +1,97 @@
+# BTC threshold research
+
+Use the research-only BTC family to ask whether a spot observation was available when an event decision was made. A spot proxy cannot determine venue settlement. Check the settlement rules before assigning a reference index, strike, direction and UTC cutoff. An exact rule digest records which terms were used. It does not certify an operator's interpretation.
+
+## Point-in-time input
+
+The Python module `krellbot.application.btc_events` provides `bind(recording, mapping, decision_ms=..., as_of_ms=...)` and `forecast(contract, stream, decision_ms=..., as_of_ms=...)`. Use the same decision and source clocks for both. The recording contains a Kalshi or Polymarket market observation captured no later than source time and strictly before the decision. Its event identity, close time, payout currency and written rules become part of the binding.
+
+A synthetic mapping and matching spot stream look like this.
+
+```json
+{
+  "reference": "Synthetic BTC/USD test index", "timezone": "UTC",
+  "cutoff_ms": 1796256001800, "comparison": "above", "strike_usd": "100",
+  "venue": "kraken", "pair": "BTCUSD", "timeframe": "1h"
+}
+```
+
+```json
+{
+  "venue": "kraken", "pair": "BTCUSD", "timeframe": "1h",
+  "candles": [{"ts_ms": 1796252400000, "received_ms": 1796256000005, "close": "101"}]
+}
+```
+
+Use integer UTC milliseconds. Each row records bar start, actual receipt time and a decimal USD close. Multiple revisions keep their separate receipt times. Only closed bars received by source time and strictly before the decision qualify. A provisional row never becomes a final close by waiting. Equal receipt timestamps for the same bar are ambiguous. Supported proxies are Kraken BTCUSD or XBTUSD and Coinbase BTC-USD at 1h, 4h or 1d.
+
+For a decision at 1796256000101 and an as-of time of 1796256000100, the example close was available. A later revision has no effect on that decision. The v1 probe assigns 60% YES for the favorable side of the strike, 40% on the other side and 50% on equality. These are fixed research assumptions with no claim of forecast skill. Stale or missing closes and decisions at or beyond contract close or reference cutoff have no probability.
+
+## Frozen comparison
+
+Call `krellbot.application.cross_market_study.study(home, cases)` with one to 128 distinct contracts. Each case contains `recording`, `mapping`, `spot`, `pack`, `decision_ms` and `as_of_ms`. The prediction pack supplies a time-valid prior forecast, cash, size, risk and minimum edge. The receiving home's spot holdout and withheld event forecasts remain protected.
+
+Each decision has three alternatives.
+
+| Alternative | YES probability |
+|---|---|
+| Market | The latest eligible two-sided pre-decision YES midpoint |
+| Spot | The mean of the prior and the BTC threshold probe |
+| Removed | The original prior, with spot input removed |
+
+The event pack supports six decimal places, so simulated execution rounds probabilities to that precision. Midpoint scoring retains the original decimal estimate. Each alternative starts in its own isolated ledger. The initial observation retains its true book time while the simulation clock advances to the declared decision. Only the first later observation is considered for a fill. Missing depth, a repeated timestamp or a missed deadline cannot produce an execution. A final result must come from a matching recorded contract. The spot signal can never settle it.
+
+**Helped** means the blend had lower squared probability error than the unchanged prior. **Failed** means higher error. **Unchanged** means equal error. **Too late** identifies missed deadlines or a relevant completed bar published after the allowed boundary. Publication timing can explain a skip after the fact, but the late price never enters that prediction. Missing inputs are unavailable. A missing or unverifiable binary outcome is unknown.
+
+Read `common_scores` first. It compares all three alternatives on the same resolved cases. The broader `scores` also shows coverage by alternative. Simultaneous BTC cutoffs form one uncertainty group. Check ordered fills, fees, payouts and explicit skips separately. Favorable calibration alone cannot imply trading profit. The study hash binds the engine, ordered inputs, decisions and scores.
+
+## Joint v3 paper pack
+
+Open **Markets → Joint BTC paper experiment** in the workstation. Use the
+two synthetic files linked below to try the full flow.
+
+1. Choose the joint pack JSON, up to 64 KiB. **Inspect joint pack** checks
+   the declarative fields locally without saving or running anything.
+2. Review the provider, ID, UTC clocks, threshold, source, probability,
+   risk limit and hashes. **Save as draft** stores that exact revision. An identical
+   previously validated revision keeps its state and stays unarmed.
+3. Choose the matching spot and event inputs JSON, up to 64 MiB.
+   **Replay joint decision** runs an isolated simulation and reports
+   skips or individual decisions, fills, fees, cash and payout. Open
+   **Evidence hashes** for the recorded inputs and simulation digests.
+
+A draft grants no execution authority. A missing or changed saved pack,
+withheld outcome or protected window prevents a result. Selecting another
+file clears the previous evidence.
+
+For diagnostics in a source checkout, use the same pair of files.
+
+```shell
+krellbot lint docs/examples/joint/pack.json
+krellbot joint docs/examples/joint/pack.json docs/examples/joint/inputs.json
+```
+
+The [pack](examples/joint/pack.json) names the BTC threshold blend, one
+published prior in a v2 event strategy, an explicit BTC/USD proxy and two
+UTC clocks. The [recorded inputs](examples/joint/inputs.json) travel
+separately. Use only recordings you have permission to distribute.
+The fixture blends 0.50 and 0.60 to 0.55. Look under `paper.sequence`
+for the wait, two-contract fill with a 0.035 fee and recorded payout of 2.
+The prior, probability model and data are synthetic. The blend is uncalibrated.
+
+For your own study, check the event's written settlement source, comparison,
+strike, cutoff and contract ID yourself. Set `rules_sha256` to the SHA-256
+of the JSON array of primary and secondary rules, encoded with Python's
+`json.dumps([primary, secondary], separators=(",", ":")).encode()`.
+The reference is a public label. Keep paths, account details and credentials
+out of the pack. Use a matching spot feed and include publication times for
+closed bars. A receipt with `paper.skip` records a refusal.
+Missing spot data never selects the prior-only alternative.
+
+The outer hash binds the joint document. The inner paper pack hash
+identifies the derived v2 decision. Event recording, spot history, recorded
+contract, ordered decision sequence, final paper ledger and whole receipt
+each have their own digest. Reattach inputs locally and call
+`joint_paper.verify(home, pack, inputs, receipt)` to rerun with local
+holdouts and compare the complete output. Imports arrive as drafts. This
+format has no arm, account or live-order action.
