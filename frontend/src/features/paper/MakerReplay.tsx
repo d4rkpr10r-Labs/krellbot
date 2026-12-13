@@ -1,0 +1,136 @@
+import { useEffect, useRef, useState } from "react";
+import { getCsrf } from "../../session";
+import "./MakerReplay.signal.css";
+
+type Market = { venue: string; pair: string; recent: {sequence: number}[] };
+const labels = {
+  first:"First sequence", last:"Last sequence", cash:"Starting cash", inventory:"Starting units",
+  max_inventory:"Maximum units", quantity:"Units per quote", lifetime:"Lifetime (observations)",
+  reprice_bps:"Reprice threshold (bps)", frozen:"Frozen sequences",
+};
+type Inputs = Record<keyof typeof labels,string>;
+const keys = Object.keys(labels) as Array<keyof Inputs>;
+type Order = {sequence:number;order:number;side:string;price:string};
+type Receipt = {
+  mode:string;model:string;queue:string;fee_bps:number;plan:Record<string,unknown>;
+  fill_model:{id:string;size:string};cash:string;inventory:string;pnl_at_bid:string;
+  events:(Order & {status:string;remaining:string;reason:string})[];
+  fills:(Order & {quantity:string;fee:string;cash:string})[];
+  ledger:{sequence:number;frozen:boolean;cash:string;reserved_cash:string;inventory:string;reserved_units:string}[];
+  receipt_sha256:string;books_sha256:string;ordered_events_sha256:string;ordered_fill_sha256:string;ledger_sha256:string;
+};
+
+const n = (value:unknown) => typeof value === "string" && /^[0-9]+(?:\.[0-9]+)?$/.test(value);
+function verified(r:Receipt,plan:Record<string,unknown>) {
+  const first = Number(plan.first), last = Number(plan.last);
+  const order = (row:Order) => Number.isInteger(row.sequence) && row.sequence >= first && row.sequence <= last &&
+    Number.isInteger(row.order) && ["buy","sell"].includes(row.side) && n(row.price);
+  return r.mode==="paper_replay" && r.model==="maker_cross_v1" && r.queue==="unknown" &&
+    r.fill_model.id==="depth_constrained" && r.fill_model.size==="observed_depth_only" &&
+    Object.keys(r.plan).length===Object.keys(plan).length &&
+    Object.keys(plan).every(key=>JSON.stringify(r.plan[key])===JSON.stringify(plan[key])) &&
+    Number.isInteger(r.fee_bps) && r.fee_bps >= 0 && r.fee_bps <= 10000 && n(r.cash) && n(r.inventory) &&
+    typeof r.pnl_at_bid==="string" && n(r.pnl_at_bid.replace(/^-/,"")) &&
+    [r.receipt_sha256,r.books_sha256,r.ordered_events_sha256,r.ordered_fill_sha256,r.ledger_sha256]
+      .every(hash=>/^[a-f0-9]{64}$/.test(hash)) &&
+    Array.isArray(r.events) && r.events.every(e=>order(e) && n(e.remaining) &&
+      ["open","filled","partial","cancelled"].includes(e.status) &&
+      ["join","cross","end","frozen","reprice","expired"].includes(e.reason)) &&
+    Array.isArray(r.fills) && r.fills.every(f=>order(f) && [f.fee,f.cash,f.quantity].every(n)) &&
+    Array.isArray(r.ledger) && r.ledger.length===last-first+1 && r.ledger.every((v,i)=>
+      v.sequence===first+i && typeof v.frozen==="boolean" && [v.cash,v.reserved_cash,v.inventory,v.reserved_units].every(n));
+}
+
+function Summary({receipt:r}:{receipt:Receipt}) {
+  function download() {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([JSON.stringify(r)],{type:"application/json"}));
+    a.download = "maker-replay.json";
+    a.click();
+    URL.revokeObjectURL(a.href);
+  }
+  return <>
+    <p aria-live="polite">{r.events.length} order events · {r.fills.length} simulated {r.fills.length===1?"fill":"fills"}</p>
+    <p>Cash {r.cash} · Units {r.inventory} · P&amp;L at the last bid {r.pnl_at_bid}</p>
+    <p>Paper taker fee {r.fee_bps} bps per side. The bid mark excludes exit costs and assumes no sale.</p>
+    <h5>Order lifecycle</h5>
+    {r.events.length===0 && <p>No funded quotes. Check available cash, inventory and frozen sequences.</p>}
+    <ol>{r.events.map((e,i)=><li key={i}>
+      #{e.sequence} · Order {e.order} · {e.side} at {e.price} · {e.status} · {e.reason} · {e.remaining} remaining
+    </li>)}</ol>
+    <h5>Fills</h5>
+    <ul>{r.fills.map((f,i)=><li key={i}>
+      #{f.sequence} · Order {f.order} · {f.side} {f.quantity} at {f.price} · Fee {f.fee} · Cash {f.cash}
+    </li>)}</ul>
+    <h5>Reservations by sequence</h5>
+    <ul>{r.ledger.map(v=><li key={v.sequence}>
+      #{v.sequence}{v.frozen?" · Entries frozen":""} · Cash {v.cash} ({v.reserved_cash} reserved)
+      {" · "}Units {v.inventory} ({v.reserved_units} reserved)
+    </li>)}</ul>
+    <p>Receipt SHA-256 <code>{r.receipt_sha256}</code></p>
+    <button type="button" className="kbot-paper-runs__action" onClick={download}>Download replay</button>
+  </>;
+}
+
+export function MakerReplay({item}:{item:Market}) {
+  const [input,setInput] = useState<Inputs>({
+    first:String(item.recent[0].sequence),last:String(item.recent.at(-1)!.sequence),
+    cash:"1000",inventory:"0",max_inventory:"3",quantity:"1",lifetime:"4",reprice_bps:"50",frozen:"",
+  });
+  const [receipt,setReceipt]=useState<Receipt|null>(null);
+  const [error,setError]=useState("");
+  const [busy,setBusy]=useState(false);
+  const active=useRef<AbortController|null>(null);
+  useEffect(()=>()=>active.current?.abort(),[]);
+  async function run(){
+    setReceipt(null);
+    setError("");
+    const {first,last,lifetime,reprice_bps,frozen,...amounts}=input;
+    if (![first,last,lifetime,reprice_bps].every(v=>/^\d+$/.test(v)) ||
+        (frozen.trim() && !/^\d+(?:\s*,\s*\d+)*$/.test(frozen.trim()))) {
+      setError("Use whole sequence numbers, lifetime and threshold. Separate frozen sequences with commas.");
+      return;
+    }
+    const plan={venue:item.venue,pair:item.pair,...amounts,first:Number(first),last:Number(last),
+      lifetime:Number(lifetime),reprice_bps:Number(reprice_bps),frozen:frozen.trim()?frozen.split(",").map(Number):[]};
+    const controller=new AbortController();
+    active.current=controller;
+    setBusy(true);
+    try{
+      const response=await fetch("/api/v1/paper/maker-replay",{
+        method:"POST",credentials:"same-origin",redirect:"error",signal:controller.signal,
+        headers:{"Content-Type":"application/json","X-Krellbot-CSRF":getCsrf()},body:JSON.stringify(plan),
+      });
+      if (!response.ok) throw new Error();
+      const result=await response.json();
+      if (!verified(result,plan)) throw new Error();
+      if (!controller.signal.aborted) setReceipt(result);
+    }catch{
+      if (!controller.signal.aborted) setError("Replay unavailable. Check quantities, limits and consecutive, distinct recorded books without gaps.");
+    }finally{
+      if (!controller.signal.aborted) setBusy(false);
+    }
+  }
+  return <details className="kbot-maker">
+    <summary>Replay two-sided quotes</summary>
+    <section aria-label="Maker quotes">
+      <p>Isolated paper replay. Rest bids and offers at the best prices. Only later strict crossings can fill them.
+        Size depends on recorded depth. Queue position is unknown.</p>
+      <p>Choose 2–64 consecutive books from the last 64. The final observation cancels remaining quotes.
+        Optional frozen sequence numbers cancel bids before matching. Separate them with commas.</p>
+      <div className="kbot-maker__fields">{keys.map(key=>
+        <label key={key}>{labels[key]}
+          <input type="text" disabled={busy} value={input[key]} onChange={e=>{
+            setReceipt(null);
+            setError("");
+            setInput({...input,[key]:e.target.value});
+          }}/>
+        </label>)}</div>
+      <button type="button" className="kbot-paper-runs__action" onClick={run} disabled={busy}>
+        {busy?"Replaying…":"Replay quotes"}
+      </button>
+      {error && <p role="alert">{error}</p>}
+      {receipt && <Summary receipt={receipt}/>}
+    </section>
+  </details>;
+}
