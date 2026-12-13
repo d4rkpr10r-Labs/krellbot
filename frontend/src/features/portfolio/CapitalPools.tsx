@@ -4,7 +4,7 @@ import { useDisclosureOpen } from "./AssetExposurePanel";
 import "./CapitalPools.css";
 
 type Mark = {
-  state: "fresh" | "stale" | "unknown"; source: "closed_candle" | "held_bid";
+  state: "fresh" | "stale" | "unknown"; source: "closed_candle" | "held_bid" | "submitted_close" | "submitted_mark";
   price: string | null; observed_ms: number | null; fresh_for_ms: number;
 };
 type Position = { valuation?: Mark; owner: string; market: string; quantity: string | null; side: string; status: string };
@@ -27,7 +27,8 @@ function current(mark: Mark | undefined, age: number) {
 }
 
 function Observation({ mark, unit, age }: { mark?: Mark; unit: string; age: number }) {
-  const source = mark?.source === "held_bid" ? "Bid" : "Closed candle";
+  const source = mark?.source === "held_bid" ? "Bid" : mark?.source === "submitted_close" ? "Submitted close"
+    : mark?.source === "submitted_mark" ? "Submitted mark" : "Closed candle";
   if (!current(mark, age)) {
     return <span>{mark?.state === "stale" || mark?.state === "fresh"
       ? "Stale observation · refresh after a new market check" : source + " unknown"}</span>;
@@ -53,17 +54,21 @@ function PoolRow({ pool, requested }: { pool: Pool; requested: number }) {
   }, [pool, age]);
 
   const spot = pool.pool_id.startsWith("spot:");
-  const label = spot ? pool.venue + " wallet" : pool.venue + " · " + pool.pool_id.split(":").slice(2).join(":");
+  const forward = pool.pool_id.startsWith("forward:");
+  const margin = pool.pool_id.startsWith("forward:margin:");
+  const label = forward ? pool.venue + " · " + pool.pool_id.split(":")[1] + " · " + pool.pool_id.split(":")[2]?.slice(0,12)
+    : spot ? pool.venue + " wallet" : pool.venue + " · " + pool.pool_id.split(":").slice(2).join(":");
   return <article className="kbot-pools__row" aria-label={label + " · " + pool.currency}>
     <h3>{label} · {pool.currency}</h3>
     <dl>
       <div><dt>Available</dt><dd>{amount(pool.available, pool.currency)}</dd></div>
       {!spot && <div><dt>Reserved for orders</dt><dd>{amount(pool.reserved, pool.currency)}</dd></div>}
-      <div><dt>Open cost</dt><dd>{amount(pool.open_cost, pool.currency)}</dd></div>
+      <div><dt>{margin ? "Isolated collateral" : "Open cost"}</dt><dd>{amount(pool.open_cost, pool.currency)}</dd></div>
       <div><dt>Observed open value</dt><dd>{amount(valid ? pool.valuation!.open_value : null, pool.currency)}</dd></div>
       <div><dt>Paper result after fees</dt><dd>{valid && typeof pool.valuation!.net_after_fees === "string" &&
         /^-?\d+(\.\d+)?$/.test(pool.valuation!.net_after_fees) ? pool.valuation!.net_after_fees + " " + pool.currency : "Unknown"}</dd></div>
     </dl>
+    {forward && <p>Forward paper · Submit the next observation in Strategies. Gains in this account cannot offset another account’s loss.</p>}
     {pool.status === "mismatch" && <p>Wallet and ledger differ. Review this pool before relying on it.</p>}
     {pool.status === "unchecked" && <p>Some holdings could not be verified.</p>}
     {pool.status === "unresolved" && <p>Waiting for a confirmed outcome.</p>}

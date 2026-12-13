@@ -50,3 +50,14 @@ Paper risk shows direction, absolute units and submitted mark. Open cost means c
 isolated collateral after carrying charges. Observed value includes unrealized movement.
 Free cash excludes both collateral and borrowed proceeds. Freezes still permit funding,
 stops, liquidation and buy-to-cover exits. Liquidation permanently closes this account.
+
+## Workstation
+
+In Strategies, open the exact saved grid, basket or margin revision and validate it.
+Expand **Forward paper account**. Use **Read account** to recover an existing receipt
+after reload. To begin a new account paste the warm-up JSON and select **Start forward
+paper**. Paste the single observation for the displayed UTC close before choosing
+**Process next close**. After a conflict or timeout, read again before repeating a step.
+To stop, type CLOSE and select **Request closure**. Continue until the account says closed.
+Check each holding and the freshness of its submitted close or mark in Paper risk.
+The separate replay control never changes this account.
