@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from "react";
+import { EventSummary } from "../paper/RunSummary";
 import { plainTime } from "../../components/format/timeFormat";
 import { PROVIDERS, readJson, type Provider } from "./client";
 
@@ -76,6 +77,8 @@ export function ImportPredictionPack({ provider, market, canArm, arm }: {
           ["Capital per run", pack.risk.per_run_capital], ["Maximum loss", pack.risk.max_loss],
         ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       </dl>
+      <EventSummary provider={provider} market={market} probability={pack.forecast.probability_yes}
+        edge={pack.minimum_edge} risk={pack.risk} canArm={canArm} />
       <button type="button" className="market-arm--primary" disabled={busy || !canArm} onClick={() => void start()}>{busy ? "Starting…" : "Start paper run from pack"}</button>
     </>}
     {error && <p role="alert">{error}</p>}
