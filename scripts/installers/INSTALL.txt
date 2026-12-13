@@ -21,6 +21,13 @@ Signing: this Windows build is NOT signed (no Authenticode
 signature). If Windows blocks installation or launch, stop. Keep your
 security settings unchanged and save the exact error message.
 
+These steps assume a fresh machine. Leave hourly checks off. If you
+used Krellbot before, close it first. A new program folder still shares
+data with the old app and any scheduled tasks. For a separate trial,
+run this in the PowerShell window in step 3 before each launch:
+
+  $env:KRELLBOT_HOME = Join-Path $env:USERPROFILE '.krellbot-beta-trial'
+
 1. Check the ZIP's SHA-256 against the Windows ZIP hash on the official
    release page. Stop if the hash is missing or differs.
 2. Choose Extract All and use a new, empty folder. Keep krellbot.exe

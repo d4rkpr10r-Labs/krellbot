@@ -29,6 +29,9 @@ curl -fsSL 'https://krellbot.dev/api/install?os=mac' | sh
 
 ### Windows x86-64 portable ZIP
 
+These steps assume a fresh machine. If you previously installed Krellbot,
+use the separate trial data folder in the quickstart. Leave hourly checks off.
+
 Follow the [Windows quickstart](docs/getting-started.md#windows-x86-64-portable-zip)
 to verify the download and extract the entire ZIP to a new, empty folder.
 Open a regular PowerShell window in the folder containing `krellbot.exe`

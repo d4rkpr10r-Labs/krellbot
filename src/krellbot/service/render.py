@@ -16,7 +16,7 @@ The bodies match the contract in `.omo/briefs/phase6-implement.md`:
   service `ExecStart` is the executable plus `tick`. No `User=` line — this
   is a user unit.
 - Windows task XML with `<StartWhenAvailable>true</StartWhenAvailable>` and a
-  calendar trigger at minute 1 of every hour. The Task XML schema has
+  calendar trigger at minute 1 of every hour. The Task XML schema (1.2) has
   no per-task environment-variable element, so the ``Exec`` block runs
   ``cmd.exe`` to set ``KRELLBOT_HOME`` for exactly the child tick:
 
@@ -124,27 +124,14 @@ def render_systemd(executable: str, home: Path) -> dict[str, bytes]:
     }
 
 
-def _windows_task_bytes(body: str) -> bytes:
-    """Keep the file readable by Windows regardless of its active code page.
-
-    Task Scheduler can reject an explicit UTF-8 declaration when reading
-    the XML as a Unicode string. ASCII with numeric character references
-    round-trips non-ASCII paths without requesting an encoding switch.
-    """
-    body.encode("utf-8")  # Reject unpaired surrogates before generating XML references.
-    return body.encode("ascii", "xmlcharrefreplace")
-
-
 def render_windows(executable: str, home: Path) -> bytes:
     """Render the Windows task XML for the tick schedule.
 
     `<StartWhenAvailable>true</StartWhenAvailable>` lets the task catch up
     after the laptop wakes from sleep. The trigger fires at minute 1 of every
-    hour. A CalendarTrigger requires a schedule. Repeat for one day from
-    each daily start. Leave the action context unset since neither task
-    declares a principal and the installer runs as the current user.
+    hour.
 
-    The Task Scheduler XML schema has no per-task environment-variable
+    The Task Scheduler XML schema (1.2) has no per-task environment-variable
     element, so the task would otherwise inherit the user's environment and
     the tick would fall back to ``~/.krellbot`` while the operator installed
     against a different ``KRELLBOT_HOME``. The ``Exec`` block therefore runs
@@ -171,8 +158,9 @@ def render_windows(executable: str, home: Path) -> bytes:
     arguments = f'/d /c set "KRELLBOT_HOME={home_x}" &amp;&amp; "{exe_x}" tick'
 
     body = (
-        '<?xml version="1.0"?>\n'
-        '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<Task version="1.2" '
+        'xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
         "  <RegistrationInfo>\n"
         "    <Author>krellbot</Author>\n"
         "    <URI>\\krellbot\\tick</URI>\n"
@@ -182,11 +170,7 @@ def render_windows(executable: str, home: Path) -> bytes:
         "      <StartBoundary>2026-01-01T00:01:00</StartBoundary>\n"
         "      <Repetition>\n"
         "        <Interval>PT1H</Interval>\n"
-        "        <Duration>P1D</Duration>\n"
         "      </Repetition>\n"
-        "      <ScheduleByDay>\n"
-        "        <DaysInterval>1</DaysInterval>\n"
-        "      </ScheduleByDay>\n"
         "    </CalendarTrigger>\n"
         "  </Triggers>\n"
         "  <Settings>\n"
@@ -204,7 +188,7 @@ def render_windows(executable: str, home: Path) -> bytes:
         "    <ExecutionTimeLimit>PT10M</ExecutionTimeLimit>\n"
         "    <Priority>7</Priority>\n"
         "  </Settings>\n"
-        "  <Actions>\n"
+        '  <Actions Context="Author">\n'
         "    <Exec>\n"
         "      <Command>%SystemRoot%\\System32\\cmd.exe</Command>\n"
         f"      <Arguments>{arguments}</Arguments>\n"
@@ -213,7 +197,7 @@ def render_windows(executable: str, home: Path) -> bytes:
         "  </Actions>\n"
         "</Task>\n"
     )
-    return _windows_task_bytes(body)
+    return body.encode("utf-8")
 
 
 # ---------------------------------------------------------------------------
@@ -317,8 +301,9 @@ def render_heartbeat_windows(executable: str, home: Path) -> bytes:
     arguments = f'/d /c set "KRELLBOT_HOME={home_x}" &amp;&amp; "{exe_x}" service heartbeat'
 
     body = (
-        '<?xml version="1.0"?>\n'
-        '<Task xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
+        '<?xml version="1.0" encoding="UTF-8"?>\n'
+        '<Task version="1.2" '
+        'xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">\n'
         "  <RegistrationInfo>\n"
         "    <Author>krellbot</Author>\n"
         "    <URI>\\krellbot\\heartbeat</URI>\n"
@@ -328,11 +313,7 @@ def render_heartbeat_windows(executable: str, home: Path) -> bytes:
         "      <StartBoundary>2026-01-01T00:00:00</StartBoundary>\n"
         "      <Repetition>\n"
         "        <Interval>PT15M</Interval>\n"
-        "        <Duration>P1D</Duration>\n"
         "      </Repetition>\n"
-        "      <ScheduleByDay>\n"
-        "        <DaysInterval>1</DaysInterval>\n"
-        "      </ScheduleByDay>\n"
         "    </CalendarTrigger>\n"
         "  </Triggers>\n"
         "  <Settings>\n"
@@ -350,7 +331,7 @@ def render_heartbeat_windows(executable: str, home: Path) -> bytes:
         "    <ExecutionTimeLimit>PT5M</ExecutionTimeLimit>\n"
         "    <Priority>7</Priority>\n"
         "  </Settings>\n"
-        "  <Actions>\n"
+        '  <Actions Context="Author">\n'
         "    <Exec>\n"
         "      <Command>%SystemRoot%\\System32\\cmd.exe</Command>\n"
         f"      <Arguments>{arguments}</Arguments>\n"
@@ -359,4 +340,4 @@ def render_heartbeat_windows(executable: str, home: Path) -> bytes:
         "  </Actions>\n"
         "</Task>\n"
     )
-    return _windows_task_bytes(body)
+    return body.encode("utf-8")

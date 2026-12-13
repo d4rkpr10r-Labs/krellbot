@@ -22,12 +22,24 @@ Then run `krellbot`. It starts the workstation on your computer only
 
 ### Windows x86-64 portable ZIP
 
+These steps assume a fresh machine. Leave hourly checks off for the trial.
+If you've used Krellbot before, close the old workstation first. A new
+extraction folder still shares the default data folder with older versions
+and any scheduled tasks. For an isolated trial, run the following line in
+the PowerShell window from step 4 **before** launching Krellbot. Repeat it
+in each new PowerShell window you use for the trial. Your existing
+strategies and history stay in the original folder.
+
+```powershell
+$env:KRELLBOT_HOME = Join-Path $env:USERPROFILE '.krellbot-beta-trial'
+```
+
 1. Download `krellbot-windows-x86_64.zip` from
    [Krellbot releases](https://github.com/d4rkpr10r-Labs/krellbot/releases).
    Open a regular PowerShell window in the download folder and run
 
    ```powershell
-   Get-FileHash -Algorithm SHA256 .\krellbot-windows-x86_64.zip
+   (Get-FileHash -Algorithm SHA256 .\krellbot-windows-x86_64.zip).Hash
    ```
 
 2. Compare the hash with the SHA-256 for that ZIP on the same release page.
