@@ -364,6 +364,9 @@ class PaperVenue:
         pair: str,
         order: Installment | None = None,
     ) -> OrderRef:
+        if order is not None and self.venue in PUBLIC_MARKETS:
+            # Refuse before advancing a resting stop or matching an old receipt.
+            raise ValueError("paper: registry v2 uses single-entry plans, without scheduled installments")
         existing = self.order_by_coid(coid)
         if existing is not None:
             return OrderRef(
@@ -389,9 +392,6 @@ class PaperVenue:
                 )
         self._apply_triggered_stops()
         rules = self.rules(pair)
-        if order is not None and isinstance(rules, PublicRules):
-            # Registry v2 refuses v1.1 plans: no fee lot or campaign stop is modeled here.
-            raise ValueError("paper: registry v2 markets do not model scheduled installments")
         if qty < rules.ordermin:
             raise ValueError("qty below ordermin")
         last_close = self._last_close_for(pair)
@@ -522,11 +522,10 @@ class PaperVenue:
         return _quantize(last_close * (Decimal(1) - self._slip), self.rules(pair).price_decimals)
 
     def place_exit(self, coid: str, qty: Decimal, *, pair: str, order: Installment | None = None) -> OrderRef:
+        if order is not None and self.venue in PUBLIC_MARKETS:
+            raise ValueError("paper: registry v2 uses single-entry plans, without take-profit ladders")
         rules = self.rules(pair)
         if isinstance(rules, PublicRules):
-            if order is not None:
-                # Registry v2 refuses v1.1 plans: no profit sale or remainder stop is modeled on its lot and ticks.
-                raise ValueError("paper: registry v2 markets do not model take-profit ladders")
             # Registry v2 prices the sale from the unrounded close by the venue's own
             # increments and fee (ADR 1009), never by ``modeled_exit_price``'s decimal places.
             last_close = self._last_close_for(pair)
