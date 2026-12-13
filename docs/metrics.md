@@ -391,6 +391,14 @@ Declaring bounds still locks them. A selected winner is a development
 result. A small budget can miss the best choice in the declared grid and
 search over many variants can overfit the development data.
 
+The displayed result must match the model and budget originally submitted,
+even after changing the next run’s settings. A proposal can use only
+recorded first-scenario scores from earlier steps. Missing or contradictory
+holdout evidence, repeated trial IDs and inconsistent costs prevent display
+of the result. **Load sweep** reads the same job again without requesting
+another run. If the response reports a scored holdout, check that job’s
+record before relying on any result.
+
 ## Walk-forward evaluation
 
 A walk-forward (`research.walk_forward`, in Research under Advanced, beside

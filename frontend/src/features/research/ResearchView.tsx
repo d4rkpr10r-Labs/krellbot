@@ -4968,6 +4968,9 @@ function SweepPanel({
   const [submitting, setSubmitting] = useState(false);
   const submitInFlight = useRef(false);
   const [jobId, setJobId] = useState<string | null>(null);
+  // Keep the submitted profile through polling and manual reads. Editing
+  // the next sweep must never reinterpret the previous job's evidence.
+  const submittedSearch = useRef<SweepRunRequest["optimizer"]>(undefined);
   // The sweep job the panel follows; a newer sweep or unmount stops the old poll.
   const followed = useRef<string | null>(null);
   const [load, setLoad] = useState<SweepLoad | null>(null);
@@ -5016,6 +5019,20 @@ function SweepPanel({
     try {
       const sweep = await getSweep.call(client, id);
       if (followed.current === id) {
+        const requested = submittedSearch.current;
+        if (requested && (
+          sweep?.optimizer?.model !== requested.model ||
+          sweep.optimizer.budget !== requested.budget ||
+          sweep.holdout?.status !== "not_scored"
+        )) {
+          setLoad({
+            status: "failed",
+            message: sweep?.holdout?.status === "scored"
+              ? "Bayesian search requested, but the result reports a scored holdout. Check the run record"
+              : "Bayesian search or holdout evidence could not be verified. Check the run record",
+          });
+          return;
+        }
         setLoad(sweep === null ? { status: "unavailable" } : { status: "loaded", sweep });
       }
     } catch (err) {
@@ -5115,6 +5132,7 @@ function SweepPanel({
     setSubmitting(true);
     try {
       const summary = await submitSweep.call(client, request);
+      submittedSearch.current = request.optimizer;
       followed.current = summary.id;
       setJobId(summary.id);
       setLoad({ status: "waiting", progress: null });

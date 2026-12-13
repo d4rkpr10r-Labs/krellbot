@@ -1231,21 +1231,44 @@ function readSweep(raw: unknown, trialLimit: number): ResearchSweep | null {
       o.proposals.length * scenarios.length !== trials.length
     )
       return null;
+    // A development search has no holdout leg. A contradictory run,
+    // label or reveal makes even a "not_scored" status untrustworthy.
+    const held = s.holdout;
+    if (isRecord(held) &&
+      ["trial_id", "window", "run_id", "run", "metrics", "reveal", "label"].some(key => held[key] != null)) {
+      return null;
+    }
+    if (selection.cost_scenario !== 0 || new Set(trials.map(trial => trial.trial_id)).size !== trials.length) {
+      return null;
+    }
+    for (const [index, trial] of trials.entries()) {
+      const scenario = scenarios[index % scenarios.length];
+      const run = s.trials[index].run;
+      if (
+        trial.cost_scenario !== scenario.index ||
+        trial.fee_bps !== scenario.fee_bps ||
+        trial.slippage_bps !== scenario.slippage_bps ||
+        (trial.label !== null && trial.label !== "development") ||
+        (isRecord(run) && (run.holdout_reveal != null || (isRecord(run.request) && run.request.confirmation === true)))
+      ) return null;
+    }
+    let scores = 0;
     const proposals = [];
     for (const [index, step] of o.proposals.entries()) {
       if (
         !isRecord(step) ||
         typeof step.trial_id !== "string" ||
         step.trial_id !== trials[index * scenarios.length].trial_id ||
-        typeof step.prior_scores !== "number" ||
-        !Number.isSafeInteger(step.prior_scores) ||
-        step.prior_scores < 0 ||
-        step.prior_scores > index ||
+        step.prior_scores !== scores ||
+        typeof step.spread !== "string" ||
+        !/^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(step.spread) ||
         ![step.mean, step.spread, step.upper_bound].every(
           (v) => typeof v === "string" && /^-?\d+(?:\.\d+)?$/.test(v),
         )
       )
         return null;
+      // Only a usable first-scenario objective affects the next proposal.
+      if (trials[index * scenarios.length].metric_value !== null) scores++;
       proposals.push({
         trial_id: step.trial_id,
         prior_scores: step.prior_scores,
