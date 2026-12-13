@@ -1,3 +1,4 @@
+import { envelopeIndices } from "./historyEnvelope";
 import type { JSX } from "react";
 import { axisDecimals, formatTick } from "../../components/format/decimalFormat";
 
@@ -135,16 +136,11 @@ export function readPriceSeries(
 export function readTradeMarkers(
   receipt: Record<string, unknown>,
   trace: Array<Record<string, unknown>>,
+  series: PricePoint[] | null = readPriceSeries(trace),
 ): TradeMarker[] {
-  const series = readPriceSeries(trace);
   if (series === null) {
     return [];
   }
-  const byTs = new Map<number, PricePoint>();
-  for (const point of series) {
-    byTs.set(point.barTs, point);
-  }
-
   const markers: TradeMarker[] = [];
   const seen = new Set<string>();
 
@@ -177,7 +173,11 @@ export function readTradeMarkers(
   }
 
   const trades = receipt.trades;
-  if (Array.isArray(trades)) {
+  if (Array.isArray(trades) && trades.length) {
+    const byTs = new Map<number, PricePoint>();
+    for (const point of series) {
+      byTs.set(point.barTs, point);
+    }
     for (const raw of trades) {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
         continue;
@@ -241,6 +241,8 @@ export function PriceWithTradesChart({
         <h2 className="kbot-research__price-trades-title">Price with trades</h2>
         <p className="kbot-research__price-trades-source">
           trace.input.close · markers from trace.target / receipt.trades
+          {series && series.length > (CHART_WIDTH - PAD_LEFT - PAD_RIGHT) * 4 &&
+            " · first, high, low and last close per column"}
         </p>
       </div>
       {series === null ? (
@@ -297,8 +299,8 @@ function PriceWithTradesSvg({
   const yAt = (value: number): number =>
     PAD_TOP + ((max - value) / range) * plotHeight;
 
-  const points = series
-    .map((point) => `${xAt(point.index).toFixed(2)},${yAt(point.close).toFixed(2)}`)
+  const points = envelopeIndices(series.length, plotWidth, index => series[index].close)
+    .map(index => `${xAt(series[index].index).toFixed(2)},${yAt(series[index].close).toFixed(2)}`)
     .join(" ");
 
   const yTicks = [max, (max + min) / 2, min];
@@ -357,9 +359,10 @@ function PriceWithTradesSvg({
           const x = xAt(point.index);
           const y = yAt(point.close);
           // Triangles: buy points up, sell points down — at the signal close.
+          // Relative edges preserve the triangle at its original tip.
           return isBuy
-            ? `M ${x.toFixed(2)} ${(y - 6).toFixed(2)} L ${(x + 5).toFixed(2)} ${(y + 4).toFixed(2)} L ${(x - 5).toFixed(2)} ${(y + 4).toFixed(2)} Z`
-            : `M ${x.toFixed(2)} ${(y + 6).toFixed(2)} L ${(x + 5).toFixed(2)} ${(y - 4).toFixed(2)} L ${(x - 5).toFixed(2)} ${(y - 4).toFixed(2)} Z`;
+            ? `M ${x.toFixed(2)} ${(y - 6).toFixed(2)} l5 10h-10Z`
+            : `M ${x.toFixed(2)} ${(y + 6).toFixed(2)} l5 -10h-10Z`;
         }).join(" ");
         return (
           <path
@@ -370,6 +373,8 @@ function PriceWithTradesSvg({
                 : "kbot-research__price-trades-marker kbot-research__price-trades-marker--sell"
             }
             data-testid={`research-price-trade-marker-${marker.side}`}
+            data-dense={markers.length > CHART_WIDTH ? "true" : undefined}
+            shapeRendering={markers.length > CHART_WIDTH ? "crispEdges" : "auto"}
             data-side={marker.side}
             data-bar-ts={batch.map(point => point.barTs).join(" ")}
             d={path}

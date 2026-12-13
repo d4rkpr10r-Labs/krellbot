@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ResearchView, type ResearchClient } from "./ResearchView";
+import { EquityCurveChart } from "./EquityCurveChart";
 import * as prices from "./PriceWithTradesChart";
 
 afterEach(() => {
@@ -10,6 +11,9 @@ afterEach(() => {
 
 it("selecting a different trace row preserves the price chart until the result changes", async () => {
   const markerRead = vi.spyOn(prices, "readTradeMarkers");
+  const serialize = vi.spyOn(JSON, "stringify");
+  const storedCalls = () => serialize.mock.calls.filter(([value]) =>
+    value && typeof value === "object" && "legacy_receipt" in value && "trace" in value).length;
   let revision = 1;
   const client: ResearchClient = {
     submitRun: async () => ({ id: "simulated", state: "queued" }),
@@ -32,16 +36,20 @@ it("selecting a different trace row preserves the price chart until the result c
   fireEvent.click(screen.getByRole("button", { name: /^run$/i }));
   const trace = await screen.findByTestId("research-trace-scroll");
   const before = markerRead.mock.calls.length;
+  const rawBefore = storedCalls();
+  expect(rawBefore).toBeGreaterThan(0);
   expect(before).toBeGreaterThan(0);
   for (const index of [0, 2]) {
     fireEvent.click(within(trace).getByRole("button", { name: String(10000 + index) }));
     expect(screen.getByTestId("research-bar-detail").textContent).toContain("close: " + (10 + index));
     expect(markerRead).toHaveBeenCalledTimes(before);
+    expect(storedCalls()).toBe(rawBefore);
   }
   revision++;
   fireEvent.click(screen.getByRole("button", { name: /load result/i }));
   await screen.findByRole("button", { name: "20000" });
   expect(markerRead.mock.calls.length).toBeGreaterThan(before);
+  expect(storedCalls()).toBeGreaterThan(rawBefore);
 });
 
 it("keeps every dense signal path and timestamp while bounding SVG nodes", () => {
@@ -55,6 +63,8 @@ it("keeps every dense signal path and timestamp while bounding SVG nodes", () =>
   const svg = screen.getByTestId("research-price-with-trades-svg");
   const paths = Array.from(svg.querySelectorAll("path[data-side]"));
   expect(paths.length).toBeLessThan(400);
+  expect(paths.every(path => path.getAttribute("shape-rendering") === "crispEdges")).toBe(true);
+  expect(paths.every(path => path.getAttribute("data-dense") === "true")).toBe(true);
   for (const side of ["buy", "sell"]) {
     const group = paths.filter(path => path.getAttribute("data-side") === side);
     const bars = group.flatMap(path => path.getAttribute("data-bar-ts")!.split(" ").map(Number));
@@ -65,5 +75,76 @@ it("keeps every dense signal path and timestamp while bounding SVG nodes", () =>
       (52 + 576 * (bar - 10000) / (series.length - 1)).toFixed(2),
       side === "buy" ? "166.00" : "22.00",
     ]));
+  }
+});
+
+
+it("bounds dense chart lines to exact column extrema and endpoints", () => {
+  const series = Array.from({ length: 100_000 }, (_, index) => ({
+    barTs: 10000 + index, index, close: index === 90_001 ? 6 : 10,
+  }));
+  render(<>
+    <prices.PriceWithTradesChart series={series} markers={[]} />
+    <EquityCurveChart series={series.map(r => r.close)} />
+  </>);
+  for (const id of ["research-price-with-trades-line", "research-equity-curve-line"]) {
+    const points = screen.getByTestId(id).getAttribute("points")!.split(" ");
+    expect(points.length).toBeLessThanOrEqual(640 * 4);
+    expect(new Set(points.map(p => p.split(",")[1])).size).toBe(2);
+  }
+});
+
+it("navigates past fills without rescanning early trace timestamps or fill legs", async () => {
+  const barRead = vi.fn(() => 10000);
+  const legRead = vi.fn(() => "buy" as const);
+  const client: ResearchClient = {
+    submitRun: vi.fn(), cancelJob: vi.fn(), getJob: vi.fn(), getResultDownload: vi.fn(),
+    getResult: async () => ({
+      legacy_receipt: {},
+      trace: Array.from({length: 2000}, (_, index) => ({
+        get bar_ts() { return index === 0 ? barRead() : 10000 + index; },
+        input: { close: 10 + index }, conditions: [],
+        target: index === 0 ? {reason:"entry", long:true, stop_price:9} : {reason:"flat"},
+      })),
+    }),
+    getFills: async () => ({fills: {
+      "10001": [{get side() { return legRead(); }, qty:"1", price:"11", fee:"0", is_stop:false}],
+      "10008": [{side:"sell", qty:"1", price:"18", fee:"0", is_stop:false}],
+    }}),
+  };
+  render(<ResearchView client={client} openedJob={{id: "ordered"}} />);
+  const list = await screen.findByTestId("research-trace-scroll");
+  const select = (index:number) => fireEvent.click(within(list).getByRole("button", {name:String(10000 + index)}));
+  select(4);
+  await screen.findByText(/resting since the buy on bar 10001/i);
+  legRead.mockClear();
+  barRead.mockClear();
+  select(9);
+  expect(screen.getByTestId("research-bar-stop").textContent).toContain("no open position");
+  select(6);
+  expect(screen.getByTestId("research-bar-stop").textContent).toContain("resting since the buy on bar 10001");
+  expect(legRead).not.toHaveBeenCalled();
+  expect(barRead).not.toHaveBeenCalled();
+});
+
+it("reuses validated closing prices for marker placement without decoding every bar again", () => {
+  const read = vi.fn(() => "12.23");
+  const trace = [{bar_ts: 17000, input:{get close() { return read(); }}, target:{reason:"entry"}}];
+  const series = prices.readPriceSeries(trace);
+  const markers = prices.readTradeMarkers({}, trace, series);
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(markers).toEqual([{barTs:17000,index:0,close:12.23,side:"buy",source:"trace.target"}]);
+});
+
+it("encodes exact triangle offsets once for every dense marker", () => {
+  const series = Array.from({length: 1000}, (_, i) => ({barTs: i+1, index:i, close:i%2 ? 8 : 10}));
+  const markers: prices.TradeMarker[] = series.map(p => ({
+    ...p,side:p.index%2 ? "buy":"sell",source:"trace.target",
+  }));
+  render(<prices.PriceWithTradesChart series={series} markers={markers} />);
+  const paths = [...screen.getByTestId("research-price-with-trades-svg").querySelectorAll("path[data-side]")];
+  for (const side of ["buy", "sell"]) {
+    const d = paths.filter(p=>p.getAttribute("data-side") === side).map(p=>p.getAttribute("d")).join(" ");
+    expect(d.match(side === "buy" ? /l5 10h-10Z/g : /l5 -10h-10Z/g)).toHaveLength(500);
   }
 });
