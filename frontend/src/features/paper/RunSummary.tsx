@@ -6,6 +6,7 @@ import { conditionSentence, explainPack } from "../strategies/explainPack";
 import type { OwnedRevisionBytes } from "../strategies/libraryClient";
 import { paperCoverage } from "./marketAvailability";
 import { forwardSummary } from "./ForwardSummary";
+import { scheduledSummary } from "./scheduledSummary";
 import "./RunSummary.css";
 
 type Market = { venue: string; pair: string };
@@ -53,6 +54,10 @@ export function spotSummary(bytes: string, market?: Market): Summary {
   if (pack.schema_version === 1.1) {
     if (rules.hasUnknowns || !labels || "venue_registry_version" in pack) return unavailable;
     const marketLabel = labels + " · " + rules.timeframe.text;
+    if (pack.execution?.budget_schedule !== undefined) {
+      return scheduledSummary(pack.execution, marketLabel, words(rules.entry), words(rules.exit),
+        rules.allocation.text, stop, source, pack.risk?.protections) ?? unavailable;
+    }
     return forwardSummary(pack, marketLabel, words(rules.entry), words(rules.exit)) ?? unavailable;
   }
   return {

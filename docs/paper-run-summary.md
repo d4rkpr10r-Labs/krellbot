@@ -11,7 +11,7 @@ you picked. Its original example file names SUI/USD. The review reads
 the saved version after the market choice, including any changed rules.
 Returning to an unsaved starter first opens **Review paper setup**.
 
-The percentage per buy limits the size of a position. A stop uses the
+On a single-order plan the percentage per buy limits the size of a position. A stop uses the
 signal bar’s close. A price gap or trading costs can make the eventual
 loss larger than the stop distance suggests. Repeated trades can consume
 the whole simulated balance. A daily loss limit pauses new buys.
@@ -19,6 +19,23 @@ the whole simulated balance. A daily loss limit pauses new buys.
 If the summary says **Unknown**, check the saved rules and venue. A
 file-only market needs a replay. A scheduled market still needs enough
 closed bars, available paper cash and permission to buy.
+
+### Scheduled buys, scaled sales and timed orders
+
+Select a paper plan in **Strategies**, save it as a draft and validate it.
+Open it in **Run**. Review the terms above the start button. A recurring
+plan with 1,000 starting units, a 10% account cap and a plan cap of 60
+can allocate at most 60 in total. A cycle of 25 can spend 25, 25, then
+10, including fees, if all three orders qualify. Missed slots do not stack.
+
+A scaled plan can split one cycle into successive buys. Its profit targets
+refer to the average purchase price. A trailing stop starts from the entry
+close and can tighten as later bars make new highs.
+
+In the timed example a buy check is due every five bars. A resting bid can
+still fill on a later close at a modeled price of 10 or less, through the
+second bar after placement. An unfilled bid then expires. The six-bar exit
+clock begins at the first fill, independently of the bid deadline.
 
 ## Kalshi and Polymarket
 
