@@ -196,6 +196,10 @@ def installment(armed, pack: dict, prior: dict, *, bar_ts: int, owned: Decimal, 
     allocated = Decimal(prior.get("allocated", "0"))
     if prior.get("schedule_unknown"):
         blocked = blocked or "schedule_unknown"
+    if owned and prior.get("ladder", {}).get("completed"):
+        # A revision may shorten or remove the target list. The partial
+        # sale still holds additions to this position until it is flat.
+        blocked = blocked or "scaling_out"
     ladder = progress(pack["execution"], prior, owned)
     amount = Decimal(schedule["installment_quote"])
     if ladder:
