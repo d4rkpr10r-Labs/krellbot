@@ -4,7 +4,7 @@ import { useDisclosureOpen } from "./AssetExposurePanel";
 import "./CapitalPools.css";
 
 type Mark = {
-  state: "fresh" | "stale" | "unknown"; source: "closed_candle" | "held_bid" | "submitted_close" | "submitted_mark";
+  state: "fresh" | "stale" | "unknown"; source: "closed_candle" | "held_bid" | "submitted_close" | "submitted_mark" | "spot_bid";
   price: string | null; observed_ms: number | null; fresh_for_ms: number;
 };
 type Position = { valuation?: Mark; owner: string; market: string; quantity: string | null; side: string; status: string };
@@ -27,7 +27,7 @@ function current(mark: Mark | undefined, age: number) {
 }
 
 function Observation({ mark, unit, age }: { mark?: Mark; unit: string; age: number }) {
-  const source = mark?.source === "held_bid" ? "Bid" : mark?.source === "submitted_close" ? "Submitted close"
+  const source = mark?.source === "spot_bid" ? "Recorded spot bid" : mark?.source === "held_bid" ? "Bid" : mark?.source === "submitted_close" ? "Submitted close"
     : mark?.source === "submitted_mark" ? "Submitted mark" : "Closed candle";
   if (!current(mark, age)) {
     return <span>{mark?.state === "stale" || mark?.state === "fresh"
@@ -68,7 +68,9 @@ function PoolRow({ pool, requested }: { pool: Pool; requested: number }) {
       <div><dt>Paper result after fees</dt><dd>{valid && typeof pool.valuation!.net_after_fees === "string" &&
         /^-?\d+(\.\d+)?$/.test(pool.valuation!.net_after_fees) ? pool.valuation!.net_after_fees + " " + pool.currency : "Unknown"}</dd></div>
     </dl>
-    {forward && <p>Forward paper · Submit the next observation in Strategies. Gains in this account cannot offset another account’s loss.</p>}
+    {pool.pool_id.startsWith("forward:maker:") ? <p>Forward quotes · Record and check the newest book in Run.
+      Gains in this account cannot offset another account’s loss.</p> :
+      forward && <p>Forward paper · Submit the next observation in Strategies. Gains in this account cannot offset another account’s loss.</p>}
     {pool.status === "mismatch" && <p>Wallet and ledger differ. Review this pool before relying on it.</p>}
     {pool.status === "unchecked" && <p>Some holdings could not be verified.</p>}
     {pool.status === "unresolved" && <p>Waiting for a confirmed outcome.</p>}
