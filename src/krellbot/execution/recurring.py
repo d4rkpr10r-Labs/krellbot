@@ -99,7 +99,7 @@ def previous_installment(wallet: dict, records: list[dict], armed) -> dict:
 
 def installment(armed, pack: dict, prior: dict, *, bar_ts: int, owned: Decimal, blocked: str | None) -> Installment:
     schedule = pack["execution"]["budget_schedule"]
-    period = schedule["every_bars"] * TF_MS[pack["timeframe"]]
+    period = int(schedule["every_bars"]) * TF_MS[pack["timeframe"]]
     anchor = prior.get("anchor_ms", bar_ts)
     last = prior.get("bar_ms", anchor - period)
     missed = max(0, (bar_ts - 1 - anchor) // period - (last - anchor) // period)
@@ -108,7 +108,7 @@ def installment(armed, pack: dict, prior: dict, *, bar_ts: int, owned: Decimal, 
     ladder = progress(pack["execution"], prior, owned)
     amount = Decimal(schedule["installment_quote"])
     if ladder:
-        amount = amount * pack["execution"]["entries"][ladder.level]["weight_bps"] / 10000
+        amount = amount * int(pack["execution"]["entries"][ladder.level]["weight_bps"]) / 10000
     budget = min(amount, max(Decimal(0), cap - allocated))
     if bar_ts <= last:
         reason = "already_processed"

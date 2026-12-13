@@ -50,7 +50,7 @@ class Ladder:
             # A re-arm with an existing position may lack its original basis.
             order.reason = "basis_unknown"
             return target
-        trailing = plan.get("trailing_stop_bps")
+        trailing = int(plan.get("trailing_stop_bps", 0))
         if trailing:
             self.peak = max(self.peak, Decimal(str(latest.high if owned else latest.close)))
             stop = self.peak * (10000 - trailing) / 10000
@@ -67,7 +67,7 @@ class Ladder:
             order.reason = "scaling_out"
         crossed = []
         for row in remaining:
-            threshold = self.average * (10000 + row["gain_bps"]) / 10000
+            threshold = self.average * (10000 + int(row["gain_bps"])) / 10000
             if Decimal(str(latest.close)) < threshold:
                 break
             if exit_price is None or exit_price < threshold:
@@ -80,7 +80,9 @@ class Ladder:
         # All crossed levels share one sale. The last level sweeps rounding dust.
         quantity = owned
         if len(crossed) < len(remaining):
-            fraction = Decimal(sum(row["weight_bps"] for row in crossed)) / sum(row["weight_bps"] for row in remaining)
+            fraction = Decimal(sum(int(row["weight_bps"]) for row in crossed)) / sum(
+                int(row["weight_bps"]) for row in remaining
+            )
             quantity = (owned * fraction).quantize(Decimal(1).scaleb(-rules.lot_decimals), rounding=ROUND_DOWN)
         rest = owned - quantity
         if (
