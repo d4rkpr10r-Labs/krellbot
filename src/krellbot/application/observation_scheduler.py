@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+from copy import copy
 import json
 import sqlite3
 import threading
@@ -16,6 +17,8 @@ from krellbot.application.markets import PROVIDERS, _provider, prediction_offlin
 from krellbot.application.prediction_runs import PredictionRuns, _RunBusy
 from krellbot.application.spot_capture import PROVIDERS as SPOT_PROVIDERS
 from krellbot.application.spot_capture import SpotCaptureService
+from krellbot.data.stream_snapshots import StreamBooks
+from krellbot.data.stream_worker import SocketSnapshots
 from krellbot.predictions.public_http import PredictionReadError, PublicPredictionTransport
 from krellbot.predictions.replay import capture
 from krellbot.run.lock import TickLock
@@ -92,7 +95,7 @@ class RequestWindow:
 class ObservationScheduler:
     """Service eligible runs, including paused/stopped holdings, then use remaining requests for research."""
 
-    def __init__(self, home, *, limits=None, providers=None, clock_ms=None, spot=None):
+    def __init__(self, home, *, limits=None, providers=None, clock_ms=None, spot=None, book_mode="rest"):
         self.home = Path(home)
         self.clock = clock_ms or (lambda: time.time_ns() // 1_000_000)
         self.spot = spot
@@ -105,6 +108,18 @@ class ObservationScheduler:
         }
         clients = providers if providers is not None else {p: _provider(p, w) for p, w in self.windows.items()}
         self.runs = PredictionRuns(home, clients, clock_ms=self.clock)
+
+        def reserve(provider):
+            if provider in self.windows:
+                self.windows[provider]._reserve()
+
+        self.streams = StreamBooks(
+            SocketSnapshots(clock_ms=self.clock, reserve=reserve), clock_ms=self.clock, mode=book_mode
+        )
+        if isinstance(self.spot, SpotCaptureService) and book_mode == "stream":
+            self.spot = copy(self.spot)
+            rest = self.spot.reader
+            self.spot.reader = lambda venue, pair: self.streams.read(venue, pair, lambda: rest(venue, pair))
 
     def _check(self, budgets):
         used = dict.fromkeys(PROVIDERS, 0)
@@ -130,6 +145,8 @@ class ObservationScheduler:
         return visited
 
     def _capture(self, home, provider, market):
+        if self.streams.mode == "stream":
+            return capture(home, provider, market, transport=self.windows[provider], streams=self.streams)
         return capture(home, provider, market, transport=self.windows[provider])
 
     def step(self, *, check_budgets=None, capture_budgets=None, spot_budgets=None):
@@ -150,6 +167,8 @@ class ObservationScheduler:
             report["age"] = observation_age(self.home, service.store, self.clock())
             if self.spot is not None and spot_budgets:
                 report["spot"] = self.spot.run_once(spot_budgets)
+            if self.streams.mode == "stream":
+                report["transport"] = self.streams.counts.copy()
             return report
 
     def serve(self, *, wait, emit=None, **options):
@@ -184,11 +203,18 @@ def main(argv=None):
             metavar="1..100",
             help="maximum public requests each rolling second",
         )
+    parser.add_argument(
+        "--book-mode",
+        choices=("rest", "stream"),
+        default="rest",
+        help="source for watched public depth, with REST fallback",
+    )
     args = parser.parse_args(argv)
     home = paths.home()
     worker = ObservationScheduler(
         home,
         limits={p: getattr(args, p + "_reads") for p in PROVIDERS},
+        book_mode=args.book_mode,
         spot=SpotCaptureService(home) if args.spot_budget else None,
     )
     spot_budgets = dict.fromkeys(SPOT_PROVIDERS, args.spot_budget) if args.spot_budget else None
