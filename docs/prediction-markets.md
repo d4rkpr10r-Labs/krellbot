@@ -208,3 +208,54 @@ entry freeze remains available in its own temporary ledger.
 GET `/api/v1/prediction-forecasts/scores` in the workstation session. Before reveal, only training scores and the size of the test set are available. The Brier score averages squared probability errors. Lower is better. Paired scores compare the same contracts with the recorded YES midpoint. Difference is midpoint error minus forecast error. Unmatched forecasts contribute to the overall forecast score only. No profit or simulated fill enters these statistics.
 
 Ten equal-width calibration bins include probability 1 in the final bin. Spread buckets are at most two cents, over two through five cents, and over five cents for unit contracts. The 95% interval resamples event groups 1,000 times with seed 4703. With fewer than two groups uncertainty is unknown. Always check paired coverage.
+
+## Compare paper checks with replay
+
+Under **Replay this pack**, run an exact replay or a variant. Select
+**Why different?** to open the earliest difference. Check the market, time,
+pack hash and decision on both sides. A changed pack counts as unmatched
+even if the trade looks identical. Choose any **Replay index** and use
+**Rerun decision** to inspect that check and the simulated balance then.
+Changing inputs clears the old comparison.
+
+Send the saved pack and recording to the authenticated replay endpoint again
+with the replay's `recording_sha256` and
+`"comparison":{"scenario_sha256":"<scenario digest>"}`. The workstation
+reads local paper checks for this pack ID in insertion order. It compares
+each with the replay check at the same zero-based index. Timestamps are
+compared exactly, including the end of each check and every book read.
+A paper check can consume two books while a replay checks one recorded
+observation. Differences describe evidence and cannot establish cause.
+
+The first difference includes both sides where available. Divide each
+category count by `total`, the longer sequence length. Data, timing, gate
+or decision, fill, cost and settlement can overlap. Unmatched includes a
+different pack revision, provider, event, market or native token mapping,
+extra checks and incomplete evidence, including older paper checks. An
+unchanged ending balance cannot hide a reordered decision.
+
+Add `"rerun_index":1` inside `comparison` to rebuild the first two checks
+in an isolated temporary account and return only index 1 and its balance.
+The entire recording and scenario are validated before simulation. The
+engine sees only one observation at a time and stops at that index.
+
+## Stress a replay with queue and latency assumptions
+
+**Simulate queue and latency** is off by default. Enable it to test the
+same recorded events against competition for visible depth. Enter contracts
+ahead from 0 to 1,000,000 (up to two decimal places) and an order latency
+from 0 to 60,000 whole milliseconds. The authenticated replay API accepts
+`"execution":{"queue_ahead":"9","latency_ms":1000}` alongside the strategy.
+
+The strategy makes its decision against the original book. The matcher waits
+for a strictly newer book whose timestamp is at least the chosen latency past
+the intent. This can leave an order waiting when the recording ends. On the
+first eligible book, competing orders consume the specified quantity from
+the best prices first on the selected outcome. Existing price, fee, risk,
+expiry and size rules still apply. With 10 contracts at the limit, nine
+ahead and two requested, at most one fills there.
+
+This is a sensitivity check. Public snapshots cannot establish actual queue
+position, cancellation priority or arrival time. The evidence manifest
+records the assumptions and `prediction-paper-queue-v1`. Disable the setting
+to reproduce the default immediate-or-cancel simulation.
