@@ -7,6 +7,7 @@ import { useSnapshot } from "./useSnapshot";
 import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
 import { PredictionReplay } from "./PredictionReplay";
 import { KalshiHistory } from "./KalshiHistory";
+import { ProviderAge } from "./ProviderAge";
 import { useWatchlist, WatchAction, Watchlist } from "./Watchlist";
 import type { MarketSearch } from "./client";
 import "./MarketsView.css";
@@ -335,6 +336,7 @@ export function MarketsView() {
         </select>
       </label>
     </div>
+    <ProviderAge />
     <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
     <Watchlist watch={watch} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
     {location.invalid

@@ -102,6 +102,22 @@ async def _payload(request: Request, limit: int):
 def register(app: FastAPI) -> None:
     from krellbot.api.app import _gate_get, _gate_state_change
 
+    @app.get("/api/v1/observation-age")
+    async def measured_age(request: Request):
+        from krellbot.application.observation_measurements import report
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        if request.query_params:
+            return JSONResponse({"code": "invalid_report_request"}, status_code=400, headers=_NO_STORE)
+        try:
+            body = await run_in_threadpool(report, state.home)
+        except (ValueError, OSError, RecursionError):
+            return JSONResponse({"code": "unavailable_report"}, status_code=503, headers=_NO_STORE)
+        return JSONResponse(body, headers=_NO_STORE)
+
     def read(request: Request, market_id: str | None = None, *, book: bool = False):
         state = request.app.state.krellbot
         denied = _gate_get(request, state)
