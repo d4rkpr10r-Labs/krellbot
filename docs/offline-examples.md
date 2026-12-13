@@ -49,6 +49,14 @@ nine results and check catalogue coverage. Use
 `python -m tests.test_pinned_starter_runs` for a deliberate refresh
 and review each changed receipt.
 
+## Check a running strategy before pausing buys
+
+After starting your own paper run, open **Run**. A list can show **On**
+while the workstation is still confirming the selected market. **Pause new
+buys** stays disabled until a status reply confirms this paper run can
+take the action. If the status check fails, check the run again before
+acting. Viewing a pinned example cannot pause a strategy.
+
 ## Replay a waiting decision on Kalshi or Polymarket
 
 Start the local workstation. Choose **Run** and expand **Prediction
