@@ -58,6 +58,7 @@ def register(app: FastAPI):
                 "rule_id": route.rule,
                 "starting_cash": route.balance,
                 "generation": freeze.generation,
+                "server_time": _app_now(state),
                 "frozen": freeze.engaged,
             },
             headers=_HEADERS,
