@@ -106,7 +106,11 @@ class Backtester:
         slippage_mult: float = 1.0,
         *,
         stop_model: str = STATIC_STOP,
+        fill_model: str = "next_open",
     ) -> None:
+        if fill_model not in ("next_open", "bar_close"):
+            raise ValueError("Bar simulation requires a supported bar pricing rule")
+        self.fill_model = fill_model
         if stop_model not in STOP_MODELS:
             raise ValueError("Unknown stop model")
         self.stop_model = stop_model
@@ -186,8 +190,8 @@ class Backtester:
         stopped before any signal fill; otherwise the fill queued at the last
         close executes, and a long it opens is protected on this candle too.
         At the close, unless a stop fired, ``target`` queues the next bar's
-        fill. Each leg is ``{side, price, qty, fee, is_stop}`` in execution
-        order; a buy the ledger cannot fund is a leg with ``qty`` 0. The
+        fill or executes at this close in a bar-close scenario. Each leg is
+        ``{side, price, qty, fee, is_stop}`` in execution order; a buy the ledger cannot fund is a leg with ``qty`` 0. The
         ledger and ``state`` are updated in place; nothing else is read or
         written, so a caller may hand each pack the ledger in turn.
         """
@@ -201,21 +205,7 @@ class Backtester:
             legs.append(self._stop_out(state, ledger, candle))
         elif state.pending is not None:
             pending = state.pending
-            fill = self._execute_pending(pending, ledger, candle.open)
-            legs.append(
-                {
-                    "side": pending.side,
-                    "price": fill,
-                    "qty": ledger.last_fill_qty,
-                    "fee": ledger.last_fill_fee,
-                    "is_stop": pending.is_stop,
-                }
-            )
-            if pending.side == "buy" and state.round_trip_open_qty is None:
-                state.round_trip_open_qty = ledger.qty
-            if pending.side == "sell" and state.round_trip_open_qty is not None:
-                state.trade_count += 1
-                state.round_trip_open_qty = None
+            legs.append(self._signal_leg(pending, ledger, state))
             # A long filled at this open is protected for this candle too.
             if (
                 pending.side == "buy"
@@ -237,14 +227,37 @@ class Backtester:
         ):
             state.stop_price = target.stop_price
 
-        if not stop_fired:
-            if target.reason == "entry" and ledger.qty == ZERO and t + 1 < len(self.candles):
-                if target.stop_price is not None:
-                    state.stop_price = target.stop_price
-                state.pending = PendingFill(side="buy", base_price=self.candles[t + 1].open)
-            elif target.reason == "exit" and ledger.qty > ZERO and t + 1 < len(self.candles):
-                state.pending = PendingFill(side="sell", base_price=self.candles[t + 1].open, is_stop=False)
+        at_close = self.fill_model == "bar_close"
+        if not stop_fired and (at_close or t + 1 < len(self.candles)):
+            if target.reason == "entry" and ledger.qty == ZERO:
+                state.stop_price = target.stop_price
+                state.pending = PendingFill(
+                    side="buy", base_price=candle.close if at_close else self.candles[t + 1].open
+                )
+            elif target.reason == "exit" and ledger.qty > ZERO:
+                state.pending = PendingFill(
+                    side="sell", base_price=candle.close if at_close else self.candles[t + 1].open
+                )
+            # This candle's low predates a close fill. Its stop first protects the next candle.
+            if at_close and state.pending is not None:
+                legs.append(self._signal_leg(state.pending, ledger, state))
+                state.pending = None
         return legs
+
+    def _signal_leg(self, pending: PendingFill, ledger: Ledger, state: LoopState) -> dict:
+        fill = self._execute_pending(pending, ledger, pending.base_price)
+        if pending.side == "buy" and state.round_trip_open_qty is None:
+            state.round_trip_open_qty = ledger.qty
+        if pending.side == "sell" and state.round_trip_open_qty is not None:
+            state.trade_count += 1
+            state.round_trip_open_qty = None
+        return {
+            "side": pending.side,
+            "price": fill,
+            "qty": ledger.last_fill_qty,
+            "fee": ledger.last_fill_fee,
+            "is_stop": pending.is_stop,
+        }
 
     def _stop_out(self, state: LoopState, ledger: Ledger, candle: Candle) -> dict:
         """Sell the whole long at ``min(stop, open)`` less slippage; return the leg."""
