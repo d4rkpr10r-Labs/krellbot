@@ -1,9 +1,29 @@
 # Replay a short or perpetual position
 
+For a continuing position, choose [Forward paper account](forward-paper.md#margin-accounts) on the
+validated revision. Each step requires a trade candle, an independent mark and the applicable public
+rate. Liquidation closes the account.
+
+## Replay a recording
+
 Use `krellbot margin pack.json recording.json` to run a local paper experiment.
 It never arms an order or changes an existing account. For a runnable example,
 write the objects returned by `pack()` and `tape()` in
 [the synthetic fixtures](../tests/test_margin_replay.py) to those two JSON files.
+
+## In the workstation
+
+In **Strategies → Technical JSON**, save and validate the exact strategy.
+Choose a recording up to 1 MiB or paste its JSON and select **Replay
+margin**. Read the direction and leverage before inspecting free cash,
+isolated collateral, maintenance and the last liquidation threshold.
+Funding credits and debits show the signed event rate and opening mark.
+A liquidation ends the experiment and displays any uncovered deficit.
+Download the result for all decisions and separate SHA-256 digests.
+Editing the strategy or recording clears the result. Larger recordings
+can run through the CLI.
+
+## Strategy
 
 Use a single market in a 1.1 strategy, an account percentage cap and a
 percentage stop. Omit `mode` and set `execution` to the following object.

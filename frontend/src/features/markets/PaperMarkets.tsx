@@ -1,19 +1,29 @@
+import { forecastWindow, hasScheduledWork, observationAge, rotation, type Slot } from "./predictionFreshness";
+import coverage from "../paper/paperCoverage.json";
+import { EventContract, useCapabilities } from "../paper/PaperContract";
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 import { PROVIDERS, type Provider } from "./client";
 import { useSnapshot } from "./useSnapshot";
-import { ImportPredictionPack, ExportPredictionPack } from "./PredictionPack";
+import { PredictionReplay } from "./PredictionReplay";
+import { ImportPredictionPack, ExportPredictionPack, type PredictionPack } from "./PredictionPack";
 
 type Fill = { price: string; quantity: string; fee: string };
-type Order = { coid: string; status: string; requested: string; filled: string; unfilled: string; fee: string; fee_model: string; intent: string; cash_change: string; fills: Fill[] };
+type Order = { coid: string; status: string; requested: string; filled: string; unfilled: string; fee: string; fee_model: string; fee_schedule?: { waiver_until_ms?: string }; intent: string; cash_change: string; fills: Fill[] };
 type Position = { leg: string; quantity: string; cost_basis: string; realized_pnl: string; status: string; payout: string; settled_quantity: string; reason?: string; evidence?: { result?: string; observed_ms: number } };
 type Account = { cash: string; available: string; reserved: string; fees: string; realized_pnl: string; positions: Position[]; orders: Order[] };
 type Run = {
+  pack?: PredictionPack; pack_revision?: string;
   run_id: string; provider: Provider; market_id: string; state: "armed" | "paused" | "stopped";
   capital: string; probability_yes: string; minimum_edge: string; source: string; as_of_ms: number; expires_at_ms: number; last_check_ms: number;
-  last_decision: { status: string; reason?: string } | null; account: Account;
+  last_decision: {
+    status: string; reason?: string; decision_book_ms?: number;
+    order?: { book_observed_ms?: number };
+  } | null;
+  signal?: { created_ms: number };
+  account: Account;
 };
 type Command = "arm" | "tick" | "pause" | "resume" | "stop";
 const BASE = "/api/v1/prediction-paper";
@@ -67,7 +77,8 @@ async function armRun(runId: string, body: Record<string, unknown>, started: () 
   }
 }
 
-export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh }: {
+export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh, closeTime }: {
+  closeTime?: string | null;
   provider: Provider;
   market: string;
   onStarted: () => void;
@@ -129,6 +140,7 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh 
     </div>
     <div id={id} className="market-setup" hidden={!show}>
       {draft !== "empty" && <>
+        {show && closeTime !== undefined && <EventContract provider={provider} market={market} closeTime={closeTime} />}
         <label className="market-field">Strategy setup
           <select value={setup} disabled={busy} onChange={event => setSetup(event.target.value)}>
             <option value="manual">Enter a forecast</option><option value="pack">Import a strategy pack</option>
@@ -178,9 +190,31 @@ function tickKey(id: string): string {
   return token;
 }
 
-function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
+function RunTiming({ run, now, slot }: { run: Run; now: number; slot?: Slot }) {
+  const book = run.last_decision?.order?.book_observed_ms ?? run.last_decision?.decision_book_ms;
+  const age = observationAge(book, now);
+  const maxAge = coverage.events[run.provider].max_age_ms;
+  const cycle = (slot?.cycleMs ?? 0) / 3600000;
+  const holding = run.account.positions.length > 0;
+  const idle = !hasScheduledWork(run);
+  return <div className="market-note">
+    <p>Last checked · {run.last_check_ms > 0 && run.last_check_ms <= now
+      ? plainTime(run.last_check_ms).text : "unknown"}</p>
+    <p>Book observation · {age}{book && now - book > maxAge ? " · stale" : ""}</p>
+    {idle ? <p>No scheduled work for this run.</p> : slot ? (
+      <p>Estimated next check · {plainTime(slot.nextMs).text} · Rotation up to {cycle} {cycle === 1 ? "hour" : "hours"}
+        {" "}if the queue stays unchanged. Busy providers can delay checks.</p>
+    ) : <p>Next check unknown. Refresh runs to check scheduling.</p>}
+    {holding ? <p>Checks can still observe settlement.</p> : run.state === "armed" && (
+      <p>{forecastWindow(now, run.expires_at_ms, slot?.nextMs ?? null, run.signal?.created_ms, maxAge)}</p>
+    )}
+  </div>;
+}
+
+function RunCard({ run, onChange, now, slot }: { run: Run; onChange: () => void; now: number; slot?: Slot }) {
   const [action, setAction] = useState<Command | null>(null);
   const [error, setError] = useState("");
+  const [showReplay, setShowReplay] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const pending = useRef(false);
   const armInFlight = useSyncExternalStore(subscribeArming, () => arming.has(run.run_id));
@@ -210,7 +244,7 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
     <p>{run.last_decision
       ? <>Last decision · {run.last_decision.status.replaceAll("_", " ")}{run.last_decision.reason && " · " + run.last_decision.reason.replaceAll("_", " ")}</>
       : "Waiting for the first paper check."}</p>
-    {run.last_check_ms > 0 && <p className="market-note">Last checked {plainTime(run.last_check_ms).text}</p>}
+    <RunTiming run={run} now={now} slot={slot} />
     <dl className="market-facts market-balance">
       {[["Paper cash", run.account.cash], ["Available", run.account.available], ["Reserved", run.account.reserved], ["Fees", run.account.fees], ["Realized P&L", run.account.realized_pnl]].map(([label, amount]) =>
         <div key={label}><dt>{label}</dt><dd title={amount}>{formatQuantity(amount)}</dd></div>)}
@@ -220,6 +254,13 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
       <p>Source · {run.source}</p>
       <p>Observed {plainTime(run.as_of_ms).text} · Expires {plainTime(run.expires_at_ms).text}</p>
       <ExportPredictionPack runId={run.run_id} />
+    </details>
+    <details onToggle={event => event.currentTarget.open && setShowReplay(true)}>
+      <summary>Replay this pack</summary>
+      {showReplay && (run.pack && run.pack.id === run.run_id && run.pack_revision ?
+        <PredictionReplay provider={run.provider} market_id={run.market_id}
+          saved={{ pack: run.pack, pack_revision: run.pack_revision }} />
+        : <p>Saved pack or revision unavailable. Refresh the runs to check again.</p>)}
     </details>
     {run.account.positions.length > 0 && <details><summary>Positions ({run.account.positions.length})</summary>
       <ul>{run.account.positions.map((position, index) => <li key={index}>
@@ -234,6 +275,9 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
     {run.account.orders.length > 0 && <details><summary>Paper order receipts ({run.account.orders.length})</summary>
       {run.account.orders.map(order => <div key={order.coid}>
         <h4>{order.coid}</h4><p>{order.intent} · {order.status} · Filled {order.filled} of {order.requested} · Unfilled {order.unfilled} · Estimated fee {order.fee} ({order.fee_model}) · Cash change {order.cash_change}</p>
+        {run.provider === "kalshi" && order.fee_schedule?.waiver_until_ms && <p className="market-note">
+          Kalshi waived the trade fee until {plainTime(Number(order.fee_schedule.waiver_until_ms)).text}. Cash rounding still applies.
+        </p>}
         <ul>{order.fills.map((fill, i) => <li key={i}>{fill.quantity} at {formatPrice(fill.price)} · Fee {fill.fee}</li>)}</ul>
       </div>)}
     </details>}
@@ -254,9 +298,26 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
   </article>;
 }
 
+function ScheduledRuns({ runs, revision, now, refresh }: {
+  runs: Run[]; revision: number; now: number; refresh: () => void;
+}) {
+  const schedule = useCapabilities(revision)?.scheduler ?? null;
+  const slots = rotation(runs, schedule, now);
+  return <>
+    {schedule?.prediction_offline ? <p className="market-note">Public checks are offline.</p>
+      : schedule?.enabled === false ? <p className="market-note">Scheduler off. Use Check market now.</p> : null}
+    {runs.map(run => <RunCard key={run.run_id} run={run} onChange={refresh} now={now} slot={slots.get(run.run_id)} />)}
+  </>;
+}
+
 function Runs() {
   const [revision, setRevision] = useState(0);
   const runs = useSnapshot<{ runs: Run[] }>(BASE + "/runs", revision);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
   const refresh = () => setRevision(n => n + 1);
   return <>
     <button type="button" onClick={refresh} disabled={runs.loading}>Refresh runs</button>
@@ -265,7 +326,9 @@ function Runs() {
         <p>No prediction paper runs yet.</p>
         <p className="market-note">Open an eligible contract in Prediction markets and choose “Paper trade this market” to test a forecast.</p>
       </div>
-      : runs.value.runs.map(run => <RunCard key={run.run_id} run={run} onChange={refresh} />)}
+      : runs.value.runs.some(hasScheduledWork)
+        ? <ScheduledRuns runs={runs.value.runs} revision={revision} now={now} refresh={refresh} />
+        : runs.value.runs.map(run => <RunCard key={run.run_id} run={run} onChange={refresh} now={now} />)}
   </>;
 }
 

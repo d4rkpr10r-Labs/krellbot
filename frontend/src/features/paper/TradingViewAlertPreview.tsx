@@ -48,6 +48,7 @@ export function TradingViewAlertPreview(): JSX.Element {
 
   return (
     <form onSubmit={preview} className="kbot-paper-status__field">
+      <p>Preview only · Pasted alerts cannot place orders or start runs.</p>
       <label htmlFor={inputId} className="kbot-paper-status__field-label">TradingView alert JSON</label>
       <textarea
         id={inputId}

@@ -75,7 +75,9 @@ export function ModePackPicker({
       <div>
         <h2 className="kbot-mode-pack-picker__eyebrow">Built-in modes</h2>
         <p className="kbot-mode-pack-picker__hint">
-          Choose a mode to create a local draft and inspect its rules.
+          Each built-in example trades one position. For recurring paper buys or scaled sales,
+          validate a 1.1 plan in Strategies. For grid, basket or margin plans, choose
+          Forward paper account and submit each new observation, or replay an existing recording.
         </p>
       </div>
       {busy ? (
@@ -107,7 +109,7 @@ export function ModePackPicker({
                   onPick(row.pack);
                 }}
               >
-                {row.label}
+                {STRUGGLE_COPY[row.id]?.title ?? row.label}
               </button>
             </li>
           ))}

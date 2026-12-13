@@ -127,6 +127,10 @@ def summarize_record(record: dict, *, mode: str | None = None) -> str:
         return f"user policy refused: {code}{suffix}"
 
     if kind == "tick":
+        if detail.get("paper_rules") == "pinned_exits_only":
+            head += " new buys held, using verified exit rules."
+        elif detail.get("paper_rules") == "unavailable":
+            head += " new buys held, exit rules unavailable."
         slot = detail.get("installment")
         if isinstance(slot, dict) and slot.get("reason") == "limit_waiting":
             limit = slot.get("limit")

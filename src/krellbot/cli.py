@@ -193,18 +193,45 @@ def print_pack(pack, paid):
 def _print_dsl_pack(pack):
     """Print a DSL pack summary for `list`/`show`. Label is sanitize.text'd."""
     label = kb_sanitize.text(pack.get("label") or pack.get("id") or "pack")
-    print(label)
+    if pack.get("schema_version") == 1 and pack.get("mode"):
+        from krellbot.packs.mode_packs import list_mode_catalogue_rows
+
+        builtin = next((row for row in list_mode_catalogue_rows() if row["pack"] == pack), None)
+        if builtin:
+            print(builtin["label"])
+            print(f"  Stored label {label}. One position per market.")
+        else:
+            print(label)
+    else:
+        print(label)
     if pack.get("schema_version") == 1.1:
         from krellbot.pack.spot_plan import recurring_plan
 
-        if "margin" in pack.get("execution", {}):
+        if kb_pack_lint.check_document(pack):
+            print("  Invalid execution plan. Cannot run. Check the file with krellbot lint.")
+        elif "margin" in pack.get("execution", {}):
             print("  Isolated paper replay. Use krellbot margin with contract terms, marks and rates.")
+            print("  In Strategies, choose Forward paper account. Submit each observation, even when closing.")
         elif "basket" in pack.get("execution", {}):
             print("  Shared-wallet paper replay. Use krellbot basket with a local recording. No orders are armed.")
+            print("  In Strategies, choose Forward paper account. Submit each observation, even when closing.")
         elif "grid" in pack.get("execution", {}):
-            print("  Spot grid replay only. Use krellbot grid with a local recording. No orders are armed.")
+            print("  Spot grid replay. Use krellbot grid with a local recording. No orders are armed.")
+            print("  In Strategies, choose Forward paper account. Submit each observation, even when closing.")
         elif recurring_plan(pack):
-            print("  Spot execution plan 1.1. Recurring paper buys. See Operations for installment receipts.")
+            execution = pack["execution"]
+            budget = execution["budget_schedule"]
+            count = int(budget["every_bars"])
+            cadence = "every bar" if count == 1 else f"every {count} bars"
+            print(f"  Spot execution plan 1.1. Recurring paper buys {cadence}.")
+            print(
+                f"  Cycle {budget['installment_quote']} quote units. Total cap {budget['cap_quote']} before account limits."
+            )
+            if execution.get("take_profits"):
+                print(f"  Take-profit targets {len(execution['take_profits'])}.")
+            if execution.get("trailing_stop_bps"):
+                print(f"  Trailing stop {execution['trailing_stop_bps']} basis points.")
+            print("  See Operations for installment receipts.")
         else:
             print("  Spot execution plan 1.1. Inspection only. Cannot arm or backtest.")
     timeframe = pack.get("timeframe") or "?"
@@ -235,7 +262,10 @@ def _is_community_path(path) -> bool:
 def _print_prediction_pack(pack):
     name = pack.get("id")
     print(" ".join(kb_sanitize.text(name).split()) if isinstance(name, str) else "pack")
-    print("  Prediction market paper strategy. Start from Markets.")
+    if pack.get("asset_class") == "joint":
+        print("  Joint BTC input and event contract. Use krellbot joint for isolated paper replay.")
+    else:
+        print("  Prediction market paper strategy. Start from Markets.")
 
 
 def _print_legacy_pack(pack, paid):
@@ -271,7 +301,7 @@ def cmd_list():
                 if _is_community_path(path):
                     print(f"  {COMMUNITY_BANNER}")
                 print()
-            elif kind == "event_contract":
+            elif kind in ("event_contract", "joint"):
                 _print_prediction_pack(pack)
                 if _is_community_path(path):
                     print(f"  {COMMUNITY_BANNER}")
@@ -317,7 +347,7 @@ def cmd_show(key):
                 print(f"  {COMMUNITY_BANNER}")
             print()
             print("No order sent. A pack file is not an order.")
-        elif found_kind == "event_contract":
+        elif found_kind in ("event_contract", "joint"):
             _print_prediction_pack(pack)
             if _is_community_path(found_path):
                 print(f"  {COMMUNITY_BANNER}")
@@ -831,7 +861,7 @@ def cmd_backtest(args):
 
 def usage():
     print(
-        "Usage: krellbot list | show <plan> | search <text> | setup <license-key> | setup-kraken <key-file> | keys add <venue> --file <path> | run <plan> | lint <pack.json> | tradingview-send | margin <pack.json> <recording.json> | basket <pack.json> <recording.json> | grid <pack.json> <recording.json> | backtest <pack.json> [--venue kraken|coinbase] [--data csv] [--json] | data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF | arm <pack.json> --venue kraken|coinbase --mode paper|live [--paper-balance USD] | disarm --venue NAME --pair PAIR | stop --venue NAME --pair PAIR --price N | tick [--venue NAME] [--offline-candles csv] | status [--venue NAME] | journal --tail N | service install|uninstall|status [--dry-run] [--root PATH] | backup create --out PATH | backup restore --from PATH | doctor [--json] | workstation|ui [--port N] [--dist PATH] [--open] | community list | community install <id> | telemetry enable | telemetry disable | telemetry show | mcp",
+        "Usage: krellbot list | show <plan> | search <text> | setup <license-key> | setup-kraken <key-file> | keys add <venue> --file <path> | run <plan> | lint <pack.json> | tradingview-send | joint <pack.json> <inputs.json> | margin <pack.json> <recording.json> | basket <pack.json> <recording.json> | grid <pack.json> <recording.json> | backtest <pack.json> [--venue kraken|coinbase] [--data csv] [--json] | data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF | arm <pack.json> --venue kraken|coinbase --mode paper|live [--paper-balance USD] | disarm --venue NAME --pair PAIR | stop --venue NAME --pair PAIR --price N | tick [--venue NAME] [--offline-candles csv] | status [--venue NAME] | journal --tail N | service install|uninstall|status [--dry-run] [--root PATH] | backup create --out PATH | backup restore --from PATH | doctor [--json] | workstation|ui [--port N] [--dist PATH] [--open] | community list | community install <id> | telemetry enable | telemetry disable | telemetry show | mcp",
         file=sys.stderr,
     )
     return 2
@@ -1313,11 +1343,18 @@ def _ensure_paper_instrument_rules(home, armed_list, *, transport) -> None:
         ensure_instrument_rules(home, venue=venue, pairs=pairs, transport=transport)
 
 
-def _pack_timeframe(armed) -> str | None:
+def _candle_rules(armed, home):
+    if home is not None and armed.mode == "paper":
+        from krellbot.run import armed_pack_dict
+
+        return armed_pack_dict(home, armed)
+    return json.loads(Path(armed.pack_path).read_text(encoding="utf-8"))
+
+
+def _pack_timeframe(armed, *, home=None) -> str | None:
     """Read the pack timeframe for an armed record, or None on refusal."""
     try:
-        raw = Path(armed.pack_path).read_text(encoding="utf-8")
-        data = json.loads(raw)
+        data = _candle_rules(armed, home)
     except (OSError, json.JSONDecodeError):
         return None
     if not isinstance(data, dict):
@@ -1326,7 +1363,7 @@ def _pack_timeframe(armed) -> str | None:
     return str(tf) if tf else None
 
 
-def _build_fetch_reader(armed_list, *, fetch, transport):
+def _build_fetch_reader(armed_list, *, fetch, transport, home=None):
     """Load the pack whose pair is being read, then call `fetch`.
 
     The exception type name is the only text that escapes. The exception
@@ -1339,8 +1376,7 @@ def _build_fetch_reader(armed_list, *, fetch, transport):
         if armed is None:
             raise CandleFetchError("ValueError", pair=pair)
         try:
-            raw = Path(armed.pack_path).read_text(encoding="utf-8")
-            data = json.loads(raw)
+            data = _candle_rules(armed, home)
         except (OSError, json.JSONDecodeError) as exc:
             raise CandleFetchError(type(exc).__name__, pair=pair) from exc
         if not isinstance(data, dict) or not data.get("timeframe"):
@@ -1356,7 +1392,7 @@ def _build_fetch_reader(armed_list, *, fetch, transport):
     return reader
 
 
-def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None):
+def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None, home=None):
     """Wrap a price reader so strategy evaluation sees only closed bars.
 
     When ``keeps_forming`` is provided and returns False (fetch did not retain
@@ -1374,7 +1410,7 @@ def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None
         armed = by_pair.get(pair)
         if armed is None:
             return candles
-        tf = _pack_timeframe(armed)
+        tf = _pack_timeframe(armed, home=home)
         if tf not in TF_MS:
             return candles
         now_ms = int(clock() * 1000)
@@ -1383,7 +1419,7 @@ def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None
     return reader
 
 
-def _timeframe_for_armed(armed_list):
+def _timeframe_for_armed(armed_list, *, home=None):
     """Build pair -> timeframe lookup from armed packs."""
     by_pair = {a.pair: a for a in armed_list}
 
@@ -1391,7 +1427,7 @@ def _timeframe_for_armed(armed_list):
         armed = by_pair.get(pair)
         if armed is None:
             return "1h"
-        return _pack_timeframe(armed) or "1h"
+        return _pack_timeframe(armed, home=home) or "1h"
 
     return timeframe_for_pair
 
@@ -1452,12 +1488,13 @@ def venue_for_tick(home, armed_list, *, transport, fetch):
         # Paper venue keeps forming bars for fill/mark pricing; the tick
         # signal reader drops them so strategy evaluation stays closed-only.
         price_fetch = _PaperPriceFetch(fetch)
-        price_reader = _build_fetch_reader(armed_list, fetch=price_fetch, transport=transport)
+        price_reader = _build_fetch_reader(armed_list, fetch=price_fetch, transport=transport, home=home)
         reader = _closed_signal_reader(
             price_reader,
             armed_list,
             clock=_run_now_seconds,
             keeps_forming=lambda: price_fetch.keeps_forming,
+            home=home,
         )
         _ensure_paper_instrument_rules(home, armed_list, transport=transport)
         venue_obj = PaperVenue(
@@ -1467,7 +1504,7 @@ def venue_for_tick(home, armed_list, *, transport, fetch):
             home=home,
             starting_cash=armed.starting_cash,
             clock=_run_now_seconds,
-            timeframe_for_pair=_timeframe_for_armed(armed_list),
+            timeframe_for_pair=_timeframe_for_armed(armed_list, home=home),
         )
         return (venue_obj, reader)
 
@@ -1758,7 +1795,7 @@ def _tick_one_venue(
                 # back to labeled `default_rules`. Online ticks (no offline CSV)
                 # call `_ensure_paper_instrument_rules` via `venue_for_tick`.
                 # Offline CSVs may include a forming tail; signal path drops it.
-                reader = _closed_signal_reader(price_reader, armed_list, clock=_run_now_seconds)
+                reader = _closed_signal_reader(price_reader, armed_list, clock=_run_now_seconds, home=home)
                 venue_obj = PaperVenue(
                     armed.venue,
                     rules_provider=_build_paper_rules_provider(home, armed.venue),
@@ -1766,7 +1803,7 @@ def _tick_one_venue(
                     home=home,
                     starting_cash=armed.starting_cash,
                     clock=_run_now_seconds,
-                    timeframe_for_pair=_timeframe_for_armed(armed_list),
+                    timeframe_for_pair=_timeframe_for_armed(armed_list, home=home),
                 )
                 return _tick_and_summarize(home, venue, venue_obj, reader, armed.mode, tick_lock=tick_lock)
             reader = price_reader
@@ -2579,6 +2616,19 @@ def main(argv):
             )
             return 1
         print(json.dumps(result, separators=(",", ":")))
+        return 0
+    if argv[1] == "joint":
+        from krellbot.application.joint_paper import from_files
+        from krellbot.research.holdout_locks import HoldoutLockRefusal
+
+        if len(argv) != 4:
+            return usage()
+        try:
+            result = from_files(kb_paths.home(), Path(argv[2]), Path(argv[3]))
+        except (ValueError, TypeError, ArithmeticError, RecursionError, OSError, HoldoutLockRefusal):
+            print("Joint replay refused. Check pack, data, clocks and holdout locks.", file=sys.stderr)
+            return 1
+        print(json.dumps(result, sort_keys=True, allow_nan=False))
         return 0
     if argv[1] == "uninstall":
         # Thin honesty pointer only — before migrate, and never a product

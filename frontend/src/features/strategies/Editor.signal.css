@@ -772,3 +772,29 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+/* KRELL-SIGNAL-20261010 · paper examples share the identity group's surface. */
+.kbot-paper-plans {
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  overflow-wrap: anywhere;
+}
+
+.kbot-paper-plans summary {
+  cursor: pointer;
+  padding-block: 12px;
+  min-height: 44px;
+  color: var(--seafoam);
+}
+
+.kbot-paper-plans select,
+.kbot-paper-plans button {
+  min-width: 0;
+  max-width: 100%;
+  min-height: 44px;
+  white-space: normal;
+}
+
+.kbot-paper-plans p + p {
+  margin-top: 8px;
+}

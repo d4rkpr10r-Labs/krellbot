@@ -32,6 +32,6 @@ export function BasketSummary({ result }: { result: Basket }) {
       <strong>{row.symbol} · {percent(row.weight_pct)} · Target {percent(row.target_pct)}</strong>
       <p>Quantity {row.quantity}{row.stop && " · Stop " + row.stop}</p>
     </li>)}</ul>
-    <p>Available size unknown. Download the result for exact weights and earlier decisions.</p>
+    <p>Available size unknown. Replay downloads include exact weights and earlier decisions.</p>
   </>;
 }

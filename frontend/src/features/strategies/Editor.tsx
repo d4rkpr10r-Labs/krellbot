@@ -1,7 +1,9 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type JSX } from "react";
 import "./Editor.signal.css";
 import "./Editor.saveKeyboard.signal.css";
+import { PlanBehavior } from "./PlanBehavior";
 import { GridReplay } from "./GridReplay";
+import { checkedDownload, plainSpot, publicDraft, publicText } from "./packDownload";
 import { EditorCsvExport } from "./EditorCsvExport";
 import { summarizeDraftState } from "./draftStateLabel";
 import type {
@@ -12,6 +14,7 @@ import type {
   ValidationError,
 } from "./client";
 import { OwnedStrategyForm } from "./OwnedStrategyForm";
+import { PaperPlanExamples } from "./PaperPlanExamples";
 import { StarterPicker } from "./StarterPicker";
 import type { StarterExample } from "./StarterPicker.client";
 import {
@@ -34,6 +37,7 @@ import { summarizeSaveOutcome } from "./saveOutcomeSummary";
 export type { DraftState, DraftSummary, Pack, StrategyClient, ValidationError };
 
 export type LoadedRevision = {
+  runnable?: boolean;
   revision_id: string;
   state: DraftState;
   bytes: string;
@@ -160,6 +164,7 @@ export function Editor({
     return {
       revision_id: initial.revision_id,
       state: initial.state,
+      runnable: initial.runnable,
       pack: pack ?? {},
       errors: [],
     };
@@ -177,6 +182,7 @@ export function Editor({
   // True after a starter example seeded the draft: the next Save must
   // create a fresh revision even when an `initial` revision was
   // previously loaded (a starter pick is never a reopen/edit).
+  const [fromCopy, setFromCopy] = useState(!!copiedDraft);
   const [seededFresh, setSeededFresh] = useState(false);
   const [saveOutcome, setSaveOutcome] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -191,6 +197,8 @@ export function Editor({
   const draftLifetime = useRef(0);
   const seedFreshDraft = (): void => {
     draftLifetime.current += 1;
+    setFromCopy(false);
+    setRunningCopyOrigin(null);
   };
   // Latest-value mirrors readable from promise continuations after awaits.
   const clientRef = useRef(client);
@@ -604,29 +612,61 @@ export function Editor({
     importPackFile(file);
   };
 
-  const handleExport = (): void => {
-    const blob = new Blob([rawJson], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const anchor = document.createElement("a");
-    anchor.href = url;
-    anchor.download = "pack.json";
-    document.body.appendChild(anchor);
-    anchor.click();
-    document.body.removeChild(anchor);
+  const [downloadError, setDownloadError] = useState(false);
+  const [downloading, setDownloading] = useState(false);
+  const editedSinceSave = lastSummary !== null && rawJson !== savedBytes;
+  const exactSaved = !!lastSummary && !editedSinceSave
+    && ["validated", "deployed"].includes(lastSummary.state)
+    && [1.1, 2, 3].includes(lastSummary.pack.schema_version as number);
+  const publicV1 = useMemo(() => publicDraft(rawJson, currentPack), [rawJson, currentPack]);
+  const downloadText = useRef(rawJson);
+  downloadText.current = rawJson;
+  const handleExport = async (): Promise<void> => {
+    if (downloading || !(exactSaved || publicV1)) return;
+    const scope = captureDraftOpScope();
+    setDownloadError(false);
+    setDownloading(true);
+    try {
+      const blob = exactSaved && lastSummary
+        ? await checkedDownload(lastSummary.revision_id)
+        : new Blob([rawJson], { type: "application/json" });
+      if (!draftOpScopeIsCurrent(scope) || downloadText.current !== rawJson) return;
+      const url = URL.createObjectURL(blob);
+      const anchor = document.createElement("a");
+      try {
+        anchor.href = url;
+        anchor.download = "pack.json";
+        document.body.appendChild(anchor);
+        anchor.click();
+      } finally {
+        anchor.remove();
+        URL.revokeObjectURL(url);
+      }
+    } catch {
+      if (draftOpScopeIsCurrent(scope)) setDownloadError(true);
+    } finally {
+      setDownloading(false);
+    }
   };
 
+  const isJoint = lastSummary?.pack.schema_version === 3 && lastSummary.pack.asset_class === "joint";
+  const isEvent = lastSummary?.pack.schema_version === 2 && lastSummary.pack.asset_class === "event_contract";
   const isPlan = lastSummary?.pack.schema_version === 1.1;
   const timing = lastSummary?.pack.execution as {limit_model?: unknown; time_exit_bars?: unknown} | undefined;
   const planOnly = isPlan && !lastSummary?.runnable;
   const canOpenInRun =
-    lastSummary !== null && lastSummary.state === "validated" && !planOnly;
-  const editedSinceSave = lastSummary !== null && rawJson !== savedBytes;
+    lastSummary !== null && lastSummary.state === "validated"
+    && (isPlan ? !planOnly && !editedSinceSave : plainSpot(lastSummary.pack) && (!currentPack || plainSpot(currentPack)));
   const execution = lastSummary?.pack.execution;
   const replayKind = isPlan && lastSummary?.state === "validated" && !editedSinceSave &&
     execution && typeof execution === "object"
-      ? "basket" in execution ? "basket" : "grid" in execution ? "grid" : null
+      ? "margin" in execution ? "margin" : "basket" in execution ? "basket" : "grid" in execution ? "grid" : null
       : null;
   const hasDraft = rawJson.trim() !== "";
+  const editorState = useMemo(
+    () => ({ occupied: !!(rawJson || ownedForm || lastSummary || importError), unsaved: lastSummary ? null : rawJson }),
+    [rawJson, ownedForm, lastSummary, importError],
+  );
   const nextStep = !hasDraft && !lastSummary ? "create"
     : !lastSummary || editedSinceSave ? "save"
     : replayKind ? "replay" : canOpenInRun ? "run" : "validate";
@@ -717,6 +757,7 @@ export function Editor({
             </header>
             <div className="kbot-strategy-editor__group-body">
               <StarterPicker onPick={handleStarterPick} compact={hasDraft} />
+              <PaperPlanExamples editor={editorState} onPick={handleStarterPick} />
               {ownedForm && formSupported ? (
                 <OwnedStrategyForm
                   state={ownedForm}
@@ -753,7 +794,7 @@ export function Editor({
                     : `Copy of the running revision ${runningCopyOrigin.revision_id} — unsaved draft; Save creates a new revision`}
                 </p>
               ) : null}
-              {copiedDraft ? (
+              {copiedDraft && fromCopy ? (
                 <p
                   className="kbot-strategy-editor__copy-origin"
                   data-testid="editor-copy-origin"
@@ -788,7 +829,9 @@ export function Editor({
             <div className="kbot-strategy-editor__technical-body">
               <p className="kbot-strategy-editor__hint">
                 Edit the JSON directly for rules the form cannot display.
-                Export pack downloads the current draft.
+                Export pack downloads public v1 text. For 1.1 plans, v2 events and v3 joint packs,
+                save and validate first to download the exact saved file.
+                Remove credentials, private notes and local paths before sharing.
               </p>
               <label
                 className="kbot-strategy-editor__field"
@@ -848,12 +891,14 @@ export function Editor({
                 <button
                   type="button"
                   className="kbot-strategy-editor__action"
+                  disabled={downloading || !(exactSaved || publicV1)}
                   onClick={handleExport}
                 >
                   Export pack
                 </button>
+                {downloadError && <p role="alert">Could not verify or download this revision. Check the saved pack and retry.</p>}
                 <EditorCsvExport
-                  lastSummary={lastSummary}
+                  lastSummary={lastSummary && publicText(readLabel(lastSummary.pack)) ? lastSummary : null}
                   currentPack={lastSummary ? lastSummary.pack : null}
                 />
               </div>
@@ -981,18 +1026,30 @@ export function Editor({
             </header>
             <div className="kbot-strategy-editor__group-body">
               <p className="kbot-strategy-editor__hint">
-                {replayKind === "basket"
-                  ? "Compare the target weights to the allocation in a shared simulated wallet."
+                {isJoint
+                  ? "Joint v3 pack. Use Markets for isolated paper replay with the matching event recording and spot input."
+                  : isEvent
+                  ? "Event v2 pack. Open Markets to review prediction market paper execution."
+                  : replayKind === "margin"
+                  ? "Margin replay only uses recorded observations. Choose forward paper to carry a position across updates."
+                  : replayKind === "basket"
+                  ? "Basket replay only uses recorded observations. Choose forward paper to keep a shared simulated wallet."
                   : replayKind === "grid"
-                  ? "Replay this saved grid against closed bars or a recorded book."
+                  ? "Grid replay only uses recorded observations. Choose forward paper to keep orders across updates."
+                  : planOnly && lastSummary?.state === "validated" && !editedSinceSave
+                  ? "Spot plan 1.1. Inspection only. This combination cannot start scheduled paper orders or run a replay."
                   : planOnly
                   ? "Spot plan 1.1. Validate to check whether the paper engine supports every instruction."
                   : isPlan && canOpenInRun
-                  ? "Recurring paper buys can add to a position. Entry weights split each cycle. Take-profit sales keep the remaining units protected. See Operations for each fill or skip. Backtesting is unavailable for this plan."
+                  ? "Recurring paper buys can add to a position. See Operations for each fill or skip. Backtesting is unavailable for this plan."
                   : canOpenInRun
                   ? "Choose a market and simulated balance in Run. Review both before you start."
                   : "Needs a validated revision"}
               </p>
+              {replayKind && <p className="kbot-strategy-editor__hint">
+                This recording uses an isolated wallet and does not start a scheduled run.
+              </p>}
+              {isPlan && canOpenInRun && !editedSinceSave && <PlanBehavior execution={execution} />}
               {canOpenInRun && timing?.limit_model === "close_confirmed_v1" && (
                 <p className="kbot-strategy-editor__hint">
                   Limits check closed bars and the simulated fill price. Pausing or freezing entries cancels waiting orders on the next tick.
@@ -1004,7 +1061,7 @@ export function Editor({
                 </p>
               )}
               {replayKind && lastSummary && (
-                <GridReplay key={lastSummary.revision_id} revision={lastSummary.revision_id} kind={replayKind} />
+                <GridReplay key={lastSummary.revision_id} revision={lastSummary.revision_id} kind={replayKind} pack={lastSummary.pack} />
               )}
               <div className="kbot-strategy-editor__actions">
                 <button

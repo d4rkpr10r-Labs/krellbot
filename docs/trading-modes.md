@@ -1,12 +1,106 @@
 # Trading-mode packs
 
-Built-in trading modes (DCA, grid, rebalance) are **ordinary schema_version 1
-DSL packs** plus a small optional `mode` object. They reuse validate-before-arm,
-Research pins, receipts, and paper — not a parallel engine. Modes do not invent
-live market performance; Research/fixture results stay labelled as backtest or
-pinned data.
+Start with the action you need. The three Studio examples are ordinary
+v1 spot packs. Their saved mode names and parameters describe teaching
+examples. Orders use the entry, exit and risk instructions.
 
-See also: [Pack format](pack-format.md).
+| Goal | What to validate in Strategies | Where it runs |
+| --- | --- | --- |
+| Buy once while flat | Original v1 rules | Run or a historical backtest |
+| Recurring buys | 1.1 `execution.budget_schedule` and entry weights | Scheduled paper in Run |
+| Scaled profit sales | A recurring plan with `take_profits` | Scheduled paper in Run |
+| Trailing stop | A recurring plan with `trailing_stop_bps` | Scheduled paper in Run |
+| [Grid](grid-replay.md) | 1.1 limits with `execution.grid` | Strategies · forward paper or replay |
+| [Basket rebalance](basket-replay.md) | 1.1 targets and `execution.basket` | Strategies · forward paper or replay |
+| [Short or perpetual](margin-replay.md) | 1.1 `execution.margin`, terms, marks and rates | Strategies · forward paper or replay |
+
+For a continuing balance choose [Forward paper account](forward-paper.md).
+Submit each closed observation manually. Keep doing so during a freeze so protective
+exits can fill. Under Run → Spot order books, [forward quotes](forward-paper.md#maker-accounts)
+use a separate account and the newest recorded book for the selected pair.
+
+A valid document may support inspection only. Read the saved revision's
+execution summary after validation. Replay needs a recording and starts
+no scheduler. Budget, ladder and exit changes require a new validation.
+See [Pack format](pack-format.md).
+
+## Start a paper plan without writing JSON
+
+In **Strategies**, open **Paper plan examples**. Choose an example to see the
+market, timing, stop and budget before creating a draft. Select **Use as new
+draft**. If another draft is open, save any changes you want to keep before
+choosing **Replace editor contents**. Selecting an example makes no trades.
+Reusing identical bytes reopens the same saved revision. To start a separate
+forward account, change the label before saving.
+
+**Save**, then **Validate**. Edit any illustrative levels in **Technical JSON**
+and save and validate again before using new values. These examples use hourly
+bars and a positive two-bar moving average to keep the order logic easy to
+observe. They are teaching examples, with no claim of profitable signals.
+
+| Example | What to check |
+| --- | --- |
+| Recurring buys | The next eligible buy increases an existing holding. One stop covers all remaining units. |
+| Scaled buys and sales | Two buys use 40% and 60% of the cycle. Check both profit targets and the rising stop. |
+| Timed limit | The buy ceiling includes slippage. A waiting order expires after two more bars. |
+| Grid with candles | Bids use price crossings. A touch alone cannot fill the order. |
+| Grid with depth | The same levels use observed liquidity. Include an aligned book for every close. |
+| Basket | Bitcoin and ether draw on the same USD balance. Sales free cash before purchases. |
+| Borrowed short | Use a public borrow rate, mark candles and contract terms to follow the isolated position. |
+| Long or short perpetual | Supply signed funding rates. Check collateral and liquidation at the mark. |
+
+### See the second buy
+
+Choose **Recurring buys** and select **Open in Run** after validation. Review
+Kraken SUIUSD and the hourly candle source, fees and scheduler status. A balance
+of 1,000 simulated USD allows the entire 60 USD example cap. Start the paper run.
+A check needs at least two closed candles for the moving average. A second check
+of the *same* bar cannot buy again. Let the scheduler check each new close. To practice offline, use a separate
+example home with only this paper run and the scheduler disabled. Then
+supply successive closed bars with the following command.
+
+```sh
+krellbot tick --venue kraken --offline-candles bars.csv
+```
+
+Include the header `ts_ms,open,high,low,close,volume` and two closed hourly
+rows on the first call. Append one row before each later call. Use UTC opening
+milliseconds. Each offline tick gives the same file to the entire venue.
+With the built-in offline minimum of 5 SUI, a synthetic price of 10 USD is
+too high for even the first 25 USD installment. Try flat, synthetic 1 USD bars
+to see the whole sequence. These prices are illustrative. Public rules can vary.
+
+On four consecutive eligible checks with no intervening sale, **Operations →
+Journal** shows recurring buys with 25, 50 and 60 USD allocated, then a skipped
+installment at the cap. Actual debits include fees and may be smaller than the
+allocation. The account cap, available cash, minimum order and safety holds can
+prevent a buy. Inspect the reason for any skip. A stop or sale may end the
+position before the second buy.
+
+### Return to a position
+
+For scheduled plans, use **Run** to inspect the holding and use the typed close
+control. For grids, baskets and margin, choose **Forward paper account** in
+Strategies. Open **Enter starting data** to supply the warm-up and terms.
+Continue submitting closed observations for exits as well as entries.
+
+The **Run → Advanced → Paper risk dashboard** identifies each forward account by kind and the
+first twelve characters of the saved revision. Reopen that exact revision from
+**Strategies → Library**, choose **Read account** and check the next close.
+Type **CLOSE** to request closure and keep processing observations until the
+status is closed. A replay uses fresh simulated cash and cannot close these
+accounts. See [Forward paper](forward-paper.md).
+
+## Names in Studio
+
+Studio names each example for the rule it runs. The original labels remain in the
+pack files so previously saved revisions and receipts keep their identities.
+
+| Studio example | Stored label | What happens |
+| --- | --- | --- |
+| Buy and hold with a stop | DCA | Buys while flat and holds until stopped. No recurring adds. |
+| Range entry and exit | Grid | Buys at the low band and exits at the high band or stop. No order ladder. |
+| Moving average switch | Rebalance | Trades a single pair above and below its moving average. No basket allocation. |
 
 ## Reserved mode ids
 
@@ -146,7 +240,9 @@ earlier. A freeze still permits the sale.
 
 ### Grid (`kind: "grid"`)
 
-For a multi-order ladder with level P&L, see [Grid replay](grid-replay.md).
+For a multi-order ladder with level P&L, add [grid instructions](grid-replay.md)
+to a 1.1 plan and choose forward paper or replay. The v1 mode below describes
+a single position.
 
 
 Requires `mode.levels` (integer 2–50): how many long-only grid steps the pack
@@ -168,16 +264,15 @@ qualified; `levels` does not invent resting ladder orders on the venue.
 
 ### Rebalance (`kind: "rebalance"`)
 
-For target-weight orders on one wallet, see [Basket replay](basket-replay.md).
+For target-weight orders on one wallet, add [basket instructions](basket-replay.md)
+to a 1.1 plan and choose forward paper or replay.
 
 Requires:
 
 - `mode.targets`: 1–8 `{ "symbol": "...", "weight_pct": N }` rows
 - `mode.threshold_pct`: drift band (exclusive of 0, ≤ 100)
 
-Target weights must sum to 100 (±0.01). Thresholds and targets are pack fields
-the engine can evaluate; strategy-owned versus external inventory separation is
-unchanged. Entry/exit still express when a rebalance decision is eligible.
+Target weights must sum to 100 (±0.01). The pack validator checks thresholds and targets. The built-in moving average switch trades one pair. Target-weight orders require the separate basket execution plan.
 
 ```json
 "mode": {

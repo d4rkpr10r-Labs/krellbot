@@ -36,12 +36,12 @@ sell 30% at a 5% gain and 70% at a 10% gain. The trailing stop distance is
 
 - `entries` is required. Each list contains 1–50 rows whose integer
   `weight_bps` total exactly 10,000. Rows keep their order.
-- For [isolated short or perpetual replay](margin-replay.md), choose
+- For [isolated short or perpetual positions](margin-replay.md), choose
   `execution.margin` with a single IOC market order. Recorded contract
   economics, mark candles and carrying rates are required.
-- For [basket replay](basket-replay.md), add `execution.basket` to a
+- For [basket rebalancing](basket-replay.md), add `execution.basket` to a
   rebalance pack and choose the market that drives its signals.
-- For [grid replay](grid-replay.md), pair two or more GTC limit entries with
+- For [grid orders](grid-replay.md), pair two or more GTC limit entries with
   `grid.sell_limits` and choose `grid_cross` or `depth_constrained`. A grid
   cannot combine with a schedule or independent profit and trailing rules.
 - Only limit orders specify a `limit_price`. Both order types can use
@@ -58,7 +58,13 @@ sell 30% at a 5% gain and 70% at a 10% gain. The trailing stop distance is
   Prices and amounts are positive fixed-point strings with at most 12 digits
   on each side of the decimal point. One installment must fit within the cap.
 
-**Validate** checks the signals and order instructions. The paper engine
+**Validate** checks the signals and order instructions. For a grid, basket or
+margin plan in Strategies, choose [Forward paper account](forward-paper.md)
+to keep balances across observations or use replay for a standalone recording.
+The draft field `runnable` describes scheduled eligibility. These three plans
+use their own isolated accounts and do not arm a scheduled spot wallet.
+
+The paper engine
 accepts [recurring market buys](trading-modes.md#recurring-paper-buys-in-11),
 including [weighted entries, profit sales and trailing protection](trading-modes.md#weighted-entries-and-profit-sales).
 For a scheduled limit, explicitly choose the limit model. The illustration
@@ -567,3 +573,25 @@ and timed exits where supported.
 In Guided Run, the additional Coinbase pairs keep the optional manual price
 history load alongside scheduled prices. Changing markets stops following
 that request. Return to the original market to check the same pending job.
+
+### Choosing the right workflow and sharing a revision
+
+| Validated document | Where to use it |
+| --- | --- |
+| Spot v1 | Run or spot research |
+| Scheduled spot 1.1 | Run when all instructions are supported |
+| Grid, basket or margin 1.1 | Strategies → Forward paper account or replay a recording |
+| Event v2 | Markets |
+| Joint v3 | Isolated paper replay in Markets with a recording and matching spot data |
+
+**Export pack** keeps public v1 draft text intact. For a versioned plan, event or
+joint pack, save and validate first. The download is the exact saved revision.
+A private field, local path, credential, changed digest or new edit can block
+the download. Review the file yourself before sharing any free text.
+
+A strategy bundle checks every revision separately. Use an ID of up to 32
+lowercase letters, digits or hyphens beginning with a letter or digit. The
+recipient reviews the bundle before importing new revisions as drafts. The
+recipient's existing validation is preserved for identical bytes. Imported
+receipts stay separate from local evidence. Validate and reproduce with local
+inputs before using any result. See [ADR 1010](adr/1010-pack-export-and-routing.md).

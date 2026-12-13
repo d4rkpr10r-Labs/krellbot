@@ -16,6 +16,7 @@ import "./OperationsView.signal.css";
 import { ALERTS_FILTER_STORAGE_KEY, AlertsFilter, unreadAlertCount } from "./AlertsFilter";
 import { DeploymentHistory } from "./DeploymentHistory";
 import { summarizeOperationMode } from "./operationModeLabel";
+import { OperationsHealth } from "./OperationsHealth";
 import { summarizeDeploymentRefused } from "./deploymentRefusedSummary";
 import { DeploymentsCsvExport } from "./DeploymentsCsvExport";
 import { AlertsCsvExport } from "./AlertsCsvExport";
@@ -1067,6 +1068,8 @@ export function OperationsView({
           <AlertsCsvExport alerts={view.alerts} />
         </section>
         </div>
+
+        <OperationsHealth />
 
         <h2 className="kbot-ops__group-heading">Advanced</h2>
         <DisclosureSection

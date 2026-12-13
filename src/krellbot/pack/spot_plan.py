@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 import re
-from decimal import Decimal
+from decimal import Context, Decimal, localcontext
 from functools import lru_cache
 from importlib import resources
 
@@ -108,7 +108,7 @@ def check_execution(pack: dict) -> list[dict]:
         mode = pack.get("mode")
         if isinstance(pack.get("risk"), dict) and set(pack["risk"]) - {"stop", "max_account_pct"}:
             reject(
-                "execution.grid", "grid replay requires the account cap and stop without additional protection rules"
+                "execution.grid", "grid execution requires the account cap and stop without additional protection rules"
             )
         if mode is not None and mode != {"kind": "grid", "levels": len(entries)}:
             reject("mode", "grid levels must match the entry count")
@@ -128,6 +128,35 @@ def check_execution(pack: dict) -> list[dict]:
         if not all(price.isprintable() for price in amounts) or not 0 < Decimal(amounts[0]) <= Decimal(amounts[1]):
             reject("execution.budget_schedule", "use a positive installment no larger than the total cap")
     return errors
+
+
+def check_basket_allocation(pack: dict) -> list[dict]:
+    """Validate a structurally correct basket before asking for any observations."""
+    from krellbot.data.market_identity import market_identity
+
+    assets = set()
+    quote = None
+    for market in pack["markets"]:
+        identity = market_identity(market["venue"], market["pair"])
+        if identity is None:
+            return [{"field": "markets", "message": "use unambiguous basket pairs, with a dash when needed"}]
+        asset, currency = identity
+        if asset in assets or asset == currency or (quote is not None and currency != quote):
+            return [{"field": "markets", "message": "use distinct basket assets with one settlement currency"}]
+        assets.add(asset)
+        quote = currency
+
+    # Match basket._prepare exactly, including the precision of existing accounts.
+    with localcontext(Context(prec=60)):
+        goals = {row["symbol"]: Decimal(str(row["weight_pct"])) / 100 for row in pack["mode"]["targets"]}
+        if sum(goals.values()) != 1:
+            return [{"field": "mode.targets", "message": "basket weights must total exactly 100%"}]
+        goals.setdefault(quote, Decimal(0))
+        if set(goals) != assets | {quote}:
+            return [{"field": "mode.targets", "message": "name each basket asset once, optionally including cash"}]
+        if (1 - goals[quote]) * 100 > int(pack["risk"]["max_account_pct"]):
+            return [{"field": "risk.max_account_pct", "message": "the account cap must cover all non-cash targets"}]
+    return []
 
 
 def recurring_plan(pack: dict) -> bool:
