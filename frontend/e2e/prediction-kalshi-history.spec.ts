@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test, expect } from "./journey-harness/journey-harness";
@@ -35,6 +36,23 @@ test("loads and exports trades and candles for a retired Kalshi ticker from the 
   await expect(result).toContainText("1 row returned");
   await result.getByText(/Coverage gaps/).click();
   await expect(result.getByRole("table")).toContainText("0.6");
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+
+  await page.getByRole("combobox", { name: "Historical data", exact: true }).selectOption("window");
+  await page.getByRole("button", { name: "Preview data window" }).click();
+  const preview = page.getByRole("region", { name: "Data window preview" });
+  await expect(preview).toContainText("Prices only.");
+  await expect(preview).toContainText("2 trades");
+  const digest = await preview.locator("code").innerText();
+  await preview.getByRole("button", { name: "Import this window" }).click();
+  const imported = page.waitForEvent("download");
+  await preview.getByRole("link", { name: "Download imported window" }).click();
+  const savedPath = join(workstation.homeDir, "downloaded-history-window.json");
+  await (await imported).saveAs(savedPath);
+  const bytes = readFileSync(savedPath);
+  expect(bytes).toEqual(readFileSync(join(workstation.homeDir, "prediction-windows", digest + ".json")));
+  expect(createHash("sha256").update(bytes).digest("hex")).toBe(digest);
+  await expect(preview).toContainText(bytes.byteLength + " bytes");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   journey.assertGuards();
 });

@@ -1,3 +1,4 @@
+import { RecordingCoverage } from "./PriceWindow";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { MAX_IMPORT_BYTES, replayRequest } from "./replayRequest";
 import { PROVIDERS, readJson, type Provider } from "./client";
@@ -160,6 +161,7 @@ export function PredictionReplay({ provider, market_id, saved }: {
     {busy && <p role="status">Processing observations…</p>}
     {error && <p role="alert">{error}</p>}
     {recording && <p role="status">{imported ? "Imported file · declared source " : "Captured source "}{recording.source} · {PROVIDERS[recording.provider]} · {recording.market_id} · {count} observation{count===1?"":"s"} · {timeLabel(recording.observations[0].captured_at_ms)} – {timeLabel(recording.observations[count-1].captured_at_ms)}</p>}
+    {recording && imported && <RecordingCoverage raw={imported} frames={recording.observations} />}
     {count === 1 && <p className="market-note">{imported ? "Import a recording with at least two observations to run a replay." : "Capture a newer observation to unlock the replay form."}</p>}
     {large && <p role="status">{imported.name} · {(imported.size/1024/1024).toFixed(2)} MiB · {result
       ? result.source + " · " + result.provider + " · " + result.market_id
