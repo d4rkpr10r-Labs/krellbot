@@ -8,7 +8,7 @@ from krellbot import secrets
 from krellbot.pack import check
 from krellbot.run import arm_pack
 from tests.test_expanded_spot_rules import MARKETS
-from tests.test_pack_markets_venue_allowlist_contract import DOCUMENTED_PACK_MARKET_VENUES, _MINIMAL_PACK
+from tests.test_pack_markets_venue_allowlist_contract import _MINIMAL_PACK, DOCUMENTED_PACK_MARKET_VENUES
 
 
 def pack(venue):
@@ -51,3 +51,15 @@ def test_distinct_admission_does_not_enroll_keys_or_live_venues():
     for invalid in (None, False, 2.0, 3):
         with pytest.raises(ValueError):
             paper_venues(invalid)
+
+
+@pytest.mark.parametrize("venue", MARKETS)
+def test_plan_execution_cannot_assume_single_entry_fee_or_stop_rules(venue):
+    from krellbot.pack import check_document
+
+    doc = {
+        **pack(venue),
+        "schema_version": 1.1,
+        "execution": {"entries": [{"weight_bps": 10000, "order_type": "market", "time_in_force": "ioc"}]},
+    }
+    assert any(issue["field"] == "venue_registry_version" for issue in check_document(doc))
