@@ -466,6 +466,7 @@ function PaperFigures({ ledger }: Pick<PackEvidencePaperRun, "ledger">): JSX.Ele
   return (
     <>
       <Fact term="Ownership ledger" testId="paper-figures">
+        Paper activity for this pack ID and market across all revisions.{" "}
         {ledger.status ?? UNAVAILABLE} · Checks {ledger.checks ?? UNAVAILABLE}
       </Fact>
       <Fact term="Bought / sold / held" testId="paper-quantities">

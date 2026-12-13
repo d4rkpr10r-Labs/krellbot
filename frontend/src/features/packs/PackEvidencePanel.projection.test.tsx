@@ -72,7 +72,7 @@ it.each([true, false])("links all research kinds independently of paper availabi
   }
   if (paper) {
     const text = screen.getByTestId("pack-evidence-paper-run").textContent;
-    for (const label of ["10 SUI", "1.5 USD", "2 USD", "4.88 USD", "unavailable"]) {
+    for (const label of ["10 SUI", "1.5 USD", "2 USD", "4.88 USD", "unavailable", "across all revisions"]) {
       expect(text).toContain(label);
     }
   }
