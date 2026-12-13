@@ -93,3 +93,36 @@ it("bounds dense chart lines to exact column extrema and endpoints", () => {
     expect(new Set(points.map(p => p.split(",")[1])).size).toBe(2);
   }
 });
+
+it("navigates past fills without rescanning early trace timestamps or fill legs", async () => {
+  const barRead = vi.fn(() => 10000);
+  const legRead = vi.fn(() => "buy" as const);
+  const client: ResearchClient = {
+    submitRun: vi.fn(), cancelJob: vi.fn(), getJob: vi.fn(), getResultDownload: vi.fn(),
+    getResult: async () => ({
+      legacy_receipt: {},
+      trace: Array.from({length: 2000}, (_, index) => ({
+        get bar_ts() { return index === 0 ? barRead() : 10000 + index; },
+        input: { close: 10 + index }, conditions: [],
+        target: index === 0 ? {reason:"entry", long:true, stop_price:9} : {reason:"flat"},
+      })),
+    }),
+    getFills: async () => ({fills: {
+      "10001": [{get side() { return legRead(); }, qty:"1", price:"11", fee:"0", is_stop:false}],
+      "10008": [{side:"sell", qty:"1", price:"18", fee:"0", is_stop:false}],
+    }}),
+  };
+  render(<ResearchView client={client} openedJob={{id: "ordered"}} />);
+  const list = await screen.findByTestId("research-trace-scroll");
+  const select = (index:number) => fireEvent.click(within(list).getByRole("button", {name:String(10000 + index)}));
+  select(4);
+  await screen.findByText(/resting since the buy on bar 10001/i);
+  legRead.mockClear();
+  barRead.mockClear();
+  select(9);
+  expect(screen.getByTestId("research-bar-stop").textContent).toContain("no open position");
+  select(6);
+  expect(screen.getByTestId("research-bar-stop").textContent).toContain("resting since the buy on bar 10001");
+  expect(legRead).not.toHaveBeenCalled();
+  expect(barRead).not.toHaveBeenCalled();
+});

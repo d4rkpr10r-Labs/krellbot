@@ -109,3 +109,12 @@ complete. The gross and stressed runs each reread the CSV. Identical
 bytes, pack and ordered bar objects allow reuse of their parsed values
 and immutable decisions within this one submission. Each simulation
 executes its own ledger and cost checks.
+
+The first matched candidate also exposed repeated scans during detail
+navigation. The workstation now checks once that bar timestamps are
+numeric and strictly ordered. It uses binary search on that trace, with
+the prior exact first-match lookup for other saved results. It folds
+ordered fill legs into end-of-bar positions once per loaded fill response.
+A backward selection therefore reads the last state at or before that
+bar. The selected row still shows all of its original legs, including a
+buy and stop in the same bar.
