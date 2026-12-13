@@ -214,3 +214,9 @@ The foreground observation worker accepts `--book-mode stream` for explicit, bou
 A refusal, disconnect or invalid message falls back to REST within the remaining provider budget. If the budget is exhausted the sample stays missing. Kalshi may require authentication for the websocket handshake. This public mode sends no credentials and falls back on refusal. An observed receipt time cannot establish upstream network delay. Existing paper checks use the ordinary providers independently.
 
 An event subscription spends a public request slot before connection. A fallback read needs another available request. A spot budget counts due watches per venue, so a single watch can attempt one subscription and one REST request. It never retries a second time in the same pass.
+
+#### Optional Kalshi stream authentication
+
+The observation worker can use a separately provisioned market-data-only identity when the provider requires handshake authentication. Leave `KRELLBOT_KALSHI_BOOK_AUTH` unset for keyless operation. To opt in for streaming, the worker process must have the value `keyring` and access to the dedicated OS keyring service `krellbot:kalshi-book-read` with entries `id` (UUID) and `pem` (the RSA private key). Keep secret material out of pack files, shell arguments and environment values. Restrict the identity at the provider before enabling it. The application cannot infer or change account permissions.
+
+The subscription uses the fixed Kalshi market data socket only. Authentication is never sent to another venue, REST, an order endpoint or a proxy. A failed attempt uses the public fallback when budget remains. Disable the opt-in to return to keyless subscriptions. The ordinary public REST mode has no keyring requirement.
