@@ -75,7 +75,7 @@ function Results({ result }: { result: Result }) {
   </section>;
 }
 
-export function GridReplay({revision, kind = "grid"}: {revision: string; kind?: Kind}) {
+export function GridReplay({revision, kind = "grid",pack}: {revision: string; kind?: Kind; pack?:Record<string,unknown>}) {
   const label = titles[kind] + " replay";
   const [raw, setRaw] = useState("");
   const [result, setResult] = useState<Result | null>(null);
@@ -137,7 +137,7 @@ export function GridReplay({revision, kind = "grid"}: {revision: string; kind?: 
     }
   }
   return <div className="kbot-grid-replay">
-    <ForwardAccount key={revision} revision={revision} kind={kind} render={data=><Results result={data}/>} />
+    <ForwardAccount key={revision} pack={pack} revision={revision} kind={kind} render={data=><Results result={data}/>} />
     <section className="kbot-grid-replay" aria-label={label}>
     <h4>{label}</h4>
     <p>Choose a local recording up to 1 MiB or paste JSON. This simulation starts with the recording’s cash. It cannot place orders on a paper account.</p>

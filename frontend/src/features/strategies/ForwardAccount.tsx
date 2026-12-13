@@ -1,6 +1,8 @@
 import { useState, type ReactNode } from "react";
 import { getCsrf } from "../../session";
 import type { Kind, Result } from "./GridReplay";
+import { StartingFields } from "./StartingFields";
+import { inputShape } from "./startingInput";
 import { ObservationFields } from "./ObservationFields";
 import { validInput, type NextInput } from "./observationInput";
 import { isMargin } from "./MarginSummary";
@@ -36,9 +38,12 @@ function matches(row: Account, revision: string, kind: Kind) {
     ["grid_cross", "depth_constrained"].includes(data.model.id);
 }
 
-export function ForwardAccount({ revision, kind, render }: {
+export function ForwardAccount({ revision, kind, render, pack }: {
+  pack?:Record<string,unknown>;
   revision: string; kind: Kind; render: (result: Result) => ReactNode;
 }) {
+  const shape=inputShape(pack,kind);
+  const [setup,setSetup]=useState(false);
   const [account, setAccount] = useState<Account | null>(null);
   const [raw, setRaw] = useState("");
   const [confirmation, setConfirmation] = useState("");
@@ -116,11 +121,17 @@ export function ForwardAccount({ revision, kind, render }: {
       {account.status === "closing" && <p>Keep submitting observations until every exit fills.</p>}
     </>}
     {account?.status !== "closed" && <>
+      {!account && shape && <button type="button" disabled={busy} className={button}
+        onClick={()=>{setSetup(!setup);setError("");setRaw("");}}>
+        {setup ? "Enter starting JSON" : "Enter starting data"}
+      </button>}
       {account?.next_input && <button type="button" disabled={busy} className={button}
         onClick={()=>{setTechnical(!technical); setError(""); setRaw("");}}>
         {technical ? "Enter observed fields" : "Enter observation as JSON"}
       </button>}
-      {account?.next_input && !technical ?
+      {!account && setup && shape ?
+        <StartingFields shape={shape} busy={busy} send={value=>apply("start",JSON.stringify(value))}/> :
+      account?.next_input && !technical ?
         <ObservationFields input={account.next_input} model={account.result.model.id} busy={busy}
           key={account.receipt} borrow={"funding" in account.result && account.result.product==="spot_margin_short"}
           send={observation=>apply("advance",JSON.stringify(observation))}/> : <>

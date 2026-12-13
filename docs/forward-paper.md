@@ -55,8 +55,8 @@ stops, liquidation and buy-to-cover exits. Liquidation permanently closes this a
 
 In Strategies, open the exact saved grid, basket or margin revision and validate it.
 Expand **Forward paper account**. Use **Read account** to recover an existing receipt
-after reload. To begin a new account paste the warm-up JSON and select **Start forward
-paper**. Paste the single observation for the displayed UTC close before choosing
+after reload. To begin an account, choose **Enter starting data** or paste the warm-up
+JSON. Select **Start forward paper**. Enter the observation for the displayed UTC close before choosing
 **Process next close**. After a conflict or timeout, read again before repeating a step.
 To stop, type CLOSE and select **Request closure**. Continue until the account says closed.
 Check each holding and the freshness of its submitted close or mark in Paper risk.
@@ -113,3 +113,39 @@ Use **Enter observation as JSON** for the original manual input path. Switching
 input modes clears partial values. Both paths use the same server validation.
 The account response includes a read-only `next_input` description. An update cannot
 replace it. A closed account has no next input.
+
+## Start with market data fields
+
+Once a grid, basket or margin plan is validated, open **Forward paper account** and
+choose **Enter starting data**. Check the saved interval and instrument. Choose the
+market for a grid with more than one option. Enter starting quote cash and trading
+fees in basis points. Enter zero explicitly for a fee-free scenario.
+
+Paste consecutive candle rows without a heading, one per line, in this order.
+
+```text
+opening_utc_ms,open,high,low,close,volume
+```
+
+Use 2–2048 rows ending at the latest closed bar. Include enough observations for
+the indicators. Keep the full request within 1 MiB. Each basket series must contain
+the same opening times. Enter mark candles independently for a margin account.
+
+For a depth grid use one row per level, sorted best first, with both sides for every
+candle. The book timestamp is the candle's closing time. Here is a synthetic example
+showing a single bid and a known empty ask side.
+
+```text
+3600000,bid,10,2
+3600000,ask,none
+```
+
+For a margin account enter the contract lot, settlement currency, maximum leverage,
+maintenance and liquidation charges, and the number of bars between rates. Enter one
+line per rate with the opening timestamp, a comma and the fraction. The first row
+sets the carrying calendar. Include every due rate and at least one in the warm-up
+window. Confirm that you checked the public terms. Krellbot checks consistency
+but cannot independently verify your data source.
+
+Review the inputs before starting. The account is local and retains its opening
+settings. Switching to JSON clears partially entered values.
