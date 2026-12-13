@@ -399,6 +399,10 @@ def register(app: FastAPI) -> None:
                 headers=_NO_STORE,
             )
 
+    from krellbot.api import watch_recording
+
+    watch_recording.register(app)
+
     @app.get("/api/v1/prediction-watchlist")
     def watchlist(request: Request):
         from krellbot.application.watchlist import saved_markets

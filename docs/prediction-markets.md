@@ -157,6 +157,12 @@ From an authenticated workstation session, POST a JSON object such as `{"kalshi"
 
 GET the same route to see each contract’s latest sequence, capture time, gap, rule digest, close and next due time. An empty history is unknown. A pass prioritizes the oldest due time and breaks ties by earlier close. The next observation is due after 15 seconds. The remaining count is due work beyond the budget. A gap is a missing observation. Never treat it as evidence of a fill or an unchanged book. The home-local archive is separate from paper orders. Reopening the workstation resumes the same sequence.
 
+### Check a range for offline replay
+
+POST the provider and market_id to `/api/v1/prediction-watchlist/recording` with session CSRF. This local review checks up to 100 recent consecutive observations ending at the latest sequence. It stops at a failed read, missed interval, gap of 30 seconds or more, or changed terms. If the latest attempt failed, select an earlier range. Include both `first_sequence` and `last_sequence` for an exact inclusive range of up to 10,000 observations. A missing row or changed source inside that range prevents export.
+
+Add the returned sequence endpoints and `sha256` to the request to download those exact frames as a v1 recording. Keep the recording digest separately. Two frames are required to replay. Frozen test outcomes stay unavailable. Public observations can carry redistribution restrictions. See [ADR 0910](adr/0910-watch-recording.md).
+
 ## Compare and export replay evidence
 
 Under **Replay this pack**, load a recording and select **Try a variant** to
