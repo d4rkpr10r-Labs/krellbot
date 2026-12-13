@@ -61,6 +61,27 @@ return_to_dd, per_year, trade_count, exposure_pct, buy_and_hold`. The
 * A flat-price, zero-cost round trip changes equity by exactly 0.
 * `cash` stays `>= 0` on every bar; `equity == cash + qty * close`.
 
+## Export an exact intraday window
+
+On a Research result, choose **Export result**. The JSON includes the
+strategy and dataset fingerprints, fees, slippage and the exact first
+and last scored bar opens. Use `from_ms` and `to_ms` as inclusive UTC
+millisecond bounds with the matching data and strategy. Editing the next
+run's form cannot change this result. A single bar can have equal bounds.
+
+Expand **Export result and trace** to see the same receipt with its trace.
+Use **Download canonical receipt** when comparing a historical hash.
+That original engine receipt retains the date-only `from` and `to` fields.
+The windowed export adds `export_schema: "krellbot.research-window.v1"`
+and both exact timestamps. Its file hash differs from the engine receipt.
+
+API clients can send `X-Krellbot-Research-Export: window-v1` when submitting
+a single backtest to set its default download format. The header on
+`GET /api/v1/jobs/{job_id}/result/download` can also select `window-v1`
+or `canonical` for one read. Without opt-in the default remains canonical.
+An unavailable exact window returns HTTP 409. The inline result endpoint
+and CLI continue to use the original receipt.
+
 ## Cache
 
 `krellbot data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF`
