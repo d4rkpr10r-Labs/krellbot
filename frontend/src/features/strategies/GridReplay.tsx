@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { getCsrf } from "../../session";
 import { BasketSummary, type Basket } from "./BasketSummary";
 import { MarginSummary, isMargin, type Margin } from "./MarginSummary";
+import { ForwardAccount } from "./ForwardAccount";
 import "./GridReplay.signal.css";
 
 type Order = { side: "buy" | "sell"; price: string; qty: string };
@@ -9,10 +10,10 @@ type Level = {
   level: number; buy: string; sell: string; held: string; stop: string | null;
   realized: string; unrealized: string; resting: Order | null; pending_exit: string | null;
 };
-type Kind = "grid" | "basket" | "margin";
+export type Kind = "grid" | "basket" | "margin";
 const titles = { grid: "Grid", basket: "Basket", margin: "Margin" };
 type Fill = Order & { bar: number; level?: number; symbol?: string; reason: string; fee: string; cash: string };
-type Result = {
+export type Result = {
   version: number; mode: string; model: { id: string; size: string; assumptions: string };
   cash: string; fills: Fill[];
   sha256: { pack: string; recording: string; decisions: string; cash: string };
@@ -70,7 +71,7 @@ function Results({ result }: { result: Result }) {
       <dl>{(Object.keys(domains) as Array<keyof typeof domains>).map(key =>
         <div key={key}><dt>{domains[key]}</dt><dd><code>{result.sha256[key]}</code></dd></div>)}</dl>
     </details>
-    <button type="button" className={button} onClick={download}>Download {kind} result</button>
+    {result.mode === "paper_replay" && <button type="button" className={button} onClick={download}>Download {kind} result</button>}
   </section>;
 }
 
@@ -135,7 +136,9 @@ export function GridReplay({revision, kind = "grid"}: {revision: string; kind?: 
       if (token === operation.current) setBusy(false);
     }
   }
-  return <section className="kbot-grid-replay" aria-label={label}>
+  return <div className="kbot-grid-replay">
+    <ForwardAccount key={revision} revision={revision} kind={kind} render={data=><Results result={data}/>} />
+    <section className="kbot-grid-replay" aria-label={label}>
     <h4>{label}</h4>
     <p>Choose a local recording up to 1 MiB or paste JSON. This simulation starts with the recording’s cash. It cannot place orders on a paper account.</p>
     {kind === "margin" && <p>Include public contract terms, mark candles and the complete rate calendar. Verify the source yourself. Executable size is unknown.</p>}
@@ -150,5 +153,6 @@ export function GridReplay({revision, kind = "grid"}: {revision: string; kind?: 
     </button>
     {error && <p role="alert">{error}</p>}
     {result && <Results result={result}/>}
-  </section>;
+    </section>
+  </div>;
 }
