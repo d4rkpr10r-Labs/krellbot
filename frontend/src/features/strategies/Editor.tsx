@@ -622,12 +622,14 @@ export function Editor({
     lastSummary !== null && lastSummary.state === "validated" && !planOnly;
   const editedSinceSave = lastSummary !== null && rawJson !== savedBytes;
   const execution = lastSummary?.pack.execution;
-  const gridRevision = isPlan && lastSummary?.state === "validated" && !editedSinceSave &&
-    execution && typeof execution === "object" && "grid" in execution ? lastSummary.revision_id : null;
+  const replayKind = isPlan && lastSummary?.state === "validated" && !editedSinceSave &&
+    execution && typeof execution === "object"
+      ? "basket" in execution ? "basket" : "grid" in execution ? "grid" : null
+      : null;
   const hasDraft = rawJson.trim() !== "";
   const nextStep = !hasDraft && !lastSummary ? "create"
     : !lastSummary || editedSinceSave ? "save"
-    : gridRevision ? "grid" : canOpenInRun ? "run" : "validate";
+    : replayKind ? "replay" : canOpenInRun ? "run" : "validate";
 
   const handleOpenInRun = (): void => {
     if (!canOpenInRun || !lastSummary) {
@@ -979,7 +981,9 @@ export function Editor({
             </header>
             <div className="kbot-strategy-editor__group-body">
               <p className="kbot-strategy-editor__hint">
-                {gridRevision
+                {replayKind === "basket"
+                  ? "Compare the target weights to the allocation in a shared simulated wallet."
+                  : replayKind === "grid"
                   ? "Replay this saved grid against closed bars or a recorded book."
                   : planOnly
                   ? "Spot plan 1.1. Validate to check whether the paper engine supports every instruction."
@@ -999,7 +1003,9 @@ export function Editor({
                   Time exit after {timing.time_exit_bars} {timing.time_exit_bars === 1 ? "bar" : "bars"} from the first fill.
                 </p>
               )}
-              {gridRevision && <GridReplay key={gridRevision} revision={gridRevision} />}
+              {replayKind && lastSummary && (
+                <GridReplay key={lastSummary.revision_id} revision={lastSummary.revision_id} kind={replayKind} />
+              )}
               <div className="kbot-strategy-editor__actions">
                 <button
                   type="button"

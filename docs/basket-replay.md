@@ -52,3 +52,18 @@ Inspect `weights` for actual and target percentages at the last close.
 stops, a freeze, rounding or a price move since the open. The ordered
 `fills` include the remaining cash after each debit or credit. The receipt
 includes separate pack, recording, decision and ledger hashes.
+
+## Replay a saved basket
+
+In **Strategies**, save and validate the 1.1 basket in **Technical JSON**.
+Under **Basket replay**, select a recording file or paste its JSON and
+choose **Replay basket**. The workstation compares actual closing weights
+to the targets and reports whether the allocation met the drift band.
+Inspect the final decision, asset quantities, stops, fees and remaining
+cash. Expand the digest section before downloading a result. Changing the
+recording or editing the saved pack clears the previous result.
+
+Only the recorded freeze scenario affects this independent simulation.
+No open positions or cash are borrowed from a paper run. The workstation
+accepts recordings up to 1 MiB and 50,000 bars across all series. The CLI
+accepts larger files.
