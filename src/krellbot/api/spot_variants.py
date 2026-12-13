@@ -98,6 +98,23 @@ def register(app: FastAPI) -> None:
         except (ValueError, OSError, TypeError, KeyError, sqlite3.Error, RecursionError):
             return JSONResponse({"code": "spot_capture_unavailable"}, status_code=409, headers=headers)
 
+    @app.get("/api/v1/jobs/{job_id}/recorded-depth/{stamp}")
+    def research_depth(request: Request, job_id: str, stamp: str):
+        from krellbot.application.research_depth import compare
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        if request.query_params or not re.fullmatch(r"0|[1-9][0-9]{0,15}", stamp):
+            return JSONResponse({"code": "invalid_depth_request"}, status_code=400, headers=headers)
+        try:
+            source = state.jobs.depth_source(job_id, int(stamp))
+            report = compare(state.home, int(stamp), *source)
+            return JSONResponse(report, headers=headers)
+        except (KeyError, TypeError, ValueError, OSError, ArithmeticError, RecursionError, sqlite3.Error):
+            return JSONResponse({"code": "depth_comparison_unavailable"}, status_code=409, headers=headers)
+
     @app.get("/api/v1/paper/spot-book")
     def preview(request: Request):
         denied = _gate_get(request, request.app.state.krellbot)

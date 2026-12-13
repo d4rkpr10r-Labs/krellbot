@@ -79,6 +79,18 @@ class ObservationStore:
             (provider, market_id),
         ).fetchone()
 
+    def at_or_before(self, provider, market_id, stamp):
+        """Select one observed state including gaps, regardless of later archive length."""
+        with closing(self._connect(read_only=True)) as conn:
+            row = conn.execute(
+                """SELECT * FROM observation_v1 WHERE provider=? AND market_id=? AND observed_ms<=?
+                   ORDER BY observed_ms DESC LIMIT 1""",
+                (provider, market_id, stamp),
+            ).fetchone()
+            if row is None:
+                return None
+            return {**row, "sample": json.loads(row["sample"]) if row["sample"] is not None else None}
+
     def heads(self, keys):
         with closing(self._connect()) as conn:
             return {key: dict(row) for key in keys if (row := self._last(conn, *key))}

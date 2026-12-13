@@ -1633,7 +1633,7 @@ class JobManager:
             return None
         return self._home / FILLS_DIRNAME / f"{job_id}.json"
 
-    def _write_fills(self, job_id: str, fills: dict) -> None:
+    def _write_fills(self, job_id: str, fills: dict, receipt_sha256: str | None = None) -> None:
         """Persist a succeeded job's per-bar fills beside, never inside, its job record.
 
         A write failure leaves no side-car; the fills route then reports
@@ -1645,9 +1645,38 @@ class JobManager:
         payload = {"schema_version": SCHEMA_VERSION, "job_id": job_id, "fills": fills}
         try:
             path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-            atomic_write(path, json.dumps(payload).encode("utf-8"))
+            raw = json.dumps(payload).encode("utf-8")
+            atomic_write(path, raw)
+            if isinstance(receipt_sha256, str) and re.fullmatch("[0-9a-f]{64}", receipt_sha256):
+                digest = hashlib.sha256(raw)
+                digest.update(receipt_sha256.encode())
+                path = self._home / "research-depth-v1" / f"{job_id}.sha256"
+                path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                atomic_write(path, digest.digest())
         except OSError:
             return
+
+    def depth_source(self, job_id: str, bar_ts: int) -> tuple[dict, dict, list]:
+        """Only a recorded single-run fill can be compared with archived liquidity."""
+        with self._lock:
+            item = self._jobs.get(job_id)
+            if not item or item.kind != JOB_KIND_RESEARCH_BACKTEST or item.job.state != JOB_STATE_SUCCEEDED:
+                raise ValueError
+            result = item.result
+        models = self._model_receipt(item)
+        path = self._fills_path(job_id)
+        if not path or not result or not models or len(models) != 1 or models[0]["model"]["id"] != "next_open":
+            raise ValueError
+        raw = path.read_bytes()
+        digest = hashlib.sha256(raw)
+        digest.update(models[0]["receipt_canonical_sha256"].encode())
+        with (self._home / "research-depth-v1" / f"{job_id}.sha256").open("rb") as stream:
+            if stream.read(33) != digest.digest():
+                raise ValueError
+        body = json.loads(raw)
+        if body["job_id"] != job_id:
+            raise ValueError
+        return models[0], result["legacy_receipt"], body["fills"][str(bar_ts)]
 
     # ---- public ----------------------------------------------------------
 
@@ -2752,7 +2781,7 @@ class JobManager:
                         # serve them as soon as the result route does.
                         fills = outcome.get("fills")
                         if isinstance(fills, dict):
-                            self._write_fills(internal.id, fills)
+                            self._write_fills(internal.id, fills, outcome.get("receipt_canonical_sha256"))
                         costs = outcome.get("costs")
                         if isinstance(costs, dict):
                             self._persist_costs(internal, costs)

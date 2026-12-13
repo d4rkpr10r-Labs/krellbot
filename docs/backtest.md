@@ -145,6 +145,22 @@ The check assumes enough starting cash or inventory. It cannot establish
 actual executions and never changes the paper wallet. The model charges
 the paper venue's taker rate without additional candle slippage.
 
+### Compare a Research fill with the archive
+
+In **Research**, open a new backtest or reopen a saved result. Select a
+trace bar with a simulated opening fill and choose **Check recorded depth**.
+Compare its quantity with the volume displayed on the other side of the
+book. The result reports what filled, what remained unfilled, unused
+volume, fees, venue and market. Expand **Depth evidence** for the hashes.
+
+The comparison uses the newest observation at or before the opening time,
+up to 15 seconds old, on the exact Kraken or Coinbase pair. Record that
+pair before running the study. A gap, an older observation, a stop with
+unknown trigger time or missing evidence leaves the result unknown.
+A stop later on the same bar is excluded. The displayed prices replace
+the backtest's assumed slippage and retain its fee rate. No order is sent
+and the backtest, balances and later decisions stay unchanged.
+
 ### Share depth in arrival order
 
 In **Simulate against recorded depth**, turn on **Share depth in arrival
