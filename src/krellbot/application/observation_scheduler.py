@@ -7,6 +7,7 @@ import json
 import sqlite3
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 from copy import copy
 from decimal import Decimal
 from pathlib import Path
@@ -219,7 +220,21 @@ def main(argv=None):
     )
     spot_budgets = dict.fromkeys(SPOT_PROVIDERS, args.spot_budget) if args.spot_budget else None
 
+    from krellbot import notifications
+    from krellbot.application import alerts, watch_activity
+
+    def deliver():
+        now = int(time.time())
+        if notifications.delivery_enabled(home):
+            notifications.maybe_notify(home, alerts.collect(home, now=now), now=now, kinds={watch_activity.KIND})
+
+    pending = None
+    sender = ThreadPoolExecutor(max_workers=1)
+
     def emit(result):
+        nonlocal pending
+        if "capture" in result and (pending is None or pending.done()):
+            pending = sender.submit(deliver)
         print(json.dumps(result, sort_keys=True), flush=True)
 
     try:
@@ -232,6 +247,8 @@ def main(argv=None):
     except (StoreError, sqlite3.Error, ValueError, OSError, PredictionReadError):
         emit({"error": "observation_pass_unavailable"})
         return 1
+    finally:
+        sender.shutdown(wait=True)
     return 0
 
 

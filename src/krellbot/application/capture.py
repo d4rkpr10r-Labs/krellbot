@@ -50,8 +50,11 @@ class CaptureService:
         with TickLock(self.home, "observation-capture") as acquired:
             if not acquired:
                 raise BlockingIOError("A capture pass is in progress.")
+            watched = {
+                (row["provider"], row["market_id"]): row["saved_at_ms"] for row in saved_markets(self.home)["items"]
+            }
             if keys is None:
-                keys = [(row["provider"], row["market_id"]) for row in saved_markets(self.home)["items"]]
+                keys = list(watched)
             heads = self.store.heads(keys)
             now = self.clock()
 
@@ -93,6 +96,10 @@ class CaptureService:
                 ):
                     captured += int(sample is not None)
                     gaps += int(gap is not None)
+                    if sample and not gap and key in watched and previous:
+                        from krellbot.application.discovery import record_move
+
+                        record_move(self.home, key, self.clock(), watched[key])
             return {"attempts": attempts, "captured": captured, "gaps": gaps, "backlog": backlog}
 
     def recording(self, provider, market_id):
