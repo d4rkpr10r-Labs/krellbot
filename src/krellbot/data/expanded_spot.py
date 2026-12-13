@@ -8,14 +8,13 @@ import re
 import time
 from dataclasses import dataclass
 from decimal import Context, Decimal, localcontext
-from types import MappingProxyType
 
 from krellbot.data.hyperliquid_public import SpotInfoTransport, _spot_name
 from krellbot.data.spot_public import PublicCandleTransport
+from krellbot.pack.venue_registry import PUBLIC_MARKETS as MARKETS
 from krellbot.paths import atomic_write
 from krellbot.venues.base import PairRules
 
-MARKETS = MappingProxyType({"hyperliquid": "UBTC-USDC", "hollaex": "BTC-USDT"})
 _HOLLAEX = "https://api.hollaex.com/v2/"
 _TTL = 86400
 
