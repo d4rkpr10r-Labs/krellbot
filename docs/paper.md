@@ -210,3 +210,24 @@ above the current stop — the engine never lowers a stop.
 - Does not require a license for fixture or community packs.
 - Does not lower a stop.
 - Does not sell more base than this pack's journal says it filled.
+
+## Check a paper market
+
+The Run picker uses the same coverage list as the local paper service.
+Coverage applies to the exact exchange, instrument and candle interval.
+A listed public source means Krellbot can request those candles. Automatic
+checks also need a working scheduler. A file-only market uses a local CSV.
+An unlisted combination has no verified coverage.
+
+The authenticated local read `GET /api/v1/paper/capabilities` separates
+that list from the scheduler state and the most recent recorded checks.
+A check records an attempt. It does not guarantee a price or a fill. An
+absent check means the check time is unknown. The paper fee is the taker
+estimate on each side, without a fee-token discount. Slippage is separate.
+The history fetch flag refers to the Research download form.
+
+Kalshi and Polymarket identify each binary contract by provider and market
+ID. The workstation reads public book snapshots and estimates taker fees
+from the applicable schedule. Missing fee evidence blocks new entries.
+The standard hourly scheduler checks up to two eligible event runs per
+invocation. Predictions in offline mode get no scheduled quote checks.
