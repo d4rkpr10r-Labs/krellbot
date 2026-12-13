@@ -115,6 +115,10 @@ def read_mark(home, venue, market, side, *, now_ms, age):
 
 def _valuation(home, pool, now_ms, age):
     """One observed-price rule for the dashboard and automatic loss gate."""
+    if pool["pool_id"].startswith("forward:"):
+        from krellbot.application.forward import valuation
+
+        return valuation(pool, now_ms, age)
     spot = pool["pool_id"].startswith("spot:")
     complete = (
         age is not None
@@ -178,14 +182,16 @@ def _usage(home, pools, unit, limit, now_ms, age):
         if valuation["state"] == "stale":
             status = "stale"
         else:
-            pnl += Decimal(valuation["net_after_fees"])
+            delta = Decimal(valuation["net_after_fees"])
+            # User-supplied observations cannot offset another account's loss.
+            pnl += min(delta, Decimal(0)) if pool["pool_id"].startswith("forward:") else delta
     if status != "clear":
         return {"state": status, "loss": None}
     loss = max(Decimal(0), -pnl)
     return {"state": "breach" if loss >= Decimal(limit) else "clear", "loss": format(loss, "f")}
 
 
-def report(home):
+def report(home, *, candidate=None):
     from krellbot.application.exposure import paper_exposure
 
     policy = _policy(home)
@@ -195,6 +201,9 @@ def report(home):
             ctx.prec = 128
             ctx.traps[Inexact] = True
             snapshot = paper_exposure(home, observed=False)
+            if candidate is not None:
+                # Evaluate an observed reduction before allowing new entries in the same frame.
+                snapshot["pools"] = [p for p in snapshot["pools"] if p["pool_id"] != candidate["pool_id"]] + [candidate]
             now_ms = time.time_ns() // 1_000_000
             for unit, limit in policy["limits"].items():
                 if "unavailable" in snapshot["sources"].values():
