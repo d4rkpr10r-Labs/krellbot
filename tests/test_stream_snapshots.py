@@ -123,3 +123,49 @@ def test_wrong_native_asset_mapping_and_stale_source_block_a_fresh_receipt():
     raw[1]["timestamp"] = str(NOW)
     instrument["no_asset_id"] = instrument["yes_asset_id"]
     assert service.read(provider, key, lambda: "rest", instrument) == "rest"
+
+
+def test_stream_coinbase_is_distinct_from_sequenced_rest_and_an_auction_falls_back():
+    provider, key, _, message = frames()[2]
+    message["auction_mode"] = True
+    reader = StreamBooks(lambda *args: (json.dumps(message).encode(), NOW), clock_ms=lambda: NOW, mode="stream")
+    assert reader.read(provider, key, lambda: "rest") == "rest"
+
+
+def test_rest_sequence_comparison_survives_intervening_stream(tmp_path):
+    from krellbot.application.observation_store import ObservationStore
+    from krellbot.application.spot_capture import SpotCaptureService
+    from krellbot.application.spot_depth import recorded_book
+    from krellbot.data.spot_books import _decode
+    from tests.test_public_spot_books import COINBASE
+
+    provider, key, _, message = frames()[2]
+    clock = NOW
+    reader = StreamBooks(lambda *args: (json.dumps(message).encode(), clock), clock_ms=lambda: clock, mode="stream")
+
+    def read(provider, key):
+        if clock == NOW + 15000:
+            return reader.read(provider, key, lambda: pytest.fail("wrong fallback"))
+        value = dict(COINBASE, sequence=100 if clock == NOW else 90)
+        return {
+            **_decode(provider, key, json.dumps(value).encode()),
+            "schema_version": "1",
+            "max_levels_per_side": 50,
+            "venue": provider,
+            "pair": key,
+            "observed_ms": clock,
+        }
+
+    service = SpotCaptureService(tmp_path, reader=read, clock_ms=lambda: clock)
+    service.watch(provider, key, True)
+    for tick in range(3):
+        clock = NOW + 15000 * tick
+        service.run_once({"spot-coinbase": 1})
+    first, stream, last = ObservationStore(tmp_path).history("spot-coinbase", key)
+    assert recorded_book(first)["source_sequence"] == "100"
+    assert recorded_book(stream)["source_sequence"] is None
+    assert stream["sample"]["schema_version"] == "stream/1"
+    assert last["gap"] == "source_regression" and last["sample"] is None
+    stream["sample"]["schema_version"] = "1"
+    with pytest.raises(ValueError):
+        recorded_book(stream)
