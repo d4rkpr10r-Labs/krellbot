@@ -124,3 +124,46 @@ def test_workstation_freezes_baselines_and_never_reads_test_labels_before_reveal
     scores = call(app, url, headers)[2]
     assert scores["state"] == "revealed" and scores["test"]["midpoint_brier"] == "0.3025"
     assert scores["sha256"] == seal["sha256"]
+
+
+def test_polymarket_coincident_tokens_do_not_count_as_a_matched_reference(tmp_path, monkeypatch):
+    from krellbot.predictions.replay import capture
+    from tests.test_polymarket_public_binary_markets import Transport
+
+    monkeypatch.setattr("time.time_ns", lambda: NOW * 1_000_000)
+    data = capture(tmp_path, "polymarket", "123", Transport())
+    raw = data["observations"][0]
+    row = {
+        **event("123", NOW + 100, NOW + 100000, provider="polymarket"),
+        "event_ticker": raw["market"]["event_ticker"],
+    }
+    store = ObservationStore(tmp_path)
+
+    def append(at):
+        store.append(
+            "polymarket", "123", sample=data, observed_ms=at, next_due_ms=at + 1, expires_ms=None, rules_digest=None
+        )
+
+    append(NOW)
+    assert baseline(store, row) is not None
+    raw["captured_at_ms"] += 1
+    for ref in (raw, raw["book"]):
+        ref["instrument"]["no_asset_id"] = ref["instrument"]["yes_asset_id"]
+    append(NOW + 1)
+    assert baseline(store, row) is None
+
+
+def test_no_midpoint_across_a_sequence_gap(tmp_path):
+    row = {**event("KX-0", NOW + 1000, NOW + 70_000), "as_of_ms": NOW + 500, "event_ticker": "KXTEST-26DEC"}
+    store = ObservationStore(tmp_path)
+    store.append(
+        "kalshi",
+        "KX-0",
+        sample=sample("KX-0", NOW),
+        observed_ms=NOW,
+        next_due_ms=NOW + 1,
+        expires_ms=None,
+        rules_digest=None,
+        gap="sequence_gap",
+    )
+    assert baseline(store, row) is None

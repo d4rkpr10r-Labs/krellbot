@@ -13,7 +13,7 @@ from krellbot.application.forecast_split import _identity, _read, past_inputs
 from krellbot.application.observation_store import ObservationStore
 from krellbot.domain.event_contract import PRODUCTION, EventContractId
 from krellbot.predictions.edge import MAX_AGE_MS
-from krellbot.predictions.replay import _digest, _frame
+from krellbot.predictions.replay import _check_tokens, _digest, _frame
 from krellbot.storage.read_only import read_sqlite_snapshot
 
 
@@ -27,11 +27,11 @@ def baseline(store, row):
     through = min(row["as_of_ms"], row["declared_ms"] - 1, row["close_ms"] - 1)
     with closing(store._connect(read_only=True)) as db:
         found = db.execute(
-            """SELECT observed_ms,sample FROM observation_v1 WHERE provider=? AND market_id=? AND observed_ms<=?
+            """SELECT observed_ms,sample,gap FROM observation_v1 WHERE provider=? AND market_id=? AND observed_ms<=?
                ORDER BY observed_ms DESC LIMIT 1""",
             (provider, market, through),
         ).fetchone()
-    if not found or not found[1]:
+    if not found or not found[1] or found[2] is not None:
         return None
     try:
         data = json.loads(found[1])
@@ -40,6 +40,8 @@ def baseline(store, row):
         (raw,) = data["observations"]
         if found[0] != raw["captured_at_ms"] or not list(past_inputs(row, [raw])):
             return None
+        if provider == "polymarket":
+            _check_tokens([raw], market)
         frame = _frame(raw, EventContractId(provider, PRODUCTION, market))
         if frame.market.event_ticker != row.get("event_ticker") or frame.market.payoff.notional != 1:
             return None
