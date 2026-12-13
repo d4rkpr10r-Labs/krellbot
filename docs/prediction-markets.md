@@ -190,3 +190,9 @@ first observation is refused. If it expires during replay, an earlier
 pending decision cannot fill. A repeated, absent or empty later book cannot
 supply fills. Check the decision list for the reason. Local replay under an
 entry freeze remains available in its own temporary ledger.
+
+### Run continuous observation
+
+Start `python -m krellbot.application.observation_scheduler --kalshi-reads 10 --polymarket-reads 10` in the intended workstation home. Use `--once` for one pass or press Ctrl+C to stop the foreground worker. No automatic installation occurs. Running the worker checks existing armed paper runs, including simulated entries if permitted. Freeze new entries to keep observing without new purchases. It also checks paused or stopped positions awaiting settlement. Offline mode makes no public reads.
+
+Each pass tries two eligible runs and one due watch per provider, then waits one second. Limits apply independently to each provider’s public requests in a rolling second. Failures spend a slot. Repeated checks within a minute reuse the same trading key. The output lists checked runs, captures, gaps and due work still waiting. A zero count does not certify a current book. Manual reads and other processes can also consume provider capacity.
