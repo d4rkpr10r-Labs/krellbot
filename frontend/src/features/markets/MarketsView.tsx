@@ -2,11 +2,12 @@ import { useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } f
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 import { plainTime } from "../../components/format/timeFormat";
-import { marketPath, PROVIDERS, type Book, type Level, type MarketDetail, type MarketPage, type MarketSearch, type Provider, type Snapshot } from "./client";
+import { marketPath, PROVIDERS, type Book, type Level, type MarketDetail, type MarketPage, type Provider, type Snapshot } from "./client";
 import { useSnapshot } from "./useSnapshot";
 import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
 import { PredictionReplay } from "./PredictionReplay";
 import { KalshiHistory } from "./KalshiHistory";
+import type { MarketSearch } from "./client";
 import "./MarketsView.css";
 
 type Location = { provider: Provider; market: string | null; invalid?: boolean };
