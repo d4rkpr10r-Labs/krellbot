@@ -8,13 +8,16 @@ from krellbot.application.exposure import paper_exposure
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
-def register(app: FastAPI) -> None:
-    from krellbot.api.app import _gate_get
-
-    # The settings routes share the paper entry lock and use state-change authorization.
+def _register_limits(app: FastAPI) -> None:
     from krellbot.api import paper_loss
 
     paper_loss.register(app)
+
+
+def register(app: FastAPI) -> None:
+    from krellbot.api.app import _gate_get
+
+    _register_limits(app)
 
     @app.get("/api/v1/paper/exposure")
     def exposure(request: Request):
