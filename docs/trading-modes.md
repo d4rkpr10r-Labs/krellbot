@@ -24,6 +24,73 @@ execution summary after validation. Replay needs a recording and starts
 no scheduler. Budget, ladder and exit changes require a new validation.
 See [Pack format](pack-format.md).
 
+## Start a paper plan without writing JSON
+
+In **Strategies**, open **Paper plan examples**. Choose an example to see the
+market, timing, stop and budget before creating a draft. Select **Use as new
+draft**. If another draft is open, save any changes you want to keep before
+choosing **Replace editor contents**. Selecting an example makes no trades.
+Reusing identical bytes reopens the same saved revision. To start a separate
+forward account, change the label before saving.
+
+**Save**, then **Validate**. Edit any illustrative levels in **Technical JSON**
+and save and validate again before using new values. These examples use hourly
+bars and a positive two-bar moving average to keep the order logic easy to
+observe. They are teaching examples, with no claim of profitable signals.
+
+| Example | What to check |
+| --- | --- |
+| Recurring buys | The next eligible buy increases an existing holding. One stop covers all remaining units. |
+| Scaled buys and sales | Two buys use 40% and 60% of the cycle. Check both profit targets and the rising stop. |
+| Timed limit | The buy ceiling includes slippage. A waiting order expires after two more bars. |
+| Grid with candles | Bids use price crossings. A touch alone cannot fill the order. |
+| Grid with depth | The same levels use observed liquidity. Include an aligned book for every close. |
+| Basket | Bitcoin and ether draw on the same USD balance. Sales free cash before purchases. |
+| Borrowed short | Use a public borrow rate, mark candles and contract terms to follow the isolated position. |
+| Long or short perpetual | Supply signed funding rates. Check collateral and liquidation at the mark. |
+
+### See the second buy
+
+Choose **Recurring buys** and select **Open in Run** after validation. Review
+Kraken SUIUSD and the hourly candle source, fees and scheduler status. A balance
+of 1,000 simulated USD allows the entire 60 USD example cap. Start the paper run.
+A check needs at least two closed candles for the moving average. A second check
+of the *same* bar cannot buy again. Let the scheduler check each new close. To practice offline, use a separate
+example home with only this paper run and the scheduler disabled. Then
+supply successive closed bars with the following command.
+
+```sh
+krellbot tick --venue kraken --offline-candles bars.csv
+```
+
+Include the header `ts_ms,open,high,low,close,volume` and two closed hourly
+rows on the first call. Append one row before each later call. Use UTC opening
+milliseconds. Each offline tick gives the same file to the entire venue.
+With the built-in offline minimum of 5 SUI, a synthetic price of 10 USD is
+too high for even the first 25 USD installment. Try flat, synthetic 1 USD bars
+to see the whole sequence. These prices are illustrative. Public rules can vary.
+
+On four consecutive eligible checks with no intervening sale, **Operations →
+Journal** shows recurring buys with 25, 50 and 60 USD allocated, then a skipped
+installment at the cap. Actual debits include fees and may be smaller than the
+allocation. The account cap, available cash, minimum order and safety holds can
+prevent a buy. Inspect the reason for any skip. A stop or sale may end the
+position before the second buy.
+
+### Return to a position
+
+For scheduled plans, use **Run** to inspect the holding and use the typed close
+control. For grids, baskets and margin, choose **Forward paper account** in
+Strategies. Open **Enter starting data** to supply the warm-up and terms.
+Continue submitting closed observations for exits as well as entries.
+
+The **Run → Advanced → Paper risk dashboard** identifies each forward account by kind and the
+first twelve characters of the saved revision. Reopen that exact revision from
+**Strategies → Library**, choose **Read account** and check the next close.
+Type **CLOSE** to request closure and keep processing observations until the
+status is closed. A replay uses fresh simulated cash and cannot close these
+accounts. See [Forward paper](forward-paper.md).
+
 ## Names in Studio
 
 Studio names each example for the rule it runs. The original labels remain in the
