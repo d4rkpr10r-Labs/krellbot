@@ -1011,7 +1011,7 @@ export function FirstRunWizard({
   const inDetails = (row: AssumptionRow) => row.id === "stop" || row.id === "slippage";
   const selectedTitle = starterTitle(state.selectedStarterId ?? undefined);
   let sentence = activeStep.sentence;
-  if (showPaths) sentence = "Welcome to Krellbot";
+  if (showPaths) sentence = "Try a pretend trading bot or explore prediction markets";
   if (connecting) sentence = MEET_KRELL_SENTENCE;
   if (activeStep.id === "start_paper" && state.marketVenue && selectedTitle) {
     sentence = selectedTitle;
