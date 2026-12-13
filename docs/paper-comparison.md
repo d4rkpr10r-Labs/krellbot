@@ -229,6 +229,8 @@ Filter **Scheduled decision rule** across the whole interval and choose
 **Open receipt**. Check the UTC bar, signal, quantities bought and sold,
 stop quantity, missed installments, limit deadline and allocated budget.
 A scheduled buy can be blocked while a stop or profit exit sells units.
+If a sale was explicitly held, its blocker takes priority over a buy
+that was not due on the same bar.
 A waiting limit has no fill yet. An expired limit cannot fill later.
 The amounts are paper quantities and quote allocations. They cannot
 establish available market depth.
