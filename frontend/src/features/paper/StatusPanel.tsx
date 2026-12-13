@@ -1111,6 +1111,8 @@ export function sizePreviewSentence(preview: PaperSizePreview, exact = false, ar
       }
       return `${SIZE_PREVIEW_LABEL}: ${size} at the last saved close.`;
     }
+    case "scheduled":
+      return "Scheduled paper buys can add to an open position. Check Operations for each installment, skip and remaining budget.";
     case "holding":
       return armForm
         ? "This strategy's stopped run left a position on this market. Armed again, it holds that and buys nothing until it sells."
