@@ -36,3 +36,30 @@ investigation before comparing timings. See
 [ADR 1105](../../docs/adr/1105-prediction-workloads.md).
 
 [Measured report](report.json) records a shared Cloud run. Kalshi replay took 2,116.3 ms, Polymarket replay took 719.2 ms and the 90-pass synthetic rotation took 2,356.9 ms. These are single elapsed observations. The 15,249 ms age p95 uses the synthetic scheduler clock.
+
+## Verify both holding-book paths
+
+Run the paired rotations with a new output file.
+
+```sh
+python -m bench.prediction_marks rotations.json
+```
+
+Both use the scheduler, paper engine and local loss checks. Each dispatch
+advances the same simulated clock by one millisecond. Both record the full
+persisted decisions, ten current marks, twenty comparison traces and final
+ledgers. The original depth replay and rotation checks remain required.
+
+* `prediction-depth-and-rotation-v1` consumes 110 requests. Each synthetic
+  market frame already contains a simultaneous book. A held position uses
+  that book, and its comparison evidence goes to the attached journal.
+  The original reference file pins the complete decisions and accounts.
+  Supplemental hashes bind the new evidence independently.
+* `prediction-rotation-separate-depth-v1` consumes 120 requests. Each of
+  ten holding checks requests an additional book. These real dispatches
+  advance subsequent observations, including five account timestamps.
+  This path uses the ordinary inline comparison journal.
+
+[ADR 1113](../../docs/adr/1113-prediction-comparison-storage.md) describes
+both supported representations. Their clocks and receipt shapes differ,
+so no speed comparison across them is valid.

@@ -18,6 +18,7 @@ from time import perf_counter_ns
 from krellbot.application.observation_scheduler import ObservationScheduler
 from krellbot.application.watchlist import change_watchlist
 from krellbot.domain.event_contract import PRODUCTION, EventContractId
+from krellbot.predictions import tick_observations
 from krellbot.predictions.replay import _frame, replay
 from krellbot.storage.read_only import read_sqlite_snapshot
 
@@ -25,6 +26,7 @@ FIXTURES = Path(__file__).resolve().parent / "prediction-tapes"
 NOW = 1796256000123
 PROVIDERS = ("kalshi", "polymarket")
 SPEC = "prediction-depth-and-rotation-v1"
+SEPARATE = "prediction-rotation-separate-depth-v1"
 
 
 def digest(value):
@@ -118,9 +120,27 @@ class FixtureFeed:
         return _frame(self.window.get_json(market), EventContractId("kalshi", PRODUCTION, market))
 
 
+class CombinedFeed(FixtureFeed):
+    """Each original logical dispatch already carries the full market and book frame."""
+
+    def get_paper_market(self, market):
+        self.latest = self.read(market)
+        return self.latest.get_paper_market(market)
+
+    def get_holding_book(self, market, observed_at):
+        if self.latest.at_ms != observed_at:
+            raise ValueError("market observation mismatch")
+        return self.latest.get_recording_book(market)
+
+
 class FixtureLoop(ObservationScheduler):
-    def __init__(self, home, feed):
-        super().__init__(home, providers={"kalshi": feed}, clock_ms=lambda: feed.now)
+    def __init__(self, home, feed, *, combined):
+        super().__init__(
+            home,
+            providers={"kalshi": feed},
+            clock_ms=lambda: feed.now,
+            comparison_storage=tick_observations.SIDECAR if combined else tick_observations.INLINE,
+        )
         self.feed = feed
         feed.window = self.windows["kalshi"]
         feed.window.transport = feed
@@ -135,10 +155,18 @@ class FixtureLoop(ObservationScheduler):
 
 
 def observe_loop(*, clock=perf_counter_ns):
+    row, extras = rotation(clock, combined=True)
+    supplement = json.loads((FIXTURES / "marks-reference.json").read_bytes())[SPEC]
+    if digest(extras) != digest(supplement):
+        raise ValueError("Changed comparison or holding-mark evidence")
+    return row
+
+
+def rotation(clock, *, combined):
     with tempfile.TemporaryDirectory() as isolated:
         home = Path(isolated)
-        feed = FixtureFeed()
-        runner = FixtureLoop(home, feed)
+        feed = CombinedFeed() if combined else FixtureFeed()
+        runner = FixtureLoop(home, feed, combined=combined)
         contracts = [f"KXTEST-26DEC-T{n}" for n in range(10)]
         for n, market in enumerate(contracts):
             change_watchlist(home, {"action": "save", "provider": "kalshi", "market_id": market, "title": market})
@@ -167,6 +195,22 @@ def observe_loop(*, clock=perf_counter_ns):
         )
         if len(ages) != 810 or len(runs) != 10 or len(decisions) != 20 or not all(decisions):
             raise ValueError("Incomplete rotation")
+
+        def observations(db):
+            rows = db.execute("SELECT run_id, request_id, decision FROM prediction_ticks ORDER BY rowid")
+            return [tick_observations.read(db, run, rid, raw)["comparison"] for run, rid, raw in rows]
+
+        evidence = read_sqlite_snapshot(runner.runs.path, observations, missing=[])
+        marks = [json.loads(file.read_bytes()) for file in sorted((home / "run/observed-marks-v1").glob("*.json"))]
+        if len(evidence) != 20 or len(marks) != 10 or any(mark["price"] is None for mark in marks):
+            raise ValueError("Missing rotation evidence")
+        extras = {
+            "comparison_sha256": digest(evidence),
+            "comparisons": len(evidence),
+            "marks_sha256": digest(marks),
+            "marks": len(marks),
+        }
+        spec = SPEC if combined else SEPARATE
         return {
             "name": "rotation",
             "elapsed_ns": elapsed,
@@ -179,10 +223,10 @@ def observe_loop(*, clock=perf_counter_ns):
             "age_p95_ms": sorted(ages)[math.ceil(0.95 * len(ages)) - 1],
             "shortfall": max(r["age"]["shortfall"] for r in snapshots[9:]),
             "gaps": sum(r["capture"]["gaps"] for r in snapshots),
-            "workload_sha256": digest([SPEC, contracts, feed.seed, strategy("kalshi"), NOW, 90, 250]),
+            "workload_sha256": digest([spec, contracts, feed.seed, strategy("kalshi"), NOW, 90, 250]),
             "ordered_event_sha256": digest([snapshots, decisions]),
             "final_ledger_sha256": digest(ledgers),
-        }
+        }, extras
 
 
 def validate(output):
@@ -203,7 +247,7 @@ def validate(output):
             raise ValueError("Changed workload, event, ledger or coverage evidence")
 
 
-def document(revision, *, clock=perf_counter_ns):
+def fingerprint():
     machine = {
         "system": platform.system(),
         "release": platform.release(),
@@ -223,6 +267,11 @@ def document(revision, *, clock=perf_counter_ns):
     for key in ("cpu.max", "memory.max"):
         path = Path("/sys/fs/cgroup") / key
         machine[key] = path.read_text().strip() if path.exists() else "unknown"
+    return machine
+
+
+def document(revision, *, clock=perf_counter_ns):
+    machine = fingerprint()
     rows = [observe_replay(p, clock=clock) for p in PROVIDERS] + [observe_loop(clock=clock)]
     for row in rows:
         row["machine_sha256"] = digest(machine)

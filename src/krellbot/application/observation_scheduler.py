@@ -22,6 +22,7 @@ from krellbot.application.spot_capture import SpotCaptureService
 from krellbot.data import spot_books
 from krellbot.data.stream_snapshots import StreamBooks
 from krellbot.data.stream_worker import SocketSnapshots
+from krellbot.predictions import tick_observations
 from krellbot.predictions.public_http import PredictionReadError, PublicPredictionTransport
 from krellbot.predictions.replay import capture
 from krellbot.run.lock import TickLock
@@ -99,7 +100,16 @@ class ObservationScheduler:
     """Service eligible runs, including paused/stopped holdings, then use remaining requests for research."""
 
     def __init__(
-        self, home, *, limits=None, providers=None, clock_ms=None, spot=None, book_mode="rest", measure_books=False
+        self,
+        home,
+        *,
+        limits=None,
+        providers=None,
+        clock_ms=None,
+        spot=None,
+        book_mode="rest",
+        measure_books=False,
+        comparison_storage=tick_observations.INLINE,
     ):
         self.home = Path(home)
         self.clock = clock_ms or (lambda: time.time_ns() // 1_000_000)
@@ -112,7 +122,7 @@ class ObservationScheduler:
             for p in PROVIDERS
         }
         clients = providers if providers is not None else {p: _provider(p, w) for p, w in self.windows.items()}
-        self.runs = PredictionRuns(home, clients, clock_ms=self.clock)
+        self.runs = PredictionRuns(home, clients, clock_ms=self.clock, comparison_storage=comparison_storage)
 
         def reserve(provider):
             if provider in self.windows:
