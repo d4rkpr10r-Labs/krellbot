@@ -47,7 +47,23 @@ Read `common_scores` first. It compares all three alternatives on the same resol
 
 ## Joint v3 paper pack
 
-Run this synthetic example from a checkout with the CLI installed.
+Open **Markets → Joint BTC paper experiment** in the workstation. Use the
+two synthetic files linked below to try the full flow.
+
+1. Choose the joint pack JSON, up to 64 KiB. **Inspect joint pack** checks
+   the declarative fields locally without saving or running anything.
+2. Review the provider, ID, UTC clocks, threshold, source, probability,
+   risk limit and hashes. **Save as draft** stores that exact revision.
+3. Choose the matching spot and event inputs JSON, up to 64 MiB.
+   **Replay joint decision** runs an isolated simulation and reports
+   skips or individual decisions, fills, fees, cash and payout. Open
+   **Evidence hashes** for the recorded inputs and simulation digests.
+
+A draft grants no execution authority. A missing or changed saved pack,
+withheld outcome or protected window prevents a result. Selecting another
+file clears the previous evidence.
+
+For diagnostics in a source checkout, use the same pair of files.
 
 ```shell
 krellbot lint docs/examples/joint/pack.json
