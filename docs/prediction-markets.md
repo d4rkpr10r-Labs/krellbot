@@ -183,3 +183,11 @@ The study checks rules, close time, Polymarket source and native token identity.
 The authenticated local POST `/api/v1/research/candidates` accepts a UTC reference time `at_ms`, up to 16 `kalshi` items and 16 `polymarket` items, plus an `exclude` list of two-element arrays (Kalshi ticker followed by Polymarket ID). Each item has a `title`, its Q-03 `terms` and a captured `frame` or null. A shared vocabulary and matching numerical thresholds nominate pairs. The text comparison cannot confer equivalence.
 
 Inspect orientation, shared words, blocked rule fields and the review digest. Local rejection removes the pair from subsequent scans. Recheck any updated terms. Quotes show the displayed ask, minimum order size, estimated fee and cost in each venue’s own settlement currency. They do not assume available size. Stale frames or unsupported fees stay unknown. Only the separate two-leg study evaluates recorded size.
+
+### Compare two venues from the workstation
+
+Open **Markets → Compare two venues** and try the synthetic example. You can also download its JSON format and substitute your own research snapshots. Keep prices, quantities and rate fields as decimal strings. Files stay on the local workstation. The file alone has no authority to approve a match.
+
+Select a candidate, compare the verbatim rules, sources and cutoffs and inspect each indicative cost. Confirm only after checking both sets of terms, then **Approve exact terms** to make that decision locally. A mismatch or unknown field blocks approval. Rejection suppresses this exact pair and revokes any previous decision. Rejection does not change any order.
+
+Select the Kalshi side and enter the number of contracts per leg. **Simulate pair** computes independent recorded fills. The synthetic five-contract example has three matched and two unmatched on Polymarket. Changing size or direction clears the previous result. The study does not fund either side or imply that two prices were executable together.

@@ -7,6 +7,7 @@ import { useSnapshot } from "./useSnapshot";
 import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
 import { PredictionReplay } from "./PredictionReplay";
 import { KalshiHistory } from "./KalshiHistory";
+import { PairStudy } from "./PairStudy";
 import type { MarketSearch } from "./client";
 import "./MarketsView.css";
 
@@ -342,5 +343,6 @@ export function MarketsView() {
           filters={filters[location.provider]}
           onFilter={next => setFilters(current => ({ ...current, [location.provider]: next }))} />}
     {!location.invalid && location.provider === "kalshi" && <KalshiHistory key={location.market ?? ""} market={location.market ?? ""} />}
+    <PairStudy />
   </div>;
 }
