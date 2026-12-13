@@ -29,7 +29,7 @@ the explanation still matches before accepting the update.
 
 ## Try the three starter strategies
 
-In the first-run wizard or the Workspace starter chooser, expand
+In the first-run wizard, Workspace starter chooser or Strategies under Free Starter Examples, expand
 **Explore a pinned run** on any starter. All three use the same 49
 synthetic hourly Kraken SUI/USD candles even if you plan to run on a
 different market. Each example shows a buy signal, the next open fill,

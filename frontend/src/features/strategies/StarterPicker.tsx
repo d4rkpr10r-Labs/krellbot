@@ -237,7 +237,7 @@ export function StarterPicker({
                 >
                   {compact ? card.title : "Use"}
                 </button>
-                {consumer && <PinnedStarterRun id={example.id} pack={example.pack} />}
+                <PinnedStarterRun id={example.id} pack={example.pack} />
               </li>
             );
           })}
