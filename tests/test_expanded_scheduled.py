@@ -1,0 +1,225 @@
+"""Exercise both public contracts through the authenticated local workstation."""
+
+import io
+import json
+import time
+from copy import deepcopy
+from decimal import Decimal
+
+import pytest
+
+from krellbot import cli, secrets, tls
+from krellbot.data.candles import TF_MS
+from tests.test_expanded_registry import pack
+from tests.test_expanded_spot_rules import CONSTANTS, MARKETS, TIERS
+from tests.test_hyperliquid_spot_candles import META, NOW, bars
+from tests.test_paper_venue_acceptance import _arm, _command, _read_position_and_run, workstation  # noqa: F401
+from tests.test_public_spot_feeds import row
+
+PATH = "/api/v1/paper/capabilities"
+
+
+def test_v2_is_opt_in_and_observed_fee_is_unknown_until_refreshed(workstation):  # noqa: F811
+    assert len(workstation(PATH)[1]["coverage"]["spot"]) == 24
+    for bad in ("?registry=3", "?registry=2&registry=1"):
+        assert workstation(PATH + bad)[0] == 400
+    status, result = workstation(PATH + "?registry=2")
+    rows = result["coverage"]["spot"]
+    assert status == 200 and result["schema_version"] == "2"
+    assert set(rows) == secrets.VENUES | MARKETS.keys()
+    for venue, pair in MARKETS.items():
+        assert rows[venue]["schedule"] == "hourly"
+        assert rows[venue]["instruments"] == {pair: list(TF_MS)}
+        assert rows[venue]["coverage"] == "public"
+        assert rows[venue]["fee_bps"] == (7 if venue == "hyperliquid" else None)
+        assert not rows[venue]["history_fetch"]
+
+
+def wire(monkeypatch, tf, *, broken=False, stale=False, stop=False):
+    now = NOW + TF_MS[tf] if stop else NOW
+    monkeypatch.setattr(time, "time_ns", lambda: (now + 5) * 1000000)
+    monkeypatch.setattr(time, "time", lambda: now / 1000 + 0.005)
+    history = bars(tf)
+    for candle, price in zip(history[2:5], ("92000", "91000", "92000")):
+        candle["c"] = price
+    if stop:
+        history[1].update(o="84000", l="80000", h="86000", c="85000")
+    meta = deepcopy(META)
+    if not broken:
+        meta["tokens"][1]["szDecimals"] = 5
+
+    def reply(request, timeout):
+        assert request.get_header("Authorization") is None
+        url = request.full_url
+        if url == "https://api.hyperliquid.xyz/info":
+            data = json.loads(request.data)
+            payload = meta if data["type"] == "spotMeta" else history[4:] if stale else history
+        elif url == "https://api.hollaex.com/v2/constants":
+            payload = CONSTANTS
+        elif url == "https://api.hollaex.com/v2/tiers":
+            payload = {} if broken else TIERS
+        elif url.startswith("https://api.hollaex.com/v2/chart?"):
+            payload = [
+                {**row("hollaex", bar["t"]), "close": bar["c"], "open": bar["o"], "high": bar["h"], "low": bar["l"]}
+                for bar in (history[4:] if stale else history[1:] if stop else history[2:])
+            ]
+        else:
+            pytest.fail("unexpected request " + url)
+        return io.BytesIO(json.dumps(payload).encode())
+
+    monkeypatch.setattr(tls, "urlopen", reply)
+
+
+def prepare(client, venue, tf):
+    doc = {**pack(venue), "timeframe": tf}
+    status, created = client("/api/v1/strategies/drafts", {"pack": doc})
+    assert status == 200, created
+    revision = created["revision_id"]
+    assert client(f"/api/v1/strategies/drafts/{revision}/validate", {})[1]["state"] == "validated"
+    status, rejected = _command(client, "live.arm", venue, MARKETS[venue], revision)
+    assert not rejected["ok"]
+    _arm(client, venue, MARKETS[venue], revision)
+
+
+@pytest.mark.parametrize("venue", MARKETS)
+@pytest.mark.parametrize("tf", TF_MS)
+def test_scheduled_v2_runs(home, workstation, monkeypatch, fresh_keyring, venue, tf):  # noqa: F811
+    wire(monkeypatch, tf)
+    prepare(workstation, venue, tf)
+    assert cli.cmd_tick(["--venue", venue]) == 0
+    position, run = _read_position_and_run(workstation)
+    base, quote = MARKETS[venue].split("-")
+    state = json.loads((home / "run" / f"paper-{venue}.json").read_bytes())
+    [fill] = state["recent_fills"]
+    [stop] = state["open_orders"]
+    assert run["recent_fills"][0]["side"] == "buy"
+    assert run["last_refusal_code"] is None
+    assert 0 < Decimal(position["free_cash"]) == Decimal(state["balances"][quote]) < 1000
+    assert position["holdings"][0]["symbol"] == base
+    assert Decimal(stop["qty"]) == Decimal(fill["managed_qty"])
+    assert Decimal(stop["qty"]) <= Decimal(state["balances"][base])
+    assert workstation(f"/api/v1/paper/fills?venue={venue}&pair={MARKETS[venue]}")[0] == 200
+    assert cli.cmd_tick(["--venue", venue]) == 0
+    assert len(json.loads((home / "run" / f"paper-{venue}.json").read_bytes())["recent_fills"]) == 1
+
+
+@pytest.mark.parametrize("venue", MARKETS)
+@pytest.mark.parametrize("fault", ["stale", "broken"])
+def test_stale_bar_or_invalid_terms_leave_cash_unspent(home, workstation, monkeypatch, fresh_keyring, venue, fault):  # noqa: F811
+    prepare(workstation, venue, "1h")
+    wire(monkeypatch, "1h", broken=fault == "broken", stale=fault == "stale")
+    cli.cmd_tick(["--venue", venue])
+    position, run = _read_position_and_run(workstation)
+    assert Decimal(position["free_cash"]) == 1000
+    assert position["holdings"] == [] and not run["recent_fills"]
+
+
+@pytest.mark.parametrize("venue", MARKETS)
+def test_paper_fees_reconcile_against_actual_wallet(home, workstation, monkeypatch, fresh_keyring, venue):  # noqa: F811
+    from krellbot.application.paper import project_paper_pnl_position_chart, project_portfolio_history
+
+    wire(monkeypatch, "1h")
+    prepare(workstation, venue, "1h")
+    assert cli.cmd_tick(["--venue", venue]) == 0
+    base, quote = MARKETS[venue].split("-")
+    state = json.loads((home / "run" / f"paper-{venue}.json").read_bytes())
+    [fill] = state["recent_fills"]
+    expected = Decimal(state["balances"][quote]) + Decimal(state["balances"][base]) * Decimal(fill["price"])
+    assert Decimal(project_paper_pnl_position_chart(home)["pnl"][-1]["value"]) == expected - 1000
+    assert Decimal(project_portfolio_history(home)["equity"][-1]["value"]) == expected
+    query = f"?venue={venue}&pair={MARKETS[venue]}"
+    fills = workstation("/api/v1/paper/fills" + query)[1]["fills"]
+    assert fills[0]["fee_asset"] == fill["fee_asset"]
+    assert Decimal(fills[0]["fee"]) == Decimal(fill["fee"])
+    assumptions = workstation("/api/v1/paper/assumptions" + query)[1]
+    assert Decimal(str(assumptions["fee_bps"])) == (Decimal("12.5") if venue == "hollaex" else Decimal(7))
+    assert assumptions["quote"] == quote
+    ledger = workstation("/api/v1/paper/pnl-ledger" + query)[1]
+    assert all(item["status"] == "matches" for item in ledger["wallet"]["rows"]), ledger["wallet"]
+    assert ledger["runs"][0]["quantity_check"]["status"] == "matches", ledger
+
+
+@pytest.mark.parametrize("pair", ["SOL-USD", "LINK-USD"])
+@pytest.mark.parametrize("tf", TF_MS)
+def test_versioned_coinbase_usd_holds_the_qualified_base(home, workstation, monkeypatch, fresh_keyring, pair, tf):  # noqa: F811
+    from krellbot.data.coinbase_public import COINBASE_GRANULARITY
+    from tests.test_paper_venue_acceptance import _validate_pack
+
+    assert pair not in workstation(PATH)[1]["coverage"]["spot"]["coinbase"]["instruments"]
+    assert tf in workstation(PATH + "?registry=2")[1]["coverage"]["spot"]["coinbase"]["instruments"][pair]
+    revision = _validate_pack(workstation, "coinbase", pair)
+    if tf != "1h":
+        doc = pack("hollaex")
+        del doc["venue_registry_version"]
+        doc["timeframe"] = tf
+        doc["markets"] = [{"venue": "coinbase", "pair": pair}]
+        revision = workstation("/api/v1/strategies/drafts", {"pack": doc})[1]["revision_id"]
+        assert workstation(f"/api/v1/strategies/drafts/{revision}/validate", {})[1]["state"] == "validated"
+    _arm(workstation, "coinbase", pair, revision)
+    monkeypatch.setattr(time, "time_ns", lambda: (NOW + 5) * 1000000)
+    monkeypatch.setattr(time, "time", lambda: NOW / 1000 + 0.005)
+    base = pair.split("-")[0]
+    product = "https://api.coinbase.com/api/v3/brokerage/market/products/" + pair
+
+    class Coinbase:
+        def get(self, url, params):
+            if url == product:
+                assert params == {}
+                return {
+                    "product_id": pair,
+                    "base_currency_id": base,
+                    "quote_currency_id": "USD",
+                    "base_min_size": "0.001",
+                    "quote_min_size": "1",
+                    "base_increment": "0.001",
+                    "quote_increment": "0.01",
+                }
+            assert url == product + "/candles" and params["granularity"] == COINBASE_GRANULARITY[tf]
+            if "start" in params:
+                return {"candles": []}
+            return {
+                "candles": [
+                    {
+                        "start": str((NOW - (3 - i) * TF_MS[tf]) // 1000),
+                        "open": "12",
+                        "high": "14",
+                        "low": "9",
+                        "close": price,
+                        "volume": "15",
+                    }
+                    for i, price in enumerate(["11", "10", "13"])
+                ]
+            }
+
+    assert cli.cmd_tick(["--venue", "coinbase"], transport=Coinbase()) == 0
+    position, run = _read_position_and_run(workstation)
+    assert run["recent_fills"][0]["side"] == "buy" and run["pair"] == pair
+    assert position["holdings"][0]["symbol"] == base and 0 < Decimal(position["free_cash"]) < 1000
+
+
+@pytest.mark.parametrize("venue", MARKETS)
+def test_all_unregistered_symbols_refuse_before_any_market_call(venue):
+    from tests.test_paper_venue_acceptance import _NO_TRANSPORT
+
+    with pytest.raises(ValueError, match="unsupported venue for fetch"):
+        cli._default_fetch(venue, "BTCUSD", "1h", _NO_TRANSPORT)
+
+
+@pytest.mark.parametrize("venue", MARKETS)
+def test_resting_exit_consumes_only_attributed_lot_after_restart(home, workstation, monkeypatch, fresh_keyring, venue):  # noqa: F811
+    from krellbot.application.paper import project_portfolio_history
+
+    wire(monkeypatch, "1h")
+    prepare(workstation, venue, "1h")
+    assert cli.cmd_tick(["--venue", venue]) == 0
+    wire(monkeypatch, "1h", stop=True)
+    assert cli.cmd_tick(["--venue", venue]) == 0
+    state = json.loads((home / "run" / f"paper-{venue}.json").read_bytes())
+    [buy, sale] = state["recent_fills"]
+    assert sale["kind"] == "stop" and sale["order_coid"] == buy["coid"]
+    assert not state["open_orders"] and Decimal(sale["qty"]) == Decimal(buy["managed_qty"])
+    base, quote = MARKETS[venue].split("-")
+    expected = Decimal(state["balances"][quote]) + Decimal(state["balances"][base]) * Decimal(sale["price"])
+    assert Decimal(project_portfolio_history(home)["equity"][-1]["value"]) == expected
+    query = f"?venue={venue}&pair={MARKETS[venue]}"
+    assert workstation("/api/v1/paper/pnl-ledger" + query)[1]["runs"][0]["quantity_check"]["status"] == "matches"

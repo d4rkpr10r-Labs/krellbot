@@ -13,10 +13,10 @@ from krellbot.application.paper import _PAPER_SLIPPAGE_BPS, _PAPER_TAKER_BPS
 from krellbot.application.research import FEE_MODEL
 from krellbot.data.scheduled_venues import PUBLIC_CANDLE_HOSTS
 from krellbot.data.spot_public import supported_spot_pairs
+from krellbot.pack.venue_registry import PUBLIC_MARKETS, paper_venues
 from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.fees import FEE_MODEL_VERSION
 from krellbot.predictions.public_http import _ALLOWED_HOSTS
-from krellbot.secrets import VENUES
 from krellbot.service.container import TICK_PERIOD_SECONDS, next_tick_at
 from krellbot.storage.database import StoreError
 
@@ -36,12 +36,28 @@ _PAIRS = {
 }
 
 
-def coverage() -> dict:
+def coverage(version: int = 1) -> dict:
     """Public capabilities, without local state. This also pins the offline picker."""
     spot = {}
-    for venue in sorted(VENUES):
+    for venue in sorted(paper_venues(version)):
+        if venue in PUBLIC_MARKETS:
+            hosted = venue == "hollaex"
+            spot[venue] = {
+                "instruments": {PUBLIC_MARKETS[venue]: ["1h", "4h", "1d"]},
+                "source": "api.hollaex.com" if hosted else "api.hyperliquid.xyz",
+                "coverage": "public",
+                "file_only": False,
+                "schedule": "hourly",
+                "fee_basis": "hosted tier one, BTC on buys, USDT on sells" if hosted else "fixed USDC taker, per side",
+                "fee_bps": None if hosted else 7,
+                "slippage_bps": _PAPER_SLIPPAGE_BPS,
+                "history_fetch": False,
+            }
+            continue
         public = venue in PUBLIC_CANDLE_HOSTS
         pairs = _PAIRS.get(venue) or supported_spot_pairs(venue)
+        if venue == "coinbase" and version == 2:
+            pairs = (*pairs, "SOL-USD", "LINK-USD")
         spot[venue] = {
             "instruments": {pair: ["1h"] if pair in ("ETHUSD", "ETH-USD") else ["1h", "4h", "1d"] for pair in pairs},
             "source": PUBLIC_CANDLE_HOSTS.get(venue, "local CSV"),
@@ -121,12 +137,12 @@ def _next_tick(now: int, scheduler: dict) -> int:
     return now + (60 - elapsed - 1) % TICK_PERIOD_SECONDS + 1
 
 
-def capabilities(home: Path, *, now: int, scheduler: dict | None) -> dict:
+def capabilities(home: Path, *, now: int, scheduler: dict | None, version: int = 1) -> dict:
     enabled = (scheduler or {}).get("enabled")
     return {
-        "schema_version": "1",
+        "schema_version": str(version),
         "as_of_ms": now * 1000,
-        "coverage": coverage(),
+        "coverage": coverage(version),
         "last_checks": {"spot": _spot_checks(home, now), "events": _event_checks(home, now)},
         "scheduler": {
             "enabled": enabled,
