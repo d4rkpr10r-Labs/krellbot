@@ -147,3 +147,23 @@ def test_http_lock_and_reveal_require_csrf_and_exact_frozen_digest(tmp_path, fix
     assert post(headers, {"reveal": "wrong"})[0] == 409
     assert post(headers, {"reveal": result[2]["sha256"]})[2]["test"][0]["market_id"] == "SECOND"
     assert post(headers, plan)[0] == 409
+
+
+def test_earlier_sibling_never_trains_when_family_settles_across_split():
+    plan = grouped_split([event("EARLY", 10, 22, "G"), event("LATE", 20, 51, "G")], cutoff_ms=50, embargo_ms=1)
+    assert not plan["train"]
+    assert len(plan["purged"]) == 2
+
+
+def test_damaged_reveal_flag_cannot_unmask_targets():
+    import hashlib
+    import sqlite3
+    from contextlib import closing
+
+    from krellbot.application.forecast_split import _read
+
+    with closing(sqlite3.connect(":memory:")) as db:
+        db.execute("CREATE TABLE forecast_holdout_v1(singleton,payload,digest,revealed)")
+        db.execute("INSERT INTO forecast_holdout_v1 VALUES (1,?,?,?)", ("{}", hashlib.sha256(b"{}").hexdigest(), "bad"))
+        with pytest.raises(ValueError):
+            _read(db)
