@@ -104,5 +104,5 @@ class CaptureService:
 def capture_coverage(home):
     rows = saved_markets(home)["items"]
     keys = [(row["provider"], row["market_id"]) for row in rows]
-    heads = ObservationStore(home).heads(keys) if ObservationStore.exists(home) else {}
+    heads = ObservationStore(home, read_only=True).heads(keys) if ObservationStore.exists(home) else {}
     return {"items": [{"provider": p, "market_id": m, "latest": heads.get((p, m))} for p, m in keys]}

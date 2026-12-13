@@ -140,8 +140,36 @@ def test_authenticated_capture_polymarket_and_zero_kalshi_budget(tmp_path, monke
     assert status == 200 and result["captured"] == 1
     assert result["backlog"] == {"kalshi": 1, "polymarket": 0}
     assert transport.urls
+    (sample_row,) = ObservationStore(tmp_path).history("polymarket", "123")
+    frame = sample_row["sample"]["observations"][0]
+    assert frame["instrument"] and frame["instrument"] == frame["book"]["instrument"]
     assert call(app, path, [HOST])[0] == 403
     first, second = call(app, path, headers)[2]["items"]
     assert first["latest"] is None
     assert second["latest"]["observed_ms"] == NOW and second["latest"]["sequence"] == 1
     assert post(headers)[2]["attempts"]["polymarket"] == 0
+
+
+def test_damaged_archive_never_becomes_an_empty_history_on_read_or_write(tmp_path):
+    from tests.test_markets_read_api import call, session
+    from tests.test_ns06_api import _build_app
+
+    watch(tmp_path)
+    app = _build_app(tmp_path)
+    headers = session(app)
+    path = "/api/v1/prediction-watchlist/capture"
+    archive = tmp_path / "markets" / "observations-v1.sqlite3"
+    archive.write_bytes(b"")
+    assert call(app, path, headers)[0] == 503
+    assert archive.read_bytes() == b""
+    assert (
+        call(
+            app,
+            path,
+            [*headers, ("Content-Type", "application/json"), ("Content-Length", "12")],
+            "POST",
+            b'{"kalshi":0}',
+        )[0]
+        == 503
+    )
+    assert archive.read_bytes() == b""
