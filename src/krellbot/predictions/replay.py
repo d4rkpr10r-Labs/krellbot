@@ -40,11 +40,12 @@ def _digest(data):
     return hashlib.sha256(json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False).encode()).hexdigest()
 
 
-def capture(home, provider, market_id, transport=None):
+def capture(home, provider, market_id, transport=None, *, streams=None):
     if provider not in PROVIDERS or not _MARKET_IDS[provider].fullmatch(market_id):
         raise PredictionReadError(400, "invalid_market_request", "Choose a valid prediction market.")
     offline = prediction_offline()
     if offline:
+        streams = None
         transport = FixtureTransport(home, provider)
     client = _provider(provider, transport or PublicPredictionTransport(provider))
     try:
@@ -64,12 +65,16 @@ def capture(home, provider, market_id, transport=None):
                 fees = {"rate": format(schedule.rate, "f")}
             elif not isinstance(schedule, FeeUnavailable):
                 raise ValueError
-            if instrument is not None:
-                rows, native = client.get_recording_book(market_id)
-                if native != instrument:
+
+            def rest():
+                if instrument is None:
+                    return client.get_book(market_id)
+                found, identity = client.get_recording_book(market_id)
+                if identity != instrument:
                     raise ValueError("token_mapping_changed")
-            else:
-                rows = client.get_book(market_id)
+                return found
+
+            rows = streams.read(provider, market_id, rest, instrument) if streams else rest()
             if rows["provider"] != provider or rows["market_id"] != market_id:
                 raise ValueError
             book = {s: rows[s][:LEVELS] for s in SIDES}
@@ -81,7 +86,7 @@ def capture(home, provider, market_id, transport=None):
         if instrument is not None:
             frame["instrument"] = instrument
             if book is not None:
-                book["instrument"] = native
+                book["instrument"] = instrument
         return {
             "format": FORMAT,
             "provider": provider,
