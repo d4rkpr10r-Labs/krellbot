@@ -1,5 +1,11 @@
 # Replay two-sided quotes
 
+For continuing quotes, use [Forward quotes](forward-paper.md#maker-accounts) for the selected pair.
+Check the newest recorded book manually. Reservations carry across checks until a fill, replacement,
+expiry or cancellation.
+
+## Replay a recording
+
 This isolated simulation works on recorded Coinbase or Kraken books. It
 starts from your scenario's cash and units. It cannot arm orders, borrow
 assets or alter a wallet. An account freeze leaves isolated analysis

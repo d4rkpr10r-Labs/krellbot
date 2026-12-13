@@ -155,6 +155,7 @@ the paper venue's taker rate without additional candle slippage.
 
 For a sequence of passive bids and offers, see [Replay two-sided
 quotes](maker-replay.md). That model requires consecutive recorded books.
+For persistent reservations between manual checks, use [Forward quotes](forward-paper.md#maker-accounts).
 
 ### Share depth in arrival order
 
