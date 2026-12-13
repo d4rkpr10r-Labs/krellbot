@@ -12,6 +12,7 @@ import { KalshiHistory } from "./KalshiHistory";
 import { ForecastPanel } from "./ForecastPanel";
 import { HistoricalForecastPanel } from "./HistoricalForecastPanel";
 import { useWatchlist, WatchAction, Watchlist } from "./Watchlist";
+import { DiscoveryFeed, ScanGroups, useDiscovery } from "./Discovery";
 import type { MarketSearch } from "./client";
 import "./MarketsView.css";
 
@@ -90,7 +91,8 @@ function Source({ snapshot, aged = false, busy = false }: { snapshot: Snapshot; 
 type BrowseState = MarketSearch & { pages: string[]; history?: string[]; applied?: MarketSearch };
 const firstPage: BrowseState = { search: "", group: "", closes: "", pages: [""] };
 
-function Browse({ provider, navigate, filters, onFilter, watch }: {
+function Browse({ provider, navigate, filters, onFilter, watch, discovery }: {
+  discovery: ReturnType<typeof useDiscovery>;
   watch: ReturnType<typeof useWatchlist>;
   provider: Provider;
   navigate: Navigate;
@@ -125,6 +127,7 @@ function Browse({ provider, navigate, filters, onFilter, watch }: {
     <div className="market-heading"><h2 ref={heading} data-market-destination tabIndex={-1}>Browse contracts</h2>
       <button type="button" disabled={page.loading} onClick={() => setRevision(n => n + 1)}>Refresh list</button>
     </div>
+    <ScanGroups ids={matches.map(m => m.market_id)} provider={provider} discovery={discovery} />
     <form className="market-filters" role="search" aria-label="Find contracts" onSubmit={event => {
       event.preventDefault();
       if (!hasFilter || page.loading) return;
@@ -305,6 +308,7 @@ function Contract({ provider, market, navigate, onStarted }: { provider: Provide
 }
 
 export function MarketsView() {
+  const discovery = useDiscovery();
   const watch = useWatchlist();
   const [started, setStarted] = useState(0);
   const [location, setLocation] = useState(locationFromUrl);
@@ -340,6 +344,7 @@ export function MarketsView() {
       </label>
     </div>
     <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
+    <DiscoveryFeed discovery={discovery} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
     <Watchlist watch={watch} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
     <ForecastPanel />
     <HistoricalForecastPanel />
@@ -349,7 +354,7 @@ export function MarketsView() {
       </section>
       : location.market
       ? <Contract key={location.provider + ":" + location.market} {...location} market={location.market} navigate={navigate} onStarted={() => setStarted(n => n + 1)} />
-      : <Browse watch={watch} key={location.provider} provider={location.provider} navigate={navigate}
+      : <Browse discovery={discovery} watch={watch} key={location.provider} provider={location.provider} navigate={navigate}
           filters={filters[location.provider]}
           onFilter={next => setFilters(current => ({ ...current, [location.provider]: next }))} />}
     {!location.invalid && location.provider === "kalshi" && <KalshiHistory key={location.market ?? ""} market={location.market ?? ""} />}
