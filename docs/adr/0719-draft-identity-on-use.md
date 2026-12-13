@@ -33,3 +33,10 @@ keep their formats. No migration, live execution change or implicit
 validation on import is needed. Reverting these checks would restore the
 old behavior for subsequent commands. Existing paper snapshots remain
 ordinary content-addressed strategy files.
+
+A changed file at a previously validated revision can still appear in
+Krell's confirmation card. The risk is unknown. Only the fingerprint
+reaches the ticket, with no executable snapshot. Confirmation consumes
+the ticket and refuses the changed revision, even for a well-formed
+replacement. A change after the card was opened invalidates that ticket.
+External MCP calls cannot use this display path.

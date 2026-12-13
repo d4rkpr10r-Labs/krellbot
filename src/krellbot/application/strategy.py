@@ -365,6 +365,29 @@ class StrategyDraftService:
         except OSError:
             raise RevisionNotFound(revision_id) from None
 
+    def changed_card_source(self, revision_id: str) -> tuple[Path, bytes] | None:
+        """Krell can show a changed draft's fingerprint, never arm these bytes."""
+        try:
+            path = self.revision_path(revision_id)
+            raw = _read_regular_file(path, MAX_REVISION_BYTES)
+            meta_raw = _read_regular_file(path.with_suffix(".meta.json"), MAX_REVISION_BYTES)
+            if not raw or not meta_raw or hashlib.sha256(raw).hexdigest() == revision_id:
+                return None
+            meta = json.loads(meta_raw, object_pairs_hook=_unique_metadata)
+            if (
+                not isinstance(meta, dict)
+                or meta.get("schema_version") != SCHEMA_VERSION
+                or meta.get("revision_id") != revision_id
+                or meta.get("strategy_id") != path.parent.name
+                or meta.get("state") not in (STATE_VALIDATED, STATE_DEPLOYED)
+                or meta.get("runnable") is not True
+                or meta.get("errors") != []
+            ):
+                return None
+            return path, raw
+        except (OSError, ValueError, RecursionError):
+            return None
+
     def research_snapshot(self, revision_id: str) -> tuple[Path, dict]:
         """Resolve a revision for research, which also permits intact unvalidated drafts."""
         path = self.revision_path(revision_id)

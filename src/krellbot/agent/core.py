@@ -104,6 +104,7 @@ from krellbot.agent.limits import (
 from krellbot.application import packs as packs_app
 from krellbot.application import user_policy
 from krellbot.application.paper import (
+    CODE_INVALID_PACK,
     CODE_KILL_SWITCH_ENGAGED,
     CODE_LOSS_LIMIT_ROLLBACK_FAILED,
     CODE_NOT_ARMED,
@@ -737,6 +738,8 @@ def _prepared_pack_sha256(ctx: ToolContext) -> str | None:
     bound to it is bound to the strategy, not to the path it was read from.
     """
     prepared = ctx.call_state.get(_PREPARED_ARM)
+    if isinstance(prepared, _ChangedDraft):
+        return prepared.digest
     if isinstance(prepared, _ArmRequest):
         return hashlib.sha256(prepared.pack_bytes).hexdigest()
     return None
@@ -1163,6 +1166,13 @@ def _validate(ctx: ToolContext, params: dict) -> dict:
 
 
 @dataclass(frozen=True)
+class _ChangedDraft:
+    """Display-only fingerprint for a single-use card. No executable snapshot."""
+
+    digest: str
+
+
+@dataclass(frozen=True)
 class _ArmRequest:
     """A ``paper_arm`` call resolved from one read of its pack's bytes.
 
@@ -1254,7 +1264,10 @@ def _arm_request(ctx: ToolContext, params: dict) -> _ArmRequest | dict:
             resolved_path, _pack = drafts.pack_for_arm(str(revision_id))
             pack_bytes = _canonical_bytes(_pack)
         except RevisionNotFound as exc:
-            return invalid_request("paper_arm", f"revision not found: {exc}").to_dict()
+            preview = drafts.changed_card_source(str(revision_id)) if ctx.actor.kind == "krell" else None
+            if preview is None:
+                return invalid_request("paper_arm", f"revision not found: {exc}").to_dict()
+            resolved_path, pack_bytes = preview
         except DraftNotRunnable as exc:
             return invalid_request("paper_arm", str(exc)).to_dict()
     elif pack_path is not None:
@@ -1303,7 +1316,7 @@ def _paper_arm_policy_denied(decision: PolicyDecision) -> dict:
     return body
 
 
-def _prepare_paper_arm(ctx: ToolContext, params: dict) -> _ArmRequest | dict:
+def _prepare_paper_arm(ctx: ToolContext, params: dict) -> _ArmRequest | _ChangedDraft | dict:
     """Check a ``paper_arm`` call and snapshot its pack; a refusal, or the prepared arm.
 
     Refuses, in the historic order and with the historic bodies: a live mode
@@ -1335,6 +1348,10 @@ def _prepare_paper_arm(ctx: ToolContext, params: dict) -> _ArmRequest | dict:
     )
     if decision is not None:
         return limit_refused(limits.TOOL_PAPER_ARM, decision)
+    digest = hashlib.sha256(request.pack_bytes).hexdigest()
+    if request.revision_id and digest != request.revision_id:
+        # Keep the single-use ticket protocol without creating a runnable snapshot.
+        return _ChangedDraft(digest)
     return replace(request, snapshot=arm_registry.snapshot_pack(ctx.home, request.pack_bytes))
 
 
@@ -1475,7 +1492,7 @@ def _arm_result(result: Any) -> dict:
 
 def _paper_arm(ctx: ToolContext, params: dict) -> dict:
     prepared = ctx.call_state.pop(_PREPARED_ARM, None)
-    if isinstance(prepared, _ArmRequest):
+    if isinstance(prepared, (_ArmRequest, _ChangedDraft)):
         # A deny since the policy step still wins.
         decision = user_policy.ensure_allowed(ctx.home, user_policy.ACTION_PAPER_ARM)
         if not decision.ok:
@@ -1485,6 +1502,10 @@ def _paper_arm(ctx: ToolContext, params: dict) -> dict:
         prepared = _prepare_paper_arm(ctx, params)
         if isinstance(prepared, dict):
             return prepared
+    if isinstance(prepared, _ChangedDraft):
+        return ToolRefusal(
+            CODE_INVALID_PACK, "The saved strategy changed. Revalidate a new draft.", "paper_arm"
+        ).to_dict()
     correlation_id = params.get("correlation_id", "") or ""
 
     # An arm that must not stand is undone by this service; the undo's receipt names the agent whose arm it was.

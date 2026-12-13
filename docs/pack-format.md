@@ -603,3 +603,7 @@ sibling also blocks exporting the whole strategy. Restore both original
 files or save your changes as a fresh draft. A paper run started from a
 revision uses a snapshot of the approved bytes. Editing the draft later
 cannot change that run. See [ADR 0719](adr/0719-draft-identity-on-use.md).
+
+Krell may still show a paper confirmation card for a revision whose file
+changed after validation. Confirming that card cannot start a run. Save
+and validate the intended strategy as a new revision.
