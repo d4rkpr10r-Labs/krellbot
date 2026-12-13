@@ -23,9 +23,12 @@ timestamps before comparing two different windows.
 ## Try the selected evidence
 
 POST the item's exact `trial` object to `/api/v1/prediction-discovery/trial`
-with the workstation session and CSRF token. A null object means more
-comparable evidence is needed. A 409 means the tape cannot be used as
-selected. Refresh and inspect it again.
+with the workstation session and CSRF token. A null object means no trial
+is available. The feed can still show public quotes while a forecast
+family is held out or its eligibility cannot be confirmed. A previously
+offered trial can return 409 even when the books still match. Refresh
+the feed and check local research eligibility before retrying.
+See [ADR 0825](adr/0825-discovery-trial-eligibility.md).
 
 The paper trial assumes 50% YES, 10 simulated units of capital, up to five
 contracts and at least two cents of after-fee edge per contract. This

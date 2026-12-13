@@ -9,6 +9,7 @@ type Selection = { provider: Provider; market_id: string; evidence_sha256: strin
 const filters = { all: "All", mover: "Movers", new: "New", closing_soon: "Closing soon" };
 type Filter = keyof typeof filters;
 const reasons = {
+  trial_unavailable: "Paper trial unavailable for this evidence.",
   no_observations: "No recorded checks yet. Capture a book from the watchlist or scan the browser results.",
   capture_gap: "Capture gap. Check the public feed and record two fresh books.",
   invalid_observation: "The recorded evidence could not be verified.",

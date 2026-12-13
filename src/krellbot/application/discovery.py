@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import json
+import sqlite3
 from contextlib import closing, nullcontext
 from decimal import Context, Decimal, localcontext
 
 from krellbot.application import capture, watchlist
+from krellbot.application.forecast_holdout import withheld_events
 from krellbot.application.markets import PROVIDERS
 from krellbot.application.observation_store import ObservationStore
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
@@ -180,7 +182,20 @@ def feed(home, now, *, items=None):
     with _archive(home) as db, localcontext(_discovery_context()):
         if db:
             db.execute("BEGIN")
-        rows = [_project(db, watchlist._identity(item), now)[0] for item in items]
+        try:
+            blocked = withheld_events(home)
+        except (sqlite3.Error, OSError, *_MALFORMED):
+            # Public quotes remain available. No trial is eligible with an unreadable seal.
+            blocked = None
+        rows = []
+        for item in items:
+            key = watchlist._identity(item)
+            row, tape = _project(db, key, now)
+            if tape is not None:
+                event = tape["observations"][0]["market"]["event_ticker"]
+                if blocked is None or blocked({"provider": key[0], "market_id": key[1], "event_ticker": event}):
+                    row.update(trial=None, reason="trial_unavailable")
+            rows.append(row)
         rows.sort(
             key=lambda r: (
                 -abs(Decimal(r["change_points"] or 0)),
@@ -208,7 +223,7 @@ def trial(home, now, body):
             "as_of_ms": start,
             "expires_at_ms": start + 3600000,
         }
-        report = replay.replay(tape, strategy, recording_sha256=body["evidence_sha256"])
+        report = replay.replay(tape, strategy, home=home, recording_sha256=body["evidence_sha256"])
     return {"version": 1, "strategy": strategy, "report": report}
 
 
