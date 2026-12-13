@@ -51,3 +51,8 @@ cash paid and received for that lot, valuing no dust as managed exposure.
 HollaEx fills are excluded from the integer-bps telemetry because the
 hosted rate may be fractional. Public rules and fee units are preserved
 with the wallet entry.
+
+A resting stop meets placement limits when accepted. A later gap or
+slippage can reduce proceeds below the original minimum. The paper
+wallet honors the linked stop at the lower execution price and advances
+the bar cursor after settlement. A mismatched order cannot consume it.
