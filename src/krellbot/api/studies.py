@@ -7,6 +7,7 @@ from fastapi import Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from krellbot.api.joint import owned_revision, require_digest
 from krellbot.application import study_transfer
 from krellbot.research.experiment_manifest import MAX_BYTES, _unique
 from krellbot.research.holdout_locks import HoldoutLockRefusal
@@ -22,13 +23,25 @@ def _operate(home, action, body):
         raise ValueError
     info = json.loads(header.decode("utf-8"), object_pairs_hook=_unique)
     keys = {"draft_size", "index"} if action == "rerun" else {"draft_size"}
+    if isinstance(info, dict) and "joint" in info and action != "inspect":
+        keys.add("joint")
     if not isinstance(info, dict) or set(info) != keys:
         raise ValueError
     n = info["draft_size"]
     if type(n) is not int or not 0 <= n <= min(MAX_BYTES, len(data)) or len(data) - n > MAX_BYTES:
         raise ValueError
+    joint = None
+    if "joint" in info:
+        ref = info["joint"]
+        if not isinstance(ref, dict) or set(ref) != {"revision_id", "receipt_sha256"}:
+            raise ValueError
+        expected = require_digest(ref["receipt_sha256"])
+        owned = owned_revision(home, ref["revision_id"])
+        if owned is None:
+            return _reply({"status": "unverifiable"}, 409)
+        joint = owned["pack"], expected
     result = study_transfer.operate(
-        home, action, draft=bytes(data[:n]) or None, cases=bytes(data[n:]) or None, index=info.get("index")
+        home, action, draft=bytes(data[:n]) or None, cases=bytes(data[n:]) or None, index=info.get("index"), joint=joint
     )
     return _reply(result)
 

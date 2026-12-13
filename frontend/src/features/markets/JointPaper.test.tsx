@@ -81,3 +81,33 @@ it("rejects invalid UTF-8 before sending an altered reference to inspection", as
   await screen.findByRole("alert");
   expect(fetch).not.toHaveBeenCalled();
 });
+
+it("binds the original local input to the saved revision and receipt, then clears the study with them",async()=>{
+  setup();
+  fireEvent.click(await screen.findByText("Save as draft"));
+  await screen.findByLabelText("Spot and event inputs JSON");
+  change("Spot and event inputs JSON","{}");
+  fireEvent.click(screen.getByText("Replay joint decision"));
+  await screen.findByText(/no available close/i);
+  fireEvent.click(screen.getByText("Study this joint decision"));
+  const sent:string[]=[];
+  vi.stubGlobal("fetch",vi.fn(async(path:string,init:RequestInit)=>{
+    expect(path).toBe("/api/v1/prediction-study/export");
+    expect(new Headers(init.headers).get("X-Krellbot-CSRF")).toBe("csrf");
+    const raw=await new Promise<string>(resolve=>{
+      const reader=new FileReader();reader.onload=()=>resolve(String(reader.result));reader.readAsText(init.body as Blob);
+    });
+    sent.push(raw);
+    const study_sha256="b".repeat(64);
+    return Response.json({status:"draft",count:1,study_sha256,inputs:[hash],
+      document:JSON.stringify({format:"krellbot.btc-study-transfer.v1",study_sha256,transfer_sha256:hash,decisions:[{}]})});
+  }));
+  fireEvent.click(screen.getByRole("button",{name:"Create study draft"}));
+  await screen.findByRole("alert");
+  expect(sent).toHaveLength(1);
+  expect(JSON.parse(sent[0].split("\n")[0])).toEqual({draft_size:0,joint:{revision_id:hash,receipt_sha256:hash}});
+  expect(screen.queryByText("Download study")).toBeNull();
+  change("Spot and event inputs JSON",'{"different":true}');
+  expect(screen.queryByText("Study this joint decision")).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+});

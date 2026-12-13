@@ -6,6 +6,7 @@ import json
 from copy import deepcopy
 from itertools import pairwise, zip_longest
 
+from krellbot.application import joint_paper
 from krellbot.application.cross_market_study import study
 from krellbot.application.forecast_assessment import sparse
 from krellbot.research import experiment_manifest as manifest
@@ -122,9 +123,18 @@ def _read(raw):
     return doc
 
 
-def export(home, cases):
-    """Build evidence locally. Never serialize a caller-supplied report."""
+def _local_report(home, cases, joint):
     report = study(home, cases)
+    if joint is not None:
+        pack, expected = joint
+        if joint_paper.receipt(pack, cases[0], report)["receipt_sha256"] != expected:
+            raise ValueError("The joint replay changed.")
+    return report
+
+
+def export(home, cases, *, _joint=None):
+    """Build evidence locally. Never serialize a caller-supplied report."""
+    report = _local_report(home, cases, _joint)
     doc = {
         "format": FORMAT,
         "engine": report["engine"],
@@ -180,12 +190,12 @@ def _check(doc, cases):
     return None
 
 
-def verify(home, raw, cases):
+def verify(home, raw, cases, *, _joint=None):
     """Check every comparison and the full study, including shared cohort scores."""
     doc = _read(raw)
     if failure := _check(doc, cases):
         return failure
-    report = study(home, cases)
+    report = _local_report(home, cases, _joint)
     fills = skips = 0
     for index, (before, row) in enumerate(zip(doc["decisions"], report["decisions"], strict=True)):
         if difference := _compare(index, before, _project(row)):
@@ -198,14 +208,14 @@ def verify(home, raw, cases):
     return {"status": "verified", "study_sha256": report["study_sha256"], "fills": fills, "skips": skips}
 
 
-def rerun(home, raw, cases, index):
+def rerun(home, raw, cases, index, *, _joint=None):
     """One local reproduction cannot verify other cases or their aggregate score."""
     doc = _read(raw)
     if type(index) is not int or not 0 <= index < len(doc["decisions"]):
         raise ValueError("Choose a study decision.")
     if failure := _check(doc, cases):
         return failure
-    actual = _project(study(home, [cases[index]])["decisions"][0])
+    actual = _project(_local_report(home, [cases[index]], _joint)["decisions"][0])
     before = doc["decisions"][index]
     result = _compare(index, before, actual) or {"status": "decision_reproduced", "index": index}
     return {**result, "draft": before, "actual": actual}
@@ -243,18 +253,25 @@ def _summary(report):
     }
 
 
-def operate(home, action, *, draft=None, cases=None, index=None):
+def operate(home, action, *, draft=None, cases=None, index=None, joint=None):
     """Byte boundary for explicit workstation actions. Never accept a path or infer verification."""
-    if action == "inspect" and cases is None and index is None:
+    if action == "inspect" and cases is None and index is None and joint is None:
         return inspect(draft)
-    items = _parse(cases)
+    if joint is None:
+        items = _parse(cases)
+    else:
+        if not isinstance(cases, bytes) or len(cases) > manifest.MAX_BYTES:
+            raise ValueError("Choose a bounded input file.")
+        # Match the joint upload's strict UTF-8 decoding, including its optional byte-order mark.
+        data = _parse(cases.removeprefix(b"\xef\xbb\xbf"))
+        items = [joint_paper.study_case(joint[0], data)]
     if action == "compare" and draft is None and index is None:
-        return _summary(study(home, items))
+        return _summary(_local_report(home, items, joint))
     if action == "export" and draft is None and index is None:
-        raw = export(home, items)
+        raw = export(home, items, _joint=joint)
         return {**inspect(raw), "document": raw.decode("utf-8")}
     if action == "verify" and index is None:
-        return verify(home, draft, items)
+        return verify(home, draft, items, _joint=joint)
     if action == "rerun":
-        return rerun(home, draft, items, index)
+        return rerun(home, draft, items, index, _joint=joint)
     raise ValueError("Choose one study operation.")
