@@ -360,6 +360,7 @@ export type ResearchClient = {
   /** `null` when the job has no run record (404) or the body is malformed. */
   getRun?(jobId: string): Promise<ResearchRunIdentity | null>;
   /** `null` when the job has no analytics side-car (404) or it is malformed. */
+  getTimedEquity?(jobId: string): Promise<unknown>;
   getAnalytics?(jobId: string): Promise<ResearchAnalytics | null>;
   /** `null` when the job has no run record to label yet (404) or the body is malformed. */
   getRunLabel?(jobId: string): Promise<ResearchRunLabel | null>;
@@ -2755,6 +2756,9 @@ export function createHttpClient(): ResearchClient {
         `/api/v1/jobs/${encodeURIComponent(jobId)}/run`,
       );
       return readResearchRunIdentity(raw);
+    },
+    async getTimedEquity(jobId: string) {
+      return getJson('/api/v1/jobs/' + encodeURIComponent(jobId) + '/equity');
     },
     async getAnalytics(jobId: string): Promise<ResearchAnalytics | null> {
       const raw = await getJson(

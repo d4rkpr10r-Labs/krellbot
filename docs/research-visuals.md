@@ -31,3 +31,28 @@ The sidecar uses
 Krellbot home. Its digest detects accidental edits. Keep the original
 job and receipt with it. Deleting the sidecar makes timed charts
 unavailable without changing the job's result.
+
+## Inspect the result
+
+In Research, open a result and choose **Load timed equity**. The solid
+line follows the simulated strategy. The dashed line follows buy and
+hold. Both are in quote currency. The drawdown line measures loss since
+the highest earlier mark, including peaks before your visible range.
+
+Use **Start bar** and **End bar** on the price chart to zoom all three
+timed series. Indices follow the original trace. Move **Inspect equity**
+with the arrow keys to read exact amounts and the UTC timestamp. Large
+series retain the first, lowest, highest and last mark in each plot
+column. The monthly heatmap and compact receipt curve always cover the
+full result, including when you zoom. Monthly color saturates at a 10.5%
+move. Each tile also displays its signed percentage or missing state.
+
+## Download completed trades
+
+Open **Trades and risk**, choose **Show trades and risk**, then **Export
+completed trades CSV**. Each row represents one completed backtest round
+trip. The open position and missed entries stay outside the export.
+Timestamps are UTC milliseconds. Amounts preserve their decimal digits.
+Import the price, quantity and fee columns as text to keep trailing zeros.
+Empty stop fields mean unavailable. A buy and stop sale on the same bar
+have equal timestamps and zero bars held.
