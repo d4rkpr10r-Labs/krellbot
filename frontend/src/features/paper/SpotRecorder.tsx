@@ -1,3 +1,4 @@
+import { DepthFill } from "./DepthFill";
 import { useEffect, useRef, useState } from "react";
 import { getCsrf } from "../../session";
 import { plainTime } from "../../components/format/timeFormat";
@@ -124,6 +125,7 @@ function Recording({ venue, pair }: Market) {
               <h4>
                 {item.venue} {item.pair} · Last five observations
               </h4>
+              {item.recent.length > 0 && <DepthFill item={item} key={item.recent.at(-1)?.sequence} />}
               {item.recent.length === 0 ? (
                 <p>No observations yet.</p>
               ) : (
