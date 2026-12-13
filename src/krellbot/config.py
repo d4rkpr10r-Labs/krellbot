@@ -379,7 +379,7 @@ def _pin_pack(home: Path, record: ArmedPack) -> Path | None:
     digest = record.pack_sha256
     if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
         return None
-    target = home / "run" / "paper-exits" / (digest + ".json")
+    target = home / "run" / "managed-exits" / (digest + ".json")
     if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest:
         return target
     try:

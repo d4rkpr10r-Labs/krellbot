@@ -9,3 +9,5 @@
 **Consequences** A confirmed revision of the same strategy takes over. The prior record stays dormant during rearming so a failed daily limit write can roll back without losing protection. A different strategy cannot take over while the position is held. Old history alone never proves a manager exists. Protection requires fresh paper ticks. Immediate close keeps the typed pair confirmation and the existing refusal handling.
 
 **Reversal** Refuse new stops until flat while continuing to read version 1 records until their positions settle.
+
+**Injected paper engines** An embedded caller can supply an in-memory wallet to the low-level tick. A different instance can hold an entirely separate balance for the same pair. Bind its paused manager to the exact object by weak reference, retaining the digest-checked rules until its balance closes. The low-level disarm uses this route only for a known numbered owner with no persisted wallet. A workstation stop always transfers its durable manager. If the binding is unknown use the durable path.

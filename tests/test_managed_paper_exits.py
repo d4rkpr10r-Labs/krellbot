@@ -101,3 +101,24 @@ def test_same_strategy_can_rearm_during_a_tick_without_losing_its_manager(home):
         (current,) = config.tick_records(home)
         assert current.arm_id != old.arm_id
         assert not current.entries_paused and current.owned_qty == 0
+
+
+def test_separate_in_memory_paper_engines_keep_their_own_exits(home):
+    from krellbot.run import disarm_pack
+    from tests import test_entitlement_disclosure_matches_gate as sim
+
+    first, second = sim._Venue(), sim._Venue()
+    old = sim._write_pack(home, "own", "one")
+    sim._arm(home, old)
+    assert sim._tick(home, first, sim.ENTRY_BARS) == 0
+    assert first.held() > 0
+    assert disarm_pack(home=home, venue="kraken", pair=sim.PAIR) == 0
+    old.unlink()
+    sim._arm(home, sim._write_pack(home, "own", "two"))
+    assert sim._tick(home, second, sim.ENTRY_BARS) == 0
+    assert second.held() > 0
+    assert sim._tick(home, first, sim.EXIT_BARS) == 0
+    assert first.held() == 0
+    assert first.calls.count("exit") == 1
+    assert second.held() > 0
+    assert config.load_config(home).armed[0].pack_id == "two"
