@@ -2836,7 +2836,7 @@ function SelectedBarDetail({
 }: SelectedBarDetailProps): JSX.Element {
   const legs = decision.legs;
   return (
-    <div className="kbot-research__bar-detail" data-testid="research-bar-detail">
+    <div className="kbot-research__bar-detail" data-testid="research-bar-detail" data-bar-ts={bar.bar_ts}>
       <p className="kbot-research__bar-detail-title">Selected bar detail</p>
       <p
         className="kbot-research__bar-close"
