@@ -330,6 +330,9 @@ performance (`src/krellbot/application/research_sweep.py`).
   before a confirmation. A lost score leaves its window unknown and
   blocks confirmation. A sweep that declares a lock, selects proposals
   adaptively or contains a single trial continues to run serially.
+  If workers cannot start, the grid fails and records each failed trial
+  without retrying. Cancelling during shutdown keeps the recorded trial
+  rows and withholds the rankings. An already recorded reveal stands.
 - **Selection.** The request names one receipt metric before the run:
   `total_return_pct`, `cagr_pct` or `return_to_dd` (higher is better), or
   `max_drawdown_pct` (lower is better; it is the drop, as a positive

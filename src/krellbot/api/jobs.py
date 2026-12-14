@@ -3329,6 +3329,19 @@ class JobManager:
             with self._lock:
                 internal = self._jobs.get(job_id)
                 if internal is not None:
+                    # Claim the final publication under the same lock as cancel.
+                    # A recorded reveal is permanent, even on a late cancellation.
+                    if parallel and results["complete"] and internal.cancel_event.is_set():
+                        holdout = results["holdout"]
+                        if holdout["status"] != HOLDOUT_SCORED:
+                            results.update(complete=False, best=None, neighbours=[], best_by_cost_scenario=[])
+                            if holdout["code"] != CODE_TRIAL_CANCELLED:
+                                results["holdout"] = holdout_entry(
+                                    HOLDOUT_NOT_SCORED,
+                                    code=CODE_TRIAL_CANCELLED,
+                                    message=not_scored_message(CODE_TRIAL_CANCELLED),
+                                )
+                                runs = run_records(results)
                     internal.member_runs = copy.deepcopy(runs)
             saved["last"] = self._persist_sweep(job_id, sweep.ledger, sweep.results)
 
@@ -3357,52 +3370,60 @@ class JobManager:
         started = _sweep_clock()
         cancelled = control.cancel_requested if control is not None else None
         run_trial = serial_trial
+        width = min(len(trials), self._limit)
+        # Adaptive proposals depend on earlier scores. Declarations need the
+        # ordinary holdout writer. Existing locks are checked by each reader.
+        parallel = (
+            width > 1 and not optimizer and base_request.holdout_from_ms is None and base_request.holdout_to_ms is None
+        )
+        pool_failed = False
         with ExitStack() as resources:
-            width = min(len(trials), self._limit)
-            # Adaptive proposals depend on earlier scores. Declarations need the
-            # ordinary holdout writer. Existing locks are checked by each reader.
-            if (
-                width > 1
-                and not optimizer
-                and base_request.holdout_from_ms is None
-                and base_request.holdout_to_ms is None
-            ):
+            if parallel:
                 from functools import partial
 
                 from krellbot.api import trial_workers
 
-                consume = trial_workers.ordered(
-                    trial_workers.open_pool(resources, width),
-                    width,
-                    trials,
-                    partial(
-                        trial_workers.score_with_windows,
-                        home=self._home,
-                        request=base_request,
-                        identity=base_identity,
-                        payload=base_payload,
-                        digest=sweep_digest,
-                    ),
-                    cancelled or (lambda: False),
-                    deadline_passed,
-                    lambda trial: (
-                        TrialOutcome(state=TRIAL_CANCELLED, code=CODE_TRIAL_CANCELLED, run=not_reached(trial)),
-                        {},
-                    ),
-                )
+                def lost_trial(trial: SweepTrial) -> TrialOutcome:
+                    scored[trial.trial_id] = None
+                    return TrialOutcome(
+                        state=TRIAL_FAILED, code=CODE_TRIAL_FAILED, run=not_reached(trial, JOB_STATE_FAILED)
+                    )
 
-                def ordered_trial(trial: SweepTrial) -> TrialOutcome:
-                    try:
-                        outcome, windows = consume(trial)
-                    except Exception:  # noqa: BLE001 — a lost result cannot prove the lock was untouched
-                        scored[trial.trial_id] = None
-                        return TrialOutcome(
-                            state=TRIAL_FAILED, code=CODE_TRIAL_FAILED, run=not_reached(trial, JOB_STATE_FAILED)
-                        )
-                    scored.update(windows)
-                    return outcome
+                try:
+                    pool = trial_workers.open_pool(resources, width)
+                except Exception:  # noqa: BLE001 — preserve every trial without leaking host details or retrying
+                    pool_failed = True
+                    run_trial = lost_trial
+                else:
+                    consume = trial_workers.ordered(
+                        pool,
+                        width,
+                        trials,
+                        partial(
+                            trial_workers.score_with_windows,
+                            home=self._home,
+                            request=base_request,
+                            identity=base_identity,
+                            payload=base_payload,
+                            digest=sweep_digest,
+                        ),
+                        cancelled or (lambda: False),
+                        deadline_passed,
+                        lambda trial: (
+                            TrialOutcome(state=TRIAL_CANCELLED, code=CODE_TRIAL_CANCELLED, run=not_reached(trial)),
+                            {},
+                        ),
+                    )
 
-                run_trial = ordered_trial
+                    def ordered_trial(trial: SweepTrial) -> TrialOutcome:
+                        try:
+                            outcome, windows = consume(trial)
+                        except Exception:  # noqa: BLE001 — a lost result cannot prove the lock was untouched
+                            return lost_trial(trial)
+                        scored.update(windows)
+                        return outcome
+
+                    run_trial = ordered_trial
             sweep = execute(
                 trials,
                 ledger=ledger,
@@ -3416,6 +3437,17 @@ class JobManager:
             )
         coverage = results.get("coverage")
         stopped: dict = {} if not isinstance(coverage, dict) else {"coverage": coverage}
+        # The operator can stop the sweep while the process pool is shutting down.
+        if parallel and sweep.stopped is None and cancelled is not None and cancelled():
+            sweep.stopped = CODE_TRIAL_CANCELLED
+            results["complete"] = False
+        if pool_failed and sweep.stopped is None:
+            results["complete"] = False
+            results["holdout"] = holdout_entry(
+                HOLDOUT_NOT_SCORED, code=CODE_TRIAL_FAILED, message="Grid workers could not start."
+            )
+            record(sweep)
+            return {**self._sweep_failed(CODE_TRIAL_FAILED), **stopped}
         if sweep.stopped is not None:
             results["holdout"] = holdout_entry(
                 HOLDOUT_NOT_SCORED, code=sweep.stopped, message=not_scored_message(sweep.stopped)

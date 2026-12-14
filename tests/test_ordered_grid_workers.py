@@ -229,3 +229,70 @@ def test_cancelling_during_lost_final_score_cannot_publish_a_winner(tmp_path, mo
     assert not study["complete"] and study["best"] is None
     assert [row["state"] for row in study["ledger"]] == ["succeeded"] * 8 + ["cancelled"]
     assert study["holdout"]["code"] == "cancelled" and _reveal_count(tmp_path) == 0
+
+
+@pytest.mark.parametrize("locked", [False, True])
+def test_cancellation_during_grid_shutdown_keeps_trials_without_selecting(tmp_path, monkeypatch, launch, locked):
+    csv, pack, stamps = _inputs(tmp_path)
+    if locked:
+        _lock(tmp_path, stamps[22], stamps[23])
+    manager, run = launch()
+    active = []
+    persist = manager._persist_sweep
+
+    def save(key, ledger, results):
+        active.append(key)
+        return persist(key, ledger, results)
+
+    class StopOnExit(ThreadPoolExecutor):
+        def __exit__(self, *args):
+            result = super().__exit__(*args)
+            manager.cancel(active[-1])
+            return result
+
+    monkeypatch.setattr(manager, "_persist_sweep", save)
+    monkeypatch.setattr(trial_workers, "open_pool", lambda stack, n: stack.enter_context(StopOnExit(n)))
+    study = run(_sweep(pack, csv, stamps, cost_scenarios=None), expect="cancelled")
+    assert [row["state"] for row in study["ledger"]] == ["succeeded"] * 9
+    assert not study["complete"] and study["best"] is None
+    assert not study["neighbours"] and not study["best_by_cost_scenario"]
+    assert study["holdout"]["code"] == "cancelled" and _reveal_count(tmp_path) == 0
+
+
+def test_pool_open_failure_records_the_whole_grid_without_retry_or_reveal(tmp_path, monkeypatch, launch):
+    csv, pack, stamps = _inputs(tmp_path)
+    _lock(tmp_path, stamps[22], stamps[23])
+    _, run = launch()
+    attempts = []
+
+    def unavailable(stack, width):
+        attempts.append(width)
+        raise OSError("private host detail")
+
+    monkeypatch.setattr(trial_workers, "open_pool", unavailable)
+    study = run(_sweep(pack, csv, stamps, cost_scenarios=None), expect="failed")
+    assert attempts == [2]
+    assert [row["state"] for row in study["ledger"]] == ["failed"] * 9
+    assert all(t["code"] == "job_failed" and t["run"]["state"] == "failed" for t in study["trials"])
+    assert not study["complete"] and study["best"] is None
+    assert study["holdout"]["status"] == "not_scored" and _reveal_count(tmp_path) == 0
+    assert "private host detail" not in str(study)
+
+
+def test_cancel_during_grid_selection_drops_unpublished_rankings(tmp_path, monkeypatch, launch):
+    csv, pack, stamps = _inputs(tmp_path)
+    manager, run = launch()
+    choose = jobs.select
+
+    def select_and_cancel(results):
+        choice = choose(results)
+        manager.cancel(results["job_id"])
+        return choice
+
+    monkeypatch.setattr(jobs, "select", select_and_cancel)
+    monkeypatch.setattr(trial_workers, "open_pool", lambda stack, n: stack.enter_context(ThreadPoolExecutor(n)))
+    study = run(_sweep(pack, csv, stamps, cost_scenarios=None), expect="cancelled")
+    assert [row["state"] for row in study["ledger"]] == ["succeeded"] * 9
+    assert not study["complete"] and study["best"] is None
+    assert not study["neighbours"] and not study["best_by_cost_scenario"]
+    assert study["holdout"]["code"] == "cancelled"
