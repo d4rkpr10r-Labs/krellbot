@@ -13,6 +13,7 @@ from __future__ import annotations
 import errno
 import sqlite3
 import threading
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 
 
@@ -64,6 +65,26 @@ def _classify_operational_error(exc: sqlite3.OperationalError) -> StoreError:
     return StoreCorrupt(f"store corrupt: {exc}")
 
 
+_scope = threading.local()
+
+
+@contextmanager
+def tick_store_scope():
+    """Release this tick's stores when it returns or raises, on the creating thread.
+
+    A tick makes short-lived stores at several layers. SQLite statement cycles
+    otherwise keep their connections alive until an unrelated collection,
+    which can checkpoint the tick's writes in the middle of a later read.
+    """
+    previous = getattr(_scope, "closers", None)
+    with ExitStack() as closers:
+        _scope.closers = closers
+        try:
+            yield
+        finally:
+            _scope.closers = previous
+
+
 class OperationalStore:
     """One writer. Migrations are idempotent. A failed transaction rolls back.
 
@@ -78,6 +99,15 @@ class OperationalStore:
         self._write = threading.Lock()
         self._held = False
         self._local = threading.local()
+        # Register on construction, never on use of a caller-owned store.
+        if (closers := getattr(_scope, "closers", None)) is not None:
+            closers.callback(self._close_local)
+
+    def _close_local(self) -> None:
+        conn = getattr(self._local, "conn", None)
+        if conn is not None:
+            del self._local.conn
+            conn.close()
 
     def connect(self) -> sqlite3.Connection:
         existing = getattr(self._local, "conn", None)
@@ -98,6 +128,7 @@ class OperationalStore:
             conn.execute("PRAGMA foreign_keys=ON")
             conn.execute("PRAGMA journal_mode=WAL")
             self._migrate(conn)
+            self._local.conn = conn
         except sqlite3.OperationalError as exc:
             raise _classify_operational_error(exc) from exc
         except sqlite3.DatabaseError as exc:
@@ -106,7 +137,9 @@ class OperationalStore:
             if exc.errno == errno.ENOSPC:
                 raise StoreFull(f"store open failed: {exc}") from exc
             raise StoreCorrupt(f"store open failed: {exc}") from exc
-        self._local.conn = conn
+        finally:
+            if getattr(self._local, "conn", None) is not conn:
+                conn.close()
         return conn
 
     def _migrate(self, conn: sqlite3.Connection) -> None:
