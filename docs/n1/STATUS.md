@@ -5,9 +5,9 @@
 ## Recorded owner choices
 
 - **#896:** [A](https://github.com/d4rkpr10r-Labs/krellbot/pull/896#issuecomment-7701020185) chosen, awaiting Joe's confirmation on head `ea8682af267875b9714c228b4846ae74bddaa636`. Root stays unchanged. The explicit extent section is separate instruction draft [#1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154). No root-driven rebase.
-- **#933:** [B](https://github.com/d4rkpr10r-Labs/krellbot/pull/933#issuecomment-7701015563) chosen, awaiting Joe's confirmation on head `905ccff4c2caeccf14325bd76870c0030701b63f`. The named inverse regression is pushed; current CI is pending. First-paint scope also covers #897, #912, #916, #930, #943, #1024. Refresh dependent branches in batch order, then rerun checks.
-- **#900:** [A](https://github.com/d4rkpr10r-Labs/krellbot/pull/900#issuecomment-7701022296) chosen, awaiting Joe's confirmation on head `5197a53aec1db6ea4d348ba6f0ef2153fecb31a3`. No Option B workflow edit. The #933 parent refresh and new evidence are pending.
-- **#903:** [A](https://github.com/d4rkpr10r-Labs/krellbot/pull/903#issuecomment-7701017880) chosen, awaiting Joe's confirmation on head `8460f6879d6da608038099123e47bdd08b8b58ba`. No Option B template edit. The update of the #933 secondary parent and new evidence are pending.
+- **#933:** [B](https://github.com/d4rkpr10r-Labs/krellbot/pull/933#issuecomment-7701015563) chosen, awaiting Joe's confirmation on head `905ccff4c2caeccf14325bd76870c0030701b63f`. Both stale-label directions passed locally; the whole named file passed 16/16. Hosted CI remains separate. First-paint scope also covers #897, #912, #916, #930, #943, #1024. Refresh dependent branches in batch order, then rerun checks.
+- **#900:** [A](https://github.com/d4rkpr10r-Labs/krellbot/pull/900#issuecomment-7701022296) chosen, awaiting Joe's confirmation on head `e897ca23343eb1bad5f8dd4bdc3edf15d5d48a48`. No Option B workflow edit. The #933 parent is refreshed; exact-head CI and benchmark evidence are pending.
+- **#903:** [A](https://github.com/d4rkpr10r-Labs/krellbot/pull/903#issuecomment-7701017880) chosen, awaiting Joe's confirmation on head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`. No Option B template edit. The #933 secondary parent is refreshed; exact-head CI and refreshed downstream evidence are pending.
 
 ## Remaining qualification and owner decisions
 
@@ -16,6 +16,8 @@
 - **Provider access · D-10 and D-06.** [Choose the data terms](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/D-10a-recorded-trial/docs/book-age-trial.md#decision-for-joe) and designate a permitted network. A keeps the trial offline. B permits bounded private measurements and is recommended. C requires explicit distribution rights, recipients and retention. Actual provider ages remain unknown.
 - **Human studies · C-09 and C-11.** Run [two separate ten-person cohorts](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/C-11a-study-handoff/docs/n1/studies/README.md). C-09 requires at least eight correct unaided participants per path under five minutes. Before C-11 recruitment, [inspect Jobs and Replay history](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/C-11c-study-history/docs/n1/studies/history-preflight.md) for all [six native forms](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/C-11b-study-cases/docs/n1/studies/competitive-trial.md). Match lawful cases in Freqtrade, Homerun and Bot for Kalshi and freeze the keys with a second examiner. For each peer require at least 25% lower median time both overall and among participants correct on both attempts. Require at least one such pair and no loss in overall or per-part accuracy. Zero participants counted.
 - **Review and landing.** [Start with batch 01](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04d-review-batches/docs/n1/reviews/01.md). Handle owner-only files. The current diffs require Code Owner review on 75 PRs. Recheck coverage after each rebase. Hex independently verifies current revisions. A digest or green job confers no approval. Rebase on parent changes and rerun checks before landing. No change to signing, live qualification or the paper-only release is requested.
+
+[Exact-head offline check results](measurements/owner-choice-offline-checks.md). Shared/synthetic runs do not replace the designated fixed host or human cohorts.
 
 ## [Review batches](reviews/README.md)
 
@@ -340,18 +342,18 @@
 - [0039-daily-publication](../adr/0039-daily-publication.md)
 - [0041-owner-decision-impact](../adr/0041-owner-decision-impact.md)
 - [0042-review-order](../adr/0042-review-order.md)
-- [0031-entry-freeze-generation](https://github.com/d4rkpr10r-Labs/krellbot/blob/4283f9baaa910438388056dc9c3635be56d01fd8/docs/adr/0031-entry-freeze-generation.md) · #897
-- [0032-benchmark-pairs](https://github.com/d4rkpr10r-Labs/krellbot/blob/5197a53aec1db6ea4d348ba6f0ef2153fecb31a3/docs/adr/0032-benchmark-pairs.md) · #900
+- [0031-entry-freeze-generation](https://github.com/d4rkpr10r-Labs/krellbot/blob/95a990a285eab396a41af75284849bcec48a8621/docs/adr/0031-entry-freeze-generation.md) · #897
+- [0032-benchmark-pairs](https://github.com/d4rkpr10r-Labs/krellbot/blob/e897ca23343eb1bad5f8dd4bdc3edf15d5d48a48/docs/adr/0032-benchmark-pairs.md) · #900
 - [0505-kalshi-waivers](https://github.com/d4rkpr10r-Labs/krellbot/blob/67b3c615b60e7c5fda176fc574af82100caf124b/docs/adr/0505-kalshi-waivers.md) · #901
 - [0501-chat-egress](https://github.com/d4rkpr10r-Labs/krellbot/blob/09a1abd4b6b3ff6b030cb70e8773a259603b49fb/docs/adr/0501-chat-egress.md) · #902
 - [0104-pack-evidence-projections](https://github.com/d4rkpr10r-Labs/krellbot/blob/d35083ef83e4f9dc4b8e8ab9552b773d81fd7caf/docs/adr/0104-pack-evidence-projections.md) · #905
 - [0045-research-stage-clocks](https://github.com/d4rkpr10r-Labs/krellbot/blob/abed8345be16d3caf32a56fc9c28411c89376cbb/docs/adr/0045-research-stage-clocks.md) · #906
 - [0401-market-search](https://github.com/d4rkpr10r-Labs/krellbot/blob/68fef01235b8e9d12c58a9468cdf391aa3f02f57/docs/adr/0401-market-search.md) · #908
 - [0502-spot-execution-plan](https://github.com/d4rkpr10r-Labs/krellbot/blob/80287e44788749f2567744182a481c0d84619c66/docs/adr/0502-spot-execution-plan.md) · #909
-- [0102-spot-model-receipts](https://github.com/d4rkpr10r-Labs/krellbot/blob/48790d75be8133909d97515dbf393d27879d8981/docs/adr/0102-spot-model-receipts.md) · #912
+- [0102-spot-model-receipts](https://github.com/d4rkpr10r-Labs/krellbot/blob/d4e016cb2de25f4f2762af88d58be5110bd1d478/docs/adr/0102-spot-model-receipts.md) · #912
 - [0035-managed-paper-exits](https://github.com/d4rkpr10r-Labs/krellbot/blob/39edb026848f750836708677128e8dd5bf090f51/docs/adr/0035-managed-paper-exits.md) · #915
-- [0801-comparison-windows](https://github.com/d4rkpr10r-Labs/krellbot/blob/7c0bd552a35a2aa4025610490e2ed7043c4fd480/docs/adr/0801-comparison-windows.md) · #916
-- [0811-tick-store-lifetime](https://github.com/d4rkpr10r-Labs/krellbot/blob/7c0bd552a35a2aa4025610490e2ed7043c4fd480/docs/adr/0811-tick-store-lifetime.md) · #916
+- [0801-comparison-windows](https://github.com/d4rkpr10r-Labs/krellbot/blob/facecbbf990eff9a67ba41a1f16f967afffb40e9/docs/adr/0801-comparison-windows.md) · #916
+- [0811-tick-store-lifetime](https://github.com/d4rkpr10r-Labs/krellbot/blob/facecbbf990eff9a67ba41a1f16f967afffb40e9/docs/adr/0811-tick-store-lifetime.md) · #916
 - [0901-replay-pack-identity](https://github.com/d4rkpr10r-Labs/krellbot/blob/8eadf375fb3c0cdc7574101919e5a371ecf3aa8c/docs/adr/0901-replay-pack-identity.md) · #917
 - [0802-comparison-attribution](https://github.com/d4rkpr10r-Labs/krellbot/blob/5fea11a78fd4473b78f0fcb8b18dfde5cec17d22/docs/adr/0802-comparison-attribution.md) · #919
 - [0701-isolated-stop-variants](https://github.com/d4rkpr10r-Labs/krellbot/blob/8722207692963ba6e52e62a4a86301460492584b/docs/adr/0701-isolated-stop-variants.md) · #920
@@ -364,7 +366,7 @@
 - [1101-research-hot-paths](https://github.com/d4rkpr10r-Labs/krellbot/blob/1fc394b97a7214ea951dcaa645b185e1372c632f/docs/adr/1101-research-hot-paths.md) · #927
 - [1102-public-engine-tape](https://github.com/d4rkpr10r-Labs/krellbot/blob/0beeac599c53a833471d081d81ecaaea051d1b61/docs/adr/1102-public-engine-tape.md) · #928
 - [0602-event-family-limits](https://github.com/d4rkpr10r-Labs/krellbot/blob/4e0c99b395c6a8a84664323090eb1caad93e2bf8/docs/adr/0602-event-family-limits.md) · #929
-- [0402-market-watchlist](https://github.com/d4rkpr10r-Labs/krellbot/blob/d0c67cb9be848232d7fe82220ae83ba5000e1261/docs/adr/0402-market-watchlist.md) · #930
+- [0402-market-watchlist](https://github.com/d4rkpr10r-Labs/krellbot/blob/79a8e3746507b512768b71e94e8b26b9b18ef88c/docs/adr/0402-market-watchlist.md) · #930
 - [0804-inspect-comparison](https://github.com/d4rkpr10r-Labs/krellbot/blob/6e5a3ac2418be77a1717700553ed800cd14da2ea/docs/adr/0804-inspect-comparison.md) · #931
 - [0703-intrabar-order](https://github.com/d4rkpr10r-Labs/krellbot/blob/3d28ae08669fd1c693a4613f0ac1bd435869a5c0/docs/adr/0703-intrabar-order.md) · #932
 - [0904-prediction-divergence](https://github.com/d4rkpr10r-Labs/krellbot/blob/4bf6fced784729504e0afed85c04d8e2ae92a173/docs/adr/0904-prediction-divergence.md) · #934
@@ -374,7 +376,7 @@
 - [0805-decision-markers](https://github.com/d4rkpr10r-Labs/krellbot/blob/7d005564a6847676457b183a6839a5c8ab0b3ec6/docs/adr/0805-decision-markers.md) · #938
 - [0603-closed-trade-protections](https://github.com/d4rkpr10r-Labs/krellbot/blob/83b25f36964fdfd744fe4a79924ba65fbc62ee5d/docs/adr/0603-closed-trade-protections.md) · #941
 - [0705-spot-capture](https://github.com/d4rkpr10r-Labs/krellbot/blob/8391d3d1b21ead97223fae203c6bd8ffa488b1f8/docs/adr/0705-spot-capture.md) · #942
-- [1103-paper-run-summaries](https://github.com/d4rkpr10r-Labs/krellbot/blob/b501e0e723f54da8bb83c85e61eb6ac973baf049/docs/adr/1103-paper-run-summaries.md) · #943
+- [1103-paper-run-summaries](https://github.com/d4rkpr10r-Labs/krellbot/blob/e37fdfe5d7c52f1cba601700f047955152ee6be8/docs/adr/1103-paper-run-summaries.md) · #943
 - [0404-provider-request-budgets](https://github.com/d4rkpr10r-Labs/krellbot/blob/8d4f02ee9d5c75c2ae937db8839c608806c7f789/docs/adr/0404-provider-request-budgets.md) · #944
 - [1003-grid-replay](https://github.com/d4rkpr10r-Labs/krellbot/blob/b77d980e5bc6d2ab345c4463d52af295725209b8/docs/adr/1003-grid-replay.md) · #945
 - [0906-event-queue](https://github.com/d4rkpr10r-Labs/krellbot/blob/323bc3b94733b4f107fbfd5f954edb68fc9dbd17/docs/adr/0906-event-queue.md) · #947

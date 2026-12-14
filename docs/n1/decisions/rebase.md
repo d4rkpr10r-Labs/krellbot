@@ -38,7 +38,7 @@ A chosen: no change to #896, so **none of these branches needs a rebase for #896
 
 ## 933
 
-B chosen and pushed at `905ccff4c2caeccf14325bd76870c0030701b63f`. This previous inventory includes 239 potentially affected PRs, including the six mirrors. Refresh lineage and skip an item only if the new test, parent relation, and scoped changes are already present.
+B chosen and pushed at `905ccff4c2caeccf14325bd76870c0030701b63f`. This previous inventory includes 239 potentially affected PRs, including the six mirrors. #900, #903 and the six independent F-02a mirrors have updated heads. Batch 03/04 ancestry staging is in progress. Refresh lineage and skip an item only if the new test, parent relation, and scoped changes are already present.
 
 ```text
 #897 #900 #903 #906 #907 #910 #912 #914 #915 #916
