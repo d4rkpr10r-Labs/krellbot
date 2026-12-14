@@ -258,3 +258,9 @@ original recording bytes. The line can use 64 KiB including its newline.
 The complete body can use 256 MiB. Each observation is limited to
 2,097,152 decoded characters. Duplicate fields, truncated files, extra
 content or invalid depth reject the whole request before the first check.
+
+Each replay starts a fresh, temporary account and checks every observation
+in order. Within one replay the engine keeps a private copy of the last
+committed account state. It applies new ledger entries in order without
+rebuilding the entire account for each check. Closing or restarting a
+replay discards that state. No checkpoint is shared with a paper run.
