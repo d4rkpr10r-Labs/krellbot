@@ -19,10 +19,21 @@ def revision_links(text, ref):
         raise ValueError("Invalid reporting revision")
     base = f"{REPO}/blob/{ref}/docs/"
     return re.sub(
-        r"\]\((?:(\.\./adr/)|(?=(?:[A-Z_]+|waves/[0-3])\.md\)))",
+        r"\]\((?:(\.\./adr/)|(?=(?:[A-Z_]+|waves/[0-3]|reviews/(?:[0-9]{2}|README))\.md\)))",
         lambda match: "](" + base + ("adr/" if match[1] else "n1/"),
         text,
     )
+
+
+def review_navigation(status, count):
+    if type(count) is not int or not 0 <= count < 100:
+        raise ValueError("Invalid page count")
+    start = status.index("## Waiting on Joe")
+    end = status.index("## Deferred ledger", start)
+    actions = status[start:end]
+    links = " · ".join(f"[{i:02}](reviews/{i:02}.md)" for i in range(1, count + 1))
+    nav = f"## [Review batches](reviews/README.md)\n\n{links}\n\n" if count else ""
+    return (status[:start] + status[end:]).replace("## Pull requests", actions + nav + "## Pull requests", 1)
 
 
 def issue_body(status, ref):
@@ -115,6 +126,8 @@ def compose(rows, main, date, notes, compare, on_main, present, paths):
         + " · ".join(f"[Wave {i}](waves/{i}.md)" for i in sorted(waves))
     )
     status = status.replace("## Pull requests\n", f"## Pull requests\n\n{intro}\n")
+    if "review_batches" in notes:
+        status = review_navigation(status, notes["review_batches"])
     count = counts["review"] + counts["draft"]
     status = re.sub(
         r"^\| Funded operations \| .* \|$",

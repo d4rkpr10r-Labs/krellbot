@@ -1,0 +1,141 @@
+"""A review order must expose late bases, side parents, and the evidence behind each change."""
+
+import pytest
+
+from scripts.n1_batches import batches, dependency_map, digest, review_pages
+
+
+def row(n, code, base="main", **extra):
+    return dict(
+        number=n,
+        headRefName="n1/" + code + "-work",
+        headRefOid=f"{n:040x}",
+        baseRefName=base,
+        state="OPEN",
+        isDraft=False,
+        **extra,
+    )
+
+
+def test_side_parents_declared_bases_and_plan_edges_land_strictly_earlier():
+    rows = [
+        row(896, "F-01"),
+        row(933, "F-02a"),
+        row(900, "F-02", "n1/F-02a-work"),
+        row(903, "F-04", "n1/F-01-work"),
+        row(980, "X-05"),
+    ]
+    links = {p["headRefOid"]: [] for p in rows}
+    links[rows[3]["headRefOid"]] = ["a" * 40, rows[1]["headRefOid"]]
+    links["a" * 40] = [rows[0]["headRefOid"]]
+    deps = dependency_map(rows, links, {"X-05": ["F-02"]})
+    assert deps[903] == {896, 933}
+    assert batches(deps) == [[896, 933], [900, 903], [980]]
+    assert batches(deps) == batches(dict(reversed(list(deps.items()))))
+
+
+def test_batches_never_repeat_a_pr_or_put_its_parent_in_the_same_batch():
+    deps = {n: set() for n in range(880, 907)}
+    deps[902] = {896, 883}
+    result = batches(deps)
+    assert result[0][0] == 896
+    assert max(map(len, result)) == 10
+    assert sorted(n for group in result for n in group) == sorted(deps)
+    assert 902 not in result[0]
+    with pytest.raises(ValueError, match="cycle"):
+        batches({1: {2}, 2: {1}})
+    with pytest.raises(ValueError, match="missing"):
+        batches({1: {2}})
+
+
+def test_missing_approval_scope_and_ambiguous_history_stop_generation():
+    a = row(896, "F-01")
+    for rows in ([a, a], [a, row(898, "D-01", "n1/X-01-missing")], [a, row(907, "F-01")]):
+        with pytest.raises(ValueError):
+            dependency_map(rows, {a["headRefOid"]: []}, {})
+    with pytest.raises(ValueError):
+        dependency_map([a], {a["headRefOid"]: []}, {"F-01": ["M-06"]})
+    with pytest.raises(ValueError):
+        dependency_map([a], {}, {})
+
+
+def test_every_digest_is_one_page_and_preserves_decisions_and_live_check_links():
+    note = ["Verify the scope", "Timing", "One replay"]
+    cards = {n: note for n in range(896, 906)}
+    page = digest(1, list(cards), cards)
+    assert page.count("/checks)") == 10 and len(page.splitlines()) < 30
+    assert "896-workflow-authority" in page and "900-research-smoke" in page
+    assert "903-pr-template" in page and "One replay" in page
+    assert "approved" not in page.lower()
+    for item in (["x"] * 2, ["", "Risk", "Gate"], ["X" * 120, "Risk", "Gate"], ["ok", "risk | split", "Gate"]):
+        with pytest.raises(ValueError):
+            digest(1, [896], {896: item})
+    with pytest.raises(ValueError):
+        digest(1, list(range(11)), cards)
+
+
+def test_reports_fail_closed_on_incomplete_evidence_and_do_not_promote_a_draft():
+    deps = {896: set(), 900: {896}}
+    cards = {896: ["Instructions", "Scope", "41 checks"], 900: ["Measure", "Timing", "Hash check"]}
+    files = review_pages(deps, cards)
+    assert set(files) == {"README.md", "01.md", "02.md"}
+    assert "[01](01.md)" in files["README.md"]
+    assert "approval" in files["README.md"].lower()
+    with pytest.raises(ValueError):
+        review_pages(deps, {896: cards[896]})
+
+
+def test_ready_chain_precedes_independent_work_to_reduce_owner_reading_rounds():
+    deps = {n: set() for n in list(range(1, 12)) + [896, 933]}
+    deps.update({100: {11}, 101: {100}})
+    groups = batches(deps)
+    assert len(groups) == 3 and groups[0][:2] == [896, 933] and 11 in groups[0]
+
+
+def test_code_owner_routing_matches_literal_repository_paths_and_directory_boundaries():
+    from scripts.n1_batches import owner_paths
+
+    rules = "/AGENTS.md @owner\n/src/krellbot/run/ @owner\n/.github/ @owner"
+    assert owner_paths(["src/krellbot/run/actions.py"], rules)
+    assert owner_paths([".github/workflows/ci.yml"], rules)
+    assert owner_paths(["AGENTS.md"], rules)
+    assert not owner_paths(["src/krellbot/runtime.py", "docs/AGENTS.md"], rules)
+    with pytest.raises(ValueError):
+        owner_paths(["notes.py"], "*.py @owner")
+    assert "Code Owner" in digest(1, [910], {910: ["Freeze", "Late arm", "No fill"]}, {910})
+
+
+def test_rejects_a_stale_secondary_parent_even_when_both_bases_are_main():
+    rows = [row(896, "F-01"), row(901, "E-05")]
+    old = "f" * 40
+    parents = {rows[0]["headRefOid"]: [old], rows[1]["headRefOid"]: ["a" * 40, old], old: []}
+    with pytest.raises(ValueError, match="stale"):
+        dependency_map(rows, parents, {})
+
+
+def test_puts_owner_actions_and_live_batch_links_before_the_long_inventory():
+    from scripts.n1_snapshot import issue_body, review_navigation
+    from scripts.n1_waves import REPO
+
+    status = "# Status\n\n## Pull requests\n\nPRs\n\n## Waiting on Joe\n\nDecide\n\n## Deferred ledger\n"
+    with_links = review_navigation(status, 3)
+    assert with_links.index("Decide") < with_links.index("## Pull requests")
+    assert with_links.count("Decide") == 1
+    assert with_links.count("reviews/") == 4
+    issue = issue_body(with_links, "n1/F-04d-review-batches")
+    for name in ("README", "01", "02", "03"):
+        assert f"{REPO}/blob/n1/F-04d-review-batches/docs/n1/reviews/{name}.md" in issue
+    with pytest.raises(ValueError):
+        review_navigation(status, -1)
+
+
+def test_mirrored_pause_correction_is_in_the_owner_rebase_set_and_review_order():
+    from scripts.n1_owner_review import affected, inventory
+
+    rows = [row(933, "F-02a"), row(897, "R-01"), row(956, "S-01", "n1/R-01-work")]
+    heads = inventory(rows)
+    parents = {sha: [] for sha, _ in heads.values()}
+    parents[heads[956][0]] = [heads[897][0]]
+    assert affected(heads, parents, 933, heads[933][0], mirrors={897}) == [897, 956]
+    deps = dependency_map(rows, parents, {}, pause_copies={897})
+    assert batches(deps) == [[933], [897], [956]]
