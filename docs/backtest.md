@@ -3,6 +3,28 @@
 Run a DSL pack against a candle series and emit a receipt. No orders are
 sent. No network is touched.
 
+## Price and signals
+
+In Research, triangles mark entry and exit signals at the bar close. A
+signal can occur without a fill. If a receipt includes dated trade rows,
+diamonds mark their bars at the closing price. A hollow diamond surrounds
+a signal on the same bar. Both count in the chart summary. Check the fill details for
+simulated execution prices.
+
+**Start bar** and **End bar** zoom the price chart. Both endpoints count,
+beginning at zero. The result details repeat this range. Select a marker
+or focus it and press Enter to open the original trace row. In dense
+ranges the marker slider and **Open bar** button reach even overlapping
+events. **Reset zoom** restores the entire price series.
+
+Selecting a trace bar loads the run's recorded fills for bar detail.
+Choose **Show fill markers** to plot them. Opening a marker in the chart
+also enables this overlay. **Hide fill markers** restores the signal and
+receipt view without changing the selected bar. Squares mark
+the simulated fill price on the execution bar. Outlined squares mark stop
+sales. Missing fill data stays unavailable. The chart never infers a fill
+from an entry signal or uses an array index as an execution timestamp.
+
 ## CLI
 
 ```

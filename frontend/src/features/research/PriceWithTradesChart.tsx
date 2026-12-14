@@ -1,4 +1,6 @@
-import type { JSX } from "react";
+import { envelopeIndices } from "./historyEnvelope";
+import { useMemo, useState, type JSX, type MouseEvent } from "react";
+import type { FillLeg } from "./client";
 import { axisDecimals, formatTick } from "../../components/format/decimalFormat";
 
 /**
@@ -16,6 +18,7 @@ export type PricePoint = {
   barTs: number;
   close: number;
   index: number;
+  indexOnly?: true;
 };
 
 export type TradeMarker = {
@@ -39,7 +42,7 @@ function readFiniteNumber(value: unknown): number | null {
   return null;
 }
 
-function readBarTs(bar: Record<string, unknown>, index: number): number | null {
+function readBarTs(bar: Record<string, unknown>): number | null {
   const direct = readFiniteNumber(bar.bar_ts);
   if (direct !== null) {
     return direct;
@@ -51,10 +54,7 @@ function readBarTs(bar: Record<string, unknown>, index: number): number | null {
       return fromInput;
     }
   }
-  // Index is a last-resort stable x key only when the bar itself is
-  // otherwise readable; callers that need a real series still require
-  // a finite close.
-  return index;
+  return null;
 }
 
 function readClose(bar: Record<string, unknown>): number | null {
@@ -115,11 +115,10 @@ export function readPriceSeries(
       return null;
     }
     const close = readClose(bar);
-    const barTs = readBarTs(bar, index);
-    if (close === null || barTs === null) {
-      return null;
-    }
-    points.push({ barTs, close, index });
+    const barTs = readBarTs(bar);
+    if (close === null) return null;
+    // The index remains a valid x coordinate, never a timestamp for joins.
+    points.push(barTs === null ? { barTs: index, close, index, indexOnly: true } : { barTs, close, index });
   }
   return points;
 }
@@ -135,16 +134,11 @@ export function readPriceSeries(
 export function readTradeMarkers(
   receipt: Record<string, unknown>,
   trace: Array<Record<string, unknown>>,
+  series: PricePoint[] | null = readPriceSeries(trace),
 ): TradeMarker[] {
-  const series = readPriceSeries(trace);
   if (series === null) {
     return [];
   }
-  const byTs = new Map<number, PricePoint>();
-  for (const point of series) {
-    byTs.set(point.barTs, point);
-  }
-
   const markers: TradeMarker[] = [];
   const seen = new Set<string>();
 
@@ -162,7 +156,7 @@ export function readTradeMarkers(
       continue;
     }
     const point = series[index];
-    const key = `${point.barTs}:${side}:trace`;
+    const key = `${point.index}:${side}:trace`;
     if (seen.has(key)) {
       continue;
     }
@@ -177,7 +171,11 @@ export function readTradeMarkers(
   }
 
   const trades = receipt.trades;
-  if (Array.isArray(trades)) {
+  if (Array.isArray(trades) && trades.length) {
+    const byTs = new Map<number, PricePoint>();
+    for (const point of series) {
+      if (!point.indexOnly) byTs.set(point.barTs, point);
+    }
     for (const raw of trades) {
       if (!raw || typeof raw !== "object" || Array.isArray(raw)) {
         continue;
@@ -194,7 +192,7 @@ export function readTradeMarkers(
         continue;
       }
       const key = `${point.barTs}:${side}:receipt`;
-      if (seen.has(key) || seen.has(`${point.barTs}:${side}:trace`)) {
+      if (seen.has(key)) {
         continue;
       }
       seen.add(key);
@@ -219,10 +217,50 @@ const PAD_RIGHT = 12;
 const PAD_BOTTOM = 28;
 const PAD_LEFT = 52;
 
+export type VisibleRange = { startIndex: number; endIndex: number };
+type ChartMarker = TradeMarker | {
+  source: "fills";
+  side: "buy" | "sell";
+  barTs: number;
+  index: number;
+  close: number;
+  leg: FillLeg;
+};
+type Select = (barTs: number, index: number) => void;
+
 export type PriceWithTradesChartProps = {
   series: PricePoint[] | null;
   markers: TradeMarker[];
+  fills?: Record<string, FillLeg[]>;
+  visibleRange?: VisibleRange | null;
+  onVisibleRangeChange?: (range: VisibleRange | null) => void;
+  onSelectBar?: Select;
 };
+
+function titleFor(marker: ChartMarker) {
+  const side = marker.side === "buy" ? "Buy" : "Sell";
+  if (marker.source === "fills") {
+    return (marker.leg.is_stop ? "Stop" : side) + " fill · " + marker.leg.qty + " at " + marker.leg.price;
+  }
+  if (marker.source === "receipt.trades") return side + " receipt at bar close · fill price unknown";
+  return marker.side === "buy" ? "Entry signal" : "Exit signal";
+}
+
+function MarkerNavigator({ markers, open }: { markers: ChartMarker[]; open: Select }) {
+  const [current, setCurrent] = useState(0);
+  const i = Math.min(current, markers.length - 1);
+  const marker = markers[i];
+  if (!marker) return null;
+  return <div className="kbot-research__zoom">
+    <label>Marker {i + 1} of {markers.length}
+      <input type="range" min={0} max={markers.length - 1} value={i}
+        onChange={e => setCurrent(e.currentTarget.valueAsNumber)} />
+    </label>
+    <button type="button" onClick={() => open(marker.barTs, marker.index)}>
+      Open bar {marker.index} · {titleFor(marker)}
+    </button>
+  </div>;
+}
 
 /**
  * Price chart with trade markers for a research result.
@@ -230,20 +268,54 @@ export type PriceWithTradesChartProps = {
 export function PriceWithTradesChart({
   series,
   markers,
+  fills,
+  visibleRange,
+  onVisibleRangeChange,
+  onSelectBar,
 }: PriceWithTradesChartProps): JSX.Element {
+  const [local, setLocal] = useState<VisibleRange | null>(null);
+  const range = visibleRange === undefined ? local : visibleRange;
+  const last = Math.max(0, (series?.length ?? 0) - 1);
+  const startIndex = Math.min(last, Math.max(0, range?.startIndex ?? 0));
+  const endIndex = Math.min(last, Math.max(startIndex, range?.endIndex ?? last));
+  const change = (next: VisibleRange | null) => {
+    if (visibleRange === undefined) setLocal(next);
+    onVisibleRangeChange?.(next);
+  };
+  const shown = useMemo(() => series?.slice(startIndex, endIndex + 1), [series, startIndex, endIndex]);
+  const events = useMemo(() => {
+    const rows: ChartMarker[] = markers.filter(m => m.index >= startIndex && m.index <= endIndex);
+    if (!fills || !shown) return rows;
+    for (const { barTs, index, indexOnly } of shown) {
+      if (indexOnly) continue;
+      for (const leg of fills[String(barTs)] ?? []) {
+        const price = readFiniteNumber(leg.price);
+        if (price !== null && price > 0) {
+          rows.push({ source: "fills", barTs, index, side: leg.side, close: price, leg });
+        }
+      }
+    }
+    return rows.sort((a, b) => a.index - b.index);
+  }, [fills, markers, shown, startIndex, endIndex]);
   return (
     <section
       className="kbot-research__price-trades"
       data-testid="research-price-with-trades"
-      aria-label="Price with trades"
+      aria-label="Price and signals"
     >
       <div className="kbot-research__price-trades-head">
-        <h2 className="kbot-research__price-trades-title">Price with trades</h2>
+        <h2 className="kbot-research__price-trades-title">Price and signals</h2>
+        <p className="kbot-research__price-trades-source">
+          Triangles show entry and exit signals. A signal can occur without a fill.
+          {markers.some((marker) => marker.source === "receipt.trades")
+            ? " Diamonds show receipt rows at the bar close. A hollow diamond surrounds a signal at the same time. Fill prices are unknown here."
+            : null}
+        </p>
         <p className="kbot-research__price-trades-source">
           trace.input.close · markers from trace.target / receipt.trades
         </p>
       </div>
-      {series === null ? (
+      {!shown?.length ? (
         <p
           className="kbot-research__price-trades-empty"
           data-testid="research-price-with-trades-unavailable"
@@ -251,23 +323,77 @@ export function PriceWithTradesChart({
           unavailable
         </p>
       ) : (
-        <PriceWithTradesSvg series={series} markers={markers} />
+        <>
+          {shown.length > (CHART_WIDTH - PAD_LEFT - PAD_RIGHT) * 4 && (
+            <p className="kbot-research__price-trades-source">
+              Dense line shows the first, highest, lowest and last prices in each column.
+              Zoom in for individual closes. All signals remain available.
+            </p>
+          )}
+          <div className="kbot-research__zoom">
+            <label>Start bar
+              <input type="range" min={0} max={endIndex} value={startIndex}
+                onChange={e => change({ startIndex: e.currentTarget.valueAsNumber, endIndex })} />
+            </label>
+            <label>End bar
+              <input type="range" min={startIndex} max={last} value={endIndex}
+                onChange={e => change({ startIndex, endIndex: e.currentTarget.valueAsNumber })} />
+            </label>
+            <span>Bars {startIndex}–{endIndex}</span>
+            <button type="button" onClick={() => change(null)}>Reset zoom</button>
+          </div>
+          <PriceWithTradesSvg series={shown} markers={events} onSelectBar={onSelectBar} />
+          {onSelectBar && <MarkerNavigator key={startIndex + "-" + endIndex} markers={events} open={onSelectBar} />}
+          <p className="kbot-research__price-trades-source">
+            {fills ? "Squares mark simulated fills at their recorded prices. Outlined squares mark stops."
+              : "Open a chart marker or select a trace bar and choose Show fill markers to check simulated fills."}
+          </p>
+        </>
       )}
     </section>
   );
 }
 
+// Keep sparse paths individually addressable. For a dense chart, batch by
+// side and provenance within four plot units. Each original triangle remains
+// a closed subpath at its own close and has a corresponding bar timestamp.
+function markerBatches(
+  markers: ChartMarker[],
+  xAt: (index: number) => number,
+  signalBars: Set<number>,
+): ChartMarker[][] {
+  if (markers.length <= CHART_WIDTH) return markers.map(marker => [marker]);
+  const groups = new Map<string, ChartMarker[]>();
+  for (const marker of markers) {
+    const shared = marker.source === "fills" ? marker.leg.is_stop
+      : marker.source === "receipt.trades" && signalBars.has(marker.index);
+    const key = `${Math.floor(xAt(marker.index) / 4)}:${marker.side}:${marker.source}:${shared}`;
+    const batch = groups.get(key);
+    if (batch) batch.push(marker);
+    else groups.set(key, [marker]);
+  }
+  return Array.from(groups.values());
+}
+
 function PriceWithTradesSvg({
   series,
   markers,
+  onSelectBar,
 }: {
   series: PricePoint[];
-  markers: TradeMarker[];
+  markers: ChartMarker[];
+  onSelectBar?: Select;
 }): JSX.Element {
   const plotWidth = CHART_WIDTH - PAD_LEFT - PAD_RIGHT;
   const plotHeight = CHART_HEIGHT - PAD_TOP - PAD_BOTTOM;
-  let min = Math.min(...series.map((point) => point.close));
-  let max = Math.max(...series.map((point) => point.close));
+  let min = series[0].close;
+  let max = min;
+  for (const rows of [series, markers]) {
+    for (const point of rows) {
+      min = Math.min(min, point.close);
+      max = Math.max(max, point.close);
+    }
+  }
   if (min === max) {
     min -= 1;
     max += 1;
@@ -278,19 +404,27 @@ function PriceWithTradesSvg({
     PAD_LEFT +
     (series.length === 1
       ? plotWidth / 2
-      : (index / (series.length - 1)) * plotWidth);
+      : ((index - series[0].index) / (series.length - 1)) * plotWidth);
   const yAt = (value: number): number =>
     PAD_TOP + ((max - value) / range) * plotHeight;
 
-  const points = series
-    .map((point) => `${xAt(point.index).toFixed(2)},${yAt(point.close).toFixed(2)}`)
+  const points = envelopeIndices(series.length, plotWidth, index => series[index].close)
+    .map(index => `${xAt(series[index].index).toFixed(2)},${yAt(series[index].close).toFixed(2)}`)
     .join(" ");
 
   const yTicks = [max, (max + min) / 2, min];
   // Labelled to the precision the step between ticks needs, no more (M39.41).
   const tickPlaces = axisDecimals(series.map((point) => point.close), yTicks);
-  const buys = markers.filter((marker) => marker.side === "buy").length;
-  const sells = markers.filter((marker) => marker.side === "sell").length;
+  const entries = markers.filter((marker) => marker.source === "trace.target" && marker.side === "buy").length;
+  const exits = markers.filter((marker) => marker.source === "trace.target" && marker.side === "sell").length;
+  const fills = markers.filter(m => m.source === "fills").length;
+  const receipts = markers.length - entries - exits - fills;
+  const signalBars = new Set(markers.filter(m => m.source === "trace.target").map(m => m.index));
+  const count = (n: number, label: string) => n + " " + label + (n === 1 ? "" : "s");
+  const description = [
+    "Price and signals", count(series.length, "bar"), count(entries, "entry signal"),
+    count(exits, "exit signal"), count(receipts, "receipt marker"), ...(fills ? [count(fills, "simulated fill")] : []),
+  ].join(", ");
 
   return (
     <svg
@@ -298,7 +432,7 @@ function PriceWithTradesSvg({
       data-testid="research-price-with-trades-svg"
       viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
       role="img"
-      aria-label={`Price with trades, ${series.length} bars, ${buys} buy and ${sells} sell markers`}
+      aria-label={description}
     >
       <rect
         className="kbot-research__price-trades-plot"
@@ -335,27 +469,62 @@ function PriceWithTradesSvg({
         fill="none"
         points={points}
       />
-      {markers.map((marker) => {
-        const x = xAt(marker.index);
-        const y = yAt(marker.close);
+      {markerBatches(markers, xAt, signalBars).map((batch, batchIndex) => {
+        const marker = batch[0];
         const isBuy = marker.side === "buy";
         // Triangles: buy points up, sell points down — at the signal close.
-        const path = isBuy
-          ? `M ${x.toFixed(2)} ${(y - 6).toFixed(2)} L ${(x + 5).toFixed(2)} ${(y + 4).toFixed(2)} L ${(x - 5).toFixed(2)} ${(y + 4).toFixed(2)} Z`
-          : `M ${x.toFixed(2)} ${(y + 6).toFixed(2)} L ${(x + 5).toFixed(2)} ${(y - 4).toFixed(2)} L ${(x - 5).toFixed(2)} ${(y - 4).toFixed(2)} Z`;
+        const signal = marker.source === "trace.target";
+        const title = batch.length === 1 || marker.source !== "fills" ? titleFor(marker)
+          : batch.length + " simulated fills · choose a bar below";
+        const filled = marker.source === "fills";
+        const shared = marker.source === "receipt.trades" && signalBars.has(marker.index);
+        const open = (row: ChartMarker) => onSelectBar?.(row.barTs, row.index);
+        function click(event: MouseEvent<SVGPathElement>) {
+          if (batch.length === 1) return open(marker);
+          const matrix = event.currentTarget.getScreenCTM();
+          if (!matrix) return;
+          const { x, y } = new DOMPoint(event.clientX, event.clientY).matrixTransform(matrix.inverse());
+          const distance = (m: ChartMarker) => (xAt(m.index) - x) ** 2 + (yAt(m.close) - y) ** 2;
+          open(batch.reduce((best, row) => distance(row) < distance(best) ? row : best));
+        }
+        const path = batch.map((point) => {
+          const x = xAt(point.index);
+          const y = yAt(point.close);
+          if (filled) return `M ${x - 4} ${y - 4} h 8 v 8 h -8 Z`;
+          if (shared) return `M ${x} ${y - 11} l 10 11 -10 11 -10 -11 Z`;
+          if (!signal) return `M ${x} ${y - 6} l 5 6 -5 6 -5 -6 Z`;
+          // Relative edges preserve the triangle at its original tip.
+          return isBuy
+            ? `M ${x.toFixed(2)} ${(y - 6).toFixed(2)} l5 10h-10Z`
+            : `M ${x.toFixed(2)} ${(y + 6).toFixed(2)} l5 -10h-10Z`;
+        }).join(" ");
         return (
           <path
-            key={`${marker.barTs}-${marker.side}-${marker.source}`}
+            key={`${marker.barTs}-${marker.side}-${marker.source}-${batchIndex}`}
             className={
               isBuy
                 ? "kbot-research__price-trades-marker kbot-research__price-trades-marker--buy"
                 : "kbot-research__price-trades-marker kbot-research__price-trades-marker--sell"
             }
-            data-testid={`research-price-trade-marker-${marker.side}`}
+            data-testid={filled ? "research-price-fill-" + (marker.leg.is_stop ? "stop" : marker.side)
+              : `research-price-trade-marker-${marker.side}`}
+            tabIndex={onSelectBar && batch.length === 1 ? 0 : undefined}
+            onClick={onSelectBar ? click : undefined}
+            onKeyDown={event => {
+              if (batch.length === 1 && (event.key === "Enter" || event.key === " ")) {
+                event.preventDefault();
+                open(marker);
+              }
+            }}
+            data-dense={markers.length > CHART_WIDTH ? "true" : undefined}
+            shapeRendering={markers.length > CHART_WIDTH ? "crispEdges" : "auto"}
             data-side={marker.side}
-            data-bar-ts={String(marker.barTs)}
+            data-shared={shared || (filled && marker.leg.is_stop) ? "true" : undefined}
+            data-bar-ts={batch.map(point => point.barTs).join(" ")}
             d={path}
-          />
+          >
+            <title>{title}</title>
+          </path>
         );
       })}
       <text
