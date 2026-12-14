@@ -137,3 +137,15 @@ The [native Krellbot cases](https://github.com/d4rkpr10r-Labs/krellbot/pull/1124
 - **Bot for Kalshi:** The [public example](https://www.botforkalshi.com/blog/backtest-kalshi-strategy) omits available size and shows settled trades. It does not establish whether saved-bot history can render two frozen open books with ask size, filled quantity, fee, cash and an unsettled position. Keep this pairing unqualified; do not treat the example as a counterpart result or pay for access on that evidence.
 
 Keep answer keys private and do not change the scoring, substitute products, recruit on incomplete pairings or publish a speed verdict.
+
+## More hosted infrastructure outcomes
+
+#1069's Windows 3.13 job printed 8,562 passed and 46 skipped before
+GitHub cancelled it at the existing 35-minute cap. #962's hosted smoke
+job was cancelled during Chromium dependency setup. Its local
+[exact-revision smoke check](smoke-962-provisioning.md) retained all four
+observations. Correctness digests matched. The warm comparison missed
+the existing 20% guard at 24.166% slower. Cold was faster. Server source
+and locks matched, and the significant difference appeared in the
+server compute interval. The observations do not isolate a product
+regression or qualify an idle host.
