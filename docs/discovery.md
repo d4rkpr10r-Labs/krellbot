@@ -26,7 +26,10 @@ can accompany older terms. The workstation marks the snapshot expired
 when either observation exceeds 60 seconds or the contract closes.
 It also ages matches without depth. An expired match stays visible for
 inspection with **Try on paper** disabled. Read the feed again to check
-the latest evidence. [ADR 1161](adr/1161-discovery-evidence-age.md)
+the latest evidence. The timer includes the wait for the response, so a
+slow scan can show an early expiry. The workstation checks again when
+you click. See [ADR 1161](adr/1161-discovery-evidence-age.md) and
+[ADR 1169](adr/1169-discovery-clock.md).
 
 ## Try the selected evidence
 

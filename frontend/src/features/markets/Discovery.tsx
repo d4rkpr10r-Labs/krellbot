@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
 import { PROVIDERS, type Provider } from "./client";
@@ -93,14 +93,14 @@ export function useDiscovery() {
     select("all");
     heading.current?.focus();
     try {
+      const wall = Date.now();
+      const start = performance.now();
       const next: Feed = await request(contracts ? "/scan" : "", contracts);
       if (!valid(next)) throw new Error();
       if (new Set(next.items.map(row => row.provider + ":" + row.market_id)).size !== next.items.length)
         throw new Error();
       if (contracts && next.items.some(row => row.provider !== contracts.provider || !contracts.market_ids.includes(row.market_id)))
         throw new Error();
-      const wall = Date.now();
-      const start = performance.now();
       // Count sleep, and never revive expired evidence after a clock correction.
       let age = 0;
       const elapsed = () => {
@@ -172,8 +172,9 @@ export function DiscoveryFeed({discovery, url}:{
 }){
   const {feed,group,busy,error,read,filter,select,heading} = discovery;
   const [elapsed,advance] = useState(0);
-  useEffect(()=>{
-    advance(0);
+  useLayoutEffect(() => {
+    // Include delivery and commit time, and start the timer before controls can be used.
+    advance(feed?.elapsed() ?? 0);
     if (!feed) return;
     const interval = window.setInterval(() => advance(feed.elapsed()), 1000);
     return ()=>window.clearInterval(interval);
