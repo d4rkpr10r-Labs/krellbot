@@ -4257,16 +4257,19 @@ function BatchPanel({
   const [jobError, setJobError] = useState<{ code: string; message: string } | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
 
-  // The strategy's own market fills the venue and pair; either can be changed.
+  // Apply changed defaults before committing this market's controls.
+  // Tracking the source separately preserves manual edits while it stays
+  // unchanged. A missing source keeps both fields until a market returns.
   const marketVenue = market?.venue;
   const marketPair = market?.pair;
-  useEffect(() => {
-    if (marketVenue === undefined || marketPair === undefined) {
-      return;
+  const [source, setSource] = useState<PackMarket>();
+  if (marketVenue !== source?.venue || marketPair !== source?.pair) {
+    setSource(market && { ...market });
+    if (marketVenue !== undefined && marketPair !== undefined) {
+      setVenue(RESEARCH_BATCH_VENUES.includes(marketVenue) ? marketVenue : "");
+      setPair(marketPair);
     }
-    setVenue(RESEARCH_BATCH_VENUES.includes(marketVenue) ? marketVenue : "");
-    setPair(marketPair);
-  }, [marketVenue, marketPair]);
+  }
 
   useEffect(
     () => () => {

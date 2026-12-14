@@ -10,8 +10,12 @@ first market listed by the new version.
 
 ## Compare fixed date windows
 
-In **Compare fixed date windows in a batch**, set the venue, pair and
-timeframe. **Add this window** copies these details, the dataset path and
+In **Compare fixed date windows in a batch**, choosing a different market
+updates the batch venue and pair together. If the venue is unsupported,
+choose one from the list and check that the pair matches its dataset.
+You can edit both fields and set the timeframe before adding a window.
+
+**Add this window** copies these details, the dataset path and
 the inclusive From and To bounds into the draft. You can change the setup
 for the next window without changing those already added. To replace a
 window, remove it and add the corrected one.
