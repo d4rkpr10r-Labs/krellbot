@@ -10,7 +10,9 @@ the live file half-written and never leaves a stray .tmp behind.
 from __future__ import annotations
 
 import os
+import stat
 import sys
+from itertools import islice
 from pathlib import Path
 
 _IS_WINDOWS = sys.platform == "win32"
@@ -33,9 +35,40 @@ def home() -> Path:
     return path
 
 
+def _windows_siblings_present(root: Path) -> bool:
+    """Read ordinary directory types from one fresh Windows directory listing."""
+    missing = {name for name in _LAYOUT_DIRS if "/" not in name}
+    try:
+        with os.scandir(root) as entries:
+            # Do not walk an arbitrarily large custom home.
+            for entry in islice(entries, 64):
+                if entry.name not in missing:
+                    continue
+                # Windows supplies these attributes with the directory entry.
+                # Leave links, junctions and unusual entries to Path.is_dir.
+                info = entry.stat(follow_symlinks=False)
+                flags = getattr(info, "st_file_attributes", None)
+                if flags is None or flags & stat.FILE_ATTRIBUTE_REPARSE_POINT or not stat.S_ISDIR(info.st_mode):
+                    return False
+                missing.remove(entry.name)
+                if not missing:
+                    return True
+    except OSError:
+        # Access to named children does not require permission to list a directory.
+        return False
+    return False
+
+
 def ensure_layout() -> Path:
     """Return home() with the standard subdirectories present (mode 0o700)."""
     root = home()
+    if (
+        _IS_WINDOWS
+        and _windows_siblings_present(root)
+        and all((root / name).is_dir() for name in _LAYOUT_DIRS if "/" in name)
+    ):
+        return root
+    # Recheck everything in order during repairs. A mkdir may race a replacement.
     for name in _LAYOUT_DIRS:
         sub = root / name
         if not sub.is_dir():
