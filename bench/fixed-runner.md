@@ -53,7 +53,9 @@ different volume for the checkouts.
 When a dependency or population command exits unsuccessfully, keep
 the output directory intact. The original command log stays private.
 `failure.json` identifies both commits, the failed log and its SHA-256
-and the process return code. It omits private paths and command text.
+and the process return code. If the process failed before a readable
+log existed, the digest is null. Treat it as missing evidence. The
+record omits private paths and command text.
 The error propagates immediately. A failed control never starts a
 candidate population. No partial results qualify. Diagnose the failure,
 document the correction and keep the failed evidence separate from any

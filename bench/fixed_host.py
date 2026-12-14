@@ -68,6 +68,9 @@ def restore(root, candidate, bundle):
         "GIT_CONFIG_GLOBAL": os.devnull,
     }
 
+    if "SYSTEMROOT" in os.environ:
+        local["SYSTEMROOT"] = os.environ["SYSTEMROOT"]
+
     def git(*args):
         return subprocess.check_output(["git", *args], cwd=repo, env=local, text=True).strip()
 
@@ -124,7 +127,9 @@ def execute(cmd, cwd, env, log):
 
 
 def collect(root, output, candidate):
-    keep = ("PATH", "UV_CACHE_DIR", "NPM_CONFIG_CACHE", "PLAYWRIGHT_BROWSERS_PATH", "LANG")
+    # Windows 3.10 needs the OS root to initialize its randomness provider.
+    # Do not carry hash seeds, user profiles or other caller state into either role.
+    keep = ("PATH", "SYSTEMROOT", "UV_CACHE_DIR", "NPM_CONFIG_CACHE", "PLAYWRIGHT_BROWSERS_PATH", "LANG")
     env = {name: os.environ[name] for name in keep if name in os.environ}
     cache = Path.home() / ".cache"
     env.setdefault("UV_CACHE_DIR", str(cache / "uv"))
@@ -153,12 +158,18 @@ def collect(root, output, candidate):
         try:
             execute(command, cwd, environments[role], log)
         except subprocess.CalledProcessError as failure:
+            # A launch failure can precede log creation. Never mask the
+            # subprocess error or invent the digest of an empty log.
+            try:
+                log_digest = checksum(log.read_bytes())
+            except OSError:
+                log_digest = None
             record = {
                 "format": "krellbot.ns20-incomplete.v1",
                 "control": CONTROL,
                 "candidate": candidate,
                 "log": filename,
-                "log_sha256": checksum(log.read_bytes()),
+                "log_sha256": log_digest,
                 "returncode": failure.returncode,
             }
             save(output / "failure.json", (json.dumps(record, indent=2) + "\n").encode())

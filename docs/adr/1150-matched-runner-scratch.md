@@ -25,3 +25,14 @@ The control, application observer, sample count, serial order, timeout
 and all comparison thresholds stay fixed. Preserve failed sessions.
 No partial session can be spliced into a later comparison. A shared
 machine remains useful for rehearsal only.
+
+## Runtime initialization
+
+The Windows 3.10 child failed before importing tempfile. Its error was
+a failure to initialize hash randomization. A missing log then obscured
+the original exit code. Preserve SYSTEMROOT when present for the Windows
+runtime and Git. Do not pass caller profiles, API keys or hash seeds.
+Keep the child-process check intact. A missing or unreadable log gets a
+null digest on the incomplete record and the original nonzero exit still
+propagates. No successful result can use this record. The designated
+timing platform remains Linux.

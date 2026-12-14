@@ -280,3 +280,57 @@ def test_incomplete_control_binds_private_log_without_restarting_or_running_cand
         "log_sha256": hashlib.sha256((out / "control.log").read_bytes()).hexdigest(),
         "returncode": 1,
     }
+
+
+def test_windows_runtime_root_survives_without_copying_parent_state(tmp_path, monkeypatch):
+    from bench import fixed_host as host
+
+    substitute(monkeypatch, paired())
+    invoke = host.execute
+    system = r"C:\Windows"
+    monkeypatch.setenv("SYSTEMROOT", system)
+    monkeypatch.setenv("PYTHONHASHSEED", "0")
+    monkeypatch.setenv("EXCHANGE_SECRET", "private")
+    monkeypatch.setenv("USERPROFILE", "private")
+    calls = []
+
+    def check_runtime(cmd, cwd, env, log):
+        assert env.get("SYSTEMROOT") == system
+        assert "PYTHONHASHSEED" not in env
+        assert "USERPROFILE" not in env
+        calls.append(log.name)
+        invoke(cmd, cwd, env, log)
+
+    monkeypatch.setattr(host, "execute", check_runtime)
+    host.run(tmp_path / "out", CANDIDATE)
+    assert len(calls) == 6
+
+
+def test_startup_error_before_log_preserves_original_failure(tmp_path, monkeypatch):
+    from bench import fixed_host as host
+
+    substitute(monkeypatch, paired())
+    out = tmp_path / "out"
+    failure = subprocess.CalledProcessError(1, ["private-command"])
+    attempts = []
+
+    def fail_before_logging(cmd, cwd, env, log):
+        attempts.append(log.name)
+        raise failure
+
+    monkeypatch.setattr(host, "execute", fail_before_logging)
+    with pytest.raises(subprocess.CalledProcessError) as raised:
+        host.run(out, CANDIDATE)
+    assert raised.value is failure
+    assert attempts == ["control-uv.log"]
+    assert [p.name for p in out.iterdir()] == ["failure.json"]
+    raw = (out / "failure.json").read_text()
+    assert "private-command" not in raw and str(tmp_path) not in raw
+    assert json.loads(raw) == {
+        "format": "krellbot.ns20-incomplete.v1",
+        "control": host.CONTROL,
+        "candidate": CANDIDATE,
+        "log": "control-uv.log",
+        "log_sha256": None,
+        "returncode": 1,
+    }
