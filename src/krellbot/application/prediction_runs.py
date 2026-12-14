@@ -156,8 +156,10 @@ class PredictionRuns:
                 if run:
                     self._recover(db, run, _ledger(store, run), owner)
                 if action == "arm":
-                    if run is None:
-                        require_current_forecast(config, self.now())
+                    creating = run is None
+                    if creating:
+                        declared_ms = self.now()
+                        require_current_forecast(config, declared_ms)
                         run = {
                             **config,
                             "pack": pack,
@@ -169,7 +171,12 @@ class PredictionRuns:
                     # Persist identity first. Funding is idempotent on the same allocation.
                     with live_gate.entry_commit(self.home, freeze.generation):
                         (self.home / "run" / "prediction-runs.enabled").touch(exist_ok=True)
-                        self._save(db, run)
+                        from krellbot.application.forecasts import declare_arm
+
+                        with store.transaction() as tx:
+                            self._save(tx, run)
+                            if creating:
+                                declare_arm(tx, run, declared_ms)
                         _ledger(store, run).fund(owner, Decimal(run["capital"]))
                 elif run is None:
                     raise ValueError("Unknown prediction run.")
