@@ -16,3 +16,7 @@ These runs used disposable homes and fixture data, not venue calls, fixed-host m
 | C-11 #1014 | `8f481286b88a7edf97f3dd7ab4370d501868f047` | `pytest -p no:cacheprovider -q tests/test_competitive_trial.py tests/test_comprehension_study.py` | 25 passed |
 
 Python commands ran inside offline audit wrappers after frozen dependency setup (3.13.5 for F/P/X; 3.12.16 for D and C). Test counts may overlap across branches. Synthetic latency is not provider evidence; none of this qualifies either venue for 1.0.
+
+## Canonical X-07e synthetic dry run
+
+At [#1123](https://github.com/d4rkpr10r-Labs/krellbot/pull/1123) head `d35af302d92e7067e38212d6db58dc69ade3ff27`, the offline `python -m bench.walk_forward <new-output>` run passed all six pinned digests. Both populations ran 4,096 trials and recorded 41,024 fills each, with 16 out-of-sample windows. Report SHA-256 `65f70c96a8886c08fedf4cb109e5600f171dd4255294bbd12927e3df745ccf80`. This is synthetic shared-host evidence, not fixed-host qualification.

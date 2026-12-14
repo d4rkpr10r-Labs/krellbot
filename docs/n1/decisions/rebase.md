@@ -101,7 +101,7 @@ Current head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`. 5 downstream PRs.
 
 ## 1075
 
-A remains the working default. B would require a fresh authorization and rebase.
+B is the local development default. Confirm the writer and named test scope before publishing B, then refresh the dependency chain.
 
 Current head `497dc94898e9e2f6ce643ffe1cf5a50435d1e8b4`. 5 downstream PRs.
 

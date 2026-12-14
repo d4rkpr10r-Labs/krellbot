@@ -1,35 +1,82 @@
-diff --git a/src/krellbot/application/live_gate.py b/src/krellbot/application/live_gate.py
---- a/src/krellbot/application/live_gate.py
-+++ b/src/krellbot/application/live_gate.py
-@@ -584,11 +584,16 @@
-     return KillState(True, clean_reason, clean_now)
-
-
--def release_kill(home: Path) -> KillState:
--    """Remove the kill switch file if present and return the released state."""
-+def release_kill(home: Path, *, reviewed_generation: int | None = None) -> KillState:
-+    """Release the reviewed freeze while holding the same lock as its writers."""
-     path = kill_path(home)
-     with _freeze_lock(home):
--        if freeze_state(home).engaged:
-+        state = freeze_state(home)
-+        if reviewed_generation is not None and (
-+            not state.engaged or not state.generation or state.generation != reviewed_generation
-+        ):
-+            raise EntryFrozen("freeze_generation_changed")
-+        if state.engaged:
-             path.parent.mkdir(parents=True, exist_ok=True)
-             _advance(home, engaged=False)
-             path.unlink(missing_ok=True)
+diff --git a/frontend/src/features/operations/OperationsView.tsx b/frontend/src/features/operations/OperationsView.tsx
+index f8c53bb..7965b37 100644
+--- a/frontend/src/features/operations/OperationsView.tsx
++++ b/frontend/src/features/operations/OperationsView.tsx
+@@ -410,6 +410,7 @@ export function OperationsView({
+ 
+   // A scheduler or another tab can change the gate between Operations polls.
+   // Refresh the reason and age too, even if a freeze was released and re-engaged.
++  const paperRelease = view?.live.release_policy === "paper_only";
+   const generation = freeze?.state?.generation;
+   const freezeCurrent = !freeze || (
+     !freeze.stale && typeof generation === "number" && generation === viewFreezeGeneration &&
+@@ -550,8 +551,9 @@ export function OperationsView({
+     setKillPending(true);
+     setKillFeedback(null);
+     try {
+-      if (action === "release" && freeze && (
+-        !freezeCurrent || !(await samePaperFreeze(freeze)) || reviewedGeneration.current !== generation
++      if (action === "release" && (
++        (paperRelease && (!freeze || typeof generation !== "number" || !Number.isSafeInteger(generation) || generation <= 0)) ||
++        (freeze && (!freezeCurrent || !(await samePaperFreeze(freeze)) || reviewedGeneration.current !== generation))
+       )) {
+         setKillFeedback("No command sent. Review the current freeze before releasing it.");
+         await refresh();
+@@ -559,7 +561,7 @@ export function OperationsView({
+       }
+       const result = action === "engage"
+         ? await client.engageKill(reason.trim())
+-        : await client.releaseKill();
++        : paperRelease ? await client.releaseKill(generation ?? undefined) : await client.releaseKill();
+       if (result?.ok === true) {
+         if (action === "engage") {
+           setKillReason((current) => current === reason ? "" : current);
+@@ -582,7 +584,7 @@ export function OperationsView({
+       killInFlight.current = false;
+       setKillPending(false);
+     }
+-  }, [client, freeze, freezeCurrent, generation, killReason, refresh, refreshFreeze]);
++  }, [client, freeze, freezeCurrent, generation, killReason, paperRelease, refresh, refreshFreeze]);
+ 
+   const handleAck = useCallback(
+     async (alertId: string): Promise<void> => {
+diff --git a/frontend/src/features/operations/client.ts b/frontend/src/features/operations/client.ts
+index b2d2e47..4dcd0c9 100644
+--- a/frontend/src/features/operations/client.ts
++++ b/frontend/src/features/operations/client.ts
+@@ -198,7 +198,7 @@ export type OperationsClient = {
+   pauseEntries(venue: string, pair: string): Promise<CommandResult>;
+   resumeEntries(venue: string, pair: string): Promise<CommandResult>;
+   engageKill(reason: string): Promise<CommandResult>;
+-  releaseKill(): Promise<CommandResult>;
++  releaseKill(reviewedGeneration?: number): Promise<CommandResult>;
+   ackAlert(alertId: string): Promise<CommandResult>;
+   listDeploymentRecords?(): Promise<DeploymentRecordRow[]>;
+   getDeploymentRecord?(deploymentId: string): Promise<DeploymentRecordRow>;
+@@ -824,8 +824,10 @@ export function createHttpClient(): OperationsClient {
+     engageKill(reason): Promise<CommandResult> {
+       return postCommand("operations.kill", { reason });
+     },
+-    releaseKill(): Promise<CommandResult> {
+-      return postCommand("operations.release_kill", {});
++    releaseKill(reviewedGeneration): Promise<CommandResult> {
++      return postCommand("operations.release_kill", reviewedGeneration === undefined
++        ? {}
++        : { reviewed_generation: reviewedGeneration });
+     },
+     ackAlert(alertId): Promise<CommandResult> {
+       return postCommand("alerts.ack", { alert_id: alertId });
 diff --git a/src/krellbot/api/app.py b/src/krellbot/api/app.py
+index fe9f012..8cc4c2e 100644
 --- a/src/krellbot/api/app.py
 +++ b/src/krellbot/api/app.py
-@@ -2064,8 +2064,21 @@
+@@ -2064,8 +2064,25 @@ def create_app(
                  status_code=200,
              )
          if command == "operations.release_kill":
-+            generation = inner.get("reviewed_generation")
-+            if (release_policy.paper_only_release_active() or "reviewed_generation" in inner) and (
++            paper_release = release_policy.paper_only_release_active()
++            generation = inner.get("reviewed_generation") if paper_release else None
++            if paper_release and (
 +                type(generation) is not int or not 1 <= generation <= 2**53 - 1
 +            ):
 +                return JSONResponse(
@@ -43,169 +90,112 @@ diff --git a/src/krellbot/api/app.py b/src/krellbot/api/app.py
 +                )
              try:
 -                state = live_gate.release_kill(s.home)
-+                state = live_gate.release_kill(s.home, reviewed_generation=generation)
++                if paper_release:
++                    state = live_gate.release_kill(s.home, reviewed_generation=generation)
++                else:
++                    state = live_gate.release_kill(s.home)
              except live_gate.EntryFrozen as exc:
                  return JSONResponse(
                      {
-diff --git a/frontend/src/features/operations/client.ts b/frontend/src/features/operations/client.ts
---- a/frontend/src/features/operations/client.ts
-+++ b/frontend/src/features/operations/client.ts
-@@ -198,7 +198,7 @@
-   pauseEntries(venue: string, pair: string): Promise<CommandResult>;
-   resumeEntries(venue: string, pair: string): Promise<CommandResult>;
-   engageKill(reason: string): Promise<CommandResult>;
--  releaseKill(): Promise<CommandResult>;
-+  releaseKill(reviewedGeneration?: number): Promise<CommandResult>;
-   ackAlert(alertId: string): Promise<CommandResult>;
-   listDeploymentRecords?(): Promise<DeploymentRecordRow[]>;
-   getDeploymentRecord?(deploymentId: string): Promise<DeploymentRecordRow>;
-@@ -824,8 +824,10 @@
-     engageKill(reason): Promise<CommandResult> {
-       return postCommand("operations.kill", { reason });
-     },
--    releaseKill(): Promise<CommandResult> {
--      return postCommand("operations.release_kill", {});
-+    releaseKill(reviewedGeneration): Promise<CommandResult> {
-+      return postCommand("operations.release_kill", reviewedGeneration === undefined
-+        ? {}
-+        : { reviewed_generation: reviewedGeneration });
-     },
-     ackAlert(alertId): Promise<CommandResult> {
-       return postCommand("alerts.ack", { alert_id: alertId });
-diff --git a/frontend/src/features/operations/OperationsView.tsx b/frontend/src/features/operations/OperationsView.tsx
---- a/frontend/src/features/operations/OperationsView.tsx
-+++ b/frontend/src/features/operations/OperationsView.tsx
-@@ -559,7 +559,7 @@
-       }
-       const result = action === "engage"
-         ? await client.engageKill(reason.trim())
--        : await client.releaseKill();
-+        : await client.releaseKill(generation ?? undefined);
-       if (result?.ok === true) {
-         if (action === "engage") {
-           setKillReason((current) => current === reason ? "" : current);
-diff --git a/tests/test_m3_gui_operations_api.py b/tests/test_m3_gui_operations_api.py
---- a/tests/test_m3_gui_operations_api.py
-+++ b/tests/test_m3_gui_operations_api.py
-@@ -566,14 +566,62 @@
-     assert kill_file.exists(), kill_file
-     assert _config_bytes(home) == cfg_before, "config must not change on kill"
-
--    # Now release.
--    body = {"schema_version": "1", "command": "operations.release_kill", "payload": {}}
-+    # Now release the reviewed generation.
-+    generation = json.loads(kill_file.with_name("entry-freeze.json").read_bytes())["generation"]
-+    body = {
-+        "schema_version": "1",
-+        "command": "operations.release_kill",
-+        "payload": {"reviewed_generation": generation},
-+    }
-     s, _h, payload, _c = _post_command(app, csrf, session, body)
-     assert s == 200, (s, payload)
-     decoded = json.loads(payload)
-     assert decoded["code"] == "kill_switch_released", decoded
-     assert decoded["ok"] is True, decoded
-     assert not kill_file.exists(), kill_file
+diff --git a/src/krellbot/application/live_gate.py b/src/krellbot/application/live_gate.py
+index abe15c1..64402d0 100644
+--- a/src/krellbot/application/live_gate.py
++++ b/src/krellbot/application/live_gate.py
+@@ -584,10 +584,18 @@ def _engage_locked(home: Path, clean_reason: str, clean_now: int) -> KillState:
+     return KillState(True, clean_reason, clean_now)
+ 
+ 
+-def release_kill(home: Path) -> KillState:
+-    """Remove the kill switch file if present and return the released state."""
++def release_kill(home: Path, *, reviewed_generation: int | None = None) -> KillState:
++    """Release the reviewed freeze while holding the same lock as its writers."""
+     path = kill_path(home)
+     with _freeze_lock(home):
++        if reviewed_generation is not None:
++            record = _generation(home)
++            if (
++                type(reviewed_generation) is not int
++                or not record.engaged
++                or record.generation != reviewed_generation
++            ):
++                raise EntryFrozen("freeze_generation_changed")
+         if freeze_state(home).engaged:
+             path.parent.mkdir(parents=True, exist_ok=True)
+             _advance(home, engaged=False)
+diff --git a/tests/test_reviewed_freeze_release.py b/tests/test_reviewed_freeze_release.py
+new file mode 100644
+index 0000000..5aac3f6
+--- /dev/null
++++ b/tests/test_reviewed_freeze_release.py
+@@ -0,0 +1,71 @@
++"""Paper release requests are bound to the durable reviewed freeze generation."""
++
++import json
++
++import pytest
++from test_m3_gui_operations_api import _bootstrap, _build_app, _post_command
++
++from krellbot import release_policy
++from krellbot.application import live_gate
 +
 +
-+def test_workspace_release_refuses_when_reviewed_freeze_was_replaced(home: Path) -> None:
-+    from krellbot.application import live_gate
-+
-+    token = _bootstrap_token(home)
-+    app = _build_app(home, bootstrap_token=token)
++@pytest.fixture
++def release(tmp_path, monkeypatch):
++    monkeypatch.delenv("KRELLBOT_ENABLE_LIVE", raising=False)
++    token = "reviewed-freeze-test"
++    app = _build_app(tmp_path, bootstrap_token=token)
 +    csrf, session = _bootstrap(app, token)
-+    live_gate.engage_kill(home, reason="same reason", now=100)
-+    reviewed = live_gate.freeze_state(home).generation
-+    assert reviewed == 1
-+    # A second writer replaces the freeze after the first tab's final read.
-+    live_gate.release_kill(home)
-+    live_gate.engage_kill(home, reason="same reason", now=101)
-+    assert live_gate.freeze_state(home).generation == 3
-+    kill_file = live_gate.kill_path(home)
-+    generation_file = kill_file.with_name("entry-freeze.json")
-+    unchanged = (kill_file.read_bytes(), generation_file.read_bytes())
 +
-+    for args, code in (
-+        ({"reviewed_generation": reviewed}, "freeze_generation_changed"),
++    def post(payload):
++        status, _, body, _ = _post_command(
++            app,
++            csrf,
++            session,
++            {"schema_version": "1", "command": "operations.release_kill", "payload": payload},
++        )
++        assert status == 200
++        return json.loads(body)
++
++    return post
++
++
++def test_delayed_paper_release_preserves_newer_freeze_with_same_reason(tmp_path, monkeypatch, release):
++    monkeypatch.setattr(release_policy, "PAPER_ONLY_RELEASE", True)
++    live_gate.engage_kill(tmp_path, reason="same reason", now=1)
++    assert release({"reviewed_generation": 1})["ok"] is True
++    live_gate.engage_kill(tmp_path, reason="same reason", now=2)
++    assert live_gate.freeze_state(tmp_path).generation == 3
++    files = [live_gate.kill_path(tmp_path), live_gate._generation_path(tmp_path)]
++    before = [path.read_bytes() for path in files]
++    for payload, code in (
++        ({"reviewed_generation": 1}, "freeze_generation_changed"),
 +        ({}, "freeze_generation_required"),
 +        ({"reviewed_generation": True}, "freeze_generation_required"),
 +    ):
-+        command = {"schema_version": "1", "command": "operations.release_kill", "payload": args}
-+        status, _headers, payload, _cookies = _post_command(app, csrf, session, command)
-+        assert status == 200, payload
-+        refusal = json.loads(payload)
-+        assert refusal["code"] == code
-+        assert refusal["ok"] is False
-+        assert refusal["effect"] == "refused"
-+        assert (kill_file.read_bytes(), generation_file.read_bytes()) == unchanged
++        result = release(payload)
++        assert result["ok"] is False
++        assert result["code"] == code
++        assert [path.read_bytes() for path in files] == before
++    assert release({"reviewed_generation": 3})["ok"] is True
++    assert not live_gate.freeze_state(tmp_path).engaged
++    assert not files[0].exists()
 +
-+    release = {
-+        "schema_version": "1",
-+        "command": "operations.release_kill",
-+        "payload": {"reviewed_generation": 3},
-+    }
-+    status, _headers, payload, _cookies = _post_command(app, csrf, session, release)
-+    assert status == 200, payload
-+    assert json.loads(payload)["ok"] is True
-+    assert not kill_file.exists()
-+    assert live_gate.freeze_state(home) == live_gate.FreezeState(4, False)
-
-
- def test_operations_kill_empty_reason_is_bad_input(home: Path, monkeypatch) -> None:
-diff --git a/tests/test_m3_gui_session_recovery.py b/tests/test_m3_gui_session_recovery.py
---- a/tests/test_m3_gui_session_recovery.py
-+++ b/tests/test_m3_gui_session_recovery.py
-@@ -272,7 +272,11 @@
-     assert result["code"] == "kill_switch_engaged", result
-
-     # Clean up so the kill file does not leak into other assertions.
--    release = {"schema_version": "1", "command": "operations.release_kill", "payload": {}}
-+    release = {
-+        "schema_version": "1",
-+        "command": "operations.release_kill",
-+        "payload": {"reviewed_generation": 1},
-+    }
-     s, _h4, payload4, _c4 = _post_json(
-         app,
-         "/api/v1/commands",
-@@ -284,6 +288,7 @@
-         ],
-     )
-     assert s == 200, (s, payload4)
-+    assert json.loads(payload4)["ok"] is True
-
-
- # ---------------------------------------------------------------------------
-diff --git a/frontend/src/features/operations/FreezeReview.test.tsx b/frontend/src/features/operations/FreezeReview.test.tsx
---- a/frontend/src/features/operations/FreezeReview.test.tsx
-+++ b/frontend/src/features/operations/FreezeReview.test.tsx
-@@ -55,6 +55,7 @@
- it("allows a release when the same freeze is still visible", async () => {
-   const client = await attemptRelease({ engaged: true, generation: 1 });
-   await waitFor(() => expect(client.releaseKill).toHaveBeenCalledTimes(1));
-+  expect(client.releaseKill).toHaveBeenCalledWith(1);
- });
-
- it("withholds the old reason and release until the newer freeze has its own Operations view", async () => {
-diff --git a/frontend/src/features/operations/client.test.ts b/frontend/src/features/operations/client.test.ts
---- a/frontend/src/features/operations/client.test.ts
-+++ b/frontend/src/features/operations/client.test.ts
-@@ -98,6 +98,18 @@
-     const body = JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body)) as Record<string, unknown>;
-     expect(body.command).toBe("operations.release_kill");
-     expect(body.payload).toEqual({});
-+  });
 +
-+  it("releaseKill sends the exact reviewed freeze generation", async () => {
-+    const fetchMock = vi.fn().mockResolvedValue(
-+      jsonResponse({ schema_version: "1", code: "freeze_generation_changed", ok: false }),
-+    );
-+    vi.stubGlobal("fetch", fetchMock);
-+    const result = await createHttpClient().releaseKill(3);
-+    const body = JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body)) as Record<string, unknown>;
-+    expect(body.command).toBe("operations.release_kill");
-+    expect(body.payload).toEqual({ reviewed_generation: 3 });
-+    expect(result.code).toBe("freeze_generation_changed");
-   });
-
-   it("ackAlert posts alerts.ack with alert_id payload", async () => {
++@pytest.mark.parametrize("payload", [{}, {"reviewed_generation": 99}, {"reviewed_generation": None}])
++def test_live_enabled_build_ignores_paper_generation_field(tmp_path, monkeypatch, release, payload):
++    monkeypatch.setattr(release_policy, "PAPER_ONLY_RELEASE", False)
++    live_gate.engage_kill(tmp_path, reason="fixture", now=1)
++    assert release(payload)["code"] == "kill_switch_released"
++    assert not live_gate.freeze_state(tmp_path).engaged
++
++
++def test_guarded_release_refuses_legacy_only_freeze_but_default_writer_can_release(tmp_path):
++    path = live_gate.kill_path(tmp_path)
++    path.parent.mkdir(parents=True)
++    path.write_text(json.dumps({"engaged": True, "reason": "legacy", "engaged_at": 1}))
++    before = path.read_bytes()
++    with pytest.raises(live_gate.EntryFrozen, match="freeze_generation_changed"):
++        live_gate.release_kill(tmp_path, reviewed_generation=0)
++    assert path.read_bytes() == before
++    assert not live_gate.release_kill(tmp_path).engaged
++    assert not path.exists()
