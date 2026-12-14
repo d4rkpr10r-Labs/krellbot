@@ -159,6 +159,13 @@ entry freeze remains available in its own temporary ledger.
 
 ## Compare paper checks with replay
 
+Under **Replay this pack**, run an exact replay or a variant. Select
+**Why different?** to open the earliest difference. Check the market, time,
+pack hash and decision on both sides. A changed pack counts as unmatched
+even if the trade looks identical. Choose any **Replay index** and use
+**Rerun decision** to inspect that check and the simulated balance then.
+Changing inputs clears the old comparison.
+
 Send the saved pack and recording to the authenticated replay endpoint again
 with the replay's `recording_sha256` and
 `"comparison":{"scenario_sha256":"<scenario digest>"}`. The workstation
