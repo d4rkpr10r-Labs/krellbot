@@ -118,3 +118,24 @@ It identifies inputs for a separate reproduction. Compare the saved pack,
 effective pack, recording and scenario first. Compare decisions and cash
 only after matching those inputs. A matching final balance alone says
 nothing about the order of decisions.
+
+## Check a recording before relying on a replay
+
+If you have earlier evidence, paste its **Recording SHA-256** into
+**Expected recording SHA-256** before replay. The authenticated API accepts
+the same optional value as `recording_sha256` beside `recording` and
+`strategy`. A mismatch refuses the replay. With no independent digest,
+structural checks cannot prove that the observations are original.
+
+Polymarket captures keep the condition ID and both outcome token IDs with
+each market and book. A changed token, mixed event or inconsistent market
+stops replay. Older files missing those IDs cannot establish which
+token supplied each ladder. Keep the original for inspection and capture
+fresh observations for new simulations. Only locally captured recordings
+can be exported from the recording panel.
+
+Capture times must strictly increase. A forecast already expired at the
+first observation is refused. If it expires during replay, an earlier
+pending decision cannot fill. A repeated, absent or empty later book cannot
+supply fills. Check the decision list for the reason. Local replay under an
+entry freeze remains available in its own temporary ledger.

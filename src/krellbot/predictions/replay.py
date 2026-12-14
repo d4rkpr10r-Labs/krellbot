@@ -48,7 +48,11 @@ def capture(home, provider, market_id, transport=None):
         transport = FixtureTransport(home, provider)
     client = _provider(provider, transport or PublicPredictionTransport(provider))
     try:
-        market = client.get_paper_market(market_id)
+        instrument = None
+        if provider == "polymarket":
+            market, instrument = client.get_recording_market(market_id)
+        else:
+            market = client.get_paper_market(market_id)
         if market.id != EventContractId(provider, PRODUCTION, market_id):
             raise ValueError
         fees, book = None, None
@@ -60,13 +64,22 @@ def capture(home, provider, market_id, transport=None):
                 fees = {"rate": format(schedule.rate, "f")}
             elif not isinstance(schedule, FeeUnavailable):
                 raise ValueError
-            rows = client.get_book(market_id)
+            if instrument is not None:
+                rows, native = client.get_recording_book(market_id)
+                if native != instrument:
+                    raise ValueError("token_mapping_changed")
+            else:
+                rows = client.get_book(market_id)
             if rows["provider"] != provider or rows["market_id"] != market_id:
                 raise ValueError
             book = {s: rows[s][:LEVELS] for s in SIDES}
             book["observed_at_ms"] = rows["observed_at_ms"]
         now = transport.oldest_receipt_ms if offline else time.time_ns() // 1_000_000
         frame = {"captured_at_ms": now, "market": _clean(market.to_dict()), "fees": fees, "book": book}
+        if instrument is not None:
+            frame["instrument"] = instrument
+            if book is not None:
+                book["instrument"] = native
         return {
             "format": FORMAT,
             "provider": provider,
@@ -97,7 +110,11 @@ def _book(raw, provider):
 
     def levels(side):
         rows = raw[side]
-        if not isinstance(rows, list) or len(rows) > LEVELS:
+        if (
+            not isinstance(rows, list)
+            or len(rows) > LEVELS
+            or any(not isinstance(row, dict) or set(row) != {"price", "quantity"} for row in rows)
+        ):
             raise ValueError("Invalid recorded depth.")
         return [(_number("price", row["price"]), _number("quantity", row["quantity"])) for row in rows]
 
@@ -116,13 +133,23 @@ def _book(raw, provider):
 
 
 def _frame(raw, identity):
-    if not isinstance(raw, dict) or set(raw) != {"captured_at_ms", "market", "book", "fees"}:
+    fields = {"captured_at_ms", "market", "book", "fees"}
+    if identity.provider == "polymarket":
+        fields.add("instrument")
+    if not isinstance(raw, dict) or set(raw) != fields:
         raise ValueError("Invalid observation fields.")
     at = _integer(raw["captured_at_ms"])
     market = EventContractMarket.from_dict(raw["market"])
-    if market.id != identity or market.observed_at_ms > at:
+    if market.id != identity or raw["market"]["id"] != identity.to_dict() or market.observed_at_ms > at:
         raise ValueError("Market identity or observation time does not match the recording.")
-    book = _book(raw["book"], identity.provider) if raw["book"] is not None else None
+    depth = raw["book"]
+    if identity.provider == "polymarket" and depth is not None:
+        if not isinstance(depth, dict):
+            raise ValueError("Incomplete recorded book.")
+        depth = depth.copy()
+        if depth.pop("instrument", None) != raw["instrument"]:
+            raise ValueError("Polymarket condition or outcome token mismatch.")
+    book = _book(depth, identity.provider) if depth is not None else None
     if book is not None and book["observed_at_ms"] > at:
         raise ValueError("Book is dated after the observation.")
     fees = None
@@ -244,7 +271,19 @@ def _strategy(strategy, identity):
     return config, _digest(config), {}
 
 
-def replay(recording: dict, strategy: dict) -> dict:
+def _check_tokens(rows, market_id):
+    from krellbot.predictions.polymarket import valid_recorded_identity
+
+    first = rows[0].get("instrument") if isinstance(rows[0], dict) else None
+    if first is None:
+        raise ValueError("Polymarket token identity unavailable. Capture a new recording.")
+    if not valid_recorded_identity(first, market_id) or any(
+        not isinstance(row, dict) or row.get("instrument") != first for row in rows
+    ):
+        raise ValueError("Polymarket condition or outcome token mismatch.")
+
+
+def replay(recording: dict, strategy: dict, *, recording_sha256: str | None = None) -> dict:
     if not isinstance(recording, dict) or set(recording) != {
         "format",
         "provider",
@@ -266,7 +305,19 @@ def replay(recording: dict, strategy: dict) -> dict:
     rows = recording["observations"]
     if not isinstance(rows, list) or not 2 <= len(rows) <= MAX_FRAMES:
         raise ValueError(f"Supply 2 to {MAX_FRAMES} observations.")
+    recorded_digest = _digest(recording)
+    if recording_sha256 is not None and recording_sha256 != recorded_digest:
+        raise ValueError("Recording SHA-256 does not match. Check the selected file.")
+    if provider == "polymarket":
+        _check_tokens(rows, identity.market_ticker)
     frames = [_frame(r, identity) for r in rows]
+    first = frames[0].market
+    if any(
+        (f.market.event_ticker, f.market.series_ticker, f.market.payoff.currency)
+        != (first.event_ticker, first.series_ticker, first.payoff.currency)
+        for f in frames
+    ):
+        raise ValueError("Market identity changed during the recording.")
     stamps = [f.at_ms for f in frames]
     if any(b <= a for a, b in itertools.pairwise(stamps)):
         raise ValueError("Order observations by strictly increasing capture time.")
@@ -294,7 +345,7 @@ def replay(recording: dict, strategy: dict) -> dict:
         "source": recording["source"],
         "provider": provider,
         "market_id": identity.market_ticker,
-        "sha256": _digest(recording),
+        "sha256": recorded_digest,
         "strategy_sha256": revision,
         "pack_sha256": armed["pack_revision"],
         "fee_model": FEE_MODEL_VERSION if provider == "kalshi" else "polymarket-usdc-taker-v1",
@@ -303,7 +354,10 @@ def replay(recording: dict, strategy: dict) -> dict:
         "first_ms": stamps[0],
         "last_ms": stamps[-1],
         "gaps_over_60s": sum(b - a > MAX_AGE_MS for a, b in itertools.pairwise(stamps)),
-        "pending_at_end": bool(result.get("signal")),
+        "pending_at_end": bool(result.get("signal"))
+        and current.market.lifecycle == "open"
+        and current.at_ms < result["expires_at_ms"]
+        and current.at_ms - result["signal"]["created_ms"] <= MAX_AGE_MS,
         "events": events,
         "account": result["account"],
     }

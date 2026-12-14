@@ -31,6 +31,10 @@ _PUBLIC_MESSAGES = (
     "Invalid recording or replay strategy.",
     "The strategy pack does not match its saved revision.",
     "The recording does not match the strategy pack market.",
+    "Polymarket token identity unavailable. Capture a new recording.",
+    "Polymarket condition or outcome token mismatch.",
+    "Market identity changed during the recording.",
+    "Recording SHA-256 does not match. Check the selected file.",
     "Unknown paper action.",
     "New entries are frozen. Check Operations before starting or resuming a run.",
     "Paper commands require public provider data.",
@@ -180,10 +184,12 @@ def register(app: FastAPI) -> None:
         body = await _payload(request, MAX_BYTES)
         if isinstance(body, JSONResponse):
             return body
-        if set(body) != {"recording", "strategy"}:
+        if set(body) - {"recording_sha256"} != {"recording", "strategy"} or not isinstance(
+            body.get("recording_sha256", ""), str
+        ):
             return _error(PredictionReadError(400, "invalid_replay", "Supply a recording and strategy."))
         try:
-            result = await run_in_threadpool(replay, body["recording"], body["strategy"])
+            result = await run_in_threadpool(replay, **body)
         except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError) as exc:
             return _error(PredictionReadError(400, "invalid_replay", str(exc)))
         return JSONResponse(result, headers=_NO_STORE)
