@@ -21,7 +21,15 @@ function amount(value: unknown, unit?: string): string {
   return formatPrice(text) === null ? "unknown" : text + " " + (unit ?? "(unit unknown)");
 }
 
-export function BarAndFills({ receipt, stamp, input, legs, loading, preciseStop }: Props): JSX.Element {
+export function BarAndFills(props: Props): JSX.Element {
+  return (
+    <DisclosureSection bare mountOnFirstOpen title="Inspect bar and fills" className="kbot-research__inspect">
+      <Inspection {...props} />
+    </DisclosureSection>
+  );
+}
+
+function Inspection({ receipt, stamp, input, legs, loading, preciseStop }: Props): JSX.Element {
   const { pair, venue } = receipt;
   // A compact symbol with an unrecognized suffix does not prove a unit.
   const market = typeof pair === "string" && /[-/_]|(?:USDT|USDC|USD)$/.test(pair)
@@ -33,7 +41,7 @@ export function BarAndFills({ receipt, stamp, input, legs, loading, preciseStop 
   const candle = input?.ts_ms === undefined || input.ts_ms === stamp ? input : undefined;
 
   return (
-    <DisclosureSection bare title="Inspect bar and fills" className="kbot-research__inspect">
+    <>
       <dl>
         <dt>Bar start (UTC)</dt>
         <dd>{iso ? <time dateTime={iso}>{iso}</time> : "unknown"}</dd>
@@ -54,6 +62,6 @@ export function BarAndFills({ receipt, stamp, input, legs, loading, preciseStop 
           <dt>Fee</dt><dd>{amount(leg.fee, quote)}</dd>
         </dl>
       ))}
-    </DisclosureSection>
+    </>
   );
 }

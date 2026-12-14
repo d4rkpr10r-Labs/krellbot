@@ -37,7 +37,8 @@ The panel also shows the full stop when the summary rounds it.
 Compare the candle open with each execution price independently. No price
 is inferred from another. An unreadable value or ambiguous unit stays
 unknown. Missing fills remain distinct from a bar with no fills.
-Selecting a different bar closes the panel.
+The panel formats these exact values when you first open it. You can
+select and copy the text. Selecting a different bar closes the panel.
 
 ## CLI
 

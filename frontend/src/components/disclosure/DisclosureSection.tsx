@@ -15,6 +15,8 @@ export type DisclosureSectionProps = {
   badge?: string;
   badgeTone?: "default" | "caution" | "advanced";
   defaultOpen?: boolean;
+  /** Defer the body contents until first opened, then retain them on collapse. */
+  mountOnFirstOpen?: boolean;
   /** Persist open/closed across reloads in localStorage. */
   storageKey?: string;
   /** Keep open and show a caution badge when true (validation/errors). */
@@ -61,6 +63,7 @@ export function DisclosureSection({
   badge,
   badgeTone = "default",
   defaultOpen = false,
+  mountOnFirstOpen = false,
   storageKey,
   forceOpen = false,
   bare = false,
@@ -70,9 +73,11 @@ export function DisclosureSection({
 }: DisclosureSectionProps): JSX.Element {
   const reactId = useId();
   const bodyId = `${reactId}-body`;
-  const [open, setOpen] = useState(() => {
-    const stored = readStoredOpen(storageKey);
-    return stored ?? defaultOpen;
+  // null means the body has never been mounted. A later collapse stores
+  // false so mounted children keep their state and DOM identity.
+  const [open, setOpen] = useState<boolean | null>(() => {
+    const initial = readStoredOpen(storageKey) ?? defaultOpen;
+    return mountOnFirstOpen && !initial ? null : initial;
   });
 
   useEffect(() => {
@@ -81,7 +86,7 @@ export function DisclosureSection({
     }
   }, [forceOpen, open]);
 
-  const effectiveOpen = forceOpen || open;
+  const effectiveOpen = forceOpen || open === true;
   const effectiveBadge =
     forceOpen && !badge ? "Needs attention" : badge;
   const effectiveTone =
@@ -147,7 +152,7 @@ export function DisclosureSection({
         hidden={!effectiveOpen}
         data-testid={testId ? `${testId}-body` : undefined}
       >
-        {children}
+        {open !== null || effectiveOpen ? children : null}
       </div>
     </section>
   );
