@@ -1438,7 +1438,9 @@ function usePositionAge(client: PaperClient, status: PaperStatus | null): Positi
   const packId = paper ? status.pack_id : undefined;
   const key = venue && pair ? `${venue}\0${pair}\0${packId ?? ""}` : "";
   const [read, setRead] = useState<PositionAgeRead | null>(null);
-  useEffect(() => {
+  // Start the async read before the confirmed heading paints. This also
+  // retires the previous request before the new market becomes visible.
+  useLayoutEffect(() => {
     const fetchAge = client.getPositionAge;
     if (!venue || !pair || typeof fetchAge !== "function") {
       setRead(null);

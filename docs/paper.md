@@ -174,6 +174,11 @@ milestone](milestones/M10.md#owner-gates) checks a signed request with
 
 ## Inspect
 
+In **Run** under Advanced, switching paper runs starts a position-age
+check when the new heading appears. The old age disappears while the
+journal is read. An answer for the previous run cannot replace the new
+one. Age counts closed bars since the buy, so time alone never advances it.
+
 ```
 krellbot status [--venue kraken]
 krellbot journal --tail 10
