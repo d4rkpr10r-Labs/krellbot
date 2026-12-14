@@ -207,6 +207,11 @@ krellbot journal --tail 10
 record has the canonical keys: `ts`, `kind`, `venue`, `pack`, `bar_ts`,
 `detail`.
 
+In **Run** under Advanced, switching to another paper market starts its
+chart request as soon as the confirmed run appears. The chart area shows
+“Reading paper chart…” while it loads. A late response for the previous
+market cannot replace the selected market's simulated P&L or position.
+
 ## Disarm
 
 ```
