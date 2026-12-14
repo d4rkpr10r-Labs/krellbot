@@ -4,6 +4,7 @@ from copy import deepcopy
 
 import pytest
 
+from krellbot.application import joint_paper
 from krellbot.application.btc_events import bind, forecast
 from krellbot.application.cross_market_study import study
 from krellbot.application.forecast_scores import baseline, frame_baseline, score
@@ -12,6 +13,7 @@ from krellbot.predictions.replay import capture
 from tests.test_btc_events import AS_OF, DECISION, NOW, candle, mapping, source, stream
 from tests.test_cross_market_study import case
 from tests.test_forecast_split import event
+from tests.test_joint_pack import example
 from tests.test_polymarket_public_binary_markets import Transport
 
 
@@ -52,6 +54,39 @@ def test_an_opening_postponed_at_the_decision_invalidates_the_study(tmp_path):
     rows.insert(1, change)
     with pytest.raises(ValueError):
         study(tmp_path, [item])
+
+
+@pytest.mark.parametrize("source", ["market", "book"])
+def test_preopening_evidence_after_the_decision_cannot_fill_an_order(tmp_path, source):
+    item = case()
+    later = item["recording"]["observations"][1]
+    later["market"]["open_ts_ms"] = NOW + 500
+    later[source]["observed_at_ms"] = NOW + 400
+    with pytest.raises(ValueError, match="trading window"):
+        study(tmp_path, [item])
+    pack, inputs = example()
+    inputs["recording"] = item["recording"]
+    with pytest.raises(ValueError, match="trading window"):
+        joint_paper.replay(tmp_path, pack, inputs)
+    assert not (tmp_path / "ops.sqlite").exists()
+
+
+@pytest.mark.parametrize(
+    ("condition", "skip"),
+    [("missing", "missing_later_depth"), ("cutoff", "too_late"), ("final", "missing_later_depth")],
+)
+def test_nonexecuting_frames_preserve_skips_and_the_final_outcome(tmp_path, condition, skip):
+    item = case()
+    rows = item["recording"]["observations"]
+    if condition == "missing":
+        rows[1]["book"] = None
+    elif condition == "cutoff":
+        item["mapping"]["cutoff_ms"] = rows[1]["captured_at_ms"]
+    else:
+        rows.pop(1)
+    result = study(tmp_path, [item])["decisions"][0]
+    assert result["target_yes"] == "1"
+    assert all(path == {"skip": skip, "sequence": []} for path in result["executions"].values())
 
 
 @pytest.mark.parametrize("bad", ["preopen", "early_market", "early_book", "closed", "wrong_unit", "combination"])

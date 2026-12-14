@@ -48,8 +48,10 @@ Check the opening time and settlement unit in the original recording.
 Kalshi uses USD and Polymarket uses pUSD. From the selected observation
 through the decision, the market update, any order book and the capture
 must each fall at or after opening and strictly before closing. An
-“open” status cannot override those times. A valid earlier observation
-still allows the study to explain a missed cutoff. See
+“open” status cannot override those times. The first later observation
+used for an order must also meet those conditions. A book captured
+after opening cannot supply a fill if its quote predates opening.
+A valid earlier observation still allows the study to explain a missed cutoff. See
 [ADR 1158](adr/1158-event-observation-eligibility.md).
 
 Keep the original recording format and source, including when depth is

@@ -16,6 +16,12 @@ pUSD for Polymarket. Refuse to bind a BTC study to an ineligible
 observation. Preserve the explicit late decision when a valid earlier
 observation precedes the cutoff.
 
+Apply the same trading window check to the first later open observation
+before handing its depth to the replay engine. The market update and
+quote can each predate opening even when the replay clock is later.
+Keep the existing missing-depth and deadline skips. A terminal result
+can still settle the contract after trading closes.
+
 For forecast evaluation, keep the declaration and withhold the midpoint
 if these checks fail or the contract has closed by declaration time.
 Using a previous quote would conceal the problem in the latest one.
