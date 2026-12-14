@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from pathlib import Path
 
@@ -9,6 +10,7 @@ from krellbot.application.markets import PROVIDERS
 from krellbot.application.observation_store import ObservationStore
 from krellbot.application.watchlist import saved_markets
 from krellbot.domain.event_contract import PRODUCTION, EventContractId
+from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.public_http import PredictionReadError
 from krellbot.predictions.replay import _digest, _frame, capture
 from krellbot.run.lock import TickLock
@@ -22,6 +24,8 @@ def _terms(sample, key):
         raise ValueError("Capture identity mismatch.")
     (raw,) = sample["observations"]
     frame = _frame(raw, EventContractId(provider, PRODUCTION, market_id))
+    if frame.book is not None and frame.at_ms - frame.book["observed_at_ms"] > MAX_AGE_MS:
+        raise ValueError("Stale depth.")
     # Observations, resolutions and status updates do not change contract terms.
     rules = {
         k: v
@@ -106,3 +110,34 @@ def capture_coverage(home):
     keys = [(row["provider"], row["market_id"]) for row in rows]
     heads = ObservationStore(home, read_only=True).heads(keys) if ObservationStore.exists(home) else {}
     return {"items": [{"provider": p, "market_id": m, "latest": heads.get((p, m))} for p, m in keys]}
+
+
+def observation_age(home, store, now_ms):
+    """Snapshot p95 for all watched contracts. No partial-denominator success."""
+    keys = [(row["provider"], row["market_id"]) for row in saved_markets(home)["items"]]
+    ages = []
+    for key, captured, sample in store.latest_samples(keys):
+        if sample is None:
+            continue
+        try:
+            timestamp, _, _ = _terms(sample, key)
+        except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError, RecursionError):
+            continue
+        if timestamp != captured:
+            continue
+        raw = sample["observations"][0]
+        book = raw["book"]
+        if book is None or raw["captured_at_ms"] > now_ms:
+            continue
+        oldest = min(raw["market"]["observed_at_ms"], book["observed_at_ms"])
+        if oldest <= now_ms:
+            ages.append(now_ms - oldest)
+    ages.sort()
+    unknown = len(keys) - len(ages)
+    return {
+        "watched": len(keys),
+        "ages_ms": ages,
+        "unknown": unknown,
+        "p95_ms": ages[math.ceil(0.95 * len(ages)) - 1] if ages and not unknown else None,
+        "shortfall": unknown + sum(age >= 30_000 for age in ages),
+    }
