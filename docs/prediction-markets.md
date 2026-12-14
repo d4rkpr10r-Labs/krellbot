@@ -171,6 +171,25 @@ POST the provider and market_id to `/api/v1/prediction-watchlist/recording` with
 
 Add the returned sequence endpoints and `sha256` to the request to download those exact frames as a v1 recording. Keep the recording digest separately. Two frames are required to replay. While a forecast test is locked, both review and download withhold its contracts, sibling strikes and linked events. This includes earlier links recorded at the split and current links. A digest saved before the lock cannot bypass it. See [ADR 0912](adr/0912-watch-forecast-holdout.md). Public observations can carry redistribution restrictions. See [ADR 0910](adr/0910-watch-recording.md).
 
+## Revisit a saved simulation
+
+When running a recording, select **Keep this replay in local history** to
+save its inputs on this workstation. The copy includes the forecast source.
+Keep sensitive text out of the recording and strategy. Ordinary replay
+without this option leaves no history entry.
+
+Open **Markets → Replay history** and choose the reference shown after saving.
+Entries start closed. Opening one checks the saved bytes, reruns the simulation
+in isolation and compares its evidence. An unavailable or sealed replay cannot
+show a verified result. Matching hashes cannot certify where the data came from.
+
+Expand a decision to inspect the order limit, requested quantity, best ask and
+size on that observation, fill cost, fee, remaining cash and position. Recorded
+size precedes any simulated queue adjustment. The decision that sets a limit
+can use a different book from the later fill. Unknown values are never zero by
+assumption. Files stay in the local home under `event-replays` until removed. Home backups exclude these private copies.
+See [ADR 1125](adr/1125-local-event-replay-history.md).
+
 ## Compare and export replay evidence
 
 Under **Replay this pack**, load a recording and select **Try a variant** to

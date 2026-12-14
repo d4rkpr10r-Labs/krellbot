@@ -20,6 +20,7 @@ type Recording = {
   observations: Observation[];
 };
 type ReplayResult = {
+  reference?: string;
   evidence?: ReplayEvidence;
   source: string; provider: Provider; market_id: string;
   label: string; observation_count: number; first_ms: number; last_ms: number;
@@ -59,6 +60,7 @@ export function PredictionReplay({ provider, market_id, saved }: {
   const [start, setStart] = useState(0);
   const [expected, setExpected] = useState("");
   const [result, setResult] = useState<ReplayResult | null>(null);
+  const [remember, setRemember] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
@@ -74,6 +76,7 @@ export function PredictionReplay({ provider, market_id, saved }: {
     finally { request.current = null; if (!ctl.signal.aborted) setBusy(false); }
   }
   function capture() {
+    setRemember(false);
     void act(async signal => {
       const path = "/api/v1/markets/prediction/" + encodeURIComponent(market_id) +
         "/observation?" + new URLSearchParams({ provider });
@@ -89,6 +92,7 @@ export function PredictionReplay({ provider, market_id, saved }: {
     });
   }
   function load(file: File) {
+    setRemember(false);
     void act(async signal => {
       setPreview(null);
       setResult(null);
@@ -144,6 +148,7 @@ export function PredictionReplay({ provider, market_id, saved }: {
   function run(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
+    setRemember(false);
     const strategy: Record<string, string | number> = {};
     for (const [key, value] of fields) {
       strategy[key] = key.endsWith("_ms") ? new Date(String(value)).getTime() : String(value);
@@ -159,12 +164,13 @@ export function PredictionReplay({ provider, market_id, saved }: {
         ...(execution && {execution: {queue_ahead:execution.ahead, latency_ms:Number(execution.latency)}}),
       });
       setStart(0);
-      const response = await replayRequest(imported ?? JSON.stringify(recording), payload, signal);
+      const response = await replayRequest(imported ?? JSON.stringify(recording), payload, signal, remember);
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
         throw new Error(body?.error?.message ?? "Replay could not run. Check the recording and forecast.");
       }
       const body: ReplayResult = await response.json();
+      if (remember && !/^[a-f0-9]{64}$/.test(body.reference ?? "")) throw new Error("Local save unverified.");
       if (!signal.aborted) setResult(body);
     });
   }
@@ -189,7 +195,7 @@ export function PredictionReplay({ provider, market_id, saved }: {
         onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (file) load(file); }} /></label>
       {imported && <button type="button" disabled={busy} onClick={checkFile}>Preview recording</button>}
       {(recording || large) && <>{!imported && <button type="button" onClick={download} disabled={busy}>Export recording</button>}
-        <button type="button" disabled={busy} onClick={() => { setRecording(null); setResult(null); setImported(null); setPreview(null); setExpected(""); setError(""); }}>Clear recording</button></>}
+        <button type="button" disabled={busy} onClick={() => { setRemember(false); setRecording(null); setResult(null); setImported(null); setPreview(null); setExpected(""); setError(""); }}>Clear recording</button></>}
     </div>
     {busy && <p role="status">Processing observations…</p>}
     {error && <p role="alert">{error}</p>}
@@ -201,7 +207,10 @@ export function PredictionReplay({ provider, market_id, saved }: {
     {large && !preview && <p role="status">{imported.name} · {(imported.size/1024/1024).toFixed(2)} MiB · {result
       ? result.source + " · " + result.provider + " · " + result.market_id
       : "Preview the market, UTC times and coverage before replay. Large files can take several minutes."}</p>}
-    {(count >= 2 || (large && !preview)) && <form className="market-arm" onChange={() => setResult(null)} onSubmit={run}>
+    {(count >= 2 || (large && !preview)) && <form className="market-arm" onChange={e => {
+      setResult(null);
+      if (!(e.target instanceof HTMLInputElement && e.target.dataset.retain)) setRemember(false);
+    }} onSubmit={run}>
       <label>Expected recording SHA-256 (optional)
         <input value={expected} onChange={event => setExpected(event.target.value.trim().toLowerCase())}
           disabled={busy} autoComplete="off" maxLength={64} pattern="[0-9a-f]{64}" />
@@ -238,9 +247,13 @@ export function PredictionReplay({ provider, market_id, saved }: {
             onChange={e => setExecution({...execution, latency:e.target.value})} /></label>
         </>}
       </fieldset>
+      <label className="market-replay-variant"><input type="checkbox" data-retain="yes" checked={remember} onChange={e => setRemember(e.target.checked)} disabled={busy} />
+        Keep this replay in local history</label>
+      <p className="market-note">Saves a private copy of the recording and strategy, including the forecast source, on this workstation.</p>
       <button disabled={busy} type="submit">{variant ? "Replay variant" : "Replay recording"}</button>
     </form>}
     {result && <section className="market-result" aria-label="Replay result"><h3>{result.label}</h3>
+      {result.reference && <p role="status">Saved in Replay history · Replay {result.reference.slice(0,12)}</p>}
       <p>{result.observation_count} observations · {result.gaps_over_60s} gaps over 60 seconds. Fills use up to 50 recorded levels per side. Queue position and depth between observations are unknown.</p>
       <dl className="market-facts market-balance">
         <div><dt>Ending cash</dt><dd>{result.account.cash}</dd></div>

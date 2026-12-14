@@ -17,11 +17,11 @@ export function previewRequest(recording:string|File,signal:AbortSignal){
   });
 }
 
-export function replayRequest(recording: string | File, options: string, signal: AbortSignal) {
+export function replayRequest(recording: string | File, options: string, signal: AbortSignal, remember = false) {
   const large = typeof recording !== "string";
-  return fetch("/api/v1/prediction-replay" + (large ? "/import" : ""), {
+  return fetch("/api/v1/prediction-replay" + (remember ? "/history" : large ? "/import" : ""), {
     method: "POST", signal, credentials: "same-origin", redirect: "error",
-    headers: {"Content-Type":large ? "application/octet-stream" : "application/json", "X-Krellbot-CSRF":getCsrf()},
-    body: large ? slices(recording,options) : '{"recording":' + recording + "," + options.slice(1),
+    headers: {"Content-Type":large || remember ? "application/octet-stream" : "application/json", "X-Krellbot-CSRF":getCsrf()},
+    body: large ? slices(recording,options) : remember ? options+"\n"+recording : '{"recording":' + recording + "," + options.slice(1),
   });
 }
