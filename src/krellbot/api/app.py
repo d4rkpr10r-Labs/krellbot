@@ -2542,6 +2542,14 @@ def create_app(
 
         return JSONResponse(result.to_dict(), status_code=200)
 
+    @app.get("/api/v1/research/capacity")
+    async def research_capacity(request: Request) -> Response:
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        return JSONResponse(s.jobs.capacity())
+
     @app.post("/api/v1/research/jobs")
     async def research_jobs(request: Request) -> Response:
         s = _state(request.app)

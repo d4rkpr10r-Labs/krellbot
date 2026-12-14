@@ -34,6 +34,7 @@ import datetime as _dt
 import hashlib
 import json
 import math
+import os
 import re
 import secrets
 import threading
@@ -312,7 +313,7 @@ CODE_INVALID_STARTING_CASH = "invalid_starting_cash"
 # (``research_sweep.SWEEP_WALL_TIME_LIMIT_S``) on; read at each check.
 _sweep_clock = time.monotonic
 
-# Allowed concurrency per the brief: one running + up to four queued.
+# Default capacity per workstation. An explicit local setting can add workers.
 MAX_RUNNING_JOBS = 1
 MAX_QUEUED_JOBS = 4
 
@@ -1147,7 +1148,7 @@ class _InternalJob:
 
 
 class JobManager:
-    """Owns the bounded queue and the worker thread for one FastAPI app.
+    """Owns the bounded queue and workers for one FastAPI app.
 
     The default runner delegates to ``ResearchService(home=home).run(request)``
     and gets the job's ``JobControl``; tests inject their own one-argument
@@ -1167,12 +1168,15 @@ class JobManager:
         self._runner = runner
         self._jobs: dict[str, _InternalJob] = {}
         self._queue_order: list[str] = []
-        self._running_id: str | None = None
+        workers = os.environ.get("KRELLBOT_RESEARCH_WORKERS", "")
+        self._limit = int(workers) if workers in {"1", "2", "3", "4"} else MAX_RUNNING_JOBS
+        self._queue_limit = MAX_QUEUED_JOBS * self._limit
+        self._running: dict[str, None] = {}
+        self._ready: list[str] = []  # synchronously reserved, not yet acquired by a worker
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
-        self._worker: threading.Thread | None = None
-        self._worker_started = False
+        self._workers: list[threading.Thread] = []
         self._restore_jobs()
 
     def _persist_job(self, internal: _InternalJob) -> None:
@@ -1550,14 +1554,51 @@ class JobManager:
 
     # ---- public ----------------------------------------------------------
 
+    @property
+    def _running_id(self) -> str | None:
+        """First reservation for callers observing whether the manager is idle."""
+        return next(iter(self._running), None)
+
+    @property
+    def _worker(self) -> threading.Thread | None:
+        return self._workers[0] if self._workers else None
+
+    @staticmethod
+    def _exclusive(internal: _InternalJob) -> bool:
+        # Other kinds may declare/reveal a holdout, write data or mutate a
+        # shared ledger. Treat new kinds as exclusive until audited.
+        request = internal.request
+        return (
+            internal.kind != JOB_KIND_RESEARCH_BACKTEST
+            or request.get("confirmation") is True
+            or any(request.get(field) is not None for field in ("holdout_from_ms", "holdout_to_ms", "pin_id"))
+        )
+
+    def _can_run(self, internal: _InternalJob) -> bool:
+        return not self._running or (
+            len(self._running) < self._limit
+            and not self._exclusive(internal)
+            and not any(self._exclusive(self._jobs[j]) for j in self._running)
+        )
+
+    def capacity(self) -> dict:
+        with self._lock:
+            return {
+                "schema_version": SCHEMA_VERSION,
+                "workers": self._limit,
+                "queue_limit": self._queue_limit,
+                "running": len(self._running),
+                "queued": len(self._queue_order),
+                "exclusive": any(self._exclusive(self._jobs[j]) for j in self._running),
+            }
+
     def event_buffer(self) -> EventBuffer:
         return self._events
 
     def submit(self, *, kind: str, correlation_id: str, request: dict | None = None) -> JobV1:
         """Create a new job, enqueue it, and return its JobV1.
 
-        Raises :class:`QueueFull` if one job is already running and four
-        are queued. The exception path creates no job and emits no event.
+        Raises :class:`QueueFull` when the waiting queue is full. The exception path creates no job and emits no event.
 
         When no other job is running, the freshly submitted job is
         transitioned to ``running`` synchronously inside this call so the
@@ -1566,7 +1607,7 @@ class JobManager:
         """
 
         with self._lock:
-            if self._running_id is not None and len(self._queue_order) >= MAX_QUEUED_JOBS:
+            if len(self._queue_order) >= self._queue_limit:
                 raise QueueFull()
             job_id = _new_job_id()
             created_at = _now_iso()
@@ -1586,11 +1627,12 @@ class JobManager:
             )
             self._jobs[job_id] = internal
 
-            if self._running_id is None:
+            if not self._queue_order and self._can_run(internal):
                 # Claim the running slot synchronously so the response
                 # already reflects ``running`` instead of a transient
                 # ``queued``. The worker thread will invoke the runner.
-                self._running_id = job_id
+                self._running[job_id] = None
+                self._ready.append(job_id)
                 internal.job.state = JOB_STATE_RUNNING
                 internal.job.started_at = _now_iso()
                 self._events.append(
@@ -1603,13 +1645,11 @@ class JobManager:
                     subject_id=job_id,
                     payload={"state": JOB_STATE_RUNNING, "kind": kind},
                 )
-                if self._worker is None:
-                    self._worker = threading.Thread(
-                        target=self._worker_loop,
-                        name="krellbot-jobs",
-                        daemon=True,
-                    )
-                    self._worker.start()
+                if not self._workers:
+                    for slot in range(self._limit):
+                        worker = threading.Thread(target=self._worker_loop, name=f"krellbot-jobs-{slot}", daemon=True)
+                        self._workers.append(worker)
+                        worker.start()
             else:
                 self._queue_order.append(job_id)
                 self._events.append(
@@ -2407,11 +2447,8 @@ class JobManager:
         with self._lock:
             if self._stop.is_set():
                 return None
-            if self._running_id is None and not self._queue_order:
-                return None
-
-            if self._running_id is not None:
-                return self._running_id
+            if self._ready:
+                return self._ready.pop(0)
 
             # Skip already-cancelled queued entries; finalize them and
             # return None so the loop waits for the next live job.
@@ -2433,6 +2470,9 @@ class JobManager:
                         payload={"state": JOB_STATE_CANCELLED, "kind": internal.job.kind},
                     )
                     continue
+                # Never jump over an exclusive job, even with a free slot.
+                if not self._can_run(internal):
+                    return None
                 break
 
             if not self._queue_order:
@@ -2442,7 +2482,7 @@ class JobManager:
             internal = self._jobs.get(next_id)
             if internal is None:
                 return None
-            self._running_id = next_id
+            self._running[next_id] = None
             internal.job.state = JOB_STATE_RUNNING
             internal.job.started_at = _now_iso()
             self._persist_job(internal)
@@ -2457,7 +2497,7 @@ class JobManager:
         with self._lock:
             internal = self._jobs.get(job_id)
             if internal is None:
-                self._running_id = None
+                self._running.pop(job_id, None)
                 self._wake.set()
                 return
             cancel_event = internal.cancel_event
@@ -2580,8 +2620,7 @@ class JobManager:
                 # A portfolio that did not score keeps no result, with its code and words.
                 self._end_portfolio(internal, outcome)
 
-                if self._running_id == internal.id:
-                    self._running_id = None
+                self._running.pop(internal.id, None)
 
         # Outside the lock: wake any waiters so the next queued job gets
         # its turn on the worker thread.

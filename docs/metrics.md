@@ -429,3 +429,21 @@ simulated backtest, never market performance.
   out-of-sample, since it classes a run out-of-sample only when its holdout
   reveal is in the lock file. `GET /api/v1/jobs/{job_id}/walk-forward`
   serves every fold, the aggregate and the ledger.
+
+## Parallel research jobs
+
+The workstation runs one job and keeps up to four waiting by default.
+Set `KRELLBOT_RESEARCH_WORKERS=2` (or 3 or 4) before launch to overlap
+ordinary backtests. Each worker adds four waiting slots. Other values use
+the default. At capacity, a new submission receives HTTP 429 and creates
+no job. In **Research → Research workers**, choose **Check job capacity**
+for a snapshot of running and queued jobs. The authenticated
+`GET /api/v1/research/capacity` reports these counts and limits.
+
+A window pin, holdout declaration or confirmation requires exclusive use
+of the pool. Multi-run jobs and public data downloads do too. Later jobs
+wait behind an exclusive job even if a worker looks free. This prevents
+one job from scoring while another publishes a new lock or dataset.
+An active cancellation releases its slot only when the worker stops.
+Workers are local threads. Overlap can increase memory use and offers
+no guaranteed CPU speedup.

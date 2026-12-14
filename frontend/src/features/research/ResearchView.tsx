@@ -1,3 +1,4 @@
+import { WorkerCapacity } from "./WorkerCapacity";
 import {
   memo,
   useEffect,
@@ -1687,6 +1688,7 @@ export function ResearchView({
             Backtest a crypto strategy on historical candles. Simulations and
             fixtures are not market performance or live trading results.
           </p>
+          <WorkerCapacity />
         </div>
         <div className="kbot-research__runbar">
           {storedResult ? (
