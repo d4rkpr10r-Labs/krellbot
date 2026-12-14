@@ -34,7 +34,7 @@
 | E-02 | [#922](https://github.com/d4rkpr10r-Labs/krellbot/pull/922) | In review |
 | V-03 | [#923](https://github.com/d4rkpr10r-Labs/krellbot/pull/923) | In review |
 | E-03 | [#924](https://github.com/d4rkpr10r-Labs/krellbot/pull/924) | In review |
-| T-02 | [#925](https://github.com/d4rkpr10r-Labs/krellbot/pull/925) | Draft |
+| T-02 | [#925](https://github.com/d4rkpr10r-Labs/krellbot/pull/925) | In review |
 | M-04a | [#926](https://github.com/d4rkpr10r-Labs/krellbot/pull/926) | In review |
 | P-02 | [#927](https://github.com/d4rkpr10r-Labs/krellbot/pull/927) | Draft |
 | P-03 | [#928](https://github.com/d4rkpr10r-Labs/krellbot/pull/928) | Draft |
@@ -55,20 +55,20 @@
 | C-05 | [#943](https://github.com/d4rkpr10r-Labs/krellbot/pull/943) | In review |
 | D-04 | [#944](https://github.com/d4rkpr10r-Labs/krellbot/pull/944) | In review |
 | T-03 | [#945](https://github.com/d4rkpr10r-Labs/krellbot/pull/945) | In review |
-| M-01c | [#946](https://github.com/d4rkpr10r-Labs/krellbot/pull/946) | Draft |
+| M-01c | [#946](https://github.com/d4rkpr10r-Labs/krellbot/pull/946) | In review |
 | E-06 | [#947](https://github.com/d4rkpr10r-Labs/krellbot/pull/947) | In review |
 | P-06 | [#948](https://github.com/d4rkpr10r-Labs/krellbot/pull/948) | Draft |
 | T-03b | [#949](https://github.com/d4rkpr10r-Labs/krellbot/pull/949) | In review |
 | R-09 | [#950](https://github.com/d4rkpr10r-Labs/krellbot/pull/950) | In review |
 | D-05 | [#951](https://github.com/d4rkpr10r-Labs/krellbot/pull/951) | Draft |
 | V-05a | [#952](https://github.com/d4rkpr10r-Labs/krellbot/pull/952) | Draft |
-| M-03 | [#953](https://github.com/d4rkpr10r-Labs/krellbot/pull/953) | Draft |
+| M-03 | [#953](https://github.com/d4rkpr10r-Labs/krellbot/pull/953) | In review |
 | P-05 | [#954](https://github.com/d4rkpr10r-Labs/krellbot/pull/954) | Draft |
 | M-07 | [#955](https://github.com/d4rkpr10r-Labs/krellbot/pull/955) | Draft |
-| S-01 | [#956](https://github.com/d4rkpr10r-Labs/krellbot/pull/956) | Draft |
-| T-11 | [#957](https://github.com/d4rkpr10r-Labs/krellbot/pull/957) | Draft |
+| S-01 | [#956](https://github.com/d4rkpr10r-Labs/krellbot/pull/956) | In review |
+| T-11 | [#957](https://github.com/d4rkpr10r-Labs/krellbot/pull/957) | In review |
 | R-11 | [#958](https://github.com/d4rkpr10r-Labs/krellbot/pull/958) | Draft |
-| V-06 | [#959](https://github.com/d4rkpr10r-Labs/krellbot/pull/959) | Draft |
+| V-06 | [#959](https://github.com/d4rkpr10r-Labs/krellbot/pull/959) | In review |
 | S-02 | [#960](https://github.com/d4rkpr10r-Labs/krellbot/pull/960) | Draft |
 | T-05 | [#961](https://github.com/d4rkpr10r-Labs/krellbot/pull/961) | Draft |
 | P-04 | [#962](https://github.com/d4rkpr10r-Labs/krellbot/pull/962) | Draft |
@@ -96,6 +96,15 @@
 | S-05 | [#984](https://github.com/d4rkpr10r-Labs/krellbot/pull/984) | Draft |
 | T-07 | [#985](https://github.com/d4rkpr10r-Labs/krellbot/pull/985) | Draft |
 | C-08 | [#986](https://github.com/d4rkpr10r-Labs/krellbot/pull/986) | Draft |
+| S-06 | [#987](https://github.com/d4rkpr10r-Labs/krellbot/pull/987) | Draft |
+| X-10 | [#988](https://github.com/d4rkpr10r-Labs/krellbot/pull/988) | Draft |
+| T-07b | [#989](https://github.com/d4rkpr10r-Labs/krellbot/pull/989) | Draft |
+| O-02 | [#990](https://github.com/d4rkpr10r-Labs/krellbot/pull/990) | Draft |
+| V-08 | [#991](https://github.com/d4rkpr10r-Labs/krellbot/pull/991) | Draft |
+| C-07 | [#992](https://github.com/d4rkpr10r-Labs/krellbot/pull/992) | Draft |
+| Q-03 | [#993](https://github.com/d4rkpr10r-Labs/krellbot/pull/993) | Draft |
+| X-08 | [#994](https://github.com/d4rkpr10r-Labs/krellbot/pull/994) | Draft |
+| O-03 | [#995](https://github.com/d4rkpr10r-Labs/krellbot/pull/995) | Draft |
 
 ## Appendix A
 
@@ -111,7 +120,7 @@
 | PM discovery and cadence | in progress |
 | Risk and portfolio | in progress |
 | Forecast validity | in progress |
-| Access to both markets | not started |
+| Access to both markets | in progress |
 | Funded operations | not started |
 | Speed | in progress |
 
@@ -163,7 +172,7 @@
 - [0903-replay-instrument-checks](https://github.com/d4rkpr10r-Labs/krellbot/blob/35ffa26c9094ef7b889b3d2031c368cf2a23d269/docs/adr/0903-replay-instrument-checks.md) · #924
 - [1001-recurring-paper-orders](https://github.com/d4rkpr10r-Labs/krellbot/blob/347bd63f35e27588a1fea2230bb09cfd3a0f5b55/docs/adr/1001-recurring-paper-orders.md) · #925
 - [0702-bar-fill-sensitivity](https://github.com/d4rkpr10r-Labs/krellbot/blob/3937482fa46d64630fc7531e88d20f82603d87b1/docs/adr/0702-bar-fill-sensitivity.md) · #926
-- [1101-research-hot-paths](https://github.com/d4rkpr10r-Labs/krellbot/blob/524f6c08820cb66eae3bcec221bee76e2f855871/docs/adr/1101-research-hot-paths.md) · #927
+- [1101-research-hot-paths](https://github.com/d4rkpr10r-Labs/krellbot/blob/839dcbdd2f0da302820c89368e5357c6b1ab9e1e/docs/adr/1101-research-hot-paths.md) · #927
 - [1102-public-engine-tape](https://github.com/d4rkpr10r-Labs/krellbot/blob/0beeac599c53a833471d081d81ecaaea051d1b61/docs/adr/1102-public-engine-tape.md) · #928
 - [0602-event-family-limits](https://github.com/d4rkpr10r-Labs/krellbot/blob/b631857b7b57ad64fdcc42a2eb9acd8f5a063ab1/docs/adr/0602-event-family-limits.md) · #929
 - [0402-market-watchlist](https://github.com/d4rkpr10r-Labs/krellbot/blob/ee7f1f674e00c434b5f9fdf166b427162712e84c/docs/adr/0402-market-watchlist.md) · #930
@@ -194,7 +203,7 @@
 - [0806-rerun-at-a-decision](https://github.com/d4rkpr10r-Labs/krellbot/blob/4db8aa7fbd080ec6ad3a9f106442d2986c3b6972/docs/adr/0806-rerun-at-a-decision.md) · #959
 - [1202-forecast-holdout](https://github.com/d4rkpr10r-Labs/krellbot/blob/41fc38818f593d7303e467707a1e4a1f9d1405c8/docs/adr/1202-forecast-holdout.md) · #960
 - [1005-basket-allocation](https://github.com/d4rkpr10r-Labs/krellbot/blob/31b6eaefb63ccb88b9614b1163ba8d8f7c29d819/docs/adr/1005-basket-allocation.md) · #961
-- [1106-large-history-lines](https://github.com/d4rkpr10r-Labs/krellbot/blob/ae27585e837e6e802d6d822aac4621f8b78f1af4/docs/adr/1106-large-history-lines.md) · #962
+- [1106-large-history-lines](https://github.com/d4rkpr10r-Labs/krellbot/blob/76377da90f8c090490c335f85ffa041a4cd34426/docs/adr/1106-large-history-lines.md) · #962
 - [0708-research-workers](https://github.com/d4rkpr10r-Labs/krellbot/blob/31a7efa9b56eb326d73664e5dd61c78ee0b21469/docs/adr/0708-research-workers.md) · #963
 - [0951-experiment-manifest](https://github.com/d4rkpr10r-Labs/krellbot/blob/ee94e4c50f04ad3ef3fb00452614669d28b405ad/docs/adr/0951-experiment-manifest.md) · #964
 - [0807-synchronized-modes](https://github.com/d4rkpr10r-Labs/krellbot/blob/160affd9657b7dc0e7132ce744a1afb5b0a3351a/docs/adr/0807-synchronized-modes.md) · #965
@@ -205,7 +214,7 @@
 - [0952-ordered-experiment-verification](https://github.com/d4rkpr10r-Labs/krellbot/blob/7ddd2f34b8b999870872ee06c478d87dfaf5949d/docs/adr/0952-ordered-experiment-verification.md) · #971
 - [1107-eth-stop-tutorial](https://github.com/d4rkpr10r-Labs/krellbot/blob/e5addaacf2dd79cf8e02673727cc94ad3fa038e5/docs/adr/1107-eth-stop-tutorial.md) · #972
 - [1006-margin-replay](https://github.com/d4rkpr10r-Labs/krellbot/blob/9a640743c9ffae692041d13e8b814695b8d9f87a/docs/adr/1006-margin-replay.md) · #973
-- [0814-timed-equity](https://github.com/d4rkpr10r-Labs/krellbot/blob/8e6e6474877dc62d399c588e6d19eabbe93ed931/docs/adr/0814-timed-equity.md) · #974
+- [0814-timed-equity](https://github.com/d4rkpr10r-Labs/krellbot/blob/48700e8fe93efa1a961443c0f5e6a4aa291d1f3c/docs/adr/0814-timed-equity.md) · #974
 - [0953-transfer-privacy](https://github.com/d4rkpr10r-Labs/krellbot/blob/e88ece258c8d96504ff5c8eb0f961352e95865b8/docs/adr/0953-transfer-privacy.md) · #975
 - [0813-strategy-review](https://github.com/d4rkpr10r-Labs/krellbot/blob/5e09ff801dd3c75dfb8eed33d6de8d97d13d8781/docs/adr/0813-strategy-review.md) · #976
 - [0607-paper-risk-dashboard](https://github.com/d4rkpr10r-Labs/krellbot/blob/ea6fe55a1afa54f24a202f5f4819148866ac299f/docs/adr/0607-paper-risk-dashboard.md) · #978
@@ -215,6 +224,12 @@
 - [1205-forecast-history](https://github.com/d4rkpr10r-Labs/krellbot/blob/81f1c83a026d820f15a0640402eca1e88b694603/docs/adr/1205-forecast-history.md) · #984
 - [1007-signed-alert-activation](https://github.com/d4rkpr10r-Labs/krellbot/blob/4c3a35e3a06e218ba780f673acceb44463abf969/docs/adr/1007-signed-alert-activation.md) · #985
 - [1108-starter-run-examples](https://github.com/d4rkpr10r-Labs/krellbot/blob/4f967ec6d1d97e018731fce18c2c7dde0b44a0fc/docs/adr/1108-starter-run-examples.md) · #986
+- [1206-forecast-coverage](https://github.com/d4rkpr10r-Labs/krellbot/blob/c9ded875987bfba5545b92667aa0edc4f70cadee/docs/adr/1206-forecast-coverage.md) · #987
+- [0608-operations-stream](https://github.com/d4rkpr10r-Labs/krellbot/blob/12034b744de3ae921af12c02f66bc93ed32302e2/docs/adr/0608-operations-stream.md) · #990
+- [0808-research-visuals](https://github.com/d4rkpr10r-Labs/krellbot/blob/fb183d48f3e0c7822ccfd1bd960c0cd202911305/docs/adr/0808-research-visuals.md) · #991
+- [1303-contract-review](https://github.com/d4rkpr10r-Labs/krellbot/blob/e84a0a2efc73bb05b9ac30545b35e2d310f082cd/docs/adr/1303-contract-review.md) · #993
+- [0712-bayesian-development-search](https://github.com/d4rkpr10r-Labs/krellbot/blob/082a1e89e34a4496bcfe150f8be67a3084d10b39/docs/adr/0712-bayesian-development-search.md) · #994
+- [0609-signed-operations-webhook](https://github.com/d4rkpr10r-Labs/krellbot/blob/c6e4a1c4baa1d08d815c6bb16fe82afa74179cb3/docs/adr/0609-signed-operations-webhook.md) · #995
 
 ## Waiting on Joe
 
