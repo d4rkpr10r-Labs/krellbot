@@ -114,3 +114,30 @@ it("retains keyboard focus away from the selection when row height changes", asy
   fireEvent.click(last);
   expect(screen.getByTestId("research-bar-detail").getAttribute("data-bar-ts")).toBe("200");
 });
+
+it("observes the trace viewport on its first visible commit", async () => {
+  const observed = new WeakSet<Element>();
+  vi.stubGlobal("ResizeObserver", class {
+    constructor(private readonly update: () => void) {}
+    observe(node: Element) {
+      observed.add(node);
+      this.update();
+    }
+    disconnect() {}
+  });
+  const mounted: boolean[] = [];
+  const client: ResearchClient = {
+    submitRun: vi.fn(), cancelJob: vi.fn(), getJob: vi.fn(), getResultDownload: vi.fn(),
+    getResult: async () => ({ legacy_receipt: {}, trace: [{ bar_ts: 1, input: { close: 10 } }] }),
+  };
+  render(
+    <Profiler id="first-visible-trace" onRender={() => {
+      const node = screen.queryByTestId("research-trace-scroll");
+      if (node) mounted.push(observed.has(node));
+    }}>
+      <ResearchView client={client} openedJob={{ id: "saved" }} />
+    </Profiler>,
+  );
+  await screen.findByTestId("research-trace-scroll");
+  expect(mounted[0]).toBe(true);
+});

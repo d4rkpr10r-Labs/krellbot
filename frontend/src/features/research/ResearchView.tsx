@@ -3741,7 +3741,8 @@ function TraceList({
     if (scrollRef.current) scrollRef.current.scrollTop = scrollTop;
   }, [rowHeight, viewportHeight]);
 
-  useEffect(() => {
+  // Measure and observe before the first paint, including narrow touch layouts.
+  useLayoutEffect(() => {
     const node = scrollRef.current;
     if (!node) {
       return;
