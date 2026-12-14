@@ -8,6 +8,91 @@ candidate SHA. Keep power, CPU limits, memory, browser and concurrency
 unchanged. Stop unrelated jobs. Run serially from Bash 4 or newer, with no credentials,
 live home, or production account. All market inputs here are synthetic.
 
+## Run the matched comparison with one command
+
+From a clean checkout containing `bench/fixed_host.py`, use Linux, a complete
+local Git history containing the original `19cf7cae` commit, Python 3.13 on
+`PATH`, Node 24, Git, uv and npm. Use a fresh account with no credentials.
+Choose a quiet designated workstation and keep its power and resource limits
+fixed. Allow space for two temporary worktrees, two builds and the raw logs.
+Reserve the host for both sets of 30 pairs. Keep the terminal open.
+
+Supply the **full reviewed application commit**. The branch supplying this
+command alone lacks the P-02 optimization. Use the integrated revision under
+review or the pinned rehearsal below. The command accepts local Git objects
+and the verified bundle only. It reads committed files independently of the
+working copy and makes temporary detached checkouts. Its private Git
+repository disappears on exit. Supply only code you trust to build and run.
+
+Pre-provision both frozen dependency sets and Playwright Chromium. The
+measurement installs offline. With your usual trusted build account, prepare
+each revision once in its own clean disposable checkout with
+`uv sync --frozen --group dev --python 3.13` and
+`(cd frontend && npm ci --include=dev && ./node_modules/.bin/playwright install chromium)`.
+Provide those caches to the measuring account at `~/.cache/uv`, `~/.npm` and
+`~/.cache/ms-playwright` or export `UV_CACHE_DIR`, `NPM_CONFIG_CACHE` and
+`PLAYWRIGHT_BROWSERS_PATH` as absolute paths. Each command uses a new
+output directory under an existing parent. With `CANDIDATE` set to a full
+local integration commit, run the entire comparison with
+
+```bash
+python3.13 -m bench.fixed_host ../matched-results --candidate "$CANDIDATE"
+```
+
+### Reproduce the reviewed integration before its branches land
+
+The `10f154fd` snapshot was measured on a shared Cloud instance. Its local
+Git bundle is incremental over the original control. Obtain
+`check-10f154fd.bundle` and the archived [10f154fd.json](https://github.com/d4rkpr10r-Labs/krellbot/blob/f663772a881c974e4a7c3ceb6e200c30b9557156/docs/n1/measurements/10f154fd.json) from the verified
+checkout handoff and [PR #1087](https://github.com/d4rkpr10r-Labs/krellbot/pull/1087)
+respectively. Set `BUNDLE_DIR` and `MEASUREMENTS` to their directories.
+The following rehearsal works with only the original application history
+in the local Git database. It checks file hashes and the Git prerequisite,
+restores both trees and revalidates the two archived populations without
+executing either application or invoking the installers.
+
+```bash
+snapshot=10f154fdf435b0b5e7affb352845fe6a3058d8ff
+bundle="$BUNDLE_DIR/check-10f154fd.bundle"
+python3.13 -m bench.fixed_host ../archive-check --candidate "$snapshot" \
+    --bundle "$bundle" --dry-run "$MEASUREMENTS/10f154fd.json"
+```
+
+| Object | Expected identity |
+| --- | --- |
+| Bundle SHA-256 | `c086eeeb96923b3533c60118881669ea542b1ffc82916d2472616ffefb49677f` |
+| Application tree | `e9d58d576dd5df01bc54646c638082e0998a3f2e` |
+| Archived candidate SHA-256 | `e94141299534bf53e05304000e1fbec60d7a98785ea5d11c236c9b574a19bd89` |
+| Archived control SHA-256 | `0a07e2fa6dc05d067d1cf6392619d087d8e73bb3d03bfaf7019fe0e37eb003a7` |
+
+Expect `historical-dry-run`, cold and warm reductions of 62.04% and 54.54%
+and detail p95 of 123 and 223 ms. The observer hashes describe the
+restored driver. The original control predates stage collection. This
+rehearsal cannot qualify a machine. To collect **fresh** timings on the
+dedicated host for that exact snapshot, keep the bundle and omit the archive.
+
+```bash
+python3.13 -m bench.fixed_host ../snapshot-results --candidate "$snapshot" --bundle "$bundle"
+```
+
+### Read and report the outcome
+
+Check exit status first. On success keep `control.json`, `candidate.json`
+and `comparison.json` together. Run `sha256sum *.json` in the new directory
+and match the files with the summary and the console digest. Both fresh
+measurements use the same observer and the original full gate below.
+The archived control supplies correctness hashes only in fresh mode.
+Record the reviewed commit and tree, the designated runner and its
+fingerprint, concurrency, both medians and reductions, scroll medians,
+detail p95, four simulation hashes and raw file hashes in the PR.
+A `fresh` result still needs confirmation that the runner was dedicated.
+
+A nonzero exit leaves all emitted files in place. Inspect the role's
+`-uv.log`, `-npm.log` or `.log` locally. Keep private logs off the PR.
+A gate failure retains both populations. Never pool attempts or reuse
+the directory. The manual procedure below remains available for separate
+diagnostics and the other Appendix E workloads.
+
 ## Prepare detached checkouts and an evidence directory
 
 From the integrated checkout, use the original application at 19cf7ca

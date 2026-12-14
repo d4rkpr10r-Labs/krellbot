@@ -1,0 +1,205 @@
+"""Synthetic orchestration checks. Never time or substitute a workstation in the actual runner."""
+
+import hashlib
+import json
+import subprocess
+from pathlib import Path
+
+import pytest
+
+from bench import runner
+
+CANDIDATE = "a" * 40
+
+
+def paired():
+    from bench import fixed_host as host
+
+    def synthetic(revision, elapsed):
+        staged = json.loads((runner.ROOT / "bench/stages-smoke.json").read_bytes())
+        staged["revision"] = revision
+        staged["runs"] = [dict(row, pair=i, run_ms=elapsed, detail_ms=245) for i in range(30) for row in staged["runs"]]
+        staged["summary"] = runner.summary(staged["runs"])
+        return staged
+
+    return synthetic(host.CONTROL, 80000), synthetic(CANDIDATE, 60000)
+
+
+def substitute(monkeypatch, results, fail=False):
+    from bench import fixed_host as host
+
+    def restore(root, sha, bundle):
+        assert sha == CANDIDATE and bundle is None
+        for role in ("control", "candidate"):
+            (root / role / "frontend").mkdir(parents=True)
+        return {"tree": "0" * 40}
+
+    calls = []
+
+    def execute(cmd, cwd, env, log):
+        assert env["KRELLBOT_ENABLE_LIVE"] == "0"
+        assert "KRELLBOT_HISTORY_PROBES" not in env and "EXCHANGE_SECRET" not in env
+        assert Path(env["KRELLBOT_HOME"]).is_dir() and "FakeKeyring" in env["PYTHON_KEYRING_BACKEND"]
+        calls.append((cwd.name, cmd))
+        if "bench.runner" in cmd:
+            path = Path(cmd[3])
+            assert path.stem == cwd.name and "--smoke" not in cmd
+            with path.open("xb") as stream:
+                stream.write(json.dumps(results[int(cwd.name == "candidate")]).encode())
+            link = {"artifact_sha256": hashlib.sha256(path.read_bytes()).hexdigest()}
+            log.write_text("[bench-evidence] " + json.dumps(link) + "\n")
+            if fail and cwd.name == "candidate":
+                raise subprocess.CalledProcessError(1, cmd)
+
+    monkeypatch.setenv("KRELLBOT_HISTORY_PROBES", "unrelated")
+    monkeypatch.setenv("EXCHANGE_SECRET", "private")
+    monkeypatch.setattr(host, "restore", restore)
+    monkeypatch.setattr(host, "execute", execute)
+    return calls
+
+
+def test_collects_two_serial_full_populations_and_identifies_raw_bytes(tmp_path, monkeypatch):
+    from bench import fixed_host as host
+
+    out = tmp_path / "evidence"
+    calls = substitute(monkeypatch, paired())
+    host.run(out, CANDIDATE)
+    assert [name for name, _ in calls] == ["control", "frontend", "candidate", "frontend", "control", "candidate"]
+    assert calls[-2][1][1:] == ["-m", "bench.runner", str(out / "control.json")]
+    assert calls[-1][1][1:] == [
+        "-m",
+        "bench.runner",
+        str(out / "candidate.json"),
+        "--against",
+        str(out / "control.json"),
+    ]
+    text = (out / "comparison.json").read_text()
+    assert str(tmp_path) not in text and "private" not in text
+    report = json.loads(text)
+    assert report["mode"] == "fresh" and report["host_confirmation_required"]
+    assert report["reduction_pct"] == {"cold": 25, "warm": 25}
+    for role in ("control", "candidate"):
+        raw = (out / f"{role}.json").read_bytes()
+        assert report[role]["artifact_sha256"] == hashlib.sha256(raw).hexdigest()
+        assert report[role]["summary"]["cold"]["count"] == 30
+        assert report[role]["summary"]["warm"]["p95_detail_ms"] == 245
+    with pytest.raises(FileExistsError):
+        host.run(out, CANDIDATE)
+    assert len(calls) == 6
+
+
+def test_failure_keeps_each_original_attempt_without_success_report(tmp_path, monkeypatch):
+    from bench import fixed_host as host
+
+    out = tmp_path / "failed"
+    results = paired()
+    substitute(monkeypatch, results, fail=True)
+    with pytest.raises(subprocess.CalledProcessError):
+        host.run(out, CANDIDATE)
+    assert [(out / f"{role}.json").read_bytes() for role in ("control", "candidate")] == [
+        json.dumps(result).encode() for result in results
+    ]
+    assert not (out / "comparison.json").exists()
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "workload",
+        "revision",
+        "machine_sha256",
+        "summary",
+        "node",
+        "pair",
+        "selected_bar_ts",
+        "stages_ms",
+        "first_summary_ms",
+        "both_hashes",
+        "detail_ms",
+        "bottom_ms",
+        "run_ms",
+        "too_short",
+    ],
+)
+def test_revalidates_identity_stages_and_unchanged_full_gate_even_after_zero_exit(tmp_path, monkeypatch, fault):
+    from bench import fixed_host as host
+
+    control, trial = paired()
+    if fault in trial:
+        trial[fault] = "unexpected"
+    elif fault == "both_hashes":
+        for row in trial["runs"] + control["runs"]:
+            row["fills_sha256"] = "0" * 64
+    elif fault in ("detail_ms", "bottom_ms", "run_ms"):
+        for row in trial["runs"]:
+            row[fault] = {"detail_ms": 250, "bottom_ms": 10000, "run_ms": 60001}[fault]
+        trial["summary"] = runner.summary(trial["runs"])
+    elif fault == "too_short":
+        trial["runs"] = trial["runs"][:-2]
+        trial["summary"] = runner.summary(trial["runs"])
+    else:
+        trial["runs"][0][fault] = False if fault == "pair" else 0
+    substitute(monkeypatch, [control, trial])
+    with pytest.raises(ValueError):
+        host.run(tmp_path / "out", CANDIDATE)
+    assert not (tmp_path / "out/comparison.json").exists()
+
+
+def test_historical_rehearsal_refuses_unpinned_evidence_and_never_executes_it(tmp_path, monkeypatch):
+    from bench import fixed_host as host
+
+    saved = tmp_path / "archive.json"
+    saved.write_text(json.dumps(paired()[1]))
+    calls = substitute(monkeypatch, paired())
+    with pytest.raises(ValueError):
+        host.run(tmp_path / "out", CANDIDATE, dry_run=saved)
+    assert not calls
+
+
+@pytest.mark.parametrize("invalid", ["HEAD", "19cf7cae", "19cf7caeca5fe41788a93a7069b1444061490a49", "--version"])
+def test_requires_explicit_integrated_commit(tmp_path, invalid):
+    from bench import fixed_host as host
+
+    with pytest.raises(ValueError):
+        host.run(tmp_path / "out", invalid)
+
+
+def test_pinned_rehearsal_reports_historical_only_and_cannot_execute_tools(tmp_path, monkeypatch):
+    from bench import fixed_host as host
+
+    _, trial = paired()
+    for row in trial["runs"]:
+        row.update(
+            run_ms=16000, first_summary_ms=9, stages_ms=dict.fromkeys(row["stages_ms"], 1), bottom_ms=20, middle_ms=10
+        )
+    trial["summary"] = runner.summary(trial["runs"])
+    saved = tmp_path / "archive.json"
+    saved.write_text(json.dumps(trial))
+    calls = substitute(monkeypatch, paired())
+    monkeypatch.setattr(host, "REHEARSAL", CANDIDATE)
+    monkeypatch.setattr(host, "ARCHIVE", hashlib.sha256(saved.read_bytes()).hexdigest())
+    out = tmp_path / "rehearsal"
+    host.run(out, CANDIDATE, dry_run=saved)
+    assert not calls
+    assert json.loads((out / "comparison.json").read_bytes())["mode"] == "historical-dry-run"
+    assert saved.read_bytes() == (out / "candidate.json").read_bytes()
+    saved.write_bytes(b"changed")
+    with pytest.raises(ValueError, match="SHA-256"):
+        host.run(tmp_path / "tampered", CANDIDATE, dry_run=saved)
+
+
+def test_offline_collection_isolates_home_and_binds_result_to_saved_log(tmp_path, monkeypatch):
+    from bench import fixed_host as host
+
+    substitute(monkeypatch, paired())
+    run = host.execute
+
+    def change_log(cmd, cwd, env, log):
+        assert env["HOME"] == env["KRELLBOT_HOME"]
+        run(cmd, cwd, env, log)
+        if log.name == "control.log":
+            log.write_text('[bench-evidence] {"artifact_sha256":"unexpected"}\n')
+
+    monkeypatch.setattr(host, "execute", change_log)
+    with pytest.raises(ValueError, match="log"):
+        host.run(tmp_path / "out", CANDIDATE)
