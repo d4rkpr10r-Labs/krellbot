@@ -3376,7 +3376,7 @@ class JobManager:
         parallel = (
             width > 1 and not optimizer and base_request.holdout_from_ms is None and base_request.holdout_to_ms is None
         )
-        pool_failed = False
+        lost_count = 0
         with ExitStack() as resources:
             if parallel:
                 from functools import partial
@@ -3384,6 +3384,8 @@ class JobManager:
                 from krellbot.api import trial_workers
 
                 def lost_trial(trial: SweepTrial) -> TrialOutcome:
+                    nonlocal lost_count
+                    lost_count += 1
                     scored[trial.trial_id] = None
                     return TrialOutcome(
                         state=TRIAL_FAILED, code=CODE_TRIAL_FAILED, run=not_reached(trial, JOB_STATE_FAILED)
@@ -3392,7 +3394,6 @@ class JobManager:
                 try:
                     pool = trial_workers.open_pool(resources, width)
                 except Exception:  # noqa: BLE001 — preserve every trial without leaking host details or retrying
-                    pool_failed = True
                     run_trial = lost_trial
                 else:
                     consume = trial_workers.ordered(
@@ -3441,10 +3442,12 @@ class JobManager:
         if parallel and sweep.stopped is None and cancelled is not None and cancelled():
             sweep.stopped = CODE_TRIAL_CANCELLED
             results["complete"] = False
-        if pool_failed and sweep.stopped is None:
+        # Processes may start on first submission. No delivered outcomes
+        # differs from a working pool returning only ordinary refusals.
+        if parallel and lost_count == len(trials) and sweep.stopped is None:
             results["complete"] = False
             results["holdout"] = holdout_entry(
-                HOLDOUT_NOT_SCORED, code=CODE_TRIAL_FAILED, message="Grid workers could not start."
+                HOLDOUT_NOT_SCORED, code=CODE_TRIAL_FAILED, message="Grid workers returned no trial results."
             )
             record(sweep)
             return {**self._sweep_failed(CODE_TRIAL_FAILED), **stopped}

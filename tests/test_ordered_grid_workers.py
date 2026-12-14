@@ -296,3 +296,31 @@ def test_cancel_during_grid_selection_drops_unpublished_rankings(tmp_path, monke
     assert not study["complete"] and study["best"] is None
     assert not study["neighbours"] and not study["best_by_cost_scenario"]
     assert study["holdout"]["code"] == "cancelled"
+
+
+@pytest.mark.parametrize("stage", ["submit", "result"])
+def test_lazy_process_startup_failure_cannot_complete_the_grid(tmp_path, monkeypatch, launch, stage):
+    from concurrent.futures import Future
+    from concurrent.futures.process import BrokenProcessPool
+
+    csv, pack, stamps = _inputs(tmp_path)
+    _lock(tmp_path, stamps[22], stamps[23])
+    _, run = launch()
+    submitted = []
+
+    class Unavailable:
+        def submit(self, evaluate, trial):
+            submitted.append(trial.index)
+            if stage == "submit":
+                raise OSError("private process failure")
+            future = Future()
+            future.set_exception(BrokenProcessPool("private process failure"))
+            return future
+
+    monkeypatch.setattr(trial_workers, "open_pool", lambda *_: Unavailable())
+    study = run(_sweep(pack, csv, stamps, cost_scenarios=None), expect="failed")
+    assert submitted == list(range(9))
+    assert [row["state"] for row in study["ledger"]] == ["failed"] * 9
+    assert not study["complete"] and study["best"] is None
+    assert study["holdout"]["status"] == "not_scored" and _reveal_count(tmp_path) == 0
+    assert "private process failure" not in str(study)
