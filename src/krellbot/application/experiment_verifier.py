@@ -38,6 +38,7 @@ def _csv_decimal(value):
     return value
 
 
+@manifest.arithmetic()
 def csv_attachment(pack, market, text):
     """Convert one complete Research file to v1 candles, without dropping or sorting rows.
 
@@ -216,6 +217,7 @@ def _event(home, pack, data, execution):
     )
 
 
+@manifest.arithmetic()
 def record(home, pack, data, *, starting_cash=None, costs=None, execution=None):
     """Run only the validated declarative strategy against the supplied local data."""
     kind = pack_format(pack)
@@ -248,6 +250,7 @@ def _mismatch(reason, index=None, expected=None, actual=None):
     return {"status": "mismatch", "reason": reason, "index": index, "expected": expected, "actual": actual}
 
 
+@manifest.arithmetic()
 def verify(home, body, data):
     """Compare the first divergent step before the final ledger. Preserve receiving-home holdouts."""
     manifest.validate(body)

@@ -6,7 +6,8 @@ import hashlib
 import itertools
 import json
 import sys
-from decimal import Decimal
+from contextlib import contextmanager
+from decimal import ROUND_HALF_EVEN, Context, Decimal, DivisionByZero, InvalidOperation, Overflow, localcontext
 from pathlib import Path
 
 from jsonschema import Draft202012Validator, validators
@@ -19,6 +20,23 @@ from krellbot.pack.formats import pack_format
 FORMAT = "krellbot.experiment.v1"
 MAX_BYTES = 64 * 1024 * 1024
 MAX_STEPS = 100_000
+
+
+@contextmanager
+def arithmetic():
+    """Use v1's original Python defaults, even if the caller changed DefaultContext."""
+    settings = Context(
+        prec=28,
+        rounding=ROUND_HALF_EVEN,
+        Emin=-999999,
+        Emax=999999,
+        capitals=1,
+        clamp=0,
+        flags=[],
+        traps=[InvalidOperation, DivisionByZero, Overflow],
+    )
+    with localcontext(settings):
+        yield
 
 
 def dependency_digest(module: Path = Path(__file__)) -> str:
@@ -163,6 +181,7 @@ def _check_model(body):
         raise ValueError("Invalid experiment holdout.")
 
 
+@arithmetic()
 def validate(body):
     if not _validator.is_valid(body):
         raise ValueError("Invalid experiment schema.")

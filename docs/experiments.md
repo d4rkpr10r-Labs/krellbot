@@ -30,6 +30,13 @@ Use the same venue, pair and timeframe as the strategy. A spot record takes init
 
 The verifier checks engine and data identities before reproducing a run. Spot uses the actual research bar loop and checks the receiving workstation's holdout lock. Contract replay uses a new temporary ledger. Each local comparison starts from the recorded initial state. A mismatch identifies the first differing zero-based step and includes the two projections. Input, version and final ledger differences are reported separately without a step index. A match means these inputs reproduced these actions. It says nothing about whether the inputs are genuine or the forecast profitable.
 
+Version 1 records, validates and verifies experiments with the same decimal
+settings on every workstation. The initial context uses 28 significant
+digits and rounds ties to even. A caller's rounding or error settings
+cannot change the result. Older documents keep their stored values. If a
+previous calculation used different settings and the amounts differ,
+verification still identifies the first difference. See [ADR 1165](adr/1165-experiment-decimal-context.md).
+
 ## A sealed event on the receiving workstation
 
 A prediction experiment uses the receiving workstation's forecast holdout.
