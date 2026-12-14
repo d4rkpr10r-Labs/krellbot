@@ -977,7 +977,7 @@ export function Editor({
                 {planOnly
                   ? "Spot plan 1.1. Validate to check whether the paper engine supports every instruction."
                   : isPlan && canOpenInRun
-                  ? "Recurring paper buys can add to a position. Each installment and skip is recorded in Operations. Backtesting is unavailable for this plan."
+                  ? "Recurring paper buys can add to a position. Entry weights split each cycle. Take-profit sales keep the remaining units protected. See Operations for each fill or skip. Backtesting is unavailable for this plan."
                   : canOpenInRun
                   ? "Choose a market and simulated balance in Run. Review both before you start."
                   : "Needs a validated revision"}

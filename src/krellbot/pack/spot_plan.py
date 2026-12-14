@@ -69,11 +69,11 @@ def recurring_plan(pack: dict) -> bool:
         return False
     entries = plan.get("entries")
     return (
-        set(plan) == {"entries", "budget_schedule"}
+        "budget_schedule" in plan
+        and set(plan) <= {"entries", "budget_schedule", "take_profits", "trailing_stop_bps"}
         and isinstance(entries, list)
-        and len(entries) == 1
-        and isinstance(entries[0], dict)
-        and entries[0].get("order_type") == "market"
+        and bool(entries)
+        and all(isinstance(row, dict) and row.get("order_type") == "market" for row in entries)
     )
 
 

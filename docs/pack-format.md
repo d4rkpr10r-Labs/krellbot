@@ -28,7 +28,7 @@ In **Strategies → Technical JSON**, start with a v1 document, change
 }
 ```
 
-This example specifies 12.50 quote units every six bars up to 100 total.
+This example splits 12.50 quote units across successive six-bar slots up to 100 total.
 The entry rule gates the installment. The plan allocates 60% to an immediate
 market order and 40% to a limit order expiring after four bars. Its targets
 sell 30% at a 5% gain and 70% at a 10% gain. The trailing stop distance is
@@ -47,7 +47,8 @@ sell 30% at a 5% gain and 70% at a 10% gain. The trailing stop distance is
   on each side of the decimal point. One installment must fit within the cap.
 
 **Validate** checks the signals and order instructions. The paper engine
-accepts [recurring market buys](trading-modes.md#recurring-paper-buys-in-11).
+accepts [recurring market buys](trading-modes.md#recurring-paper-buys-in-11),
+including [weighted entries, profit sales and trailing protection](trading-modes.md#weighted-entries-and-profit-sales).
 A plan with any unsupported instruction, including the combined illustration
 above, stays inspection-only. The v1 backtester refuses execution plans.
 Saving or importing a bundle creates drafts only. A changed instruction changes the pack digest and

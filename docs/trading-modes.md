@@ -73,6 +73,45 @@ paused or frozen entries, insufficient cash, minimums and false signals
 never queue delayed buys. The next tick records how many scheduled slots
 were missed. A restart keeps the budget. A new arm starts a new schedule.
 
+#### Weighted entries and profit sales
+
+For a scaled position, use this execution plan with your existing entry,
+exit and risk rules.
+
+```json
+"execution": {
+  "entries": [
+    {"order_type": "market", "time_in_force": "ioc", "weight_bps": 4000},
+    {"order_type": "market", "time_in_force": "fok", "weight_bps": 6000}
+  ],
+  "budget_schedule": {"every_bars": 2, "installment_quote": "100", "cap_quote": "100"},
+  "take_profits": [
+    {"gain_bps": 500, "weight_bps": 3000},
+    {"gain_bps": 1000, "weight_bps": 7000}
+  ],
+  "trailing_stop_bps": 200
+}
+```
+
+An eligible buy uses 40 quote units. Two bars later the next eligible buy
+uses 60. A skip leaves the same weight for the next scheduled slot. A higher
+cap lets the cycle repeat. An exit does not replenish the cap.
+
+Profit sales are checked every observed closed bar. A modeled price at least
+5% above the average buy fill sells 30% of the position. At 10%, the engine
+sells the rest. Fees still apply. A jump over both targets sells once. Small
+sales wait if they would leave less than the venue minimum. No buys follow
+a partial sale until flat. One stop covers all remaining units. The 2% trail
+starts at the entry close and follows later observed highs. It takes effect
+after that bar. A pack exit or a triggered stop can sell sooner.
+
+**Operations → Journal** shows the amount sold and the remaining quantity.
+The installment receipt records the skipped buy and the target numbers sold.
+A mismatched stop identifier, side or quantity holds scheduled changes until
+protection can be verified.
+A newly armed position with no recorded average cost waits for an ordinary
+exit or manual close before using profit targets.
+
 ### Grid (`kind: "grid"`)
 
 Requires `mode.levels` (integer 2–50): how many long-only grid steps the pack

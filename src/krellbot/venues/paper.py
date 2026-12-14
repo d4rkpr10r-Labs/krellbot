@@ -331,13 +331,16 @@ class PaperVenue:
             # One stop covers the whole campaign. Never lower the previous
             # protection or absorb unrelated holdings into the order.
             old = [o for o in self._state["open_orders"] if o["pair"] == pair and o.get("stop_price") is not None]
-            if len(old) > 1 or sum((Decimal(str(o["qty"])) for o in old), Decimal(0)) != order.owned:
+            if not order.protected_by([(o.get("coid"), o.get("side"), Decimal(str(o["qty"]))) for o in old]):
                 order.reason = "protection_mismatch"
                 raise ValueError("paper: protection mismatch")
             if old:
                 stop = max(stop, Decimal(str(old[0]["stop_price"])))
                 self._state["open_orders"].remove(old[0])
+            order.stop_coid = coid
             protected += order.owned
+            if order.ladder is not None:
+                order.ladder.buy(owned=order.owned, qty=qty, price=buy_price)
             order.allocated += order.budget
             order.debit = notional + fee
             order.reason = "filled"
@@ -401,14 +404,39 @@ class PaperVenue:
             stop_price=stop_q,
         )
 
-    def place_exit(self, coid: str, qty: Decimal, *, pair: str) -> OrderRef:
-        rules = self.rules(pair)
+    def modeled_exit_price(self, pair: str) -> Decimal | None:
         last_close = self._last_close_for(pair)
         if last_close is None:
+            return None
+        return _quantize(last_close * (Decimal(1) - self._slip), self.rules(pair).price_decimals)
+
+    def place_exit(self, coid: str, qty: Decimal, *, pair: str, order: Installment | None = None) -> OrderRef:
+        rules = self.rules(pair)
+        sell_price = self.modeled_exit_price(pair)
+        if sell_price is None:
             raise ValueError("paper: no candle available to price exit")
-        sell_price = (last_close * (Decimal(1) - self._slip)).quantize(
-            Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
-        )
+        remainder = None
+        if order is not None and order.ladder is not None and order.ladder.sell:
+            if (coid, pair, qty) != (order.coid, order.pair, order.ladder.sell) or sell_price < order.ladder.minimum:
+                order.reason = "profit_price_not_met"
+                raise ValueError("paper: profit target not reached at execution")
+            old = [o for o in self._state["open_orders"] if o["pair"] == pair and o.get("stop_price") is not None]
+            if (
+                not order.protected_by([(o.get("coid"), o.get("side"), Decimal(str(o["qty"]))) for o in old])
+                or qty > order.owned
+            ):
+                order.reason = "protection_mismatch"
+                raise ValueError("paper: scaled sale has no matching protection")
+            if qty < order.owned:
+                remainder = {**old[0], "qty": order.owned - qty}
+                if order.ladder.trailing_price is not None:
+                    remainder["stop_price"] = max(
+                        Decimal(str(remainder["stop_price"])),
+                        _quantize(order.ladder.trailing_price, rules.price_decimals),
+                    )
+            order.ladder.complete()
+            order.reason = "take_profit"
+            self._state["installments"][order.arm_id] = order.finish(None)
         proceeds = qty * sell_price
         fee = (proceeds * Decimal(self._fee_bps) / Decimal(10_000)).quantize(
             Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
@@ -437,6 +465,8 @@ class PaperVenue:
             for o in self._state["open_orders"]
             if not (o.get("pair") == pair and (o.get("coid") == coid or o.get("stop_price") is not None))
         ]
+        if remainder is not None:
+            self._state["open_orders"].append(remainder)
         self._persist()
         return OrderRef(
             id=coid,
