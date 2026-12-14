@@ -511,6 +511,25 @@ The route then checks the scores against the coverage floors above. Below any fl
 
 The panel shows the file name, how many rows were scored, skipped, pending or void, how many scored forecasts have a midpoint and from how many event groups, and the parsed document's SHA-256. It labels every result unverified. Its figures describe that file only. They are not an edge, a track record or market performance. An answer in another format, with a field the panel does not expect, or whose counts, readings or missed floors disagree shows nothing. The panel describes every refusal in its own words. A read-only Tailscale session cannot score a file, because it is refused every POST.
 
+## Revisit a saved simulation
+
+When running a recording, select **Keep this replay in local history** to
+save its inputs on this workstation. The copy includes the forecast source.
+Keep sensitive text out of the recording and strategy. Ordinary replay
+without this option leaves no history entry.
+
+Open **Markets → Replay history** and choose the reference shown after saving.
+Entries start closed. Opening one checks the saved bytes, reruns the simulation
+in isolation and compares its evidence. An unavailable or sealed replay cannot
+show a verified result. Matching hashes cannot certify where the data came from.
+
+Expand a decision to inspect the order limit, requested quantity, best ask and
+size on that observation, fill cost, fee, remaining cash and position. Recorded
+size precedes any simulated queue adjustment. The decision that sets a limit
+can use a different book from the later fill. Unknown values are never zero by
+assumption. Files stay in the local home under `event-replays` until removed. Home backups exclude these private copies.
+See [ADR 1125](adr/1125-local-event-replay-history.md).
+
 ## Compare and export replay evidence
 
 Under **Replay this pack**, load a recording and select **Try a variant** to
