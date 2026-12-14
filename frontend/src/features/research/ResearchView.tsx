@@ -71,6 +71,8 @@ import {
   EquityCurveChart,
   readEquityCurve,
 } from "./EquityCurveChart";
+import { TimedEquity } from "./TimedEquity";
+import { TradeCsvExport } from "./TradeCsvExport";
 import {
   PriceWithTradesChart,
   type VisibleRange,
@@ -2201,6 +2203,7 @@ export function ResearchView({
       ) : null}
       {storedResult ? (
         <ResultPanel
+          readEquity={client.getTimedEquity}
           receipt={storedResult.legacy_receipt}
           trace={trace}
           jobId={jobId}
@@ -2379,6 +2382,7 @@ export function ResearchView({
 }
 
 type ResultPanelProps = {
+  readEquity?: ResearchClient["getTimedEquity"];
   receipt: Record<string, unknown>;
   trace: TraceBar[];
   jobId: string | null;
@@ -2427,6 +2431,7 @@ const ResultCharts = memo(function ResultCharts({
 });
 
 function ResultPanel({
+  readEquity,
   receipt,
   trace,
   jobId,
@@ -2769,6 +2774,7 @@ function ResultPanel({
         canLoad={canLoadAnalytics}
         onLoad={onLoadAnalytics}
       />
+      {jobId && readEquity && <TimedEquity key={jobId} jobId={jobId} trace={trace} read={readEquity} range={visible} />}
       <ResultCharts receipt={receipt} trace={trace} fills={showFills && fills.status === "ready" ? fills.byBar : undefined}
         visibleRange={visible} onVisibleRangeChange={changeRange} onSelectBar={selectMarker} />
       {selectedBar && (
@@ -3377,6 +3383,7 @@ function AnalyticsBody({ analytics }: { analytics: ResearchAnalytics }): JSX.Ele
           className="kbot-research__per-year-scroll kbot-research__trade-scroll"
           data-testid="research-analytics-trades"
         >
+          <TradeCsvExport trades={trades} />
           <table className="kbot-research__per-year-table kbot-research__trade-table">
             <thead>
               <tr>
