@@ -135,15 +135,17 @@ class _Reader:
 
 
 @contextmanager
-def read_import(upload, unique_keys):
+def read_import(upload, unique_keys, *, preview=False):
     upload.seek(0)
     decoder = json.JSONDecoder(object_pairs_hook=unique_keys)
-    line = upload.readline(_OPTIONS + 1)
-    if len(line) > _OPTIONS or not line.endswith(b"\n"):
-        raise ValueError("Invalid replay header.")
-    options = decoder.decode(line.decode("utf-8"))
-    if not isinstance(options, dict) or "recording" in options:
-        raise ValueError("Invalid replay options.")
+    options = {}
+    if not preview:
+        line = upload.readline(_OPTIONS + 1)
+        if len(line) > _OPTIONS or not line.endswith(b"\n"):
+            raise ValueError("Invalid replay header.")
+        options = decoder.decode(line.decode("utf-8"))
+        if not isinstance(options, dict) or "recording" in options:
+            raise ValueError("Invalid replay options.")
     with tempfile.TemporaryFile() as frames, io.TextIOWrapper(upload, encoding="utf-8") as text:
         recording = _Reader(text, decoder).recording(FrameStore(frames))
         yield {**options, "recording": recording}

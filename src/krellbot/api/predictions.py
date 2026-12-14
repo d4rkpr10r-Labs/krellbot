@@ -168,6 +168,10 @@ def register(app: FastAPI) -> None:
             return _error(exc)
         return JSONResponse(result, headers=_NO_STORE)
 
+    from krellbot.api import history_windows
+
+    history_windows.register(app, _BASE)
+
     @app.get(_BASE + "/{market_id}/observation")
     def observation(request: Request, market_id: str):
         state = request.app.state.krellbot
@@ -216,6 +220,13 @@ def register(app: FastAPI) -> None:
 
     @app.post("/api/v1/prediction-replay/import")
     async def prediction_import(request: Request):
+        return await recording_upload(request, preview=False)
+
+    @app.post("/api/v1/prediction-replay/preview")
+    async def prediction_preview(request: Request):
+        return await recording_upload(request, preview=True)
+
+    async def recording_upload(request: Request, *, preview: bool):
         state = request.app.state.krellbot
         denied = _gate_state_change(request, state)
         if denied is not None:
@@ -223,7 +234,11 @@ def register(app: FastAPI) -> None:
         from krellbot.predictions.recording_stream import MAX_UPLOAD, read_import
 
         def run(stream):
-            with read_import(stream, _unique_keys) as body:
+            with read_import(stream, _unique_keys, preview=preview) as body:
+                if preview:
+                    from krellbot.predictions.replay import recording_preview
+
+                    return JSONResponse({"bytes": size, **recording_preview(body["recording"])}, headers=_NO_STORE)
                 return replay_response(state.home, body)
 
         try:

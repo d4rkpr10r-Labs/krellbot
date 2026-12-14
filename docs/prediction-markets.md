@@ -118,6 +118,14 @@ The workstation reads the current archive cutoffs before each request. For trade
 
 A completed response means the available pages were exhausted. A period with no returned prints or bars does not establish provider coverage or inactivity. The export contains neither historical book depth nor queue position. Simulated prediction fills require recorded book observations.
 
+### Preview and import a price window
+
+In **Historical trades and candles**, select **Trades and candles together**. Set the time range and candle interval, then choose **Preview data window**. Check the exact bytes, data source, UTC times, partial pages and uncovered intervals before saving. A trade at a candle's start belongs to that candle. Trades in gaps and at the final right boundary remain unmatched. Provider notes about missing candle ends can include the left boundary even when the first observed candle covers it.
+
+**Import this window** saves the previewed JSON to `prediction-windows/<sha256>.json` inside the workstation home. **Download imported window** verifies its SHA-256. A process restart or eight newer previews can expire the pending import. Preview again if needed. A combined window can occupy up to 4 MiB. Choose a smaller range if the window is too large or pages are missing. The archive cannot authorize simulated fills or replace an observation recording.
+
+For Kalshi and Polymarket recordings, **Preview recording** checks the imported file locally before replay. Check the transmitted byte count, gaps over 60 seconds and observations with book objects. The 60-second threshold is a visual aid only. The replay service still validates the file and decides whether a quote can support a simulated fill. See [ADR 0815](adr/0815-price-window.md).
+
 ### Save contracts across pages
 
 Choose **Watch** beside a Kalshi or Polymarket search result. **Open watchlist** brings back both providers after a restart. The two counts describe the saved contracts in this workstation home. A title and save time are bookmarks only. Select the contract to check its current rules, quote time and available depth. A missing book remains unknown. **Remove** forgets the bookmark without stopping or changing a paper run.
@@ -246,7 +254,7 @@ to reproduce the default immediate-or-cancel simulation.
 
 Use **Import recording** for UTF-8 v1 files with up to 10,000 observations
 and 50 price levels on each side of each outcome. Less depth remains less
-depth. The panel checks larger files when you run replay, shows 100
+depth. The panel checks larger files at preview or replay, shows 100
 decisions per page and keeps the selected file for comparison and reruns.
 Allow room for two temporary copies and a local simulated ledger.
 
@@ -264,3 +272,27 @@ in order. Within one replay the engine keeps a private copy of the last
 committed account state. It applies new ledger entries in order without
 rebuilding the entire account for each check. Closing or restarting a
 replay discards that state. No checkpoint is shared with a paper run.
+
+### Check a recording before replay
+
+After **Import recording**, choose **Preview recording** for either size.
+Small files also show an immediate browser summary. Treat this first summary
+as provisional. Larger files stay in slices and show a filename and size
+until you request a check or run a replay.
+
+The explicit check sends the original UTF-8 recording to the local service.
+The workstation reports the exact bytes, declared source, provider and market,
+first and last UTC times, gaps over 60 seconds, observations with a book and
+canonical recording SHA-256. A single frame can be checked. Replay requires
+at least two. A book count cannot establish queue position or a fill.
+
+Replay sends the file again and checks the preview digest. Formatting alone
+can change the byte count without changing that digest. Use **Expected recording
+SHA-256** to compare against independent earlier evidence. A discrepancy
+stops replay. Clear the recording or import another file to discard the preview.
+
+The authenticated, CSRF-protected endpoint is
+`POST /api/v1/prediction-replay/preview`. Send the raw file as
+`application/octet-stream` without a replay options line. The same frame,
+size, depth, clock, token and duplicate-field checks apply. Preview doesn't
+call a provider, start a simulated ledger or save an import.
