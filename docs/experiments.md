@@ -29,3 +29,13 @@ The local verifier accepts a validated manifest and the corresponding data. A sp
 Use the same venue, pair and timeframe as the strategy. A spot record takes initial cash plus fee basis points, slippage basis points and a decimal slippage multiplier. This model queues the signal at the close for the next open. A contract record takes a prediction recording and the event pack's capital and risk settings. The fee model comes from the recording. Optional latency and queue assumptions are part of the scenario.
 
 The verifier checks engine and data identities before reproducing a run. Spot uses the actual research bar loop and checks the receiving workstation's holdout lock. Contract replay uses a new temporary ledger. Each local comparison starts from the recorded initial state. A mismatch identifies the first differing zero-based step and includes the two projections. Input, version and final ledger differences are reported separately without a step index. A match means these inputs reproduced these actions. It says nothing about whether the inputs are genuine or the forecast profitable.
+
+## Sharing safely
+
+The portable file format is `krellbot.experiment-transfer.v1`. Import opens a draft. Opening it reads only the document, checks its format and displays the expected hashes. Importing cannot start a run, install a strategy or change an account.
+
+* The built-in rehearsal includes the published strategy and 50 synthetic hourly bars. The importer checks both against pinned hashes. It needs no extra files. These are simulated data.
+* For other experiments, select the original local JSON pack and data. Both digests must match. The transfer omits the pack's free text, source, IDs, instrument names, local paths, private notes and market data. The importer never searches the disk or downloads referenced files.
+* The recipient can still see timestamps, simulated balances, actions, fees, fills, model settings and hashes. Review those before sharing. A credential, executable command or extra metadata field in an unsupported document causes rejection.
+
+Choose verification separately to reproduce actions against local inputs. An author can fabricate a draft and recompute the hashes. A successful comparison confirms local reproducibility only.
