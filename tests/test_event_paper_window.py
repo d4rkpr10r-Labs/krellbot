@@ -92,3 +92,21 @@ def test_existing_time_refusals_take_precedence(order, change, reason):
     with pytest.raises(ValueError, match=f"^{reason}$"):
         execute(wallet, **bad)
     assert len(wallet.store.read_ledger()) == 1
+
+
+def test_fresh_depth_cannot_execute_a_decision_before_the_revised_opening(order):
+    wallet, params = order
+    rows = wallet.store.read_ledger()
+    with pytest.raises(ValueError, match="^before_open_time$"):
+        execute(wallet, **dict(params, created_ms=OPEN - 1))
+    assert wallet.store.read_ledger() == rows
+    assert execute(wallet, **params)["filled"] == "1.75"
+
+
+def test_preopening_market_alone_invalidates_an_in_session_order(order):
+    wallet, params = order
+    rows = wallet.store.read_ledger()
+    early = replace(params["market"], observed_at_ms=OPEN - 1)
+    with pytest.raises(ValueError, match="^before_open_time$"):
+        execute(wallet, **dict(params, market=early))
+    assert wallet.store.read_ledger() == rows

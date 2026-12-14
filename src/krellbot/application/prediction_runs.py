@@ -335,6 +335,18 @@ class PredictionRuns:
         account = ledger.snapshot(owner)
         if account["orders"] and any(o["status"] in ("reserved", "needs_reconcile") for o in account["orders"]):
             return {"status": "refused", "reason": "previous_order_needs_reconciliation"}
+        # A revised opening can invalidate either original read even if
+        # the decision itself and the later book are inside the revised window.
+        retained = ()
+        if signal:
+            retained = (
+                signal["created_ms"],
+                signal["choice"].get("market_observed_ms"),
+                signal["choice"].get("decision_book_ms"),
+            )
+        if problem := ledger.evidence_error(market, stamp, *retained):
+            run.pop("signal", None)
+            return {"status": "refused", "reason": problem}
         if signal is None:
             choice = decide(
                 run["pack"],

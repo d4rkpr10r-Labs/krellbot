@@ -39,6 +39,11 @@ hours. A fresh quote from before opening can still produce
 `before_open_time`. Check the contract unit if you see
 `settlement_unit_mismatch`. Kalshi settles in USD and Polymarket in pUSD.
 Neither refusal reserves cash, sells a position or consumes quoted depth.
+
+If the venue revises its opening time, a pending decision and both
+original timestamps must still fall within the new trading hours. A
+decision that no longer qualifies is refused. Check again for a fresh
+decision. The earlier observations remain visible in replay.
 See [ADR 1168](adr/1168-paper-execution-window.md).
 
 ## Start and follow a run

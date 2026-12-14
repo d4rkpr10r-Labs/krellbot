@@ -306,6 +306,20 @@ class PredictionPaperLedger:
             p.update(quantity=_text(quantity), status="external")
             self._append(conn, EXTERNAL_OWNER, position=p)
 
+    @staticmethod
+    def evidence_error(market: EventContractMarket, book_observed_ms: int, *decision_ms: int) -> str | None:
+        """Check the current session for both new orders and retained paper decisions."""
+        times = (market.observed_at_ms, book_observed_ms, *decision_ms)
+        if any(type(stamp) is not int or stamp < 0 for stamp in times):
+            return "invalid_observation_time"
+        if min(times) < market.open_ts_ms:
+            return "before_open_time"
+        if max(times) >= market.close_ts_ms:
+            return "past_close_time"
+        if market.payoff.currency != family_risk.UNITS[market.id.provider]:
+            return "settlement_unit_mismatch"
+        return None
+
     @exact
     def execute(
         self,
@@ -387,12 +401,8 @@ class PredictionPaperLedger:
             if isinstance(checked, PriceRefusal):
                 raise ValueError(checked.code + "_limit")  # noqa: TRY004 - grid refusal is a value error
             levels, canonical, depth_key = self._levels(market, intent, book, fees)
-            # Freshness bounds both reads above by now, which is already
-            # before close. A fresh read can still predate the opening.
-            if min(market.observed_at_ms, book_observed_ms) < market.open_ts_ms:
-                raise ValueError("before_open_time")
-            if market.payoff.currency != family_risk.UNITS[self.account.provider]:
-                raise ValueError("settlement_unit_mismatch")
+            if problem := self.evidence_error(market, book_observed_ms, created_ms):
+                raise ValueError(problem)
             book_digest = _hash([(_text(level.price), _text(level.qty)) for level in canonical])
             consumed = self._consumed(state, depth_key, canonical, book_digest, book_observed_ms, intent)
             pending = [o for o in state.orders.values() if o["status"] == "reserved"]
