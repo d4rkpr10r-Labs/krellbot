@@ -1,4 +1,5 @@
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -570,6 +571,53 @@ function readConfigHash(receipt: Record<string, unknown>): string {
   return typeof sha === "string" && sha !== "" ? sha : "unavailable";
 }
 
+// Position after all fills at a timestamp, including an entry and stop
+// on the same candle. Numeric order matters even when provider keys do not.
+type Position = { at: number; long: boolean; lastBuyAt: string | null };
+
+function fillHistory(fills: FillsState): Position[] {
+  if (fills.status !== "ready") return [];
+  let long = false;
+  let lastBuyAt: string | null = null;
+  return Object.keys(fills.byBar).map(Number).filter(Number.isFinite).sort((a, b) => a - b)
+    .map(at => {
+      for (const leg of fills.byBar[String(at)] ?? []) {
+        if (leg.side === "buy" && Number(leg.qty) > 0) {
+          long = true;
+          lastBuyAt = String(at);
+        } else if (leg.side === "sell") {
+          long = false;
+        }
+      }
+      return { at, long, lastBuyAt };
+    });
+}
+
+function asOf(count: number, timeAt: (i: number) => number, time: number): number {
+  let start = 0;
+  let end = count;
+  while (start < end) {
+    const mid = Math.floor((start + end) / 2);
+    if (timeAt(mid) <= time) start = mid + 1;
+    else end = mid;
+  }
+  return start - 1;
+}
+
+// Binary search is safe only for strictly ordered, numeric timestamps.
+// Keep the original first-match behavior for other stored results.
+function barLookup(trace: TraceBar[]) {
+  const ordered = trace.every((bar, i) =>
+    typeof bar.bar_ts === "number" && Number.isFinite(bar.bar_ts) &&
+    (!i || bar.bar_ts > Number(trace[i - 1].bar_ts)));
+  return (label: string, requireTimestamp = false): number => {
+    if (!ordered) return trace.findIndex((row, i) =>
+      (requireTimestamp ? String(row.bar_ts) : readBarTs(row, i)) === label);
+    const index = asOf(trace.length, i => Number(trace[i].bar_ts), Number(label));
+    return index >= 0 && String(trace[index].bar_ts) === label ? index : -1;
+  };
+}
+
 type BarDecision = {
   decision: "enter" | "exit" | "hold" | "stay flat" | "unavailable" | "loading…";
   note: string;
@@ -596,7 +644,8 @@ function describeBarDecision(
   trace: TraceBar[],
   index: number,
   fills: FillsState,
-  fillBars: number[],
+  positions: Position[],
+  findBar: ReturnType<typeof barLookup>,
   firstEntryIndex: number,
   exact = false,
 ): BarDecision {
@@ -636,23 +685,15 @@ function describeBarDecision(
       };
     }
     const barTs = bar.bar_ts;
-    for (const filledAt of fillBars) {
-      if (filledAt > barTs) break;
-      for (const leg of fills.byBar[String(filledAt)] ?? []) {
-        if (leg.side === "buy" && Number(leg.qty) > 0) {
-          long = true;
-          lastBuyAt = String(filledAt);
-        } else if (leg.side === "sell") {
-          long = false;
-        }
-      }
-    }
+    const position = positions[asOf(positions.length, i => positions[i].at, barTs)];
+    long = position?.long ?? false;
+    lastBuyAt = position?.lastBuyAt ?? null;
     legs = fills.byBar[String(barTs)] ?? [];
   }
   // The engine sets the stop from the bar before the buy filled.
   const stopOfBuy = (): string => {
     if (lastBuyAt === null) return "unavailable";
-    const buyIndex = trace.findIndex((row) => String(row.bar_ts) === lastBuyAt);
+    const buyIndex = findBar(lastBuyAt, true);
     return (buyIndex > 0 ? readStopPrice(trace[buyIndex - 1], exact) : null) ?? "unavailable";
   };
   const hasNextBar = index + 1 < trace.length;
@@ -1516,13 +1557,14 @@ export function ResearchView({
     }
   };
 
+  // The raw disclosure must always match the immutable loaded result.
+  // A bar selection or fills response must not serialize its entire trace.
+  const rawReceipt = useMemo(() => storedResult ? JSON.stringify(storedResult) : "", [storedResult]);
   const trace: TraceBar[] = storedResult
     ? (storedResult.trace as TraceBar[])
     : [];
-  const selectedIndex =
-    selectedBarTs === null
-      ? -1
-      : trace.findIndex((bar, index) => readBarTs(bar, index) === selectedBarTs);
+  const findBar = useMemo(() => barLookup(trace), [trace]);
+  const selectedIndex = selectedBarTs === null ? -1 : findBar(selectedBarTs);
   const selectedBar: TraceBar | null = selectedIndex >= 0 ? trace[selectedIndex] : null;
   const fills: FillsState =
     storedResult === null || jobId === null || client.getFills === undefined
@@ -2164,6 +2206,7 @@ export function ResearchView({
           onSelectBar={setSelectedBarTs}
           selectedBar={selectedBar}
           selectedIndex={selectedIndex}
+          findBar={findBar}
           fills={fills}
           runLoad={runLoad?.load ?? null}
           canLoadRun={client.getRun !== undefined}
@@ -2262,7 +2305,7 @@ export function ResearchView({
             className="kbot-research__export"
             data-testid="research-export"
           >
-            {JSON.stringify(storedResult)}
+            {rawReceipt}
           </pre>
         </details>
       ) : null}
@@ -2341,6 +2384,7 @@ type ResultPanelProps = {
   onSelectBar: (barTs: string) => void;
   selectedBar: TraceBar | null;
   selectedIndex: number;
+  findBar: ReturnType<typeof barLookup>;
   fills: FillsState;
   runLoad: RunIdentityLoad | null;
   canLoadRun: boolean;
@@ -2358,6 +2402,27 @@ type ResultPanelProps = {
   onLoadAnalytics: () => void;
 };
 
+// The stored result is immutable. Selecting a row, loading fills or
+// expanding provenance must not rebuild the full series and every marker.
+const ResultCharts = memo(function ResultCharts({
+  receipt,
+  trace,
+}: Pick<ResultPanelProps, "receipt" | "trace">): JSX.Element {
+  const equitySeries = readEquityCurve(receipt);
+  const priceSeries = readPriceSeries(trace as Array<Record<string, unknown>>);
+  const tradeMarkers = readTradeMarkers(
+    receipt,
+    trace as Array<Record<string, unknown>>,
+    priceSeries,
+  );
+  return (
+    <>
+      <EquityCurveChart series={equitySeries} />
+      <PriceWithTradesChart series={priceSeries} markers={tradeMarkers} />
+    </>
+  );
+});
+
 function ResultPanel({
   receipt,
   trace,
@@ -2366,6 +2431,7 @@ function ResultPanel({
   onSelectBar,
   selectedBar,
   selectedIndex,
+  findBar,
   fills,
   runLoad,
   canLoadRun,
@@ -2382,16 +2448,7 @@ function ResultPanel({
   canLoadAnalytics,
   onLoadAnalytics,
 }: ResultPanelProps): JSX.Element {
-  const fillBars = useMemo(
-    () =>
-      fills.status === "ready"
-        ? Object.keys(fills.byBar)
-            .map(Number)
-            .filter(Number.isFinite)
-            .sort((a, b) => a - b)
-        : [],
-    [fills],
-  );
+  const positions = useMemo(() => fillHistory(fills), [fills]);
   // The first bar whose target could have opened a position: an entry
   // signal, or a reason the view cannot read.
   const firstEntryIndex = useMemo(
@@ -2403,12 +2460,6 @@ function ResultPanel({
     [trace],
   );
   const metrics = buildMetricCells(receipt);
-  const equitySeries = readEquityCurve(receipt);
-  const priceSeries = readPriceSeries(trace as Array<Record<string, unknown>>);
-  const tradeMarkers = readTradeMarkers(
-    receipt,
-    trace as Array<Record<string, unknown>>,
-  );
   // Result provenance: only what the stored receipt itself carries plus the
   // job identity it was loaded under and that job's run record — never the
   // (editable) setup fields.
@@ -2696,8 +2747,7 @@ function ResultPanel({
         canLoad={canLoadAnalytics}
         onLoad={onLoadAnalytics}
       />
-      <EquityCurveChart series={equitySeries} />
-      <PriceWithTradesChart series={priceSeries} markers={tradeMarkers} />
+      <ResultCharts receipt={receipt} trace={trace} />
       <div className="kbot-research__trace" data-testid="research-trace">
         <div className="kbot-research__trace-head">
           <h2 className="kbot-research__trace-title">Trace</h2>
@@ -2718,11 +2768,12 @@ function ResultPanel({
               trace,
               selectedIndex,
               fills,
-              fillBars,
+              positions,
+              findBar,
               firstEntryIndex,
             )}
             exactStop={
-              describeBarDecision(trace, selectedIndex, fills, fillBars, firstEntryIndex, true).stop
+              describeBarDecision(trace, selectedIndex, fills, positions, findBar, firstEntryIndex, true).stop
             }
             configHash={readConfigHash(receipt)}
             fills={fills}
@@ -3570,7 +3621,7 @@ function TraceList({
     startIndex + visibleCount + TRACE_OVERSCAN_ROWS * 2,
   );
   const slice = useMemo(
-    () => trace.slice(startIndex, endIndex),
+    () => trace.slice(startIndex, endIndex).map((bar, offset) => readBarTs(bar, startIndex + offset)),
     [trace, startIndex, endIndex],
   );
 
@@ -3667,9 +3718,8 @@ function TraceList({
             right: 0,
           }}
         >
-          {slice.map((bar, offset) => {
+          {slice.map((label, offset) => {
             const index = startIndex + offset;
-            const label = readBarTs(bar, index);
             const active = label === selectedBarTs;
             return (
               <button
