@@ -88,6 +88,7 @@ import {
   formatQuantity,
   roundHalfEven,
 } from "../../components/format/decimalFormat";
+import { BarAndFills } from "./BarAndFills";
 import { ResearchDateWindow, utcFieldValueToMs } from "./ResearchDateWindow";
 import { exactWindow, checkedExport } from "./windowExport";
 import { TraceCsvExport } from "./TraceCsvExport";
@@ -134,7 +135,7 @@ type TraceTarget = {
 
 type TraceBar = {
   bar_ts?: unknown;
-  input?: { close?: unknown };
+  input?: { ts_ms?: unknown; open?: unknown; close?: unknown };
   conditions?: TraceCondition[];
   target?: TraceTarget;
 };
@@ -2820,6 +2821,8 @@ const TraceExplorer = memo(function TraceExplorer({
         />
         {selectedBar ? (
           <SelectedBarDetail
+            selection={loadId + "/" + selectedIndex}
+            receipt={receipt}
             bar={selectedBar}
             decision={describeBarDecision(
               trace,
@@ -2842,6 +2845,8 @@ const TraceExplorer = memo(function TraceExplorer({
 });
 
 type SelectedBarDetailProps = {
+  selection: string;
+  receipt: Record<string, unknown>;
   bar: TraceBar;
   decision: BarDecision;
   /** The same decision's stop line with every digit, for a `title` when rounded. */
@@ -2851,6 +2856,8 @@ type SelectedBarDetailProps = {
 };
 
 function SelectedBarDetail({
+  selection,
+  receipt,
   bar,
   decision,
   exactStop,
@@ -2939,6 +2946,15 @@ function SelectedBarDetail({
           </ul>
         )}
       </div>
+      <BarAndFills
+        key={selection}
+        receipt={receipt}
+        stamp={bar.bar_ts}
+        input={bar.input}
+        legs={legs}
+        loading={fills.status === "loading"}
+        preciseStop={exactStop !== decision.stop ? exactStop : undefined}
+      />
     </div>
   );
 }
