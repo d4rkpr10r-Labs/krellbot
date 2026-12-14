@@ -804,12 +804,28 @@ class Eligibility:
     reasons: tuple[str, ...]
 
 
+def settlement_evidence_error(market: EventContractMarket) -> str | None:
+    """A preliminary result on a closed contract is legitimate. A winner on an open contract is not."""
+    if (
+        market.lifecycle == FINALIZED
+        and market.settled_ts_ms is not None
+        and market.settled_ts_ms > market.observed_at_ms
+    ):
+        return "future_settlement"
+    if market.lifecycle == OPEN and (
+        market.result or market.settlement_value is not None or market.settled_ts_ms is not None
+    ):
+        return "open_with_outcome"
+    return None
+
+
 def trading_eligibility(market: EventContractMarket, *, now_ms: int) -> Eligibility:
     """New exposure is allowed only on an open, unit-binary, ordinary market inside its trading window.
 
     Every reason is collected, in this order, so a person sees all of them:
     ``unsupported_payoff``, ``combination_market``,
     ``settlement_bounds_unsupported`` (settlement floors are not launched),
+    ``open_with_outcome`` or ``future_settlement`` for contradictory evidence,
     ``not_open``, ``before_open_time``, ``past_close_time``. A status that
     says open past the close time is not trusted: time-based transitions
     have no stream event and status reads can lag.
@@ -822,6 +838,8 @@ def trading_eligibility(market: EventContractMarket, *, now_ms: int) -> Eligibil
         reasons.append("combination_market")
     if market.settlement_bounds != SETTLEMENT_BOUNDS_DEFAULT:
         reasons.append("settlement_bounds_unsupported")
+    if problem := settlement_evidence_error(market):
+        reasons.append(problem)
     if not accepts_new_exposure(market.lifecycle):
         reasons.append("not_open")
     if now_ms < market.open_ts_ms:
