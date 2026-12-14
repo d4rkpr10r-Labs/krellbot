@@ -88,12 +88,12 @@
 | V-07a | [#976](https://github.com/d4rkpr10r-Labs/krellbot/pull/976) | Draft |
 | T-06b | [#977](https://github.com/d4rkpr10r-Labs/krellbot/pull/977) | Draft |
 | R-10 | [#978](https://github.com/d4rkpr10r-Labs/krellbot/pull/978) | In review |
-| X-07b | [#979](https://github.com/d4rkpr10r-Labs/krellbot/pull/979) | Draft |
+| X-07b | [#979](https://github.com/d4rkpr10r-Labs/krellbot/pull/979) | In review |
 | X-05 | [#980](https://github.com/d4rkpr10r-Labs/krellbot/pull/980) | Draft |
 | V-07b | [#981](https://github.com/d4rkpr10r-Labs/krellbot/pull/981) | Draft |
-| X-07c | [#982](https://github.com/d4rkpr10r-Labs/krellbot/pull/982) | Draft |
+| X-07c | [#982](https://github.com/d4rkpr10r-Labs/krellbot/pull/982) | In review |
 | S-04 | [#983](https://github.com/d4rkpr10r-Labs/krellbot/pull/983) | In review |
-| S-05 | [#984](https://github.com/d4rkpr10r-Labs/krellbot/pull/984) | Draft |
+| S-05 | [#984](https://github.com/d4rkpr10r-Labs/krellbot/pull/984) | In review |
 | T-07 | [#985](https://github.com/d4rkpr10r-Labs/krellbot/pull/985) | Draft |
 | C-08 | [#986](https://github.com/d4rkpr10r-Labs/krellbot/pull/986) | Draft |
 | S-06 | [#987](https://github.com/d4rkpr10r-Labs/krellbot/pull/987) | Draft |
@@ -129,6 +129,8 @@
 | D-07 | [#1017](https://github.com/d4rkpr10r-Labs/krellbot/pull/1017) | Draft |
 | S-05a | [#1018](https://github.com/d4rkpr10r-Labs/krellbot/pull/1018) | Draft |
 | C-12 | [#1019](https://github.com/d4rkpr10r-Labs/krellbot/pull/1019) | Draft |
+| Q-07 | [#1020](https://github.com/d4rkpr10r-Labs/krellbot/pull/1020) | Draft |
+| Q-06 | [#1021](https://github.com/d4rkpr10r-Labs/krellbot/pull/1021) | Draft |
 
 ## Appendix A
 
@@ -256,7 +258,7 @@
 - [0609-signed-operations-webhook](https://github.com/d4rkpr10r-Labs/krellbot/blob/c6e4a1c4baa1d08d815c6bb16fe82afa74179cb3/docs/adr/0609-signed-operations-webhook.md) · #995
 - [1008-maker-quotes](https://github.com/d4rkpr10r-Labs/krellbot/blob/df389abaf312036e22006955c1863971d85b6e3f/docs/adr/1008-maker-quotes.md) · #996
 - [0809-revision-comparison](https://github.com/d4rkpr10r-Labs/krellbot/blob/99b51dc9ac6e4882f746a09554d2de64b9cdc8b7/docs/adr/0809-revision-comparison.md) · #997
-- [1109-english-to-draft](https://github.com/d4rkpr10r-Labs/krellbot/blob/f48ea422b3c1abaa820efc8d9cdf13205f92baa5/docs/adr/1109-english-to-draft.md) · #998
+- [1109-english-to-draft](https://github.com/d4rkpr10r-Labs/krellbot/blob/5c3cfadd9b3bc3517491436d2ee827a8f7a3fc51/docs/adr/1109-english-to-draft.md) · #998
 - [1301-btc-event-time](https://github.com/d4rkpr10r-Labs/krellbot/blob/3f14699e1b5ed73c7ff38feaf284fd8117e58ddb/docs/adr/1301-btc-event-time.md) · #999
 - [0406-stream-snapshots](https://github.com/d4rkpr10r-Labs/krellbot/blob/fa462817d9b7d2be82e9bde20b5ee5c1a1187ced/docs/adr/0406-stream-snapshots.md) · #1000
 - [0610-mcp-workstation-evidence](https://github.com/d4rkpr10r-Labs/krellbot/blob/82d1494133857f5c9bac81b324497d719d8e0334/docs/adr/0610-mcp-workstation-evidence.md) · #1002
@@ -275,7 +277,9 @@
 - [1304-paired-depth](https://github.com/d4rkpr10r-Labs/krellbot/blob/f4ceff8010ab07a628389d32ee17fbd49c25829b/docs/adr/1304-paired-depth.md) · #1016
 - [0612-discovery-trial](https://github.com/d4rkpr10r-Labs/krellbot/blob/656ccf5d6f16a580db6d86a0979498be0e3878fb/docs/adr/0612-discovery-trial.md) · #1017
 - [1207-history-workstation](https://github.com/d4rkpr10r-Labs/krellbot/blob/ead3ce03809656312f481dc14508cbff1f902ada/docs/adr/1207-history-workstation.md) · #1018
-- [1112-local-frequency-model](https://github.com/d4rkpr10r-Labs/krellbot/blob/94d0b867e6c7d720932bceeb377d0b372610b866/docs/adr/1112-local-frequency-model.md) · #1019
+- [1112-local-frequency-model](https://github.com/d4rkpr10r-Labs/krellbot/blob/4617fbc594e6462fa750e11eec5cad09186081cb/docs/adr/1112-local-frequency-model.md) · #1019
+- [1307-candidate-shortlist](https://github.com/d4rkpr10r-Labs/krellbot/blob/28ebfe9f6bca8730186dfda1c4541f2ec409e57b/docs/adr/1307-candidate-shortlist.md) · #1020
+- [1306-portable-btc-study](https://github.com/d4rkpr10r-Labs/krellbot/blob/9d33501227af673ab87090c5bb0ee4fedf386d26/docs/adr/1306-portable-btc-study.md) · #1021
 
 ## Waiting on Joe
 
@@ -295,8 +299,8 @@ No entries awaiting Joe.
 - D-05 recorded 14.250 s p95 age over 810 measurements across 10 mocked contracts, and 37.250 s at 40 with explicit shortfalls. P-05 with simulated entries measured 15.249 s. Live provider observations remain separate.
 - The V-08a 100k-bar smoke pair matched the four expected hashes and selected bar. Its detail times of 695 and 1,102 ms exceed the 250 ms gate. Profiling continues. A single pair cannot establish p95 or a median improvement.
 - #968 replayed 10,000 frames at 50 levels on all four sides, 86,870,762 input bytes in 1,583.463 s with 136,924 KiB peak RSS. See the PR for exact digests.
-- P-02 candidate testing recorded at least two cold detail times at or above 250 ms (255 ms and 277 ms). The nearest-rank p95 target is missed even if all remaining trials are faster. All rows will be retained. A new renderer candidate is being profiled against the same baseline.
 - D-10 #1015 recorded no usable public Coinbase comparisons on this host. Two failed reads remain gaps. No real-provider p95 or transport advantage is reported.
+- P-02 trial cad0f36 finished all 60 checks with matching hashes. Cold/warm medians 17.3825/20.653 s versus control 41.418/40.706 s on the shared host. Detail p95 316/231 ms. Cold missed 250 ms. All samples retained. New candidate testing follows the independent navigation and replay checks. Fixed self-hosted gates still open.
 
 ## Blockers and parallel work
 

@@ -142,15 +142,15 @@
 | X-07 | Parallel research | P-02 | In review | [Acceptance](PLAN.md#L298) · [#963](https://github.com/d4rkpr10r-Labs/krellbot/pull/963) · [X-07b #979](https://github.com/d4rkpr10r-Labs/krellbot/pull/979) · [X-07c #982](https://github.com/d4rkpr10r-Labs/krellbot/pull/982) |
 | X-08 | Smarter optimizer | X-07 | Draft | [Acceptance](PLAN.md#L299) · [#994](https://github.com/d4rkpr10r-Labs/krellbot/pull/994) |
 | X-09 | Portfolio research breadth | X-07 | Draft | [Acceptance](PLAN.md#L300) · [#1004](https://github.com/d4rkpr10r-Labs/krellbot/pull/1004) |
-| S-05 | Historical forecast import | S-03 | Draft | [Acceptance](PLAN.md#L301) · [#984](https://github.com/d4rkpr10r-Labs/krellbot/pull/984) · [S-05a #1018](https://github.com/d4rkpr10r-Labs/krellbot/pull/1018) |
+| S-05 | Historical forecast import | S-03 | In review | [Acceptance](PLAN.md#L301) · [#984](https://github.com/d4rkpr10r-Labs/krellbot/pull/984) · [S-05a #1018](https://github.com/d4rkpr10r-Labs/krellbot/pull/1018) |
 | S-06 | Edge-claim gate | S-04 | Draft | [Acceptance](PLAN.md#L302) · [#987](https://github.com/d4rkpr10r-Labs/krellbot/pull/987) |
 | Q-01 | BTC event family | S-02, D-03 | Draft | [Acceptance](PLAN.md#L303) · [#999](https://github.com/d4rkpr10r-Labs/krellbot/pull/999) |
 | Q-02 | Frozen cross-market study | Q-01, S-03, X-02 | Draft | [Acceptance](PLAN.md#L304) · [#1011](https://github.com/d4rkpr10r-Labs/krellbot/pull/1011) |
 | Q-03 | Rule-mapping review | D-01 | Draft | [Acceptance](PLAN.md#L305) · [#993](https://github.com/d4rkpr10r-Labs/krellbot/pull/993) |
 | Q-04 | Paired simulation | Q-03, E-03 | Draft | [Acceptance](PLAN.md#L306) · [#1016](https://github.com/d4rkpr10r-Labs/krellbot/pull/1016) |
 | Q-05 | Joint strategy pack v3 | Q-02, T-01 | Draft | [Acceptance](PLAN.md#L307) · [#1013](https://github.com/d4rkpr10r-Labs/krellbot/pull/1013) |
-| Q-06 | Study export | Q-02, X-01 | Open | [Acceptance](PLAN.md#L308) |
-| Q-07 | Cross-venue candidate matching | Q-03 | Open | [Acceptance](PLAN.md#L309) |
+| Q-06 | Study export | Q-02, X-01 | Draft | [Acceptance](PLAN.md#L308) · [#1021](https://github.com/d4rkpr10r-Labs/krellbot/pull/1021) |
+| Q-07 | Cross-venue candidate matching | Q-03 | Draft | [Acceptance](PLAN.md#L309) · [#1020](https://github.com/d4rkpr10r-Labs/krellbot/pull/1020) |
 | C-10 | Plain English to draft pack | C-05 | Draft | [Acceptance](PLAN.md#L310) · [#998](https://github.com/d4rkpr10r-Labs/krellbot/pull/998) |
 | C-11 | Competitive trial kit | C-09 | Draft | [Acceptance](PLAN.md#L311) · [#1014](https://github.com/d4rkpr10r-Labs/krellbot/pull/1014) |
 | O-02 | Operations view | C-04 | Draft | [Acceptance](PLAN.md#L312) · [#990](https://github.com/d4rkpr10r-Labs/krellbot/pull/990) |
