@@ -8,6 +8,10 @@ This guide covers spot crypto packs. For Kalshi or Polymarket, choose
 **Prediction markets** and follow the [event contract guide](prediction-markets.md).
 Each forecast uses its own simulated allocation.
 
+When a new start would replace a running revision, keyboard focus moves
+to the comparison heading as the question opens. Review the changes
+before confirming or cancel to leave the current run alone.
+
 ## Arm a pack in paper mode
 
 ```
