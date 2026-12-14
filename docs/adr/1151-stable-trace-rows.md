@@ -27,3 +27,15 @@ This checks a source of redundant work. It cannot establish how much
 time the browser, the host scheduler or the automation consumed. The
 complete 30-selection comparison still uses the existing threshold and
 records every sample.
+
+## First paint and overscan
+
+On the combined checkout, a width change arrived before the passive
+effect installed the resize observer. The first-commit probe reproduced
+the gap on both trace branches. Measure the viewport and subscribe to
+resizes in the layout effect so the first paint uses the correct row
+height. Keep the original tests, deadlines and scroll assertions.
+On the earlier overscan implementation a ten-row scroll unregistered
+the focused sixteenth button even though it stayed mounted. The
+trace branches now share the stable row and registration callbacks.
+The earlier branch has no chart-driven recentering effect.
