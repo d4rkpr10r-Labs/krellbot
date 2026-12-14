@@ -7,7 +7,7 @@ from decimal import Decimal, localcontext
 from krellbot.application import btc_events
 from krellbot.application.experiment_verifier import record
 from krellbot.application.forecast_holdout import require_available, withheld_events
-from krellbot.application.forecast_scores import frame_baseline, score
+from krellbot.application.forecast_scores import eligible_observation, frame_baseline, score
 from krellbot.data.candles import TF_MS
 from krellbot.domain.event_contract import (
     SETTLEMENT_BOUNDS_DEFAULT,
@@ -53,7 +53,7 @@ def _window(tape, anchor):
         ):
             raise ValueError("The recorded contract changed.")
         if frame.at_ms <= anchor["decision_ms"]:
-            if event.lifecycle != "open":
+            if not eligible_observation(frame):
                 raise ValueError("The contract was not open through the decision.")
             continue
         if later is None:

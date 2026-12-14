@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from krellbot.application.forecast_scores import eligible_observation
 from krellbot.application.markets import _MARKET_IDS
 from krellbot.data.candles import TF_MS
 from krellbot.domain.event_contract import PRODUCTION, SETTLEMENT_BOUNDS_DEFAULT, EventContractId
@@ -36,9 +37,11 @@ def bind(recording, mapping, *, decision_ms, as_of_ms):
         _check_tokens(rows, market)
     raw = max(rows, key=lambda r: r["captured_at_ms"])
     instrument = EventContractId(venue, PRODUCTION, market)
-    contract = _frame(raw, instrument).market
+    frame = _frame(raw, instrument)
+    contract = frame.market
     if (
-        not contract.event_ticker
+        not eligible_observation(frame)
+        or not contract.event_ticker
         or contract.lifecycle != "open"
         or contract.result
         or contract.settlement_value is not None
