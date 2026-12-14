@@ -2860,6 +2860,19 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/api/v1/jobs/{job_id}/equity")
+    async def get_job_equity(request: Request, job_id: str) -> Response:
+        """Backtest marks and the equivalent buy-and-hold benchmark at each bar."""
+        state = _state(request.app)
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        headers = {"Cache-Control": "no-store"}
+        data = await asyncio.to_thread(state.jobs.equity_for, job_id)
+        if data is None:
+            return JSONResponse({"code": "timed_equity_unavailable"}, status_code=404, headers=headers)
+        return await asyncio.to_thread(JSONResponse, data, headers=headers)
+
     @app.get("/api/v1/jobs/{job_id}/analytics")
     async def get_job_analytics(request: Request, job_id: str) -> Response:
         """Serve a succeeded research job's trade list and risk metrics side-car.
