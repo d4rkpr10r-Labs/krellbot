@@ -203,3 +203,80 @@ def test_offline_collection_isolates_home_and_binds_result_to_saved_log(tmp_path
     monkeypatch.setattr(host, "execute", change_log)
     with pytest.raises(ValueError, match="log"):
         host.run(tmp_path / "out", CANDIDATE)
+
+
+def test_collectors_use_private_disposable_role_directories(tmp_path, monkeypatch):
+    import os
+    import sys
+
+    from bench import fixed_host as host
+
+    substitute(monkeypatch, paired())
+    run = host.execute
+    seen = {}
+    scratch = {}
+
+    def check_temp(cmd, cwd, env, log):
+        role = log.name.split("-")[0].split(".")[0]
+        home = cwd.parent if cwd.name == "frontend" else cwd
+        assert home.name == role
+        tmp = Path(env["TMPDIR"])
+        assert tmp == Path(env["TEMP"]) == Path(env["TMP"])
+        assert tmp.is_relative_to(home.parent) and not tmp.is_relative_to(home)
+        assert tmp.is_dir()
+        if os.name == "posix":
+            assert not tmp.stat().st_mode & 0o077
+        assert Path(env["HOME"]).is_relative_to(home.parent)
+        assert seen.setdefault(role, (env["HOME"], tmp)) == (env["HOME"], tmp)
+        if role not in scratch:
+            assert not (tmp / "private-marker").exists()
+            (tmp / "private-marker").touch()
+            scratch[role] = tmp
+        assert (tmp / "private-marker").is_file()
+        reported = subprocess.check_output(
+            [sys.executable, "-c", "import tempfile; print(tempfile.gettempdir())"], text=True, env=env
+        )
+        assert Path(reported.strip()).resolve() == tmp
+        run(cmd, cwd, env, log)
+
+    monkeypatch.setenv("TEMP", str(tmp_path / "external"))
+    monkeypatch.setenv("TMP", str(tmp_path / "external"))
+    monkeypatch.setattr(host, "execute", check_temp)
+    host.run(tmp_path / "out", CANDIDATE)
+    assert scratch.keys() == {"control", "candidate"}
+    assert seen["control"][0] != seen["candidate"][0]
+    assert scratch["control"] != scratch["candidate"]
+    assert all(not path.exists() for path in scratch.values())
+
+
+def test_incomplete_control_binds_private_log_without_restarting_or_running_candidate(tmp_path, monkeypatch):
+    from bench import fixed_host as host
+
+    out = tmp_path / "unusable"
+    calls = substitute(monkeypatch, paired())
+    run = host.execute
+    failed = []
+
+    def interrupt(cmd, cwd, env, log):
+        if log.name == "control.log":
+            failed.append(cwd)
+            log.write_text("private recorded context\n")
+            raise subprocess.CalledProcessError(1, cmd)
+        run(cmd, cwd, env, log)
+
+    monkeypatch.setattr(host, "execute", interrupt)
+    with pytest.raises(subprocess.CalledProcessError):
+        host.run(out, CANDIDATE)
+    assert len(failed) == 1
+    assert len(calls) == 4
+    assert not any((out / file).exists() for file in ("comparison.json", "control.json", "candidate.json"))
+    record = (out / "failure.json").read_text()
+    assert str(tmp_path) not in record and "private" not in record
+    assert json.loads(record) == {
+        "format": "krellbot.ns20-incomplete.v1",
+        "control": host.CONTROL,
+        "candidate": CANDIDATE,
+        "log": "control.log",
+        "log_sha256": hashlib.sha256((out / "control.log").read_bytes()).hexdigest(),
+        "returncode": 1,
+    }

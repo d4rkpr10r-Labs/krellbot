@@ -39,6 +39,26 @@ local integration commit, run the entire comparison with
 python3.13 -m bench.fixed_host ../matched-results --candidate "$CANDIDATE"
 ```
 
+### Select scratch space and account for failed collections
+
+Before launching Python, set `TMPDIR` to a private writable directory
+on a volume with room for both builds, browser profiles, the two databases
+and their exports. Verify the volume with `df -h "$TMPDIR"`. Keep the same
+volume and power settings for the entire comparison. The orchestrator
+allocates separate homes and temporary directories for each role under
+its disposable working directory. A child can no longer silently put its
+browser profile on the system drive just because the caller chose a
+different volume for the checkouts.
+
+When a dependency or population command exits unsuccessfully, keep
+the output directory intact. The original command log stays private.
+`failure.json` identifies both commits, the failed log and its SHA-256
+and the process return code. It omits private paths and command text.
+The error propagates immediately. A failed control never starts a
+candidate population. No partial results qualify. Diagnose the failure,
+document the correction and keep the failed evidence separate from any
+new comparison. Do not replace individual observations.
+
 ### Reproduce the reviewed integration before its branches land
 
 The `10f154fd` snapshot was measured on a shared Cloud instance. Its local

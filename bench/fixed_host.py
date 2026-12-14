@@ -123,34 +123,58 @@ def execute(cmd, cwd, env, log):
         subprocess.run(cmd, cwd=cwd, env=env, stdout=stream, stderr=subprocess.STDOUT, check=True)
 
 
-def collect(root, output):
+def collect(root, output, candidate):
     keep = ("PATH", "UV_CACHE_DIR", "NPM_CONFIG_CACHE", "PLAYWRIGHT_BROWSERS_PATH", "LANG")
     env = {name: os.environ[name] for name in keep if name in os.environ}
     cache = Path.home() / ".cache"
     env.setdefault("UV_CACHE_DIR", str(cache / "uv"))
     env.setdefault("NPM_CONFIG_CACHE", str(Path.home() / ".npm"))
     env.setdefault("PLAYWRIGHT_BROWSERS_PATH", str(cache / "ms-playwright"))
-    home = root / "home"
-    home.mkdir()
     env.update(
-        HOME=str(home),
         KRELLBOT_ENABLE_LIVE="0",
-        KRELLBOT_HOME=str(home),
         PYTHON_KEYRING_BACKEND="tests.fakes.fake_keyring.FakeKeyring",
         UV_OFFLINE="1",
         UV_NO_SYNC="1",
     )
+    environments = {}
+    for role in ROLES:
+        home = root / f"{role}-home"
+        scratch = root / f"{role}-tmp"
+        home.mkdir(mode=0o700)
+        scratch.mkdir(mode=0o700)
+        # tempfile and Node's os.tmpdir must stay on the selected volume.
+        # Keep scratch outside the Git trees and separate across populations.
+        environments[role] = dict(
+            env, HOME=str(home), KRELLBOT_HOME=str(home), TMPDIR=str(scratch), TMP=str(scratch), TEMP=str(scratch)
+        )
+
+    def step(role, command, cwd, filename):
+        log = output / filename
+        try:
+            execute(command, cwd, environments[role], log)
+        except subprocess.CalledProcessError as failure:
+            record = {
+                "format": "krellbot.ns20-incomplete.v1",
+                "control": CONTROL,
+                "candidate": candidate,
+                "log": filename,
+                "log_sha256": checksum(log.read_bytes()),
+                "returncode": failure.returncode,
+            }
+            save(output / "failure.json", (json.dumps(record, indent=2) + "\n").encode())
+            raise
+
     for role in ROLES:
         tree = root / role
-        execute(["uv", "sync", "--frozen", "--group", "dev", "--python", "3.13"], tree, env, output / f"{role}-uv.log")
+        step(role, ["uv", "sync", "--frozen", "--group", "dev", "--python", "3.13"], tree, f"{role}-uv.log")
         npm = ["npm", "ci", "--offline", "--include=dev", "--no-audit", "--no-fund"]
-        execute(npm, tree / "frontend", env, output / f"{role}-npm.log")
+        step(role, npm, tree / "frontend", f"{role}-npm.log")
     for role in ROLES:
         tree = root / role
         command = [str(tree / ".venv/bin/python"), "-m", "bench.runner", str(output / f"{role}.json")]
         if role == "candidate":
             command.extend(["--against", str(output / "control.json")])
-        execute(command, tree, env, output / f"{role}.log")
+        step(role, command, tree, f"{role}.log")
 
 
 def validate(doc, revision, *, stages):
@@ -195,7 +219,7 @@ def run(output: Path, candidate: str, *, bundle: Path | None = None, dry_run: Pa
             save(output / "control.json", reference)
             save(output / "candidate.json", archived)
         else:
-            collect(root, output)
+            collect(root, output, candidate)
 
     report = {
         "format": "krellbot.ns20-comparison.v1",
