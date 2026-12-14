@@ -92,3 +92,25 @@ These links open local evidence. Reopening a link checks the bar timestamp,
 pack and dataset digests. A changed comparison asks you to reopen it.
 **All counts and model differences** includes the research run ID if one
 is available. Opening the panel never starts a run.
+
+## Read the decision timeline
+
+The marker strip follows the bars on the current page. Select a marker
+with a click or Enter to inspect its input bar, then choose **Rule** or
+**Trigger**. A replay fill can take you back one page to the bar that
+queued it. A paper stop marker reports the tick that accounted for the
+sale. Its trigger candle can be earlier or later.
+
+- **Signal** shows an entry or exit condition. A repeated signal can occur
+  while a position is already open.
+- **Intent** marks a newly dispatched paper order with recorded evidence,
+  or a queued replay order. **Fill** gives the simulated execution.
+- **Stop change** reports a confirmed increase in the local resting price.
+  Earlier records can lack this evidence.
+- **Refusal** gives the recorded reason. A daily loss hold can leave a
+  signal without an order.
+
+In the synthetic ETH example the wallet raised the stop to 3403.11 at
+index 9. The next candle opened at 3061.52, below the trigger, and the
+paper sale filled at 3059.98. The stop price was never a guaranteed fill.
+A blank column alone cannot establish whether a trade was possible.

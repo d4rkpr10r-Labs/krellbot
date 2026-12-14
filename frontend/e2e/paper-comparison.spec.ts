@@ -20,6 +20,12 @@ _store_dataset(home, J10_ROWS)
   await expect(panel).toContainText("23 matching decisions");
   await expect(panel).toContainText("3403.11");
   await expect(panel).toContainText("3059.98");
+  await panel.getByRole("button", { name: /Paper.*stop change.*3403.11/ }).click();
+  await expect(panel.getByLabel("Inspect bar")).toHaveValue("9");
+  await panel.getByRole("button", { name: /Replay.*fill.*entry.*3051.5650200/ }).click();
+  await expect(panel.getByLabel("Inspect bar")).toHaveValue("4");
+  await panel.getByRole("button", { name: /Paper.*fill.*stop.*3059.98/ }).click();
+  await expect(panel.getByLabel("Inspect bar")).toHaveValue("10");
   for (const name of ["Journal", "Rule", "Trigger", "Fill"]) {
     const link = panel.getByRole("link", { name, exact: true });
     await link.click();
@@ -44,5 +50,29 @@ _store_dataset(home, J10_ROWS)
   await expect(panel).toContainText("3051.5650200");
   await panel.getByRole("button", { name: "First difference" }).click();
   await expect(panel.getByRole("heading", { name: "Bar 10 · Decisions differ" })).toBeVisible();
+  journey.assertGuards();
+});
+
+test("Daily-loss hold records a refusal without claiming any paper fill", async ({ journey }) => {
+  const { page, workstation } = journey;
+  const seed = runGuardedCli(["-c", `
+import os
+from pathlib import Path
+from tests.test_paper_vs_replay_attribution import J10_ROWS, _arm_eth, _store_dataset, _journal, _flat_until_entry
+home = Path(os.environ["KRELLBOT_HOME"])
+arm = _arm_eth(home)
+_store_dataset(home, J10_ROWS)
+_journal(home, *_flat_until_entry(arm, intent_refused="daily_loss_limit"))
+`], { home: workstation.homeDir, commandLog: workstation.commandLog });
+  expect(seed.status, seed.stderr).toBe(0);
+  await page.addInitScript(() => localStorage.setItem("krellbot.run.mode.v1", '{"mode":"advanced"}'));
+  await page.goto(workstation.baseURL.replace(/\/$/, "") + "/?view=workstation");
+  await journey.waitForSessionReady(page);
+  await page.getByRole("button", { name: "Why different?" }).click({ timeout: 5000 });
+  const panel = page.getByRole("region", { name: "Paper and replay" });
+  await panel.getByRole("button", { name: /Paper.*refusal.*daily loss limit/ }).click({ timeout: 5000 });
+  await expect(panel.getByRole("heading", { name: "Bar 4 · A gate held the signal" })).toBeVisible();
+  await expect(panel.getByRole("button", { name: /Paper.*fill/ })).toHaveCount(0);
+  await expect(panel).toContainText("Paper · No recorded market order fill");
   journey.assertGuards();
 });
