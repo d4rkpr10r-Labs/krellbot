@@ -225,6 +225,10 @@ the original fill. The four comparison rows use one level or up to 50,
 immediately and at the first recorded book reaching your delay. Each row
 starts with fresh depth and the same order and optional FIFO settings.
 
+Spot fills and FIFO totals use fixed 72-digit decimal arithmetic. Replaying
+the same recorded inputs and settings preserves the fill, ledger delta and
+comparison hashes even if the caller has different decimal settings.
+
 The actual delay can be longer. A 20-second delay on a 15-second cadence
 can use a book 30 seconds later. A missing, damaged or skipped recording
 leaves the affected comparison unknown. No order is sent and balances
