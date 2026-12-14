@@ -220,3 +220,7 @@ of an engaged freeze. A malformed generation reports `null` and holds
 entries. A snapshot is informational. For an entry writer the gate must
 still be clear at the same generation when the transaction commits.
 See [ADR 0031](adr/0031-entry-freeze-generation.md).
+
+### Reading the current pause state
+
+On Run, an immediately available market status takes precedence over the fleet summary. A paused run therefore opens with **Paused** even when the earlier list still says **On**. When the status read is pending, the list can provide context. The pause control remains disabled until the current run can be confirmed.
