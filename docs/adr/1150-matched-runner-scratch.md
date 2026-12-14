@@ -36,3 +36,13 @@ Keep the child-process check intact. A missing or unreadable log gets a
 null digest on the incomplete record and the original nonzero exit still
 propagates. No successful result can use this record. The designated
 timing platform remains Linux.
+
+## Temporary object store
+
+An isolated handoff check verified both trees and all observer digests,
+then failed removing the disposable repository. A background Git repack
+had written into its pack directory during cleanup. Prevent the two
+private fetches from starting automatic maintenance. Never change the
+source repo, global settings or the timing command. Keep cleanup errors
+visible and verify the restore from a fresh repository with no shared
+object store.

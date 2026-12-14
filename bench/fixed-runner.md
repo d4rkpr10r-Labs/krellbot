@@ -15,7 +15,11 @@ local Git history containing the original `19cf7cae` commit, Python 3.13 on
 `PATH`, Node 24, Git, uv and npm. Use a fresh account with no credentials.
 Choose a quiet designated workstation and keep its power and resource limits
 fixed. Allow space for two temporary worktrees, two builds and the raw logs.
-Reserve the host for both sets of 30 pairs. Keep the terminal open.
+Use a Git build that supports `git fetch --no-auto-maintenance`. Both
+fetches into the disposable repository use that option so a background
+repack cannot race cleanup. This leaves the source repository and normal
+Git maintenance settings unchanged. Reserve the host for both sets of
+30 pairs. Keep the terminal open.
 
 Supply the **full reviewed application commit**. The branch supplying this
 command alone lacks the P-02 optimization. Use the integrated revision under

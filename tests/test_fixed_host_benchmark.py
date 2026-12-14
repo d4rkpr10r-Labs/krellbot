@@ -334,3 +334,34 @@ def test_startup_error_before_log_preserves_original_failure(tmp_path, monkeypat
         "log_sha256": None,
         "returncode": 1,
     }
+
+
+@pytest.mark.parametrize("use_archive", [False, True])
+def test_disposable_fetches_cannot_leave_background_maintenance(tmp_path, monkeypatch, use_archive):
+    from bench import fixed_host as host
+
+    commands = []
+    bundle = tmp_path / "trial.bundle" if use_archive else None
+    if bundle is not None:
+        bundle.write_bytes(b"example")
+        monkeypatch.setattr(host, "BUNDLE", host.checksum(bundle.read_bytes()))
+
+    class ReachedAncestryCheck(Exception):
+        pass
+
+    def capture(command, *, cwd, env, text):
+        assert cwd == tmp_path / "objects.git"
+        assert env["GIT_ALLOW_PROTOCOL"] == "file"
+        if command[1] == "merge-base":
+            raise ReachedAncestryCheck()
+        if command[1] == "fetch":
+            commands.append(command)
+        return ""
+
+    monkeypatch.setattr(subprocess, "check_output", capture)
+    with pytest.raises(ReachedAncestryCheck):
+        host.restore(tmp_path, CANDIDATE, bundle)
+    assert len(commands) == 2
+    assert commands[0][-1] == host.CONTROL + ":refs/heads/control"
+    assert commands[1][-1].endswith(":refs/heads/candidate")
+    assert all("--no-auto-maintenance" in cmd for cmd in commands)

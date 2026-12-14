@@ -75,7 +75,9 @@ def restore(root, candidate, bundle):
         return subprocess.check_output(["git", *args], cwd=repo, env=local, text=True).strip()
 
     git("init", "-q", "--bare")
-    fetch = ("fetch", "-q", "--no-tags", "--no-write-fetch-head")
+    # Background repacks can race TemporaryDirectory cleanup. Keep this
+    # limited to the two fetches into the disposable repository.
+    fetch = ("fetch", "-q", "--no-auto-maintenance", "--no-tags", "--no-write-fetch-head")
     git(*fetch, runner.ROOT, CONTROL + ":refs/heads/control")
     if bundle:
         copy = root / "verified.bundle"
