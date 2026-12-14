@@ -102,6 +102,27 @@ async def _payload(request: Request, limit: int):
 def register(app: FastAPI) -> None:
     from krellbot.api.app import _gate_get, _gate_state_change
 
+    @app.post("/api/v1/research/candidates")
+    async def venue_candidates(request: Request):
+        from krellbot.application.cross_venue import scan
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 2 * 1024 * 1024)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            if set(body) != {"kalshi", "polymarket", "exclude", "at_ms"}:
+                raise ValueError
+            result = await run_in_threadpool(scan, state.home, **body)
+            return JSONResponse(result, headers=_NO_STORE)
+        except (TypeError, ValueError, KeyError, ArithmeticError, RecursionError):
+            return _error(
+                PredictionReadError(400, "invalid_candidates", "Check both sets of contracts and exclusions.")
+            )
+
     @app.post("/api/v1/research/paired-simulation")
     async def paired_simulation(request: Request):
         from krellbot.application.paired_simulation import simulate
