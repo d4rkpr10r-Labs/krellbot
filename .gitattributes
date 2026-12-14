@@ -1,0 +1,3 @@
+# These byte-for-byte references are hash inputs, even on CRLF workstations.
+/bench/baseline.json -text
+/docs/n1/measurements/10f154fd.json -text
