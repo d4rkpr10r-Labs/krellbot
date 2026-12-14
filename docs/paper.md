@@ -250,6 +250,8 @@ changed before the local paper purchase, even when the freeze was released
 during that tick. Protective stops, exits, manual close, reconciliation,
 prediction settlement and isolated research continue.
 
+When switching markets, the position chart starts the new read as soon as it displays the market’s loading state. Old responses cannot replace the new chart. A delayed read leaves the market visible with a loading message.
+
 ### Reading the current pause state
 
 On Run, an immediately available market status takes precedence over the fleet summary. A paused run therefore opens with **Paused** even when the earlier list still says **On**. When the status read is pending, the list can provide context. The pause control remains disabled until the current run can be confirmed.
