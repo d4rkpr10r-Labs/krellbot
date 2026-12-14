@@ -2,14 +2,17 @@
 
 2026-12-14 · [Traceability](TRACEABILITY.md) · [Acceptance](PLAN.md)
 
-## Waiting on Joe
+## Recorded owner choices
 
-- **#896 first · F-01, all 257 PRs.** Confirm the n+1 workflow exceptions and full revision in [#896](https://github.com/d4rkpr10r-Labs/krellbot/pull/896). A preserves the existing proposal. An edit reaches 227 downstream PRs. The [four choices](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04d-review-batches/docs/n1/decisions/README.md) include both exact diffs. The [rebase lists](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04d-review-batches/docs/n1/decisions/rebase.md) overlap.
-- **#933 · F-02a.** Authorize the separate GuidedWatch correction, added Profiler test and guide on [#933](https://github.com/d4rkpr10r-Labs/krellbot/pull/933). Hex withheld sign-off pending written scope. An edit reaches 239 PRs, including identical corrections on the six independently reproduced branches.
-- **#900 · F-02.** Decide the existing research-smoke workflow proposal on [#900](https://github.com/d4rkpr10r-Labs/krellbot/pull/900). An edit reaches 91 PRs, including the P-02 measurement line. Required checks and limits remain unchanged.
-- **#903 · F-04.** Decide the proposed PR template on [#903](https://github.com/d4rkpr10r-Labs/krellbot/pull/903). An edit reaches five PRs, including this reporting branch. For each decision record the chosen scope and full head on that PR. The recommendation is A throughout.
-- **#1075 · R-04a and R-11a.** [Review the two-tab race](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04d-review-batches/docs/n1/measurements/review-rehearsal.md#freeze-review). Authorize a generation comparison inside the shared kill command in writing on [#1075](https://github.com/d4rkpr10r-Labs/krellbot/pull/1075). The workstation refuses requests from a stale view. The server can still receive a new freeze between the last read and the command. The shared writer has not changed. An edit reaches five downstream PRs, ending at #1134.
-- **Fixed machine · F-02, P-02, P-04 and X-07.** Designate one idle self-hosted machine and make the approved checkout available there. [Runbook and dry run](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-02b-bench-handoff/bench/fixed-runner.md). The runner listing returned HTTP 403 here. Shared timings and archive verification cannot qualify that host.
+- **#896:** [A](https://github.com/d4rkpr10r-Labs/krellbot/pull/896#issuecomment-7701020185) chosen, awaiting Joe's confirmation on head `ea8682af267875b9714c228b4846ae74bddaa636`. Root stays unchanged. The explicit extent section is separate instruction draft [#1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154). No root-driven rebase.
+- **#933:** [B](https://github.com/d4rkpr10r-Labs/krellbot/pull/933#issuecomment-7701015563) chosen, awaiting Joe's confirmation on head `905ccff4c2caeccf14325bd76870c0030701b63f`. The named inverse regression is pushed; current CI is pending. First-paint scope also covers #897, #912, #916, #930, #943, #1024. Refresh dependent branches in batch order, then rerun checks.
+- **#900:** [A](https://github.com/d4rkpr10r-Labs/krellbot/pull/900#issuecomment-7701022296) chosen, awaiting Joe's confirmation on head `5197a53aec1db6ea4d348ba6f0ef2153fecb31a3`. No Option B workflow edit. The #933 parent refresh and new evidence are pending.
+- **#903:** [A](https://github.com/d4rkpr10r-Labs/krellbot/pull/903#issuecomment-7701017880) chosen, awaiting Joe's confirmation on head `8460f6879d6da608038099123e47bdd08b8b58ba`. No Option B template edit. The update of the #933 secondary parent and new evidence are pending.
+
+## Remaining qualification and owner decisions
+
+- **#1075:** [A/B shared-writer proposal](decisions/README.md#1075-shared-freeze-writer-r-04a--r-11a). B is the working default, not an approval or verified implementation.
+- **Fixed machine · F-02, P-02, P-04 and X-07.** Designate one idle self-hosted machine and make the approved checkout available there. [Repo-accessible source package and runbook](fixed-runner.md). The runner listing returned HTTP 403 here. Shared timings and archive verification cannot qualify that host.
 - **Provider access · D-10 and D-06.** [Choose the data terms](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/D-10a-recorded-trial/docs/book-age-trial.md#decision-for-joe) and designate a permitted network. A keeps the trial offline. B permits bounded private measurements and is recommended. C requires explicit distribution rights, recipients and retention. Actual provider ages remain unknown.
 - **Human studies · C-09 and C-11.** Run [two separate ten-person cohorts](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/C-11a-study-handoff/docs/n1/studies/README.md). C-09 requires at least eight correct unaided participants per path under five minutes. Before C-11 recruitment, [inspect Jobs and Replay history](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/C-11c-study-history/docs/n1/studies/history-preflight.md) for all [six native forms](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/C-11b-study-cases/docs/n1/studies/competitive-trial.md). Match lawful cases in Freqtrade, Homerun and Bot for Kalshi and freeze the keys with a second examiner. For each peer require at least 25% lower median time both overall and among participants correct on both attempts. Require at least one such pair and no loss in overall or per-part accuracy. Zero participants counted.
 - **Review and landing.** [Start with batch 01](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04d-review-batches/docs/n1/reviews/01.md). Handle owner-only files. The current diffs require Code Owner review on 75 PRs. Recheck coverage after each rebase. Hex independently verifies current revisions. A digest or green job confers no approval. Rebase on parent changes and rerun checks before landing. No change to signing, live qualification or the paper-only release is requested.
@@ -20,7 +23,7 @@
 
 ## Pull requests
 
-257 PRs opened · 0 merged · 257 in review · 0 drafts.
+257 PRs in the original batch snapshot, plus draft #1154. No n+1 merges in this status update.
 
 107 in flight across 107 plan items. Landing alone does not establish acceptance.
 

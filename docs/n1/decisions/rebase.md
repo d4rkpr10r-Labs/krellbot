@@ -8,7 +8,7 @@ new head once. Refresh before acting on a newer stack. [Options and reproduction
 
 ## 896
 
-227 downstream PRs
+A chosen: no change to #896, so **none of these branches needs a rebase for #896**. #1154 is a separate stacked draft. The 227 entries below are the historical impact of editing the root.
 
 ```text
 #897 #903 #904 #907 #909 #910 #911 #912 #913 #914
@@ -38,7 +38,7 @@ new head once. Refresh before acting on a newer stack. [Options and reproduction
 
 ## 933
 
-239 downstream PRs
+B chosen and pushed at `905ccff4c2caeccf14325bd76870c0030701b63f`. This previous inventory includes 239 potentially affected PRs, including the six mirrors. Refresh lineage and skip an item only if the new test, parent relation, and scoped changes are already present.
 
 ```text
 #897 #900 #903 #906 #907 #910 #912 #914 #915 #916
@@ -69,7 +69,7 @@ new head once. Refresh before acting on a newer stack. [Options and reproduction
 
 ## 900
 
-91 downstream PRs
+A chosen: no independent workflow change. This historical list of 91 is relevant if the #933 parent refresh changes #900.
 
 ```text
 #906 #927 #928 #948 #952 #962 #963 #974 #979 #982
@@ -86,8 +86,20 @@ new head once. Refresh before acting on a newer stack. [Options and reproduction
 
 ## 903
 
-5 downstream PRs
+A chosen: no independent template change. This historical list of five is relevant if the #933 secondary-parent refresh changes #903.
 
 ```text
 #1040 #1054 #1087 #1118 #1122
 ```
+
+## 1075
+
+Five downstream PRs in the verified GitHub base chain for this proposal:
+
+- [#1079](https://github.com/d4rkpr10r-Labs/krellbot/pull/1079) `688ab72719477fa5a3e38239744c96593d8da74f`
+- [#1082](https://github.com/d4rkpr10r-Labs/krellbot/pull/1082) `f75ae319a912aa8b77b20aa514a2b0b0be0e3d4b`
+- [#1085](https://github.com/d4rkpr10r-Labs/krellbot/pull/1085) `cf23d59f350e658093f5cf002d408e58514fb9eb`
+- [#1091](https://github.com/d4rkpr10r-Labs/krellbot/pull/1091) `f348c41d7354b264bb664502d135ed57d3d3b7c7`
+- [#1134](https://github.com/d4rkpr10r-Labs/krellbot/pull/1134) `afd2cc54ee0d76bb5f1c3d2d392c8fb651667a68`
+
+Recompute secondary-parent and copy dependencies before applying a changed head.

@@ -1,10 +1,13 @@
-# Four decisions before landing the stacks
+# Owner decisions before landing the stacks
 
 Joe, record **A** or **B**, its scope and the full current head in each linked PR.
-**A is recommended for all four.** Each A link pins the exact base-to-head
-diff. It adds **zero** edits to the open proposal. B retains that entire diff
-and adds only the hunk below it. These are proposals. The team continues
-on A while written approval is pending.
+The table records choices only. Joe must confirm the actual current PR head in GitHub. The option diffs below show the original scope and do not confer approval.
+
+- **#896:** [A](https://github.com/d4rkpr10r-Labs/krellbot/pull/896#issuecomment-7701020185) chosen, awaiting Joe's confirmation on head `ea8682af267875b9714c228b4846ae74bddaa636`. Root stays unchanged. The explicit extent section is separate instruction draft [#1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154). No root-driven rebase.
+- **#933:** [B](https://github.com/d4rkpr10r-Labs/krellbot/pull/933#issuecomment-7701015563) chosen, awaiting Joe's confirmation on head `905ccff4c2caeccf14325bd76870c0030701b63f`. The named inverse regression is pushed; current CI is pending. First-paint scope also covers #897, #912, #916, #930, #943, #1024. Refresh dependent branches in batch order, then rerun checks.
+- **#900:** [A](https://github.com/d4rkpr10r-Labs/krellbot/pull/900#issuecomment-7701022296) chosen, awaiting Joe's confirmation on head `5197a53aec1db6ea4d348ba6f0ef2153fecb31a3`. No Option B workflow edit. The #933 parent refresh and new evidence are pending.
+- **#903:** [A](https://github.com/d4rkpr10r-Labs/krellbot/pull/903#issuecomment-7701017880) chosen, awaiting Joe's confirmation on head `8460f6879d6da608038099123e47bdd08b8b58ba`. No Option B template edit. The update of the #933 secondary parent and new evidence are pending.
+- **#1075:** Option B is the recommended development default, awaiting owner choice.
 
 The protection rules, required checks, paper-only release and live qualification
 stay unchanged. Agents cannot approve, merge or enable auto-merge. Joe retains
@@ -149,6 +152,87 @@ must refresh it after rebases. Regenerate the reports on the updated chain.
 ```
 
 </details>
+
+## 1075 Shared freeze writer (R-04a / R-11a)
+
+[PR #1075](https://github.com/d4rkpr10r-Labs/krellbot/pull/1075) · [A exact diff](https://github.com/d4rkpr10r-Labs/krellbot/compare/8611b2bf9cee83ca4066b7f886e87b8ea6e88904...dd856027346c925e3bfc0f805b9888ba5a8c4d33) · [Rebase list](rebase.md#1075)
+
+**A.** Keep the proposal unchanged. The workstation checks that it still displays the reviewed freeze just before sending a release, but the read and release are separate transactions. A newer freeze can arrive in between and be cleared. No additional diff.
+
+**B (recommended development default; not confirmed).** Carry the reviewed generation into the paper workstation release and compare against the durable generation while holding the existing freeze lock, before writing either file. Refuse legacy-only, corrupt, missing, stale, or already cleared generations. Keep the separate live/CLI behavior and release gates unchanged. Carry B as the working assumption for R-04a/R-11a without implying this is implemented or qualified.
+
+<details><summary>Additional proposed diff for B, against dd856027346c925e3bfc0f805b9888ba5a8c4d33</summary>
+
+```diff
+diff --git a/frontend/src/features/operations/OperationsView.tsx b/frontend/src/features/operations/OperationsView.tsx
+--- a/frontend/src/features/operations/OperationsView.tsx
++++ b/frontend/src/features/operations/OperationsView.tsx
+@@ -561,3 +561,3 @@
+         ? await client.engageKill(reason.trim())
+-        : await client.releaseKill();
++        : await client.releaseKill(freeze ? generation ?? undefined : undefined);
+       if (result?.ok === true) {
+diff --git a/frontend/src/features/operations/client.ts b/frontend/src/features/operations/client.ts
+--- a/frontend/src/features/operations/client.ts
++++ b/frontend/src/features/operations/client.ts
+@@ -200,3 +200,3 @@
+   engageKill(reason: string): Promise<CommandResult>;
+-  releaseKill(): Promise<CommandResult>;
++  releaseKill(reviewedGeneration?: number): Promise<CommandResult>;
+   ackAlert(alertId: string): Promise<CommandResult>;
+@@ -826,5 +826,6 @@
+     },
+-    releaseKill(): Promise<CommandResult> {
+-      return postCommand("operations.release_kill", {});
+-    },
++    releaseKill(reviewedGeneration?: number): Promise<CommandResult> {
++      return postCommand("operations.release_kill", reviewedGeneration === undefined
++        ? {} : { reviewed_generation: reviewedGeneration });
++    },
+     ackAlert(alertId): Promise<CommandResult> {
+diff --git a/src/krellbot/api/app.py b/src/krellbot/api/app.py
+--- a/src/krellbot/api/app.py
++++ b/src/krellbot/api/app.py
+@@ -2066,5 +2066,11 @@
+         if command == "operations.release_kill":
+-            try:
+-                state = live_gate.release_kill(s.home)
+-            except live_gate.EntryFrozen as exc:
++            try:
++                if release_policy.paper_only_release_active() or "reviewed_generation" in inner:
++                    reviewed = inner.get("reviewed_generation")
++                    if type(reviewed) is not int or reviewed <= 0:
++                        raise live_gate.EntryFrozen("freeze_changed")
++                    state = live_gate.release_kill(s.home, reviewed_generation=reviewed)
++                else:
++                    state = live_gate.release_kill(s.home)
++            except live_gate.EntryFrozen as exc:
+                 return JSONResponse(
+diff --git a/src/krellbot/application/live_gate.py b/src/krellbot/application/live_gate.py
+--- a/src/krellbot/application/live_gate.py
++++ b/src/krellbot/application/live_gate.py
+@@ -586,7 +586,11 @@
+ 
+-def release_kill(home: Path) -> KillState:
+-    """Remove the kill switch file if present and return the released state."""
+-    path = kill_path(home)
+-    with _freeze_lock(home):
+-        if freeze_state(home).engaged:
++def release_kill(home: Path, *, reviewed_generation: int | None = None) -> KillState:
++    """Release the kill switch, optionally matching a reviewed freeze under lock."""
++    path = kill_path(home)
++    with _freeze_lock(home):
++        if reviewed_generation is not None:
++            record = _generation(home)
++            if not record.engaged or record.generation != reviewed_generation:
++                raise EntryFrozen("freeze_changed")
++        if freeze_state(home).engaged:
+             path.parent.mkdir(parents=True, exist_ok=True)
+```
+
+</details>
+
+Use fixture-only tests: freeze generation 1, release, then engage generation 3 with the same reason. A release reviewed at generation 1 must leave both generation and kill files byte-identical; a release reviewed at generation 3 must still work. Cover no generation, invalid types and legacy-only state. Before changing a pinned existing test, identify its exact name and scope. This diff is a review proposal, not test evidence or a release approval.
 
 ## Refresh before review
 

@@ -1,6 +1,8 @@
 # Review order
 
-257 PRs in 34 batches. Start at the first linked page. Each row lists batches containing direct prerequisites. Independent rows may be reviewed in parallel.
+257 original PRs in 34 batches, plus the separate #1154 draft. Start at the first linked page. Each row lists batches containing direct prerequisites. Independent rows may be reviewed in parallel.
+
+[#1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154) is the separate instruction review immediately after #896. It is not a dependency of any existing branch.
 
 These pages grant no merge approval. Rebase descendants on changed parents, rerun checks and renew exact-head review. Only main-targeting PRs can enter the protected queue. Joe retains the instruction and workflow decisions. Hex verifies scope and the current revision.
 
