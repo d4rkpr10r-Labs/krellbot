@@ -562,13 +562,18 @@ function readOperands(condition: TraceCondition): string | null {
   ].join(" ");
 }
 
-/** The trace's stop price, through the shared price rule (M39.41); with `exact`, every digit. */
-function readStopPrice(bar: TraceBar | undefined, exact = false): string | null {
-  const stop = bar?.target?.stop_price;
-  if (typeof stop !== "number" || !Number.isFinite(stop)) {
-    return null;
+type StopLine = { stop: string; exactStop?: string };
+
+/** Derive the summary and full precision from the same recorded stop. */
+function stopLine(bar: TraceBar | undefined, basis: string): StopLine {
+  const price = bar?.target?.stop_price;
+  const line = (value: string) => `Stop price: ${value} (${basis})`;
+  if (typeof price !== "number" || !Number.isFinite(price)) {
+    return { stop: line("unavailable") };
   }
-  return exact ? String(stop) : (formatPrice(String(stop)) ?? String(stop));
+  const exact = String(price);
+  const shown = formatPrice(exact) ?? exact;
+  return { stop: line(shown), exactStop: shown === exact ? undefined : line(exact) };
 }
 
 function readConfigHash(receipt: Record<string, unknown>): string {
@@ -623,10 +628,9 @@ function barLookup(trace: TraceBar[]) {
   };
 }
 
-type BarDecision = {
+type BarDecision = StopLine & {
   decision: "enter" | "exit" | "hold" | "stay flat" | "unavailable" | "loading…";
   note: string;
-  stop: string;
   /** The bar's fill legs, or null when they are not known yet. */
   legs: FillLeg[] | null;
 };
@@ -652,7 +656,6 @@ function describeBarDecision(
   positions: Position[],
   findBar: ReturnType<typeof barLookup>,
   firstEntryIndex: number,
-  exact = false,
 ): BarDecision {
   const bar = trace[index];
   const reason = typeof bar.target?.reason === "string" ? bar.target.reason : null;
@@ -696,19 +699,17 @@ function describeBarDecision(
     legs = fills.byBar[String(barTs)] ?? [];
   }
   // The engine sets the stop from the bar before the buy filled.
-  const stopOfBuy = (): string => {
-    if (lastBuyAt === null) return "unavailable";
-    const buyIndex = findBar(lastBuyAt, true);
-    return (buyIndex > 0 ? readStopPrice(trace[buyIndex - 1], exact) : null) ?? "unavailable";
+  const stopOfBuy = (basis: string) => {
+    const buyIndex = lastBuyAt === null ? -1 : findBar(lastBuyAt, true);
+    return stopLine(buyIndex > 0 ? trace[buyIndex - 1] : undefined, basis);
   };
   const hasNextBar = index + 1 < trace.length;
-  const signalStop = reason === "entry" ? readStopPrice(bar, exact) : null;
 
   if (legs.some((leg) => leg.side === "sell" && leg.is_stop)) {
     return {
       decision: "stay flat",
       note: "The stop closed the position on this bar, so this bar's signal is not acted on.",
-      stop: `Stop price: ${stopOfBuy()} (hit on this bar)`,
+      ...stopOfBuy("hit on this bar"),
       legs,
     };
   }
@@ -717,7 +718,7 @@ function describeBarDecision(
       return {
         decision: "enter",
         note: "The entry rule fired while flat. The buy fills at the next bar's open.",
-        stop: `Stop price: ${signalStop ?? "unavailable"} (set from this bar's close)`,
+        ...stopLine(bar, "set from this bar's close"),
         legs,
       };
     }
@@ -731,12 +732,12 @@ function describeBarDecision(
             : "Flat at this close with no entry signal.";
     return { decision: "stay flat", note, stop: "Stop price: none (no open position)", legs };
   }
-  const resting = `Stop price: ${stopOfBuy()} (resting since the buy on bar ${lastBuyAt})`;
+  const resting = stopOfBuy(`resting since the buy on bar ${lastBuyAt}`);
   if (reason === "exit" && hasNextBar) {
     return {
       decision: "exit",
       note: "The exit rule fired while long. The sell fills at the next bar's open.",
-      stop: resting,
+      ...resting,
       legs,
     };
   }
@@ -746,7 +747,7 @@ function describeBarDecision(
       : reason === "entry"
         ? "The entry rule fired, but the backtest is already long, so it keeps the position."
         : "Long at this close with no exit signal, so the backtest keeps the position.";
-  return { decision: "hold", note, stop: resting, legs };
+  return { decision: "hold", note, ...resting, legs };
 }
 
 /**
@@ -2813,9 +2814,6 @@ const TraceExplorer = memo(function TraceExplorer({
               findBar,
               firstEntryIndex,
             )}
-            exactStop={
-              describeBarDecision(trace, selectedIndex, fills, positions, findBar, firstEntryIndex, true).stop
-            }
             configHash={readConfigHash(receipt)}
             fills={fills}
           />
@@ -2828,8 +2826,6 @@ const TraceExplorer = memo(function TraceExplorer({
 type SelectedBarDetailProps = {
   bar: TraceBar;
   decision: BarDecision;
-  /** The same decision's stop line with every digit, for a `title` when rounded. */
-  exactStop?: string;
   configHash: string;
   fills: FillsState;
 };
@@ -2837,11 +2833,10 @@ type SelectedBarDetailProps = {
 function SelectedBarDetail({
   bar,
   decision,
-  exactStop,
   configHash,
   fills,
 }: SelectedBarDetailProps): JSX.Element {
-  const legs = decision.legs;
+  const { legs, exactStop } = decision;
   const close = readBarClose(bar);
   const shownClose = formatPrice(close);
   return (
@@ -2862,7 +2857,7 @@ function SelectedBarDetail({
       <p
         className="kbot-research__bar-stop"
         data-testid="research-bar-stop"
-        title={exactStop !== undefined && exactStop !== decision.stop ? exactStop : undefined}
+        title={exactStop}
       >
         {decision.stop}
       </p>
