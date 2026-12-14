@@ -30,13 +30,13 @@ def recover(directory: Path, ledger: dict, document: dict) -> None:
             continue
         entries = sorted(sweep["trials"].values(), key=lambda item: item["index"])
         for offset in range(0, sweep["trial_count"], WIDTH):
+            if all(r["state"] != "not_run" for r in entries[offset : offset + WIDTH]):
+                # A full save supersedes any stale block left during cleanup.
+                continue
             path = directory / f"progress-{fold['fold']}-{offset}.json"
             try:
                 block = json.loads(path.read_bytes())
             except FileNotFoundError:
-                if all(r["state"] != "not_run" for r in entries[offset : offset + WIDTH]):
-                    # A fallback full save already contains this block.
-                    continue
                 if any(r["trial_id"] in existing and r["state"] == "not_run" for r in entries[offset:]):
                     raise ValueError("Missing trial checkpoint")
                 return

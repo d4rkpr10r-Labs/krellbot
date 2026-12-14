@@ -3392,6 +3392,32 @@ class JobManager:
         reached: dict,
         scored: dict[str, tuple[int, int] | None],
     ) -> TrialOutcome:
+        return self._score_trial(
+            trial,
+            base_request,
+            base_identity,
+            base_payload,
+            sweep_digest,
+            service,
+            control,
+            reached,
+            scored,
+            self._keep_scored_run,
+        )
+
+    @staticmethod
+    def _score_trial(
+        trial: SweepTrial,
+        base_request: Any,
+        base_identity: dict,
+        base_payload: dict,
+        sweep_digest: str,
+        service: Any,
+        control: JobControl | None,
+        reached: dict,
+        scored: dict[str, tuple[int, int] | None],
+        keep: Callable | None,
+    ) -> TrialOutcome:
         """Run one sweep trial through ``ResearchService`` and keep it, or not, as a batch member is kept.
 
         A variant's trial at the first cost scenario is an ordinary run of
@@ -3415,8 +3441,8 @@ class JobManager:
         bytes no trial was tied to.
         """
 
-        identity = self._trial_identity(base_identity, trial)
-        request = self._trial_request(base_request, trial)
+        identity = JobManager._trial_identity(base_identity, trial)
+        request = JobManager._trial_request(base_request, trial)
         reached.clear()
 
         def record(state: str, receipt: dict | None = None, digest: str | None = None) -> dict:
@@ -3472,7 +3498,7 @@ class JobManager:
                 state=TRIAL_FAILED, code=CODE_DATASET_CHANGED, run=record(JOB_STATE_FAILED), coverage=kept_coverage
             )
         outcome = {"ok": True, "legacy_receipt": receipt, "holdout_check": result.holdout_check}
-        code, _reveal = self._keep_scored_run(base_payload, outcome, identity, control)
+        code, _reveal = keep(base_payload, outcome, identity, control) if keep else (None, None)
         if code == CODE_MEMBER_CANCELLED:
             # Like a cancelled job: the inputs its receipt states, no digest, no result.
             return TrialOutcome(
@@ -3655,6 +3681,10 @@ class JobManager:
         return {"ok": False, "code": code, "message": walk_forward_message(code)}
 
     def _run_walk_forward(self, request_payload: dict, control: JobControl | None) -> dict:
+        with ExitStack() as resources:
+            return self._evaluate_walk_forward(request_payload, control, resources)
+
+    def _evaluate_walk_forward(self, request_payload: dict, control: JobControl | None, resources: ExitStack) -> dict:
         """Run a research.walk_forward job's folds in order (``application/research_walk_forward``).
 
         The shared inputs are resolved once, as for a sweep (``_grid_setup``),
@@ -3722,6 +3752,18 @@ class JobManager:
         if refusal is not None:
             return {"ok": False, **refusal}
 
+        from functools import partial
+
+        from krellbot.api import trial_workers
+
+        pool = None
+        if (
+            request_payload.get("profile") == "expanded_v1"
+            and self._limit > 1
+            and setup.request.holdout_from_ms is None
+            and setup.request.holdout_to_ms is None
+        ):
+            pool = trial_workers.open_pool(resources, self._limit)
         trials_by_fold = [fold_trials(setup.pack, request_payload, fold) for fold in plan.folds]
         ledger = new_ledger_document(job_id)
         document = new_walk_forward_document(job_id, setup.pack, request_payload, plan, trials_by_fold)
@@ -3830,13 +3872,37 @@ class JobManager:
                 continue
 
             started_windows[f"f{fold.fold:02d}-in-sample"] = (fold.in_sample_from_ms, fold.in_sample_to_ms)
+
+            def run_trial(trial, request=fold_request, identity=fold_identity):
+                return self._run_sweep_trial(
+                    trial, request, identity, setup.payload, setup.digest, service, control, reached, coverage_windows
+                )
+
+            if pool is not None:
+                evaluate = partial(
+                    trial_workers.score,
+                    home=self._home,
+                    request=fold_request,
+                    identity=fold_identity,
+                    payload=setup.payload,
+                    digest=setup.digest,
+                )
+                run_trial = trial_workers.ordered(
+                    pool,
+                    self._limit,
+                    trials,
+                    evaluate,
+                    control.cancel_requested if control is not None else lambda: False,
+                    deadline_passed,
+                    lambda trial: TrialOutcome(
+                        state=TRIAL_CANCELLED, code=CODE_TRIAL_CANCELLED, run=not_reached(trial)
+                    ),
+                )
             sweep = run_sweep(
                 trials,
                 ledger=ledger,
                 results=results,
-                run_trial=lambda trial, request=fold_request, identity=fold_identity: self._run_sweep_trial(
-                    trial, request, identity, setup.payload, setup.digest, service, control, reached, coverage_windows
-                ),
+                run_trial=run_trial,
                 not_reached=not_reached,
                 stop_requested=control.cancel_requested if control is not None else None,
                 deadline_passed=deadline_passed,
