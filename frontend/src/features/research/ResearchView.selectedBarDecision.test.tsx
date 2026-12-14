@@ -320,6 +320,112 @@ describe("selected research bar names its decision and fill", () => {
   });
 });
 
+describe("selected research bar separates a scheduled order from a recorded fill", () => {
+  it("keeps the entry decision when a tiny budget resulted in no buy", async () => {
+    // First signal and next open in test_backtest_trade_excursions, starting cash 0.0000001.
+    // The engine rounds the quantity to zero and returns an empty fills map.
+    const trace = [bar(7200000, 110, "entry", 99), bar(10800000, 110, "flat")];
+    const detail = await decisionFor(makeClient({
+      getResult: vi.fn().mockResolvedValue({ legacy_receipt: { metrics: { trade_count: 0 } }, trace }),
+      getFills: vi.fn().mockResolvedValue({ fills: {} }),
+    }), 7200000);
+    expect(text(detail, "research-bar-decision")).toBe("Decision: enter");
+    expect(text(detail, "research-bar-decision-note")).toContain("Buy scheduled for the next bar's open.");
+    expect(await within(detail).findByText("No buy fill recorded.")).toBeDefined();
+    expect(text(detail, "research-bar-fills")).toContain("No fill on this bar.");
+  });
+
+  it.each([3000, 8000])("confirms a next-open buy even if it later stops on that candle (%i)", async stamp => {
+    const detail = await decisionFor(makeClient(), stamp);
+    expect(await within(detail).findByText("Buy fill confirmed.")).toBeDefined();
+    expect(text(detail, "research-bar-fills")).toContain("No fill on this bar.");
+  });
+
+  it.each([
+    { attempt: "zero quantity", leg: leg("buy", "105", "0.00000000", "0") },
+    { attempt: "other side", leg: leg("sell", "105", "1", "0") },
+  ])("does not confirm a buy from the $attempt or from a later bar", async row => {
+    const fills = { ...FILLS.fills, "4000": [row.leg] };
+    const detail = await decisionFor(makeClient({ getFills: vi.fn().mockResolvedValue({ fills }) }), 3000);
+    expect(await within(detail).findByText("No buy fill recorded.")).toBeDefined();
+  });
+
+  it.each([
+    { legs: FILLS.fills["7000"], status: "Sell fill confirmed." },
+    { legs: [], status: "No sell fill recorded." },
+    { legs: [leg("sell", "90", "1", "0", true)], status: "Stop filled instead." },
+  ])("reports the next bar outcome for a scheduled sale: $status", async ({ legs, status }) => {
+    const fills = { ...FILLS.fills, "7000": legs };
+    const detail = await decisionFor(makeClient({ getFills: vi.fn().mockResolvedValue({ fills }) }), 6000);
+    expect(text(detail, "research-bar-decision")).toBe("Decision: exit");
+    expect(text(detail, "research-bar-decision-note")).toContain("Sell scheduled for the next bar's open.");
+    expect(within(detail).getByText(status)).toBeDefined();
+  });
+
+  it.each([
+    { label: "missing file", read: () => Promise.resolve(null) },
+    { label: "failed read", read: () => Promise.reject(new Error("request failed")) },
+    { label: "unreadable size", read: () => Promise.resolve({ fills: { "4000": [leg("buy", "95", "?", "0")] } }) },
+  ])("preserves uncertainty on a first entry with $label", async ({ read }) => {
+    const detail = await decisionFor(makeClient({ getFills: read }), 3000);
+    expect(text(detail, "research-bar-decision")).toBe("Decision: enter");
+    expect(await within(detail).findByText("Buy fill unknown.")).toBeDefined();
+    expect(text(detail, "research-bar-decision-note")).not.toMatch(/no buy fill|buy fills at/i);
+  });
+
+  it.each([
+    { label: "unreadable price", legs: [leg("buy", "?", "1", "0")] },
+    { label: "zero price", legs: [leg("buy", "0.00", "1", "0")] },
+    { label: "unreadable fee", legs: [leg("buy", "105", "1", "?")] },
+    { label: "buy marked as a stop", legs: [leg("buy", "105", "1", "0", true)] },
+    { label: "duplicate buys", legs: [...FILLS.fills["4000"], ...FILLS.fills["4000"]] },
+    { label: "stop before buy", legs: [...FILLS.fills["9000"]].reverse() },
+    { label: "stop of another size", legs: [leg("buy", "105", "1", "0"), leg("sell", "90", "2", "0", true)] },
+  ])("keeps contradictory execution evidence unknown: $label", async ({ legs }) => {
+    const fills = { ...FILLS.fills, "4000": legs };
+    const detail = await decisionFor(makeClient({ getFills: vi.fn().mockResolvedValue({ fills }) }), 3000);
+    expect(await within(detail).findByText("Buy fill unknown.")).toBeDefined();
+  });
+
+  it("does not confirm a sell when the bar records both an exit and a stop", async () => {
+    const fills = { ...FILLS.fills, "7000": [...FILLS.fills["7000"], leg("sell", "90", "1", "0", true)] };
+    const detail = await decisionFor(makeClient({ getFills: vi.fn().mockResolvedValue({ fills }) }), 6000);
+    expect(within(detail).getByText("Sell fill unknown.")).toBeDefined();
+  });
+
+  it("updates only the execution status when a delayed fill read settles", async () => {
+    let finish!: (result: ResearchFills) => void;
+    const pending = new Promise<ResearchFills>(resolve => { finish = resolve; });
+    const getFills = vi.fn().mockReturnValue(pending);
+    const detail = await openBar(makeClient({ getFills }), 3000);
+    const note = within(detail).getByTestId("research-bar-decision-note");
+    const status = within(note).getByText("Checking buy fill…");
+    const planned = note.firstChild;
+    expect(planned?.textContent).toContain("Buy scheduled for the next bar's open.");
+    finish(FILLS);
+    expect(await within(note).findByText("Buy fill confirmed.")).toBe(status);
+    expect(note.firstChild).toBe(planned);
+    expect(getFills).toHaveBeenCalledTimes(1);
+  });
+
+  it("cannot attach a fill to an ambiguous timestamp", async () => {
+    // Repeated timestamps share one key in the fill response.
+    const trace = [...TRACE.slice(0, 4), bar(4000, 120, "flat")];
+    const detail = await decisionFor(makeClient({
+      getResult: vi.fn().mockResolvedValue({ ...STORED, trace }),
+    }), 3000);
+    expect(await within(detail).findByText("Buy fill unknown.")).toBeDefined();
+  });
+
+  it("leaves the fill unknown if the next candle and its trace row have different times", async () => {
+    const trace = TRACE.map(row => row.bar_ts === 4000 ? { ...row, input: { ...row.input, ts_ms: 4500 } } : row);
+    const detail = await decisionFor(makeClient({
+      getResult: vi.fn().mockResolvedValue({ ...STORED, trace }),
+    }), 3000);
+    expect(await within(detail).findByText("Buy fill unknown.")).toBeDefined();
+  });
+});
+
 describe("selected research bar without rule targets", () => {
   it("does not claim a bar has no fill when earlier bars carry no readable target", async () => {
     const untargeted = TRACE.map((row) => ({ ...row, target: undefined }));

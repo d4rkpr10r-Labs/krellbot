@@ -617,9 +617,14 @@ function barLookup(trace: TraceBar[]) {
   const ordered = trace.every((bar, i) =>
     typeof bar.bar_ts === "number" && Number.isFinite(bar.bar_ts) &&
     (!i || bar.bar_ts > Number(trace[i - 1].bar_ts)));
-  return (label: string, requireTimestamp = false): number => {
-    if (!ordered) return trace.findIndex((row, i) =>
-      (requireTimestamp ? String(row.bar_ts) : readBarTs(row, i)) === label);
+  return (label: string, match: "label" | "timestamp" | "unique timestamp" = "label"): number => {
+    if (!ordered) {
+      const matches = (row: TraceBar, i: number) =>
+        (match === "label" ? readBarTs(row, i) : String(row.bar_ts)) === label;
+      const index = trace.findIndex(matches);
+      if (match === "unique timestamp" && trace.some((row, i) => i !== index && matches(row, i))) return -1;
+      return index;
+    }
     const index = asOf(trace.length, i => Number(trace[i].bar_ts), Number(label));
     return index >= 0 && String(trace[index].bar_ts) === label ? index : -1;
   };
@@ -628,6 +633,7 @@ function barLookup(trace: TraceBar[]) {
 type BarDecision = {
   decision: "enter" | "exit" | "hold" | "stay flat" | "unavailable" | "loading…";
   note: string;
+  nextFill?: string;
   stop: string;
   /** The bar's fill legs, or null when they are not known yet. */
   legs: FillLeg[] | null;
@@ -700,11 +706,45 @@ function describeBarDecision(
   // The engine sets the stop from the bar before the buy filled.
   const stopOfBuy = (): string => {
     if (lastBuyAt === null) return "unavailable";
-    const buyIndex = findBar(lastBuyAt, true);
+    const buyIndex = findBar(lastBuyAt, "timestamp");
     return (buyIndex > 0 ? readStopPrice(trace[buyIndex - 1], exact) : null) ?? "unavailable";
   };
   const hasNextBar = index + 1 < trace.length;
   const signalStop = reason === "entry" ? readStopPrice(bar, exact) : null;
+
+  // The fills file is keyed by execution time. Repeated timestamps cannot
+  // distinguish two bars, and a stop sale can replace a scheduled sell.
+  function nextFill(side: FillLeg["side"]): string {
+    const title = side === "buy" ? "Buy" : "Sell";
+    const unknown = title + " fill unknown.";
+    if (fills.status === "loading") return "Checking " + side + " fill…";
+    if (fills.status !== "ready") return unknown;
+    const next = trace[index + 1];
+    const identified = (row: TraceBar, i: number) =>
+      Number.isSafeInteger(row.bar_ts) && (row.input?.ts_ms === undefined || row.input.ts_ms === row.bar_ts) &&
+      findBar(String(row.bar_ts), "unique timestamp") === i;
+    if (!identified(bar, index) || !identified(next, index + 1) || Number(next.bar_ts) <= Number(bar.bar_ts)) {
+      return unknown;
+    }
+    const recorded = fills.byBar[String(next.bar_ts)] ?? [];
+    // fills_to_json emits fixed-point strings. A zero quantity bought
+    // nothing, even if a stored leg includes it.
+    const decimal = /^\d+(?:\.\d+)?$/;
+    if (recorded.some(leg =>
+      !decimal.test(leg.qty) || !decimal.test(leg.fee) ||
+      !decimal.test(leg.price) || !/[1-9]/.test(leg.price) ||
+      (leg.side === "buy" && leg.is_stop)
+    )) return unknown;
+    const [first, second] = recorded;
+    // record_legs only emits a pair for an entry and its same-bar stop.
+    // Both share the exact quantity from the same ledger record.
+    if (second && (
+      recorded.length !== 2 || side !== "buy" || first.side !== "buy" ||
+      second.side !== "sell" || !second.is_stop || first.qty !== second.qty
+    )) return unknown;
+    if (!first || first.side !== side || !/[1-9]/.test(first.qty)) return "No " + side + " fill recorded.";
+    return first.is_stop ? "Stop filled instead." : title + " fill confirmed.";
+  }
 
   if (legs.some((leg) => leg.side === "sell" && leg.is_stop)) {
     return {
@@ -718,7 +758,8 @@ function describeBarDecision(
     if (reason === "entry" && bar.target?.long === true && hasNextBar) {
       return {
         decision: "enter",
-        note: "The entry rule fired while flat. The buy fills at the next bar's open.",
+        note: "The entry rule fired while flat. Buy scheduled for the next bar's open.",
+        nextFill: nextFill("buy"),
         stop: `Stop price: ${signalStop ?? "unavailable"} (set from this bar's close)`,
         legs,
       };
@@ -737,7 +778,8 @@ function describeBarDecision(
   if (reason === "exit" && hasNextBar) {
     return {
       decision: "exit",
-      note: "The exit rule fired while long. The sell fills at the next bar's open.",
+      note: "The exit rule fired while long. Sell scheduled for the next bar's open.",
+      nextFill: nextFill("sell"),
       stop: resting,
       legs,
     };
@@ -2879,6 +2921,7 @@ function SelectedBarDetail({
       </p>
       <p className="kbot-research__bar-note" data-testid="research-bar-decision-note">
         {decision.note}
+        {decision.nextFill && <> <br /><span role="status">{decision.nextFill}</span></>}
       </p>
       <p
         className="kbot-research__bar-stop"
