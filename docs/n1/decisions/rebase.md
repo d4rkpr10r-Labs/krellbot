@@ -1,6 +1,6 @@
 # Rebase impact by owner decision
 
-Snapshot of 260 open PRs. The SHA-256 of the numbers, heads and bases is `307c77cbde22563eeae39434fed23c3f95e27136ecfc15f180a4a5ceb1b694a9`.
+Snapshot of 260 open PRs. The SHA-256 of the numbers, heads and bases is `89db141601f334e36ffd7d72e0e68168f9c93f9adf9625f9c0912a572db66b4f`.
 
 Counts exclude the anchor PR. Use the batch order to rebase and check each affected head once. These counts describe the snapshot before the reporting branch advances.
 
@@ -103,7 +103,7 @@ Current head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`. 5 downstream PRs.
 
 B is the tested paper-only proposal. It needs a fresh authorization and rebase.
 
-Current head `497dc94898e9e2f6ce643ffe1cf5a50435d1e8b4`. 5 downstream PRs.
+Current head `8760ff30c8fe486b4f2551646165063546c60f96`. 5 downstream PRs.
 
 ```text
 #1079 #1082 #1085 #1091 #1134

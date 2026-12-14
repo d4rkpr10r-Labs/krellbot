@@ -62,3 +62,20 @@ the existing regression. At `6f981e52e776c36936df61733afc9b7562adc07f`,
 all 66 focused tests and TypeScript passed after the identical correction.
 The four dependent PRs were rebased, including the fixed-runner harness on
 #1119. The existing benchmark runner and thresholds are byte-identical.
+
+On #957 at `8efd83e9fca65ef79afb06005821c8844fcbc360`, the same
+first-frame correction passed all 66 focused tests and TypeScript. The
+older head reproduced the failing regression. The change reached 58
+dependent PRs. #1075's reviewed base and head moved. Its Option A
+base-to-head diff is byte-identical, and all three proposed B patches
+applied cleanly to the new head. The downstream #1091 tree matches the
+tree used in the earlier rehearsal.
+
+The [#925 Windows Python 3.10 job](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49303484243/job/151701685343)
+reached 99% and was cancelled at the existing 35-minute job limit. Its Python
+source, test files and workflow are identical to the corresponding
+[previous Windows run](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49188306372/job/151317175531),
+which completed in 23 minutes with 9,223 passes and its original
+platform exclusions. The only change is the added GuidedWatch UI
+regression. The current Windows job remains cancelled in the review
+record.
