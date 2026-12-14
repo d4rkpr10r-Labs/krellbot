@@ -1394,6 +1394,13 @@ class JobManager:
             if not isinstance(document, dict) or document.get("job_id") != job_id:
                 return None
             documents.append(document)
+        if documents[1].get("profile") == "expanded_v1" and not documents[1].get("complete"):
+            from krellbot.api.fold_progress import recover
+
+            try:
+                recover(directory, *documents)
+            except (OSError, ValueError, TypeError, KeyError, IndexError):
+                return None
         return documents[0], documents[1]
 
     def _walk_forward_runs(self, job_id: str) -> list:
@@ -2130,6 +2137,7 @@ class JobManager:
             stamps,
             in_sample_bars=request_payload["in_sample_bars"],
             out_of_sample_bars=request_payload["out_of_sample_bars"],
+            expanded=request_payload.get("profile") == "expanded_v1",
         )
         refusal = fold_plan_refusal(plan)
         if refusal is not None:
@@ -3700,6 +3708,7 @@ class JobManager:
             stamps,
             in_sample_bars=request_payload["in_sample_bars"],
             out_of_sample_bars=request_payload["out_of_sample_bars"],
+            expanded=request_payload.get("profile") == "expanded_v1",
         )
         refusal = fold_plan_refusal(plan)
         if refusal is not None:
@@ -3732,6 +3741,8 @@ class JobManager:
 
         service = ResearchService(home=self._home, checkpoint=checkpoint)
 
+        active_blocks: set[Path] = set()
+
         def record() -> None:
             if control is None:
                 return
@@ -3741,6 +3752,34 @@ class JobManager:
                 if internal is not None:
                     internal.member_runs = copy.deepcopy(runs)
             saved["last"] = self._persist_walk_forward(job_id, ledger, document)
+            if saved["last"]:
+                for path in active_blocks:
+                    try:
+                        path.unlink(missing_ok=True)
+                    except OSError:
+                        pass  # a full fold supersedes its blocks
+                active_blocks.clear()
+
+        def record_trial(sweep) -> None:
+            if control is None:
+                return
+            if "profile" not in document or sweep.stopped is not None:
+                record()
+                return
+            from krellbot.api.fold_progress import checkpoint as save_block
+
+            directory = self._sweep_dir(job_id)
+            try:
+                active_blocks.add(save_block(directory, ledger, sweep.results, fold.fold))
+            except (OSError, TypeError, ValueError):
+                record()
+                return
+            trial = sweep.results["trials"][ledger["records"][-1]["trial_id"]]
+            if trial.get("run") is not None:
+                with self._lock:
+                    internal = self._jobs.get(job_id)
+                    if internal is not None:
+                        internal.member_runs.append(copy.deepcopy(trial["run"]))
 
         total = document["trial_count"]
         done_before = {"trials": 0}
@@ -3802,7 +3841,7 @@ class JobManager:
                 stop_requested=control.cancel_requested if control is not None else None,
                 deadline_passed=deadline_passed,
                 report=report,
-                on_trial=lambda _sweep: record(),
+                on_trial=record_trial,
             )
             done_before["trials"] += len(trials)
             if sweep.stopped is not None:
