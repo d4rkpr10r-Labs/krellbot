@@ -3535,16 +3535,31 @@ function TraceList({
   const [viewportHeight, setViewportHeight] = useState(TRACE_VIEWPORT_HEIGHT);
   const [rowHeight, setRowHeight] = useState(TRACE_ROW_HEIGHT);
 
+  // Only the resized spacer allows the browser to reach the new offset.
+  useLayoutEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollTop;
+  }, [rowHeight, viewportHeight]);
+
   useEffect(() => {
     const node = scrollRef.current;
     if (!node) {
       return;
     }
     const update = (): void => {
-      setViewportHeight(node.clientHeight || TRACE_VIEWPORT_HEIGHT);
-      // Touch rows must use the same height in the windowing and keyboard
-      // calculations as the rendered button, including after a resize.
-      setRowHeight(node.clientWidth > 0 && node.clientWidth <= 640 ? 44 : TRACE_ROW_HEIGHT);
+      const height = node.clientHeight || TRACE_VIEWPORT_HEIGHT;
+      const size = node.clientWidth > 0 && node.clientWidth <= 640 ? 44 : TRACE_ROW_HEIGHT;
+      // Keep the focused button mounted while changing row heights.
+      let top = node.scrollTop;
+      if (size !== rowHeight || height !== viewportHeight) {
+        for (const [index, row] of rowRefs.current) {
+          if (row !== document.activeElement) continue;
+          top = Math.max((index + 1) * size - height, Math.min(index * size, top));
+          break;
+        }
+      }
+      setScrollTop(Math.max(0, Math.min(top, total * size - height)));
+      setViewportHeight(height);
+      setRowHeight(size);
     };
     update();
     if (typeof ResizeObserver !== "undefined") {
@@ -3555,7 +3570,7 @@ function TraceList({
       };
     }
     return undefined;
-  }, []);
+  }, [total, rowHeight, viewportHeight]);
 
   const visibleCount = Math.max(
     1,
@@ -3574,8 +3589,14 @@ function TraceList({
     [trace, startIndex, endIndex],
   );
 
+  // The DOM scrolls at full precision. Move the rendered window only
+  // when the viewport reaches the edge of its existing overscan.
+  const followScroll = (top: number): void => {
+    setScrollTop(anchor => Math.abs(top - anchor) >= rowHeight * TRACE_OVERSCAN_ROWS ? top : anchor);
+  };
+
   const handleScroll = (event: React.UIEvent<HTMLDivElement>): void => {
-    setScrollTop(event.currentTarget.scrollTop);
+    followScroll(event.currentTarget.scrollTop);
   };
 
   useLayoutEffect(() => {
@@ -3621,7 +3642,7 @@ function TraceList({
       : bottom > node.scrollTop + height ? bottom - height : node.scrollTop;
     node.scrollTop = Math.max(0, Math.min(alignedTop, total * rowHeight - height));
     pendingFocus.current = target;
-    setScrollTop(node.scrollTop);
+    followScroll(node.scrollTop);
     // Already-mounted targets need no render; other targets focus after commit.
     const row = rowRefs.current.get(target);
     if (row) {
