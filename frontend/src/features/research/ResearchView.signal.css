@@ -762,6 +762,14 @@
   font-size: var(--font-size-xs);
 }
 
+/* Only the left border is visible. Keep the shell's property order
+   so transform and colors retain their respective durations. */
+@media (prefers-reduced-motion: no-preference) {
+  .kbot-research .kbot-research__trace-button {
+    transition-property: transform, background-color, border-left-color, color;
+  }
+}
+
 .kbot-research .kbot-research__trace-button:hover {
   background: color-mix(in srgb, var(--panel) 45%, var(--surface));
   border-color: var(--line);

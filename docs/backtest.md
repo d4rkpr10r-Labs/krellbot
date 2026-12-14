@@ -22,6 +22,8 @@ the first or last row. Press Enter to select the focused bar. For long
 histories, Research keeps a window of rows around the viewport. Background
 updates in the workstation leave that selection in place. Loading another
 result starts a new selection, even when you reload the same job.
+The left border marks the selected row. With reduced motion enabled,
+row colors update immediately and pressing a row dims it without scaling.
 
 Selecting a trace bar loads the run's recorded fills for bar detail.
 Choose **Show fill markers** to plot them. Opening a marker in the chart
