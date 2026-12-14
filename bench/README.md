@@ -1,5 +1,7 @@
 # Research benchmark
 
+See the [fixed-runner procedure](fixed-runner.md) for the full integrated measurement and regression set.
+
 Use the repository's frozen Python 3.13 environment, Node 24, the frontend
 lockfile and Playwright Chromium. Run from the repository root on a fixed
 runner with power and concurrency settings held constant. Never use a live
