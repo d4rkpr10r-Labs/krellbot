@@ -87,7 +87,7 @@ from krellbot.run.reconcile import (
     stop_fill_history,
 )
 from krellbot.storage import live_marker
-from krellbot.storage.database import OperationalStore, StoreError, StoreFull
+from krellbot.storage.database import OperationalStore, StoreError, StoreFull, tick_store_scope
 from krellbot.storage.outbox import (
     ModeError,
     Outbox,
@@ -656,6 +656,7 @@ def _audit_paper_fault_fills(*, home: Path, venue_obj: Any) -> None:
 # ---- tick ----------------------------------------------------------------
 
 
+@tick_store_scope()
 def tick(
     *,
     venue: str,
@@ -833,9 +834,9 @@ def tick(
             if armed.mode == "paper":
                 from krellbot.application import global_loss
 
+                if latest:
+                    global_loss.record_close(home, venue, armed.pair, pack, latest)
                 if global_loss.enabled(home):
-                    if latest:
-                        global_loss.record_close(home, venue, armed.pair, pack, latest)
                     live_gate.check_paper_loss(home)
             if candles and _already_journaled(home, armed.pack_id, bar_ts, venue=venue, pair=armed.pair):
                 if on_pack_completed is not None:
