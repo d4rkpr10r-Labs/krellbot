@@ -100,11 +100,16 @@ This is what the engine does today.
   placing the stop fails, the tick market-exits the owned qty.
 - **Pause new buys** sets `entries_paused`. It stops new entries only.
   Exits, stop repair and `raise_stop` keep running.
-- **Stop paper run** (`paper.disarm`) removes the armed record only. The
-  paper position and its resting stop stay in the state file, unmanaged.
-  Ticks evaluate armed records only, so nothing raises or re-places that stop
-  or acts on an exit signal for it. To sell the position first, use Close
-  position.
+- **Stop paper run** ends new buys. The default keeps managed exits.
+  The run leaves the active list. With a position, its pinned strategy
+  continues to check exits, repair its stop and raise it on paper ticks
+  until flat. Keep the scheduler running or supply fresh candles manually.
+  A stopped computer cannot check exits. For an immediate sale, choose
+  **Close position**, confirm the pair and stop the run after the sale.
+  If the sale is refused, the existing run stays in place.
+  Starting another revision of the same strategy transfers management to
+  that revision. A different strategy cannot take a held position.
+  Historical records from earlier builds alone cannot confirm protection.
 - **Close position** (`positions.close`, the pair typed back) runs the
   tick's exit now, under the venue's tick lock, without waiting for a bar.
   It cancels the pair's stop, sells exactly the quantity the strategy owns
