@@ -33,6 +33,7 @@ from krellbot.run.lock import TickLock
 from krellbot.storage.database import OperationalStore, StoreError
 from krellbot.storage.read_only import read_sqlite_snapshot
 
+MAX_SCHEDULED_RUNS = 2
 _REQUEST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 
 
@@ -408,6 +409,6 @@ def tick_scheduled_predictions(home, *, providers=None, clock_ms=None):
         except (ValueError, sqlite3.Error, StoreError, OSError, PredictionReadError):
             rc = 1
         attempted += 1
-        if attempted == 2:
+        if attempted == MAX_SCHEDULED_RUNS:
             break
     return rc

@@ -20,6 +20,27 @@ Check the timestamp alongside the source. A stale snapshot or an empty side offe
 
 The normal unfiltered scheduler tick checks up to two prediction runs per invocation, starting with the least recently checked. You can also check a run from the workstation. An expired forecast must be replaced by a new run before opening new exposure.
 
+## Read the timing estimate
+
+A quote’s age starts at its book observation. A run’s last check is when
+the workstation finished checking, even if that check failed. When a
+decision has no book timestamp, its age stays unknown.
+
+**Prediction paper runs** estimates each run’s next turn from the current
+schedule and queue. For example, six eligible runs across both providers
+share two checks per hour. The first two get the next slot, the next two
+get the following hour, and a full rotation takes three hours. Paused or
+stopped runs with a position or reservation still use slots. The order can
+change after a manual check, a new run or a busy provider. Refresh the runs
+after a slot passes to see what actually happened.
+
+One check can request two books. An entry requires a fresh observation
+later than the decision and before the forecast expires. If a retained
+signal ages past its limit, the simulator requires a new decision. Even
+when time remains, the contract may close first or lack executable depth.
+An open setup with a known close rechecks the local schedule when the
+earliest slot passes. It does not order or fetch new quotes.
+
 ## Reuse a paper strategy
 
 The workstation preserves each run's [version 2 strategy pack](pack-format.md#prediction-market-paper-packs).
@@ -186,3 +207,11 @@ Add `"rerun_index":1` inside `comparison` to rebuild the first two checks
 in an isolated temporary account and return only index 1 and its balance.
 The entire recording and scenario are validated before simulation. The
 engine sees only one observation at a time and stops at that index.
+
+### See why a paper run waits
+
+In **Prediction paper runs**, expand **Why is the paper run waiting?**. Select Kalshi or Polymarket and replay the repeated book. The synthetic forecast estimates 90% YES. The example requests five YES contracts at 0.50 each, starting with 100 units of paper cash. Both captured books have the same observation time, so the decision is waiting and the balance stays unchanged.
+
+Choose **Replay a later book**. This time the recorded offer still has enough size at the limit two seconds later. The isolated replay shows a fill, remaining cash and fees. The position is still open and settlement is unknown. Both steps use bundled synthetic observations and the actual local replay engine. There are no provider calls, scheduled entries or changes to existing holdings.
+
+A waiting card identifies the missing observation and the next estimated check when available. The estimate depends on the scheduler, provider availability and run rotation. An unknown estimate stays unknown. A later book can also have worse prices or insufficient depth. The retained decision can expire before the next check.
