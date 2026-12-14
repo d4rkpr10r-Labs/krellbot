@@ -13,6 +13,7 @@ import {
   RESEARCH_BATCH_MAX_MEMBERS,
   RESEARCH_BATCH_VENUES,
   RESEARCH_PORTFOLIO_MAX_PACKS,
+  MAX_POOL_PACKS,
   PortfolioRefused,
   type PortfolioPackRequest,
   type PortfolioSeriesMismatch,
@@ -6422,7 +6423,33 @@ function PortfolioReturn({ portfolio, result }: { portfolio: ResearchPortfolio; 
 }
 
 /** The shared-capital result: labels, honesty, return, declared order, attempts and every refusal. */
+function PoolResults({ pools }: { pools: ResearchPortfolio[] }): JSX.Element {
+  const [pool, setPool] = useState(0);
+  return (
+    <>
+      <p>Balances and returns stay separate. No currency conversion or transfers between pools.</p>
+      <label className="kbot-research__field">
+        Inspect pool
+        <select className="kbot-research__input" value={pool} onChange={(event) => setPool(Number(event.target.value))}>
+          {pools.map((row, i) => (
+            <option key={row.run_id} value={i}>
+              {i + 1}. {row.declared_order[0].venue} · {row.quote} · {row.result?.timeframe} · {row.starting_capital} → {row.result?.final_equity}
+            </option>
+          ))}
+        </select>
+      </label>
+      <PortfolioResultView key={pool} portfolio={pools[pool]} />
+    </>
+  );
+}
+
 function PortfolioResultView({ portfolio }: { portfolio: ResearchPortfolio }): JSX.Element {
+  if (portfolio.pools) return (
+    <>
+      <p className="kbot-research__panel-note">Study id <code>{portfolio.run_id}</code></p>
+      <PoolResults key={portfolio.run_id} pools={portfolio.pools} />
+    </>
+  );
   const labels = portfolio.labels
     .map((label) => PORTFOLIO_LABEL_WORDS[label])
     .filter((label): label is string => label !== undefined);
@@ -6512,6 +6539,10 @@ function PortfolioPanel({
   const [revision, setRevision] = useState(revisionId ?? "");
   const [dataset, setDataset] = useState(datasetPath);
   const [packs, setPacks] = useState<PortfolioPackRequest[]>([]);
+  const [separate, setSeparate] = useState(false);
+  const [pools, setPools] = useState<NonNullable<PortfolioRunRequest["pools"]>>([]);
+  const packCount = pools.reduce((total, pool) => total + pool.packs.length, packs.length);
+  const maximum = separate ? MAX_POOL_PACKS : RESEARCH_PORTFOLIO_MAX_PACKS;
   const [capital, setCapital] = useState("10000");
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -6540,8 +6571,8 @@ function PortfolioPanel({
   );
 
   const handleAdd = (): void => {
-    if (packs.length >= RESEARCH_PORTFOLIO_MAX_PACKS) {
-      setFormError(`A shared-capital backtest holds at most ${RESEARCH_PORTFOLIO_MAX_PACKS} packs.`);
+    if (packCount >= maximum) {
+      setFormError(`A shared-capital backtest holds at most ${maximum} packs.`);
       return;
     }
     const revisionText = revision.trim();
@@ -6602,12 +6633,12 @@ function PortfolioPanel({
     if (submitInFlight.current || submitPortfolio === undefined) {
       return;
     }
-    if (packs.length === 0) {
+    if (packCount === 0) {
       setFormError("Add at least one pack to run a shared-capital backtest.");
       return;
     }
     const capitalText = capital.trim();
-    if (!PORTFOLIO_CAPITAL.test(capitalText)) {
+    if (packs.length && !PORTFOLIO_CAPITAL.test(capitalText)) {
       setFormError(PORTFOLIO_CAPITAL_ERROR);
       return;
     }
@@ -6618,6 +6649,7 @@ function PortfolioPanel({
       return;
     }
     const request: PortfolioRunRequest = { packs, startingCapital: capitalText, fromMs: from.value, toMs: to.value };
+    if (separate) request.pools = packs.length ? [...pools, { packs, startingCapital: capitalText }] : pools;
     const fee = parseOptionalIntegerField(feeBps, "Fee basis points must be a nonnegative integer");
     if (!fee.ok || (fee.value !== undefined && fee.value < 0)) {
       setFormError("Fee basis points must be a nonnegative integer");
@@ -6686,7 +6718,22 @@ function PortfolioPanel({
       <h2 className="kbot-research__panel-title" id="kbot-research-portfolio-title">
         {PORTFOLIO_TITLE}
       </h2>
-      <p className="kbot-research__panel-note">{PORTFOLIO_NOTE}</p>
+      <label>
+        <input type="checkbox" checked={separate} disabled={pools.length > 0 || packs.length > RESEARCH_PORTFOLIO_MAX_PACKS}
+          onChange={(event) => setSeparate(event.target.checked)} />
+        Separate capital pools
+      </label>
+      <p className="kbot-research__panel-note">{separate
+        ? "Use up to 16 packs. Save one pool per venue, quote and interval. Each uses its own balance and aligned bars within From and To. Any unsaved packs run as the last pool. No currency conversion."
+        : PORTFOLIO_NOTE}</p>
+      {pools.map((pool, index) => (
+        <div key={index} className="kbot-research__panel-note">
+          Pool {index + 1} · Starting capital {pool.startingCapital} · {pool.packs.map((item) => item.revisionId.slice(0, 12)).join(", ")}
+          <button type="button" className="kbot-research__action" onClick={() => setPools(pools.filter((_, i) => i !== index))}>
+            Remove pool {index + 1}
+          </button>
+        </div>
+      ))}
       <p className="kbot-research__panel-note" data-testid="research-portfolio-basis-note">
         {PORTFOLIO_BASIS}
       </p>
@@ -6762,7 +6809,7 @@ function PortfolioPanel({
         </>
       )}
       <label className="kbot-research__field" htmlFor="kbot-research-portfolio-capital">
-        <span className="kbot-research__field-label">Total starting capital</span>
+        <span className="kbot-research__field-label">{separate ? "Pool starting capital" : "Total starting capital"}</span>
         <input
           id="kbot-research-portfolio-capital"
           className="kbot-research__input"
@@ -6782,6 +6829,17 @@ function PortfolioPanel({
         >
           Add this pack
         </button>
+        {separate ? (
+          <button type="button" className="kbot-research__action" disabled={!packs.length}
+            onClick={() => {
+              if (!PORTFOLIO_CAPITAL.test(capital.trim())) return setFormError(PORTFOLIO_CAPITAL_ERROR);
+              setPools([...pools, { packs, startingCapital: capital.trim() }]);
+              setPacks([]);
+              setFormError(null);
+            }}>
+            Save pool
+          </button>
+        ) : null}
         <button
           type="button"
           className="kbot-research__action"
@@ -6794,7 +6852,7 @@ function PortfolioPanel({
         >
           {submitting
             ? PORTFOLIO_SUBMIT_BUSY_LABEL
-            : `Run shared-capital backtest (${packs.length} of ${RESEARCH_PORTFOLIO_MAX_PACKS} packs)`}
+            : `Run shared-capital backtest (${packCount} of ${maximum} packs)`}
         </button>
         {jobId !== null && waiting ? (
           <button

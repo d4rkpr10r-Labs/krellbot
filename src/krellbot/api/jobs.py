@@ -64,15 +64,19 @@ from krellbot.application.research_batch import (
 from krellbot.application.research_portfolio import (
     CODE_PORTFOLIO_NOT_SAVED,
     CODE_PORTFOLIO_TIME_LIMIT,
+    POOL_PROFILE,
     PORTFOLIO_PROGRESS_UNIT,
     STATUS_CANCELLED,
     STATUS_NOT_RUN,
     STATUS_REFUSED,
     STATUS_SCORED,
     PortfolioRequestRefused,
+    bound_pools,
     finished_document,
     new_portfolio_document,
+    pool_requests,
     portfolio_request_refusal,
+    prepare_pools,
     prepare_portfolio,
     prepared_document,
     route_document,
@@ -1437,6 +1441,8 @@ class JobManager:
             return None
         if not isinstance(document, dict) or document.get("job_id") != job_id:
             return None
+        if not bound_pools(document, compute_portfolio_run_id):
+            return None
         return document
 
     def _keep_portfolio(self, internal: _InternalJob, outcome: dict) -> dict | None:
@@ -2280,7 +2286,8 @@ class JobManager:
         """
 
         try:
-            prepare_portfolio(self._home, request_payload, resolve_dataset=self._dataset_resolver())
+            prepare = prepare_pools if request_payload.get("profile") == POOL_PROFILE else prepare_portfolio
+            prepare(self._home, request_payload, resolve_dataset=self._dataset_resolver())
         except PortfolioRequestRefused as exc:
             return exc.refusal()
         except Exception:  # noqa: BLE001 — never a 500 with a cause: the runner fails it closed (job_failed)
@@ -4066,7 +4073,8 @@ class JobManager:
             return stopped
         # The side-car is written only for the manager's own job.
         job_id = control.job_id if control is not None else ""
-        total = len(payload["packs"]) + 2
+        pooled = payload.get("profile") == POOL_PROFILE
+        total = sum(len(request["packs"]) for request in pool_requests(payload)) + 2
         if control is not None:
             control.report(0, total, PORTFOLIO_PROGRESS_UNIT)
         started = _sweep_clock()
@@ -4097,7 +4105,8 @@ class JobManager:
                 raise _PortfolioTimeLimit()
 
         try:
-            prepared = prepare_portfolio(
+            prepare = prepare_pools if pooled else prepare_portfolio
+            resolved = prepare(
                 self._home, payload, resolve_dataset=self._dataset_resolver(), pack_done=pack_done, order=order
             )
         except JobCancelled:
@@ -4109,15 +4118,34 @@ class JobManager:
             # A misaligned window keeps the bars that differ, for the screen to show in local time.
             refused_document["series"] = exc.series
             return {"ok": False, "code": exc.code, "message": exc.message, "portfolio": refused_document}
-        inputs = run_id_inputs(prepared, engine_version=engine_version)
-        document = prepared_document(job_id, payload, prepared, run_id=compute_portfolio_run_id(inputs), inputs=inputs)
-        if control is not None and control.cancel_requested():
-            return {**stopped, "portfolio": document}
-        if over_time():
-            return timed_out(document)
-        result, refused = run_prepared(prepared)
-        if refused is not None:
-            return {"ok": False, **refused, "portfolio": document}
+        ledgers = resolved if pooled else [(payload, resolved)]
+        documents = []
+        for request, prepared in ledgers:
+            inputs = run_id_inputs(prepared, engine_version=engine_version)
+            documents.append(
+                prepared_document(job_id, request, prepared, run_id=compute_portfolio_run_id(inputs), inputs=inputs)
+            )
+        document = documents[0]
+        if pooled:
+            inputs = {
+                "kind": JOB_KIND_RESEARCH_PORTFOLIO,
+                "profile": POOL_PROFILE,
+                "pools": [doc["run_inputs"] for doc in documents],
+                "packs": [pack for doc in documents for pack in doc["run_inputs"]["packs"]],
+            }
+            document = {**so_far(), "run_inputs": inputs, "run_id": compute_portfolio_run_id(inputs)}
+        scored = []
+        for index, (_, prepared) in enumerate(ledgers):
+            if control is not None and control.cancel_requested():
+                return {**stopped, "portfolio": document}
+            if over_time():
+                return timed_out(document)
+            result, refused = run_prepared(prepared)
+            if refused is not None:
+                if pooled:
+                    refused = {**refused, "message": f"Pool {index + 1}. {refused['message']}"}
+                return {"ok": False, **refused, "portfolio": document}
+            scored.append(scored_document(documents[index], result))
         if control is not None:
             if control.cancel_requested():
                 return {**stopped, "portfolio": document}
@@ -4126,7 +4154,7 @@ class JobManager:
         return {
             "ok": True,
             "result_ref": f"portfolio:{correlation_id}:{job_id}",
-            "portfolio": scored_document(document, result),
+            "portfolio": {**document, "status": STATUS_SCORED, "result": {"pools": scored}} if pooled else scored[0],
         }
 
     def _run_default(

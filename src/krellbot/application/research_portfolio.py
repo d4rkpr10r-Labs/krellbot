@@ -83,6 +83,8 @@ PORTFOLIO_SCHEMA_VERSION = "1"
 
 # At most this many packs share one ledger in one job (as a batch's members).
 MAX_PORTFOLIO_PACKS = 8
+MAX_POOL_PACKS = 16
+POOL_PROFILE = "pools_v1"
 # The research venue whitelist every pack's venue must be in.
 PORTFOLIO_VENUES: tuple[str, ...] = BATCH_VENUES
 # Starting capital is more than zero and at most this much. One billion keeps
@@ -307,7 +309,38 @@ def _costs_refusal(payload: dict) -> dict | None:
     return None
 
 
+def pool_requests(payload: dict) -> list[dict]:
+    if payload.get("profile") != POOL_PROFILE:
+        return [payload]
+    common = {key: value for key, value in payload.items() if key not in ("profile", "pools")}
+    return [{**common, **pool} for pool in payload["pools"]]
+
+
 def portfolio_request_refusal(payload: Any) -> dict | None:
+    """The default portfolio shape is unchanged. A pool has its own capital and order."""
+    if not isinstance(payload, dict) or payload.get("profile") != POOL_PROFILE:
+        return _ledger_refusal(payload, MAX_PORTFOLIO_PACKS)
+    fields = {"starting_capital", "packs"}
+    pools = payload.get("pools")
+    if (
+        payload.keys() - ((PORTFOLIO_TOP_KEYS - fields) | {"profile", "pools"})
+        or not isinstance(pools, list)
+        or not 1 <= len(pools) <= MAX_POOL_PACKS
+        or any(not isinstance(pool, dict) or pool.keys() != fields for pool in pools)
+    ):
+        return _refusal(CODE_INVALID_PORTFOLIO, "Declare each pool with its own packs and starting capital.")
+    count = 0
+    for number, request in enumerate(pool_requests(payload), 1):
+        refusal = _ledger_refusal(request, MAX_POOL_PACKS)
+        if refusal:
+            return _refusal(refusal["code"], f"Pool {number}. {refusal['message']}")
+        count += len(request["packs"])
+    if count > MAX_POOL_PACKS:
+        return _refusal(CODE_PORTFOLIO_TOO_LARGE, f"All pools together can hold at most {MAX_POOL_PACKS} packs.")
+    return None
+
+
+def _ledger_refusal(payload: Any, limit: int) -> dict | None:
     """Why ``payload`` is not a portfolio request that can run, as ``{"code", "message"}``, or ``None``.
 
     Shape only: it reads no file. The API calls it before a job exists and
@@ -321,11 +354,11 @@ def portfolio_request_refusal(payload: Any) -> dict | None:
     packs = payload.get("packs")
     if not isinstance(packs, list) or not packs:
         return _refusal(CODE_INVALID_PORTFOLIO, PACKS_MESSAGE)
-    if len(packs) > MAX_PORTFOLIO_PACKS:
+    if len(packs) > limit:
         return _refusal(
             CODE_PORTFOLIO_TOO_LARGE,
-            f"This portfolio lists {len(packs)} packs; at most {MAX_PORTFOLIO_PACKS} can share one ledger. "
-            f"Remove {len(packs) - MAX_PORTFOLIO_PACKS}.",
+            f"This portfolio lists {len(packs)} packs; at most {limit} can share one ledger. "
+            f"Remove {len(packs) - limit}.",
         )
     for number, entry in enumerate(packs, start=1):
         refusal = _pack_refusal(number, entry)
@@ -899,6 +932,47 @@ def _default_fee(venue: str) -> int:
     return _PAPER_TAKER_BPS.get(venue, 120)
 
 
+def prepare_pools(
+    home: Path,
+    payload: dict,
+    *,
+    resolve_dataset: Callable,
+    pack_done: Callable | None = None,
+    order: list[dict] | None = None,
+) -> list[tuple[dict, PreparedPortfolio]]:
+    """Preflight every ledger before scoring any. Keep failure indices local to each named pool."""
+    prepared = []
+    identities = set()
+    entries = order if order is not None else []
+    entries[:] = new_portfolio_document("", payload)["declared_order"]
+    offset = 0
+    for number, request in enumerate(pool_requests(payload), 1):
+        local: list[dict] = []
+        try:
+            portfolio = prepare_portfolio(
+                home,
+                request,
+                resolve_dataset=resolve_dataset,
+                order=local,
+                limit=MAX_POOL_PACKS,
+                pack_done=(lambda done, base=offset: pack_done(base + done)) if pack_done else None,
+            )
+            key = (portfolio.venue, portfolio.quote, portfolio.timeframe)
+            if key in identities:
+                raise PortfolioRequestRefused(
+                    CODE_INVALID_PORTFOLIO, "Combine packs sharing a venue, quote and interval into one pool."
+                )
+            identities.add(key)
+            prepared.append((request, portfolio))
+        except PortfolioRequestRefused as exc:
+            raise PortfolioRequestRefused(exc.code, f"Pool {number}. {exc.message}", series=exc.series) from exc
+        finally:
+            for entry in local:
+                entries[offset] = {**entry, "index": offset}
+                offset += 1
+    return prepared
+
+
 def prepare_portfolio(
     home: Path,
     payload: dict,
@@ -906,6 +980,7 @@ def prepare_portfolio(
     resolve_dataset: Callable[[Any, Any], tuple[Any, dict | None]],
     pack_done: Callable[[int], Any] | None = None,
     order: list[dict] | None = None,
+    limit: int = MAX_PORTFOLIO_PACKS,
 ) -> PreparedPortfolio:
     """Read and check everything a well-formed request runs; the prepared portfolio, or raise.
 
@@ -918,7 +993,7 @@ def prepare_portfolio(
     Raises ``ValueError`` for a request ``portfolio_request_refusal`` refuses.
     """
 
-    if portfolio_request_refusal(payload) is not None:
+    if _ledger_refusal(payload, limit) is not None:
         raise ValueError("not a well-formed portfolio request")
     order = order if order is not None else []
     entries: list[dict] = payload["packs"]
@@ -1187,7 +1262,12 @@ def new_portfolio_document(job_id: str, payload: dict) -> dict:
 
     packs = payload.get("packs") if isinstance(payload, dict) else None
     entries = packs if isinstance(packs, list) else []
+    extras = {}
+    if payload.get("profile") == POOL_PROFILE and portfolio_request_refusal(payload) is None:
+        entries = [entry for pool in payload["pools"] for entry in pool["packs"]]
+        extras = {"profile": POOL_PROFILE, "pool_sizes": [len(pool["packs"]) for pool in payload["pools"]]}
     return {
+        **extras,
         "schema_version": PORTFOLIO_SCHEMA_VERSION,
         "job_id": job_id,
         "basis": PORTFOLIO_BASIS,
@@ -1251,6 +1331,32 @@ def scored_document(document: dict, result: PortfolioResult) -> dict:
     }
 
 
+def bound_pools(document: dict, compute_id: Callable) -> bool:
+    """A grouped result can contain only the original ledgers for this job, never further groups."""
+    if document.get("profile") != POOL_PROFILE or document.get("status") != STATUS_SCORED:
+        return True
+    try:
+        result, inputs = document["result"], document["run_inputs"]
+        pools = result["pools"]
+        return (
+            isinstance(pools, list)
+            and 1 <= len(pools) <= MAX_POOL_PACKS
+            and document["run_id"] == compute_id(inputs)
+            and [pool["run_inputs"] for pool in pools] == inputs["pools"]
+            and [len(pool["declared_order"]) for pool in pools] == document["pool_sizes"]
+            and all(
+                "profile" not in pool
+                and pool["job_id"] == document["job_id"]
+                and pool["status"] == STATUS_SCORED
+                and pool["run_id"] == compute_id(pool["run_inputs"])
+                and isinstance(pool["result"]["packs"], list)
+                for pool in pools
+            )
+        )
+    except (ValueError, TypeError, KeyError, RecursionError):
+        return False
+
+
 def route_document(document: dict) -> dict:
     """The side-car as ``GET /api/v1/jobs/{id}/portfolio`` serves it; the side-car itself is not changed.
 
@@ -1264,6 +1370,9 @@ def route_document(document: dict) -> dict:
     served = {**document, "list_cap": ROUTE_LIST_CAP}
     result = document.get("result")
     if not isinstance(result, dict):
+        return served
+    if document.get("profile") == POOL_PROFILE:
+        served["result"] = {"pools": [route_document(pool) for pool in result["pools"]]}
         return served
     packs = result.get("packs")
     cut = {key: value for key, value in result.items() if key != "equity_curve"}

@@ -818,3 +818,98 @@ describe("Research shared-capital client", () => {
     expect(readResearchPortfolio({ state: "succeeded" })).toBeNull();
   });
 });
+
+describe("Separate portfolio ledgers", () => {
+  function grouped() {
+    const first = portfolioWire("succeeded").portfolio as Wire;
+    const order = (first.declared_order as Wire[]).map((row) => ({
+      ...row,
+      venue: "coinbase",
+      market: String(row.market) + "C",
+    }));
+    const second = {
+      ...first,
+      venue: "coinbase",
+      quote: "USDC",
+      run_id: "7".repeat(64),
+      declared_order: order,
+    };
+    const result = { pools: [first, second] };
+    const wire = portfolioWire("succeeded", {
+      profile: "pools_v1",
+      pool_sizes: [2, 2],
+      starting_capital: null,
+      venue: null,
+      quote: null,
+      timeframe: null,
+      refusal_count: null,
+      pack_counts: null,
+      equity_summary: null,
+      run_id: "8".repeat(64),
+      declared_order: [
+        ...(first.declared_order as Wire[]),
+        ...order.map((row, index) => ({ ...row, index: index + 2 })),
+      ],
+      result,
+    });
+    return { wire, result };
+  }
+
+  it("funds each pool separately and selects its own ledger", async () => {
+    const client = makeClient({ getPortfolio: vi.fn(async () => portfolioOf(grouped().wire)) });
+    await renderSetup(client);
+    fireEvent.click(screen.getByLabelText("Separate capital pools"));
+    addPack(REV_A, "a.csv");
+    fireEvent.click(screen.getByRole("button", { name: "Save pool" }));
+    addPack(REV_B, "b.csv");
+    setField(/Pool starting capital/i, "200.20");
+    fireEvent.click(within(panel()).getByTestId("research-portfolio-run"));
+    const select = await screen.findByLabelText("Inspect pool");
+    expect(client.submitPortfolio).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pools: [
+          { packs: [{ revisionId: REV_A, datasetPath: "a.csv" }], startingCapital: "10000" },
+          { packs: [{ revisionId: REV_B, datasetPath: "b.csv" }], startingCapital: "200.20" },
+        ],
+      }),
+    );
+    expect(panel().textContent).toContain("No currency conversion");
+    fireEvent.change(select, { target: { value: "1" } });
+    expect(screen.getByTestId("research-portfolio-run-id").textContent).toContain("7".repeat(64));
+  });
+
+  it("refuses pooled results with incomplete or misplaced evidence", () => {
+    const { wire, result } = grouped();
+    expect(readResearchPortfolio(wire)).not.toBeNull();
+    result.pools.reverse();
+    expect(readResearchPortfolio(wire)).toBeNull();
+    result.pools.pop();
+    expect(readResearchPortfolio(wire)).toBeNull();
+  });
+
+  it("posts only the separate capital amounts, with one shared study window", async () => {
+    let sent: Wire = {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        sent = JSON.parse(String(init.body));
+        return new Response(JSON.stringify({ id: "pf-1", state: "running" }));
+      }),
+    );
+    await createHttpClient().submitPortfolio?.({
+      packs: [],
+      startingCapital: "",
+      fromMs: 0,
+      toMs: 10,
+      pools: [{ packs: [{ revisionId: REV_B, datasetPath: "b.csv" }], startingCapital: "0.12" }],
+    });
+    expect(sent).toEqual({
+      kind: "research.portfolio",
+      correlation_id: "research-ui",
+      profile: "pools_v1",
+      from_ms: 0,
+      to_ms: 10,
+      pools: [{ packs: [{ revision_id: REV_B, dataset_csv: "b.csv" }], starting_capital: "0.12" }],
+    });
+  });
+});
