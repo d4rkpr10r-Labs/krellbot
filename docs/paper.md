@@ -192,6 +192,11 @@ The paper venue's state lives at
 `paths.atomic_write`. A crash mid-write leaves the previous file intact
 and never leaves a stray `.tmp` sibling.
 
+Each tick checks the directories for its locks, wallet, observed prices
+and fill model evidence. Missing directories are created as needed.
+Existing directories still require the same locks and durable writes.
+See [ADR 1171](adr/1171-paper-parent-directories.md).
+
 ```
 {
   "venue": "kraken",
