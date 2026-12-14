@@ -19,7 +19,7 @@
   "C-04": ["Show book age and next check for expiring markets", "Clock skew may hide an expiring window", "Six runs rotated through two slots"],
   "R-04": ["Show freeze state and prior commitments across paper views", "Missing activity may be shown as zero", "Chromium covered spot and both event providers"],
   "R-05": ["Keep exits managed on Stop and offer a confirmed close", "Deleting a pack may orphan holdings", "Exit management survived restart and pack deletion"],
-  "V-01": ["Find the first paper and replay difference before paging", "Truncation may hide the first mismatch", "Found index 10 in a 1,028-bar run"],
+  "V-01": ["Find the first mismatch and close tick stores before paging", "Delayed checkpoint changes paper files", "Index 10, all six reads unchanged after collection"],
   "E-01": ["Replay saved event packs with forecast identity and limits", "Rounding may change asymmetric limits", "Replay took 4.2 in funding to 5.165 in cash"],
   "V-02": ["Explain the first mismatch by data, gate, size or price", "Missing evidence may appear to match", "Missing wallet price and gaps stayed unknown"],
   "M-06": ["Compare fixed and trailing stops on identical paper bars", "Variant runs may overwrite history", "ETH trailing exit at bar 10, fixed exit at bar 11"],
@@ -223,5 +223,9 @@
   "F-01a": ["Compare the four owner choices and identify affected stacks", "Stale approvals after an edit", "All four proposed option B patches apply cleanly"],
   "F-02b": ["Prepare isolated 30-pair control and candidate worktrees", "Prior results mistaken for fresh trials", "73 checks and two identical rehearsal reports"],
   "D-10a": ["Replay local or synthetic observations without provider access", "Offline data mistaken for live coverage", "80 checks and four controlled fallbacks"],
-  "C-11a": ["Print blank session sheets and audit retained study scores", "Synthetic inputs counted as people", "54 checks and zero participant records in rehearsal"]
+  "C-11a": ["Print blank session sheets and audit retained study scores", "Synthetic inputs counted as people", "54 checks and zero participant records in rehearsal"],
+  "F-04d": ["Order the reviews by actual Git and plan prerequisites", "A stale tip can hide a needed review", "51 tests and independent order check on 225 PRs"],
+  "X-07e": ["Check both walk-forward workers against the original results", "Two wrong results can match", "4,096 trials per worker, all expected digests matched"],
+  "C-11b": ["Rebuild six native cases without exposing the private answers", "Case files can disclose answer keys", "80 passed, six verified cases, zero human scores"],
+  "Q-04e": ["Check minimum size again at each price on both venues", "Partial fills can leave a small remainder", "Filled 2 of 5, retained 3 unmatched, debit 0.824"]
 }
