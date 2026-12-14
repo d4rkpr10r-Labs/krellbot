@@ -5,10 +5,12 @@ import json
 import pytest
 
 from krellbot.application import live_gate
+from krellbot.backtest.receipt import pack_sha256
 from tests.test_basket import basket, recording
 from tests.test_forward_grid import Session
-from tests.test_forward_maker import Maker
+from tests.test_forward_maker import MARKET, Maker
 from tests.test_freeze_workstation import PATH
+from tests.test_grid_replay import pack as grid_pack
 from tests.test_margin_replay import pack, tape
 from tests.test_markets_read_api import call, session
 from tests.test_ns06_api import _build_app
@@ -45,6 +47,7 @@ def test_frozen_restart_shows_entries_and_distinguishes_a_short_cover(home, monk
     (row,) = report["forward"]
     assert row == {
         "kind": kind,
+        "account_id": account.id,
         "venue": account.tape["venue"],
         "markets": sorted(account.tape["series"]) if kind == "basket" else [account.tape["pair"]],
         "state": "active",
@@ -67,6 +70,7 @@ def test_maker_partial_entries_are_distinct_from_its_remaining_bid(home, monkeyp
     (row,) = restarted(home)["forward"]
     assert row == {
         "kind": "maker",
+        "account_id": pack_sha256(MARKET),
         "venue": "coinbase",
         "markets": ["ETH-USD"],
         "state": "active",
@@ -83,3 +87,35 @@ def test_damaged_account_is_unavailable_not_empty(home):
     path.write_text('{"steps":[]}')
     live_gate.engage_kill(home, reason="stop", now=31)
     assert restarted(home, 503)["code"] == "freeze_report_unavailable"
+
+
+@pytest.mark.parametrize("store", ["forward-v1", "maker-v1"])
+def test_unreadable_store_does_not_report_zero_accounts(home, store):
+    live_gate.engage_kill(home, reason="stop", now=31)
+    assert restarted(home)["forward"] == []
+    path = home / "run" / store
+    path.write_text("private")
+    assert restarted(home, 503) == {"code": "freeze_report_unavailable"}
+
+
+def test_distinct_revisions_on_one_market_have_stable_public_ids(home, monkeypatch):
+    first = Session(home, monkeypatch)
+    first.start()
+    plan = grid_pack()
+    plan["risk"]["max_account_pct"] = 15
+    second = Session(home, monkeypatch, plan)
+    second.start()
+    live_gate.engage_kill(home, reason="stop", now=31)
+    rows = restarted(home)["forward"]
+    assert len(rows) == 2
+    assert rows[0]["markets"] == rows[1]["markets"]
+    assert {row["account_id"] for row in rows} == {first.id, second.id}
+    assert first.id != second.id
+
+
+def test_damaged_hidden_ledger_is_not_silently_ignored(home):
+    live_gate.engage_kill(home, reason="stop", now=31)
+    path = home / "run" / "forward-v1" / ".json"
+    path.parent.mkdir(exist_ok=True, parents=True)
+    path.write_text("{}")
+    assert restarted(home, 503) == {"code": "freeze_report_unavailable"}

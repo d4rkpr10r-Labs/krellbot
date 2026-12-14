@@ -1,12 +1,13 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type JSX,
 } from "react";
-import { useEntryFreeze } from "./EntryFreeze";
+import { samePaperFreeze, useEntryFreeze } from "./EntryFreeze";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { formatMarket } from "../../components/format/marketName";
 import { NameDetails } from "../../components/format/NameDetails";
@@ -404,12 +405,21 @@ export function OperationsView({
     setSchedulerFocus(false);
   }, []);
 
-  const { view, viewSession, fetchError, refreshing, lastSuccessAgeMs, refresh } =
-    useOperationsRefresh(client, { session: outerRelease.session });
+  const { view, viewSession, viewFreezeGeneration, fetchError, refreshing, lastSuccessAgeMs, refresh } =
+    useOperationsRefresh(client, { session: outerRelease.session, freezeGeneration: freeze?.state?.generation });
 
   // A scheduler or another tab can change the gate between Operations polls.
   // Refresh the reason and age too, even if a freeze was released and re-engaged.
   const generation = freeze?.state?.generation;
+  const freezeCurrent = !freeze || (
+    !freeze.stale && typeof generation === "number" && generation === viewFreezeGeneration &&
+    freeze.state?.engaged === view?.live.kill_switch.engaged && !fetchError
+  );
+  const reviewedGeneration = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    reviewedGeneration.current = freezeCurrent ? generation ?? null : null;
+    return () => { reviewedGeneration.current = null; };
+  }, [freezeCurrent, generation]);
   const previousGeneration = useRef(generation);
   useEffect(() => {
     if (previousGeneration.current !== generation) {
@@ -540,6 +550,13 @@ export function OperationsView({
     setKillPending(true);
     setKillFeedback(null);
     try {
+      if (action === "release" && freeze && (
+        !freezeCurrent || !(await samePaperFreeze(freeze)) || reviewedGeneration.current !== generation
+      )) {
+        setKillFeedback("No command sent. Review the current freeze before releasing it.");
+        await refresh();
+        return;
+      }
       const result = action === "engage"
         ? await client.engageKill(reason.trim())
         : await client.releaseKill();
@@ -565,7 +582,7 @@ export function OperationsView({
       killInFlight.current = false;
       setKillPending(false);
     }
-  }, [client, killReason, refresh, refreshFreeze]);
+  }, [client, freeze, freezeCurrent, generation, killReason, refresh, refreshFreeze]);
 
   const handleAck = useCallback(
     async (alertId: string): Promise<void> => {
@@ -772,9 +789,10 @@ export function OperationsView({
           >
             <h2 className="kbot-ops__panel-title">{freeze ? "Freeze new entries" : "Kill switch"}</h2>
             <p className="kbot-ops__kill-state" data-testid="ops-kill-state">
-              {killStateText(view.live.kill_switch.engaged, view.live.kill_switch.reason)}
+              {freezeCurrent ? killStateText(view.live.kill_switch.engaged, view.live.kill_switch.reason)
+                : "Waiting for the current freeze details."}
             </p>
-            {view.live.kill_switch.engaged && typeof view.live.kill_switch.engaged_at === "number" ? (
+            {freezeCurrent && view.live.kill_switch.engaged && typeof view.live.kill_switch.engaged_at === "number" ? (
               <p className="kbot-ops__kill-since" data-testid="ops-kill-engaged-since">
                 Engaged for: {formatEngagedAge(Date.now() / 1000 - view.live.kill_switch.engaged_at)}
               </p>
@@ -809,7 +827,7 @@ export function OperationsView({
                 <button
                   type="button"
                   data-testid="ops-kill-release"
-                  disabled={killPending}
+                  disabled={killPending || !freezeCurrent}
                   aria-busy={killPending || undefined}
                   onClick={() => {
                     void handleKill("release");
@@ -825,7 +843,7 @@ export function OperationsView({
               </p>
             ) : null}
             <p className="kbot-ops__kill-helper">{freeze
-              ? "Blocks arms, resumes and buys across spot, Kalshi and Polymarket. Protective exits, manual close, settlement, reconciliation, recording and research continue. Earlier fills stand."
+              ? "Blocks arms, resumes and new exposure across spot, Kalshi and Polymarket. Strategy and protective exits, short covers, manual close, settlement, reconciliation, recording and research continue. Earlier fills stand."
               : KILL_HELPER}</p>
           </section>
         </div>

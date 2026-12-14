@@ -102,6 +102,18 @@ A partial fill counts once per execution. Open orders, cancelled bids and buys
 that cover a short do not count as entries. Historical entries remain visible after
 closure. The risk dashboard shows current holdings and valuation instead.
 
+While the details stay open, they refresh on focus and five seconds after
+each read finishes. Match accounts by the full strategy revision ID, or the
+market ID for maker quotes. An unavailable report means the workstation
+could not verify all the records. Check the local history before acting.
+New forward accounts cannot start while a freeze is confirmed.
+
+Use one workstation tab when releasing a freeze. The workstation rereads
+the generation before it sends a request. If the freeze has changed or
+cannot be verified, review the latest reason and recorded entries again.
+The reread and the command are separate. A simultaneous change from
+another tab or a loss rule can still occur between them.
+
 A frozen account can reduce its position. Use the next observation in Strategies
 or the next book check in Run to process outstanding exits. A maker bid from
 before the freeze cannot buy after release. Checking that account clears the old

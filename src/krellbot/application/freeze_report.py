@@ -13,9 +13,20 @@ from . import forward, forward_maker, live_gate
 from .prediction_runs import PredictionRuns
 
 
+def _ledgers(root: Path) -> list[Path]:
+    """Only a never-created store can safely be treated as empty on a read error."""
+    try:
+        paths = sorted(root.iterdir())
+    except FileNotFoundError:
+        if root.is_symlink():
+            raise
+        return []
+    return [path for path in paths if path.name.lower().endswith(".json")]
+
+
 def _accounts(home):
     """Read only retained entry fills. A short cover is an exit, even when it is a buy."""
-    for path in sorted(forward._root(home).glob("*.json")):
+    for path in _ledgers(forward._root(home)):
         row, receipt = forward._load(path)
         result, tape = row["result"], row["tape"]
         kind = "margin" if "marks" in tape else "basket" if "series" in tape else "grid"
@@ -24,6 +35,7 @@ def _accounts(home):
             sum(f["reason"] == "entry" for f in fills) if kind == "margin" else sum(f["side"] == "buy" for f in fills)
         )
         yield {
+            "account_id": path.stem,
             "kind": kind,
             "venue": tape["venue"],
             "markets": sorted(tape["series"]) if kind == "basket" else [tape["pair"]],
@@ -31,10 +43,11 @@ def _accounts(home):
             "direction": result["side"] if kind == "margin" else "long",
             "entry_fills": count,
         }
-    for path in sorted((home / "run" / "maker-v1").glob("*.json")):
+    for path in _ledgers(home / "run" / "maker-v1"):
         steps = forward_maker._load(path)["steps"]
         current = steps[-1]
         yield {
+            "account_id": path.stem,
             "kind": "maker",
             "venue": current["market"]["venue"],
             "markets": [current["market"]["pair"]],
