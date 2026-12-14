@@ -84,6 +84,12 @@ Required keys: `schema_version`, `id`, `version`, `label`, `author`, `timeframe`
 - `version` is `MAJOR.MINOR.PATCH`.
 - `timeframe` is `1h`, `4h`, or `1d`.
 - `label`, `author`, `origin` are at most 120 characters each.
+  Use public text in shared metadata, including forecast source labels.
+  Symbols such as `BTC/USD` and public HTTPS references can identify a
+  source. Leave out local paths, network shares, private notes and
+  credentials, including usernames in URL authorities. A path inside brackets or after a colon can also block
+  export. Correct the revision locally and review the new digest before
+  sharing. [Metadata checks](adr/0827-portable-metadata-boundaries.md)
 - `mode` is optional trading-mode metadata (`dca` / `grid` / `rebalance`). Packs
   without `mode` stay valid. Built-in mode ids, labels, and validation rules are
   documented in [Trading-mode packs](trading-modes.md).
