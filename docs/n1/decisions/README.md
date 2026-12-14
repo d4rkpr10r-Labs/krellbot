@@ -11,7 +11,9 @@ stay unchanged. Agents cannot approve, merge or enable auto-merge. Joe retains
 instruction and workflow changes. Hex verifies each eligible development head
 independently. After any revision or squash, refresh the affected branches,
 rerun checks and renew review for the new heads. A choice on a prior SHA
-cannot authorize a different one.
+cannot authorize a different one. The inventory digest in the rebase list
+records the snapshot before the report commit. Publishing the report
+changes #1122 itself. Refresh the inventory before acting.
 
 ## 896 Workflow authority
 
@@ -55,6 +57,9 @@ the added Profiler case in GuidedRun.pauseNewBuys.test.tsx and the paper guide.
 An immediately available **Paused** read takes priority over an old **On**
 label. The pending read cannot enable Pause. This resolves the scope question
 for Hex to reassess. #900 uses #933 as its base and #903 also carries it.
+Include the same scope for the separate first-paint fixes on #897, #912,
+#916, #930, #943 and #1024. Link the written decision on those stacks
+before sign-off.
 
 **B.** Authorize the same scope plus an inverse stale-label regression.
 Run both directions before updating the benchmark and reporting stacks.

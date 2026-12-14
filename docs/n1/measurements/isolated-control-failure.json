@@ -1,0 +1,8 @@
+{
+  "format": "krellbot.ns20-incomplete.v1",
+  "control": "19cf7caeca5fe41788a93a7069b1444061490a49",
+  "candidate": "b25123ccbb01a35cb6dd68e868e255fb3fdea281",
+  "log": "control.log",
+  "log_sha256": "8a16e37749f2ec07ee87e47949d447e4ccaf4af83b923ff0e9d850c4a2b50c30",
+  "returncode": 1
+}

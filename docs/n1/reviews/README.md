@@ -1,6 +1,6 @@
 # Review order
 
-236 PRs in 32 batches. Start at the first linked page. Each row lists batches containing direct prerequisites. Independent rows may be reviewed in parallel.
+237 PRs in 32 batches. Start at the first linked page. Each row lists batches containing direct prerequisites. Independent rows may be reviewed in parallel.
 
 These pages grant no merge approval. Rebase descendants on changed parents, rerun checks and renew exact-head review. Only main-targeting PRs can enter the protected queue. Joe retains the instruction and workflow decisions. Hex verifies scope and the current revision.
 
@@ -35,7 +35,7 @@ These pages grant no merge approval. Rebase descendants on changed parents, reru
 | [25](25.md) | #1095, #1089, #1085 | 01, 16, 24 |
 | [26](26.md) | #1097, #1091 | 01, 24, 25 |
 | [27](27.md) | #1107, #1103, #1102, #1099 | 01, 03, 24, 25, 26 |
-| [28](28.md) | #1110, #1106 | 01, 03, 24, 26, 27 |
+| [28](28.md) | #1110, #1106, #1133 | 01, 03, 24, 26, 27 |
 | [29](29.md) | #1113, #1108, #1117 | 01, 03, 14, 19, 24, 25, 26, 27, 28 |
 | [30](30.md) | #1128, #1114 | 01, 28, 29 |
 | [31](31.md) | #1130 | 01, 30 |
