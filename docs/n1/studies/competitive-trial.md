@@ -1,5 +1,8 @@
 # C-11 · Matched explanation trial
 
+For blank scoring sheets, case checks and detailed analysis, use the
+[moderator checklist](README.md) with this protocol.
+
 Joe administers this study. No observations, product availability findings
 or performance claims ship with it. The question is how quickly a new user
 can explain an existing simulated decision using the product itself.
