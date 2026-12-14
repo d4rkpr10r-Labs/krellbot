@@ -834,6 +834,19 @@ export function WorkstationShell({
     () => researchClient ?? createResearchHttpClient(),
     [researchClient],
   );
+  // A background shell update should not rebuild a loaded result, even
+  // while its portal is detached. Job opens and revisions stay reactive.
+  const researchRevisionId = savedRevision?.revision_id ?? null;
+  const researchView = useMemo(() => (
+    <ResearchView
+      key={researchRevisionKey}
+      onOpenStrategies={() => setActive("strategies")}
+      onOpenMarkets={() => setActive("markets")}
+      openedJob={openedResearchJob?.revisionKey === researchRevisionKey ? openedResearchJob : null}
+      client={research}
+      revisionId={researchRevisionId}
+    />
+  ), [research, researchRevisionId, researchRevisionKey, openedResearchJob, setActive]);
   // The Editor's inline stop control needs a paper client in production
   // too, where <WorkstationShell /> is mounted with no props: fall back
   // to the same loopback default the Paper tab uses so the inline
@@ -2141,17 +2154,7 @@ export function WorkstationShell({
           )
         : null}
       {hasEverVisitedResearch && researchDetachedRef.current
-        ? createPortal(
-            <ResearchView
-              key={researchRevisionKey}
-              onOpenStrategies={() => setActive("strategies")}
-              onOpenMarkets={() => setActive("markets")}
-              openedJob={openedResearchJob?.revisionKey === researchRevisionKey ? openedResearchJob : null}
-              client={research}
-              revisionId={savedRevision?.revision_id ?? null}
-            />,
-            researchDetachedRef.current,
-          )
+        ? createPortal(researchView, researchDetachedRef.current)
         : null}
       {/* The tour (portaled outside the inert header and main) waits while the
           Krell sheet is modal, and comes back when it closes. */}

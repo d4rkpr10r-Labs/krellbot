@@ -17,6 +17,12 @@ or focus it and press Enter to open the original trace row. In dense
 ranges the marker slider and **Open bar** button reach even overlapping
 events. **Reset zoom** restores the entire price series.
 
+Use the arrow keys to move within the trace and Home or End to jump to
+the first or last row. Press Enter to select the focused bar. For long
+histories, Research keeps a window of rows around the viewport. Background
+updates in the workstation leave that selection in place. Loading another
+result starts a new selection, even when you reload the same job.
+
 Selecting a trace bar loads the run's recorded fills for bar detail.
 Choose **Show fill markers** to plot them. Opening a marker in the chart
 also enables this overlay. **Hide fill markers** restores the signal and

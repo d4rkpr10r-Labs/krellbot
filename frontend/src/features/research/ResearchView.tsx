@@ -750,14 +750,15 @@ function describeBarDecision(
 }
 
 /**
- * One fill leg: the quantity and the price as sent up to 8 places (rounded
- * only past 8) and the fee in cents (M39.41). With `exact`, the wire values.
+ * Show quantity and price up to 8 places and the fee in cents (M39.41).
+ * Preserve the original values in the title whenever the text differs.
  */
-function formatFillLeg(leg: FillLeg, exact = false): string {
-  const qty = exact ? leg.qty : (formatQuantity(leg.qty) ?? leg.qty);
-  const price = exact ? leg.price : (formatPrice(leg.price) ?? leg.price);
-  const fee = exact ? leg.fee : (formatMoney(leg.fee, "") ?? leg.fee);
-  return `${leg.side} ${qty} @ ${price} · fee ${fee}${leg.is_stop ? " · stop" : ""}`;
+function formatFillLeg({ side, qty, price, fee, is_stop }: FillLeg) {
+  const line = (amount: string, at: string, cost: string) =>
+    `${side} ${amount} @ ${at} · fee ${cost}${is_stop ? " · stop" : ""}`;
+  const exact = line(qty, price, fee);
+  const shown = line(formatQuantity(qty) ?? qty, formatPrice(price) ?? price, formatMoney(fee, "") ?? fee);
+  return { shown, title: exact === shown ? undefined : exact };
 }
 
 /** The strategy's holdout locks, as read for the revision on screen. */
@@ -2841,14 +2842,16 @@ function SelectedBarDetail({
   fills,
 }: SelectedBarDetailProps): JSX.Element {
   const legs = decision.legs;
+  const close = readBarClose(bar);
+  const shownClose = formatPrice(close);
   return (
     <div className="kbot-research__bar-detail" data-testid="research-bar-detail" data-bar-ts={bar.bar_ts}>
       <p className="kbot-research__bar-detail-title">Selected bar detail</p>
       <p
         className="kbot-research__bar-close"
-        title={exactTitle(readBarClose(bar), "", formatPrice(readBarClose(bar)))}
+        title={exactTitle(close, "", shownClose)}
       >
-        close: {formatPrice(readBarClose(bar)) ?? readBarClose(bar)}
+        close: {shownClose ?? close}
       </p>
       <p className="kbot-research__bar-decision" data-testid="research-bar-decision">
         {`Decision: ${decision.decision}`}
@@ -2909,16 +2912,19 @@ function SelectedBarDetail({
           <p className="kbot-research__bar-note">No fill on this bar.</p>
         ) : (
           <ul className="kbot-research__bar-fill-list">
-            {legs.map((leg, index) => (
-              <li
-                key={`fill-${index}`}
-                className="kbot-research__bar-fill"
-                data-testid="research-bar-fill"
-                title={formatFillLeg(leg, true) !== formatFillLeg(leg) ? formatFillLeg(leg, true) : undefined}
-              >
-                {formatFillLeg(leg)}
-              </li>
-            ))}
+            {legs.map((leg, index) => {
+              const { shown, title } = formatFillLeg(leg);
+              return (
+                <li
+                  key={`fill-${index}`}
+                  className="kbot-research__bar-fill"
+                  data-testid="research-bar-fill"
+                  title={title}
+                >
+                  {shown}
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
@@ -3822,6 +3828,27 @@ function TraceList({
 
   const totalHeight = total * rowHeight;
 
+  // Keep the inactive elements for this window. A click only needs a
+  // new element for each matching label, including legacy duplicates.
+  const buttonsFor = useMemo(() => {
+    const row = (label: string, offset: number, active: boolean) => (
+      <TraceRow
+        key={`bar-${label}-${startIndex + offset}`}
+        label={label}
+        index={startIndex + offset}
+        active={active}
+        height={rowHeight}
+        register={register}
+        navigate={handleRowKeyDown}
+        select={selectRow}
+      />
+    );
+    const inactive = slice.map((label, i) => row(label, i, false));
+    return (stamp: string | null) => stamp === null || !slice.includes(stamp)
+      ? inactive
+      : slice.map((label, i) => label === stamp ? row(label, i, true) : inactive[i]);
+  }, [slice, startIndex, rowHeight, register, handleRowKeyDown, selectRow]);
+
   return (
     <>
       <p
@@ -3857,22 +3884,7 @@ function TraceList({
             right: 0,
           }}
         >
-          {slice.map((label, offset) => {
-            const index = startIndex + offset;
-            const active = label === selectedBarTs;
-            return (
-              <TraceRow
-                key={`bar-${label}-${index}`}
-                label={label}
-                index={index}
-                active={active}
-                height={rowHeight}
-                register={register}
-                navigate={handleRowKeyDown}
-                select={selectRow}
-              />
-            );
-          })}
+          {buttonsFor(selectedBarTs)}
         </div>
       </div>
     </>
@@ -6111,7 +6123,7 @@ function describePortfolioProgress(progress: JobProgress | null): string {
 
 /**
  * A refusal amount as its exact Decimal text, the way exact values show
- * elsewhere (`formatFillLeg(leg, true)`): these sit below one lot's cost,
+ * elsewhere (the fill title). These sit below one lot's cost,
  * where any rounding (cents, or 8 places at low prices) reads the three
  * columns as equal. The exact text stays the title too.
  */
