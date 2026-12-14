@@ -1,5 +1,8 @@
 # C-11 · Trial against competing tools
 
+For blank scoring sheets, case checks and detailed analysis, use the
+[moderator checklist](README.md) with this protocol.
+
 The owner runs this trial with twelve first-time users. This kit holds
 no results and makes no claim about any other tool. Each person explains
 three simulated decisions in Krellbot and three matching decisions in

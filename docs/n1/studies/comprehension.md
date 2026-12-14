@@ -1,5 +1,8 @@
 # C-09 · First-use comprehension study
 
+For blank scoring sheets, case checks and detailed analysis, use the
+[moderator checklist](README.md) with this protocol.
+
 The owner runs this study with ten first-time users. This kit holds no
 results. Each person does three tasks, one per path. The study passes
 when, on each path, at least 8 of 10 people answer all three parts
