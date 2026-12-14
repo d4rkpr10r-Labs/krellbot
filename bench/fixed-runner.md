@@ -251,7 +251,8 @@ files for all other measurements.
 ### Checkouts with automatic line ending conversion
 
 Both pinned JSON files must have their original Git blob bytes. This
-branch disables text conversion only for those two paths. For an archive
+branch preserves those two paths and the five exact Python observers
+compared with the restored candidate. For an archive
 obtained from an earlier checkout, use the original file in the handoff
 or extract its Git blob directly. An edited file, even with only a new
 line ending, fails SHA-256 verification. Never normalize a failed input

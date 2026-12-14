@@ -45,3 +45,22 @@ def test_git_checkout_preserves_the_reviewed_control_and_external_archive(tmp_pa
             fixed_host.pinned(checked_out, digest)
     if conversion == "true":
         assert (tmp_path / "ordinary.txt").read_bytes() == b"normal\r\ntext\r\n"
+
+
+def test_every_compared_observer_reaches_a_crlf_machine_byte_for_byte(tmp_path):
+    def git(*args, source=None):
+        return subprocess.check_output(
+            ["git", "-c", "core.autocrlf=true", "-c", "core.attributesFile=", *args],
+            cwd=tmp_path,
+            input=source,
+        )
+
+    git("init", "--quiet")
+    paths = (".gitattributes", *fixed_host.OBSERVERS)
+    for name in paths:
+        oid = git("hash-object", "-w", "--stdin", source=(ROOT / name).read_bytes()).decode().strip()
+        git("update-index", "--add", "--cacheinfo", "100644", oid, name)
+    git("checkout-index", "--all")
+    for name in fixed_host.OBSERVERS:
+        assert (tmp_path / name).read_bytes() == (ROOT / name).read_bytes(), name
+        assert b"\r\n" not in (tmp_path / name).read_bytes(), name
