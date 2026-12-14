@@ -99,3 +99,20 @@ Both J7.3 and J10.7 passed on `cce7f4971e372f7a33a4feff4f95a0fdde834f4a`
 with one worker, their original deadlines and no retries. The exact-window
 patch passed three Python and seven UI tests, production build and
 TypeScript checking. Twenty-two dependent PRs were rebased.
+
+## Phone navigation reflow
+
+The #1007 hosted frontend showed a fade on both edges after scrolling to
+the end at 390 px. Four deterministic regressions reproduced errors in
+end and middle scroll positions when fonts or children reflowed. The
+existing navigation correction carries the person's chosen position through
+reflow and preserves automatic active-tab reveal on navigation. At
+`08275552c25d03582a14dbfc7cc54431116d137d`, all 10 header browser cases,
+58 navigation unit tests, TypeScript and the production build passed.
+The browser's original right-edge assertion and deadline stayed in use.
+Five dependent PRs were rebased.
+
+For #999, the frontend runner passed 5,363 unit tests and timed out during
+Chromium system dependency installation before browser tests began. The
+17 guarded Q-01 tests passed locally on the current head. The hosted
+browser job remains cancelled.
