@@ -110,3 +110,32 @@ it.each(["Jobs", "Run"])("a delayed automatic %s read preserves a later manual t
   await act(async () => { finish(); });
   expect(screen.getByTestId("research-bar-detail").getAttribute("data-bar-ts")).toBe("3000");
 });
+
+it("keeps mounted trace buttons registered through selection and delayed fills", async () => {
+  let finish!: (value: ResearchFills) => void;
+  const pending = new Promise<ResearchFills>((resolve) => { finish = resolve; });
+  render(<ResearchView client={fixedResult(() => ({ trade_count: 1 }), () => pending)} openedJob={{ id: "trace" }} />);
+  const list = await screen.findByTestId("research-trace-scroll");
+  const buttons = within(list).getAllByRole("button");
+  expect(buttons).toHaveLength(4);
+  // Record only removals from maps whose values are these actual mounted
+  // nodes. Removing a focus target creates a gap even if React reuses it.
+  const removed: unknown[] = [];
+  const original = Map.prototype.delete;
+  const observe = vi.spyOn(Map.prototype, "delete").mockImplementation(function (this: Map<unknown, unknown>, key) {
+    if (buttons.includes(this.get(key) as HTMLElement)) removed.push(key);
+    return original.call(this, key);
+  });
+  try {
+    select("2000");
+    select("3000");
+    await act(async () => { finish(fills); });
+    fireEvent.keyDown(buttons[2], { key: "ArrowDown" });
+    expect(document.activeElement).toBe(buttons[3]);
+    expect(buttons[1].getAttribute("aria-pressed")).toBe("false");
+    expect(buttons[2].getAttribute("aria-pressed")).toBe("true");
+    expect(removed).toEqual([]);
+  } finally {
+    observe.mockRestore();
+  }
+});
