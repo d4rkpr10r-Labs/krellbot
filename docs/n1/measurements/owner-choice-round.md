@@ -165,3 +165,14 @@ part of the fix.
 public book histories locally and documents the remaining native fee,
 currency and history checks across all three peers. Both study PRs
 passed hosted CI and moved to ready for review.
+
+## Exact receipt integration on #1086
+
+The #1018 export replay left two receipt declarations in #1086 because
+Git treated edits in different locations as independent. All three
+frozen-build jobs failed in Vite before packaging. The Vite parser
+scan of the 11 distinct changed source blobs across the 23 affected PRs
+found no other declaration error. #1086 now retains one memo with exact
+window data and the canonical fallback. Its production build, TypeScript
+and 46 focused tests passed at `4f27f53f9222ae04f854c0f09a26a1cd26bba605`.
+The corrected branch has no descendants.
