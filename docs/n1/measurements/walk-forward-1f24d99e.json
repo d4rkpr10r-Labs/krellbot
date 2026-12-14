@@ -1,0 +1,48 @@
+{
+  "format": "expanded-walk-forward-v1",
+  "revision": "1f24d99e215e50ac29dd4de1a3e7240b1253a668",
+  "machine": {
+    "arch": "x86_64",
+    "system": "Linux",
+    "release": "6.18.64",
+    "processor": "AMD EPYC 9V74 80-Core Processor",
+    "cpus": 5,
+    "python": "3.13.5",
+    "node": "unused",
+    "chromium": "unused",
+    "cpu_max": "400000 100000",
+    "memory_max": "17179869184"
+  },
+  "runs": [
+    {
+      "workers": 1,
+      "processes": 1,
+      "trials": 4096,
+      "out_of_sample": 16,
+      "fills": 41024,
+      "elapsed_ns": 90288164239,
+      "workload_sha256": "f746f9c928c78e8097ca7c210778d9c47bc17bedc1aec664277841b4bc1d8237",
+      "machine_sha256": "0ede14a0cb915e59b1558ecd5d23c72ca07a081fd9be16a1b424472bfcbf211f",
+      "ordered_event_sha256": "47f7cc01a8c6dd7e4f2c74186a23268d0c0736218daf5c4b5dc6f56f7237be37",
+      "final_ledger_sha256": "acb42161fff3e740843b43613e602d157c21fb03211c1b3a87f31084475ba41a",
+      "fills_sha256": "d257c05ab725f699e2eacc424ff8f318e82f3a45d93b94972c8533e500e4f605",
+      "receipt_sha256": "d61852d9aaade96c4fa887a6ab221284c6cfec11b0149370e4d8bf2c8a04a760",
+      "study_sha256": "9a13761a2927eebc103c73d011fc931bbb31fcfc539de32023850f26a3d032ce"
+    },
+    {
+      "workers": 2,
+      "processes": 2,
+      "trials": 4096,
+      "out_of_sample": 16,
+      "fills": 41024,
+      "elapsed_ns": 85899373407,
+      "workload_sha256": "f746f9c928c78e8097ca7c210778d9c47bc17bedc1aec664277841b4bc1d8237",
+      "machine_sha256": "0ede14a0cb915e59b1558ecd5d23c72ca07a081fd9be16a1b424472bfcbf211f",
+      "ordered_event_sha256": "47f7cc01a8c6dd7e4f2c74186a23268d0c0736218daf5c4b5dc6f56f7237be37",
+      "final_ledger_sha256": "acb42161fff3e740843b43613e602d157c21fb03211c1b3a87f31084475ba41a",
+      "fills_sha256": "d257c05ab725f699e2eacc424ff8f318e82f3a45d93b94972c8533e500e4f605",
+      "receipt_sha256": "d61852d9aaade96c4fa887a6ab221284c6cfec11b0149370e4d8bf2c8a04a760",
+      "study_sha256": "9a13761a2927eebc103c73d011fc931bbb31fcfc539de32023850f26a3d032ce"
+    }
+  ]
+}
