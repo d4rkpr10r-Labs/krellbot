@@ -43,8 +43,8 @@
 | V-04 | [#931](https://github.com/d4rkpr10r-Labs/krellbot/pull/931) | In review |
 | M-05 | [#932](https://github.com/d4rkpr10r-Labs/krellbot/pull/932) | In review |
 | F-02a | [#933](https://github.com/d4rkpr10r-Labs/krellbot/pull/933) | In review |
-| E-04 | [#934](https://github.com/d4rkpr10r-Labs/krellbot/pull/934) | Draft |
-| T-04 | [#935](https://github.com/d4rkpr10r-Labs/krellbot/pull/935) | Draft |
+| E-04 | [#934](https://github.com/d4rkpr10r-Labs/krellbot/pull/934) | In review |
+| T-04 | [#935](https://github.com/d4rkpr10r-Labs/krellbot/pull/935) | In review |
 | D-03 | [#936](https://github.com/d4rkpr10r-Labs/krellbot/pull/936) | In review |
 | M-01 | [#937](https://github.com/d4rkpr10r-Labs/krellbot/pull/937) | In review |
 | V-05 | [#938](https://github.com/d4rkpr10r-Labs/krellbot/pull/938) | In review |
@@ -54,11 +54,11 @@
 | M-01b | [#942](https://github.com/d4rkpr10r-Labs/krellbot/pull/942) | In review |
 | C-05 | [#943](https://github.com/d4rkpr10r-Labs/krellbot/pull/943) | In review |
 | D-04 | [#944](https://github.com/d4rkpr10r-Labs/krellbot/pull/944) | In review |
-| T-03 | [#945](https://github.com/d4rkpr10r-Labs/krellbot/pull/945) | Draft |
+| T-03 | [#945](https://github.com/d4rkpr10r-Labs/krellbot/pull/945) | In review |
 | M-01c | [#946](https://github.com/d4rkpr10r-Labs/krellbot/pull/946) | Draft |
 | E-06 | [#947](https://github.com/d4rkpr10r-Labs/krellbot/pull/947) | In review |
 | P-06 | [#948](https://github.com/d4rkpr10r-Labs/krellbot/pull/948) | Draft |
-| T-03b | [#949](https://github.com/d4rkpr10r-Labs/krellbot/pull/949) | Draft |
+| T-03b | [#949](https://github.com/d4rkpr10r-Labs/krellbot/pull/949) | In review |
 | R-09 | [#950](https://github.com/d4rkpr10r-Labs/krellbot/pull/950) | In review |
 | D-05 | [#951](https://github.com/d4rkpr10r-Labs/krellbot/pull/951) | Draft |
 | V-05a | [#952](https://github.com/d4rkpr10r-Labs/krellbot/pull/952) | Draft |
@@ -92,6 +92,10 @@
 | X-05 | [#980](https://github.com/d4rkpr10r-Labs/krellbot/pull/980) | Draft |
 | V-07b | [#981](https://github.com/d4rkpr10r-Labs/krellbot/pull/981) | Draft |
 | X-07c | [#982](https://github.com/d4rkpr10r-Labs/krellbot/pull/982) | Draft |
+| S-04 | [#983](https://github.com/d4rkpr10r-Labs/krellbot/pull/983) | Draft |
+| S-05 | [#984](https://github.com/d4rkpr10r-Labs/krellbot/pull/984) | Draft |
+| T-07 | [#985](https://github.com/d4rkpr10r-Labs/krellbot/pull/985) | Draft |
+| C-08 | [#986](https://github.com/d4rkpr10r-Labs/krellbot/pull/986) | Draft |
 
 ## Appendix A
 
@@ -196,11 +200,11 @@
 - [0807-synchronized-modes](https://github.com/d4rkpr10r-Labs/krellbot/blob/160affd9657b7dc0e7132ce744a1afb5b0a3351a/docs/adr/0807-synchronized-modes.md) · #965
 - [0606-observed-prices](https://github.com/d4rkpr10r-Labs/krellbot/blob/2bea695a5d9402b9f2ca2024f390d39dd47e2223/docs/adr/0606-observed-prices.md) · #967
 - [0907-streaming-prediction-import](https://github.com/d4rkpr10r-Labs/krellbot/blob/2b932a8a41b277646918b9387e6c889548d53c14/docs/adr/0907-streaming-prediction-import.md) · #968
-- [1203-paired-forecast-scoring](https://github.com/d4rkpr10r-Labs/krellbot/blob/258148238c0b1bed8b1cda62b18e2a1d6400f641/docs/adr/1203-paired-forecast-scoring.md) · #969
+- [1203-paired-forecast-scoring](https://github.com/d4rkpr10r-Labs/krellbot/blob/58db2f97c2061fdae8ee8ca742fb1925f627c86e/docs/adr/1203-paired-forecast-scoring.md) · #969
 - [0709-seeded-research-study](https://github.com/d4rkpr10r-Labs/krellbot/blob/611db7bab3f7f7b34f4ee1cffe8f023d919739a0/docs/adr/0709-seeded-research-study.md) · #970
 - [0952-ordered-experiment-verification](https://github.com/d4rkpr10r-Labs/krellbot/blob/7ddd2f34b8b999870872ee06c478d87dfaf5949d/docs/adr/0952-ordered-experiment-verification.md) · #971
 - [1107-eth-stop-tutorial](https://github.com/d4rkpr10r-Labs/krellbot/blob/e5addaacf2dd79cf8e02673727cc94ad3fa038e5/docs/adr/1107-eth-stop-tutorial.md) · #972
-- [1006-margin-replay](https://github.com/d4rkpr10r-Labs/krellbot/blob/b7303ef6109d3d247967cd98345230c08fa01b28/docs/adr/1006-margin-replay.md) · #973
+- [1006-margin-replay](https://github.com/d4rkpr10r-Labs/krellbot/blob/9a640743c9ffae692041d13e8b814695b8d9f87a/docs/adr/1006-margin-replay.md) · #973
 - [0814-timed-equity](https://github.com/d4rkpr10r-Labs/krellbot/blob/8e6e6474877dc62d399c588e6d19eabbe93ed931/docs/adr/0814-timed-equity.md) · #974
 - [0953-transfer-privacy](https://github.com/d4rkpr10r-Labs/krellbot/blob/e88ece258c8d96504ff5c8eb0f961352e95865b8/docs/adr/0953-transfer-privacy.md) · #975
 - [0813-strategy-review](https://github.com/d4rkpr10r-Labs/krellbot/blob/5e09ff801dd3c75dfb8eed33d6de8d97d13d8781/docs/adr/0813-strategy-review.md) · #976
@@ -208,6 +212,9 @@
 - [0710-expanded-walk-forward](https://github.com/d4rkpr10r-Labs/krellbot/blob/2597074640dc2e89b1d19c132a820d2c574b5120/docs/adr/0710-expanded-walk-forward.md) · #979
 - [0955-causality](https://github.com/d4rkpr10r-Labs/krellbot/blob/f31efb8827bb7c66e17a63007317044f6928f263/docs/adr/0955-causality.md) · #980
 - [0711-ordered-trial-workers](https://github.com/d4rkpr10r-Labs/krellbot/blob/cfb391d9d8733a44565fc57f75e11f186be39656/docs/adr/0711-ordered-trial-workers.md) · #982
+- [1205-forecast-history](https://github.com/d4rkpr10r-Labs/krellbot/blob/81f1c83a026d820f15a0640402eca1e88b694603/docs/adr/1205-forecast-history.md) · #984
+- [1007-signed-alert-activation](https://github.com/d4rkpr10r-Labs/krellbot/blob/4c3a35e3a06e218ba780f673acceb44463abf969/docs/adr/1007-signed-alert-activation.md) · #985
+- [1108-starter-run-examples](https://github.com/d4rkpr10r-Labs/krellbot/blob/4f967ec6d1d97e018731fce18c2c7dde0b44a0fc/docs/adr/1108-starter-run-examples.md) · #986
 
 ## Waiting on Joe
 
@@ -226,11 +233,13 @@ No entries awaiting Joe.
 - The ETH check retains one difference at index 10. The new V-01 test finds it beyond the most recent 1,000 bars. Both R-02 prediction probes refuse the arm and create no fills.
 - D-05 recorded 14.250 s p95 age over 810 measurements across 10 mocked contracts, and 37.250 s at 40 with explicit shortfalls. P-05 with simulated entries measured 15.249 s. Live provider observations remain separate.
 - The V-08a 100k-bar smoke pair matched the four expected hashes and selected bar. Its detail times of 695 and 1,102 ms exceed the 250 ms gate. Profiling continues. A single pair cannot establish p95 or a median improvement.
+- #968 replayed 10,000 frames at 50 levels on all four sides, 86,870,762 input bytes in 1,583.463 s with 136,924 KiB peak RSS. See the PR for exact digests.
 
 ## Blockers and parallel work
 
 - Reviews found stale chat opt-ins and imprecise browser timing boundaries. #902 now checks a settings revision. #900 waits for the exact row and unique close. Earlier v1 timings are archived separately and excluded from comparisons with the corrected workload.
 - Integration order is recorded in #899 and #907. The guard descends from the baseline and replaces both faulty fill expectations in place. CI runs on each updated branch while dependent work continues.
-- The Wave 0 combined checkout passed 441 backend checks and 27 new UI checks before the review changes. Fresh CI and combined validation remain open.
+- A new combined Wave 0 checkout passed 215 checks across all changed Python test files, 115 UI checks and TypeScript compilation after resolving an additive docs/paper.md conflict. The original broader 441-test pass predates review corrections. Integration is a rehearsal only.
 - CI correctly rejected v1 stage timings in the v2 workload. #906 now carries a fresh exact-target pair. #927, #928, #948, #952, #962, #963 and dependent branches inherited the corrected evidence. Historic samples stayed intact.
 - The Guided Run and chart handoff races have tested corrections in #933 and #939. Windows 3.10 passed on #908 after the canceled job was restarted. #931 now closes SQLite readers deterministically after forced collection exposed orphaned connections. #952 now renders stable marker counts while details arrive. The existing studio edit test passed locally.
+- CI exposed late focus on revision changes and late chart swaps in #973. Both now have deterministic before-paint checks. The correction propagated to #977 and #985.
