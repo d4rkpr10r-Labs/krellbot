@@ -8,6 +8,27 @@ This guide covers spot crypto packs. For Kalshi or Polymarket, choose
 **Prediction markets** and follow the [event contract guide](prediction-markets.md).
 Each forecast uses its own simulated allocation.
 
+## Check a paper market
+
+The Run picker uses the same coverage list as the local paper service.
+Coverage applies to the exact exchange, instrument and candle interval.
+A listed public source means Krellbot can request those candles. Automatic
+checks also need a working scheduler. A file-only market uses a local CSV.
+An unlisted combination has no verified coverage.
+
+The authenticated local read `GET /api/v1/paper/capabilities` separates
+that list from the scheduler state and the most recent recorded checks.
+A check records an attempt. It does not guarantee a price or a fill. An
+absent check means the check time is unknown. The paper fee is the taker
+estimate on each side, without a fee-token discount. Slippage is separate.
+The history fetch flag refers to the Research download form.
+
+Kalshi and Polymarket identify each binary contract by provider and market
+ID. The workstation reads public book snapshots and estimates taker fees
+from the applicable schedule. Missing fee evidence blocks new entries.
+The standard hourly scheduler checks up to two eligible event runs per
+invocation. Predictions in offline mode get no scheduled quote checks.
+
 ## Arm a pack in paper mode
 
 ```
@@ -215,6 +236,16 @@ above the current stop — the engine never lowers a stop.
 - Does not require a license for fixture or community packs.
 - Does not lower a stop.
 - Does not sell more base than this pack's journal says it filled.
+
+## Entry freeze generation
+
+The authenticated local read at `GET /api/v1/operations/entry-freeze` reports
+`schema_version`, `generation` and `engaged`. It omits the operator's reason.
+The generation starts at zero. It advances on every freeze and on release
+of an engaged freeze. A malformed generation reports `null` and holds
+entries. A snapshot is informational. For an entry writer the gate must
+still be clear at the same generation when the transaction commits.
+See [ADR 0031](adr/0031-entry-freeze-generation.md).
 
 ### Reading the current pause state
 
