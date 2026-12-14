@@ -158,8 +158,8 @@ must refresh it after rebases. Regenerate the reports on the updated chain.
 
 A keeps the active command and the workstation's stale-view check. B carries
 the reviewed generation into the shared command and compares it under the
-existing lock. Keep building on A until Joe authorizes B against the current
-#1075 head.
+existing lock. The combined local rehearsal covers B and both success
+fixtures. Joe must authorize that scope against the current #1075 head.
 
 ## Refresh before review
 
