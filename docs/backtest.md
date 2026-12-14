@@ -136,8 +136,12 @@ offline mode.
 
 Under **Record watched pairs**, choose **Simulate against recorded depth**
 on a pair. Select a snapshot from its latest five observations or choose
-**Earlier sequence** and enter its number. Check the returned market,
-sequence, observed time and book digest. Enter a
+**Earlier sequence** and enter its number. Snapshot times use your local
+clock and include the year for observations outside the current year.
+A missed interval before a valid snapshot leaves that snapshot selectable.
+Invalid books and failed reads are disabled.
+
+Check the returned market, sequence, observed time and book digest. Enter a
 quantity in base units and optionally a limit price. **Simulate fill**
 walks asks for a buy and bids for a sell. If a buy requests five units
 and only two are available, two fill and three remain unfilled. Review
