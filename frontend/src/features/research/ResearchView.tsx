@@ -3615,7 +3615,7 @@ type TraceRowProps = {
   height: number;
   register: (index: number, node: HTMLButtonElement | null) => void;
   navigate: (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => void;
-  select: (stamp: string) => void;
+  select: (index: number, stamp: string) => void;
 };
 
 // A selection changes at most two rows. Keep the mounted focus targets
@@ -3631,7 +3631,7 @@ const TraceRow = memo(function TraceRow({
       aria-pressed={active}
       ref={attach}
       onKeyDown={event => navigate(event, index)}
-      onClick={() => select(label)}
+      onClick={() => select(index, label)}
       style={{ height }}
     >
       {label}
@@ -3699,9 +3699,29 @@ function TraceList({
   }, [total, rowHeight, viewportHeight]);
 
   const lastSelection = useRef(-1);
+  const visibleClick = useRef<{ index: number; rowHeight: number; viewportHeight: number } | null>(null);
+  const selectRow = useCallback((index: number, stamp: string) => {
+    // Read the exact offset before selection changes the DOM. The rendered
+    // window's overscan anchor can lag behind by several rows.
+    visibleClick.current = null;
+    const node = scrollRef.current;
+    if (node && index !== lastSelection.current) {
+      const offset = node.scrollTop;
+      const top = index * rowHeight;
+      if (top >= offset && top + rowHeight <= offset + viewportHeight) {
+        visibleClick.current = { index, rowHeight, viewportHeight };
+      }
+    }
+    onSelectBar(stamp);
+  }, [onSelectBar, rowHeight, viewportHeight]);
+
   useLayoutEffect(() => {
+    const click = visibleClick.current;
+    visibleClick.current = null;
     const changed = lastSelection.current !== selectedIndex;
     lastSelection.current = selectedIndex;
+    if (changed && click?.index === selectedIndex &&
+        click.rowHeight === rowHeight && click.viewportHeight === viewportHeight) return;
     const node = scrollRef.current;
     if (!node || selectedIndex < 0) return;
     // On resize the focused row can differ from the last selected bar.
@@ -3739,6 +3759,7 @@ function TraceList({
   }, [rowHeight]);
 
   const handleScroll = (event: React.UIEvent<HTMLDivElement>): void => {
+    visibleClick.current = null;
     followScroll(event.currentTarget.scrollTop);
   };
 
@@ -3848,7 +3869,7 @@ function TraceList({
                 height={rowHeight}
                 register={register}
                 navigate={handleRowKeyDown}
-                select={onSelectBar}
+                select={selectRow}
               />
             );
           })}
