@@ -14,7 +14,8 @@ Check the existing v1 recording fields, provider-specific source or fixture
 label, and watched market at capture and when reading age. Use replay’s
 canonical Polymarket checks for the condition, protocol version and
 distinct outcome IDs, including the book mapping when present. Capture
-requires one frame in an array. Replay still requires two to 100 frames.
+requires one frame in an array. Replay requires at least two frames
+and retains its existing upper bound.
 
 ## Consequences
 
