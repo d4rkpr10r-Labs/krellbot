@@ -24,6 +24,24 @@ def _current_fees(frame, at):
     return None if isinstance(fees, FeeSchedule) and not fees.current(at) else fees
 
 
+def _observation_issue(frame, at):
+    """Use the same trading window for candidate quotes, native review and paired fills."""
+    market = frame.market
+    if frame.at_ms > at or not trading_eligibility(market, now_ms=at).eligible or market.payoff.notional != 1:
+        return "ineligible"
+    if market.result or market.settled_ts_ms is not None or market.settlement_value is not None:
+        return "settlement"
+    if not frame.book:
+        return "no_depth"
+    # The parser requires both source times <= capture. Capture <= at < close above.
+    oldest = min(frame.book["observed_at_ms"], market.observed_at_ms)
+    if at - oldest > MAX_AGE_MS:
+        return "stale"
+    if oldest < market.open_ts_ms:
+        return "ineligible"
+    return None
+
+
 def _leg(provider, terms, raw, side, at, quantity):
     def unfilled(reason, **extra):
         return {"side": side, "filled": "0", "status": reason, "debit": None, "fee": None, **extra}
@@ -52,14 +70,9 @@ def _leg(provider, terms, raw, side, at, quantity):
         return unfilled("source_change")
     if rules != terms["rules"] or market.close_ts_ms != terms["cutoff_ms"]:
         return unfilled("terms_change")
-    if frame.at_ms > at or not trading_eligibility(market, now_ms=at).eligible or market.payoff.notional != 1:
-        return unfilled("ineligible")
-    if market.result or market.settled_ts_ms is not None or market.settlement_value is not None:
-        return unfilled("settlement")
-    if not frame.book:
-        return unfilled("no_depth")
-    if at - min(frame.book["observed_at_ms"], market.observed_at_ms) > MAX_AGE_MS:
-        return unfilled("stale")
+    issue = _observation_issue(frame, at)
+    if issue is not None:
+        return unfilled(issue)
     fees = _current_fees(frame, at)
     if fees is None:
         return unfilled("fees_unknown")

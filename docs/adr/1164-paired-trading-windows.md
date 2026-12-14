@@ -17,7 +17,7 @@ Use this rule for candidate quotes, native review and paired purchases.
 
 ## Consequences and reversal
 
-Discard an ineligible candidate and refuse new native approval from it.
+Withhold the ineligible quote and block native approval for that snapshot.
 During simulation report the affected leg as ineligible and keep the
 other venue's actual unmatched simulated quantity. Keep the existing
 reasons for unsupported currency, missing evidence and stale depth.
