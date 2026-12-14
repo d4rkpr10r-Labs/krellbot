@@ -22,6 +22,12 @@ new workstation. A store that cannot be listed makes this report unavailable.
 Use the public revision digest, or the market digest for makers, to distinguish
 accounts on the same pair. Neither identifier exposes a ledger path.
 
+Keep the five-second gate checks and the immediate checks on focus and
+manual refresh. Reuse the last valid snapshot only when both the generation
+and the engaged flag match. A legacy kill can change the flag alone.
+Consumers still receive stale and recovery transitions. The expanded
+report refreshes independently, even when the gate stays unchanged.
+
 The workstation rechecks the displayed generation before sending a release.
 A changed or unreadable freeze needs another review. This read can prevent
 a stale tab from submitting a release, but a second writer can still act

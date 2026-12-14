@@ -1,5 +1,5 @@
 import {
-  createContext, useCallback, useContext, useEffect, useState, type ReactNode,
+  createContext, useCallback, useContext, useEffect, useMemo, useState, type ReactNode,
 } from "react";
 import "./EntryFreeze.css";
 
@@ -110,7 +110,9 @@ export function EntryFreezeProvider({ sessionReady, children }: {
           setStale(true);
           return;
         }
-        setState(next);
+        // A legacy kill can engage without a change to the generation.
+        setState(previous => previous?.generation === next.generation && previous.engaged === next.engaged
+          ? previous : next);
         setStale(false);
       }, ready);
     });
@@ -119,7 +121,8 @@ export function EntryFreezeProvider({ sessionReady, children }: {
       stop?.();
     };
   }, [sessionReady, revision]);
-  return <Context.Provider value={{state, stale, refresh}}>{children}</Context.Provider>;
+  const value = useMemo(() => ({ state, stale, refresh }), [state, stale, refresh]);
+  return <Context.Provider value={value}>{children}</Context.Provider>;
 }
 
 function Committed({ generation }: { generation: number }) {
