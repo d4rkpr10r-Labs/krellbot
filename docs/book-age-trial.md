@@ -103,7 +103,7 @@ trial_output=$(mktemp -d)
 printf 'Private output directory %s\n' "$trial_output"
 git rev-parse HEAD >"$trial_output/revision.txt"
 for ((pass=1; pass<=30; pass++)); do
-  timeout 25s uv run --offline --no-sync python -m krellbot.application.observation_scheduler \
+  timeout --kill-after=2s 25s uv run --offline --no-sync python -m krellbot.application.observation_scheduler \
     --once --book-mode compare --spot-budget 1 --kalshi-reads 10 --polymarket-reads 10 \
     >"$trial_output/pass-$pass.json"
   python - "$trial_output/pass-$pass.json" <<'PY'
