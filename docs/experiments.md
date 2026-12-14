@@ -39,3 +39,12 @@ The portable file format is `krellbot.experiment-transfer.v1`. Import opens a dr
 * The recipient can still see timestamps, simulated balances, actions, fees, fills, model settings and hashes. Review those before sharing. A credential, executable command or extra metadata field in an unsupported document causes rejection.
 
 Choose verification separately to reproduce actions against local inputs. An author can fabricate a draft and recompute the hashes. A successful comparison confirms local reproducibility only.
+
+## Checking for future reads
+
+For a verified spot experiment, compare a historical prefix with two versions of the future. One replaces all later bars with flat synthetic prices and changed volumes. Another removes those bars. A third comparison revises just one candle. Any earlier indicator or decision change is a causal violation, even if the final cash stayed the same. A clean result means only that the selected tests found no earlier changes.
+
+By default the boundary and corrected candle are halfway through the input, and the warm-up test removes the first tenth of the history, at least one bar. The Python diagnostic accepts a different boundary, number of removed bars or a replacement candle with the original timestamp. It requires at least three bars. Each comparison uses the original zero-based bar indices.
+
+* **Warm-up sensitivity** compares only overlapping timestamps with ready indicators. Recursive indicators may need more history to stabilize. An empty ready window is unknown.
+* **Correction effects** at the changed candle or later show historical sensitivity. The original and corrected inputs have separate hashes. No source file changes.
