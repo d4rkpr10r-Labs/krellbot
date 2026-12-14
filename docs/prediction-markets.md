@@ -2,7 +2,31 @@
 
 Choose **Browse markets** on the welcome screen, **Browse prediction markets** in Workspace, or **Prediction markets** in the header. You can also use **More → Markets** or search for either provider with Ctrl+K (⌘K on Mac). No crypto strategy or exchange key is needed.
 
-Choose **Kalshi** or **Polymarket**, open a contract, and inspect its question, resolution rules, close time and YES/NO quotes. Search filters the page you have loaded. Use the page controls to fetch more markets. The URL identifies both the provider and market, so a saved link reopens that contract.
+Choose **Kalshi** or **Polymarket**, open a contract, and inspect its question, resolution rules, close time and YES/NO quotes. The URL identifies both the provider and market, so a saved link reopens that contract.
+
+## Search across pages
+
+Type a question fragment, outcome, group or ID to preview the loaded page.
+Choose a category, series or event where available. You can also limit the
+list to contracts closing within an hour, a day or a week. Press Enter
+or choose **Search across pages** to apply the filters from the start
+of the selected provider's list. **Next page** continues that search.
+**Clear filters** leaves search. Each provider keeps its own filters when
+you open a contract and return.
+
+Each request searches up to eight provider pages and returns up to 20
+matches in the workstation. The status shows how many contracts and pages
+were checked. Missing close times are excluded from time filters and
+counted separately. Results cover only the fields in public list data.
+For example, Kalshi may supply the YES outcome and event ticker without
+the full question. Opening a contract still fetches its details and book.
+The list can change while you page. A busy provider can leave a partial,
+dated list on screen while the workstation retries.
+
+The authenticated list endpoint accepts `q` (case-insensitive substring),
+`group` (case-insensitive exact match) and `closes` (`1h`, `24h` or `7d`).
+The local server applies the filters. Providers receive only ordinary
+public list requests. [Search bounds and evidence](adr/0401-market-search.md)
 
 ## Read the book
 
@@ -94,6 +118,10 @@ The workstation reads the current archive cutoffs before each request. For trade
 
 A completed response means the available pages were exhausted. A period with no returned prints or bars does not establish provider coverage or inactivity. The export contains neither historical book depth nor queue position. Simulated prediction fills require recorded book observations.
 
+### Save contracts across pages
+
+Choose **Watch** beside a Kalshi or Polymarket search result. **Open watchlist** brings back both providers after a restart. The two counts describe the saved contracts in this workstation home. A title and save time are bookmarks only. Select the contract to check its current rules, quote time and available depth. A missing book remains unknown. **Remove** forgets the bookmark without stopping or changing a paper run.
+
 ### Entry freeze
 
 A workstation freeze blocks arming, resuming and buying on Kalshi and Polymarket.
@@ -102,6 +130,12 @@ resume attempt. Checks can still read resolutions and settle existing positions.
 A signal saved before a freeze is invalid even after release and restart. A check
 that loses the race after reserving cash cancels the order and releases the
 reservation without filling it. Fills committed earlier stand.
+
+### Capture watched observations
+
+From an authenticated workstation session, POST a JSON object such as `{"kalshi":5,"polymarket":5}` to `/api/v1/prediction-watchlist/capture` with the session CSRF header. This makes a single pass over due contracts, even during an entry freeze. Omit a provider or set its budget to zero to leave it untouched. Each provider accepts up to ten **capture attempts** per pass. An attempt can require several public requests for terms, fees and depth. A failed read spends an attempt.
+
+GET the same route to see each contract’s latest sequence, capture time, gap, rule digest, close and next due time. An empty history is unknown. A pass prioritizes the oldest due time and breaks ties by earlier close. The next observation is due after 15 seconds. The remaining count is due work beyond the budget. A gap is a missing observation. Never treat it as evidence of a fill or an unchanged book. The home-local archive is separate from paper orders. Reopening the workstation resumes the same sequence.
 
 ## Compare and export replay evidence
 
@@ -207,3 +241,20 @@ This is a sensitivity check. Public snapshots cannot establish actual queue
 position, cancellation priority or arrival time. The evidence manifest
 records the assumptions and `prediction-paper-queue-v1`. Disable the setting
 to reproduce the default immediate-or-cancel simulation.
+
+## Large local recordings
+
+Use **Import recording** for UTF-8 v1 files with up to 10,000 observations
+and 50 price levels on each side of each outcome. Less depth remains less
+depth. The panel checks larger files when you run replay, shows 100
+decisions per page and keeps the selected file for comparison and reruns.
+Allow room for two temporary copies and a local simulated ledger.
+
+The 2 MiB JSON API stays available. For larger recordings, use the same
+authenticated session and CSRF header with
+`POST /api/v1/prediction-replay/import`. Send a single UTF-8 JSON line
+containing the replay options without `recording`, a newline, then the
+original recording bytes. The line can use 64 KiB including its newline.
+The complete body can use 256 MiB. Each observation is limited to
+2,097,152 decoded characters. Duplicate fields, truncated files, extra
+content or invalid depth reject the whole request before the first check.

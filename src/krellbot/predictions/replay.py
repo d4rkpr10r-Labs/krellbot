@@ -13,7 +13,7 @@ import json
 import tempfile
 import time
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from krellbot.application.markets import _MARKET_IDS, PROVIDERS, _clean, _provider, prediction_offline
@@ -30,10 +30,10 @@ from krellbot.predictions.edge import prepare_arm
 from krellbot.predictions.fees import NO_WAIVER_MODEL, WAIVER_MODEL, FeeSchedule, FeeUnavailable
 from krellbot.predictions.polymarket_fees import PaperFeeRate
 from krellbot.predictions.public_http import FixtureTransport, PredictionReadError, PublicPredictionTransport
+from krellbot.predictions.recording_stream import MAX_FRAMES, FrameStore
 
 FORMAT = "krellbot.prediction-recording.v1"
-LEVELS = 20
-MAX_FRAMES = 100
+LEVELS = 50
 MAX_BYTES = 2 * 1024 * 1024
 SIDES = ("yes_bids", "yes_asks", "no_bids", "no_asks")
 
@@ -224,6 +224,7 @@ class _RecordedObservation:
     book: dict | None
     fees: FeeSchedule | PaperFeeRate | None
     instrument: dict | None = None
+    archived: tuple[FrameStore, int] | None = None
 
     def get_recording_market(self, market_id):
         return self.get_paper_market(market_id), self.instrument
@@ -237,10 +238,14 @@ class _RecordedObservation:
         return self.market
 
     def get_book(self, market_id):
-        if self.book is None:
+        book = self.book
+        if self.archived:
+            rows, index = self.archived
+            book = rows[index]["book"]
+        if book is None:
             raise ValueError("no_recorded_book")
         return {
-            **self.book,
+            **book,
             "provider": self.market.id.provider,
             "market_id": self.get_paper_market(market_id).id.market_ticker,
         }
@@ -372,14 +377,20 @@ def replay(
     if not _MARKET_IDS[provider].fullmatch(identity.market_ticker):
         raise ValueError("Invalid recording market ID.")
     rows = recording["observations"]
-    if not isinstance(rows, list) or not 2 <= len(rows) <= MAX_FRAMES:
+    if not isinstance(rows, (list, FrameStore)) or not 2 <= len(rows) <= MAX_FRAMES:
         raise ValueError(f"Supply 2 to {MAX_FRAMES} observations.")
-    recorded_digest = _digest(recording)
+    recorded_digest = rows.digest(recording) if isinstance(rows, FrameStore) else _digest(recording)
     if recording_sha256 is not None and recording_sha256 != recorded_digest:
         raise ValueError("Recording SHA-256 does not match. Check the selected file.")
     if provider == "polymarket":
         _check_tokens(rows, identity.market_ticker)
-    frames = [_frame(r, identity) for r in rows]
+    frames = []
+    for index, row in enumerate(rows):
+        frame = _frame(row, identity)
+        if isinstance(rows, FrameStore):
+            # Retain the verified identity and fee terms. Load the original depth only when used.
+            frame = replace(frame, book=None, archived=(rows, index))
+        frames.append(frame)
     first = frames[0].market
     if any(
         (f.market.event_ticker, f.market.series_ticker, f.market.payoff.currency)

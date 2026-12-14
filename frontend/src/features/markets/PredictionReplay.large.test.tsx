@@ -1,0 +1,54 @@
+import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { afterEach, expect, it, vi } from "vitest";
+import { PredictionReplay } from "./PredictionReplay";
+import type { PredictionPack } from "./PredictionPack";
+
+afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+
+it("sends a large file in slices without loading it as text, pages the result and preserves comparison", async () => {
+  const pack: PredictionPack = {
+    schema_version:2, asset_class:"event_contract", id:"demo", minimum_edge:"0.02", leg_policy:"best_edge",
+    market:{provider:"kalshi",market_id:"KX"},
+    forecast:{probability_yes:"0.84",source:"station",input_version:"2",as_of_ms:1,expires_at_ms:1000000},
+    risk:{per_order_contracts:"2",per_market_capital:"10",per_run_capital:"14",max_loss:"4",max_open_markets:1},
+  };
+  const saved = {pack,pack_revision:"1".repeat(64)};
+  const file = new File([" ".repeat(2*1024*1024), '{"observations":[]}'], "observations.json");
+  const slices = vi.spyOn(file,"slice");
+  const calls: [string,RequestInit][] = [];
+  vi.stubGlobal("fetch", vi.fn(async (path:string,init:RequestInit) => {
+    calls.push([path,init]);
+    if (calls.length > 1) return Response.json({error:{message:"Comparison unavailable."}},{status:400});
+    return Response.json({
+      label:"Replay of recorded data", observation_count:10000, gaps_over_60s:0, account:{cash:"2",fees:"0",realized_pnl:"0"},
+      events:Array.from({length:10000},(_,i)=>({at_ms:i,status:"waiting",reason:"reason_"+i})),
+      evidence:{
+        format:"krellbot.prediction-evidence.v1", kind:"exact", pack_sha256:saved.pack_revision, recording_sha256:"2".repeat(64),
+        scenario_sha256:"3".repeat(64), effective_pack_sha256:saved.pack_revision, ordered_decisions_sha256:"5".repeat(64),
+        cash_sha256:"6".repeat(64), metadata_sha256:"7".repeat(64), scenario:{changes:{}}, metadata:{},
+      },
+    });
+  }));
+  render(<PredictionReplay {...pack.market} saved={saved} />);
+  fireEvent.change(screen.getByLabelText("Import recording"),{target:{files:[file]}});
+  fireEvent.click(await screen.findByRole("button",{name:"Replay recording"}));
+  await screen.findByText("Exact saved pack");
+  expect(screen.getAllByRole("listitem")).toHaveLength(100);
+  fireEvent.click(screen.getByRole("button",{name:"Next decisions"}));
+  expect(screen.getByText(/reason 100$/)).toBeDefined();
+  fireEvent.click(screen.getByRole("button",{name:"Why different?"}));
+  await screen.findByText("Comparison unavailable.");
+  expect(slices.mock.calls.length).toBeGreaterThan(2);
+  for (const [path,init] of calls) {
+    expect(path).toBe("/api/v1/prediction-replay/import");
+    expect(init.body).toBeInstanceOf(Blob);
+    const blob = init.body as Blob;
+    const text = await new Promise<string>(resolve => {
+      const reader=new FileReader();reader.onload=()=>resolve(String(reader.result));reader.readAsText(blob);
+    });
+    expect(JSON.parse(text.split("\n")[0]).strategy).toEqual(saved);
+    expect(text.length-text.indexOf("\n")-1).toBe(file.size);
+  }
+  fireEvent.click(screen.getByRole("button",{name:"Clear recording"}));
+  expect(screen.queryByRole("button",{name:"Replay recording"})).toBeNull();
+});

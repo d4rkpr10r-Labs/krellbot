@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import tempfile
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
@@ -31,7 +32,7 @@ _PUBLIC_MESSAGES = (
     "Choose a decision in the recording.",
     "Paper history unavailable.",
     "Invalid execution scenario.",
-    "Supply 2 to 100 observations.",
+    "Supply 2 to 10000 observations.",
     "Order observations by strictly increasing capture time.",
     "Invalid recording or replay strategy.",
     "The strategy pack does not match its saved revision.",
@@ -113,7 +114,9 @@ def register(app: FastAPI) -> None:
         if denied is not None:
             return denied
         query = request.query_params
-        allowed = {"provider", "limit", "cursor"} if market_id is None else {"provider"}
+        allowed = (
+            {"provider", "limit", "cursor", "q", "group", "closes", "prior"} if market_id is None else {"provider"}
+        )
         if any(k not in allowed or len(query.getlist(k)) != 1 for k in query):
             return _error(PredictionReadError(400, "invalid_market_request", "Unknown or repeated query parameter."))
         try:
@@ -124,6 +127,10 @@ def register(app: FastAPI) -> None:
                 book=book,
                 limit=query.get("limit", "20"),
                 cursor=query.get("cursor"),
+                q=query.get("q", ""),
+                group=query.get("group", ""),
+                closes=query.get("closes", ""),
+                prior=query.get("prior", ""),
                 transport=state.prediction_transport,
             )
         except PredictionReadError as exc:
@@ -184,11 +191,16 @@ def register(app: FastAPI) -> None:
         denied = _gate_state_change(request, request.app.state.krellbot)
         if denied is not None:
             return denied
-        from krellbot.predictions.replay import MAX_BYTES, replay
+        from krellbot.predictions.replay import MAX_BYTES
 
         body = await _payload(request, MAX_BYTES)
         if isinstance(body, JSONResponse):
             return body
+        return await run_in_threadpool(replay_response, request.app.state.krellbot.home, body)
+
+    def replay_response(home, body):
+        from krellbot.predictions.replay import replay
+
         if (
             set(body) - {"recording_sha256", "comparison", "execution"} != {"recording", "strategy"}
             or not isinstance(body.get("recording_sha256", ""), str)
@@ -197,10 +209,37 @@ def register(app: FastAPI) -> None:
         ):
             return _error(PredictionReadError(400, "invalid_replay", "Supply a recording and strategy."))
         try:
-            result = await run_in_threadpool(replay, home=request.app.state.krellbot.home, **body)
+            result = replay(home=home, **body)
         except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError) as exc:
             return _error(PredictionReadError(400, "invalid_replay", str(exc)))
         return JSONResponse(result, headers=_NO_STORE)
+
+    @app.post("/api/v1/prediction-replay/import")
+    async def prediction_import(request: Request):
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        from krellbot.predictions.recording_stream import MAX_UPLOAD, read_import
+
+        def run(stream):
+            with read_import(stream, _unique_keys) as body:
+                return replay_response(state.home, body)
+
+        try:
+            with tempfile.TemporaryFile() as upload:
+                size = 0
+                async for chunk in request.stream():
+                    size += len(chunk)
+                    if size > MAX_UPLOAD:
+                        return _error(PredictionReadError(413, "payload_too_large", "The submitted data is too large."))
+                    if chunk:
+                        await run_in_threadpool(upload.write, chunk)
+                return await run_in_threadpool(run, upload)
+        except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError):
+            return _error(PredictionReadError(400, "invalid_replay", "Invalid recording or replay strategy."))
+        except OSError:
+            return _error(PredictionReadError(503, "storage_error", "Recording storage unavailable."))
 
     @app.get(_PAPER + "/runs")
     def paper_status(request: Request):
@@ -265,3 +304,85 @@ def register(app: FastAPI) -> None:
         except ValueError as exc:
             return _error(PredictionReadError(400, "prediction_paper_refused", str(exc)))
         return JSONResponse(reply, headers=_NO_STORE)
+
+    @app.get("/api/v1/prediction-watchlist")
+    def watchlist(request: Request):
+        from krellbot.application.watchlist import saved_markets
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        try:
+            return JSONResponse(saved_markets(state.home), headers=_NO_STORE)
+        except PredictionReadError as exc:
+            return _error(exc)
+
+    @app.post("/api/v1/prediction-watchlist")
+    async def update_watchlist(request: Request):
+        from krellbot.application.watchlist import change_watchlist
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 8192)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            return JSONResponse(await run_in_threadpool(change_watchlist, state.home, body), headers=_NO_STORE)
+        except PredictionReadError as exc:
+            return _error(exc)
+        except OSError:
+            return _error(PredictionReadError(503, "watchlist_write_error", "Cannot save watchlist."))
+
+    @app.get("/api/v1/prediction-watchlist/capture")
+    def capture_status(request: Request):
+        import sqlite3
+
+        from krellbot.application.capture import capture_coverage
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        try:
+            return JSONResponse(capture_coverage(state.home), headers=_NO_STORE)
+        except PredictionReadError as exc:
+            return _error(exc)
+        except (OSError, sqlite3.Error):
+            return _error(PredictionReadError(503, "capture_unavailable", "Capture unavailable."))
+
+    @app.post("/api/v1/prediction-watchlist/capture")
+    async def capture_watched(request: Request):
+        import sqlite3
+
+        from krellbot.application.capture import CaptureService
+        from krellbot.predictions.replay import capture
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 256)
+        if isinstance(body, JSONResponse):
+            return body
+        if not body or any(
+            k not in ("kalshi", "polymarket") or type(n) is not int or not 0 <= n <= 10 for k, n in body.items()
+        ):
+            return _error(PredictionReadError(400, "invalid_capture_budget", "Invalid capture budget."))
+
+        def run():
+            def read(home, provider, market):
+                return capture(home, provider, market, transport=state.prediction_transport)
+
+            return CaptureService(state.home, reader=read).run_once(body)
+
+        try:
+            return JSONResponse(await run_in_threadpool(run), headers=_NO_STORE)
+        except PredictionReadError as exc:
+            return _error(exc)
+        except BlockingIOError:
+            return _error(PredictionReadError(409, "capture_busy", "Capture busy."))
+        except (OSError, sqlite3.Error):
+            return _error(PredictionReadError(503, "capture_unavailable", "Capture unavailable."))
