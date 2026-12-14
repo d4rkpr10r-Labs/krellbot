@@ -3,8 +3,13 @@
 from __future__ import annotations
 
 import argparse
+import getpass
 import json
+import os
+import sys
+import warnings
 from collections import Counter
+from contextlib import contextmanager
 from itertools import permutations
 from pathlib import Path
 from time import monotonic_ns as clock
@@ -89,9 +94,43 @@ def score(rows):
     return {"passed": min(counts.values()) >= 8, "counts": counts}
 
 
-def confirm(question):
+def concealed_input(prompt):
+    # getpass normally falls back to echoing. Never expose responses that way.
+    try:
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", getpass.GetPassWarning)
+            return getpass.getpass(prompt)
+    except getpass.GetPassWarning:
+        raise ValueError("Terminal unavailable for private grading. Withhold the interrupted session.") from None
+
+
+@contextmanager
+def grading_screen():
+    if not sys.stdin.isatty():
+        # The original scripted collector emits prompts only. Never echo its input.
+        yield input
+        return
+    notice = "Timing stopped. Turn the screen away from the participant. Press Enter for private grading. "
+    if not sys.stdout.isatty():
+        print(notice, file=sys.stderr, end="", flush=True)
+        input("")
+        yield concealed_input
+        return
+    input(notice)
+    if not (os.environ.get("TERM", "").startswith(("xterm", "screen", "tmux", "rxvt")) or os.getenv("WT_SESSION")):
+        yield concealed_input
+        return
+    try:
+        print("\x1b[?1049h\x1b[2J\x1b[H", end="", flush=True)
+        yield concealed_input
+    finally:
+        # Wipe the private buffer even when the moderator withdraws mid-grade.
+        print("\x1b[2J\x1b[H\x1b[?1049l", end="", flush=True)
+
+
+def confirm(question, read_grade):
     while True:
-        result = input(f"{question} [yes/no] ")
+        result = read_grade(f"{question} [yes/no] ")
         if result in ("yes", "no"):
             return result == "yes"
 
@@ -102,12 +141,13 @@ def attempt(path, prompt):
     print(prompt, flush=True)
     input("Press Enter at the first final answer or give-up. ")
     elapsed_ms = (clock() - start + 999_999) // 1_000_000
-    return {
-        "path": path,
-        "elapsed_ms": elapsed_ms,
-        "unaided": confirm("Unaided?"),
-        "parts": [confirm(f"Part {i} fully correct?") for i in (1, 2, 3)],
-    }
+    with grading_screen() as read_grade:
+        return {
+            "path": path,
+            "elapsed_ms": elapsed_ms,
+            "unaided": confirm("Unaided?", read_grade),
+            "parts": [confirm(f"Part {i} fully correct?", read_grade) for i in (1, 2, 3)],
+        }
 
 
 def collect(code, destination):
