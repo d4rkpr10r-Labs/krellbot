@@ -22,6 +22,15 @@ Use the numeric ID of one Polymarket contract with a local watchlist or discover
 
 Each experiment reads up to 500 recent local captures for that contract. The first later book must have a current quote and an adjacent earlier observation. A missing, ambiguous or unsuitable observation produces a skip with a trade fingerprint. Changed rules, mismatched tokens and insufficient owned inventory also produce skips. The ledger charges recorded fees, tracks consumed liquidity and reports partial fills. Open positions have no implied sale value or settlement. The result, recording and wallet history each have a digest. New evidence can change the result.
 
+The simulated decision time (`eligible_ms`) includes your delay. It must
+fall within the trading session, as must the market update, the later
+quote and its capture. Opening is inclusive and closing is exclusive.
+For example, if a decision falls before opening, a fresh quote after
+opening cannot fill it. The receipt shows `market_unavailable` for that
+case or an invalid settlement unit. Missing depth and stale quotes keep
+their separate reasons. The experiment never tries another book for a
+skipped trade. [ADR 1167](adr/1167-discovery-trading-hours.md)
+
 The simulation cannot arm a strategy or place a real order. It makes no public requests and cannot change operational balances, even during an entry freeze.
 
 When several intents reach the same later book, earlier buys reserve their full maximum debit and earlier sales reserve their requested inventory. Their proceeds and new positions cannot fund another intent until the recorded capture arrives. A dependent intent gets a pending-fill skip. Independent intents still share the available depth.

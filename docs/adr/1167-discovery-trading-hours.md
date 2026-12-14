@@ -17,8 +17,10 @@ first unusable observation. Preserve the current-time checks and the
 local forecast holdout on trials.
 
 Wallet research applies the same checks to the first later observation
-that would supply a fill. Keep its skip receipt and never search for a
-better price. The earlier bracketing record establishes continuity only.
+that would supply a fill. The simulated intent after the chosen delay
+must also be within the session. Keep its skip receipt and never search
+for a better price. The earlier bracketing record establishes continuity
+only.
 
 ## Consequences and reversal
 

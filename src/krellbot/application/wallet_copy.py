@@ -10,7 +10,7 @@ from tempfile import TemporaryDirectory
 from krellbot.application import discovery
 from krellbot.application.markets import _MARKET_IDS
 from krellbot.application.wallet_research import Conflict, address, digest, snapshot
-from krellbot.domain.event_contract import LOCAL_PAPER, AccountRef, OrderProvenance, strategy_owner, trading_eligibility
+from krellbot.domain.event_contract import LOCAL_PAPER, AccountRef, OrderProvenance, strategy_owner
 from krellbot.domain.event_prices import EventContractBook
 from krellbot.domain.replay_arithmetic import replay_context
 from krellbot.execution.event_contracts import OutcomeBooks, PredictionPaperLedger, estimate_buy_reserve
@@ -161,14 +161,7 @@ def _attempt(trade, query, records, times, account, revision, ambiguous, accepte
             return skip("unknown_token")
         result["leg"] = leg
         market = frame.market
-        if (
-            not trading_eligibility(market, now_ms=frame.at_ms).eligible
-            or market.result
-            or market.settled_ts_ms is not None
-            or market.settlement_value is not None
-            or market.payoff.currency != "pUSD"
-            or market.payoff.notional != 1
-        ):
+        if not discovery._eligible_market(frame):
             return skip("market_unavailable")
         if not frame.fees:
             return skip("fees_unknown")
@@ -178,6 +171,9 @@ def _attempt(trade, query, records, times, account, revision, ambiguous, accepte
         result["book_ms"] = stamp
         if not ready < stamp <= frame.at_ms or frame.at_ms - stamp > MAX_AGE_MS:
             return skip("stale_book")
+        # The simulated intent and its strictly later quote must both be in session.
+        if ready < market.open_ts_ms:
+            return skip("market_unavailable")
         books = _native(frame)
         quantity = market.quantity_rule.floor(Decimal(trade["size"]) * query["fraction_percent"] / 100)
         result["requested"] = discovery._text(quantity)

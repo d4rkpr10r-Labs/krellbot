@@ -12,6 +12,7 @@ from krellbot.application.forecast_holdout import withheld_events
 from krellbot.application.markets import PROVIDERS
 from krellbot.application.observation_store import ObservationStore
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
+from krellbot.execution.family_risk import UNITS
 from krellbot.domain.replay_arithmetic import replay_context
 from krellbot.predictions import replay
 from krellbot.predictions.edge import MAX_AGE_MS
@@ -62,9 +63,27 @@ def _book(row, key):
     return sample, frame
 
 
+def _eligible_market(frame):
+    """Validate the observed terms at capture. Depth has its own availability and age checks."""
+    market = frame.market
+    return (
+        trading_eligibility(market, now_ms=frame.at_ms).eligible
+        and market.observed_at_ms >= market.open_ts_ms
+        and market.payoff.currency == UNITS[market.id.provider]
+        and market.payoff.notional == 1
+        and not market.result
+        and market.settled_ts_ms is None
+        and market.settlement_value is None
+    )
+
+
 def _midpoint(frame):
     book = frame.book
-    if not book or frame.at_ms - book["observed_at_ms"] > MAX_AGE_MS:
+    if (
+        not book
+        or book["observed_at_ms"] < frame.market.open_ts_ms
+        or frame.at_ms - book["observed_at_ms"] > MAX_AGE_MS
+    ):
         raise ValueError
     for leg in ("yes", "no"):
         levels = [[Decimal(level["price"]) for level in book[leg + "_" + side]] for side in ("bids", "asks")]
@@ -120,6 +139,8 @@ def _project(db, key, now):
         return {**item, "reason": "stale"}, None
     if not trading_eligibility(market, now_ms=now).eligible:
         return {**item, "reason": "not_open"}, None
+    if not _eligible_market(frame):
+        return {**item, "reason": "invalid_observation"}, None
     if now - market.open_ts_ms <= DAY:
         item["matches"].append("new")
     if market.close_ts_ms - now <= DAY:
@@ -149,7 +170,7 @@ def _project(db, key, now):
             if (
                 sample["source"] != current["source"]
                 or candidate.book["observed_at_ms"] >= older.book["observed_at_ms"]
-                or not trading_eligibility(candidate.market, now_ms=candidate.at_ms).eligible
+                or not _eligible_market(candidate)
             ):
                 break
         except _MALFORMED:
