@@ -949,7 +949,9 @@ export function ResearchView({
   }
 
   useEffect(() => {
-    setMarkets([]);
+    // Drop the previous revision's markets without scheduling a second
+    // setup render when the list is already empty on mount.
+    setMarkets(previous => previous.length === 0 ? previous : []);
     setMarketIndex(0);
     const readMarkets = client.getPackMarkets;
     if (!revisionId || readMarkets === undefined) {
@@ -7107,7 +7109,11 @@ function historyWait(ms: number): Promise<void> {
   });
 }
 
-function HistoryFetchPanel({ onUseDataset }: { onUseDataset: (path: string) => void }): JSX.Element {
+// The fetch form owns its inputs and polling. Edits to the surrounding
+// backtest setup leave the dataset setter unchanged.
+const HistoryFetchPanel = memo(function HistoryFetchPanel({
+  onUseDataset,
+}: { onUseDataset: (path: string) => void }): JSX.Element {
   const [venue, setVenue] = useState(HISTORY_VENUES[0].venue);
   const [pair, setPair] = useState("");
   const [timeframe, setTimeframe] = useState(HISTORY_TIMEFRAMES[0]);
@@ -7423,6 +7429,6 @@ function HistoryFetchPanel({ onUseDataset }: { onUseDataset: (path: string) => v
       </DisclosureSection>
     </section>
   );
-}
+});
 
 // ---- end M31.7 ---------------------------------------------------------------

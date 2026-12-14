@@ -3,6 +3,11 @@
 Run a DSL pack against a candle series and emit a receipt. No orders are
 sent. No network is touched.
 
+In Research, changing the backtest dates or fees leaves the public candle
+fetch form as you set it. When you switch saved strategy versions, check
+the market again. Research clears the old choices and defaults to the
+first market listed by the new version.
+
 ## Price and signals
 
 In Research, triangles mark entry and exit signals at the bar close. A
