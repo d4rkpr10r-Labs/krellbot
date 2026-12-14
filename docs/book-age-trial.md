@@ -69,3 +69,69 @@ or **C** to permit the same trial and share only specific aggregates after
 documenting provider rights, recipients and retention. Until approval,
 use A. No option grants permission to publish raw books, use credentials,
 sign requests or trade. Record refused subscriptions as unknown.
+
+### Collect the bounded sample after Joe chooses B or C
+
+Use the designated machine and the reviewed checkout. Start with a fresh,
+private workstation home and a separate private output directory. From
+**Markets**, save one open Kalshi contract and one open Polymarket contract
+to the watchlist. Choose contracts that will still be open at the end of
+the trial. Under **Backtest → Spot order books → Record watched pairs**,
+watch one supported Coinbase pair and one supported Kraken pair. Start
+with zero runs, positions and saved exchange credentials. Close the
+workstation and stop other observation workers before sampling.
+
+Use the same shell with the trial's absolute `KRELLBOT_HOME` set. Run
+from the reviewed repository root on Linux, with the frozen Python
+environment already installed. Keep the output directory private.
+
+```bash
+set -euo pipefail
+umask 077
+export KRELLBOT_HOME="${KRELLBOT_HOME:?Set the separate trial home first}"
+export KRELLBOT_ENABLE_LIVE=0
+unset KRELLBOT_PREDICTIONS_OFFLINE
+test ! -e "$KRELLBOT_HOME/run/public-book-age-v1.json"
+uv run --offline --no-sync python - <<'PY'
+from krellbot import paths
+from krellbot.application.prediction_runs import PredictionRuns
+
+if PredictionRuns(paths.home(), {}).status()["runs"]:
+    raise SystemExit("Choose a fresh trial home with no event paper runs.")
+PY
+trial_output=$(mktemp -d)
+printf 'Private output directory %s\n' "$trial_output"
+git rev-parse HEAD >"$trial_output/revision.txt"
+for ((pass=1; pass<=30; pass++)); do
+  timeout 25s uv run --offline --no-sync python -m krellbot.application.observation_scheduler \
+    --once --book-mode compare --spot-budget 1 --kalshi-reads 10 --polymarket-reads 10 \
+    >"$trial_output/pass-$pass.json"
+  python - "$trial_output/pass-$pass.json" <<'PY'
+import json
+import sys
+from pathlib import Path
+
+result = json.loads(Path(sys.argv[1]).read_text())
+if result.get("runs") != [] or result.get("offline") or "error" in result:
+    raise SystemExit("Trial halted. Keep the private output for review.")
+PY
+  if ((pass < 30)); then
+    sleep 17
+  fi
+done
+python -c 'import time; print(time.time_ns() // 1000000)' >"$trial_output/as-of-ms.txt"
+uv run --offline --no-sync python -m bench.book_age \
+  --recording "$KRELLBOT_HOME/run/public-book-age-v1.json" \
+  --as-of-ms "$(cat "$trial_output/as-of-ms.txt")" >"$trial_output/report.json"
+```
+
+The delay lets the scheduled books become due again. Each pass considers
+at most one watch per provider. The event read limits cap requests per
+rolling second, and a pass stops on its time limit. The loop preserves
+partial output on failure and stops at 30 passes. Preserve it when a
+market is unavailable, a subscription is refused, a budget runs out, or
+the command stops early. Keep REST if the report has fewer than 30
+qualifying pairs or a tie. Record the reviewed revision, cutoff and file
+digest with the result. Keep the raw files private and apply the chosen
+redistribution terms to the report. This four-watch trial measures age at
+delivery. The separate D-05 ten-market check measures continuous cadence.
