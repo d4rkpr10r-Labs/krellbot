@@ -171,3 +171,23 @@ passed the median, scroll and p95 checks on this computer. The shared CPU
 also ran intermittent low-priority work. These measurements are provisional.
 The fixed self-hosted runner must repeat the full comparison before a
 release claim.
+
+## Expanded walk-forward
+
+Run `python -m bench.walk_forward result.json` in a clean checkout with
+the project environment. This creates isolated temporary homes, 144
+synthetic hourly bars and the same SMA(2) study for one and two workers.
+Each of 16 folds trains on 16 bars and tests on the next eight. Eight
+account fractions × eight stops × four fee/slippage pairs give 256 trials
+per fold and 4,096 trials in all.
+
+Elapsed time starts at production job submission and ends when the
+terminal state is visible. It includes process launch, persistence,
+digest instrumentation and polling. The observer reads each trace, fill
+leg and cash/quantity/equity path in order. It matches every receipt to
+the stored trial or selected run. The comparison orders those hashes by
+fold, trial and selected run, excludes job IDs only after checking them,
+and includes all 16 out-of-sample scores. It rejects incomplete studies,
+fewer than two scoring processes on the parallel side, a changed machine
+fingerprint or any hash mismatch. The serial CI fixture uses one fold
+and eight trials. Timings from that smaller workload are incomparable.
