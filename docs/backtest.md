@@ -18,7 +18,9 @@ ranges the marker slider and **Open bar** button reach even overlapping
 events. **Reset zoom** restores the entire price series.
 
 Use the arrow keys to move within the trace and Home or End to jump to
-the first or last row. Press Enter to select the focused bar. For long
+the first or last row. A fully visible target leaves the scroll position
+alone. If you scroll partway past the focused first row, pressing Home
+reveals it again. Press Enter to select the focused bar. For long
 histories, Research keeps a window of rows around the viewport. Background
 updates in the workstation leave that selection in place. Loading another
 result starts a new selection, even when you reload the same job.

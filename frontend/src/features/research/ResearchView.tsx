@@ -3807,16 +3807,23 @@ function TraceList({
     const height = node.clientHeight || viewportHeight;
     const top = target * rowHeight;
     const bottom = top + rowHeight;
-    const alignedTop = top < node.scrollTop
+    // Manual scrolling can precede its scroll event. Start at the real
+    // offset and read it again only if the browser had a move to clamp.
+    let offset = node.scrollTop;
+    const alignedTop = top < offset
       ? top
-      : bottom > node.scrollTop + height ? bottom - height : node.scrollTop;
-    node.scrollTop = Math.max(0, Math.min(alignedTop, total * rowHeight - height));
+      : bottom > offset + height ? bottom - height : offset;
+    const next = Math.max(0, Math.min(alignedTop, total * rowHeight - height));
+    if (next !== offset) {
+      node.scrollTop = next;
+      offset = node.scrollTop;
+    }
     pendingFocus.current = target;
-    followScroll(node.scrollTop);
+    followScroll(offset);
     // Already-mounted targets need no render; other targets focus after commit.
     const row = rowRefs.current.get(target);
     if (row) {
-      row.focus({ preventScroll: true });
+      if (row.ownerDocument.activeElement !== row) row.focus({ preventScroll: true });
       pendingFocus.current = null;
     }
   }, [total, viewportHeight, rowHeight, followScroll]);
