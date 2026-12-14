@@ -201,6 +201,37 @@ def validate(report):
                 raise ValueError(f"Inconsistent {field}")
 
 
+# Deterministic results from the original expanded-walk-forward-v1 reference
+# at 6203beac. Machine, elapsed times and checkout revision vary by run.
+_REFERENCE = {
+    "fills": 41024,
+    "workload_sha256": "f746f9c928c78e8097ca7c210778d9c47bc17bedc1aec664277841b4bc1d8237",
+    "ordered_event_sha256": "47f7cc01a8c6dd7e4f2c74186a23268d0c0736218daf5c4b5dc6f56f7237be37",
+    "final_ledger_sha256": "acb42161fff3e740843b43613e602d157c21fb03211c1b3a87f31084475ba41a",
+    "fills_sha256": "d257c05ab725f699e2eacc424ff8f318e82f3a45d93b94972c8533e500e4f605",
+    "receipt_sha256": "d61852d9aaade96c4fa887a6ab221284c6cfec11b0149370e4d8bf2c8a04a760",
+    "study_sha256": "9a13761a2927eebc103c73d011fc931bbb31fcfc539de32023850f26a3d032ce",
+}
+
+
+def validate_for_publication(report):
+    """Require both internally consistent workers and the original full study."""
+    revision = report.get("revision")
+    if (
+        report.get("format") != "expanded-walk-forward-v1"
+        or not isinstance(revision, str)
+        or not re.fullmatch("[0-9a-f]{40}", revision)
+        or not isinstance(report.get("machine"), dict)
+        or not report["machine"]
+    ):
+        raise ValueError("Missing expanded walk-forward identity")
+    validate(report)
+    for row in report["runs"]:
+        for field, expected in _REFERENCE.items():
+            if row[field] != expected:
+                raise ValueError(f"Expanded walk-forward reference drift in {field}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
@@ -214,7 +245,7 @@ def main():
             "machine": fingerprint({"node": "unused", "browser": "unused"}),
             "runs": [measure(Path(scratch) / str(n), n) for n in (1, 2)],
         }
-    validate(report)
+    validate_for_publication(report)
     with path.open("x", encoding="utf-8") as stream:
         stream.write(json.dumps(report, indent=2) + "\n")
 
