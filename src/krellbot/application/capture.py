@@ -9,21 +9,25 @@ from pathlib import Path
 from krellbot.application.markets import PROVIDERS
 from krellbot.application.observation_store import ObservationStore
 from krellbot.application.watchlist import saved_markets
-from krellbot.domain.event_contract import PRODUCTION, EventContractId
 from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.public_http import PredictionReadError
-from krellbot.predictions.replay import _digest, _frame, capture
+from krellbot.predictions.replay import _check_tokens, _digest, _frame, _recording_identity, capture
 from krellbot.run.lock import TickLock
 
 INTERVAL_MS = 15_000
 
 
 def _terms(sample, key):
-    provider, market_id = key
-    if (sample["provider"], sample["market_id"]) != key:
+    identity = _recording_identity(sample)
+    if (identity.provider, identity.market_ticker) != key:
         raise ValueError("Capture identity mismatch.")
-    (raw,) = sample["observations"]
-    frame = _frame(raw, EventContractId(provider, PRODUCTION, market_id))
+    rows = sample["observations"]
+    if not isinstance(rows, list) or len(rows) != 1:
+        raise ValueError("A capture requires one observation.")
+    if identity.provider == "polymarket":
+        _check_tokens(rows, identity.market_ticker)
+    raw = rows[0]
+    frame = _frame(raw, identity)
     if frame.book is not None and frame.at_ms - frame.book["observed_at_ms"] > MAX_AGE_MS:
         raise ValueError("Stale depth.")
     # Observations, resolutions and status updates do not change contract terms.
