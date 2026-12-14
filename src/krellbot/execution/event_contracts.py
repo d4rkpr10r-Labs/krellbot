@@ -387,6 +387,12 @@ class PredictionPaperLedger:
             if isinstance(checked, PriceRefusal):
                 raise ValueError(checked.code + "_limit")  # noqa: TRY004 - grid refusal is a value error
             levels, canonical, depth_key = self._levels(market, intent, book, fees)
+            # Freshness bounds both reads above by now, which is already
+            # before close. A fresh read can still predate the opening.
+            if min(market.observed_at_ms, book_observed_ms) < market.open_ts_ms:
+                raise ValueError("before_open_time")
+            if market.payoff.currency != family_risk.UNITS[self.account.provider]:
+                raise ValueError("settlement_unit_mismatch")
             book_digest = _hash([(_text(level.price), _text(level.qty)) for level in canonical])
             consumed = self._consumed(state, depth_key, canonical, book_digest, book_observed_ms, intent)
             pending = [o for o in state.orders.values() if o["status"] == "reserved"]
