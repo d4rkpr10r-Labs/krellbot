@@ -1167,7 +1167,7 @@
   "V-10e": [
     "Show journal refusals even when replay prices are absent",
     "False diagnosis or holdout access",
-    "191 Python, 21 UI and five browser journeys"
+    "191 Python, 42 UI, four tour journeys and build"
   ],
   "C-11d": [
     "Show fill fees on request and focus the revision question",

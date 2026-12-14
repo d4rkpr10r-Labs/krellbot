@@ -176,3 +176,27 @@ found no other declaration error. #1086 now retains one memo with exact
 window data and the canonical fallback. Its production build, TypeScript
 and 46 focused tests passed at `4f27f53f9222ae04f854c0f09a26a1cd26bba605`.
 The corrected branch has no descendants.
+
+## Setup tour start on #1130
+
+The [hosted Chromium failure](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49311325177/job/151729370145)
+left an enabled form with a validated starter and no armed run or error.
+The new regression clicks through the tour's existing helper as the
+first runnable revision commits. On `568e1ae128d38708b5ac551d33a4374d99c0b742`
+and earlier `eadb59c7`, the export preflight completed but the passive
+form reset discarded its result before the arm command. Both red runs
+had one failure and 15 passes.
+
+The reset now retires the previous form during layout before the
+new control can be used. The regression verifies one export and one
+exact paper arm request. Forty-two focused tests, TypeScript, the
+production build and all four unchanged Chromium tour cases passed at
+`1aa82f970565ef16fff8d46b97e8fc00093fd366`. The hosted assertion passed
+in 8.8 seconds locally. The earlier red job remains in the record.
+The correction propagates through #1132, #1137 and #1139.
+
+## Hosted Windows outcome on #1052
+
+At `d7af3583`, the [Windows Python 3.10 job](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49311094889/job/151728544865)
+printed 9,567 passing tests before the existing 35-minute time limit
+cancelled the job. The job remains cancelled in the review evidence.
