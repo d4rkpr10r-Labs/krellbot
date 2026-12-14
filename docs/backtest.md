@@ -3,6 +3,27 @@
 Run a DSL pack against a candle series and emit a receipt. No orders are
 sent. No network is touched.
 
+In Research, changing the backtest dates or fees leaves the public candle
+fetch form as you set it. When you switch saved strategy versions, check
+the market again. Research clears the old choices and defaults to the
+first market listed by the new version.
+
+## Compare fixed date windows
+
+In **Compare fixed date windows in a batch**, choosing a different market
+updates the batch venue and pair together. If the venue is unsupported,
+choose one from the list and check that the pair matches its dataset.
+You can edit both fields and set the timeframe before adding a window.
+
+**Add this window** copies these details, the dataset path and
+the inclusive From and To bounds into the draft. You can change the setup
+for the next window without changing those already added. To replace a
+window, remove it and add the corrected one.
+
+**Run batch** applies the current strategy, costs and holdout bounds to
+all the windows. The table shows the recorded batch. Editing the next
+draft leaves its results intact.
+
 ## Price and signals
 
 In Research, triangles mark entry and exit signals at the bar close. A
@@ -16,6 +37,16 @@ beginning at zero. The result details repeat this range. Select a marker
 or focus it and press Enter to open the original trace row. In dense
 ranges the marker slider and **Open bar** button reach even overlapping
 events. **Reset zoom** restores the entire price series.
+
+Use the arrow keys to move within the trace and Home or End to jump to
+the first or last row. A fully visible target leaves the scroll position
+alone. If you scroll partway past the focused first row, pressing Home
+reveals it again. Press Enter to select the focused bar. For long
+histories, Research keeps a window of rows around the viewport. Background
+updates in the workstation leave that selection in place. Loading another
+result starts a new selection, even when you reload the same job.
+The left border marks the selected row. With reduced motion enabled,
+row colors update immediately and pressing a row dims it without scaling.
 
 Selecting a trace bar loads the run's recorded fills for bar detail.
 Choose **Show fill markers** to plot them. Opening a marker in the chart

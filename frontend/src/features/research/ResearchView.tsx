@@ -562,13 +562,18 @@ function readOperands(condition: TraceCondition): string | null {
   ].join(" ");
 }
 
-/** The trace's stop price, through the shared price rule (M39.41); with `exact`, every digit. */
-function readStopPrice(bar: TraceBar | undefined, exact = false): string | null {
-  const stop = bar?.target?.stop_price;
-  if (typeof stop !== "number" || !Number.isFinite(stop)) {
-    return null;
+type StopLine = { stop: string; exactStop?: string };
+
+/** Derive the summary and full precision from the same recorded stop. */
+function stopLine(bar: TraceBar | undefined, basis: string): StopLine {
+  const price = bar?.target?.stop_price;
+  const line = (value: string) => `Stop price: ${value} (${basis})`;
+  if (typeof price !== "number" || !Number.isFinite(price)) {
+    return { stop: line("unavailable") };
   }
-  return exact ? String(stop) : (formatPrice(String(stop)) ?? String(stop));
+  const exact = String(price);
+  const shown = formatPrice(exact) ?? exact;
+  return { stop: line(shown), exactStop: shown === exact ? undefined : line(exact) };
 }
 
 function readConfigHash(receipt: Record<string, unknown>): string {
@@ -623,10 +628,9 @@ function barLookup(trace: TraceBar[]) {
   };
 }
 
-type BarDecision = {
+type BarDecision = StopLine & {
   decision: "enter" | "exit" | "hold" | "stay flat" | "unavailable" | "loading…";
   note: string;
-  stop: string;
   /** The bar's fill legs, or null when they are not known yet. */
   legs: FillLeg[] | null;
 };
@@ -652,7 +656,6 @@ function describeBarDecision(
   positions: Position[],
   findBar: ReturnType<typeof barLookup>,
   firstEntryIndex: number,
-  exact = false,
 ): BarDecision {
   const bar = trace[index];
   const reason = typeof bar.target?.reason === "string" ? bar.target.reason : null;
@@ -696,19 +699,17 @@ function describeBarDecision(
     legs = fills.byBar[String(barTs)] ?? [];
   }
   // The engine sets the stop from the bar before the buy filled.
-  const stopOfBuy = (): string => {
-    if (lastBuyAt === null) return "unavailable";
-    const buyIndex = findBar(lastBuyAt, true);
-    return (buyIndex > 0 ? readStopPrice(trace[buyIndex - 1], exact) : null) ?? "unavailable";
+  const stopOfBuy = (basis: string) => {
+    const buyIndex = lastBuyAt === null ? -1 : findBar(lastBuyAt, true);
+    return stopLine(buyIndex > 0 ? trace[buyIndex - 1] : undefined, basis);
   };
   const hasNextBar = index + 1 < trace.length;
-  const signalStop = reason === "entry" ? readStopPrice(bar, exact) : null;
 
   if (legs.some((leg) => leg.side === "sell" && leg.is_stop)) {
     return {
       decision: "stay flat",
       note: "The stop closed the position on this bar, so this bar's signal is not acted on.",
-      stop: `Stop price: ${stopOfBuy()} (hit on this bar)`,
+      ...stopOfBuy("hit on this bar"),
       legs,
     };
   }
@@ -717,7 +718,7 @@ function describeBarDecision(
       return {
         decision: "enter",
         note: "The entry rule fired while flat. The buy fills at the next bar's open.",
-        stop: `Stop price: ${signalStop ?? "unavailable"} (set from this bar's close)`,
+        ...stopLine(bar, "set from this bar's close"),
         legs,
       };
     }
@@ -731,12 +732,12 @@ function describeBarDecision(
             : "Flat at this close with no entry signal.";
     return { decision: "stay flat", note, stop: "Stop price: none (no open position)", legs };
   }
-  const resting = `Stop price: ${stopOfBuy()} (resting since the buy on bar ${lastBuyAt})`;
+  const resting = stopOfBuy(`resting since the buy on bar ${lastBuyAt}`);
   if (reason === "exit" && hasNextBar) {
     return {
       decision: "exit",
       note: "The exit rule fired while long. The sell fills at the next bar's open.",
-      stop: resting,
+      ...resting,
       legs,
     };
   }
@@ -746,18 +747,19 @@ function describeBarDecision(
       : reason === "entry"
         ? "The entry rule fired, but the backtest is already long, so it keeps the position."
         : "Long at this close with no exit signal, so the backtest keeps the position.";
-  return { decision: "hold", note, stop: resting, legs };
+  return { decision: "hold", note, ...resting, legs };
 }
 
 /**
- * One fill leg: the quantity and the price as sent up to 8 places (rounded
- * only past 8) and the fee in cents (M39.41). With `exact`, the wire values.
+ * Show quantity and price up to 8 places and the fee in cents (M39.41).
+ * Preserve the original values in the title whenever the text differs.
  */
-function formatFillLeg(leg: FillLeg, exact = false): string {
-  const qty = exact ? leg.qty : (formatQuantity(leg.qty) ?? leg.qty);
-  const price = exact ? leg.price : (formatPrice(leg.price) ?? leg.price);
-  const fee = exact ? leg.fee : (formatMoney(leg.fee, "") ?? leg.fee);
-  return `${leg.side} ${qty} @ ${price} · fee ${fee}${leg.is_stop ? " · stop" : ""}`;
+function formatFillLeg({ side, qty, price, fee, is_stop }: FillLeg) {
+  const line = (amount: string, at: string, cost: string) =>
+    `${side} ${amount} @ ${at} · fee ${cost}${is_stop ? " · stop" : ""}`;
+  const exact = line(qty, price, fee);
+  const shown = line(formatQuantity(qty) ?? qty, formatPrice(price) ?? price, formatMoney(fee, "") ?? fee);
+  return { shown, title: exact === shown ? undefined : exact };
 }
 
 /** The strategy's holdout locks, as read for the revision on screen. */
@@ -947,7 +949,9 @@ export function ResearchView({
   }
 
   useEffect(() => {
-    setMarkets([]);
+    // Drop the previous revision's markets without scheduling a second
+    // setup render when the list is already empty on mount.
+    setMarkets(previous => previous.length === 0 ? previous : []);
     setMarketIndex(0);
     const readMarkets = client.getPackMarkets;
     if (!revisionId || readMarkets === undefined) {
@@ -2812,9 +2816,6 @@ const TraceExplorer = memo(function TraceExplorer({
               findBar,
               firstEntryIndex,
             )}
-            exactStop={
-              describeBarDecision(trace, selectedIndex, fills, positions, findBar, firstEntryIndex, true).stop
-            }
             configHash={readConfigHash(receipt)}
             fills={fills}
           />
@@ -2827,8 +2828,6 @@ const TraceExplorer = memo(function TraceExplorer({
 type SelectedBarDetailProps = {
   bar: TraceBar;
   decision: BarDecision;
-  /** The same decision's stop line with every digit, for a `title` when rounded. */
-  exactStop?: string;
   configHash: string;
   fills: FillsState;
 };
@@ -2836,19 +2835,20 @@ type SelectedBarDetailProps = {
 function SelectedBarDetail({
   bar,
   decision,
-  exactStop,
   configHash,
   fills,
 }: SelectedBarDetailProps): JSX.Element {
-  const legs = decision.legs;
+  const { legs, exactStop } = decision;
+  const close = readBarClose(bar);
+  const shownClose = formatPrice(close);
   return (
     <div className="kbot-research__bar-detail" data-testid="research-bar-detail" data-bar-ts={bar.bar_ts}>
       <p className="kbot-research__bar-detail-title">Selected bar detail</p>
       <p
         className="kbot-research__bar-close"
-        title={exactTitle(readBarClose(bar), "", formatPrice(readBarClose(bar)))}
+        title={exactTitle(close, "", shownClose)}
       >
-        close: {formatPrice(readBarClose(bar)) ?? readBarClose(bar)}
+        close: {shownClose ?? close}
       </p>
       <p className="kbot-research__bar-decision" data-testid="research-bar-decision">
         {`Decision: ${decision.decision}`}
@@ -2859,7 +2859,7 @@ function SelectedBarDetail({
       <p
         className="kbot-research__bar-stop"
         data-testid="research-bar-stop"
-        title={exactStop !== undefined && exactStop !== decision.stop ? exactStop : undefined}
+        title={exactStop}
       >
         {decision.stop}
       </p>
@@ -2909,16 +2909,19 @@ function SelectedBarDetail({
           <p className="kbot-research__bar-note">No fill on this bar.</p>
         ) : (
           <ul className="kbot-research__bar-fill-list">
-            {legs.map((leg, index) => (
-              <li
-                key={`fill-${index}`}
-                className="kbot-research__bar-fill"
-                data-testid="research-bar-fill"
-                title={formatFillLeg(leg, true) !== formatFillLeg(leg) ? formatFillLeg(leg, true) : undefined}
-              >
-                {formatFillLeg(leg)}
-              </li>
-            ))}
+            {legs.map((leg, index) => {
+              const { shown, title } = formatFillLeg(leg);
+              return (
+                <li
+                  key={`fill-${index}`}
+                  className="kbot-research__bar-fill"
+                  data-testid="research-bar-fill"
+                  title={title}
+                >
+                  {shown}
+                </li>
+              );
+            })}
           </ul>
         )}
       </div>
@@ -3806,21 +3809,49 @@ function TraceList({
     const height = node.clientHeight || viewportHeight;
     const top = target * rowHeight;
     const bottom = top + rowHeight;
-    const alignedTop = top < node.scrollTop
+    // Manual scrolling can precede its scroll event. Start at the real
+    // offset and read it again only if the browser had a move to clamp.
+    let offset = node.scrollTop;
+    const alignedTop = top < offset
       ? top
-      : bottom > node.scrollTop + height ? bottom - height : node.scrollTop;
-    node.scrollTop = Math.max(0, Math.min(alignedTop, total * rowHeight - height));
+      : bottom > offset + height ? bottom - height : offset;
+    const next = Math.max(0, Math.min(alignedTop, total * rowHeight - height));
+    if (next !== offset) {
+      node.scrollTop = next;
+      offset = node.scrollTop;
+    }
     pendingFocus.current = target;
-    followScroll(node.scrollTop);
+    followScroll(offset);
     // Already-mounted targets need no render; other targets focus after commit.
     const row = rowRefs.current.get(target);
     if (row) {
-      row.focus({ preventScroll: true });
+      if (row.ownerDocument.activeElement !== row) row.focus({ preventScroll: true });
       pendingFocus.current = null;
     }
   }, [total, viewportHeight, rowHeight, followScroll]);
 
   const totalHeight = total * rowHeight;
+
+  // Keep the inactive elements for this window. A click only needs a
+  // new element for each matching label, including legacy duplicates.
+  const buttonsFor = useMemo(() => {
+    const row = (label: string, offset: number, active: boolean) => (
+      <TraceRow
+        key={`bar-${label}-${startIndex + offset}`}
+        label={label}
+        index={startIndex + offset}
+        active={active}
+        height={rowHeight}
+        register={register}
+        navigate={handleRowKeyDown}
+        select={selectRow}
+      />
+    );
+    const inactive = slice.map((label, i) => row(label, i, false));
+    return (stamp: string | null) => stamp === null || !slice.includes(stamp)
+      ? inactive
+      : slice.map((label, i) => label === stamp ? row(label, i, true) : inactive[i]);
+  }, [slice, startIndex, rowHeight, register, handleRowKeyDown, selectRow]);
 
   return (
     <>
@@ -3857,22 +3888,7 @@ function TraceList({
             right: 0,
           }}
         >
-          {slice.map((label, offset) => {
-            const index = startIndex + offset;
-            const active = label === selectedBarTs;
-            return (
-              <TraceRow
-                key={`bar-${label}-${index}`}
-                label={label}
-                index={index}
-                active={active}
-                height={rowHeight}
-                register={register}
-                navigate={handleRowKeyDown}
-                select={selectRow}
-              />
-            );
-          })}
+          {buttonsFor(selectedBarTs)}
         </div>
       </div>
     </>
@@ -4175,6 +4191,37 @@ type BatchPanelProps = {
   market: PackMarket | undefined;
 };
 
+// Adding a window keeps earlier members intact. Removing one can change
+// both the displayed number and the target of the Remove button.
+const BatchDraftWindow = memo(function BatchDraftWindow({
+  member, index, onRemove,
+}: {
+  member: BatchMemberRequest;
+  index: number;
+  onRemove: (index: number) => void;
+  localYear: number; // Invalidate TradeTime's short dates at the year boundary.
+}): JSX.Element {
+  return (
+    <li className="kbot-research__batch-draft-item" data-testid={`research-batch-draft-${index}`}>
+      <span className="kbot-research__batch-draft-text">
+        <span>{`${index + 1}. ${member.venue} ${member.pair} ${member.timeframe}`}</span>
+        <span>
+          <TradeTime ms={member.fromMs} /> to <TradeTime ms={member.toMs} />
+        </span>
+        <span className="kbot-research__batch-draft-dataset">{member.datasetPath}</span>
+      </span>
+      <button
+        type="button"
+        className="kbot-research__action"
+        aria-label={`Remove window ${index + 1}`}
+        onClick={() => onRemove(index)}
+      >
+        Remove
+      </button>
+    </li>
+  );
+});
+
 /**
  * Batch research over fixed dates (F21, KRELL-SIGNAL-20261010). Each window
  * added here is one member of a research.batch job: the setup's dataset path
@@ -4210,16 +4257,19 @@ function BatchPanel({
   const [jobError, setJobError] = useState<{ code: string; message: string } | null>(null);
   const [cancelError, setCancelError] = useState<string | null>(null);
 
-  // The strategy's own market fills the venue and pair; either can be changed.
+  // Apply changed defaults before committing this market's controls.
+  // Tracking the source separately preserves manual edits while it stays
+  // unchanged. A missing source keeps both fields until a market returns.
   const marketVenue = market?.venue;
   const marketPair = market?.pair;
-  useEffect(() => {
-    if (marketVenue === undefined || marketPair === undefined) {
-      return;
+  const [source, setSource] = useState<PackMarket>();
+  if (marketVenue !== source?.venue || marketPair !== source?.pair) {
+    setSource(market && { ...market });
+    if (marketVenue !== undefined && marketPair !== undefined) {
+      setVenue(RESEARCH_BATCH_VENUES.includes(marketVenue) ? marketVenue : "");
+      setPair(marketPair);
     }
-    setVenue(RESEARCH_BATCH_VENUES.includes(marketVenue) ? marketVenue : "");
-    setPair(marketPair);
-  }, [marketVenue, marketPair]);
+  }
 
   useEffect(
     () => () => {
@@ -4454,6 +4504,16 @@ function BatchPanel({
     }
   };
 
+  const removeWindow = useCallback((index: number) => {
+    setMembers(previous => previous.filter((_, at) => at !== index));
+  }, []);
+  // Setup edits leave a completed batch alone. A fresh read, late run
+  // labels or a change of local year must refresh the displayed evidence.
+  const localYear = new Date(Date.now()).getFullYear();
+  const resultTable = useMemo(
+    () => load?.status === "loaded" ? <BatchTable batch={load.batch} memberLabels={memberLabels} /> : null,
+    [load, memberLabels, localYear],
+  );
   const waiting = load?.status === "waiting";
   return (
     <section
@@ -4519,27 +4579,13 @@ function BatchPanel({
           aria-label="Windows in this batch"
         >
           {members.map((member, index) => (
-            <li
+            <BatchDraftWindow
               key={`${index}-${member.fromMs}-${member.toMs}`}
-              className="kbot-research__batch-draft-item"
-              data-testid={`research-batch-draft-${index}`}
-            >
-              <span className="kbot-research__batch-draft-text">
-                <span>{`${index + 1}. ${member.venue} ${member.pair} ${member.timeframe}`}</span>
-                <span>
-                  <TradeTime ms={member.fromMs} /> to <TradeTime ms={member.toMs} />
-                </span>
-                <span className="kbot-research__batch-draft-dataset">{member.datasetPath}</span>
-              </span>
-              <button
-                type="button"
-                className="kbot-research__action"
-                aria-label={`Remove window ${index + 1}`}
-                onClick={() => setMembers((previous) => previous.filter((_, at) => at !== index))}
-              >
-                Remove
-              </button>
-            </li>
+              member={member}
+              index={index}
+              localYear={localYear}
+              onRemove={removeWindow}
+            />
           ))}
         </ol>
       )}
@@ -4629,7 +4675,7 @@ function BatchPanel({
           ) : null}
         </>
       ) : null}
-      {load?.status === "loaded" ? <BatchTable batch={load.batch} memberLabels={memberLabels} /> : null}
+      {resultTable}
     </section>
   );
 }
@@ -6111,7 +6157,7 @@ function describePortfolioProgress(progress: JobProgress | null): string {
 
 /**
  * A refusal amount as its exact Decimal text, the way exact values show
- * elsewhere (`formatFillLeg(leg, true)`): these sit below one lot's cost,
+ * elsewhere (the fill title). These sit below one lot's cost,
  * where any rounding (cents, or 8 places at low prices) reads the three
  * columns as equal. The exact text stays the title too.
  */
@@ -7093,7 +7139,11 @@ function historyWait(ms: number): Promise<void> {
   });
 }
 
-function HistoryFetchPanel({ onUseDataset }: { onUseDataset: (path: string) => void }): JSX.Element {
+// The fetch form owns its inputs and polling. Edits to the surrounding
+// backtest setup leave the dataset setter unchanged.
+const HistoryFetchPanel = memo(function HistoryFetchPanel({
+  onUseDataset,
+}: { onUseDataset: (path: string) => void }): JSX.Element {
   const [venue, setVenue] = useState(HISTORY_VENUES[0].venue);
   const [pair, setPair] = useState("");
   const [timeframe, setTimeframe] = useState(HISTORY_TIMEFRAMES[0]);
@@ -7409,6 +7459,6 @@ function HistoryFetchPanel({ onUseDataset }: { onUseDataset: (path: string) => v
       </DisclosureSection>
     </section>
   );
-}
+});
 
 // ---- end M31.7 ---------------------------------------------------------------
