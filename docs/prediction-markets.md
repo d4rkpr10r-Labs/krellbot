@@ -195,6 +195,8 @@ After approving the two exact snapshots, use the local authenticated POST `/api/
 
 The study checks rules, close time, Polymarket source and native token identity. Kalshi settlement-source review relies on the operator’s declaration. Each price level estimates a separate immediate purchase. Recorded size caps every fill. A quote never supplies size. Check **unmatched** even when both books filled something. Seven simulated contracts on one leg and two on the other would leave five unmatched on the first. USD and pUSD charges stay separate. No account, order or settlement is created.
 
+Each new purchase must meet the venue’s order minimum. If you request five contracts and two fill, the remaining three cannot start another purchase at a minimum of five. The study keeps the first fill and its fee, shows the minimum on that leg and leaves three unmatched if the other leg filled all five. A remainder of exactly five can use the next price level.
+
 ### Shortlist related questions
 
 The authenticated local POST `/api/v1/research/candidates` accepts a UTC reference time `at_ms`, up to 16 `kalshi` items and 16 `polymarket` items, plus an `exclude` list of two-element arrays (Kalshi ticker followed by Polymarket ID). Each item has a `title`, its Q-03 `terms` and a captured `frame` or null. A shared vocabulary and matching numerical thresholds nominate pairs. The text comparison cannot confer equivalence.

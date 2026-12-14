@@ -42,3 +42,28 @@ it.each([
   await screen.findByRole("alert");
   expect(screen.queryByRole("region",{name:"Paired simulation"})).toBeNull();
 });
+
+function partial(next_order_minimum:string) {
+  return {
+    matched:"2", basis:"recorded_depth", unmatched:{kalshi:"3", polymarket:"0"},
+    legs:{
+      kalshi:{side:"yes", status:"filled", filled:"5", fee:"0.0875", debit:"2.5875", currency:"USD"},
+      polymarket:{side:"no", status:"partial", filled:"2", fee:"0.024", debit:"0.824", currency:"pUSD", next_order_minimum},
+    },
+  };
+}
+
+it("explains a stopped leg alongside the remaining unmatched exposure", async () => {
+  await study(partial("5"));
+  fireEvent.click(screen.getByRole("button",{name:"Simulate pair"}));
+  const result = await screen.findByRole("region",{name:"Paired simulation"});
+  expect(result.textContent).toContain("3 unmatched");
+  expect(result.textContent).toContain("The remaining size is below the minimum of 5 contracts");
+});
+
+it.each(["3","4","6"])("suppresses an inconsistent next order minimum of %s", async minimum => {
+  await study(partial(minimum));
+  fireEvent.click(screen.getByRole("button",{name:"Simulate pair"}));
+  await screen.findByRole("alert");
+  expect(screen.queryByRole("region",{name:"Paired simulation"})).toBeNull();
+});
