@@ -2860,6 +2860,20 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/api/v1/jobs/{job_id}/revision-comparison")
+    async def revision_comparison(request: Request, job_id: str) -> Response:
+        from krellbot.api.revision_comparison import compare
+
+        state = _state(request.app)
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        headers = {"Cache-Control": "no-store"}
+        body = await asyncio.to_thread(compare, state.home, state.jobs, job_id)
+        if body is None:
+            return JSONResponse({"code": "comparison_unavailable"}, status_code=409, headers=headers)
+        return JSONResponse(body, headers=headers)
+
     @app.get("/api/v1/jobs/{job_id}/equity")
     async def get_job_equity(request: Request, job_id: str) -> Response:
         """Backtest marks and the equivalent buy-and-hold benchmark at each bar."""
@@ -5807,7 +5821,7 @@ def create_app(
 
     @app.get("/api/v1/packs/{pack_id}/evidence")
     async def pack_evidence_record(request: Request, pack_id: str) -> Response:
-        """Serve a pack's evidence record v1, bound to the pack bytes on this machine.
+        """Serve pack evidence, defaulting to v1. X-Krellbot-Evidence: 2 opts into the job and paper projections.
 
         Same session gate as ``GET /api/v1/packs`` (``_gate_get``); read-only.
         The record comes from ``application.pack_evidence.build_pack_evidence``
@@ -5843,7 +5857,11 @@ def create_app(
         try:
             # Off the event loop: the record reads the whole paper journal, the job store and the lock file.
             record = await asyncio.to_thread(
-                pack_evidence_app.build_pack_evidence, s.home, safe_id, read_runs=s.jobs.run_evidence
+                pack_evidence_app.build_pack_evidence,
+                s.home,
+                safe_id,
+                read_runs=s.jobs.run_evidence,
+                read_links=s.jobs.linked_research if request.headers.get("X-Krellbot-Evidence") == "2" else None,
             )
         except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
             # Never the exception text (CodeQL: information exposure).

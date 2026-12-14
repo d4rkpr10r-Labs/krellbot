@@ -47,7 +47,16 @@ def write(home: Path, run: dict | None, job_id: str, rows: list) -> None:
         return
 
 
+def terms(home: Path, run: dict, job_id: str, trace: list) -> dict | None:
+    """Use the starting benchmark mark for cash. Bind the full ordered bar clock."""
+    return _load(home, run, job_id, trace, terms_only=True)
+
+
 def read(home: Path, run: dict, job_id: str, trace: list) -> dict | None:
+    return _load(home, run, job_id, trace, terms_only=False)
+
+
+def _load(home: Path, run: dict, job_id: str, trace: list, *, terms_only: bool) -> dict | None:
     try:
         path = _file(home, run, job_id)
         if not isinstance(trace, list) or not trace or path.stat().st_size > 1024 + 512 * len(trace):
@@ -67,6 +76,20 @@ def read(home: Path, run: dict, job_id: str, trace: list) -> dict | None:
         for row, bar in zip(body["rows"], trace, strict=True):
             if not isinstance(row, list) or len(row) != 3 or row[0] != bar["bar_ts"]:
                 return None
+        if terms_only:
+            cash = body["rows"][0][2]
+            if not _MONEY.fullmatch(cash) or Decimal(cash) <= 0:
+                return None
+            clock = [row[0] for row in body["rows"]]
+            if any(type(t) is not int or (i and t <= clock[i - 1]) for i, t in enumerate(clock)):
+                return None
+            return {
+                "starting_cash": cash,
+                "first_bar_ms": clock[0],
+                "last_bar_ms": clock[-1],
+                "bar_count": len(clock),
+                "clock_sha256": hashlib.sha256(_encode({"bars": clock})).hexdigest(),
+            }
         return {
             "schema_version": "1",
             "basis": "backtest",
