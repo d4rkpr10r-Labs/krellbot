@@ -144,10 +144,24 @@ class OperationalStore:
         return conn
 
     def _migrate(self, conn: sqlite3.Connection) -> None:
-        conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)")
-        row = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
-        current = int(row[0] or 0)
-        if current < 1:
+        def current() -> bool:
+            row = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
+            return int(row[0] or 0) >= 1
+
+        # Readers of an existing ledger must not compete for the WAL writer.
+        table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations' COLLATE NOCASE"
+        ).fetchone()
+        if table and current():
+            return
+
+        # isolation_level=None requires an explicit BEGIN. Publish the tables
+        # and version together, rechecking after any competing opener finished.
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)")
+            if current():
+                return
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS ledger (
