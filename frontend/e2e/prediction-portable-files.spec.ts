@@ -84,6 +84,9 @@ for (const provider of ["kalshi", "polymarket"] as const) {
     await page.getByText("Record and replay observations", { exact: true }).click();
     await page.getByLabel("Import recording").setInputFiles(recordingPath);
     await expect(page.getByText(/Imported file.*3 observations ·/)).toBeVisible();
+    const preview = page.getByRole("region", { name: "Recording preview" });
+    await expect(preview).toContainText(readFileSync(recordingPath).byteLength + " bytes");
+    await expect(preview).toContainText("of 3 observations contain a book object");
     const dates = await page.evaluate(([first, last]) => [first - 60_000, last + 60_000].map(at =>
       new Date(at - new Date(at).getTimezoneOffset() * 60_000).toISOString().slice(0, 19)),
       [recording.observations[0].captured_at_ms, recording.observations[2].captured_at_ms]);
