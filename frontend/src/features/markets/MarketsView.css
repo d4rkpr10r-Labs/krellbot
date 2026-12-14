@@ -295,3 +295,11 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
     animation: kbot-shell-view-fade var(--motion-duration-view) var(--motion-ease-site) backwards;
   }
 }
+
+.market-arm label.market-replay-variant {
+  display: flex;
+  align-items: center;
+  grid-column: 1 / -1;
+}
+.kbot-shell .market-arm .market-replay-variant input[type="checkbox"] { width: auto; }
+.market-result code { overflow-wrap: anywhere; }

@@ -85,3 +85,36 @@ resume attempt. Checks can still read resolutions and settle existing positions.
 A signal saved before a freeze is invalid even after release and restart. A check
 that loses the race after reserving cash cancels the order and releases the
 reservation without filling it. Fills committed earlier stand.
+
+## Compare and export replay evidence
+
+Under **Replay this pack**, load a recording and select **Try a variant** to
+change the YES probability, minimum edge, contracts per order or any of the
+three capital and loss limits. **Replay variant** runs an isolated copy.
+Changing decimal precision changes the effective revision. Clearing the
+checkbox restores the saved pack. The manual replay form has its own label.
+
+**Export replay evidence** downloads a local JSON manifest. Its seven SHA-256
+values cover canonical JSON, using the same encoding as pack revisions.
+
+| Name | What the digest covers |
+| --- | --- |
+| Pack | Original saved pack, or generated manual pack |
+| Effective pack | Full v2 pack used by the simulator after edits |
+| Recording | Entire recording, including observation order |
+| Scenario | Both pack digests, recording digest, input mode, model versions and validated changes |
+| Ordered decisions | Replay response's events array in recorded order |
+| Cash ledger | Final isolated account, including positions, orders, fees and funding |
+| Metadata | Provider, contract, declared data source, first and last timestamps, count and gap count |
+
+The replay API returns this manifest under `evidence`. For a variant, include
+`changes` beside the saved pack and its revision in the strategy, for example
+`{"risk.max_loss":"2.00","minimum_edge":"0.03"}`. The response's top-level
+`pack_sha256` always names the effective pack. Legacy `strategy_sha256` on
+manual requests still names the original form configuration.
+
+The manifest excludes raw recordings, forecast source text and account data.
+It identifies inputs for a separate reproduction. Compare the saved pack,
+effective pack, recording and scenario first. Compare decisions and cash
+only after matching those inputs. A matching final balance alone says
+nothing about the order of decisions.
