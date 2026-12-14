@@ -6,6 +6,10 @@
 - Every error says what went wrong in plain words. Nothing fails silently, and old data never appears as current.
 - The same inputs always produce the same results.
 
+Each scenario keeps its Chromium profile in a separate temporary home.
+The workstation backup can then exercise the real archive and download
+path without reading Chromium's active session files or cache.
+
 ## Scenario IDs
 
 Scenario IDs use J<journey>.<scenario>. The approved set is J1.1 through J8.5: eight journeys with five scenarios each. Each journey test title starts with its exact scenario ID. J8.1 is covered by the browser journey; J8.2–J8.5 are covered by pytest against the API and fake transport.
