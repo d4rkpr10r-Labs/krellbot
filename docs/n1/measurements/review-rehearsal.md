@@ -100,3 +100,158 @@ and one BarAndFills control. A local integration passed typecheck, 48 unit
 checks, the production build and all three Chromium cases for restored ETH,
 revision comparison and the 100,000-row trace. The large chunk warning
 remains. These checks measure neither human performance nor the fixed host.
+
+## Keyboard, Start and highlight regressions
+
+The [original #1024 job](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49188573511/job/151318059203)
+ran into the 25-minute limit during unit tests. The log names two failed
+tests. It lacks final assertion traces. Neither the exact cancellation nor
+the Start test failure reproduced locally. The following issues did.
+
+- A new Profiler case observed 181 commits over 180 rows of movement.
+  After the trace began reusing mounted rows, the same test measured 44.
+  Width-only and touch changes also exposed lost rows and focus. The
+  [correction](https://github.com/d4rkpr10r-Labs/krellbot/commit/eadb59c7e470ee0df84327c396263ce4662f8120)
+  passed all 24 checks including the unchanged 398-key walk.
+- The first unarmed read exposed unnecessary loading and retained a
+  submittable selection during client replacement. Three new tests failed
+  before [session isolation](https://github.com/d4rkpr10r-Labs/krellbot/commit/7530179e0b3366570871226ff5a5858ce6a80554).
+  All 41 focused checks passed after the change, including pending replies
+  and returning to the first client.
+- Across the 46 affected PRs, all 12 combinations of the two UI files passed
+  the focused regression suite. The 509 passes include repeated coverage.
+  The extended venue predicate and all check timestamps survived the rebase.
+- [The #1006 job](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49190617858/job/151324664819)
+  exposed a late highlight. The regression on #992 reproduced a null marker
+  before the layout effect. The original frontend-only local export lacked
+  Python sources for ten completeness checks. In the full export at
+  [9c7e7264](https://github.com/d4rkpr10r-Labs/krellbot/commit/9c7e7264756bb7339acf435f68e6f3ecb28190f6),
+  all 177 Krell tests and typecheck passed. Six heads received that patch.
+
+The groups overlap on four PRs. The rebase preserved the ordered parents of
+680 existing commits and added three fixes. Its 48 published revisions
+changed only three UI files and added three test files. The test and clock
+limits are unchanged. Consult the linked PRs for hosted results.
+
+The earlier local timing checkout 49225970 already had the highlight patch
+but predates the client and trace corrections. A separate checkout at
+88c7f7bd combined all three and passed 27 fixed-host and checkout-byte tests.
+
+## Candle and lock boundaries
+
+[Windows 3.13 on #946](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49190598125/job/151324659637)
+expected one BitMart fill and saw none. Its result arrived 202 ms past the
+hour. Advancing from one millisecond before close to 202 ms after close
+between generating the packet and starting the tick reproduced the result.
+At that point the final price had joined the closed bars. The strategy no
+longer crossed. A four-hour boundary reproduced failures on Phemex,
+Binance US and a Coinbase history load too.
+
+The four fixtures now use one timestamp per packet and consumer, as in
+#842. Before and after, the same 56 test functions, parameter sets and
+192 assertions are present. All four forced rollover cases and 264
+related checks passed. Both fixed instants passed all twelve fresh,
+stale and wrong-market combinations. In the fresh BitMart case the buy
+was 19.21155 BTC at 13.25 with a 0.25 USDT fee and 745.1969625 cash left.
+
+A separate production defect affected a request already **in progress**
+at the rollover. An unfinished OKX candle could enter signal history and
+a synthetic BitMart response could cause a buy. [#1132](https://github.com/d4rkpr10r-Labs/krellbot/pull/1132)
+now withholds the signal on an uncertain close, records a fetch error and
+allows a fresh check. The stop cursor preserves eligibility for a corrected
+final low, including after a restart. All 686 checks passed on parent
+4f3efe67 with both corrections. Public responses were synthetic.
+
+[Ubuntu 3.10 on #1005](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49190658309/job/151324858878)
+reported a lock timeout while resume and stop commands overlapped.
+The hosted log cannot establish the precise schedule. A local case used
+real lock contention and delayed the response to a denial until after the
+other command had finished. Only paper stop raises now check for that
+handoff on the same descriptor without another wait. A held lock still
+refuses. The timeout, general locks and close path are unchanged. The 125
+checks on Python 3.13 included competing writers and a zero wait budget.
+
+The time fixture patch reached 50 heads. Seventeen of those also inherited
+the lock correction. Every resulting tree matched independent application
+of the relevant patches. No CI job or gate was changed.
+
+## Workstation I/O and highlight timing
+
+[Windows 3.10 on #1014](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49190658293/job/151324783221)
+stopped at the original 35-minute limit after 9,016 passes. The incomplete
+run is a failure. The corrected head keeps the deadline and all test cases.
+The table reports work removed on Linux. It does not attribute the full
+Windows delay to those operations.
+
+| Operation | J10 ETH, 24 ticks | Invariants, 108 ticks |
+| --- | ---: | ---: |
+| SQLite signature bytes | 1,216,512 → 1,616 | 6,615,040 → 7,184 |
+| Store directory creation calls | 102 → 1 | 450 → 1 |
+| Config replacements | 25 → 6 | 114 → 21 |
+
+Each optimization was measured independently. The config change applies
+only under the save lock to recognized paper configurations with identical
+bytes and acceptable file attributes. All 153 config probe hashes matched.
+Real changes still use durable replacement. The combined correction passed
+325 tests including all four expensive modules. See [#1014](https://github.com/d4rkpr10r-Labs/krellbot/pull/1014)
+for the study and the distinct performance evidence.
+
+[The first-writer case on #1083](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49190742612/job/151325050075)
+missed its two-second start. The log cannot isolate thread scheduling from
+disk latency. A new trace exposed three separate schema writes. A failed
+version insert could leave both tables committed. The same schema now
+commits once or rolls back together. Current readers remain independent of
+the writer. The 59-file Linux sweep passed 1,430 checks and the 16-file
+supplement passed 483. The final 17 focused cases include the original
+two-second check, contention, mixed-case schema detection and rollback.
+
+[The #1053 job](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49190763070/job/151325207464)
+also missed the highlight on the first reply. A fresh export reproduced
+the failure before applying the C-07 correction. All 177 Krell tests and
+typecheck passed after it. Ten PR heads inherited identical hook and
+regression bytes. No test or workflow edits were needed for that check
+other than adding the regression itself.
+
+## Guided Run on the trace branch
+
+[The second #1024 frontend job](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49195260832/job/151339592478)
+found the Pause button disabled in a run with 5,355 other tests passing. The added Profiler case on the same application revision
+observed a stale On label before an immediately available paused reply.
+The #933 change applies to this independent root as well. On 55022e76
+all 198 Guided Run tests passed and TypeScript found no errors.
+The test for the enabled button remains intact. Replaying the 46 descendants
+preserved every prior parent, including the stacks with a later status
+check. The original 692 commits plus this correction account for 693
+commits in the inventory before the next reporting update.
+
+## Observer rehearsal · a45c256f
+
+The application and tests include changes through #1132. This integration
+already included the #933 correction before it was applied separately on
+#1024. The independent path audit checked all 777 changed paths outside
+the reporting, instructions and workflow directories, including 230 test
+paths. It matched all 57 additional source and test hunks against the
+eight latest changes. The tree is
+`cc9a61bda4d5b17b59d6517da55d2a21c66f1c66`. This local commit preserves
+the control as an ancestor. It is separate from the PR branches.
+
+| Check on this integration | Result |
+| --- | --- |
+| Research and Status unit tests, unchanged frontend from 88c7f7bd | 833 passed across 105 files |
+| TypeScript and production build | Passed with a large chunk warning |
+| First BTC decision on two venues, scrolling through 100,000 rows, charts and revision comparison | Five Chromium cases passed |
+| 100,000 rows, single inspection | Bottom 67 ms, middle 21 ms, detail 134 ms, one result request and zero bad responses |
+| Spot feeds and stops, wallet, locking, config, storage, benchmark and study tooling | 1,050 Python tests passed |
+| Four forced rollover cases | All four passed |
+| Ruff checks and formatting on the changed Python files since 88c7f7bd | Passed, 18 files |
+
+The UI test runner also logged jsdom's unsupported document navigation.
+A fresh bare repository containing only the control fetched all three
+bundles. Git verified the bundle prerequisites, reconstructed the exact
+observer commit and passed a full object check. The initial check raced
+Git’s background repack. The repacked copy passed, and the separate clean
+checkout completed validation with maintenance outside the fetch step.
+
+The browser results and the [paired timings](local-comparisons.md) are
+separate observations. No observations here count as study participants
+or as a fixed-machine measurement.

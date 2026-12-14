@@ -1,5 +1,7 @@
 # Workstation checks on 13 December 2026
 
+See the [new matched comparisons](local-comparisons.md) and [integration checks](review-rehearsal.md) for later revisions.
+
 See the [combined regression results](regression-10f154fd.md) for the 221-PR checks.
 
 ## The original 335 checks and seven browser scenarios
