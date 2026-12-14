@@ -1149,6 +1149,26 @@
 
 /* ============ laptop layout ============ */
 
+/* Let the seven tabs give up padding before wrapping the utilities. With
+ * flex-basis:auto, wider system text can move Search to the next line
+ * until Manrope arrives. Retain wrapping for warnings and venue grants. */
+@media (min-width: 1260px) {
+  .kbot-shell__brandbar .kbot-shell__nav-root {
+    flex-basis: 456px;
+  }
+
+  .kbot-shell__nav-root .kbot-nav__primary {
+    width: 100%;
+    --tab-padding-limit: var(--space-3);
+  }
+
+  /* The wider fallback labels and gaps use up to 438px. Share spare
+   * width between the two sides of each tab, up to the usual padding. */
+  .kbot-shell__nav-root .kbot-nav__primary > button {
+    padding-inline: clamp(2px, (100% - 438px) / 14, var(--tab-padding-limit));
+  }
+}
+
 /*
  * 641–1439px: the brand, every tab, More and the utilities share one row
  * from 1280px up, with room left for text metrics and a desktop scrollbar.
@@ -1167,6 +1187,10 @@
 
   .kbot-shell__palette-keys {
     display: none;
+  }
+
+  .kbot-shell__nav-root .kbot-nav__primary {
+    --tab-padding-limit: 9px;
   }
 }
 
