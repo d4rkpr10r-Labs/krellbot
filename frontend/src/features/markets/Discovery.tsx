@@ -21,6 +21,7 @@ const reasons = {
 type Item = {
   provider: Provider; market_id: string; title: string; source?: string;
   matches: Filter[]; reason: keyof typeof reasons | null; trial: Selection | null;
+  market_observed_ms?: number | null;
   at_ms: number | null; book_ms: number | null; open_ms: number | null; close_ms: number | null;
   from_ms: number | null; change_points: string | null; midpoint: string | null;
 };
@@ -35,12 +36,28 @@ const hash = (s: unknown) => typeof s === "string" && /^[a-f0-9]{64}$/.test(s);
 const decimal = (s: unknown) => typeof s === "string" && /^-?\d+(\.\d+)?$/.test(s);
 const validTime = (n: unknown) => Number.isSafeInteger(n) && Number(n) > 0;
 const stamp = (ms: number | null) => ms === null ? "Unknown" : plainTime(ms).text;
+function validMarketTime(row: Item) {
+  const observed = row.market_observed_ms;
+  // Older version 1 responses have only capture and book timestamps.
+  if (observed === undefined) return true;
+  if (observed === null) return row.at_ms === null && row.trial === null;
+  return validTime(observed) && row.at_ms !== null && observed <= row.at_ms;
+}
+
+function expired(row: Item, asOf: number) {
+  const market = row.market_observed_ms ?? row.at_ms;
+  return (market !== null && asOf - market > 60000)
+    || (row.book_ms !== null && asOf - row.book_ms > 60000)
+    || (row.close_ms !== null && asOf >= row.close_ms);
+}
+
 function valid(feed: Feed) {
   return feed?.version === 1 && validTime(feed.now_ms) && Array.isArray(feed.items)
     && feed.items.every(r => Object.hasOwn(PROVIDERS, r.provider)
       && typeof r.market_id === "string" && typeof r.title === "string"
       && (r.source === undefined || typeof r.source === "string")
       && Array.isArray(r.matches) && r.matches.every(tag => Object.hasOwn(filters, tag))
+      && validMarketTime(r)
       && [r.at_ms, r.from_ms, r.book_ms, r.open_ms, r.close_ms].every(t => t === null || validTime(t))
       && (r.change_points === null || decimal(r.change_points)) && (r.midpoint === null || decimal(r.midpoint))
       && (r.trial === null ? r.reason !== null && Object.hasOwn(reasons, r.reason)
@@ -60,7 +77,7 @@ async function request(path: string, body?: Group | Selection) {
 }
 
 export function useDiscovery() {
-  const [feed, setFeed] = useState<Feed>();
+  const [feed, setFeed] = useState<Feed & { elapsed: () => number }>();
   const [group, setGroup] = useState<Group>();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
@@ -82,7 +99,15 @@ export function useDiscovery() {
         throw new Error();
       if (contracts && next.items.some(row => row.provider !== contracts.provider || !contracts.market_ids.includes(row.market_id)))
         throw new Error();
-      setFeed(next);
+      const wall = Date.now();
+      const start = performance.now();
+      // Count sleep, and never revive expired evidence after a clock correction.
+      let age = 0;
+      const elapsed = () => {
+        age = Math.max(age, Date.now() - wall, performance.now() - start);
+        return age;
+      };
+      setFeed({ ...next, elapsed });
     } catch { setError(true); }
     finally { setBusy(false); }
   }
@@ -108,11 +133,14 @@ export function ScanGroups({ids, provider, discovery}:{
   </details>;
 }
 
-function Trial({selection, stale}:{selection:Selection; stale:boolean}) {
+function Trial({ selection, stale, checkExpired }: {
+  selection: Selection; stale: boolean; checkExpired: () => boolean;
+}) {
   const [result,setResult] = useState<Receipt>();
   const [busy,setBusy] = useState(false);
   const [failed,setFailed] = useState(false);
   async function run(){
+    if (checkExpired()) return;
     setBusy(true);
     try {
       const {provider, market_id, evidence_sha256} = selection;
@@ -147,8 +175,7 @@ export function DiscoveryFeed({discovery, url}:{
   useEffect(()=>{
     advance(0);
     if (!feed) return;
-    const start = Date.now();
-    const interval = window.setInterval(()=>advance(Date.now()-start),1000);
+    const interval = window.setInterval(() => advance(feed.elapsed()), 1000);
     return ()=>window.clearInterval(interval);
   },[feed]);
   const items = feed?.items.filter(item=> filter==="all" || item.matches.includes(filter));
@@ -177,9 +204,12 @@ export function DiscoveryFeed({discovery, url}:{
           <p className="market-caution">Partial scan · {feed.items.length} of {group.market_ids.length} contracts returned.
             The other contracts are unknown.</p>}
         {items?.length ? <ul className="market-list">{items.map(row=>{
-          const asOf = feed.now_ms + elapsed;
-          const stale = (row.book_ms !== null && asOf - row.book_ms > 60000)
-            || (row.close_ms !== null && asOf >= row.close_ms);
+          const stale = expired(row, feed.now_ms + elapsed);
+          const checkExpired = () => {
+            const age = feed.elapsed();
+            advance(age);
+            return expired(row, feed.now_ms + age);
+          };
           return <li key={row.provider+":"+row.market_id} className="discovery-item">
             <span className="market-note">{PROVIDERS[row.provider]} · {row.market_id} · {row.source ?? "Source unknown"}</span>
             <a href={url(row)}>{row.title}</a>
@@ -191,7 +221,7 @@ export function DiscoveryFeed({discovery, url}:{
             {row.midpoint !== null && <span>YES midpoint {row.midpoint} · Book at {stamp(row.book_ms)}</span>}
             {row.reason && <span className="market-note">{reasons[row.reason]}</span>}
             {stale && <span className="market-caution">Snapshot expired. Read again for current matches.</span>}
-            {row.trial && <Trial selection={row.trial} stale={stale} />}
+            {row.trial && <Trial selection={row.trial} stale={stale} checkExpired={checkExpired} />}
           </li>;
         })}</ul> : <p role="status">{feed.items.length ? "No matches for this filter." : group ? "No observations returned." : "No saved contracts yet."}</p>}
       </>}

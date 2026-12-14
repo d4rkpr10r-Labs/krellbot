@@ -62,3 +62,15 @@ it.each([null, now, "unknown"])("rejects an invalid market observation time %s",
   await screen.findByText(/Discovery unavailable/);
   expect(screen.queryByRole("button", { name: "Try on paper" })).toBeNull();
 });
+
+it("does not revive an expired snapshot after a wall clock correction", async () => {
+  read();
+  const action = await screen.findByRole("button", { name: "Try on paper" });
+  const start = Date.now();
+  vi.setSystemTime(start + 15000);
+  act(() => { vi.advanceTimersByTime(1000); });
+  expect(action.hasAttribute("disabled")).toBe(true);
+  vi.setSystemTime(start);
+  act(() => { vi.advanceTimersByTime(1000); });
+  expect(action.hasAttribute("disabled")).toBe(true);
+});
