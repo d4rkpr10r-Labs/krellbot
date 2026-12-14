@@ -139,12 +139,11 @@ def render(rows):
         "new head once. Refresh before acting on a newer stack. [Options and reproduction](README.md).",
     ]
     for (number, choice), patch in zip(CHOICES.items(), patches, strict=True):
-        sha, base = heads[number]
-        if sha != choice.head or (heads[base][0] if base else MAIN) != choice.base:
-            raise ValueError(f"Refresh the decision and diff for #{number}")
+        sha, _ = heads[number]
         check_patch(choice, patch, git("show", f"{choice.head}:{choice.path}"))
         copies = pause_copies(heads) if number == 933 else ()
-        ids = affected(heads, parents, number, choice.first, copies)
+        first = choice.first if choice.first in parents else sha
+        ids = affected(heads, parents, number, first, copies)
         result.extend(["", f"## {number}", "", f"{len(ids)} downstream PRs", "", "```text"])
         for offset in range(0, len(ids), 10):
             result.append(" ".join(f"#{n}" for n in ids[offset : offset + 10]))

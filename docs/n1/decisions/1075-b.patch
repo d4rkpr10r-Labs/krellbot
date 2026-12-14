@@ -1,0 +1,211 @@
+diff --git a/src/krellbot/application/live_gate.py b/src/krellbot/application/live_gate.py
+--- a/src/krellbot/application/live_gate.py
++++ b/src/krellbot/application/live_gate.py
+@@ -584,11 +584,16 @@
+     return KillState(True, clean_reason, clean_now)
+
+
+-def release_kill(home: Path) -> KillState:
+-    """Remove the kill switch file if present and return the released state."""
++def release_kill(home: Path, *, reviewed_generation: int | None = None) -> KillState:
++    """Release the reviewed freeze while holding the same lock as its writers."""
+     path = kill_path(home)
+     with _freeze_lock(home):
+-        if freeze_state(home).engaged:
++        state = freeze_state(home)
++        if reviewed_generation is not None and (
++            not state.engaged or not state.generation or state.generation != reviewed_generation
++        ):
++            raise EntryFrozen("freeze_generation_changed")
++        if state.engaged:
+             path.parent.mkdir(parents=True, exist_ok=True)
+             _advance(home, engaged=False)
+             path.unlink(missing_ok=True)
+diff --git a/src/krellbot/api/app.py b/src/krellbot/api/app.py
+--- a/src/krellbot/api/app.py
++++ b/src/krellbot/api/app.py
+@@ -2064,8 +2064,21 @@
+                 status_code=200,
+             )
+         if command == "operations.release_kill":
++            generation = inner.get("reviewed_generation")
++            if (release_policy.paper_only_release_active() or "reviewed_generation" in inner) and (
++                type(generation) is not int or not 1 <= generation <= 2**53 - 1
++            ):
++                return JSONResponse(
++                    {
++                        "schema_version": SCHEMA_VERSION,
++                        "code": "freeze_generation_required",
++                        "ok": False,
++                        "effect": "refused",
++                        "message": "Review the current freeze before releasing it.",
++                    }
++                )
+             try:
+-                state = live_gate.release_kill(s.home)
++                state = live_gate.release_kill(s.home, reviewed_generation=generation)
+             except live_gate.EntryFrozen as exc:
+                 return JSONResponse(
+                     {
+diff --git a/frontend/src/features/operations/client.ts b/frontend/src/features/operations/client.ts
+--- a/frontend/src/features/operations/client.ts
++++ b/frontend/src/features/operations/client.ts
+@@ -198,7 +198,7 @@
+   pauseEntries(venue: string, pair: string): Promise<CommandResult>;
+   resumeEntries(venue: string, pair: string): Promise<CommandResult>;
+   engageKill(reason: string): Promise<CommandResult>;
+-  releaseKill(): Promise<CommandResult>;
++  releaseKill(reviewedGeneration?: number): Promise<CommandResult>;
+   ackAlert(alertId: string): Promise<CommandResult>;
+   listDeploymentRecords?(): Promise<DeploymentRecordRow[]>;
+   getDeploymentRecord?(deploymentId: string): Promise<DeploymentRecordRow>;
+@@ -824,8 +824,10 @@
+     engageKill(reason): Promise<CommandResult> {
+       return postCommand("operations.kill", { reason });
+     },
+-    releaseKill(): Promise<CommandResult> {
+-      return postCommand("operations.release_kill", {});
++    releaseKill(reviewedGeneration): Promise<CommandResult> {
++      return postCommand("operations.release_kill", reviewedGeneration === undefined
++        ? {}
++        : { reviewed_generation: reviewedGeneration });
+     },
+     ackAlert(alertId): Promise<CommandResult> {
+       return postCommand("alerts.ack", { alert_id: alertId });
+diff --git a/frontend/src/features/operations/OperationsView.tsx b/frontend/src/features/operations/OperationsView.tsx
+--- a/frontend/src/features/operations/OperationsView.tsx
++++ b/frontend/src/features/operations/OperationsView.tsx
+@@ -559,7 +559,7 @@
+       }
+       const result = action === "engage"
+         ? await client.engageKill(reason.trim())
+-        : await client.releaseKill();
++        : await client.releaseKill(generation ?? undefined);
+       if (result?.ok === true) {
+         if (action === "engage") {
+           setKillReason((current) => current === reason ? "" : current);
+diff --git a/tests/test_m3_gui_operations_api.py b/tests/test_m3_gui_operations_api.py
+--- a/tests/test_m3_gui_operations_api.py
++++ b/tests/test_m3_gui_operations_api.py
+@@ -566,14 +566,62 @@
+     assert kill_file.exists(), kill_file
+     assert _config_bytes(home) == cfg_before, "config must not change on kill"
+
+-    # Now release.
+-    body = {"schema_version": "1", "command": "operations.release_kill", "payload": {}}
++    # Now release the reviewed generation.
++    generation = json.loads(kill_file.with_name("entry-freeze.json").read_bytes())["generation"]
++    body = {
++        "schema_version": "1",
++        "command": "operations.release_kill",
++        "payload": {"reviewed_generation": generation},
++    }
+     s, _h, payload, _c = _post_command(app, csrf, session, body)
+     assert s == 200, (s, payload)
+     decoded = json.loads(payload)
+     assert decoded["code"] == "kill_switch_released", decoded
+     assert decoded["ok"] is True, decoded
+     assert not kill_file.exists(), kill_file
++
++
++def test_workspace_release_refuses_when_reviewed_freeze_was_replaced(home: Path) -> None:
++    from krellbot.application import live_gate
++
++    token = _bootstrap_token(home)
++    app = _build_app(home, bootstrap_token=token)
++    csrf, session = _bootstrap(app, token)
++    live_gate.engage_kill(home, reason="same reason", now=100)
++    reviewed = live_gate.freeze_state(home).generation
++    assert reviewed == 1
++    # A second writer replaces the freeze after the first tab's final read.
++    live_gate.release_kill(home)
++    live_gate.engage_kill(home, reason="same reason", now=101)
++    assert live_gate.freeze_state(home).generation == 3
++    kill_file = live_gate.kill_path(home)
++    generation_file = kill_file.with_name("entry-freeze.json")
++    unchanged = (kill_file.read_bytes(), generation_file.read_bytes())
++
++    for args, code in (
++        ({"reviewed_generation": reviewed}, "freeze_generation_changed"),
++        ({}, "freeze_generation_required"),
++        ({"reviewed_generation": True}, "freeze_generation_required"),
++    ):
++        command = {"schema_version": "1", "command": "operations.release_kill", "payload": args}
++        status, _headers, payload, _cookies = _post_command(app, csrf, session, command)
++        assert status == 200, payload
++        refusal = json.loads(payload)
++        assert refusal["code"] == code
++        assert refusal["ok"] is False
++        assert refusal["effect"] == "refused"
++        assert (kill_file.read_bytes(), generation_file.read_bytes()) == unchanged
++
++    release = {
++        "schema_version": "1",
++        "command": "operations.release_kill",
++        "payload": {"reviewed_generation": 3},
++    }
++    status, _headers, payload, _cookies = _post_command(app, csrf, session, release)
++    assert status == 200, payload
++    assert json.loads(payload)["ok"] is True
++    assert not kill_file.exists()
++    assert live_gate.freeze_state(home) == live_gate.FreezeState(4, False)
+
+
+ def test_operations_kill_empty_reason_is_bad_input(home: Path, monkeypatch) -> None:
+diff --git a/tests/test_m3_gui_session_recovery.py b/tests/test_m3_gui_session_recovery.py
+--- a/tests/test_m3_gui_session_recovery.py
++++ b/tests/test_m3_gui_session_recovery.py
+@@ -272,7 +272,11 @@
+     assert result["code"] == "kill_switch_engaged", result
+
+     # Clean up so the kill file does not leak into other assertions.
+-    release = {"schema_version": "1", "command": "operations.release_kill", "payload": {}}
++    release = {
++        "schema_version": "1",
++        "command": "operations.release_kill",
++        "payload": {"reviewed_generation": 1},
++    }
+     s, _h4, payload4, _c4 = _post_json(
+         app,
+         "/api/v1/commands",
+@@ -284,6 +288,7 @@
+         ],
+     )
+     assert s == 200, (s, payload4)
++    assert json.loads(payload4)["ok"] is True
+
+
+ # ---------------------------------------------------------------------------
+diff --git a/frontend/src/features/operations/FreezeReview.test.tsx b/frontend/src/features/operations/FreezeReview.test.tsx
+--- a/frontend/src/features/operations/FreezeReview.test.tsx
++++ b/frontend/src/features/operations/FreezeReview.test.tsx
+@@ -55,6 +55,7 @@
+ it("allows a release when the same freeze is still visible", async () => {
+   const client = await attemptRelease({ engaged: true, generation: 1 });
+   await waitFor(() => expect(client.releaseKill).toHaveBeenCalledTimes(1));
++  expect(client.releaseKill).toHaveBeenCalledWith(1);
+ });
+
+ it("withholds the old reason and release until the newer freeze has its own Operations view", async () => {
+diff --git a/frontend/src/features/operations/client.test.ts b/frontend/src/features/operations/client.test.ts
+--- a/frontend/src/features/operations/client.test.ts
++++ b/frontend/src/features/operations/client.test.ts
+@@ -98,6 +98,18 @@
+     const body = JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body)) as Record<string, unknown>;
+     expect(body.command).toBe("operations.release_kill");
+     expect(body.payload).toEqual({});
++  });
++
++  it("releaseKill sends the exact reviewed freeze generation", async () => {
++    const fetchMock = vi.fn().mockResolvedValue(
++      jsonResponse({ schema_version: "1", code: "freeze_generation_changed", ok: false }),
++    );
++    vi.stubGlobal("fetch", fetchMock);
++    const result = await createHttpClient().releaseKill(3);
++    const body = JSON.parse(String((fetchMock.mock.calls[0] as [string, RequestInit])[1].body)) as Record<string, unknown>;
++    expect(body.command).toBe("operations.release_kill");
++    expect(body.payload).toEqual({ reviewed_generation: 3 });
++    expect(result.code).toBe("freeze_generation_changed");
+   });
+
+   it("ackAlert posts alerts.ack with alert_id payload", async () => {

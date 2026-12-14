@@ -1,14 +1,14 @@
 # Rebase impact by owner decision
 
-Snapshot of 257 open PRs. The SHA-256 of the numbers, heads and bases is `2d3adfe87991533d3bb87d029667ea2e4e38f59c8797f069b2de0881cc7cb4cf`.
+Snapshot of 260 open PRs. The SHA-256 of the numbers, heads and bases is `1c892c4b96161543d838a82d56a3c89ebedac7d240ab27447ad05d96b1372226`.
 
-Each list excludes the edited PR itself. It follows current PR bases, earlier revisions and secondary Git
-parents. #933 includes copies of its exact regression on independent stacks. Use batch order for landing. Combine lists for simultaneous edits and recheck each
-new head once. Refresh before acting on a newer stack. [Options and reproduction](README.md).
+Counts exclude the anchor PR. Use the batch order to rebase and check each affected head once. These counts describe the snapshot before the reporting branch advances.
 
 ## 896
 
-A chosen: no change to #896, so **none of these branches needs a rebase for #896**. #1154 is a separate stacked draft. The 227 entries below are the historical impact of editing the root.
+A keeps the root unchanged. The separate instruction branch is #1154.
+
+Current head `ea8682af267875b9714c228b4846ae74bddaa636`. 230 downstream PRs.
 
 ```text
 #897 #903 #904 #907 #909 #910 #911 #912 #913 #914
@@ -33,12 +33,14 @@ A chosen: no change to #896, so **none of these branches needs a rebase for #896
 #1113 #1114 #1115 #1116 #1117 #1118 #1120 #1121 #1122 #1124
 #1125 #1126 #1127 #1128 #1129 #1130 #1131 #1132 #1133 #1134
 #1135 #1137 #1138 #1139 #1140 #1141 #1142 #1144 #1145 #1146
-#1147 #1148 #1149 #1150 #1151 #1152 #1153
+#1147 #1148 #1149 #1150 #1151 #1152 #1153 #1154 #1155 #1156
 ```
 
 ## 933
 
-B chosen and pushed at `905ccff4c2caeccf14325bd76870c0030701b63f`. This previous inventory includes 239 potentially affected PRs, including the six mirrors. #900, #903 and the six independent F-02a mirrors have updated heads. Batch 03/04 ancestry staging is in progress. Refresh lineage and skip an item only if the new test, parent relation, and scoped changes are already present.
+B was applied to the six equivalent branches and the 239 descendants.
+
+Current head `905ccff4c2caeccf14325bd76870c0030701b63f`. 241 downstream PRs.
 
 ```text
 #897 #900 #903 #906 #907 #910 #912 #914 #915 #916
@@ -64,12 +66,15 @@ B chosen and pushed at `905ccff4c2caeccf14325bd76870c0030701b63f`. This previous
 #1114 #1115 #1116 #1117 #1118 #1119 #1120 #1121 #1122 #1123
 #1124 #1125 #1126 #1127 #1128 #1129 #1130 #1131 #1132 #1133
 #1134 #1135 #1136 #1137 #1138 #1139 #1140 #1141 #1142 #1144
-#1145 #1146 #1147 #1148 #1149 #1150 #1151 #1152 #1153
+#1145 #1146 #1147 #1148 #1149 #1150 #1151 #1152 #1153 #1155
+#1156
 ```
 
 ## 900
 
-A chosen: no independent workflow change. This historical list of 91 is relevant if the #933 parent refresh changes #900.
+A retains the workflow proposal from the original PR.
+
+Current head `8811d19d14e6b1ea460128a8a750c4a6674e133f`. 91 downstream PRs.
 
 ```text
 #906 #927 #928 #948 #952 #962 #963 #974 #979 #982
@@ -86,7 +91,9 @@ A chosen: no independent workflow change. This historical list of 91 is relevant
 
 ## 903
 
-A chosen: no independent template change. This historical list of five is relevant if the #933 secondary-parent refresh changes #903.
+A retains the original PR template.
+
+Current head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`. 5 downstream PRs.
 
 ```text
 #1040 #1054 #1087 #1118 #1122
@@ -94,12 +101,10 @@ A chosen: no independent template change. This historical list of five is releva
 
 ## 1075
 
-Five downstream PRs in the verified GitHub base chain for this proposal:
+A remains the working default. B would require a fresh authorization and rebase.
 
-- [#1079](https://github.com/d4rkpr10r-Labs/krellbot/pull/1079) `688ab72719477fa5a3e38239744c96593d8da74f`
-- [#1082](https://github.com/d4rkpr10r-Labs/krellbot/pull/1082) `f75ae319a912aa8b77b20aa514a2b0b0be0e3d4b`
-- [#1085](https://github.com/d4rkpr10r-Labs/krellbot/pull/1085) `cf23d59f350e658093f5cf002d408e58514fb9eb`
-- [#1091](https://github.com/d4rkpr10r-Labs/krellbot/pull/1091) `f348c41d7354b264bb664502d135ed57d3d3b7c7`
-- [#1134](https://github.com/d4rkpr10r-Labs/krellbot/pull/1134) `afd2cc54ee0d76bb5f1c3d2d392c8fb651667a68`
+Current head `497dc94898e9e2f6ce643ffe1cf5a50435d1e8b4`. 5 downstream PRs.
 
-Recompute secondary-parent and copy dependencies before applying a changed head.
+```text
+#1079 #1082 #1085 #1091 #1134
+```

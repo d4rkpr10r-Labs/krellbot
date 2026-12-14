@@ -7,7 +7,7 @@ from graphlib import CycleError, TopologicalSorter
 from pathlib import Path
 
 from scripts.n1_owner_review import git, inventory, pause_copies
-from scripts.n1_waves import N1, REPO, backlog
+from scripts.n1_waves import N1, REPO, backlog, item_for_branch
 
 OUTPUT = N1 / "reviews"
 # The private files prepared on C-11b cross a process boundary. They
@@ -24,20 +24,21 @@ MILESTONES = {
     1014: "Joe runs the matched trials with real participants.",
     1015: "Joe chooses provider access and redistribution terms.",
     1075: (
-        "Decide on [#1075](../measurements/review-rehearsal.md#freeze-review) whether to authorize "
+        "Decide on [#1075](../decisions/1075.md) whether to authorize "
         "the shared command to compare the reviewed generation under the freeze lock."
     ),
     1119: "Joe designates the benchmark machine.",
+    1154: "Joe reviews the separate AGENTS.md clarification.",
     1120: "Joe chooses offline, private measurement or cleared aggregates.",
     1121: "Joe verifies consent and retains the private scoring records.",
 }
 
 
 def code(row):
-    match = re.fullmatch(r"n1/([A-Z]-\d\d[a-z]?)-[a-z0-9-]+", row["headRefName"])
-    if not match:
+    item = item_for_branch(row["headRefName"])
+    if not item:
         raise ValueError("Invalid review branch")
-    return match[1]
+    return item
 
 
 def dependency_map(rows, parents, requires, landed=(), pause_copies=()):
@@ -111,7 +112,7 @@ def batches(deps):
     while len(done) < len(deps):
         ready = sorted(
             (n for n, parents in deps.items() if n not in done and parents <= done),
-            key=lambda n: (n != 896, n != 933, -depth[n], n),
+            key=lambda n: (n != 896, n != 933, n != 1154, -depth[n], n),
         )[:10]
         order.append(ready)
         done.update(ready)
@@ -132,7 +133,7 @@ def owner_paths(paths, rules):
     return any(p == item or (item.endswith("/") and p.startswith(item)) for item in patterns for p in paths)
 
 
-def digest(index, group, cards, owners=()):
+def digest(index, group, cards, owners=(), heads=None):
     if not 1 <= len(group) <= 10 or len(set(group)) != len(group):
         raise ValueError("Expected one to ten distinct PRs")
     decisions = [f"[Choose scope on #{n}](../decisions/README.md#{CHOICES[n]})." for n in group if n in CHOICES]
@@ -149,6 +150,9 @@ def digest(index, group, cards, owners=()):
         "| PR | Change | Review risk | Test evidence |",
         "| --- | --- | --- | --- |",
     ]
+    if heads:
+        lines[-2] += " Current head |"
+        lines[-1] += " --- |"
     for n in group:
         fields = cards.get(n)
         if (
@@ -162,7 +166,8 @@ def digest(index, group, cards, owners=()):
             raise ValueError(f"Missing, unsafe or oversized review note for #{n}")
         change, risk, proof = fields
         link = f"{REPO}/pull/{n}"
-        lines.append(f"| [#{n}]({link}) | {change} | {risk} | {proof} · [CI]({link}/checks) |")
+        head = f" `{heads[n][0]}` |" if heads else ""
+        lines.append(f"| [#{n}]({link}) | {change} | {risk} | {proof} · [CI]({link}/checks) |{head}")
     lines.extend(
         [
             "",
@@ -175,7 +180,7 @@ def digest(index, group, cards, owners=()):
     return "\n".join(lines) + "\n"
 
 
-def review_pages(deps, cards, owners=()):
+def review_pages(deps, cards, owners=(), heads=None):
     order = batches(deps)
     rank = {n: i for i, group in enumerate(order, 1) for n in group}
     pages = {}
@@ -202,7 +207,7 @@ def review_pages(deps, cards, owners=()):
         "| --- | --- | --- |",
     ]
     for i, group in enumerate(order, 1):
-        pages[f"{i:02}.md"] = digest(i, group, cards, owners)
+        pages[f"{i:02}.md"] = digest(i, group, cards, owners, heads)
         prior = sorted({rank[parent] for n in group for parent in deps[n]})
         ids = ", ".join(f"#{n}" for n in group)
         need = ", ".join(f"{j:02}" for j in prior) or "None"
@@ -246,7 +251,7 @@ def build(rows, notes):
         paths = git("diff", "--no-renames", "--name-only", before, sha).splitlines()
         if owner_paths(paths, rules):
             owners.add(n)
-    return review_pages(deps, cards, owners)
+    return review_pages(deps, cards, owners, heads)
 
 
 if __name__ == "__main__":

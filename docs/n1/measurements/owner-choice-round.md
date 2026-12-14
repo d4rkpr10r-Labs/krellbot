@@ -1,0 +1,42 @@
+# Owner-choice implementation and checks
+
+The [decision packet](../decisions/README.md) records the four choices and
+the corresponding PR heads. The [batch pages](../reviews/README.md) report
+prior evidence and link to current checks. They grant no merge authority.
+
+| PR | Work |
+| --- | --- |
+| [#1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154) | Separate AGENTS.md scope clarification based directly on #896 |
+| [#1155](https://github.com/d4rkpr10r-Labs/krellbot/pull/1155) | Bind study cases, assignments and grading keys before timing |
+| [#1156](https://github.com/d4rkpr10r-Labs/krellbot/pull/1156) | Keep previous grades out of participant prompts |
+
+Both first-paint conditions reproduced stale labels against the original
+GuidedWatch. The corrected GuidedRun passed 116 tests in nine files.
+The rebased tree inspection covered 240 existing PRs including #933.
+Across those PRs, the GuidedWatch rebase changed only the inverse test's
+file. The D-10 runbook and this reporting branch add separate edits.
+
+The [instruction PR's frontend job](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49300951132/job/151692793302)
+hit the existing disabled Pause assertion. The same instruction diff with
+the #933 correction passed all 16 tests in a local preview. Refresh the
+instruction base after the correction lands and rerun its checks.
+
+The [two reporting test jobs](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122/checks)
+on 3e274a17 found mismatched historical comparison links. The decision
+packet now links both the original option diffs and the current PR diffs.
+The [#923 release-build job](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49303512063/job/151701776572)
+failed with an HTTPS timeout during GitHub's latest-release lookup.
+
+[D-10 at its rebased head](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120)
+passed 80 offline checks and retained the scope of the provider decision.
+The mocked 30-pass rehearsal preserved REST on three ties. Polymarket
+streaming was faster in the synthetic fixture. The local recording
+retains its unknown and unobserved values.
+
+A synthetic moderator drill regenerated the 30 comprehension and 60
+competitive scoresheet rows, refused unreviewed answer keys, opened six
+verified native histories and refused an edited result before creating
+an output folder. The synthetic drills did not use any study participants.
+
+[Bench and dry-run evidence](owner-choice-workstation-bench.md) ·
+[Repo runner package](../fixed-runner/README.md)

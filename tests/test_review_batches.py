@@ -168,3 +168,15 @@ def test_shared_freeze_writer_decision_stays_with_the_commitment_review():
     assert "No separate owner decision" not in page
     assert "#1075" in page and "freeze lock" in page and "shared" in page
     assert "approved" not in page.lower()
+
+
+def test_owner_instruction_supplement_routes_after_root_and_shows_head():
+    root = row(896, "F-01")
+    followup = row(1154, "F-01b", root["headRefName"])
+    followup["headRefName"] = "n1/F-01-extent-followup"
+    parents = {root["headRefOid"]: [], followup["headRefOid"]: [root["headRefOid"]]}
+    deps = dependency_map([root, followup], parents, {"F-01": ()})
+    assert batches(deps) == [[896], [1154]]
+    cards = {n: ["Change", "Risk", "Evidence"] for n in deps}
+    page = digest(2, [1154], cards, heads={1154: (followup["headRefOid"], 896)})
+    assert "Current head" in page and followup["headRefOid"] in page
