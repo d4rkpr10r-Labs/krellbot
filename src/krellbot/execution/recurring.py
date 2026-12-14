@@ -1,0 +1,87 @@
+"""A scheduled buy uses a closed bar's original slot. Never backfill missed exposure."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from decimal import Decimal
+
+from krellbot.data.candles import TF_MS
+
+
+@dataclass
+class Installment:
+    arm_id: str
+    pair: str
+    owned: Decimal
+    anchor: int
+    bar_ts: int
+    step_ms: int
+    missed: int
+    cap: Decimal
+    allocated: Decimal
+    budget: Decimal
+    reason: str
+    coid: str = ""
+    debit: Decimal = Decimal(0)
+
+    @property
+    def ready(self) -> bool:
+        return self.reason == "due"
+
+    def finish(self, refusal: str | None) -> dict:
+        if self.ready:
+            self.reason = refusal or "not_filled"
+        outcome = {"filled": "filled", "not_due": "waiting"}.get(self.reason, "skipped")
+        return {
+            "version": 1,
+            "arm_id": self.arm_id,
+            "anchor_ms": self.anchor,
+            "bar_ms": self.bar_ts,
+            "period_ms": self.step_ms,
+            "missed_slots": self.missed,
+            "outcome": outcome,
+            "reason": self.reason,
+            "budget": format(self.budget, "f"),
+            "cap": format(self.cap, "f"),
+            "allocated": format(self.allocated, "f"),
+            "debit": format(self.debit, "f"),
+        }
+
+
+def previous_installment(wallet: dict, records: list[dict], arm_id: str) -> dict:
+    """The wallet owns committed spending. The journal advances the clock on skipped slots."""
+    previous = dict(wallet.get(arm_id, {}))
+    for tick in reversed(records):
+        detail = tick.get("detail")
+        if tick.get("kind") != "tick" or not isinstance(detail, dict) or detail.get("mode") != "paper":
+            continue
+        slot = detail.get("installment")
+        if not isinstance(slot, dict) or slot.get("arm_id") != arm_id:
+            continue
+        if slot["bar_ms"] > previous.get("bar_ms", -1):
+            previous.setdefault("anchor_ms", slot["anchor_ms"])
+            previous["bar_ms"] = slot["bar_ms"]
+        break
+    return previous
+
+
+def installment(armed, pack: dict, prior: dict, *, bar_ts: int, owned: Decimal, blocked: str | None) -> Installment:
+    schedule = pack["execution"]["budget_schedule"]
+    period = schedule["every_bars"] * TF_MS[pack["timeframe"]]
+    anchor = prior.get("anchor_ms", bar_ts)
+    last = prior.get("bar_ms", anchor - period)
+    missed = max(0, (bar_ts - 1 - anchor) // period - (last - anchor) // period)
+    cap = min(Decimal(schedule["cap_quote"]), Decimal(armed.starting_cash or 0) * armed.cap / 100)
+    allocated = Decimal(prior.get("allocated", "0"))
+    budget = min(Decimal(schedule["installment_quote"]), max(Decimal(0), cap - allocated))
+    if bar_ts <= last:
+        reason = "already_processed"
+    elif (bar_ts - anchor) % period:
+        reason = "not_due"
+    elif blocked:
+        reason = blocked
+    elif budget == 0:
+        reason = "cap_reached"
+    else:
+        reason = "due"
+    return Installment(armed.arm_id, armed.pair, owned, anchor, bar_ts, period, missed, cap, allocated, budget, reason)

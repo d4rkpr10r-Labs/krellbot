@@ -75,9 +75,11 @@ from krellbot.application import live_gate
 from krellbot.data.instruments import InstrumentMetadataError
 from krellbot.domain import trace as kb_trace
 from krellbot.execution import obligations as kb_obligations
+from krellbot.execution.recurring import Installment, installment, previous_installment
 from krellbot.pack import evaluate as kb_evaluate
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle as Candle
+from krellbot.pack.spot_plan import recurring_plan, signal_rules
 from krellbot.run.reconcile import (
     OwnershipIdentity,
     asserted_stop_coids,
@@ -238,7 +240,10 @@ def arm_pack(
     if kb_pack_lint.is_legacy(pack_data):
         print("legacy: not runnable", flush=True)
         return 2
-    errors = kb_pack_lint.check(pack_data)
+    if mode == "paper" and recurring_plan(pack_data):
+        errors = kb_pack_lint.check_document(pack_data)
+    else:
+        errors = kb_pack_lint.check(pack_data)
     if errors:
         for err in errors:
             print(f"{err['field']}: {err['message']}", flush=True)
@@ -530,6 +535,7 @@ def _dispatch_place(
     venue_obj: Any,
     identity: dict | None = None,
     track: bool = False,
+    scheduled: Installment | None = None,
 ) -> tuple[str, OrderRef | None]:
     """Commit-before-send dispatch for every ``place_*`` call.
 
@@ -546,6 +552,8 @@ def _dispatch_place(
     about what executed. It is then an obligation until ``order_outcome`` (or
     the operator) settles it, wherever the process stops after the send.
     """
+    if scheduled is not None and mode != "paper":
+        raise ModeError("scheduled orders are paper-only")
     captured: list[OrderRef | None] = [None]
     store = OperationalStore(home / "ops.sqlite")
 
@@ -554,12 +562,15 @@ def _dispatch_place(
             audit_needs_reconcile(store, coid=c)
         payload = json.loads(b)
         kind = str(payload.get("kind", ""))
+        if scheduled is not None:
+            scheduled.coid = c
         if kind == "entry":
             captured[0] = venue_obj.place_entry_with_stop(
                 c,
                 Decimal(str(payload["qty"])),
                 Decimal(str(payload["stop"])),
                 pair=str(payload["pair"]),
+                **({"order": scheduled} if scheduled is not None else {}),
             )
         elif kind == "exit":
             captured[0] = venue_obj.place_exit(c, Decimal(str(payload["qty"])), pair=str(payload["pair"]))
@@ -796,6 +807,9 @@ def tick(
 
         for arm_order_index, armed in enumerate(armed_for_venue):
             pack = armed_pack_dict(home, armed)
+            schedule = None
+            if armed.mode == "paper" and recurring_plan(pack) and not kb_pack_lint.check_document(pack):
+                schedule, pack = pack, signal_rules(pack)
             blocked = license_gate.blocks_entries(armed.requires_license)
             if blocked and not warned:
                 print("License lapsed or unreachable: entries off, exits on", flush=True)
@@ -1234,6 +1248,32 @@ def tick(
                 rules = venue_obj.rules(armed.pair)
             except InstrumentMetadataError as exc:
                 metadata_refusal = exc.code
+            order = None
+            if schedule is not None and latest is not None:
+                if not armed.arm_id:
+                    raise ValueError("A recurring plan requires a persisted arm identity")
+                order = installment(
+                    armed,
+                    schedule,
+                    previous_installment(snap.installments, kb_journal.read_records_lenient(home), armed.arm_id),
+                    bar_ts=bar_ts,
+                    owned=owned,
+                    blocked=(
+                        "frozen"
+                        if kill_engaged
+                        else "paused"
+                        if entries_suppressed
+                        else "license"
+                        if blocked
+                        else "reconciliation"
+                        if reconcile_blocked or ambiguous or exits_held
+                        else "protection"
+                        if ensure_stop_failed or repair_exited or stop_fill_qty > 0
+                        else target.reason
+                        if not target.long
+                        else metadata_refusal or loss_refusal
+                    ),
+                )
             entry_ready = (
                 not blocked
                 and not entries_suppressed
@@ -1241,14 +1281,13 @@ def tick(
                 and not ambiguous
                 and not repair_exited
                 and target.long
-                and owned == Decimal(0)
+                and (order.ready if order is not None else owned == Decimal(0))
                 and target.stop_price is not None
                 and rules is not None
             )
             if entry_ready and loss_refusal is not None:
                 # Recorded only for an entry that would otherwise be placed.
-                # Nothing below is sent for it: an entry needs owned == 0, and
-                # the exit and raise-stop branches need owned > 0.
+                # A hold blocks entries only. Scheduled buys can add to holdings.
                 pack_intent_refused.setdefault(armed.pack_id, loss_refusal)
                 print(f"entries held: {loss_refusal}", flush=True)
             if entry_ready and loss_refusal is None:
@@ -1271,6 +1310,13 @@ def tick(
                     else:
                         cash = _cash_for(venue_obj, armed.pair)
                         cash_for_cap = cash * armed.cap / Decimal(100)
+                    if order is not None:
+                        cash_for_cap = order.budget
+                        if cash < order.budget:
+                            order.reason = "insufficient_cash"
+                            cash_for_cap = Decimal(0)
+                        elif cash_for_cap < rules.costmin:
+                            order.reason = "minimum_not_met"
                     if cash_for_cap >= rules.costmin and close_price > 0:
                         qty = _fundable_entry_qty(
                             cash_for_cap,
@@ -1298,6 +1344,7 @@ def tick(
                                     coid=entry_coid_for_signal,
                                     body=entry_body,
                                     venue_obj=venue_obj,
+                                    scheduled=order,
                                 )
                                 if entry_state == "sent":
                                     ref_filled = getattr(entry_ref, "filled_qty", None)
@@ -1326,6 +1373,8 @@ def tick(
                                         else:
                                             entry_qty = qty
                                             owned = qty
+                                        if order is not None:
+                                            owned += order.owned
                                     fill_context[entry_coid_for_signal] = {
                                         "pack_id": armed.pack_id,
                                         "pack_version": armed.pack_version,
@@ -1558,6 +1607,9 @@ def tick(
                     except (RuntimeError, ValueError):
                         pass
 
+            if order is not None:
+                refusal = pack_intent_refused.get(armed.pack_id) or entry_skipped.get(ENTRY_SKIPPED_KEY)
+                trace_extra["installment"] = order.finish(refusal)
             armed.owned_qty = owned
             _record_tick(
                 journal,

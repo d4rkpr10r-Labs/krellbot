@@ -50,6 +50,29 @@ after the exit or the stop leaves it flat. The built-in pack's exit
 "mode": { "kind": "dca" }
 ```
 
+### Recurring paper buys in 1.1
+
+To buy more than once while holding, edit a spot pack in **Technical JSON**.
+Set numeric `schema_version` to `1.1` and add the following top-level field.
+
+```json
+"execution": {
+  "entries": [{"order_type": "market", "time_in_force": "ioc", "weight_bps": 10000}],
+  "budget_schedule": {"every_bars": 2, "installment_quote": "25", "cap_quote": "60"}
+}
+```
+
+Save and validate, then open in Run. A closed bar sets the schedule when
+first observed. With an eligible entry every two bars, this example allocates
+25, 25 and 10 quote units. The original account cap can reduce this total.
+The wallet charges the actual fill plus fees, keeping rounding dust in cash.
+Each buy adds to one protected position. A lower price cannot lower its stop.
+
+See **Operations → Journal** for each installment or skip. Missed intervals,
+paused or frozen entries, insufficient cash, minimums and false signals
+never queue delayed buys. The next tick records how many scheduled slots
+were missed. A restart keeps the budget. A new arm starts a new schedule.
+
 ### Grid (`kind: "grid"`)
 
 Requires `mode.levels` (integer 2–50): how many long-only grid steps the pack
