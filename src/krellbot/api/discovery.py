@@ -19,8 +19,11 @@ def _failure(code):
 
 
 def register(app):
+    from krellbot.api import wallets
     from krellbot.api.app import _gate_get, _gate_state_change
     from krellbot.api.predictions import _payload
+
+    wallets.register(app)
 
     @app.get(_PATH)
     def read(request: Request):
