@@ -21,7 +21,7 @@
 
 ## Pull requests
 
-260 PRs opened · 0 merged · 257 in review · 3 drafts.
+260 PRs opened · 0 merged · 259 in review · 1 draft.
 
 107 in flight across 107 plan items. Landing alone does not establish acceptance.
 
@@ -287,8 +287,8 @@
 | P-04c | [#1152](https://github.com/d4rkpr10r-Labs/krellbot/pull/1152) | In review |
 | V-05b | [#1153](https://github.com/d4rkpr10r-Labs/krellbot/pull/1153) | In review |
 | F-01b | [#1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154) | Draft |
-| C-11e | [#1155](https://github.com/d4rkpr10r-Labs/krellbot/pull/1155) | Draft |
-| C-11f | [#1156](https://github.com/d4rkpr10r-Labs/krellbot/pull/1156) | Draft |
+| C-11e | [#1155](https://github.com/d4rkpr10r-Labs/krellbot/pull/1155) | In review |
+| C-11f | [#1156](https://github.com/d4rkpr10r-Labs/krellbot/pull/1156) | In review |
 
 ## Appendix A
 
@@ -609,6 +609,7 @@ No entries awaiting Joe.
 - Both GuidedWatch directions passed along with 116 GuidedRun tests on the same tree as #933. The AGENTS.md-only #1154 hit the existing disabled Pause assertion in [CI](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49300951132/job/151692793302). With #933's fix in the local preview, all 16 focused tests passed. Keep #1154 draft pending the corrected base and a new check.
 - The [shared benchmark results](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04d-review-batches/docs/n1/measurements/owner-choice-workstation-bench.md) preserve the 1,336 ms p95 navigation miss. Both X-07 modes matched reference digests for 4,096 trials. The [package](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04d-review-batches/docs/n1/fixed-runner/README.md) rebuilds from Git.
 - #1120 passed the 80 offline checks at its new head. [The bounded collection runbook](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/D-10a-recorded-trial/docs/book-age-trial.md#collect-the-bounded-sample-after-joe-chooses-b-or-c) completed a 30-pass synthetic rehearsal. Provider access remains pending.
+- The [study preflight](https://github.com/d4rkpr10r-Labs/krellbot/pull/1155) passed 107 guarded tests on its rebased parent. Both study PRs passed hosted CI. The [synthetic counterpart input preflight](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04d-review-batches/docs/n1/measurements/homerun-input.md) records the native history and fee checks still needed before collecting participant results.
 - The [study preflight](https://github.com/d4rkpr10r-Labs/krellbot/pull/1155) passed 107 guarded tests on its rebased parent. Study timing and grading still require the two human cohorts.
 - #931 carries the first-frame highlight fix. The original failing scenario and related tests passed 66 checks. Forty descendants were rebased. The same repair passed 66 focused tests on #928 and reached its four dependent PRs. The original combined Appendix E selection passed 335 Python and seven Chromium cases. [Receipts](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04d-review-batches/docs/n1/measurements/owner-choice-round.md#first-frame-highlight-correction).
 - #931 carries the first-frame highlight fix. The original failing scenario and related tests passed 66 checks. Forty descendants were rebased. The original combined Appendix E selection passed 335 Python and seven Chromium cases. [Receipts](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04d-review-batches/docs/n1/measurements/owner-choice-round.md#first-frame-highlight-correction).

@@ -160,3 +160,8 @@ existing store scope. The retained-reference probe and 150 focused tests
 passed. The no-WAL assertion, all 76 original assertions, deadlines and
 byte comparisons remain in place. No installer or runtime source was
 part of the fix.
+
+[Verified synthetic Homerun input staging](homerun-input.md) prepares two
+public book histories locally and documents the remaining native fee,
+currency and history checks across all three peers. Both study PRs
+passed hosted CI and moved to ready for review.
