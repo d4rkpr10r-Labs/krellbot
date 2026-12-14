@@ -1,4 +1,6 @@
 import {
+  memo,
+  useCallback,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -2751,7 +2753,7 @@ function SelectedBarDetail({
 }: SelectedBarDetailProps): JSX.Element {
   const legs = decision.legs;
   return (
-    <div className="kbot-research__bar-detail" data-testid="research-bar-detail">
+    <div className="kbot-research__bar-detail" data-testid="research-bar-detail" data-bar-ts={bar.bar_ts}>
       <p className="kbot-research__bar-detail-title">Selected bar detail</p>
       <p
         className="kbot-research__bar-close"
@@ -3515,6 +3517,37 @@ type TraceListProps = {
   onSelectBar: (barTs: string) => void;
 };
 
+type TraceRowProps = {
+  label: string;
+  index: number;
+  active: boolean;
+  height: number;
+  register: (index: number, node: HTMLButtonElement | null) => void;
+  navigate: (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => void;
+  select: (stamp: string) => void;
+};
+
+// A selection changes at most two rows. Keep the mounted focus targets
+// registered while the selection changes or a pending fill read settles.
+const TraceRow = memo(function TraceRow({
+  label, index, active, height, register, navigate, select,
+}: TraceRowProps) {
+  const attach = useCallback((node: HTMLButtonElement | null) => register(index, node), [index, register]);
+  return (
+    <button
+      type="button"
+      className={"kbot-research__trace-button" + (active ? " kbot-research__trace-button--active" : "")}
+      aria-pressed={active}
+      ref={attach}
+      onKeyDown={event => navigate(event, index)}
+      onClick={() => select(label)}
+      style={{ height }}
+    >
+      {label}
+    </button>
+  );
+});
+
 /**
  * Windowed trace list: a fixed-height scroll container with a tall
  * spacer behind a small slice of visible rows. The scroll handler
@@ -3540,7 +3573,8 @@ function TraceList({
     if (scrollRef.current) scrollRef.current.scrollTop = scrollTop;
   }, [rowHeight, viewportHeight]);
 
-  useEffect(() => {
+  // Measure and observe before the first paint, including narrow touch layouts.
+  useLayoutEffect(() => {
     const node = scrollRef.current;
     if (!node) {
       return;
@@ -3585,15 +3619,15 @@ function TraceList({
     startIndex + visibleCount + TRACE_OVERSCAN_ROWS * 2,
   );
   const slice = useMemo(
-    () => trace.slice(startIndex, endIndex),
+    () => trace.slice(startIndex, endIndex).map((bar, offset) => readBarTs(bar, startIndex + offset)),
     [trace, startIndex, endIndex],
   );
 
   // The DOM scrolls at full precision. Move the rendered window only
   // when the viewport reaches the edge of its existing overscan.
-  const followScroll = (top: number): void => {
+  const followScroll = useCallback((top: number): void => {
     setScrollTop(anchor => Math.abs(top - anchor) >= rowHeight * TRACE_OVERSCAN_ROWS ? top : anchor);
-  };
+  }, [rowHeight]);
 
   const handleScroll = (event: React.UIEvent<HTMLDivElement>): void => {
     followScroll(event.currentTarget.scrollTop);
@@ -3609,7 +3643,12 @@ function TraceList({
     }
   });
 
-  const handleRowKeyDown = (
+  const register = useCallback((index: number, node: HTMLButtonElement | null) => {
+    if (node) rowRefs.current.set(index, node);
+    else rowRefs.current.delete(index);
+  }, []);
+
+  const handleRowKeyDown = useCallback((
     event: React.KeyboardEvent<HTMLButtonElement>,
     index: number,
   ): void => {
@@ -3649,7 +3688,7 @@ function TraceList({
       row.focus({ preventScroll: true });
       pendingFocus.current = null;
     }
-  };
+  }, [total, viewportHeight, rowHeight, followScroll]);
 
   const totalHeight = total * rowHeight;
 
@@ -3688,33 +3727,20 @@ function TraceList({
             right: 0,
           }}
         >
-          {slice.map((bar, offset) => {
+          {slice.map((label, offset) => {
             const index = startIndex + offset;
-            const label = readBarTs(bar, index);
             const active = label === selectedBarTs;
             return (
-              <button
+              <TraceRow
                 key={`bar-${label}-${index}`}
-                type="button"
-                className={
-                  "kbot-research__trace-button" +
-                  (active ? " kbot-research__trace-button--active" : "")
-                }
-                aria-pressed={active}
-                ref={(node) => {
-                  if (node) rowRefs.current.set(index, node);
-                  else rowRefs.current.delete(index);
-                }}
-                onKeyDown={(event) => handleRowKeyDown(event, index)}
-                onClick={() => onSelectBar(label)}
-                /* Inline height stays the geometry source of truth; it must
-                   equal rowHeight and the CSS row rule. */
-                style={{
-                  height: rowHeight,
-                }}
-              >
-                {label}
-              </button>
+                label={label}
+                index={index}
+                active={active}
+                height={rowHeight}
+                register={register}
+                navigate={handleRowKeyDown}
+                select={onSelectBar}
+              />
             );
           })}
         </div>
