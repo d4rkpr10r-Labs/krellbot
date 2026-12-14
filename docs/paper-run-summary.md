@@ -77,3 +77,10 @@ two spending caps in a single schedule leave the amount unknown. Use
 finite numbers and remove the extra field. The preview and CSV export
 become available again when the document is readable. Review the corrected
 terms before saving and validating a new revision.
+
+In **Strategies**, **Import pack file** opens a readable document as a
+new draft. The form and the next Save use the same checked fields from
+the current draft. A file the editor cannot read leaves your existing
+draft in place. If a previous Save finishes after the new file opens,
+its result belongs to the earlier draft. Check the new draft’s label,
+then save and validate it before starting a paper run.
