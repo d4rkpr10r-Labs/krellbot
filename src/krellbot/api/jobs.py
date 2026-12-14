@@ -3332,10 +3332,10 @@ class JobManager:
                     internal.member_runs = copy.deepcopy(runs)
             saved["last"] = self._persist_sweep(job_id, sweep.ledger, sweep.results)
 
-        def not_reached(trial: SweepTrial) -> dict:
-            # A trial the sweep never started keeps the inputs the sweep resolved for it.
+        def not_reached(trial: SweepTrial, state: str = JOB_STATE_CANCELLED) -> dict:
+            # An unscored trial keeps the inputs the sweep resolved for it.
             return build_run_record(
-                state=JOB_STATE_CANCELLED,
+                state=state,
                 request=base_payload,
                 identity=self._trial_identity(base_identity, trial),
                 receipt=None,
@@ -3346,20 +3346,74 @@ class JobManager:
             if control is not None:
                 control.report(done, total, SWEEP_PROGRESS_UNIT)
 
-        started = _sweep_clock()
-        sweep = execute(
-            trials,
-            ledger=ledger,
-            results=results,
-            run_trial=lambda trial: self._run_sweep_trial(
+        def serial_trial(trial: SweepTrial) -> TrialOutcome:
+            return self._run_sweep_trial(
                 trial, base_request, base_identity, base_payload, sweep_digest, service, control, reached, scored
-            ),
-            not_reached=not_reached,
-            stop_requested=control.cancel_requested if control is not None else None,
-            deadline_passed=lambda: _sweep_clock() - started >= SWEEP_WALL_TIME_LIMIT_S,
-            report=report,
-            on_trial=record,
-        )
+            )
+
+        def deadline_passed() -> bool:
+            return _sweep_clock() - started >= SWEEP_WALL_TIME_LIMIT_S
+
+        started = _sweep_clock()
+        cancelled = control.cancel_requested if control is not None else None
+        run_trial = serial_trial
+        with ExitStack() as resources:
+            width = min(len(trials), self._limit)
+            # Adaptive proposals depend on earlier scores. Declarations need the
+            # ordinary holdout writer. Existing locks are checked by each reader.
+            if (
+                width > 1
+                and not optimizer
+                and base_request.holdout_from_ms is None
+                and base_request.holdout_to_ms is None
+            ):
+                from functools import partial
+
+                from krellbot.api import trial_workers
+
+                consume = trial_workers.ordered(
+                    trial_workers.open_pool(resources, width),
+                    width,
+                    trials,
+                    partial(
+                        trial_workers.score_with_windows,
+                        home=self._home,
+                        request=base_request,
+                        identity=base_identity,
+                        payload=base_payload,
+                        digest=sweep_digest,
+                    ),
+                    cancelled or (lambda: False),
+                    deadline_passed,
+                    lambda trial: (
+                        TrialOutcome(state=TRIAL_CANCELLED, code=CODE_TRIAL_CANCELLED, run=not_reached(trial)),
+                        {},
+                    ),
+                )
+
+                def ordered_trial(trial: SweepTrial) -> TrialOutcome:
+                    try:
+                        outcome, windows = consume(trial)
+                    except Exception:  # noqa: BLE001 — a lost result cannot prove the lock was untouched
+                        scored[trial.trial_id] = None
+                        return TrialOutcome(
+                            state=TRIAL_FAILED, code=CODE_TRIAL_FAILED, run=not_reached(trial, JOB_STATE_FAILED)
+                        )
+                    scored.update(windows)
+                    return outcome
+
+                run_trial = ordered_trial
+            sweep = execute(
+                trials,
+                ledger=ledger,
+                results=results,
+                run_trial=run_trial,
+                not_reached=not_reached,
+                stop_requested=cancelled,
+                deadline_passed=deadline_passed,
+                report=report,
+                on_trial=record,
+            )
         coverage = results.get("coverage")
         stopped: dict = {} if not isinstance(coverage, dict) else {"coverage": coverage}
         if sweep.stopped is not None:

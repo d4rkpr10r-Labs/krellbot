@@ -2,7 +2,7 @@
 
 import multiprocessing
 import sys
-from concurrent.futures import ProcessPoolExecutor, ThreadPoolExecutor
+from concurrent.futures import Future, ProcessPoolExecutor, ThreadPoolExecutor
 
 
 def open_pool(stack, workers: int):
@@ -16,14 +16,21 @@ def open_pool(stack, workers: int):
     )
 
 
-def score(trial, *, home, request, identity, payload, digest):
-    """The ordinary trial scorer without the parent manager or a holdout writer."""
+def score(trial, **context):
+    """Walk-forward already checks the entire in-sample window of each fold."""
+    return score_with_windows(trial, **context)[0]
+
+
+def score_with_windows(trial, *, home, request, identity, payload, digest):
+    """No manager or holdout writer. Preserve unknown windows even on a failed trial."""
     from krellbot.api.jobs import JobManager
     from krellbot.application.research import ResearchService
 
-    return JobManager._score_trial(
-        trial, request, identity, payload, digest, ResearchService(home=home), None, {}, {}, None
+    windows = {}
+    outcome = JobManager._score_trial(
+        trial, request, identity, payload, digest, ResearchService(home=home), None, {}, windows, None
     )
+    return outcome, windows
 
 
 def ordered(pool, width, trials, evaluate, cancelled, expired, discard):
@@ -37,11 +44,24 @@ def ordered(pool, width, trials, evaluate, cancelled, expired, discard):
             # run_sweep already admitted the current trial before its deadline.
             if cancelled() or (next_index > trial.index and expired()):
                 break
-            pending[next_index] = pool.submit(evaluate, trials[next_index])
+            try:
+                pending[next_index] = pool.submit(evaluate, trials[next_index])
+            except Exception as error:  # noqa: BLE001 — deliver a failed submission at its own index
+                # An unavailable slot must not erase a previous score or retry this trial.
+                failed = Future()
+                failed.set_exception(error)
+                pending[next_index] = failed
             next_index += 1
         if trial.index not in pending or cancelled():
             return discard(trial)
-        outcome = pending.pop(trial.index).result()
+        try:
+            outcome = pending.pop(trial.index).result()
+        except Exception:
+            # A cancellation during the final wait also stops a failed future.
+            # Otherwise the parent could complete selection after the cancel.
+            if cancelled():
+                return discard(trial)
+            raise
         return discard(trial) if cancelled() else outcome
 
     return consume

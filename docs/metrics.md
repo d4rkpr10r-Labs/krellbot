@@ -317,15 +317,19 @@ performance (`src/krellbot/application/research_sweep.py`).
   Every trial scores the dataset bytes the sweep read when it started; one
   that read other bytes keeps no result (`dataset_changed`).
 - **Caps.** At most 64 trials (the pack format's 64-variant cap), refused
-  with `sweep_too_large` before any job exists. Trials run one at a time
-  inside the one job, so the job queue's limits are unchanged. A sweep may
-  start trials for 15 minutes of wall time: the limit is checked before
-  each trial, and a trial already running finishes, because a backtest is
-  never cut short. The holdout run follows a sweep that ran every trial,
-  so a sweep can overrun the limit by one trial plus its holdout run. A
-  sweep that reaches the limit records the trials it did not reach as
-  cancelled (`sweep_time_limit`), chooses no best trial and scores no
-  holdout.
+  with `sweep_too_large` before any job exists. Each sweep occupies the
+  research queue exclusively. The 15-minute wall clock is checked before
+  admitting each trial in order. At the limit, outstanding calculations
+  can finish. The sweep records trials beyond the stop point as cancelled
+  (`sweep_time_limit`), chooses no best trial and scores no holdout.
+- **Grid workers.** The default is one trial at a time. Set
+  `KRELLBOT_RESEARCH_WORKERS` to 2, 3 or 4 before launch to score that
+  many independent trials concurrently. A single writer records them in
+  declared order, even when a later cost finishes first. Existing holdout
+  locks apply inside each worker. The parent checks every scored window
+  before a confirmation. A lost score leaves its window unknown and
+  blocks confirmation. A sweep that declares a lock, selects proposals
+  adaptively or contains a single trial continues to run serially.
 - **Selection.** The request names one receipt metric before the run:
   `total_return_pct`, `cagr_pct` or `return_to_dd` (higher is better), or
   `max_drawdown_pct` (lower is better; it is the drop, as a positive
@@ -362,8 +366,8 @@ performance (`src/krellbot/application/research_sweep.py`).
   `<home>/research-sweeps/<job_id>/`: `ledger.json` holds one
   `research.experiments.record_trial` record per trial (four fields, the
   job id as its experiment) and `results.json` each trial's run record and
-  receipt metrics, keyed by trial id. A cancel stops between trials; the
-  trial in flight keeps no result, and every trial not reached is recorded
+  receipt metrics, keyed by trial id. A cancel discards work beyond the
+  last committed trial. Every trial still outstanding is recorded
   cancelled with the inputs the sweep resolved for it, so every trial counts
   toward the run record's variants tried. `GET /api/v1/jobs/{job_id}/sweep`
   serves it all, with each trial's label.
@@ -493,5 +497,8 @@ of the pool. Multi-run jobs and public data downloads do too. Later jobs
 wait behind an exclusive job even if a worker looks free. This prevents
 one job from scoring while another publishes a new lock or dataset.
 An active cancellation releases its slot only when the worker stops.
-Workers are local threads. Overlap can increase memory use and offers
-no guaranteed CPU speedup.
+Job workers are local threads. Grid and expanded walk-forward trial pools
+use local processes when the Python entry point supports spawning. Frozen
+applications and interactive sessions use local threads for these trials.
+Overlapping calculations can use more memory. Startup and copying costs
+can outweigh the savings on small grids.

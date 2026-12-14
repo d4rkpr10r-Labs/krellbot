@@ -19,13 +19,11 @@ The caps:
     with 400 ``sweep_too_large`` before any job exists
     (``sweep_size_refusal``), and again before its first trial if the pack
     grew in between.
-  * One trial at a time, inside the one running job: a sweep is one job, so
-    the job queue's limits are unchanged.
+  * One exclusive job, one ordered writer. The job layer may dispatch
+    bounded read-only trials ahead of this module's serial consumption.
   * ``SWEEP_WALL_TIME_LIMIT_S`` (15 minutes) of wall time, checked before
-    each trial starts. A trial that has started runs to its end, because a
-    backtest is never cut short, and the holdout run follows a sweep that
-    ran every trial, so a sweep can pass the limit by at most one trial plus
-    its holdout run. A sweep that reaches the limit records every trial it
+    admitting each trial. Dispatched backtests can finish after the
+    deadline. A sweep that reaches the limit records every trial it
     did not reach as cancelled (``sweep_time_limit``), chooses no best
     trial, scores no holdout, and fails with ``sweep_time_limit``.
 
@@ -597,13 +595,13 @@ def run_sweep(
     report: Callable[[int, int], Any] | None = None,
     on_trial: Callable[[SweepRun], Any] | None = None,
 ) -> SweepRun:
-    """Run ``trials`` in order, one at a time, and record every one.
+    """Consume ``trials`` in order, one at a time, and record every one.
 
     ``run_trial`` runs one trial and returns its ``TrialOutcome``; one that
     raises is recorded ``failed`` with ``CODE_TRIAL_FAILED``. Before each
     trial ``stop_requested`` (a cancel) and then ``deadline_passed`` (the
-    wall-time limit) are checked; once either is true no further trial
-    starts. A trial ``run_trial`` reports ``cancelled`` (the cancel came
+    wall-time limit) are checked. Once either is true no further score
+    is consumed. A trial ``run_trial`` reports ``cancelled`` (the cancel came
     while it ran) stops the sweep there too. Every trial not reached is then
     recorded ``cancelled``, with ``not_reached(trial)`` as its run record,
     with code ``cancelled`` or ``sweep_time_limit``. ``report(done, total)``
