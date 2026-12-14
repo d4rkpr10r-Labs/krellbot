@@ -94,3 +94,28 @@ it("refuses a confidence interval with a single event group",async ()=>{
   expect((await screen.findByRole("alert")).textContent).toContain("unavailable");
   expect(screen.queryByRole("button",{name:"Reveal test scores"})).toBeNull();
 });
+
+it("requests coverage-gated reports and shows no skill metrics for sparse events", async () => {
+  const request = vi.fn(async (url:string) => Response.json(url.endsWith("/assessment/scores")
+    ? {state:"locked", sha256:"e".repeat(64), test_count:3, purged:4, cutoff_ms:1000, embargo_ms:0,
+        train:{...scores, coverage_only:true, comparison:"lower_error"}}
+    : {forecasts:[]}));
+  vi.stubGlobal("fetch",request);
+  render(<ForecastPanel />);
+  fireEvent.click(screen.getByRole("button",{name:"Forecast evaluation"}));
+  const region=await screen.findByRole("region",{name:"Training forecasts"});
+  expect(region.textContent).toContain("Coverage only");
+  expect(region.textContent).toContain("2 of 3");
+  expect(region.textContent).not.toMatch(/Brier|0\.065|0\.185|skill|advantage|lower error|interval/i);
+  expect(screen.queryByRole("table")).toBeNull();
+});
+
+it("rejects a claimed improvement on insufficient or inconclusive held-out evidence", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (url:string) => Response.json(url.endsWith("/scores")
+    ? {state:"revealed", sha256:"e".repeat(64), test_count:3, purged:4, cutoff_ms:1000, embargo_ms:0,
+        train:scores, test:{...scores, comparison:"lower_error"}} : {forecasts:[]})));
+  render(<ForecastPanel />);
+  fireEvent.click(screen.getByRole("button",{name:"Forecast evaluation"}));
+  expect((await screen.findByRole("alert")).textContent).toContain("unavailable");
+  expect(document.body.textContent).not.toContain("had lower error");
+});

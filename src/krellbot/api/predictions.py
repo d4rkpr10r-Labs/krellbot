@@ -437,3 +437,17 @@ def register(app: FastAPI) -> None:
             return JSONResponse(frozen_scores(state.home), headers=_NO_STORE)
         except (ValueError, ArithmeticError):
             return _error(PredictionReadError(409, "unverified_holdout", "Unverified holdout."))
+
+    @app.get("/api/v1/prediction-forecasts/assessment/scores")
+    def forecast_assessment(request: Request):
+        from krellbot.application.forecast_assessment import assess
+        from krellbot.application.forecast_scores import frozen_scores
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        try:
+            return JSONResponse(assess(frozen_scores(state.home)), headers=_NO_STORE)
+        except (ValueError, ArithmeticError):
+            return _error(PredictionReadError(409, "unverified_holdout", "Unverified holdout."))
