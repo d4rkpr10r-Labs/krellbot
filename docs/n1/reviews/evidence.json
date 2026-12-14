@@ -182,7 +182,7 @@
   "F-02a": [
     "Prevent a false On flash for a confirmed paused market",
     "Early pause while a read is pending",
-    "First paint checked with Profiler, 115 tests passed"
+    "Both first-paint directions, 16 tests and hosted CI"
   ],
   "E-04": [
     "Explain event replay differences and rerun one decision",
