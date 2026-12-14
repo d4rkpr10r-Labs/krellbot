@@ -69,6 +69,23 @@ The workstation polls public REST endpoints. It supports ordinary binary markets
 
 The versioned [Kalshi fee model](../src/krellbot/predictions/fees.py) and [Polymarket taker model](../src/krellbot/predictions/polymarket_fees.py) document the pricing inputs. The [prediction roadmap](milestones/M43.md) tracks the broader provider-account, export and owner-validation work.
 
+## Kalshi fee estimates
+
+For each open market, the workstation checks the series, event overrides
+and any market waiver. During a waiver the paper order receipt shows when
+it ends. Cash rounding still applies. At $0.50 for five contracts with a
+standard multiplier, the estimated taker fee is $0.0875, or $0 during
+a waiver. The paper account starts a fresh decision when fee terms change.
+An expired quote or an unknown schedule prevents the entry. Open positions
+can still settle.
+
+New recordings identify the model and the deadlines used. Older Kalshi
+recordings lack waiver information and keep their original assumption of
+no waiver. Replay shows the recorded model when available. For older
+recordings it labels the November 2026 model as an assumption. Unknown
+versions and mixed fee models cannot be replayed.
+[Dated schedule and assumptions](adr/0505-kalshi-waivers.md)
+
 ## Kalshi trade and candle history
 
 From a Kalshi market, open its history and choose an exact ticker, an interval and trades or candles. The downloadable JSON includes the requested interval, the first and last returned records, any gaps, the provider cutoffs and the tiers queried. Dates are UTC. A request covers up to seven days and 1,500 candle periods.
@@ -139,3 +156,26 @@ first observation is refused. If it expires during replay, an earlier
 pending decision cannot fill. A repeated, absent or empty later book cannot
 supply fills. Check the decision list for the reason. Local replay under an
 entry freeze remains available in its own temporary ledger.
+
+## Compare paper checks with replay
+
+Send the saved pack and recording to the authenticated replay endpoint again
+with the replay's `recording_sha256` and
+`"comparison":{"scenario_sha256":"<scenario digest>"}`. The workstation
+reads local paper checks for this pack ID in insertion order. It compares
+each with the replay check at the same zero-based index. Timestamps are
+compared exactly, including the end of each check and every book read.
+A paper check can consume two books while a replay checks one recorded
+observation. Differences describe evidence and cannot establish cause.
+
+The first difference includes both sides where available. Divide each
+category count by `total`, the longer sequence length. Data, timing, gate
+or decision, fill, cost and settlement can overlap. Unmatched includes a
+different pack revision, provider, event, market or native token mapping,
+extra checks and incomplete evidence, including older paper checks. An
+unchanged ending balance cannot hide a reordered decision.
+
+Add `"rerun_index":1` inside `comparison` to rebuild the first two checks
+in an isolated temporary account and return only index 1 and its balance.
+The entire recording and scenario are validated before simulation. The
+engine sees only one observation at a time and stops at that index.

@@ -24,8 +24,9 @@ from krellbot.domain.event_contract import (
     EventContractMarket,
 )
 from krellbot.domain.event_prices import MAX_PLACES, EventContractBook, parse_fixed_point
+from krellbot.predictions.comparison import compare
 from krellbot.predictions.edge import prepare_arm
-from krellbot.predictions.fees import FEE_MODEL_VERSION, FeeSchedule, FeeUnavailable
+from krellbot.predictions.fees import NO_WAIVER_MODEL, WAIVER_MODEL, FeeSchedule, FeeUnavailable
 from krellbot.predictions.polymarket_fees import PaperFeeRate
 from krellbot.predictions.public_http import FixtureTransport, PredictionReadError, PublicPredictionTransport
 
@@ -55,11 +56,11 @@ def capture(home, provider, market_id, transport=None):
             market = client.get_paper_market(market_id)
         if market.id != EventContractId(provider, PRODUCTION, market_id):
             raise ValueError
-        fees, book = None, None
+        fees, book, schedule = None, None, None
         if market.lifecycle == "open":
             schedule = client.get_paper_fees(market_id)
             if isinstance(schedule, FeeSchedule):
-                fees = {"fee_type": schedule.fee_type, "multiplier": format(schedule.multiplier, "f")}
+                fees = {"model_version": schedule.model_version, **schedule.terms()}
             elif isinstance(schedule, PaperFeeRate):
                 fees = {"rate": format(schedule.rate, "f")}
             elif not isinstance(schedule, FeeUnavailable):
@@ -75,6 +76,8 @@ def capture(home, provider, market_id, transport=None):
             book = {s: rows[s][:LEVELS] for s in SIDES}
             book["observed_at_ms"] = rows["observed_at_ms"]
         now = transport.oldest_receipt_ms if offline else time.time_ns() // 1_000_000
+        if isinstance(schedule, FeeSchedule) and not schedule.current(now):
+            fees = None
         frame = {"captured_at_ms": now, "market": _clean(market.to_dict()), "fees": fees, "book": book}
         if instrument is not None:
             frame["instrument"] = instrument
@@ -132,6 +135,46 @@ def _book(raw, provider):
     return raw
 
 
+def _legacy_fee(terms):
+    if set(terms) != {"fee_type", "multiplier"}:
+        raise ValueError("Invalid unversioned Kalshi fee fields.")
+    return FeeSchedule(terms["fee_type"], _number("fee multiplier", terms["multiplier"]), model_version=NO_WAIVER_MODEL)
+
+
+def _december_fee(terms):
+    required = {"fee_type", "multiplier", "model_version"}
+    if not required <= set(terms) <= required | {"waiver_until_ms", "valid_until_ms"}:
+        raise ValueError("Invalid Kalshi fee fields.")
+    return FeeSchedule(
+        terms["fee_type"],
+        _number("fee multiplier", terms["multiplier"]),
+        terms.get("waiver_until_ms"),
+        terms.get("valid_until_ms"),
+        model_version=WAIVER_MODEL,
+    )
+
+
+# Dispatch on captured identity. A new default writer cannot select a different reader.
+_FEE_READERS = {WAIVER_MODEL: _december_fee}
+
+
+def _fee_identity(provider, frames):
+    if provider != "kalshi":
+        return {"fee_model": "polymarket-usdc-taker-v1"}
+    versions = {frame.fees.model_version for frame in frames if isinstance(frame.fees, FeeSchedule)}
+    if len(versions) > 1:
+        raise ValueError("Mixed Kalshi fee models.")
+    if not versions:
+        return {"fee_model": "unknown", "recorded_fee_model": None, "fee_input": "missing"}
+    model = versions.pop()
+    legacy = model == NO_WAIVER_MODEL
+    return {
+        "fee_model": model,
+        "recorded_fee_model": None if legacy else model,
+        "fee_input": "legacy_no_waiver" if legacy else "recorded",
+    }
+
+
 def _frame(raw, identity):
     fields = {"captured_at_ms", "market", "book", "fees"}
     if identity.provider == "polymarket":
@@ -155,13 +198,22 @@ def _frame(raw, identity):
     fees = None
     terms = raw["fees"]
     if terms is not None:
-        if identity.provider == "kalshi" and set(terms) == {"fee_type", "multiplier"}:
-            fees = FeeSchedule(terms["fee_type"], _number("fee multiplier", terms["multiplier"]))
+        if identity.provider == "kalshi":
+            if not isinstance(terms, dict):
+                raise ValueError("Invalid Kalshi fee fields.")
+            if "model_version" in terms and not isinstance(terms["model_version"], str):
+                raise ValueError("Invalid Kalshi fee model.")
+            reader = _legacy_fee if "model_version" not in terms else _FEE_READERS.get(terms["model_version"])
+            if reader is None:
+                raise ValueError("Unknown Kalshi fee model.")
+            fees = reader(terms)
+            if not fees.current(at):
+                raise ValueError("Expired Kalshi fee schedule.")
         elif identity.provider == "polymarket" and set(terms) == {"rate"}:
             fees = PaperFeeRate(_number("fee rate", terms["rate"]))
         else:
             raise ValueError("Invalid fee model for the recorded provider.")
-    return _RecordedObservation(at, market, book, fees)
+    return _RecordedObservation(at, market, book, fees, raw.get("instrument"))
 
 
 @dataclass(frozen=True)
@@ -170,6 +222,13 @@ class _RecordedObservation:
     market: EventContractMarket
     book: dict | None
     fees: FeeSchedule | PaperFeeRate | None
+    instrument: dict | None = None
+
+    def get_recording_market(self, market_id):
+        return self.get_paper_market(market_id), self.instrument
+
+    def get_recording_book(self, market_id):
+        return self.get_book(market_id), self.instrument
 
     def get_paper_market(self, market_id):
         if market_id != self.market.id.market_ticker:
@@ -217,12 +276,7 @@ def _variant(pack, edits):
     return updated, changes
 
 
-def _evidence(report, saved, changes):
-    """Allowlisted manifest only. Forecast text and the ledger stay on this workstation."""
-    metadata = {
-        key: report[key]
-        for key in ("provider", "market_id", "source", "first_ms", "last_ms", "observation_count", "gaps_over_60s")
-    }
+def _scenario(report, saved, changes):
     identity = {
         "pack_sha256": saved or report["pack_sha256"],
         "effective_pack_sha256": report["pack_sha256"],
@@ -237,6 +291,16 @@ def _evidence(report, saved, changes):
         "fee_model": report["fee_model"],
         "changes": changes,
     }
+    return scenario, identity, kind
+
+
+def _evidence(report, saved, changes):
+    """Allowlisted manifest only. Forecast text and the ledger stay on this workstation."""
+    metadata = {
+        key: report[key]
+        for key in ("provider", "market_id", "source", "first_ms", "last_ms", "observation_count", "gaps_over_60s")
+    }
+    scenario, identity, kind = _scenario(report, saved, changes)
     return {
         "format": "krellbot.prediction-evidence.v1",
         "kind": kind,
@@ -283,7 +347,7 @@ def _check_tokens(rows, market_id):
         raise ValueError("Polymarket condition or outcome token mismatch.")
 
 
-def replay(recording: dict, strategy: dict, *, recording_sha256: str | None = None) -> dict:
+def replay(recording: dict, strategy: dict, *, recording_sha256: str | None = None, comparison=None, home=None) -> dict:
     if not isinstance(recording, dict) or set(recording) != {
         "format",
         "provider",
@@ -319,9 +383,30 @@ def replay(recording: dict, strategy: dict, *, recording_sha256: str | None = No
     ):
         raise ValueError("Market identity changed during the recording.")
     stamps = [f.at_ms for f in frames]
+    fee_identity = _fee_identity(provider, frames)
     if any(b <= a for a, b in itertools.pairwise(stamps)):
         raise ValueError("Order observations by strictly increasing capture time.")
     config, revision, changes = _strategy(strategy, identity)
+    model = {"fill_model": "prediction-paper-ioc-v1", **fee_identity}
+    selected = None
+    if comparison is not None:
+        if (
+            home is None
+            or "pack" not in config
+            or recording_sha256 is None
+            or not isinstance(comparison, dict)
+            or set(comparison) - {"rerun_index"} != {"scenario_sha256"}
+        ):
+            raise ValueError("Compare a saved strategy with its recording and scenario hashes.")
+        scenario, _, _ = _scenario(
+            {"pack_sha256": revision, "sha256": recorded_digest, **model}, strategy["pack_revision"], changes
+        )
+        if comparison["scenario_sha256"] != _digest(scenario):
+            raise ValueError("Scenario changed. Replay the recording again.")
+        if "rerun_index" in comparison:
+            selected = comparison["rerun_index"]
+            if type(selected) is not int or not 0 <= selected < len(frames):
+                raise ValueError("Choose a decision in the recording.")
     with tempfile.TemporaryDirectory(prefix="krellbot-prediction-replay-") as folder:
         # The live run engine retains an unfilled decision until a later book.
         # A replay tick can see only its own frame, including on repeated reads.
@@ -330,6 +415,7 @@ def replay(recording: dict, strategy: dict, *, recording_sha256: str | None = No
         service = PredictionRuns(Path(folder), providers, clock_ms=lambda: current.at_ms, wait=lambda _: None)
         armed = service.command("arm", config)
         events = []
+        decisions = []
         for index, current in enumerate(frames):
             providers[provider] = current
             result = service.command("tick", {"run_id": armed["run_id"], "request_id": f"observation-{index}"})
@@ -339,7 +425,18 @@ def replay(recording: dict, strategy: dict, *, recording_sha256: str | None = No
             if decision.get("order"):
                 order = decision["order"]
                 event["order"] = {key: order[key] for key in ("intent", "requested", "filled", "fee", "cash_change")}
+            if index == selected:
+                return {
+                    "index": index,
+                    "event": event,
+                    "scenario_sha256": comparison["scenario_sha256"],
+                    "balance": {k: result["account"][k] for k in ("cash", "fees", "realized_pnl")},
+                }
+            if comparison is not None:
+                decisions.append(decision)
             events.append(event)
+    if comparison is not None:
+        return compare(home, armed["run_id"], decisions)
     report = {
         "label": "Replay of recorded data",
         "source": recording["source"],
@@ -348,8 +445,7 @@ def replay(recording: dict, strategy: dict, *, recording_sha256: str | None = No
         "sha256": recorded_digest,
         "strategy_sha256": revision,
         "pack_sha256": armed["pack_revision"],
-        "fee_model": FEE_MODEL_VERSION if provider == "kalshi" else "polymarket-usdc-taker-v1",
-        "fill_model": "prediction-paper-ioc-v1",
+        **model,
         "observation_count": len(frames),
         "first_ms": stamps[0],
         "last_ms": stamps[-1],
