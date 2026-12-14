@@ -181,6 +181,27 @@ Each of 16 folds trains on 16 bars and tests on the next eight. Eight
 account fractions × eight stops × four fee/slippage pairs give 256 trials
 per fold and 4,096 trials in all.
 
+The runner checks both workers against the [original study](walk-forward.json)
+before creating a report. Both must reproduce the same 41,024 fill legs and
+the original workload, ordered events, ledger, fills, receipt and study
+digests. A shared change in both workers fails even if they agree with each
+other. A different host, source revision and elapsed times can use the same
+reference. Check a saved file again from the repository root with
+
+```bash
+python - <<'PYTHON'
+import json
+from pathlib import Path
+from bench.walk_forward import validate_for_publication
+
+validate_for_publication(json.loads(Path("result.json").read_bytes()))
+PYTHON
+```
+
+Shared reference drift names the changed field. Keep the existing reference intact.
+See [ADR 1122](../docs/adr/1122-walk-forward-reference.md) for versioning.
+Only the designated fixed host can supply a release timing comparison.
+
 Elapsed time starts at production job submission and ends when the
 terminal state is visible. It includes process launch, persistence,
 digest instrumentation and polling. The observer reads each trace, fill
