@@ -71,7 +71,7 @@
 | V-06 | Rerun the other rule | V-04, M-06 | In review | [Acceptance](PLAN.md#L227) · [#959](https://github.com/d4rkpr10r-Labs/krellbot/pull/959) |
 | V-07 | Synchronized modes | V-05 | Draft | [Acceptance](PLAN.md#L228) · [#965](https://github.com/d4rkpr10r-Labs/krellbot/pull/965) · [V-07a #976](https://github.com/d4rkpr10r-Labs/krellbot/pull/976) · [V-07b #981](https://github.com/d4rkpr10r-Labs/krellbot/pull/981) |
 | V-08 | Research visuals | V-05 | Draft | [Acceptance](PLAN.md#L229) · [V-08a #974](https://github.com/d4rkpr10r-Labs/krellbot/pull/974) · [#991](https://github.com/d4rkpr10r-Labs/krellbot/pull/991) |
-| V-09 | Batch compare | V-08, X-04 | Open | [Acceptance](PLAN.md#L230) |
+| V-09 | Batch compare | V-08, X-04 | Draft | [Acceptance](PLAN.md#L230) · [#997](https://github.com/d4rkpr10r-Labs/krellbot/pull/997) |
 | V-10 | Rejected-decision inspector | V-05 | Open | [Acceptance](PLAN.md#L231) |
 | E-01 | Replay this pack | R-02 | In review | [Acceptance](PLAN.md#L232) · [#917](https://github.com/d4rkpr10r-Labs/krellbot/pull/917) |
 | E-02 | Named hash domains | E-01 | In review | [Acceptance](PLAN.md#L233) · [#922](https://github.com/d4rkpr10r-Labs/krellbot/pull/922) |
@@ -94,9 +94,9 @@
 | D-02 | Saved watchlists | D-01 | In review | [Acceptance](PLAN.md#L250) · [#930](https://github.com/d4rkpr10r-Labs/krellbot/pull/930) |
 | D-03 | Observation capture service | D-02, R-02, C-01, E-01 | In review | [Acceptance](PLAN.md#L251) · [#936](https://github.com/d4rkpr10r-Labs/krellbot/pull/936) |
 | D-04 | Budgeted scheduler | D-03 | In review | [Acceptance](PLAN.md#L252) · [#944](https://github.com/d4rkpr10r-Labs/krellbot/pull/944) |
-| D-05 | Fault injection | D-04 | Draft | [Acceptance](PLAN.md#L253) · [#951](https://github.com/d4rkpr10r-Labs/krellbot/pull/951) |
+| D-05 | Fault injection | D-04 | In review | [Acceptance](PLAN.md#L253) · [#951](https://github.com/d4rkpr10r-Labs/krellbot/pull/951) |
 | D-09 | Data window preview | D-03 | Open | [Acceptance](PLAN.md#L254) |
-| E-07 | Larger recordings | D-03 | Draft | [Acceptance](PLAN.md#L255) · [#968](https://github.com/d4rkpr10r-Labs/krellbot/pull/968) |
+| E-07 | Larger recordings | D-03 | In review | [Acceptance](PLAN.md#L255) · [#968](https://github.com/d4rkpr10r-Labs/krellbot/pull/968) |
 | X-01 | Experiment manifest | V-02, E-02 | Draft | [Acceptance](PLAN.md#L256) · [#964](https://github.com/d4rkpr10r-Labs/krellbot/pull/964) |
 | X-02 | Ordered verifier | X-01 | Draft | [Acceptance](PLAN.md#L257) · [#971](https://github.com/d4rkpr10r-Labs/krellbot/pull/971) |
 | X-03 | Safe import | X-01 | Draft | [Acceptance](PLAN.md#L258) · [#975](https://github.com/d4rkpr10r-Labs/krellbot/pull/975) |
@@ -109,7 +109,7 @@
 | S-04 | Forecast panel | S-03 | Draft | [Acceptance](PLAN.md#L265) · [#983](https://github.com/d4rkpr10r-Labs/krellbot/pull/983) |
 | R-08 | Protections suite | R-06 | Draft | [Acceptance](PLAN.md#L266) · [#941](https://github.com/d4rkpr10r-Labs/krellbot/pull/941) |
 | R-09 | Global loss and stale marks | R-06, R-03 | In review | [Acceptance](PLAN.md#L267) · [#950](https://github.com/d4rkpr10r-Labs/krellbot/pull/950) |
-| R-11 | Pause, stop and freeze semantics | R-03 | Draft | [Acceptance](PLAN.md#L268) · [#958](https://github.com/d4rkpr10r-Labs/krellbot/pull/958) |
+| R-11 | Pause, stop and freeze semantics | R-03 | In review | [Acceptance](PLAN.md#L268) · [#958](https://github.com/d4rkpr10r-Labs/krellbot/pull/958) |
 | R-12 | Observed-price marks | R-09 | Draft | [Acceptance](PLAN.md#L269) · [#967](https://github.com/d4rkpr10r-Labs/krellbot/pull/967) |
 | R-10 | Risk dashboard | R-07, R-08, R-09 | Draft | [Acceptance](PLAN.md#L270) · [#978](https://github.com/d4rkpr10r-Labs/krellbot/pull/978) |
 | M-01 | Spot book recorder | D-03 | In review | [Acceptance](PLAN.md#L271) · [#937](https://github.com/d4rkpr10r-Labs/krellbot/pull/937) · [M-01b #942](https://github.com/d4rkpr10r-Labs/krellbot/pull/942) · [M-01c #946](https://github.com/d4rkpr10r-Labs/krellbot/pull/946) |
@@ -125,36 +125,36 @@
 | --- | --- | --- | --- | --- |
 | T-03 | Grid ladder engine | T-01, M-02 | In review | [Acceptance](PLAN.md#L282) · [#945](https://github.com/d4rkpr10r-Labs/krellbot/pull/945) · [T-03b #949](https://github.com/d4rkpr10r-Labs/krellbot/pull/949) |
 | T-04 | Scaled entries and exits | T-02 | In review | [Acceptance](PLAN.md#L283) · [#935](https://github.com/d4rkpr10r-Labs/krellbot/pull/935) |
-| T-05 | Basket rebalancing | T-01, R-06 | Draft | [Acceptance](PLAN.md#L284) · [#961](https://github.com/d4rkpr10r-Labs/krellbot/pull/961) · [T-05b #966](https://github.com/d4rkpr10r-Labs/krellbot/pull/966) |
+| T-05 | Basket rebalancing | T-01, R-06 | In review | [Acceptance](PLAN.md#L284) · [#961](https://github.com/d4rkpr10r-Labs/krellbot/pull/961) · [T-05b #966](https://github.com/d4rkpr10r-Labs/krellbot/pull/966) |
 | T-06 | Shorts and perpetuals (paper) | T-01, R-06, C-01 | Draft | [Acceptance](PLAN.md#L285) · [#973](https://github.com/d4rkpr10r-Labs/krellbot/pull/973) · [T-06b #977](https://github.com/d4rkpr10r-Labs/krellbot/pull/977) |
 | T-07 | Inbound TradingView to paper | T-01, R-03 | Draft | [Acceptance](PLAN.md#L286) · [#985](https://github.com/d4rkpr10r-Labs/krellbot/pull/985) · [T-07b #989](https://github.com/d4rkpr10r-Labs/krellbot/pull/989) |
-| T-08 | Order-lifecycle executor | M-03 | Open | [Acceptance](PLAN.md#L287) |
+| T-08 | Order-lifecycle executor | M-03 | Draft | [Acceptance](PLAN.md#L287) · [#996](https://github.com/d4rkpr10r-Labs/krellbot/pull/996) · [T-08b #1001](https://github.com/d4rkpr10r-Labs/krellbot/pull/1001) |
 | T-09 | Pair and venue breadth | C-01 | Open | [Acceptance](PLAN.md#L288) |
 | T-11 | Limit orders and time exits | T-01, M-02 | In review | [Acceptance](PLAN.md#L289) · [#957](https://github.com/d4rkpr10r-Labs/krellbot/pull/957) |
 | T-10 | Relabel to real behaviors | T-02, T-03, T-04, T-05 | Open | [Acceptance](PLAN.md#L290) |
 | M-04 | Book-level sensitivity | M-04a, M-03, X-07 | Open | [Acceptance](PLAN.md#L291) |
 | E-06 | PM queue scenarios | E-03 | In review | [Acceptance](PLAN.md#L292) · [#947](https://github.com/d4rkpr10r-Labs/krellbot/pull/947) |
-| D-06 | Streaming adapters | D-05, P-01 | Open | [Acceptance](PLAN.md#L293) |
+| D-06 | Streaming adapters | D-05, P-01 | Draft | [Acceptance](PLAN.md#L293) · [#1000](https://github.com/d4rkpr10r-Labs/krellbot/pull/1000) |
 | D-07 | Discovery feed | D-02 | Open | [Acceptance](PLAN.md#L294) |
 | D-08 | Wallet research | D-07 | Open | [Acceptance](PLAN.md#L295) |
 | D-10 | Provider measurement report | D-06 | Open | [Acceptance](PLAN.md#L296) |
-| X-06 | Statistical tools | X-04 | Draft | [Acceptance](PLAN.md#L297) · [#970](https://github.com/d4rkpr10r-Labs/krellbot/pull/970) |
+| X-06 | Statistical tools | X-04 | In review | [Acceptance](PLAN.md#L297) · [#970](https://github.com/d4rkpr10r-Labs/krellbot/pull/970) |
 | X-07 | Parallel research | P-02 | Draft | [Acceptance](PLAN.md#L298) · [#963](https://github.com/d4rkpr10r-Labs/krellbot/pull/963) · [X-07b #979](https://github.com/d4rkpr10r-Labs/krellbot/pull/979) · [X-07c #982](https://github.com/d4rkpr10r-Labs/krellbot/pull/982) |
 | X-08 | Smarter optimizer | X-07 | Draft | [Acceptance](PLAN.md#L299) · [#994](https://github.com/d4rkpr10r-Labs/krellbot/pull/994) |
 | X-09 | Portfolio research breadth | X-07 | Open | [Acceptance](PLAN.md#L300) |
 | S-05 | Historical forecast import | S-03 | Draft | [Acceptance](PLAN.md#L301) · [#984](https://github.com/d4rkpr10r-Labs/krellbot/pull/984) |
 | S-06 | Edge-claim gate | S-04 | Draft | [Acceptance](PLAN.md#L302) · [#987](https://github.com/d4rkpr10r-Labs/krellbot/pull/987) |
-| Q-01 | BTC event family | S-02, D-03 | Open | [Acceptance](PLAN.md#L303) |
+| Q-01 | BTC event family | S-02, D-03 | Draft | [Acceptance](PLAN.md#L303) · [#999](https://github.com/d4rkpr10r-Labs/krellbot/pull/999) |
 | Q-02 | Frozen cross-market study | Q-01, S-03, X-02 | Open | [Acceptance](PLAN.md#L304) |
 | Q-03 | Rule-mapping review | D-01 | Draft | [Acceptance](PLAN.md#L305) · [#993](https://github.com/d4rkpr10r-Labs/krellbot/pull/993) |
 | Q-04 | Paired simulation | Q-03, E-03 | Open | [Acceptance](PLAN.md#L306) |
 | Q-05 | Joint strategy pack v3 | Q-02, T-01 | Open | [Acceptance](PLAN.md#L307) |
 | Q-06 | Study export | Q-02, X-01 | Open | [Acceptance](PLAN.md#L308) |
 | Q-07 | Cross-venue candidate matching | Q-03 | Open | [Acceptance](PLAN.md#L309) |
-| C-10 | Plain English to draft pack | C-05 | Open | [Acceptance](PLAN.md#L310) |
+| C-10 | Plain English to draft pack | C-05 | Draft | [Acceptance](PLAN.md#L310) · [#998](https://github.com/d4rkpr10r-Labs/krellbot/pull/998) |
 | C-11 | Competitive trial kit | C-09 | Open | [Acceptance](PLAN.md#L311) |
 | O-02 | Operations view | C-04 | Draft | [Acceptance](PLAN.md#L312) · [#990](https://github.com/d4rkpr10r-Labs/krellbot/pull/990) |
-| O-04 | MCP coverage | D-02, S-03, X-02, V-04 | Open | [Acceptance](PLAN.md#L313) |
+| O-04 | MCP coverage | D-02, S-03, X-02, V-04 | Draft | [Acceptance](PLAN.md#L313) · [#1002](https://github.com/d4rkpr10r-Labs/krellbot/pull/1002) |
 | C-12 | Model forecast source | S-01, C-10 | Open | [Acceptance](PLAN.md#L314) |
 | O-03 | Safe remote status | O-01, R-03 | Draft | [Acceptance](PLAN.md#L315) · [#995](https://github.com/d4rkpr10r-Labs/krellbot/pull/995) |
 | P-06 | Cross-engine conformance tape | P-03 | Draft | [Acceptance](PLAN.md#L316) · [#948](https://github.com/d4rkpr10r-Labs/krellbot/pull/948) |
