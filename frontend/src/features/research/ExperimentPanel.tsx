@@ -17,13 +17,13 @@ function valid(draft: Draft) {
     [draft.input_sha256, draft.pack_sha256, draft.sequence_sha256, draft.ledger_sha256].every(digest);
 }
 
-function read(file?: File) {
+function read(file?: File, csv = false) {
   return new Promise<string>((resolve, reject) => {
     if (!file || !file.size || file.size > 64 * 1024 * 1024) return reject();
     const reader = new FileReader();
     reader.onerror = reject;
     reader.onload = () => {
-      try { resolve(new TextDecoder("utf-8", {fatal:true}).decode(reader.result as ArrayBuffer)); }
+      try { resolve(new TextDecoder("utf-8", {fatal:true, ignoreBOM:csv}).decode(reader.result as ArrayBuffer)); }
       catch { reject(); }
     };
     reader.readAsArrayBuffer(file);
@@ -42,6 +42,12 @@ function download(raw: string) {
 export function ExperimentPanel() {
   const [opened, setOpened] = useState<Opened>();
   const [mode, setMode] = useState("sample");
+  const [format, setFormat] = useState("json");
+  const [venue, setVenue] = useState("");
+  const [symbol, setSymbol] = useState("");
+  const [attachmentId, setAttachmentId] = useState(0);
+  const inspected = opened && !opened.created;
+  const csv = mode === "spot" && format === "csv";
   const pack = useRef<HTMLInputElement>(null);
   const data = useRef<HTMLInputElement>(null);
   const [file, setFile] = useState<File>();
@@ -62,6 +68,16 @@ export function ExperimentPanel() {
     if (opened?.created) setOpened(undefined);
   }
 
+  function changeSource(source: string) {
+    setMode(source);
+    setFormat("json");
+    setVenue("");
+    setSymbol("");
+    setAttachmentId(id => id + 1);
+    setOpened(undefined);
+    reset();
+  }
+
   async function run(action: "export" | "inspect" | "verify" | "diagnose") {
     if (busy) return;
     setBusy(true);
@@ -69,7 +85,14 @@ export function ExperimentPanel() {
     const creating = action === "export";
     if (creating || action === "inspect") setOpened(undefined);
     try {
-      const pair = async () => ({pack:await read(pack.current?.files?.[0]), data:await read(data.current?.files?.[0])});
+      const pair = async () => {
+        if (csv && (!venue || !symbol)) throw new Error();
+        return {
+          pack:await read(pack.current?.files?.[0]),
+          data:await read(data.current?.files?.[0], csv),
+          ...(csv ? {csv_market:{venue, pair:symbol}} : {}),
+        };
+      };
       const document = action === "inspect" ? await read(file) : opened?.document;
       const payload = creating
         ? mode === "sample" ? {sample:true} : {...await pair(), ...(mode === "spot"
@@ -92,6 +115,7 @@ export function ExperimentPanel() {
         const draft = creating ? result.draft : result;
         const raw = creating ? result.document : document;
         if (!valid(draft) || typeof raw !== "string" || !raw) throw new Error();
+        if (!creating) changeSource(draft.embedded ? "sample" : draft.kind === "spot" ? "spot" : "event");
         setOpened({draft, document:raw, created:creating});
       } else if (action === "verify") {
         if (result.status === "verified" && result.count === opened?.draft.count &&
@@ -113,7 +137,7 @@ export function ExperimentPanel() {
           ` Warm-up sensitivity is ${result.warmup.state}. The synthetic correction changed ${result.after_correction.changed_decisions} decisions from that bar onward.`);
       }
     } catch {
-      setError("Unverifiable. Check JSON format, original file hashes and model settings.");
+      setError("Unverifiable. Check file formats, market, original input hashes and model settings.");
     } finally { setBusy(false); }
   }
 
@@ -122,24 +146,40 @@ export function ExperimentPanel() {
     <p>Reproduce decisions, fills, fees and settlement locally. Opening a file only inspects a draft.</p>
     <fieldset disabled={busy}>
       <legend>Create or inspect</legend>
-      <label>Experiment source<select value={mode} onChange={e=>{setMode(e.target.value); reset(); setOpened(undefined);}}>
+      <label>Experiment source<select value={mode} onChange={e=>changeSource(e.target.value)}>
         <option value="sample">Synthetic rehearsal · 50 hourly bars</option>
         <option value="spot">Spot strategy · next open</option>
         <option value="event">Prediction pack · recorded fees and visible depth</option>
       </select></label>
-      {mode === "spot" && <div className="experiment-row">
+      {mode === "spot" && !inspected && <div className="experiment-row">
         <label>Starting cash<input value={cash} onChange={e=>{inputChanged();setCash(e.target.value);}}/></label>
         <label>Fee (bps)<input value={fees} onChange={e=>{inputChanged();setFees(e.target.value);}}/></label>
         <label>Slippage (bps)<input value={slip} onChange={e=>{inputChanged();setSlip(e.target.value);}}/></label>
       </div>}
       {(mode !== "sample" || (opened && !opened.draft.embedded)) && <>
-        <p>Attach the exact JSON files. Use krellbot.candles.v1 for spot or a prediction recording for contracts.</p>
-        <div className="experiment-row" key={mode}>
+        {mode === "spot" && <div className="experiment-row">
+          <label>Spot data format<select value={format} onChange={e=>{inputChanged();setFormat(e.target.value);}}>
+            <option value="json">krellbot.candles.v1 JSON</option>
+            <option value="csv">Research CSV</option>
+          </select></label>
+          {csv && <>
+            <label>CSV venue<input value={venue} placeholder="kraken" onChange={e=>{inputChanged();setVenue(e.target.value);}}/></label>
+            <label>CSV pair<input value={symbol} placeholder="SUIUSD" onChange={e=>{inputChanged();setSymbol(e.target.value);}}/></label>
+          </>}
+        </div>}
+        {csv
+          ? <p>Use all bars in the file at the pack’s timeframe. Enter the exact market from the pack.
+            The input hash covers the candles and market. The CSV stays local.
+            Use the header <code>ts_ms,open,high,low,close,volume</code> with complete intervals.</p>
+          : <p>Attach the original JSON pack and the matching candle data or prediction recording.</p>}
+        <div className="experiment-row" key={attachmentId}>
           <label>Original pack<input type="file" accept=".json" ref={pack} onChange={inputChanged}/></label>
-          <label>Original data<input type="file" accept=".json" ref={data} onChange={inputChanged}/></label>
+          <label>Original data<input key={format} type="file" accept={csv ? ".csv" : ".json"} ref={data} onChange={inputChanged}/></label>
         </div>
       </>}
-      <button type="button" onClick={()=>run("export")}>Create experiment</button>
+      {inspected
+        ? <button type="button" onClick={()=>changeSource(mode)}>Close draft</button>
+        : <button type="button" onClick={()=>run("export")}>Create experiment</button>}
       <div className="experiment-row">
         <label>Experiment file<input type="file" accept=".json" onChange={e=>{reset();setOpened(undefined);setFile(e.target.files?.[0]);}}/></label>
         <button type="button" disabled={!file} onClick={()=>run("inspect")}>Inspect draft</button>

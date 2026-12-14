@@ -11,7 +11,7 @@ from starlette.concurrency import run_in_threadpool
 
 from krellbot.application import experiment_transfer as transfer
 from krellbot.application.experiment_causality import diagnose
-from krellbot.application.experiment_verifier import record, verify
+from krellbot.application.experiment_verifier import csv_attachment, record, verify
 from krellbot.research import experiment_manifest as manifest
 from krellbot.research.holdout_locks import HoldoutLockRefusal
 
@@ -27,7 +27,10 @@ def _run(home, action, body):
         return transfer.inspect(body["document"].encode())
     pair = {}
     if "pack" in body or "data" in body:
-        pair = {"pack": _json(body.pop("pack"), 256 * 1024), "data": _json(body.pop("data"))}
+        pack = _json(body.pop("pack"), 256 * 1024)
+        raw = body.pop("data")
+        data = csv_attachment(pack, body.pop("csv_market"), raw) if "csv_market" in body else _json(raw)
+        pair = {"pack": pack, "data": data}
     if action == "export":
         if not pair and set(body) == {"sample"} and body["sample"] is True:
             pack, data = transfer.sample()
