@@ -139,3 +139,25 @@ def test_mirrored_pause_correction_is_in_the_owner_rebase_set_and_review_order()
     assert affected(heads, parents, 933, heads[933][0], mirrors={897}) == [897, 956]
     deps = dependency_map(rows, parents, {}, pause_copies={897})
     assert batches(deps) == [[933], [897], [956]]
+
+
+def test_saved_study_cases_precede_history_preflight_on_a_separate_stack():
+    rows = [row(1124, "C-11b"), row(1126, "E-02a"), row(1128, "C-11c", "n1/E-02a-work")]
+    heads = {p["headRefOid"]: [] for p in rows}
+    assert dependency_map(rows, heads, {})[1128] == {1124, 1126}
+    with pytest.raises(ValueError, match="Missing dependency C-11b"):
+        dependency_map(rows[1:], heads, {})
+    assert dependency_map(rows[1:], heads, {}, landed={"C-11b"})[1128] == {1126}
+
+
+def test_preflight_needs_both_the_participant_screen_and_portable_case_files():
+    rows = [
+        row(1124, "C-11b"),
+        row(1126, "E-02a"),
+        row(1127, "E-02b", "n1/E-02a-work"),
+        row(1129, "C-11c", "n1/E-02b-work"),
+    ]
+    parents = {p["headRefOid"]: [] for p in rows}
+    deps = dependency_map(rows, parents, {})
+    assert deps[1129] == {1124, 1127}
+    assert batches(deps) == [[1126, 1124], [1127], [1129]]

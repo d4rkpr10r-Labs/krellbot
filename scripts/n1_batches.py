@@ -10,6 +10,9 @@ from scripts.n1_owner_review import git, inventory, pause_copies
 from scripts.n1_waves import N1, REPO, backlog
 
 OUTPUT = N1 / "reviews"
+# The private files prepared on C-11b cross a process boundary. They
+# never enter the history branch as executable code or Git ancestors.
+CASE_INPUTS = {"C-11c": ("C-11b",)}
 CHOICES = {
     896: "896-workflow-authority",
     933: "933-guided-run",
@@ -46,7 +49,7 @@ def dependency_map(rows, parents, requires, landed=(), pause_copies=()):
         needed = set() if base is None else {base}
         if n in pause_copies:
             needed.add(933)
-        for name in requires.get(item, ()):
+        for name in (*requires.get(item, ()), *CASE_INPUTS.get(item, ())):
             if name in landed:
                 continue
             if name not in codes:
