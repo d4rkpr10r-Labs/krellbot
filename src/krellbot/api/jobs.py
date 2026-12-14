@@ -78,6 +78,7 @@ from krellbot.application.research_portfolio import (
     scored_document,
     time_limit_message,
 )
+from krellbot.application.research_resampling import completed_inputs, study_binding
 from krellbot.application.research_sweep import (
     CODE_BEST_TRIAL_SCORED_HOLDOUT,
     CODE_DATASET_CHANGED,
@@ -1243,6 +1244,35 @@ class JobManager:
         if _SIDE_CAR_JOB_ID.fullmatch(job_id) is None:
             return None
         return self._home / ANALYTICS_DIRNAME / f"{job_id}.json"
+
+    def _study_path(self, job_id: str) -> Path | None:
+        if not isinstance(job_id, str) or _SIDE_CAR_JOB_ID.fullmatch(job_id) is None:
+            return None
+        return self._home / "research-statistics" / f"{job_id}.sha256"
+
+    def _persist_study_evidence(self, internal: _InternalJob, inputs: str) -> None:
+        path = self._study_path(internal.id)
+        run = internal.run
+        if path is None or not run or not run.get("run_id") or not run.get("receipt_canonical_sha256"):
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write(path, study_binding(internal.id, run["run_id"], run["receipt_canonical_sha256"], inputs))
+        except OSError:
+            # No commitment means no study. The receipt and analytics still stand.
+            return
+
+    def study_evidence_for(self, job_id: str) -> bytes | None:
+        """Read only the independent commitment written when the job succeeded."""
+        path = self._study_path(job_id)
+        if path is None:
+            return None
+        try:
+            with path.open("rb") as stream:
+                value = stream.read(65)
+            return value if len(value) == 64 else None
+        except OSError:
+            return None
 
     def _persist_analytics(self, internal: _InternalJob, analytics: dict) -> None:
         """Write the trade list and risk metrics side-car for a succeeded job.
@@ -2518,6 +2548,7 @@ class JobManager:
             request_payload["kind"] = internal.job.kind
             request_payload["correlation_id"] = internal.job.correlation_id
 
+        study_inputs = None
         outcome: Any = None
         runner_error: Exception | None = None
         # What the default runner resolved so far; kept even when it raises.
@@ -2529,6 +2560,8 @@ class JobManager:
                 outcome = self._runner(request_payload)
             else:
                 outcome = self._default_runner(request_payload, resolved, control=JobControl(self, job_id))
+            # Hash the original outcome outside the manager lock, before writing any sidecar.
+            study_inputs = completed_inputs(outcome)
         except Exception:  # noqa: BLE001 — coerced to a closed JobV1 error code
             runner_error = RuntimeError("runner raised")
         finally:
@@ -2600,6 +2633,8 @@ class JobManager:
                         # Progress reads finished only in the write that stores the result.
                         self._complete_progress(internal)
                         self._finalize_state(internal, JOB_STATE_SUCCEEDED, outcome=outcome, identity=identity)
+                        if study_inputs is not None:
+                            self._persist_study_evidence(internal, study_inputs)
                         # The analytics side-car names the run id, which the
                         # run record only has once the job has finalized. The
                         # lock is still held, so no route reads the job as

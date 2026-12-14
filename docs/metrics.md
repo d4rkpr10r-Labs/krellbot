@@ -219,8 +219,21 @@ Open **Seeded backtest study** under a completed research result, enter a
 seed from 0 to 4294967295 and choose **Run study**. Compare the same seed,
 receipt and study input hashes across workstations. The authenticated read
 `GET /api/v1/jobs/{job_id}/statistics/{seed}` requires a local backtest,
-its matching run record and trade sidecar. It does not submit a job,
+its matching run record and trade sidecar, and an independent check of
+the original trades and decision trace. It does not submit a job,
 reveal a holdout or promote an experiment.
+
+At completion the workstation records a SHA-256 digest under
+`research-statistics/` that binds the job, run and receipt to the ordered
+study inputs. A study checks those inputs before making any draws. A
+missing or inconsistent digest, changed trade or changed trace returns
+`404 statistics_unavailable`. This detects file damage. Someone able to
+replace all of the local files could also replace the digest.
+
+Older jobs keep their receipts and analytics. Without a digest from the
+original run, Krellbot cannot verify a study from those files. Start a
+new development backtest to capture fresh evidence. No study request
+rewrites the old run. See [ADR 1166](adr/1166-resampling-evidence.md).
 
 - **Trade order.** Take the largest drop from a prior peak in cumulative
   net profit in quote units, starting at zero, after each closed trade.
