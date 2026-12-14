@@ -79,3 +79,23 @@ which completed in 23 minutes with 9,223 passes and its original
 platform exclusions. The only change is the added GuidedWatch UI
 regression. The current Windows job remains cancelled in the review
 record.
+
+## Forecast-history journey repairs
+
+The [#1018 hosted journey run](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49303778278/job/151702686636)
+reported J7.3 as an expected failure and J10.7 as a download timeout.
+The original J7.3 expectation reproduced locally. The corrected export
+uses the actual inclusive scored bar openings and preserves the canonical
+receipt. J7.3 passed the same assertions as an ordinary test.
+
+J10.7 passed locally on the old head. Its archive included the test
+browser's active profile, which the added assertion caught. Giving the
+fixture a separate browser home removes those files from the backup and
+keeps the full download, wallet and cent comparisons. The exact hosted
+timeout cause remains unconfirmed. J10.2's restart and export case also
+passed on the isolated fixture fix.
+
+Both J7.3 and J10.7 passed on `cce7f4971e372f7a33a4feff4f95a0fdde834f4a`
+with one worker, their original deadlines and no retries. The exact-window
+patch passed three Python and seven UI tests, production build and
+TypeScript checking. Twenty-two dependent PRs were rebased.
