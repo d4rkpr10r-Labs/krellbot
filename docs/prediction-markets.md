@@ -73,3 +73,9 @@ reservation without filling it. Fills committed earlier stand.
 A new paper run registers its first prediction for that contract at the resolution horizon, even if it never buys. A new strategy name, update or retry cannot replace it. The workstation also accepts research declarations without arming. Use the authenticated session and CSRF header to POST to `/api/v1/prediction-forecasts`. Include provider, market_id, horizon, source, input_version, probability_yes as a decimal string, as_of_ms and expires_at_ms. For an explicit skip send a null probability and a short lowercase skip_reason such as `insufficient_history`. A reply of `registered: false` preserves the earlier record.
 
 Horizons are `resolution`, `1h`, `24h` and `7d`. The last three require at least that much time between registration and cutoff. GET the same path to inspect pending, skipped and resolved records. POST only provider and market_id to `/api/v1/prediction-forecasts/observe` to check the public outcome. Missing results, conflicting outcomes, late declarations and voids have no binary target. The registry does not report trading returns.
+
+### Freeze a forecast evaluation
+
+The authenticated POST route `/api/v1/prediction-forecasts/split` takes `cutoff_ms` and a nonnegative `embargo_ms`. Use UTC milliseconds. Choose the boundary before inspecting results. The first valid split fixes the cohort in this home. Its response includes training rows, partition counts and a SHA-256 digest. Related events across providers stay together. Unsupported outcomes, missing groups and forecasts spanning the boundary are purged from scoring while remaining in the registry.
+
+Keep the digest. Submitting `{"reveal":"<digest>"}` to this route opens that exact test set permanently. This ends fitting against the locked study. Reopening a reveal returns the same snapshot. New declarations and policy edits cannot silently change the old test set.
