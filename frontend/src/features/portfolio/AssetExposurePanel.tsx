@@ -400,7 +400,7 @@ function LocalTime({ ms, testId }: { ms: number | null; testId?: string }): JSX.
 }
 
 /** True while this element's Advanced section is open (or when it sits in none). */
-function useDisclosureOpen(ref: RefObject<HTMLElement | null>): boolean {
+export function useDisclosureOpen(ref: RefObject<HTMLElement | null>): boolean {
   const [open, setOpen] = useState(false);
   useEffect(() => {
     const body = ref.current?.closest(".kbot-disclosure__body") as HTMLElement | null;
