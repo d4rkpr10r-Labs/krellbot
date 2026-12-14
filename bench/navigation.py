@@ -10,6 +10,7 @@ import tempfile
 from math import ceil
 from pathlib import Path
 
+from bench.evidence_output import publish
 from bench.runner import ROOT, WORKLOAD, digest, matching_evidence, matching_navigation, summary
 
 HISTORY = "ns20-warm-100k-navigation-v1"
@@ -75,8 +76,7 @@ def main():
             env={**os.environ, "KRELLBOT_HISTORY_PROBES": str(rows)},
         )
         result = report(json.loads(source.read_bytes()), [json.loads(r) for r in rows.read_text().splitlines()])
-    with args.output.open("x", encoding="utf-8") as stream:
-        stream.write(json.dumps(result, indent=2) + "\n")
+    publish(args.output, result)
     print(result["p95_detail_ms"])
     if result["p95_detail_ms"] >= 250:
         raise SystemExit("History p95 must be below 250 ms")
