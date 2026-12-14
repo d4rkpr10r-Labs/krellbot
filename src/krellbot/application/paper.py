@@ -988,8 +988,11 @@ def _capital_config(home: Path) -> tuple[str, list[kb_config.ArmedPack], int]:
     if not path.exists():
         return CAPITAL_CONFIG_MISSING, [], 0
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        loaded = kb_config.load_config(home).armed
+        # Use one snapshot. A stop between two reads must not appear as
+        # an invalid record in the capital report.
+        snapshot = kb_config.read_existing_config(home)
+        raw = snapshot.loaded.raw if snapshot.loaded is not None else None
+        loaded = snapshot.armed
     except (OSError, ValueError, ArithmeticError, TypeError, RecursionError):
         return CAPITAL_CONFIG_UNREADABLE, [], 0
     entries = raw.get("armed", []) if isinstance(raw, dict) else None
@@ -3688,7 +3691,7 @@ def _revision(home: Path) -> str | None:
     path = kb_config.config_path(home)
     if not path.exists():
         return None
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashlib.sha256(kb_config.read_config_bytes(home)).hexdigest()
 
 
 def _resolve_pair(pack_path: Path, venue: str) -> str:
