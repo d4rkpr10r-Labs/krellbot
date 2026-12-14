@@ -140,8 +140,7 @@ def _check_model(body):
         market = {"venue": window["provider"], "pair": window["market_id"]}
         if lint.check(pack) or market not in pack["markets"] or model["fill_model"] != "next_open":
             raise ValueError("Invalid spot experiment.")
-        if Decimal(model["slippage_mult"]) * model["slippage_bps"] >= 10000:
-            raise ValueError("Invalid experiment slippage.")
+        validate_spot_settings(body["initial_state"]["cash"], model)
     else:
         market = {"provider": window["provider"], "market_id": window["market_id"]}
         if check_event(pack) or market != pack["market"] or window["count"] < 2 or window["count"] > 10000:
@@ -212,17 +211,28 @@ def decode(raw: bytes):
     return body
 
 
+def engine_identity():
+    return {
+        "version": __version__,
+        "python": f"{sys.version_info.major}.{sys.version_info.minor}",
+        "uv_lock_sha256": dependency_digest(),
+    }
+
+
+def validate_spot_settings(cash, costs):
+    if not _validator.evolve(schema=_spot).is_valid(costs) or not _validator.evolve(schema=_amount).is_valid(cash):
+        raise ValueError("Invalid spot settings.")
+    if not 0 < Decimal(cash) <= Decimal("1e20") or Decimal(costs["slippage_mult"]) * costs["slippage_bps"] >= 10000:
+        raise ValueError("Invalid spot settings.")
+
+
 def build(*, pack, provider, market_id, input_sha256, starting_cash, costs, sequence, ledger_sha256, holdout=None):
     """Bind inputs, settings and ordered evidence without retaining the caller's mutable references."""
     if not sequence:
         raise ValueError("Missing experiment sequence.")
     body = {
         "format": FORMAT,
-        "engine": {
-            "version": __version__,
-            "python": f"{sys.version_info.major}.{sys.version_info.minor}",
-            "uv_lock_sha256": dependency_digest(),
-        },
+        "engine": engine_identity(),
         "pack": pack,
         "pack_sha256": digest(pack),
         "input": {

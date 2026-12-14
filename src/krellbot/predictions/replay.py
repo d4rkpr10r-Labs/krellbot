@@ -351,7 +351,14 @@ def _check_tokens(rows, market_id):
 
 
 def replay(
-    recording: dict, strategy: dict, *, recording_sha256: str | None = None, comparison=None, home=None, execution=None
+    recording: dict,
+    strategy: dict,
+    *,
+    recording_sha256: str | None = None,
+    comparison=None,
+    home=None,
+    execution=None,
+    _step=None,
 ) -> dict:
     if not isinstance(recording, dict) or set(recording) != {
         "format",
@@ -432,6 +439,8 @@ def replay(
             providers[provider] = current
             result = service.command("tick", {"run_id": armed["run_id"], "request_id": f"observation-{index}"})
             decision = result["last_decision"]
+            if _step is not None:
+                _step(current.at_ms, decision, result["account"])
             event = {"at_ms": current.at_ms, "status": decision["status"], "reason": decision["reason"]}
             event["pack_revision"] = decision["pack_revision"]
             if decision.get("order"):
