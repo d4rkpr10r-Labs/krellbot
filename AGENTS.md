@@ -58,3 +58,7 @@ Label PRs that touch any of these paths `risk-path`. The owner or Hex may review
 - Name new tests after the behavior they pin (`test_paper_buy_funding.py`), never after a task, lane, run or issue number.
 - UI work follows `docs/design-system.md` (contract `KRELL-SIGNAL-20261010`).
 - Telemetry stays opt-in. Never present backtest or fixture results as market performance.
+
+## Extent of the n+1 exceptions
+
+The workflow exceptions cover Appendix D and its linked supplements only. Keep unrelated milestone work on its original queue. Additional attempts must repair the failure and preserve all tests and thresholds.
