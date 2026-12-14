@@ -149,3 +149,14 @@ the existing 20% guard at 24.166% slower. Cold was faster. Server source
 and locks matched, and the significant difference appeared in the
 server compute interval. The observations do not isolate a product
 regression or qualify an idle host.
+
+## Upgrade fixture store lifetime
+
+The #1153 Linux job found an open WAL file in the initial home snapshot
+before the upgrade was invoked. A retained-reference probe reproduced the
+fixture's unclosed synthetic lost-reply writer. The corrected fixture at
+`74e0dcc536127fb682ee1db28b05d3fe3eb0174a` closes that writer under the
+existing store scope. The retained-reference probe and 150 focused tests
+passed. The no-WAL assertion, all 76 original assertions, deadlines and
+byte comparisons remain in place. No installer or runtime source was
+part of the fix.

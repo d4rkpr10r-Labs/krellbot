@@ -564,7 +564,7 @@
 - [1184-research-setup-renders](https://github.com/d4rkpr10r-Labs/krellbot/blob/01b87f02110c36da9c4cf09732ef4e1695bfce7d/docs/adr/1184-research-setup-renders.md) · #1152
 - [1186-fixed-window-rendering](https://github.com/d4rkpr10r-Labs/krellbot/blob/01b87f02110c36da9c4cf09732ef4e1695bfce7d/docs/adr/1186-fixed-window-rendering.md) · #1152
 - [1188-batch-market-defaults](https://github.com/d4rkpr10r-Labs/krellbot/blob/01b87f02110c36da9c4cf09732ef4e1695bfce7d/docs/adr/1188-batch-market-defaults.md) · #1152
-- [1175-signal-fill-evidence](https://github.com/d4rkpr10r-Labs/krellbot/blob/69130d634c390da296d83139e100efe00e364365/docs/adr/1175-signal-fill-evidence.md) · #1153
+- [1175-signal-fill-evidence](https://github.com/d4rkpr10r-Labs/krellbot/blob/74e0dcc536127fb682ee1db28b05d3fe3eb0174a/docs/adr/1175-signal-fill-evidence.md) · #1153
 - [1189-frozen-study-protocol](https://github.com/d4rkpr10r-Labs/krellbot/blob/7dabaa455dea9c7a4db87f5d0490b625bbb96258/docs/adr/1189-frozen-study-protocol.md) · #1155
 - [1190-private-study-prompts](https://github.com/d4rkpr10r-Labs/krellbot/blob/93a9e324e8a8946b4bb5f140d4dc310627615547/docs/adr/1190-private-study-prompts.md) · #1156
 
