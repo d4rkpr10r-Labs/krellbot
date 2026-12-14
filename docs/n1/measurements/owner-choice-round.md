@@ -40,3 +40,19 @@ an output folder. The synthetic drills did not use any study participants.
 
 [Bench and dry-run evidence](owner-choice-workstation-bench.md) ·
 [Repo runner package](../fixed-runner/README.md)
+
+## First-frame highlight correction
+
+The hosted #931 frontend found the response before the highlight attribute
+was visible. The checked-in first-commit regression reproduced the miss
+on 25fc79d8. #931 at `94dcb4e2ba2c55e9b04d0e67c27110c162411625` applies
+the existing correction without changing its four-second lifetime. All
+66 focused tests and TypeScript checking passed. Forty descendant branches
+were rebased. Twenty-one already had the correction in their source trees.
+No test was weakened.
+
+The original Appendix E selection on the combined application at
+`1f24d99e215e50ac29dd4de1a3e7240b1253a668` passed 335 Python cases and
+seven Chromium cases. One Chromium case is the recorded 100,000-bar smoke.
+The other six ran without repeating that measurement. The separate
+1,336 ms navigation gate miss remains recorded.
