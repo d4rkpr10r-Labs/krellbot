@@ -123,7 +123,9 @@ def _handler(tool: str, command: Command) -> Callable[[ToolContext, dict], dict]
             return target
         venue, pair = target
         # The command's journal receipt names the agent it came through.
-        service = PaperService(ctx.home, clock=ctx.clock, actor=ctx.actor.label)
+        service = PaperService(
+            ctx.home, clock=ctx.clock, actor=ctx.actor.label, entry_generation=ctx.call_state.get("entry_generation")
+        )
         return _result(tool, venue, pair, command(service, venue, pair))
 
     return handler

@@ -226,6 +226,14 @@ entries. A snapshot is informational. For an entry writer the gate must
 still be clear at the same generation when the transaction commits.
 See [ADR 0031](adr/0031-entry-freeze-generation.md).
 
+An entry freeze also prevents the direct paper arm command, a resume from
+Operations, and entry requests from MCP clients and Krell. A Krell confirmation
+for an arm or resume made before a freeze needs a fresh request after release.
+The scheduler still visits armed packs. It discards a signal if the generation
+changed before the local paper purchase, even when the freeze was released
+during that tick. Protective stops, exits, manual close, reconciliation,
+prediction settlement and isolated research continue.
+
 ### Reading the current pause state
 
 On Run, an immediately available market status takes precedence over the fleet summary. A paused run therefore opens with **Paused** even when the earlier list still says **On**. When the status read is pending, the list can provide context. The pause control remains disabled until the current run can be confirmed.
