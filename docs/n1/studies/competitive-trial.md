@@ -68,11 +68,12 @@ from the remaining pairs.
 ## Administer
 
 Assign P01 through P10 in order. From the checkout use Python 3.10 or newer.
+First prepare and freeze the private directory with the
+[moderator checklist](README.md).
 
 ```sh
 umask 077
-mkdir -p "$HOME/krell-trial"
-python -m scripts.competitive_trial collect P01 "$HOME/krell-trial/P01.json"
+python -m scripts.study_packet collect competitive "$HOME/krell-trial" P01
 ```
 
 The tool reveals which product and form to prepare before each timer.
@@ -90,8 +91,12 @@ and grades separate. If the protocol changes, version it and rerun.
 
 ## Report
 
+Use `--verified` only after checking real first-time sessions, consent,
+eligibility and the frozen evidence for every case. Standalone v1
+readers remain available for existing records but cannot check the freeze.
+
 ```sh
-python -m scripts.competitive_trial report "$HOME/krell-trial"/P*.json
+python -m scripts.study_packet report competitive "$HOME/krell-trial" --verified
 ```
 
 The report requires a complete ten-person cohort and sixty ordered

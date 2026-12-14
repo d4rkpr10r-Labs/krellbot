@@ -7,6 +7,7 @@ import csv
 import json
 import re
 import sys
+from hashlib import sha256
 from pathlib import Path
 from statistics import median
 
@@ -57,14 +58,83 @@ def prepare(root, kit):
             writer.writerow([kit.VERSION, task, *([""] * (len(KEYS) - 2))])
 
 
+def single_file(path):
+    return not path.is_symlink() and path.is_file() and path.stat().st_nlink == 1
+
+
+def capture_digest(path):
+    if not single_file(path) or not path.stat().st_size:
+        raise ValueError("Supply an unlinked, nonempty evidence file per key row.")
+    digest = sha256()
+    with path.open("rb") as stream:
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    return digest.hexdigest()
+
+
+def preflight(root, kit, *, report):
+    rows = check_keys(root, kit)
+    directory = root / "evidence"
+    if directory.is_symlink():
+        raise ValueError("Keep evidence in a private local directory.")
+    mode = "key-sheet"
+    if directory.exists():
+        names = [f"{i:02d}" for i in range(1, len(rows) + 1)]
+        if not directory.is_dir() or {entry.name for entry in directory.iterdir()} != set(names):
+            raise ValueError("Match the numbered evidence files to the original key rows.")
+        for name, row in zip(names, rows, strict=True):
+            if capture_digest(directory / name) != row[4].lower():
+                raise ValueError(f"Evidence does not match reviewed row {name}.")
+        mode = "native-files"
+
+    protocol = {
+        "format": "private-study-v1",
+        "mode": mode,
+        "keys": rows,
+        "assignments": {code: kit.order(code) for code in CODES},
+        "cards": {task: kit.card(task) for task in tasks(kit)},
+    }
+    identity = sha256(json.dumps(protocol, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    frozen = root / ".study-protocol"
+    marker = frozen / "identity.sha256"
+    receipt = root / "protocol.txt"
+    summary = f"{kit.VERSION}\n{mode}\nSHA-256 {identity}\n".encode()
+    if frozen.is_symlink() or receipt.is_symlink():
+        raise ValueError("Keep the protocol marker in the original directory.")
+    if frozen.exists() or receipt.exists():
+        if (
+            not single_file(marker)
+            or marker.read_bytes() != identity.encode()
+            or not single_file(receipt)
+            or receipt.read_bytes() != summary
+        ):
+            raise ValueError("The protocol changed or its original check is missing. Withhold this cohort.")
+    elif report:
+        if mode == "native-files":
+            raise ValueError("Missing the original check for these evidence files.")
+        # Existing v1 records have no pre-session digest. Never issue one retroactively.
+        return "manual-v1"
+    else:
+        if any(root.glob("*.json")):
+            raise ValueError("Freeze the protocol before collecting any sessions.")
+        frozen.mkdir(mode=0o700)
+        with marker.open("xb") as dest:
+            dest.write(identity.encode())
+        # A visible receipt detects incomplete copies that omit hidden folders.
+        with receipt.open("xb") as dest:
+            dest.write(summary)
+    return mode
+
+
 def check_keys(root, kit):
     path = root / "keys.csv"
-    if path.is_symlink() or not path.is_file():
+    if not single_file(path):
         raise ValueError("Expected a local key sheet.")
     with path.open(newline="", encoding="utf-8-sig") as source:
         data = csv.reader(source, strict=True)
         if next(data, None) != list(KEYS):
             raise ValueError("Restore the original key columns.")
+        rows = []
         digests = {}
         for expected in tasks(kit):
             row = next(data, [])
@@ -76,6 +146,7 @@ def check_keys(root, kit):
                 or row[-2:] != ["yes", "yes"]
             ):
                 raise ValueError(f"Check the case, version, evidence hash, permissions and key for {expected}.")
+            rows.append(row)
             digests[expected] = row[4].lower()
         if next(data, None) is not None:
             raise ValueError("Unexpected key rows.")
@@ -83,6 +154,7 @@ def check_keys(root, kit):
             for key, digest in digests.items():
                 if key.endswith("/A") and digest == digests[key[:-1] + "B"]:
                     raise ValueError("Use distinct native results for forms A and B.")
+        return rows
 
 
 def load(root, kit):
@@ -91,7 +163,7 @@ def load(root, kit):
     rows = []
     for code in CODES:
         path = root / f"{code}.json"
-        if path.is_symlink() or not path.is_file():
+        if not single_file(path):
             raise ValueError(f"Expected a local file for {code}.")
         row = comprehension.read(path)
         comprehension.validate(row, version=kit.VERSION, sequence=kit.order)
@@ -182,9 +254,9 @@ def main(argv=None):
             raise ValueError("Keep study files outside the checkout.")
         if args.action == "prepare":
             return prepare(root, kit)
-        check_keys(root, kit)
+        mode = preflight(root, kit, report=args.action == "report")
         if args.action == "check":
-            print("Key sheet complete. Verify the native evidence and permissions in person.")
+            print(f"Frozen protocol checked ({mode}). Verify the native evidence and permissions in person.")
         elif args.action == "collect":
             dest = root / f"{args.code}.json"
             if dest.exists() or dest.is_symlink():
@@ -193,6 +265,7 @@ def main(argv=None):
         else:
             rows = load(root, kit)
             result = analyse(kit, rows)
+            result["preflight"] = mode
             if args.sheet:
                 sheet(sys.stdout, kit, rows)
             else:

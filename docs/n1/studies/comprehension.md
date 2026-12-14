@@ -31,13 +31,12 @@ consent. Read the following aloud.
 
 ## Run a session
 
-From the checkout use Python 3.10 or newer. Create a new private directory
-outside the checkout. For example on a local Unix workstation run
+From the checkout use Python 3.10 or newer. First prepare and freeze
+the private directory with the [moderator checklist](README.md).
 
 ```sh
 umask 077
-mkdir -p "$HOME/krell-study"
-python -m scripts.comprehension collect P01 "$HOME/krell-study/P01.json"
+python -m scripts.study_packet collect comprehension "$HOME/krell-study" P01
 ```
 
 Type `consent` only after explicit agreement. Display the terminal task text
@@ -96,8 +95,12 @@ specified venue. Apply this key independently to each task.
 
 ## Score the locked cohort
 
+Use `--verified` only after checking real first-time sessions, consent,
+eligibility and the frozen evidence for every case. Standalone v1
+readers remain available for existing records but cannot check the freeze.
+
 ```sh
-python -m scripts.comprehension report "$HOME/krell-study"/P*.json
+python -m scripts.study_packet report comprehension "$HOME/krell-study" --verified
 ```
 
 The report requires ten distinct complete sessions, each with the

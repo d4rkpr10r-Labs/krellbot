@@ -77,10 +77,41 @@ evidence. Set `checked` to `yes` only after verification. If unavailable,
 enter `no`, report the unavailable pairing and withhold that study's
 verdict. A well-formed hash cannot establish authenticity or permission.
 
+## Freeze before the first session
+
+Use one of these arrangements before the first successful check.
+
+* **Native files**. When permitted to keep the private captures with the
+  study, create an `evidence` subdirectory. Name the first result file
+  `01`, the next `02`, continuing in the order of data rows in `keys.csv`,
+  excluding its header. End with `03` for comprehension or `12` for the
+  comparison. Use the original bytes, no extensions, links or extra files.
+  The tool reads each file locally and checks its SHA-256 against the
+  corresponding key row. It never opens a file as a program.
+* **Key sheet**. For captures that must stay in their original locations,
+  leave the `evidence` directory absent. Check each original against its
+  listed SHA-256 manually before enrollment and before reporting.
+
 ```sh
 python -m scripts.study_packet check comprehension "$study"
 python -m scripts.study_packet check competitive "$trial"
 ```
+
+The first successful `check` freezes the parsed key rows, assigned order,
+task wording and evidence mode. `collect` does the same if first. This
+writes a local digest to `.study-protocol/identity.sha256` and a visible
+`protocol.txt` receipt with no grades or participant details. Keep both
+with the private packet. Compare the receipt with the examiner's record.
+A copy that omits the hidden folder cannot use the receipt alone. Later
+checks, collection and both reports compare against the same digest.
+Files in `evidence` are verified again on every command. An interrupted
+check, mismatch or lost marker requires investigation. Withhold the
+result. Restore only the original verified files. Never edit the digest,
+swap out a case or start another attempt for a participant.
+
+Only a moderator can verify authenticity, consent and eligibility. The
+digest detects unintended changes. Anyone able to replace the entire
+packet could replace the marker too.
 
 ## Run the scheduled tasks
 
@@ -116,6 +147,12 @@ python -m scripts.study_packet report comprehension "$study" --verified
 python -m scripts.study_packet report competitive "$trial" --verified --sheet
 python -m scripts.study_packet report competitive "$trial" --verified
 ```
+
+The aggregate's `preflight` field identifies the check as `native-files`
+or `key-sheet`. Older v1 sessions without a protocol folder or local
+evidence can still be reported with explicit verification. They appear
+as `manual-v1` and cannot be frozen retroactively. If a new study appears
+as `manual-v1`, stop and restore its original marker before reporting.
 
 The aggregate JSON excludes individual codes and keys. Report the frozen
 builds, study conditions, interruptions and limitations alongside it.
