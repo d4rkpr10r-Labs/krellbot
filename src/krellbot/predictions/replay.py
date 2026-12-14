@@ -24,6 +24,7 @@ from krellbot.domain.event_contract import (
     PRODUCTION,
     EventContractId,
     EventContractMarket,
+    settlement_evidence_error,
 )
 from krellbot.domain.event_prices import MAX_PLACES, EventContractBook, parse_fixed_point
 from krellbot.predictions import queue
@@ -390,6 +391,8 @@ def _validated_recording(recording, recording_sha256, *, minimum):
     books = 0
     for index, row in enumerate(rows):
         frame = _frame(row, identity)
+        if settlement_evidence_error(frame.market):
+            raise ValueError("Recorded settlement evidence contradicts the market state or observation time.")
         books += frame.book is not None
         if isinstance(rows, FrameStore):
             # Retain the verified identity and fee terms. Load the original depth only when used.

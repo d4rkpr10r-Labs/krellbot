@@ -21,12 +21,14 @@ from krellbot.domain.event_contract import (
     FINALIZED,
     LOCAL_PAPER,
     OPEN,
+    UNKNOWN,
     AccountRef,
     EventContractMarket,
     OrderProvenance,
     PositionKey,
     SettlementPending,
     SettlementUnresolved,
+    settlement_evidence_error,
     settlement_payout,
     strategy_owner,
     trading_eligibility,
@@ -659,20 +661,24 @@ class PredictionPaperLedger:
             # before the first fill. Compare provider timestamps, not the time
             # at which a local reservation was written.
             stamp = market.observed_at_ms
-            if market.lifecycle != OPEN:
+            problem = settlement_evidence_error(market)
+            # A contradictory open report supersedes older reservations across owners.
+            # Preserve its original status on the position for later review.
+            gate = UNKNOWN if problem and market.lifecycle == OPEN else market.lifecycle
+            if gate != OPEN:
                 if stamp > state.nonopen_at.get(market_id, -1) or (
-                    market.lifecycle == FINALIZED and market_id not in state.final_markets
+                    gate == FINALIZED and market_id not in state.final_markets
                 ):
                     self._append(
                         conn,
                         owner,
                         market_state={
                             "market": market_id,
-                            "lifecycle": market.lifecycle,
+                            "lifecycle": gate,
                             "observed_ms": stamp,
                         },
                     )
-                state.track_lifecycle(market_id, market.lifecycle, stamp)
+                state.track_lifecycle(market_id, gate, stamp)
                 for order in state.orders.values():
                     if (
                         order["market"] == market_id
@@ -684,13 +690,20 @@ class PredictionPaperLedger:
                 self._append(conn, owner, family={"market": market_id, "key": family_risk.family_key(market)})
             if p is None or not (Decimal(p["quantity"]) or Decimal(p["settled_quantity"])):
                 return {"status": "no_position", "market": market_id}
-            result = settlement_payout(market.payoff, market.settlement_observation())
+            result = (
+                SettlementUnresolved(reason=problem)
+                if problem
+                else settlement_payout(market.payoff, market.settlement_observation())
+            )
             evidence = {
                 "result": market.result,
                 "value": None if market.settlement_value is None else _text(market.settlement_value),
                 "lifecycle": market.lifecycle,
                 "observed_ms": stamp,
             }
+            if problem:
+                # Do not treat an inconsistent clock as a repeat of a valid payout.
+                evidence.update(problem=problem, settled_ts_ms=market.settled_ts_ms)
             previous = p.get("evidence")
             if stamp < p["observed_ms"] or previous == evidence:
                 return _public(p)
