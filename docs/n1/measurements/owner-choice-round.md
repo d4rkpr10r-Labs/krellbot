@@ -116,3 +116,14 @@ For #999, the frontend runner passed 5,363 unit tests and timed out during
 Chromium system dependency installation before browser tests began. The
 17 guarded Q-01 tests passed locally on the current head. The hosted
 browser job remains cancelled.
+
+## Concurrent stop command fixture
+
+The [Linux run for #1104](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49304076428/job/151703732131)
+reported an unexpected exit code after lock contention. Suspending the
+test's parent for 5.5 seconds reproduced that code and the actual lock
+timeout. The second writer now signals the first after the real kernel
+denial. The same parent delay then produced the expected idempotent
+refusal. The first writer had already raised the resting stop to 95.
+All 12 cases passed. The production lock, deadlines and assertions are
+unchanged. The #1104 branch has no descendants.

@@ -1,6 +1,6 @@
 # Rebase impact by owner decision
 
-Snapshot of 260 open PRs. The SHA-256 of the numbers, heads and bases is `00f4019e16b9cb4c8ce90c2ee6e25583142c553ea609711de40e6415c9282a8a`.
+Snapshot of 260 open PRs. The SHA-256 of the numbers, heads and bases is `38681e2d7caf4760de8df1ea305b5004c519a2cb383c7e4a23c8a143e19c2645`.
 
 Counts exclude the anchor PR. Use the batch order to rebase and check each affected head once. These counts describe the snapshot before the reporting branch advances.
 

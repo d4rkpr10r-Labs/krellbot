@@ -225,7 +225,7 @@ The shared live_gate.py also contains paper freeze logic. Every original class a
 | [#1101 · 6555ba45c4](https://github.com/d4rkpr10r-Labs/krellbot/commit/6555ba45c4f8b422164910bab52ed5ae833aa6b9) | 3c3b87ba2c99 |
 | [#1102 · 899820fe0f](https://github.com/d4rkpr10r-Labs/krellbot/commit/899820fe0f98ed804ed26ea49e7bcc2983cbdb45) | 9b21d5f9a2d4 |
 | [#1103 · 777539538a](https://github.com/d4rkpr10r-Labs/krellbot/commit/777539538a5b40379cd5eca3ab983467cd47e4f9) | 9b21d5f9a2d4 |
-| [#1104 · 79d04f0201](https://github.com/d4rkpr10r-Labs/krellbot/commit/79d04f02011c5f79de6034efbc72e5c0e9ecae39) | f73668fbfd74 |
+| [#1104 · 2eff674a99](https://github.com/d4rkpr10r-Labs/krellbot/commit/2eff674a9990df024398bc7d077614e0c64e36d4) | f73668fbfd74 |
 | [#1105 · d6b063c399](https://github.com/d4rkpr10r-Labs/krellbot/commit/d6b063c3993db68e7a92f5019e6324625eab6cb2) | 9b21d5f9a2d4 |
 | [#1106 · 130bff310e](https://github.com/d4rkpr10r-Labs/krellbot/commit/130bff310edc78dd8c8861225755786deb09879a) | 9b21d5f9a2d4 |
 | [#1107 · 0bd4caec7e](https://github.com/d4rkpr10r-Labs/krellbot/commit/0bd4caec7e9cf8827f1793fa92e237fd8015b32c) | 9b21d5f9a2d4 |
@@ -243,7 +243,7 @@ The shared live_gate.py also contains paper freeze logic. Every original class a
 | [#1119 · 18eee2e7c4](https://github.com/d4rkpr10r-Labs/krellbot/commit/18eee2e7c4268291c6c8fb5aade34ccec5dee267) | 3c3b87ba2c99 |
 | [#1120 · d50a460806](https://github.com/d4rkpr10r-Labs/krellbot/commit/d50a460806609547ec072007dc0ef73ac318400b) | f73668fbfd74 |
 | [#1121 · f254477049](https://github.com/d4rkpr10r-Labs/krellbot/commit/f2544770491a76a50d1f702279cc2f0638568699) | f73668fbfd74 |
-| [#1122 · e8af32b415](https://github.com/d4rkpr10r-Labs/krellbot/commit/e8af32b415f57ef18aac652af04626a65ba1d8e3) | 3c3b87ba2c99 |
+| [#1122 · 7559fb5e4c](https://github.com/d4rkpr10r-Labs/krellbot/commit/7559fb5e4cf203ba67324f5b8dccdf69f8af1434) | 3c3b87ba2c99 |
 | [#1123 · a5c58d1b18](https://github.com/d4rkpr10r-Labs/krellbot/commit/a5c58d1b1821be1d9ff7425a47848f04c8f82d81) | 3c3b87ba2c99 |
 | [#1124 · 4c8991a787](https://github.com/d4rkpr10r-Labs/krellbot/commit/4c8991a787f4beffbea9d43f59db35d2e019e339) | f73668fbfd74 |
 | [#1125 · 67f8874442](https://github.com/d4rkpr10r-Labs/krellbot/commit/67f88744424a7640a252edc7cc7d437ecf0b41c2) | f73668fbfd74 |
