@@ -14,6 +14,7 @@
  *
  * Every client here is an in-memory vi.fn() fake; no engine state is touched.
  */
+import { Profiler } from "react";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type {
@@ -518,4 +519,16 @@ describe("after a confirmed pause", () => {
     await screen.findByTestId("run-guided-pause-outcome");
     expect(onUnknown).not.toHaveBeenCalled();
   });
+});
+
+it("does not flash the fleet's On status before an immediately available paused read", async () => {
+  const { client, fakes } = engine();
+  fakes.getStatus.mockResolvedValue(status({ entries_paused: true }));
+  const entries: string[] = [];
+  render(<Profiler id="running" onRender={() => {
+    const value = document.querySelector('[data-testid="run-guided-watch-entries"]')?.textContent;
+    if (value) entries.push(value);
+  }}><GuidedRun {...props(client)} /></Profiler>);
+  await waitFor(() => expect(entries.some(text => text.includes("Paused"))).toBe(true));
+  expect(entries.filter(text => text.includes("On"))).toEqual([]);
 });
