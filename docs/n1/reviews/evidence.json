@@ -221,11 +221,17 @@
   "D-06f": ["Close paper command stores before releasing the account lock", "Closing someone else’s SQLite handle", "14 passed, caller connection remained usable"],
   "R-05c": ["Reject a paper close if the run changes during confirmation", "Stale command selling a replacement run", "251 passed including three rearm races"],
   "F-01a": ["Compare the four owner choices and identify affected stacks", "Stale approvals after an edit", "All four proposed option B patches apply cleanly"],
-  "F-02b": ["Prepare isolated 30-pair control and candidate worktrees", "Prior results mistaken for fresh trials", "73 checks and two identical rehearsal reports"],
+  "F-02b": ["Prepare isolated 30-pair control and candidate worktrees", "Prior results mistaken for fresh trials", "77 checks and byte-identical CRLF checkout rehearsal"],
   "D-10a": ["Replay local or synthetic observations without provider access", "Offline data mistaken for live coverage", "80 checks and four controlled fallbacks"],
   "C-11a": ["Print blank session sheets and audit retained study scores", "Synthetic inputs counted as people", "54 checks and zero participant records in rehearsal"],
-  "F-04d": ["Order the reviews by actual Git and plan prerequisites", "A stale tip can hide a needed review", "51 tests and independent order check on 225 PRs"],
+  "F-04d": ["Order the reviews by actual Git and plan prerequisites", "A stale tip can hide a needed review", "53 tests and independent order check on 235 PRs"],
   "X-07e": ["Check both walk-forward workers against the original results", "Two wrong results can match", "4,096 trials per worker, all expected digests matched"],
   "C-11b": ["Rebuild six native cases without exposing the private answers", "Case files can disclose answer keys", "80 passed, six verified cases, zero human scores"],
-  "Q-04e": ["Check minimum size again at each price on both venues", "Partial fills can leave a small remainder", "Filled 2 of 5, retained 3 unmatched, debit 0.824"]
+  "Q-04e": ["Check minimum size again at each price on both venues", "Partial fills can leave a small remainder", "Filled 2 of 5, retained 3 unmatched, debit 0.824"],
+  "E-02a": ["Save replay inputs locally and verify every reopened decision", "Stale history or a sealed case leak", "110 tests and four cross-checked event cases"],
+  "E-02b": ["Show verified orders, book depth and fees in Markets history", "Unintended save or stale account", "143 UI tests and two Chromium checks passed"],
+  "C-11c": ["Reopen one verified study case in a new private home", "Changed inputs or draft activation", "59 tests, six browser histories, zero participants"],
+  "V-10d": ["Bind refusals, comparison pages and links to one paper run", "Same-second rearm inherits prior refusals", "188 Python and 18 UI checks including rearming"],
+  "V-10e": ["Show journal refusals even when replay prices are absent", "False diagnosis or holdout access", "191 Python, 21 UI and five browser journeys"],
+  "C-11d": ["Inspect spot candle and fill fees by touch or keyboard", "Opening price vs actual fill and fee units", "484 tests, restored ETH and four spot form checks"]
 }

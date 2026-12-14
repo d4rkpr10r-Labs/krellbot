@@ -4,9 +4,9 @@
 
 ## Waiting on Joe
 
-- **#896 first · F-01, all 229 PRs.** Confirm the n+1 workflow exceptions and full revision in [#896](https://github.com/d4rkpr10r-Labs/krellbot/pull/896). A preserves the existing proposal. An edit reaches 201 downstream PRs. The [four choices](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04d-review-batches/docs/n1/decisions/README.md) include both exact diffs. The [rebase lists](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04d-review-batches/docs/n1/decisions/rebase.md) overlap.
-- **#933 · F-02a.** Authorize the separate GuidedWatch correction, added Profiler test and guide on [#933](https://github.com/d4rkpr10r-Labs/krellbot/pull/933). Hex withheld sign-off pending written scope. An edit reaches 209 PRs, including identical corrections on the five independently reproduced branches.
-- **#900 · F-02.** Decide the existing research-smoke workflow proposal on [#900](https://github.com/d4rkpr10r-Labs/krellbot/pull/900). An edit reaches 76 PRs, including the P-02 measurement line. Required checks and limits remain unchanged.
+- **#896 first · F-01, all 235 PRs.** Confirm the n+1 workflow exceptions and full revision in [#896](https://github.com/d4rkpr10r-Labs/krellbot/pull/896). A preserves the existing proposal. An edit reaches 207 downstream PRs. The [four choices](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04d-review-batches/docs/n1/decisions/README.md) include both exact diffs. The [rebase lists](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04d-review-batches/docs/n1/decisions/rebase.md) overlap.
+- **#933 · F-02a.** Authorize the separate GuidedWatch correction, added Profiler test and guide on [#933](https://github.com/d4rkpr10r-Labs/krellbot/pull/933). Hex withheld sign-off pending written scope. An edit reaches 215 PRs, including identical corrections on the five independently reproduced branches.
+- **#900 · F-02.** Decide the existing research-smoke workflow proposal on [#900](https://github.com/d4rkpr10r-Labs/krellbot/pull/900). An edit reaches 79 PRs, including the P-02 measurement line. Required checks and limits remain unchanged.
 - **#903 · F-04.** Decide the proposed PR template on [#903](https://github.com/d4rkpr10r-Labs/krellbot/pull/903). An edit reaches 5 PRs, including this reporting branch. For each decision record the chosen scope and full head on that PR. The recommendation is A throughout.
 - **Fixed machine · F-02, P-02, P-04 and X-07.** Designate one idle self-hosted machine and make the approved checkout available there. [Runbook and dry run](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-02b-bench-handoff/bench/fixed-runner.md). The runner listing returned HTTP 403 here. Shared timings and archive verification cannot qualify that host.
 - **Provider access · D-10 and D-06.** [Choose the data terms](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/D-10a-recorded-trial/docs/book-age-trial.md#decision-for-joe) and designate a permitted network. A keeps the trial offline. B permits bounded private measurements and is recommended. C requires explicit distribution rights, recipients and retention. Actual provider ages remain unknown.
@@ -15,11 +15,11 @@
 
 ## [Review batches](reviews/README.md)
 
-[01](reviews/01.md) · [02](reviews/02.md) · [03](reviews/03.md) · [04](reviews/04.md) · [05](reviews/05.md) · [06](reviews/06.md) · [07](reviews/07.md) · [08](reviews/08.md) · [09](reviews/09.md) · [10](reviews/10.md) · [11](reviews/11.md) · [12](reviews/12.md) · [13](reviews/13.md) · [14](reviews/14.md) · [15](reviews/15.md) · [16](reviews/16.md) · [17](reviews/17.md) · [18](reviews/18.md) · [19](reviews/19.md) · [20](reviews/20.md) · [21](reviews/21.md) · [22](reviews/22.md) · [23](reviews/23.md) · [24](reviews/24.md) · [25](reviews/25.md) · [26](reviews/26.md) · [27](reviews/27.md) · [28](reviews/28.md) · [29](reviews/29.md) · [30](reviews/30.md)
+[01](reviews/01.md) · [02](reviews/02.md) · [03](reviews/03.md) · [04](reviews/04.md) · [05](reviews/05.md) · [06](reviews/06.md) · [07](reviews/07.md) · [08](reviews/08.md) · [09](reviews/09.md) · [10](reviews/10.md) · [11](reviews/11.md) · [12](reviews/12.md) · [13](reviews/13.md) · [14](reviews/14.md) · [15](reviews/15.md) · [16](reviews/16.md) · [17](reviews/17.md) · [18](reviews/18.md) · [19](reviews/19.md) · [20](reviews/20.md) · [21](reviews/21.md) · [22](reviews/22.md) · [23](reviews/23.md) · [24](reviews/24.md) · [25](reviews/25.md) · [26](reviews/26.md) · [27](reviews/27.md) · [28](reviews/28.md) · [29](reviews/29.md) · [30](reviews/30.md) · [31](reviews/31.md)
 
 ## Pull requests
 
-229 PRs opened · 0 merged · 221 in review · 8 drafts.
+235 PRs opened · 0 merged · 222 in review · 13 drafts.
 
 107 in flight across 107 plan items. Landing alone does not establish acceptance.
 
@@ -248,7 +248,7 @@
 | Q-07d | [#1115](https://github.com/d4rkpr10r-Labs/krellbot/pull/1115) | In review |
 | D-06f | [#1116](https://github.com/d4rkpr10r-Labs/krellbot/pull/1116) | In review |
 | R-05c | [#1117](https://github.com/d4rkpr10r-Labs/krellbot/pull/1117) | In review |
-| F-01a | [#1118](https://github.com/d4rkpr10r-Labs/krellbot/pull/1118) | Draft |
+| F-01a | [#1118](https://github.com/d4rkpr10r-Labs/krellbot/pull/1118) | In review |
 | F-02b | [#1119](https://github.com/d4rkpr10r-Labs/krellbot/pull/1119) | Draft |
 | D-10a | [#1120](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120) | Draft |
 | C-11a | [#1121](https://github.com/d4rkpr10r-Labs/krellbot/pull/1121) | Draft |
@@ -256,6 +256,12 @@
 | X-07e | [#1123](https://github.com/d4rkpr10r-Labs/krellbot/pull/1123) | Draft |
 | C-11b | [#1124](https://github.com/d4rkpr10r-Labs/krellbot/pull/1124) | Draft |
 | Q-04e | [#1125](https://github.com/d4rkpr10r-Labs/krellbot/pull/1125) | Draft |
+| E-02a | [#1126](https://github.com/d4rkpr10r-Labs/krellbot/pull/1126) | Draft |
+| E-02b | [#1127](https://github.com/d4rkpr10r-Labs/krellbot/pull/1127) | Draft |
+| V-10d | [#1128](https://github.com/d4rkpr10r-Labs/krellbot/pull/1128) | Draft |
+| C-11c | [#1129](https://github.com/d4rkpr10r-Labs/krellbot/pull/1129) | Draft |
+| V-10e | [#1130](https://github.com/d4rkpr10r-Labs/krellbot/pull/1130) | Draft |
+| C-11d | [#1131](https://github.com/d4rkpr10r-Labs/krellbot/pull/1131) | Draft |
 
 ## Appendix A
 
@@ -272,7 +278,7 @@
 | Risk and portfolio | in progress |
 | Forecast validity | in progress |
 | Access to both markets | in progress |
-| Funded operations | met with evidence · [main and 229 open heads](PAPER_BOUNDARY.md) |
+| Funded operations | met with evidence · [main and 235 open heads](PAPER_BOUNDARY.md) |
 | Speed | in progress |
 
 ## Decision records
@@ -477,12 +483,17 @@
 - [1311-native-pair-review](https://github.com/d4rkpr10r-Labs/krellbot/blob/2efaa93245656e946fd4bffe5df61f237f4d1ce8/docs/adr/1311-native-pair-review.md) · #1115
 - [0917-paper-command-stores](https://github.com/d4rkpr10r-Labs/krellbot/blob/88b6c67172b32b6cb9d0084d8dbdedbda9264acd/docs/adr/0917-paper-command-stores.md) · #1116
 - [0627-paper-close-identity](https://github.com/d4rkpr10r-Labs/krellbot/blob/d031e850ad3d2503dc7d4138bcab2d5238e8d806/docs/adr/0627-paper-close-identity.md) · #1117
-- [1121-fixed-host-handoff](https://github.com/d4rkpr10r-Labs/krellbot/blob/d4d3e958039d5fc9832f255dd134e543eca16f26/docs/adr/1121-fixed-host-handoff.md) · #1119
+- [1121-fixed-host-handoff](https://github.com/d4rkpr10r-Labs/krellbot/blob/b6da33ae1f90a9da419c49b5037987c7d67eb435/docs/adr/1121-fixed-host-handoff.md) · #1119
 - [0412-offline-book-age-trial](https://github.com/d4rkpr10r-Labs/krellbot/blob/07e35a35ca447063ae29a4de0c19619fbcede07b/docs/adr/0412-offline-book-age-trial.md) · #1120
 - [1120-study-handoff](https://github.com/d4rkpr10r-Labs/krellbot/blob/8ebb6c5bfc018a914c9a7d08272c2eb80a5f0a1a/docs/adr/1120-study-handoff.md) · #1121
 - [1122-walk-forward-reference](https://github.com/d4rkpr10r-Labs/krellbot/blob/d35af302d92e7067e38212d6db58dc69ade3ff27/docs/adr/1122-walk-forward-reference.md) · #1123
 - [1123-synthetic-comparison-cases](https://github.com/d4rkpr10r-Labs/krellbot/blob/7506d104d8ca08c18a60d2dc17e53ee9d392ed18/docs/adr/1123-synthetic-comparison-cases.md) · #1124
 - [1124-paired-order-minimum](https://github.com/d4rkpr10r-Labs/krellbot/blob/c99d86a6168b068477cc461f04855307f4d9a709/docs/adr/1124-paired-order-minimum.md) · #1125
+- [1125-local-event-replay-history](https://github.com/d4rkpr10r-Labs/krellbot/blob/8d4adad48c64054ff9e173e5538b6f4db511fae9/docs/adr/1125-local-event-replay-history.md) · #1126
+- [1127-paper-comparison-identity](https://github.com/d4rkpr10r-Labs/krellbot/blob/dcea3a0ed82d88836121fb79c81e1e945b6d7ace/docs/adr/1127-paper-comparison-identity.md) · #1128
+- [1126-private-history-preflight](https://github.com/d4rkpr10r-Labs/krellbot/blob/9461c7019b059c02e455966bf4d30a06b0717edd/docs/adr/1126-private-history-preflight.md) · #1129
+- [1128-journal-only-refusals](https://github.com/d4rkpr10r-Labs/krellbot/blob/40024003a06869a4d166d195aea6a0a886a820fe/docs/adr/1128-journal-only-refusals.md) · #1130
+- [1129-inspect-spot-bars](https://github.com/d4rkpr10r-Labs/krellbot/blob/ad07a69e3b882285fc611c4f05c25bc89af0bfd0/docs/adr/1129-inspect-spot-bars.md) · #1131
 
 ## Deferred ledger
 
@@ -513,13 +524,18 @@ No entries awaiting Joe.
 
 ## Blockers and parallel work
 
-- Current inventory covers 229 unmerged PRs in 30 batches. All 107 Appendix D items remain in flight. Each page has at most ten PRs, and every Git parent and plan prerequisite appears on an earlier page. Use the per-PR CI links for current checks. A previous green revision is historical evidence only.
+- Current inventory covers 235 unmerged PRs in 31 batches. All 107 Appendix D items remain in flight. Each page has at most ten PRs, and every Git parent and plan prerequisite appears on an earlier page. Use the per-PR CI links for current checks. A previous green revision is historical evidence only.
+- At 01:44 UTC on Dec 14, [#1024 frontend](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49188573511/job/151318059203) stopped at 25 minutes. Two tests had already reported failures, covering virtual keyboard traversal and the unarmed Start action. Treat this head as failed. Preserving both assertions and all time limits while investigating.
 - Moved 199 of the original 221 heads onto current dependencies. The replay retained all 650 commits. Independent Git and plan audits found no lost prerequisites or protected changes. A second refresh carried 11 corrective patches through 183 heads after reproducible failures. The 654 prior commits and their ordered parents remain represented.
 - First-frame regressions failed on #897, #912, #916, #930 and #943. All five patched trees passed 21 focused cases each. The first two passed 403 broader checks each. #956 inherits the Guided Run repair. #923 exposed a deferred checkpoint. Its earliest affected parent #916 now passes 11 comparisons and six forced-collection checks.
 - Outside CI, a whole-tree formatting probe flagged two files unchanged from main, scripts/release_archive.py and scripts/restore_roundtrip.py. Both stay untouched. The CI format paths and the changed scripts passed. The release boundary is unchanged.
+- The [integrated checks](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04d-review-batches/docs/n1/measurements/review-rehearsal.md) exercised the probes for all 107 rows. The first local tree passed 992 Python, 38 unit and 17 browser cases across that selection. A second tree including the native replay and comparison fixes passed 524 focused Python cases, all 335 original Python checks, 643 unit tests and 17 browser cases. Suites overlap.
+- The [paired F-03 regression](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04d-review-batches/docs/n1/measurements/paired-freeze.md) kept the two baseline faults on #899. Both #907 and the integration refused both arms with HTTP 409 and no fills. All three had one ETH divergence at index 10.
+- Two Windows jobs on #1119 exposed a Git CRLF conversion. The additional clone rehearsal caught a second conversion of the observers. Git now keeps both JSON references and five observer files exact. All 77 tests passed in a fresh CRLF checkout. The archived report hash matched exactly. Neither benchmark code nor baseline changed.
+- Only n+1 PRs enter these batches. Separate PR #886 also touches the template proposed by #903. Outside this stack, #893–#895 touch the Markets view. Recheck the affected diffs and evidence if one lands. No other queue was modified.
 - At 21:43 UTC the [221 captured PR heads](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04c-snapshot/docs/n1/measurements/10f154fd-inventory.json) had 2,063 successful CI workflow checks and zero drafts. The separate frozen release workflow withheld publication. The Windows job on #1117 reached 89% before timing out. Its unchanged-head retry passed 10,219 tests. This snapshot predates the report-only update to #1087. None of these checks is merge approval.
 - [Combined rehearsal](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04c-snapshot/docs/n1/measurements/regression-10f154fd.md) at 511052f2 passed the original 335 Python and seven browser checks, 5,888 UI cases, 222 Chromium checks and all 52 journeys. The full Linux run had 11,051 passes, two existing Windows exclusions and two proxy HTTP 403 installer setup errors. The retired demo remains skipped. The fixture checks passed separately. The real download checks passed on #1117. The combined Linux run still needs permitted installer access.
-- The independent coverage check found 20, 23, 27 and 37 original rows across Waves 0–3. All 107 primary PRs, 114 supplements and 107 probe citations were checked against Git. Every linked probe exists at its cited revision. No original test file was removed. All 73 original fixture files were unchanged.
+- The earlier 221-PR coverage check found 20, 23, 27 and 37 original rows across Waves 0–3. All 107 primary PRs, 114 supplements and 107 probe citations were checked against Git. Every linked probe exists at its cited revision. No original test file was removed. All 73 original fixture files were unchanged.
 - Hosted job 151230150449 exposed a stale position age request on #1087. A Profiler check reproduced it. At ad65fd16, frontend job 151233684889 passed 5,348 unit and 165 browser checks. On 10f154fd the 280 panel tests and TypeScript passed. The later reply from the previous market cannot replace the new run’s age.
 - The corrected 10f154fd rehearsal contains all 221 captured heads. The independently restored tree matched. Search and watchlists, forecast precision and the research scheduler were rechecked together with earlier parent corrections. All 64 Python tests, 34 UI cases and 37 reporting checks passed. This checkout includes both sides of the outstanding branch dependencies.
 - On 21f19af4 the ten original Python files passed all 335 checks in 39.47 seconds. The five original browser files passed seven scenarios in 48.9 seconds with an isolated home. The guarded 100,000-bar case used one result request and had no bad responses or console errors.
