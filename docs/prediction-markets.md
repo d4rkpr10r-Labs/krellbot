@@ -186,3 +186,24 @@ Add `"rerun_index":1` inside `comparison` to rebuild the first two checks
 in an isolated temporary account and return only index 1 and its balance.
 The entire recording and scenario are validated before simulation. The
 engine sees only one observation at a time and stops at that index.
+
+## Stress a replay with queue and latency assumptions
+
+**Simulate queue and latency** is off by default. Enable it to test the
+same recorded events against competition for visible depth. Enter contracts
+ahead from 0 to 1,000,000 (up to two decimal places) and an order latency
+from 0 to 60,000 whole milliseconds. The authenticated replay API accepts
+`"execution":{"queue_ahead":"9","latency_ms":1000}` alongside the strategy.
+
+The strategy makes its decision against the original book. The matcher waits
+for a strictly newer book whose timestamp is at least the chosen latency past
+the intent. This can leave an order waiting when the recording ends. On the
+first eligible book, competing orders consume the specified quantity from
+the best prices first on the selected outcome. Existing price, fee, risk,
+expiry and size rules still apply. With 10 contracts at the limit, nine
+ahead and two requested, at most one fills there.
+
+This is a sensitivity check. Public snapshots cannot establish actual queue
+position, cancellation priority or arrival time. The evidence manifest
+records the assumptions and `prediction-paper-queue-v1`. Disable the setting
+to reproduce the default immediate-or-cancel simulation.
