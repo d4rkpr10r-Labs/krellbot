@@ -161,3 +161,10 @@ def test_preflight_needs_both_the_participant_screen_and_portable_case_files():
     deps = dependency_map(rows, parents, {})
     assert deps[1129] == {1124, 1127}
     assert batches(deps) == [[1126, 1124], [1127], [1129]]
+
+
+def test_shared_freeze_writer_decision_stays_with_the_commitment_review():
+    page = digest(22, [1075], {1075: ["Review", "Race", "Current read"]})
+    assert "No separate owner decision" not in page
+    assert "#1075" in page and "freeze lock" in page and "shared" in page
+    assert "approved" not in page.lower()

@@ -23,6 +23,10 @@ MILESTONES = {
     1003: "Joe runs the ten-person comprehension study.",
     1014: "Joe runs the matched trials with real participants.",
     1015: "Joe chooses provider access and redistribution terms.",
+    1075: (
+        "Decide on [#1075](../measurements/review-rehearsal.md#freeze-review) whether to authorize "
+        "the shared command to compare the reviewed generation under the freeze lock."
+    ),
     1119: "Joe designates the benchmark machine.",
     1120: "Joe chooses offline, private measurement or cleared aggregates.",
     1121: "Joe verifies consent and retains the private scoring records.",

@@ -1,4 +1,8 @@
-# Workstation checks on 13 December 2026
+# Workstation checks
+
+[Appendix A review](acceptance-a58cb493.md) · [36 additions](review-round.md) · [Current runner handoff](review-rehearsal.md#current-workstation-handoff) · [Review order](../reviews/README.md)
+
+## Rehearsals on 13 December 2026
 
 See the [new matched comparisons](local-comparisons.md) and [integration checks](review-rehearsal.md) for later revisions.
 
