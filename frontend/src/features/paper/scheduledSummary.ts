@@ -56,22 +56,46 @@ function sales(rows: unknown) {
   return targets && " Profit sales target " + targets.join(", then ") + " above the average buy price.";
 }
 
-function protectionText(config: unknown) {
+// Match the saved v1 protection fields. This describes possible blocks,
+// never the account's current lock state or next eligible entry time.
+export function protectionText(config: unknown) {
   if (config === undefined) return "";
-  const names = [
-    ["cooldown", "cooldown"], ["stoploss_guard", "stop-loss guard"],
-    ["drawdown_lock", "drawdown lock"], ["low_profit_lock", "low-profit lock"],
-  ] as const;
   const unknown = " Protection settings are unknown. Check the cooldown and locks before starting.";
-  if (!fields(config, ["version", ...names.map(([key]) => key)]) || config.version !== 1) return unknown;
+  const keys = ["cooldown", "stoploss_guard", "drawdown_lock", "low_profit_lock"];
+  if (!fields(config, ["version", ...keys]) || config.version !== 1) return unknown;
   const holds: string[] = [];
-  for (const [key, name] of names) {
+  for (const key of keys) {
     if (!(key in config)) continue;
-    const hold = config[key];
-    if (!hold || typeof hold !== "object" || !("lock_bars" in hold) || !count(hold.lock_bars, 1000)) return unknown;
-    holds.push(name + " of " + bars(hold.lock_bars));
+    const rule = config[key];
+    const threshold = key === "stoploss_guard" ? "stops" :
+      key === "drawdown_lock" ? "max_drawdown_bps" : "min_profit_bps";
+    const allowed = key === "cooldown" ? ["lock_bars"] : ["lock_bars", "trades", threshold];
+    if (!fields(rule, allowed) || !count(rule.lock_bars, 1000)) return unknown;
+    const duration = bars(rule.lock_bars);
+    if (key === "cooldown") {
+      holds.push("a cooldown of " + duration + " after any closed trade");
+      continue;
+    }
+    if (!count(rule.trades, 100)) return unknown;
+    const window = rule.trades + (rule.trades === 1 ? " trade" : " trades");
+    const value = rule[threshold];
+    if (key === "stoploss_guard") {
+      if (!count(value, rule.trades)) return unknown;
+      holds.push("a stop-loss guard of " + duration + " after at least " + value +
+        (value === 1 ? " stop" : " stops") + " in the last " + window);
+    } else if (key === "drawdown_lock") {
+      if (!count(value, 10000)) return unknown;
+      holds.push("a drawdown lock of " + duration + " if the drop from the peak reaches " +
+        percent(value) + " of starting cash over the last " + window);
+    } else {
+      if (typeof value !== "number" || !Number.isSafeInteger(value) || Math.abs(value) > 10000) return unknown;
+      holds.push("a low-profit lock of " + duration + " if net profit is below " +
+        percent(value) + " of starting cash over the last " + window);
+    }
   }
-  return holds.length ? " New buys can also pause for a " + holds.join(" or ") + "." : "";
+  if (!holds.length) return unknown;
+  return " New buys can pause for " + holds.join(" or ") +
+    ". Each lock covers the closing bar plus the stated number of following bars. Stops and exits can still run.";
 }
 
 export function scheduledSummary(plan: unknown, market: string, entryRule: string, exitRule: string,

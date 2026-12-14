@@ -16,6 +16,15 @@ signal bar’s close. A price gap or trading costs can make the eventual
 loss larger than the stop distance suggests. Repeated trades can consume
 the whole simulated balance. A daily loss limit pauses new buys.
 
+Under **What can block a trade**, check for any cooldown, stop-loss guard,
+drawdown lock or low-profit lock in the saved revision. A two-bar lock
+blocks new buys on the closing bar and the next two bars. Stops and exits
+remain available. A stop-loss or drawdown check uses the available trades
+in its window. The low-profit check needs the full window. Drawdown and
+net profit use closed trades after fees and are measured against starting
+cash. The review shows the rules. Check the latest paper decision to see
+whether they blocked an order.
+
 If the summary says **Unknown**, check the saved rules and venue. A
 file-only market needs a replay. A scheduled market still needs enough
 closed bars, available paper cash and permission to buy.
