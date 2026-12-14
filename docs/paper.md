@@ -237,6 +237,43 @@ above the current stop — the engine never lowers a stop.
 - Does not lower a stop.
 - Does not sell more base than this pack's journal says it filled.
 
+## Paper exposure by capital pool
+
+Open **Run → Advanced → Paper exposure by capital pool** to compare available
+cash and the cost of open holdings. Refresh pools after a check or settlement.
+A spot venue shares one wallet across runs. USD and USDT on that wallet have
+separate rows. Each prediction run has a separate allocation. Kalshi uses USD
+and Polymarket uses pUSD. Even two USD allocations remain separate.
+
+Open cost is the original cost of the remaining quantity before fees. A closed
+position contributes no open cost. An event order can reserve cash before a
+fill. Its reservation reduces available cash only in the order's allocation.
+Unknown holdings stay unknown. A mismatch means recorded cash or holdings
+disagree with ledger evidence. Review the affected pool before relying on it.
+The authenticated local read is `GET /api/v1/paper/exposure`. It reports any
+unavailable source independently. No conversion rate or current price is implied.
+
+## Event family limits
+
+A family includes all contracts under one provider event. Both outcomes and every paper run share its allowance. Link related events explicitly, including events on different venues. This describes exposure without assuming identical settlement rules.
+
+Read `GET /api/v1/paper/family-risk` in the local session. The response contains native families, policy revision, limits and one usage row per limit in request order. To replace the policy, send the current revision and the full list to `PUT /api/v1/paper/family-risk` with the workstation session, loopback origin and CSRF header. For example, an initial policy can limit two related events to one open market across both venues.
+
+```json
+{
+  "revision": 0,
+  "limits": [{
+    "events": ["kalshi:KXTEST-26DEC", "polymarket:12345"],
+    "max_loss": {"USD": "12.50", "pUSD": "10"},
+    "max_markets": 1
+  }]
+}
+```
+
+Use the exact Kalshi event ticker or Polymarket event ID. A single event sets its own limit. Include exactly the currencies of the selected events. Up to 64 groups of 32 events fit within a 64 KiB request. Loss limits are nonnegative fixed-point strings. Open market counts range from 0 to 10,000. All matching groups apply. An empty list clears the policy. A stale revision returns 409. Read the current limits before retrying.
+
+Loss usage includes open cost, fees, losses realized per contract and owner, and worst-case pending purchase cost including fees. Selling or settling releases open cost. Realized losses and fees still consume allowance. An order above a cap is refused or cancelled before a simulated fill. Exits and settlement continue. Unknown units mean identity or settlement evidence is missing. Refresh the affected run with a new observation before relying on that limit.
+
 ## Entry freeze generation
 
 The authenticated local read at `GET /api/v1/operations/entry-freeze` reports
@@ -246,6 +283,16 @@ of an engaged freeze. A malformed generation reports `null` and holds
 entries. A snapshot is informational. For an entry writer the gate must
 still be clear at the same generation when the transaction commits.
 See [ADR 0031](adr/0031-entry-freeze-generation.md).
+
+An entry freeze also prevents the direct paper arm command, a resume from
+Operations, and entry requests from MCP clients and Krell. A Krell confirmation
+for an arm or resume made before a freeze needs a fresh request after release.
+The scheduler still visits armed packs. It discards a signal if the generation
+changed before the local paper purchase, even when the freeze was released
+during that tick. Protective stops, exits, manual close, reconciliation,
+prediction settlement and isolated research continue.
+
+When switching markets, the position chart starts the new read as soon as it displays the market’s loading state. Old responses cannot replace the new chart. A delayed read leaves the market visible with a loading message.
 
 ### Reading the current pause state
 

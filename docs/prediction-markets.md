@@ -139,11 +139,29 @@ A signal saved before a freeze is invalid even after release and restart. A chec
 that loses the race after reserving cash cancels the order and releases the
 reservation without filling it. Fills committed earlier stand.
 
+### Record a forecast before testing it
+
+A new paper run registers its first prediction for that contract at the resolution horizon, even if it never buys. A new strategy name, update or retry cannot replace it. The workstation also accepts research declarations without arming. Use the authenticated session and CSRF header to POST to `/api/v1/prediction-forecasts`. Include provider, market_id, horizon, source, input_version, probability_yes as a decimal string, as_of_ms and expires_at_ms. For an explicit skip send a null probability and a short lowercase skip_reason such as `insufficient_history`. A reply of `registered: false` preserves the earlier record.
+
+Horizons are `resolution`, `1h`, `24h` and `7d`. The last three require at least that much time between registration and cutoff. GET the same path to inspect pending, skipped and resolved records. POST only provider and market_id to `/api/v1/prediction-forecasts/observe` to check the public outcome. Missing results, conflicting outcomes, late declarations and voids have no binary target. The registry does not report trading returns.
+
+### Freeze a forecast evaluation
+
+The authenticated POST route `/api/v1/prediction-forecasts/split` takes `cutoff_ms` and a nonnegative `embargo_ms`. Use UTC milliseconds. Choose the boundary before inspecting results. The first valid split fixes the cohort in this home. Its response includes training rows, partition counts and a SHA-256 digest. Related events across providers stay together. Unsupported outcomes, missing groups and forecasts spanning the boundary are purged from scoring while remaining in the registry.
+
+Keep the digest. Submitting `{"reveal":"<digest>"}` to this route opens that exact test set permanently. This ends fitting against the locked study. Reopening a reveal returns the same snapshot. New declarations and policy edits cannot silently change the old test set.
+
 ### Capture watched observations
 
 From an authenticated workstation session, POST a JSON object such as `{"kalshi":5,"polymarket":5}` to `/api/v1/prediction-watchlist/capture` with the session CSRF header. This makes a single pass over due contracts, even during an entry freeze. Omit a provider or set its budget to zero to leave it untouched. Each provider accepts up to ten **capture attempts** per pass. An attempt can require several public requests for terms, fees and depth. A failed read spends an attempt.
 
 GET the same route to see each contract’s latest sequence, capture time, gap, rule digest, close and next due time. An empty history is unknown. A pass prioritizes the oldest due time and breaks ties by earlier close. The next observation is due after 15 seconds. The remaining count is due work beyond the budget. A gap is a missing observation. Never treat it as evidence of a fill or an unchanged book. The home-local archive is separate from paper orders. Reopening the workstation resumes the same sequence.
+
+### Check a range for offline replay
+
+POST the provider and market_id to `/api/v1/prediction-watchlist/recording` with session CSRF. This local review checks up to 100 recent consecutive observations ending at the latest sequence. It stops at a failed read, missed interval, gap of 30 seconds or more, or changed terms. If the latest attempt failed, select an earlier range. Include both `first_sequence` and `last_sequence` for an exact inclusive range of up to 10,000 observations. A missing row or changed source inside that range prevents export.
+
+Add the returned sequence endpoints and `sha256` to the request to download those exact frames as a v1 recording. Keep the recording digest separately. Two frames are required to replay. Frozen test outcomes stay unavailable. Public observations can carry redistribution restrictions. See [ADR 0910](adr/0910-watch-recording.md).
 
 ## Compare and export replay evidence
 
@@ -296,3 +314,9 @@ The authenticated, CSRF-protected endpoint is
 `application/octet-stream` without a replay options line. The same frame,
 size, depth, clock, token and duplicate-field checks apply. Preview doesn't
 call a provider, start a simulated ledger or save an import.
+
+### Read forecast scores
+
+GET `/api/v1/prediction-forecasts/scores` in the workstation session. Before reveal, only training scores and the size of the test set are available. The Brier score averages squared probability errors. Lower is better. Paired scores compare the same contracts with the recorded YES midpoint. Difference is midpoint error minus forecast error. Unmatched forecasts contribute to the overall forecast score only. No profit or simulated fill enters these statistics.
+
+Ten equal-width calibration bins include probability 1 in the final bin. Spread buckets are at most two cents, over two through five cents, and over five cents for unit contracts. The 95% interval resamples event groups 1,000 times with seed 4703. With fewer than two groups uncertainty is unknown. Always check paired coverage.

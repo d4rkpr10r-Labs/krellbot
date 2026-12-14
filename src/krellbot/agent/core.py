@@ -104,12 +104,14 @@ from krellbot.agent.limits import (
 from krellbot.application import packs as packs_app
 from krellbot.application import user_policy
 from krellbot.application.paper import (
+    CODE_KILL_SWITCH_ENGAGED,
     CODE_LOSS_LIMIT_ROLLBACK_FAILED,
     CODE_NOT_ARMED,
     PaperService,
     arm_keys,
     arm_terms,
     new_arms_of,
+    paper_entry_generation,
     parse_daily_loss_limit_pct,
 )
 from krellbot.application.strategy import (
@@ -508,11 +510,16 @@ class AgentToolCore:
         # Steps 4-7 share one guard: an exception in a seam or a handler, or a
         # non-dict result from any of them, becomes ``agent_tool_error``.
         try:
+            # Bind the request before policy checks, confirmation or tool I/O.
+            if spec.name in (limits.TOOL_PAPER_ARM, "resume_entries"):
+                ctx.call_state["entry_generation"] = paper_entry_generation(ctx.home)
             # 4. Operator policy and agent limits.
             result = self._policy_step(ctx, spec, params)
             # 5. The tool's own pre-check, on a copy, before any ticket is issued or spent.
             if result is None and spec.precheck is not None:
                 result = spec.precheck(ctx, dict(params))
+            if result is None and ctx.call_state.get("entry_generation", 0) is None:
+                result = ToolRefusal(CODE_KILL_SWITCH_ENGAGED, "New entries are frozen.", spec.name).to_dict()
             # 6. Confirm tickets.
             if result is None:
                 result, ticket = self._confirm_step(ctx, spec, params, confirm_token)
@@ -612,16 +619,21 @@ class AgentToolCore:
         if ledger is None:
             return ToolRefusal(CODE_CONFIRM_REQUIRED, MESSAGE_CONFIRM_UNAVAILABLE, spec.name).to_dict(), None
         pack_sha256 = _prepared_pack_sha256(ctx)
+        generation = ctx.call_state.get("entry_generation")
         if confirm_token is None:
             # Read the limits first: a failing policy read must not leave a ticket behind.
             agent_limits = confirm_limits(ctx.home, spec.name)
             shown = _card_fields(ctx, spec)
             try:
-                ticket = ledger.issue(ctx.actor, spec.name, params, now=ctx.clock(), pack_sha256=pack_sha256)
+                ticket = ledger.issue(
+                    ctx.actor, spec.name, params, now=ctx.clock(), pack_sha256=pack_sha256, entry_generation=generation
+                )
             except ConfirmParamsError:
                 return invalid_request(spec.name, MESSAGE_CONFIRM_PARAMS).to_dict(), None
             return _needs_confirm(ticket, cost.to_dict(), agent_limits, shown), None
-        verdict = ledger.consume(confirm_token, spec.name, params, now=ctx.clock(), pack_sha256=pack_sha256)
+        verdict = ledger.consume(
+            confirm_token, spec.name, params, now=ctx.clock(), pack_sha256=pack_sha256, entry_generation=generation
+        )
         if verdict == "ok":
             return None, confirm_token
         if verdict == "mismatch":
@@ -1471,7 +1483,9 @@ def _paper_arm(ctx: ToolContext, params: dict) -> dict:
     correlation_id = params.get("correlation_id", "") or ""
 
     # An arm that must not stand is undone by this service; the undo's receipt names the agent whose arm it was.
-    paper = PaperService(home=ctx.home, clock=ctx.clock, actor=ctx.actor.label)
+    paper = PaperService(
+        home=ctx.home, clock=ctx.clock, actor=ctx.actor.label, entry_generation=ctx.call_state.get("entry_generation")
+    )
     before = arm_keys(load_config(ctx.home))
     result = None
     failure: Exception | None = None
