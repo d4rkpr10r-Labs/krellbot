@@ -8,6 +8,18 @@ fetch form as you set it. When you switch saved strategy versions, check
 the market again. Research clears the old choices and defaults to the
 first market listed by the new version.
 
+## Compare fixed date windows
+
+In **Compare fixed date windows in a batch**, set the venue, pair and
+timeframe. **Add this window** copies these details, the dataset path and
+the inclusive From and To bounds into the draft. You can change the setup
+for the next window without changing those already added. To replace a
+window, remove it and add the corrected one.
+
+**Run batch** applies the current strategy, costs and holdout bounds to
+all the windows. The table shows the recorded batch. Editing the next
+draft leaves its results intact.
+
 ## Price and signals
 
 In Research, triangles mark entry and exit signals at the bar close. A

@@ -4191,6 +4191,37 @@ type BatchPanelProps = {
   market: PackMarket | undefined;
 };
 
+// Adding a window keeps earlier members intact. Removing one can change
+// both the displayed number and the target of the Remove button.
+const BatchDraftWindow = memo(function BatchDraftWindow({
+  member, index, onRemove,
+}: {
+  member: BatchMemberRequest;
+  index: number;
+  onRemove: (index: number) => void;
+  localYear: number; // Invalidate TradeTime's short dates at the year boundary.
+}): JSX.Element {
+  return (
+    <li className="kbot-research__batch-draft-item" data-testid={`research-batch-draft-${index}`}>
+      <span className="kbot-research__batch-draft-text">
+        <span>{`${index + 1}. ${member.venue} ${member.pair} ${member.timeframe}`}</span>
+        <span>
+          <TradeTime ms={member.fromMs} /> to <TradeTime ms={member.toMs} />
+        </span>
+        <span className="kbot-research__batch-draft-dataset">{member.datasetPath}</span>
+      </span>
+      <button
+        type="button"
+        className="kbot-research__action"
+        aria-label={`Remove window ${index + 1}`}
+        onClick={() => onRemove(index)}
+      >
+        Remove
+      </button>
+    </li>
+  );
+});
+
 /**
  * Batch research over fixed dates (F21, KRELL-SIGNAL-20261010). Each window
  * added here is one member of a research.batch job: the setup's dataset path
@@ -4470,6 +4501,16 @@ function BatchPanel({
     }
   };
 
+  const removeWindow = useCallback((index: number) => {
+    setMembers(previous => previous.filter((_, at) => at !== index));
+  }, []);
+  // Setup edits leave a completed batch alone. A fresh read, late run
+  // labels or a change of local year must refresh the displayed evidence.
+  const localYear = new Date(Date.now()).getFullYear();
+  const resultTable = useMemo(
+    () => load?.status === "loaded" ? <BatchTable batch={load.batch} memberLabels={memberLabels} /> : null,
+    [load, memberLabels, localYear],
+  );
   const waiting = load?.status === "waiting";
   return (
     <section
@@ -4535,27 +4576,13 @@ function BatchPanel({
           aria-label="Windows in this batch"
         >
           {members.map((member, index) => (
-            <li
+            <BatchDraftWindow
               key={`${index}-${member.fromMs}-${member.toMs}`}
-              className="kbot-research__batch-draft-item"
-              data-testid={`research-batch-draft-${index}`}
-            >
-              <span className="kbot-research__batch-draft-text">
-                <span>{`${index + 1}. ${member.venue} ${member.pair} ${member.timeframe}`}</span>
-                <span>
-                  <TradeTime ms={member.fromMs} /> to <TradeTime ms={member.toMs} />
-                </span>
-                <span className="kbot-research__batch-draft-dataset">{member.datasetPath}</span>
-              </span>
-              <button
-                type="button"
-                className="kbot-research__action"
-                aria-label={`Remove window ${index + 1}`}
-                onClick={() => setMembers((previous) => previous.filter((_, at) => at !== index))}
-              >
-                Remove
-              </button>
-            </li>
+              member={member}
+              index={index}
+              localYear={localYear}
+              onRemove={removeWindow}
+            />
           ))}
         </ol>
       )}
@@ -4645,7 +4672,7 @@ function BatchPanel({
           ) : null}
         </>
       ) : null}
-      {load?.status === "loaded" ? <BatchTable batch={load.batch} memberLabels={memberLabels} /> : null}
+      {resultTable}
     </section>
   );
 }
