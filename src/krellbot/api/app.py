@@ -1696,9 +1696,11 @@ def create_app(
     )
     app.state.krellbot = state
 
+    from krellbot.api import experiments as _experiments
     from krellbot.api import predictions as _predictions
     from krellbot.api import static as _static
 
+    _experiments.register(app)
     _predictions.register(app)
 
     _static.register(

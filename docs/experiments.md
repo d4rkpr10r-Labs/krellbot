@@ -48,3 +48,15 @@ By default the boundary and corrected candle are halfway through the input, and 
 
 * **Warm-up sensitivity** compares only overlapping timestamps with ready indicators. Recursive indicators may need more history to stabilize. An empty ready window is unknown.
 * **Correction effects** at the changed candle or later show historical sensitivity. The original and corrected inputs have separate hashes. No source file changes.
+
+## Workstation steps
+
+Open **Research** and expand **Portable experiments**. The default source is a synthetic rehearsal with 10,000 simulated starting cash, a 40 basis point fee and 5 basis points of slippage at the next open.
+
+1. Choose **Create experiment**. To use local data, select Spot strategy or Prediction pack first and attach your JSON files. Spot uses the candle shape above. Prediction uses a recorded book and the pack's own risk caps. The default contract execution uses observed liquidity without an additional queue.
+2. Check the disclosures and both hashes. **Download experiment** saves the portable draft. The two original attachments stay local unless this is the pinned synthetic pair.
+3. On the receiving workstation select **Experiment file** and **Inspect draft**. Inspection does not run a strategy. Supply the original JSON pack and input if requested.
+4. Choose **Verify experiment**. The first difference uses one-based step numbers in the panel. Inspect the draft and local projections side by side. A version, data or ledger mismatch may have no particular step. A holdout refusal or incomplete evidence leaves the experiment unverifiable.
+5. For spot, **Check for future reads** verifies the experiment before running the default suffix, correction and warm-up checks.
+
+These local commands require a workstation session and CSRF token. One experiment command can run at a time. File limits are 256 KiB for a pack and 64 MiB each for market data and a transfer, with a 144 MiB total request bound. Larger recorded books can use the separate streaming replay view.

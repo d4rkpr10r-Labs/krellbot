@@ -1,3 +1,4 @@
+import { ExperimentPanel } from "./ExperimentPanel";
 import {
   useEffect,
   useLayoutEffect,
@@ -2315,6 +2316,7 @@ export function ResearchView({
           market={markets[marketIndex] ?? markets[0]}
         />
       ) : null}
+      <ExperimentPanel />
       {client.submitPortfolio !== undefined && client.getPortfolio !== undefined ? (
         <details className="kbot-research__disclosure">
           <summary>Test several strategies with shared capital</summary>
