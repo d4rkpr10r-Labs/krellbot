@@ -56,3 +56,9 @@ The original Appendix E selection on the combined application at
 seven Chromium cases. One Chromium case is the recorded 100,000-bar smoke.
 The other six ran without repeating that measurement. The separate
 1,336 ms navigation gate miss remains recorded.
+
+The same first-frame failure appeared on #928. Its earlier head reproduced
+the existing regression. At `6f981e52e776c36936df61733afc9b7562adc07f`,
+all 66 focused tests and TypeScript passed after the identical correction.
+The four dependent PRs were rebased, including the fixed-runner harness on
+#1119. The existing benchmark runner and thresholds are byte-identical.

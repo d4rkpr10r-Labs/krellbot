@@ -7,7 +7,7 @@ The table records choices only. Joe must confirm the actual current PR head in G
 - **#933:** [B](https://github.com/d4rkpr10r-Labs/krellbot/pull/933#issuecomment-7701015563) chosen, awaiting Joe's confirmation on head `905ccff4c2caeccf14325bd76870c0030701b63f`. Both stale-label directions passed locally; the whole named file passed 16/16. Hosted CI remains separate. First-paint scope also covers #897, #912, #916, #930, #943, #1024. Refresh dependent branches in batch order, then rerun checks.
 - **#900:** [A](https://github.com/d4rkpr10r-Labs/krellbot/pull/900#issuecomment-7701022296) chosen, awaiting Joe's confirmation on head `8811d19d14e6b1ea460128a8a750c4a6674e133f`. No Option B workflow edit. The #933 parent is refreshed; exact-head CI and benchmark evidence are pending.
 - **#903:** [A](https://github.com/d4rkpr10r-Labs/krellbot/pull/903#issuecomment-7701017880) chosen, awaiting Joe's confirmation on head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`. No Option B template edit. The #933 secondary parent is refreshed; exact-head CI and refreshed downstream evidence are pending.
-- **#1075:** B is the local development default, scoped to paper releases. Joe's written confirmation and the named existing test scope are pending.
+- **#1075:** B is the tested paper-only proposal. Joe’s written decision is pending.
 
 The protection rules, required checks, paper-only release and live qualification
 stay unchanged. Agents cannot approve, merge or enable auto-merge. Joe retains
