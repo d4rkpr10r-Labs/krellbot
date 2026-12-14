@@ -111,7 +111,7 @@ def audit_params(params: object) -> dict[str, Any]:
     out: dict[str, Any] = {}
     for key, value in params.items():
         name = truncate_text(_redacted(str(key)))
-        out[name] = OMITTED_VALUE if is_secret_param_name(key) else _audit_value(value)
+        out[name] = OMITTED_VALUE if is_secret_param_name(key) or name == "english" else _audit_value(value)
     return out
 
 
