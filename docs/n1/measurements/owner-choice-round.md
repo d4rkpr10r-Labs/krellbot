@@ -127,3 +127,13 @@ denial. The same parent delay then produced the expected idempotent
 refusal. The first writer had already raised the resting stop to 95.
 All 12 cases passed. The production lock, deadlines and assertions are
 unchanged. The #1104 branch has no descendants.
+
+## C-11 counterpart source preflight
+
+The [native Krellbot cases](https://github.com/d4rkpr10r-Labs/krellbot/pull/1124) and [ordinary history procedure](https://github.com/d4rkpr10r-Labs/krellbot/pull/1129) remain unchanged. This is source preflight only. No counterpart session, participant or timing result was produced.
+
+- **Freqtrade:** Use the existing first spot form. The [pinned stop logic](https://github.com/freqtrade/freqtrade/blob/5defb92b6064de80c19c197f7d7668015118f4ba/freqtrade/optimize/backtesting.py#L597-L648) takes the candle open when a long stop is above the entire candle high; it does not rule out the existing gap fixtures. However, the [backtest export columns](https://github.com/freqtrade/freqtrade/blob/5defb92b6064de80c19c197f7d7668015118f4ba/freqtrade/data/btanalysis/bt_fileutils.py#L28-L57) retain the fee rate but omit the fee cost and currency fields the [pinned FreqUI detail](https://github.com/freqtrade/frequi/blob/d643e054a815bc329bb5167ba00bbe1a2ab4ff0f/src/components/ftbot/TradeDetail.vue#L87-L97) reads for opening fee amount and unit. Verify in the ordinary history flow that the exact amount and unit and the other scoring facts are visible before preparing the second form. A fee row or percentage alone is not a pass.
+- **Homerun:** The [pinned native backtest route](https://github.com/braedonsaunders/homerun/blob/6cb8ea5614e7a1b6f4c692a5b17436e888904092/backend/api/routes_backtest.py#L114-L155) accepts an existing recording session or imported provider dataset. The [in-memory book adapter](https://github.com/braedonsaunders/homerun/blob/6cb8ea5614e7a1b6f4c692a5b17436e888904092/backend/services/backtest/book_replay.py#L1-L13) by itself is not native history. Verify one lawful offline import and ordinary history before preparing a second form.
+- **Bot for Kalshi:** The [public example](https://www.botforkalshi.com/blog/backtest-kalshi-strategy) omits available size and shows settled trades. It does not establish whether saved-bot history can render two frozen open books with ask size, filled quantity, fee, cash and an unsettled position. Keep this pairing unqualified; do not treat the example as a counterpart result or pay for access on that evidence.
+
+Keep answer keys private and do not change the scoring, substitute products, recruit on incomplete pairings or publish a speed verdict.
