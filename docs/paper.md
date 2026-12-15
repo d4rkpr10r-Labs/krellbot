@@ -111,6 +111,17 @@ The tick engine:
 10. If entries are blocked by the license gate, prints
     `License lapsed or unreachable: entries off, exits on`.
 
+### When a public request spans a candle close
+
+The price in a forming candle can change until the exchange confirms
+the close. If a scheduled signal read crosses an interval boundary, a
+bar closes or expires during the read, or the clock moves backward,
+the scheduler records `fetch_error` with `CandleIntervalChanged` in
+the journal. `UnknownCandleTimeframe` means it could not establish the
+pack interval. The check makes no strategy decision for that bar. Wait
+for the next scheduled check or start a fresh check. The new observation
+must still pass the exchange's confirmation and freshness checks.
+
 ## Stop, pause, Stop paper run and the kill switch
 
 This is what the engine does today.

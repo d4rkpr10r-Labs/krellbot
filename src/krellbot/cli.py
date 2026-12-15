@@ -1276,23 +1276,29 @@ def _public_candle_transport(venue: str, transport):
 class _PaperPriceFetch:
     """Fetch wrapper: request forming bars when the callable supports it.
 
-    Monkeypatched four-arg fakes that reject ``include_forming`` fall back to
-    the closed-only call and leave ``keeps_forming`` False so the signal
-    reader does not drop bars the fake already treats as actionable.
+    Identify legacy four-argument readers before the first call. A TypeError
+    inside the public fetch must never trigger a retry as closed-only.
     """
 
     def __init__(self, fetch) -> None:
+        from inspect import signature
+
         self._fetch = fetch
-        self.keeps_forming = False
+        self.keeps_forming = True
+        try:
+            parameters = signature(fetch)
+        except (TypeError, ValueError):
+            return  # Unknown signature: require the normal public contract.
+        try:
+            parameters.bind(None, None, None, None, include_forming=True)
+        except TypeError:
+            parameters.bind(None, None, None, None)
+            self.keeps_forming = False
 
     def __call__(self, venue: str, pair: str, tf: str, transport):
-        try:
-            candles = self._fetch(venue, pair, tf, transport, include_forming=True)
-            self.keeps_forming = True
-            return candles
-        except TypeError:
-            self.keeps_forming = False
-            return self._fetch(venue, pair, tf, transport)
+        if self.keeps_forming:
+            return self._fetch(venue, pair, tf, transport, include_forming=True)
+        return self._fetch(venue, pair, tf, transport)
 
 
 def _public_tick_fetch(venue: str, pair: str, tf: str, _execution_transport, **options):
@@ -1392,28 +1398,44 @@ def _build_fetch_reader(armed_list, *, fetch, transport, home=None):
     return reader
 
 
-def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None, home=None):
+def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None, home=None, recorded=False):
     """Wrap a price reader so strategy evaluation sees only closed bars.
 
     When ``keeps_forming`` is provided and returns False (fetch did not retain
     a forming bar), return the price series unchanged — fakes that already
-    emit closed-only / last-bar series stay compatible.
+    emit closed-only / last-bar series stay compatible. A recorded local CSV
+    has no public request in flight and retains its single observation time.
     """
     from krellbot.data.candles import TF_MS, drop_forming
 
     by_pair = {a.pair: a for a in armed_list}
 
     def reader(venue: str, pair: str):
+        requested_ms = None if recorded else int(clock() * 1000)
         candles = list(price_reader(venue, pair) or [])
         if keeps_forming is not None and not keeps_forming():
             return candles
         armed = by_pair.get(pair)
-        if armed is None:
-            return candles
-        tf = _pack_timeframe(armed, home=home)
+        tf = _pack_timeframe(armed, home=home) if armed is not None else None
         if tf not in TF_MS:
-            return candles
+            if recorded:
+                return candles
+            raise CandleFetchError("UnknownCandleTimeframe", pair=pair)
         now_ms = int(clock() * 1000)
+        if requested_ms is not None:
+            # A forming quote may lack provider confirmation. Never promote
+            # it by waiting for the clock to advance. Check provider-specific
+            # closes and freshness expiry as well as UTC interval boundaries.
+            period = TF_MS[tf]
+            if (
+                now_ms < requested_ms
+                or now_ms // period != requested_ms // period
+                or any(
+                    requested_ms < c.ts_ms + period <= now_ms or requested_ms < c.ts_ms + 2 * period <= now_ms
+                    for c in candles
+                )
+            ):
+                raise CandleFetchError("CandleIntervalChanged", pair=pair)
         return drop_forming(candles, tf, now_ms)
 
     return reader
@@ -1795,7 +1817,9 @@ def _tick_one_venue(
                 # back to labeled `default_rules`. Online ticks (no offline CSV)
                 # call `_ensure_paper_instrument_rules` via `venue_for_tick`.
                 # Offline CSVs may include a forming tail; signal path drops it.
-                reader = _closed_signal_reader(price_reader, armed_list, clock=_run_now_seconds, home=home)
+                reader = _closed_signal_reader(
+                    price_reader, armed_list, clock=_run_now_seconds, home=home, recorded=True
+                )
                 venue_obj = PaperVenue(
                     armed.venue,
                     rules_provider=_build_paper_rules_provider(home, armed.venue),
