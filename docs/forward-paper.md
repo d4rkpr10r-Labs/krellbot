@@ -126,6 +126,10 @@ purchases at their limit prices, including fees. Available cash excludes that am
 A pending sale uses existing inventory. Requesting closure removes outstanding bids.
 A bid still needs an eligible observation and entry authorization before it can fill.
 
+For example, a grid with 360 in cash and 40 planned for its next bid shows
+320 available. Requesting closure cancels the bid and makes the 40 available
+again. Cash is still 360. Cancelling a bid does not sell the inventory.
+
 Open cost on the grid excludes the fee. The paper result deducts fees once and
 includes price changes on remaining inventory. An isolated margin account shows
 the posted balance after carrying charges separately from its marked value.
