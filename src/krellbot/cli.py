@@ -1286,7 +1286,9 @@ class _PaperPriceFetch:
         self._fetch = fetch
         self.keeps_forming = True
         try:
-            parameters = signature(fetch)
+            # The scheduler substitutes the transport and forwards **options.
+            # Only its delegate knows whether it can return forming bars.
+            parameters = signature(_default_fetch if fetch is _public_tick_fetch else fetch)
         except (TypeError, ValueError):
             return  # Unknown signature: require the normal public contract.
         try:

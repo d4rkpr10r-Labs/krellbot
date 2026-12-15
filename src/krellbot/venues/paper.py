@@ -774,6 +774,8 @@ class PaperVenue:
                 fill_id = self._unique_stop_fill_id(f"stop-{pair}-{candle.ts_ms}")
                 self.record_stop_fill(fill_id, qty, fill, pair=pair, order_coid=order_coid)
                 self._advance_pair_cursor(pair, last_applied)
+            if self.resting_stop(pair) is None:
+                continue
             for candle in provisional:
                 if int(candle.ts_ms) > last_applied:
                     stop = self.resting_stop(pair)
