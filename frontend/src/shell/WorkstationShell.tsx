@@ -2046,6 +2046,12 @@ export function WorkstationShell({
           bootstrapDone ? (
             <OperationsView
               client={operations}
+              onOpenManual={tool => {
+                if (tool === "maker") {
+                  openRunAdvanced();
+                  setActive("workstation");
+                } else setActive("strategies");
+              }}
               onOpenRun={() => setActive("workstation")}
               onOpenDeploy={() => setActive("deployments")}
             />

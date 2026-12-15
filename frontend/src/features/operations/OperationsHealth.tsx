@@ -1,4 +1,6 @@
 import { useEffect, useState } from "react";
+import { ManualRunHealth, type OpenManual } from "./ManualRunHealth";
+import { ObservationStatus } from "./ObservationStatus";
 
 const endpoint = "/api/v1/operations/status";
 const statuses = {
@@ -12,6 +14,8 @@ type Check = {
   file_only?: boolean; eligible?: boolean; last_ms: number | null; next_ms: number | null;
 };
 type Status = {
+  observer?: unknown;
+  manual?: unknown;
   schema_version: number; as_of_ms: number; frozen: boolean;
   schedule: {
     enabled: boolean | null; capacity: number; offline: boolean; error: boolean;
@@ -51,7 +55,7 @@ function Checks({ rows, spot }: { rows: Check[] | null; spot?: boolean }) {
   ));
 }
 
-export function OperationsHealth() {
+export function OperationsHealth({onOpenManual}: {onOpenManual?: OpenManual} = {}) {
   const [attempt, retry] = useState(0);
   const [connected, setConnected] = useState<boolean | null>(null);
   const [status, setStatus] = useState<Status | null>(null);
@@ -133,11 +137,14 @@ export function OperationsHealth() {
             {status.events && <> · {status.events.filter(row => row.eligible).length} eligible</>}
             {schedule.offline && " · Event feeds offline"}
           </div>
+          <ObservationStatus value={status.observer} />
+          {status.spot?.length === 0 && status.events?.length === 0 && <p>No scheduled runs.</p>}
           <ul>
             <li><strong>Market</strong><strong>Health</strong><strong>Last check</strong><strong>Next estimate</strong></li>
             <Checks rows={status.spot} spot />
             <Checks rows={status.events} />
           </ul>
+          <ManualRunHealth value={status.manual} onOpen={onOpenManual} />
         </>
       ) : connected === false && !reading && "Current status unknown"}
     </section>

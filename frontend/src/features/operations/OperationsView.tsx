@@ -18,6 +18,7 @@ import "./OperationsView.signal.css";
 import { ALERTS_FILTER_STORAGE_KEY, AlertsFilter, unreadAlertCount } from "./AlertsFilter";
 import { DeploymentHistory } from "./DeploymentHistory";
 import { summarizeOperationMode } from "./operationModeLabel";
+import type { OpenManual } from "./ManualRunHealth";
 import { OperationsHealth } from "./OperationsHealth";
 import { summarizeDeploymentRefused } from "./deploymentRefusedSummary";
 import { DeploymentsCsvExport } from "./DeploymentsCsvExport";
@@ -116,6 +117,7 @@ export type OperationsViewProps = {
   onOpenDeploy?: () => void;
   /** Opens Run for setup without arming a strategy. */
   onOpenRun?: () => void;
+  onOpenManual?: OpenManual;
 };
 
 function rowId(venue: string, pair: string): string {
@@ -354,6 +356,7 @@ export function OperationsView({
   agentActivityClient,
   onOpenDeploy,
   onOpenRun,
+  onOpenManual,
 }: OperationsViewProps): JSX.Element {
   const defaultNotificationsClient = useMemo(
     () => createNotificationsHttpClient(),
@@ -1107,7 +1110,7 @@ export function OperationsView({
         </section>
         </div>
 
-        <OperationsHealth />
+        <OperationsHealth onOpenManual={onOpenManual} />
 
         <h2 className="kbot-ops__group-heading">Advanced</h2>
         <DisclosureSection
