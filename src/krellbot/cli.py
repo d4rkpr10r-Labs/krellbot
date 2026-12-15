@@ -1805,6 +1805,8 @@ def _tick_summary_line(rec: dict, mode: str) -> str | None:
         return f"{head} sold {qty('exit_qty')}"
     if qty("stop_qty") not in ("0", "0.0"):
         return f"{head} stop filled, sold {qty('stop_qty')}"
+    if mode == "paper" and reason == "entry" and d.get("metadata_refusal"):
+        return f"{head} entry signal, no simulated buy: instrument rules unavailable or invalid"
     owned = qty("owned_qty_after")
     if reason == "no_candles":
         return f"{head} no closed candle yet, nothing to do"
