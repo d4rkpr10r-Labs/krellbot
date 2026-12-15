@@ -6,6 +6,7 @@ import sqlite3
 from decimal import Decimal
 
 from krellbot.application import alerts, markets, paper, prediction_runs, venue_capabilities
+from krellbot.application.manual_status import manual_facts, manual_status
 from krellbot.data.scheduled_venues import PUBLIC_CANDLE_HOSTS
 from krellbot.domain.event_contract import strategy_owner
 from krellbot.pack.venue_registry import PUBLIC_MARKETS
@@ -140,6 +141,7 @@ def snapshot(home, *, clock_ms, scheduler):
             read[domain] = None
     # Dated after every read, so a check saved during the read is never in the
     # future. A check saved before the clock stepped back still is.
+    accounts = manual_facts(home)
     now_ms = clock_ms()
     enabled = (scheduler or {}).get("enabled")
     first = venue_capabilities._next_tick(now_ms // 1000, scheduler) * 1000 if enabled is True else None
@@ -149,6 +151,7 @@ def snapshot(home, *, clock_ms, scheduler):
     result = {
         "schema_version": 1,
         "as_of_ms": now_ms,
+        "manual": manual_status(accounts, now_ms),
         "schedule": {
             "enabled": enabled,
             "installed": (scheduler or {}).get("installed"),

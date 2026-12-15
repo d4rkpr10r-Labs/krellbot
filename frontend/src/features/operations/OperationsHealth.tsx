@@ -22,6 +22,7 @@ import { formatMarket } from "../../components/format/marketName";
 import { plainTime } from "../../components/format/timeFormat";
 import { PROVIDERS } from "../markets/client";
 import { CaptureStatus, captureOf, type CaptureReading } from "./CaptureStatus";
+import { ManualRunHealth, type OpenManual } from "./ManualRunHealth";
 import { useEntryFreeze } from "./EntryFreeze";
 
 const ENDPOINT = "/api/v1/operations/status";
@@ -66,6 +67,7 @@ type Row = {
   last_ms?: number | null;
 };
 type Status = {
+  manual?: unknown;
   schema_version: 1;
   as_of_ms: number;
   frozen: boolean;
@@ -186,7 +188,7 @@ const CONNECTION: Record<Mode, string> = {
   stopped: "Updates stopped",
 };
 
-export function OperationsHealth(): JSX.Element {
+export function OperationsHealth({ onOpenManual }: { onOpenManual?: OpenManual } = {}): JSX.Element {
   const [attempt, setAttempt] = useState(0);
   const [mode, setMode] = useState<Mode>("connecting");
   const [status, setStatus] = useState<Status | null>(null);
@@ -348,6 +350,7 @@ export function OperationsHealth(): JSX.Element {
           </p>
           <SpotRuns rows={status.spot} />
           <EventRuns rows={status.events} />
+          <ManualRunHealth value={status.manual} onOpen={onOpenManual} />
         </>
       ) : stopped && !reading ? (
         <p className="kbot-ops__empty">Health unknown.</p>

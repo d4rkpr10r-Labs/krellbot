@@ -23,6 +23,7 @@ import { ALERTS_FILTER_STORAGE_KEY, AlertsFilter, unreadAlertCount } from "./Ale
 import { DeploymentHistory } from "./DeploymentHistory";
 import { DeploymentLastCheck, type PaperHealthReader } from "./DeploymentLastCheck";
 import { summarizeOperationMode } from "./operationModeLabel";
+import type { OpenManual } from "./ManualRunHealth";
 import { OperationsHealth } from "./OperationsHealth";
 import { summarizeDeploymentRefused } from "./deploymentRefusedSummary";
 import { DeploymentsCsvExport } from "./DeploymentsCsvExport";
@@ -144,6 +145,7 @@ export type OperationsViewProps = {
   onOpenDeploy?: () => void;
   /** Opens Run for setup without arming a strategy. */
   onOpenRun?: () => void;
+  onOpenManual?: OpenManual;
   /**
    * Reads the saved strategies (`listOwnedDrafts`), so each deployment's
    * strategy reads by the name Run gives it (M41.15); without it, by its id
@@ -398,6 +400,7 @@ export function OperationsView({
   agentActivityClient,
   onOpenDeploy,
   onOpenRun,
+  onOpenManual,
   paperClient,
 }: OperationsViewProps): JSX.Element {
   const defaultNotificationsClient = useMemo(
@@ -1198,7 +1201,7 @@ export function OperationsView({
           client={restoredHome}
           initialReadError="Krellbot could not check whether a restored home is holding live runs. Read again to check."
         />
-        <OperationsHealth />
+        <OperationsHealth onOpenManual={onOpenManual} />
 
         <h2 className="kbot-ops__group-heading">Advanced</h2>
         <DisclosureSection

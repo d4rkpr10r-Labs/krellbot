@@ -73,3 +73,24 @@ While the browser reconnects, the last reading stays, with its time. After
 and **Continuous capture** says there is no current reading.
 Choose **Read once** for a dated reading or **Retry updates** to reconnect.
 Only a lost connection is announced to screen readers.
+
+## Accounts waiting for manual input
+
+The **Manual paper accounts** list follows scheduled health. It shows closing
+accounts first. An empty schedule can coexist with an open manually checked
+account. Neither the hourly scheduler nor the observation worker advances it.
+A freeze holds new entries and leaves reductions available.
+
+- For a grid, basket or margin account, choose **Open Strategies**. Match the
+  first 12 characters of the saved revision. Open **Forward paper account**,
+  then **Read account**. The next required UTC close is the next observation
+  in order. Submit each missing bar, even if a later close is already due.
+- For maker inventory, choose **Open Run in Advanced**. In **Spot order books**
+  choose the displayed market and **Record due books**. Open that market’s
+  **Maker account**, choose **Read account**, then **Step on the newest book**.
+  A book recording alone cannot fill a quote.
+
+Closing still requires manual checks until every position has been reduced.
+Completed accounts appear in a count. A clock warning or unavailable account
+needs verification. Healthy accounts remain visible when another ledger cannot
+be read. Opening a tool changes the view without submitting data or orders.
