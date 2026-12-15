@@ -17,10 +17,14 @@ window or the account's receipt-bound history. Reject previously used
 payload fingerprints. A manual close can still cancel quotes without a
 new observation. Existing freeze, gap and exit rules continue to apply.
 
-Derive the checks from existing steps on restart. Keep the receipt schema
-and execution prices unchanged. Give isolated replay the same independent
-80-digit decimal context as forward execution so unrelated rounding modes,
-exponent limits and traps cannot change a replay.
+Derive the checks from existing steps on restart. Older digit-only checks
+could admit a native number outside the provider's range. That history
+blocks new entries and REST matches. An account already closing can
+still sell on a fresh, distinct, unnumbered Coinbase stream book.
+
+Keep the receipt schema and execution prices unchanged. Give isolated
+replay the same independent 80-digit decimal context as forward execution
+so unrelated rounding modes, exponent limits and traps cannot change a replay.
 
 ## Consequences and reversal
 

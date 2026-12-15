@@ -138,3 +138,31 @@ def test_invalid_source_never_becomes_an_account_sequence(home, monkeypatch, inv
         with pytest.raises(ValueError):
             run(home, last=2)
     assert m.post("advance")["source_sequence"] == "101"
+
+
+@pytest.mark.parametrize("invalid", ["0", str(2**64)])
+def test_legacy_sequence_damage_allows_only_close_on_fresh_unnumbered_depth(home, monkeypatch, invalid):
+    from tests.test_forward_resumption import alter_ledger
+
+    m = Maker(home, monkeypatch)
+    observe(m, 1, 100)
+    m.post("start")
+    observe(m, 2, 101)
+    assert Decimal(m.post("advance")["inventory"]) == 1
+    # Recreate a receipt from the older digit-only check.
+    m.receipt = alter_ledger(home, True, "source_sequence", invalid)
+    damaged = m.post("read")
+    observe(m, 3, None)
+    m.post("advance", 400)
+    assert m.post("read") == damaged
+    live_gate.engage_kill(home, reason="halt", now=46)
+    closing = m.post("close")
+    assert closing["status"] == "closing" and not closing["orders"]
+    observe(m, 4, 102)
+    m.post("advance", 400)
+    assert m.post("read") == closing
+    observe(m, 5, None)
+    result = m.post("advance")
+    assert result["frozen"] and result["status"] == "closed"
+    assert Decimal(result["inventory"]) == 0
+    assert [fill["side"] for fill in result["fills"]] == ["sell"]

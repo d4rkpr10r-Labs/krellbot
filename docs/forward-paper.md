@@ -105,6 +105,9 @@ Use `close` with the last receipt to cancel quotes immediately. Supply another c
 to sell existing inventory against observed bids. Keep advancing until the response
 shows closed. Each advance returns only that check's transitions and the current
 balance. The local maker-v1 ledger retains earlier steps and book fingerprints.
+If an older account contains an out-of-range Coinbase REST sequence number,
+the account cannot open new orders or use REST depth. After requesting closure,
+check a fresh, distinct stream snapshot to sell the remaining inventory.
 
 In Run's advanced view, open **Spot order books**, select the venue and pair,
 then expand **Record watched pairs**. Watch and record the pair. Expand **Forward

@@ -38,7 +38,7 @@ def validate(plan):
         raise ValueError("invalid maker scenario")
 
 
-def native_sequence(source):
+def native_sequence(source, *, legacy_close=False):
     """Only Coinbase REST supplies a positive uint64. A stream has no native number."""
     if source is None:
         return None
@@ -46,6 +46,10 @@ def native_sequence(source):
         raise ValueError("invalid book sequence")
     number = int(source)
     if not 0 < number < 2**64:
+        if legacy_close:
+            # The old book check admitted digit strings outside the native range.
+            # They cannot establish order, even on a reduction.
+            return None
         raise ValueError("invalid book sequence")
     return number
 

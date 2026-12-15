@@ -96,8 +96,14 @@ def _latest(home, market, steps, now):
             raise forward.Conflict
         # The last step can be an unnumbered stream book or a manual close.
         # Recover the comparable REST history without rewriting older receipts.
+        legacy_close = (
+            prior["status"] == "closing"
+            and market["venue"] == "coinbase"
+            and book["schema_version"] == "stream/1"
+            and source is None
+        )
         for step in steps:
-            previous = market_maker.native_sequence(step["source_sequence"])
+            previous = market_maker.native_sequence(step["source_sequence"], legacy_close=legacy_close)
             if book["payload_sha256"] == step["book_sha256"] or (
                 source is not None and previous is not None and source <= previous
             ):
