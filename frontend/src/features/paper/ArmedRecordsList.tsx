@@ -998,7 +998,9 @@ export function useArmDiffBeforeArm(
   );
   const canCompare = typeof client.exportPaperPack === "function";
 
-  useEffect(() => {
+  // A newly enabled start control may be used as soon as it is committed
+  // (the Workspace tour does this). Retire the previous form before that.
+  useLayoutEffect(() => {
     generation.current += 1;
     planRef.current = null;
     setState({ kind: "idle" });
