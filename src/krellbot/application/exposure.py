@@ -201,4 +201,11 @@ def paper_exposure(home: Path, *, observed: bool = True) -> dict:
         from krellbot.application.global_loss import value_pools
 
         value_pools(home, pools)
+        # Only the age-checked valuation belongs in the dashboard or MCP
+        # projection. Forward pools carry inputs for the internal reducer.
+        for pool in pools:
+            if pool["pool_id"].startswith("forward:"):
+                pool.pop("observed_value", None)
+                for position in pool["positions"]:
+                    position.pop("price", None)
     return {"schema_version": "1", "mode": "paper", "sources": sources, "pools": pools}

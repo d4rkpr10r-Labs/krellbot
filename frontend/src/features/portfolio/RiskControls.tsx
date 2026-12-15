@@ -7,7 +7,7 @@ type Counts = { markets: number | null; loss: Limits | null; breach: string | nu
 type Family = { revision: number; limits: Group[]; usage: Counts[]; unknown_units: string[];
   families: { event: string; unit: string; loss: string | null; markets: number | null }[] };
 type Global = { revision: number; max_age_seconds: number; limits: Limits; frozen: boolean;
-  usage: Record<string, { state: string; loss: string | null }> };
+  fresh_for_ms?: Record<string,number|null>; usage: Record<string, { state: string; loss: string | null }> };
 type Guards = { runs: { pack: string; pair: string; venue: string; bar_ms: number | null; status: string;
   locks: {rule: string; resume_ms: number}[] }[] };
 type GroupEdit = { ids: string; markets: string; limits: Limits };
@@ -44,11 +44,13 @@ function useReport<T>(route: string, refresh: number, saved: string, changed?: (
   const [value, setValue] = useState<T>();
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
+  const [requested, setRequested] = useState(0);
   const current = useRef<AbortController | null>(null);
   async function request(update?: object) {
     current.current?.abort();
     const controller = new AbortController();
     current.current = controller;
+    const started = Date.now();
     const timer = setTimeout(() => controller.abort(), 10_000);
     setNote("");
     setBusy(true);
@@ -72,6 +74,7 @@ function useReport<T>(route: string, refresh: number, saved: string, changed?: (
       if (!validReport(route, data)) {
         throw new Error("Invalid report");
       }
+      setRequested(started);
       setValue(data);
       if (update) {
         setNote(saved);
@@ -96,7 +99,33 @@ function useReport<T>(route: string, refresh: number, saved: string, changed?: (
     {note && <p role={note === saved ? "status" : "alert"}>{note}</p>}
     {note !== saved && note && <button type="button" onClick={() => void request()}>Reload</button>}
   </>;
-  return {value, notice, busy, request, warn:setNote};
+  return {value, requested, notice, busy, request, warn:setNote};
+}
+
+function LossReading({ data, unit, requested }: {data: Global; unit: string; requested: number}) {
+  // Start before the request to avoid extending an observation by network latency.
+  const [, refresh] = useState(0);
+  const lifetime = data.fresh_for_ms?.[unit];
+  const elapsed = Date.now() - requested;
+  const known = lifetime === null || (typeof lifetime === "number" && Number.isSafeInteger(lifetime) &&
+    lifetime >= 0 && lifetime <= data.max_age_seconds * 1000);
+  const row = data.usage[unit];
+  const timed = typeof lifetime === "number" && known;
+  useEffect(() => {
+    if (!timed || elapsed < 0 || elapsed >= lifetime) return;
+    const check = () => refresh(n => n + 1);
+    const timer = window.setTimeout(check, lifetime - elapsed);
+    document.addEventListener("visibilitychange", check);
+    return () => {
+      window.clearTimeout(timer);
+      document.removeEventListener("visibilitychange", check);
+    };
+  }, [timed, lifetime, elapsed]);
+  const state = row?.state === "stale" ? "stale"
+    : !row || !known || elapsed < 0 || !["clear", "breach"].includes(row.state) ||
+      typeof row.loss !== "string" || !/^\d+(\.\d+)?$/.test(row.loss) ? "unknown"
+    : timed && elapsed >= lifetime ? "stale" : row.state;
+  return <p>{state === "unknown" || state === "stale" ? "Unknown" : row.loss} of {data.limits[unit]} {unit} · {state}</p>;
 }
 
 function LossForm({ data, warn, save }: {data: Global; warn: (value:string)=>void; save:(body:object)=>void}) {
@@ -187,9 +216,8 @@ export function RiskControls({ refreshKey, onChange }: { refreshKey: number; onC
     {loss.value && <>
       <p>{loss.value.frozen ? "New entries frozen" : "No freeze at last check"}</p>
       {!Object.keys(loss.value.limits).length && <p>No saved loss limits.</p>}
-      {Object.entries(loss.value.usage).map(([unit,row])=><p key={unit}>
-        {row.loss ?? "Unknown"} of {loss.value!.limits[unit]} {unit} · {row.state}
-      </p>)}
+      {Object.keys(loss.value.limits).map(unit =>
+        <LossReading key={unit} data={loss.value!} unit={unit} requested={loss.requested} />)}
       <fieldset disabled={loss.busy}><legend>Currency limits</legend>
         <LossForm key={loss.value.revision} data={loss.value} save={loss.request} warn={loss.warn}/>
       </fieldset>

@@ -106,7 +106,7 @@ def read_mark(home, venue, market, side, *, now_ms, age):
             or (side != "spot" and price > 1)
         ):
             raise ValueError
-        if now_ms - stamp > age * 1000:
+        if now_ms - stamp >= age * 1000:
             return "stale", None, stamp
         return "fresh", price, stamp
     except (KeyError, ValueError, ArithmeticError, TypeError, OSError, RecursionError):
@@ -173,22 +173,26 @@ def value_pools(home, pools):
 def _usage(home, pools, unit, limit, now_ms, age):
     pnl = Decimal(0)
     status = "clear"
+    remaining = None
     for pool in pools:
         if pool["currency"] != unit:
             continue
         valuation = _valuation(home, pool, now_ms, age)
         if valuation["state"] == "unknown":
-            return {"state": "unknown", "loss": None}
+            return {"state": "unknown", "loss": None}, 0
         if valuation["state"] == "stale":
             status = "stale"
         else:
+            for position in pool["positions"]:
+                lifetime = position["valuation"]["fresh_for_ms"]
+                remaining = lifetime if remaining is None else min(remaining, lifetime)
             delta = Decimal(valuation["net_after_fees"])
             # User-supplied observations cannot offset another account's loss.
             pnl += min(delta, Decimal(0)) if pool["pool_id"].startswith("forward:") else delta
     if status != "clear":
-        return {"state": status, "loss": None}
+        return {"state": status, "loss": None}, 0
     loss = max(Decimal(0), -pnl)
-    return {"state": "breach" if loss >= Decimal(limit) else "clear", "loss": format(loss, "f")}
+    return {"state": "breach" if loss >= Decimal(limit) else "clear", "loss": format(loss, "f")}, remaining
 
 
 def report(home, *, candidate=None):
@@ -196,6 +200,7 @@ def report(home, *, candidate=None):
 
     policy = _policy(home)
     usage = {}
+    fresh_for_ms = {}
     if policy["limits"]:
         with localcontext() as ctx:
             ctx.prec = 128
@@ -208,9 +213,12 @@ def report(home, *, candidate=None):
             for unit, limit in policy["limits"].items():
                 if "unavailable" in snapshot["sources"].values():
                     usage[unit] = {"state": "unknown", "loss": None}
+                    fresh_for_ms[unit] = 0
                 else:
-                    usage[unit] = _usage(home, snapshot["pools"], unit, limit, now_ms, policy["max_age_seconds"])
-    return {"schema_version": 1, **policy, "usage": usage}
+                    usage[unit], fresh_for_ms[unit] = _usage(
+                        home, snapshot["pools"], unit, limit, now_ms, policy["max_age_seconds"]
+                    )
+    return {"schema_version": 1, **policy, "usage": usage, "fresh_for_ms": fresh_for_ms}
 
 
 def refusal(home):
