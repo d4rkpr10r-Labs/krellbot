@@ -83,11 +83,17 @@ def _latest(home, market, prior, now):
         raise forward.Conflict
     gap = bool(row["gap"])
     if prior:
+        checked = prior["committed_ms"]
+        if type(checked) is not int or type(prior["observed_ms"]) is not int:
+            raise forward.Conflict
+        # A legacy close could predate its own book after a clock rollback.
+        # Only this reduction may continue, using a book later than both.
+        if prior["status"] == "closing":
+            checked = max(checked, prior["observed_ms"])
         if (
-            type(prior["committed_ms"]) is not int
-            or prior["committed_ms"] < prior["observed_ms"]
+            checked < prior["observed_ms"]
             or row["sequence"] <= prior["sequence"]
-            or stamp <= prior["committed_ms"]
+            or stamp <= checked
             or book["payload_sha256"] == prior["book_sha256"]
             or book["source_sequence"] is not None
             and int(book["source_sequence"]) <= int(prior["source_sequence"])
@@ -211,7 +217,11 @@ def command(home, body, snapshot):
             settings = prior["settings"]
         generation = snapshot.generation if not snapshot.engaged else None
         if action == "close":
-            if prior["status"] != "active":
+            if (
+                prior["status"] != "active"
+                or now < prior["observed_ms"]
+                or (type(prior["committed_ms"]) is int and now < prior["committed_ms"])
+            ):
                 raise forward.Conflict
             candidate = _stop(prior)
         else:

@@ -90,6 +90,9 @@ sequence, a recording gap or a 30-second interval cancels both quotes before the
 match. A freeze cancels bids on the next check. A frozen offer may still sell inventory.
 If the book reaches 30 seconds before the check is saved, the account stays unchanged.
 Use the next fresh book. You can still request closure without a book.
+If the clock is earlier than the previous check, correct it and retry closure.
+An older account already closing can sell only on a fresh book later than both
+the last observation and the recorded close request.
 Risk shows cash, reserves and holdings valued at the last processed bid. Fee assumptions
 use the initial paper venue rate. Global loss checks run during admission and after each
 commit. Positive results cannot offset losses in other pools.

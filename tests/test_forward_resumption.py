@@ -259,3 +259,34 @@ def test_expiry_while_hashing_a_history_cannot_publish_a_stale_fill(home, monkey
         assert s.post({"action": "read"}) == first
         retry = advance(s, 3)
         assert retry["blocked"] and not retry["result"]["fills"]
+
+
+def test_a_clock_rollback_before_requesting_closure_cannot_strand_a_maker_exit(home, monkeypatch):
+    m = Maker(home, monkeypatch)
+    m.observe(1)
+    m.post("start")
+    m.observe(2)
+    purchase = m.post("advance")
+    assert Decimal(purchase["inventory"]) == 1
+    live_gate.engage_kill(home, reason="reduce", now=30)
+    m.now -= 1
+    m.post("close", 409)
+    assert m.post("read") == purchase
+    m.now += 1
+    assert m.post("close")["status"] == "closing"
+    m.observe(3)
+    assert m.post("advance")["status"] == "closed"
+
+
+def test_a_legacy_maker_already_closing_can_reduce_after_the_clock_recovers(home, monkeypatch):
+    m = Maker(home, monkeypatch)
+    m.observe(1)
+    m.post("start")
+    m.observe(2)
+    m.post("advance")
+    live_gate.engage_kill(home, reason="reduce", now=30)
+    assert m.post("close")["status"] == "closing"
+    m.receipt = alter_ledger(home, True, "committed_ms", m.now - 1)
+    m.observe(3)
+    closed = m.post("advance")
+    assert closed["status"] == "closed" and closed["fills"][0]["side"] == "sell"
