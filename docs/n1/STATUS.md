@@ -2,10 +2,14 @@
 
 2026-12-15 · [Traceability](TRACEABILITY.md) · [Acceptance](PLAN.md)
 
+## Paper beta.4
+
+- **[#933](https://github.com/d4rkpr10r-Labs/krellbot/pull/933)** · Joe [confirmed B](https://github.com/d4rkpr10r-Labs/krellbot/pull/933#issuecomment-7726430549) on head `905ccff4c2caeccf14325bd76870c0030701b63f`. [Hex clearance](https://github.com/d4rkpr10r-Labs/krellbot/pull/933#pullrequestreview-6345945294) is comment-only. Protected squash [`025b068b2c0b468c085b4a73166b8f20d25d72ac`](https://github.com/d4rkpr10r-Labs/krellbot/commit/025b068b2c0b468c085b4a73166b8f20d25d72ac) landed with the reviewed tree. See the [paper beta preflight](reviews/beta4/README.md).
+- [#1157](https://github.com/d4rkpr10r-Labs/krellbot/pull/1157) is now `9975fd2d4547ce8cb0e7e8411606917dd8680c8a` on that parent. [Fresh CI](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49574853810) · [PR packages](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49574850310). This independent diagnostic fix is outside the 260 n+1 PR count.
+
 ## Waiting on Joe
 
 - **[A on #896](https://github.com/d4rkpr10r-Labs/krellbot/pull/896).** Chosen, awaiting Joe's confirmation on head `ea8682af267875b9714c228b4846ae74bddaa636`.
-- **[#933](https://github.com/d4rkpr10r-Labs/krellbot/pull/933)** · Joe [confirmed B](https://github.com/d4rkpr10r-Labs/krellbot/pull/933#issuecomment-7726430549) on head `905ccff4c2caeccf14325bd76870c0030701b63f`. [Hex clearance](https://github.com/d4rkpr10r-Labs/krellbot/pull/933#pullrequestreview-6345945294) is comment-only. Joe controls protected squash. See the [paper beta preflight](reviews/beta4/README.md).
 - **[A on #900](https://github.com/d4rkpr10r-Labs/krellbot/pull/900).** Chosen, awaiting Joe's confirmation on head `8811d19d14e6b1ea460128a8a750c4a6674e133f`.
 - **[A on #903](https://github.com/d4rkpr10r-Labs/krellbot/pull/903).** Chosen, awaiting Joe's confirmation on head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`.
 - [02 · #1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154) · F-01b draft directly above unchanged #896 at `13ca43f12cd40291f6cdc4f9a2c2a07bd30a2567`; inherited Pause test red, not ready for confirmation.
@@ -28,7 +32,7 @@
 
 ## Pull requests
 
-260 PRs opened · 0 merged · 260 in review · 0 drafts.
+260 PRs opened · 1 merged · 258 in review · 1 draft.
 
 107 in flight across 107 plan items. Landing alone does not establish acceptance.
 
@@ -72,7 +76,7 @@
 | D-02 | [#930](https://github.com/d4rkpr10r-Labs/krellbot/pull/930) | In review |
 | V-04 | [#931](https://github.com/d4rkpr10r-Labs/krellbot/pull/931) | In review |
 | M-05 | [#932](https://github.com/d4rkpr10r-Labs/krellbot/pull/932) | In review |
-| F-02a | [#933](https://github.com/d4rkpr10r-Labs/krellbot/pull/933) | In review |
+| F-02a | [#933](https://github.com/d4rkpr10r-Labs/krellbot/pull/933) | Merged |
 | E-04 | [#934](https://github.com/d4rkpr10r-Labs/krellbot/pull/934) | In review |
 | T-04 | [#935](https://github.com/d4rkpr10r-Labs/krellbot/pull/935) | In review |
 | D-03 | [#936](https://github.com/d4rkpr10r-Labs/krellbot/pull/936) | In review |

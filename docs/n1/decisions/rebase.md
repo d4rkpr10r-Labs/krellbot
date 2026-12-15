@@ -42,6 +42,8 @@ Current head `ea8682af267875b9714c228b4846ae74bddaa636`.
 
 Current head `905ccff4c2caeccf14325bd76870c0030701b63f`.
 
+Protected squash [`025b068b2c0b468c085b4a73166b8f20d25d72ac`](https://github.com/d4rkpr10r-Labs/krellbot/commit/025b068b2c0b468c085b4a73166b8f20d25d72ac) landed with the reviewed tree. Use that commit for comparisons. The list below records pre-squash dependencies.
+
 242 downstream PRs
 
 ```text
