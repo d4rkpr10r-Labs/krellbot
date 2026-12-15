@@ -198,7 +198,7 @@ export type OperationsClient = {
   pauseEntries(venue: string, pair: string): Promise<CommandResult>;
   resumeEntries(venue: string, pair: string): Promise<CommandResult>;
   engageKill(reason: string): Promise<CommandResult>;
-  releaseKill(): Promise<CommandResult>;
+  releaseKill(reviewedGeneration?: number): Promise<CommandResult>;
   ackAlert(alertId: string): Promise<CommandResult>;
   listDeploymentRecords?(): Promise<DeploymentRecordRow[]>;
   getDeploymentRecord?(deploymentId: string): Promise<DeploymentRecordRow>;
@@ -824,8 +824,10 @@ export function createHttpClient(): OperationsClient {
     engageKill(reason): Promise<CommandResult> {
       return postCommand("operations.kill", { reason });
     },
-    releaseKill(): Promise<CommandResult> {
-      return postCommand("operations.release_kill", {});
+    releaseKill(reviewedGeneration): Promise<CommandResult> {
+      return postCommand("operations.release_kill", reviewedGeneration === undefined
+        ? {}
+        : { reviewed_generation: reviewedGeneration });
     },
     ackAlert(alertId): Promise<CommandResult> {
       return postCommand("alerts.ack", { alert_id: alertId });

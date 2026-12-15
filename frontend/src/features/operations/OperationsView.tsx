@@ -410,6 +410,7 @@ export function OperationsView({
 
   // A scheduler or another tab can change the gate between Operations polls.
   // Refresh the reason and age too, even if a freeze was released and re-engaged.
+  const paperRelease = view?.live.release_policy === "paper_only";
   const generation = freeze?.state?.generation;
   const freezeCurrent = !freeze || (
     !freeze.stale && typeof generation === "number" && generation === viewFreezeGeneration &&
@@ -550,8 +551,9 @@ export function OperationsView({
     setKillPending(true);
     setKillFeedback(null);
     try {
-      if (action === "release" && freeze && (
-        !freezeCurrent || !(await samePaperFreeze(freeze)) || reviewedGeneration.current !== generation
+      if (action === "release" && (
+        (paperRelease && (!freeze || typeof generation !== "number" || !Number.isSafeInteger(generation) || generation <= 0)) ||
+        (freeze && (!freezeCurrent || !(await samePaperFreeze(freeze)) || reviewedGeneration.current !== generation))
       )) {
         setKillFeedback("No command sent. Review the current freeze before releasing it.");
         await refresh();
@@ -559,7 +561,7 @@ export function OperationsView({
       }
       const result = action === "engage"
         ? await client.engageKill(reason.trim())
-        : await client.releaseKill();
+        : paperRelease ? await client.releaseKill(generation ?? undefined) : await client.releaseKill();
       if (result?.ok === true) {
         if (action === "engage") {
           setKillReason((current) => current === reason ? "" : current);
@@ -582,7 +584,7 @@ export function OperationsView({
       killInFlight.current = false;
       setKillPending(false);
     }
-  }, [client, freeze, freezeCurrent, generation, killReason, refresh, refreshFreeze]);
+  }, [client, freeze, freezeCurrent, generation, killReason, paperRelease, refresh, refreshFreeze]);
 
   const handleAck = useCallback(
     async (alertId: string): Promise<void> => {

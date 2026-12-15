@@ -2064,8 +2064,23 @@ def create_app(
                 status_code=200,
             )
         if command == "operations.release_kill":
+            paper_release = release_policy.paper_only_release_active()
+            generation = inner.get("reviewed_generation") if paper_release else None
+            if paper_release and (type(generation) is not int or not 1 <= generation <= 2**53 - 1):
+                return JSONResponse(
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "code": "freeze_generation_required",
+                        "ok": False,
+                        "effect": "refused",
+                        "message": "Review the current freeze before releasing it.",
+                    }
+                )
             try:
-                state = live_gate.release_kill(s.home)
+                if paper_release:
+                    state = live_gate.release_kill(s.home, reviewed_generation=generation)
+                else:
+                    state = live_gate.release_kill(s.home)
             except live_gate.EntryFrozen as exc:
                 return JSONResponse(
                     {
