@@ -892,7 +892,7 @@
   "R-04a": [
     "Refresh frozen accounts and read the paper ledger on each check",
     "Stale release or stale ledger snapshot",
-    "220 directory and invariant tests, 138 UI checks"
+    "42 Python, 627 UI and four Chromium at 1280 and 390"
   ],
   "D-03b": [
     "Inspect recording ranges and replay verified bytes in Markets",
@@ -1082,7 +1082,7 @@
   "V-10c": [
     "Show every recorded decision hold and the effective spending cap",
     "A freeze hiding a disputed allocation",
-    "164 Python and 14 UI checks passed"
+    "281 paper checks after the Windows timeout correction"
   ],
   "C-05d": [
     "Explain inherited spending limits before scheduled rearming",
@@ -1117,7 +1117,7 @@
   "D-10a": [
     "Replay local or synthetic observations without provider access",
     "Offline data mistaken for live coverage",
-    "80 checks and four controlled fallbacks"
+    "128 offline tests including 30 bounded synthetic passes"
   ],
   "C-11a": [
     "Print blank session sheets and audit retained study scores",
@@ -1127,7 +1127,7 @@
   "F-04d": [
     "Order the reviews by actual Git and plan prerequisites",
     "A stale tip can hide a needed review",
-    "53 tests and independent order check on 237 PRs"
+    "34 batches, 260 unique PRs, runner restored offline"
   ],
   "X-07e": [
     "Check both walk-forward workers against the original results",
@@ -1287,7 +1287,7 @@
   "F-01b": [
     "Clarify the scope of n+1 workflow exceptions",
     "Instruction change requires Joe review",
-    "Exact instruction diff, 16 pass with #933 in preview"
+    "4 lines on corrected #933, full hosted CI passed"
   ],
   "C-11e": [
     "Bind study prompts, assignments and keys before collection",

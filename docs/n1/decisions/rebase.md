@@ -1,14 +1,16 @@
 # Rebase impact by owner decision
 
-Snapshot of 260 open PRs. The SHA-256 of the numbers, heads and bases is `da481b44b60a57af59222889fc2604459b41d5efb5320f583aaef50b215c8892`.
+Snapshot of 260 open PRs. The SHA-256 of the numbers, heads and bases is `506955e0c24c8ca1b7a9ffac07671714656363b005d51f6d77ca1fb8b7cfb6f0`.
 
-Counts exclude the anchor PR. Use the batch order to rebase and check each affected head once. These counts describe the snapshot before the reporting branch advances.
+Each list excludes the edited PR itself. It follows current PR bases, earlier revisions and secondary Git
+parents. #933 includes copies of its exact regression on independent stacks. Use batch order for landing. Combine lists for simultaneous edits and recheck each
+new head once. Refresh before acting on a newer stack. [Options and reproduction](README.md).
 
 ## 896
 
-A keeps the root unchanged. The separate instruction branch is #1154.
+Current head `ea8682af267875b9714c228b4846ae74bddaa636`.
 
-Current head `ea8682af267875b9714c228b4846ae74bddaa636`. 230 downstream PRs.
+229 downstream PRs
 
 ```text
 #897 #903 #904 #907 #909 #910 #911 #912 #913 #914
@@ -33,14 +35,14 @@ Current head `ea8682af267875b9714c228b4846ae74bddaa636`. 230 downstream PRs.
 #1113 #1114 #1115 #1116 #1117 #1118 #1120 #1121 #1122 #1124
 #1125 #1126 #1127 #1128 #1129 #1130 #1131 #1132 #1133 #1134
 #1135 #1137 #1138 #1139 #1140 #1141 #1142 #1144 #1145 #1146
-#1147 #1148 #1149 #1150 #1151 #1152 #1153 #1154 #1155 #1156
+#1147 #1148 #1149 #1150 #1151 #1152 #1153 #1155 #1156
 ```
 
 ## 933
 
-B was applied to the six equivalent branches and the 239 descendants.
+Current head `905ccff4c2caeccf14325bd76870c0030701b63f`.
 
-Current head `905ccff4c2caeccf14325bd76870c0030701b63f`. 241 downstream PRs.
+242 downstream PRs
 
 ```text
 #897 #900 #903 #906 #907 #910 #912 #914 #915 #916
@@ -66,15 +68,15 @@ Current head `905ccff4c2caeccf14325bd76870c0030701b63f`. 241 downstream PRs.
 #1114 #1115 #1116 #1117 #1118 #1119 #1120 #1121 #1122 #1123
 #1124 #1125 #1126 #1127 #1128 #1129 #1130 #1131 #1132 #1133
 #1134 #1135 #1136 #1137 #1138 #1139 #1140 #1141 #1142 #1144
-#1145 #1146 #1147 #1148 #1149 #1150 #1151 #1152 #1153 #1155
-#1156
+#1145 #1146 #1147 #1148 #1149 #1150 #1151 #1152 #1153 #1154
+#1155 #1156
 ```
 
 ## 900
 
-A retains the workflow proposal from the original PR.
+Current head `8811d19d14e6b1ea460128a8a750c4a6674e133f`.
 
-Current head `8811d19d14e6b1ea460128a8a750c4a6674e133f`. 91 downstream PRs.
+91 downstream PRs
 
 ```text
 #906 #927 #928 #948 #952 #962 #963 #974 #979 #982
@@ -91,20 +93,84 @@ Current head `8811d19d14e6b1ea460128a8a750c4a6674e133f`. 91 downstream PRs.
 
 ## 903
 
-A retains the original PR template.
+Current head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`.
 
-Current head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`. 5 downstream PRs.
+5 downstream PRs
 
 ```text
 #1040 #1054 #1087 #1118 #1122
 ```
 
+## 1154
+
+[02 · #1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154) · F-01b instruction review on the corrected #933 base chosen by Joe's delegate, awaiting Joe's confirmation on head `528aa97d6da7214ac33c19ebfb436859a27df281`.
+
+0 downstream PRs.
+
+## 1000
+
+[12 · #1000](https://github.com/d4rkpr10r-Labs/krellbot/pull/1000) · D-06 private book trial B, offline until designation chosen by Joe's delegate, awaiting Joe's confirmation on head `6719a5cf2cfb5cfc47ebd19a5254c2327442c0a7`.
+
+20 downstream PRs.
+
+```text
+#1005 #1008 #1015 #1042 #1049 #1100 #1058 #1052 #1080 #1105 #1065 #1116 #1151 #1085 #1091 #1134 #1117 #1086 #1120 #1146
+```
+
+## 1003
+
+[12 · #1003](https://github.com/d4rkpr10r-Labs/krellbot/pull/1003) · C-09 study run by Joe independently of merging chosen by Joe's delegate, awaiting Joe's confirmation on head `fbcb9886907946de3f9e4b2f5749a0716cd6f058`.
+
+9 downstream PRs.
+
+```text
+#1038 #1061 #1096 #1098 #1014 #1121 #1124 #1155 #1156
+```
+
+## 1015
+
+[14 · #1015](https://github.com/d4rkpr10r-Labs/krellbot/pull/1015) · D-10 private book trial B, offline until designation chosen by Joe's delegate, awaiting Joe's confirmation on head `a2d856b44002d6dc3d66e42dc20160dd2bafe24c`.
+
+16 downstream PRs.
+
+```text
+#1049 #1100 #1058 #1052 #1080 #1105 #1065 #1116 #1151 #1085 #1091 #1134 #1117 #1086 #1120 #1146
+```
+
+## 1014
+
+[20 · #1014](https://github.com/d4rkpr10r-Labs/krellbot/pull/1014) · C-11 study run by Joe independently of merging chosen by Joe's delegate, awaiting Joe's confirmation on head `4e736bb9e584af8d5e01a3de96b785baadd2ac8b`.
+
+4 downstream PRs.
+
+```text
+#1121 #1124 #1155 #1156
+```
+
 ## 1075
 
-B is the tested paper-only proposal. It needs a fresh authorization and rebase.
+[22 · #1075](https://github.com/d4rkpr10r-Labs/krellbot/pull/1075) · B for R-04a and R-11a, comparing the shared writer’s generation under the paper freeze lock chosen by Joe's delegate, awaiting Joe's confirmation on head `bbad62589da6c63bd48d142045ae8157c236e1a2`.
 
-Current head `8760ff30c8fe486b4f2551646165063546c60f96`. 5 downstream PRs.
+5 downstream PRs.
 
 ```text
 #1079 #1082 #1085 #1091 #1134
 ```
+
+## 1120
+
+[29 · #1120](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120) · B for D-06 and D-10, bounded private public-book access after host designation chosen by Joe's delegate, awaiting Joe's confirmation on head `2cf0d908e075d5e66dbe86e6034f3df73ff642bb`.
+
+0 downstream PRs.
+
+## 1119
+
+[32 · #1119](https://github.com/d4rkpr10r-Labs/krellbot/pull/1119) · One Linux host for F-02, P-02, P-04, X-07 and the separate private book trial chosen by Joe's delegate, awaiting Joe's confirmation on head `18eee2e7c4268291c6c8fb5aade34ccec5dee267`.
+
+0 downstream PRs.
+
+## 1122
+
+[34 · #1122](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122) · Pack execution first, then agent controls, competitive gaps and remaining work chosen by Joe's delegate, awaiting Joe's confirmation on head `af7cd0a36b8590d7d1e8ac4c4bedf6c9c9d6fe47`.
+
+0 downstream PRs.

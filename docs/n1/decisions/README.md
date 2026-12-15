@@ -1,13 +1,27 @@
 # Owner decisions before landing the stacks
 
-Joe, record **A** or **B**, its scope and the full current head in each linked PR.
-The table records choices only. Joe must confirm the actual current PR head in GitHub. The option diffs below show the original scope and do not confer approval.
+Joe, confirm each listed choice and the full current head in the corresponding PR.
+The list records choices only. Joe must confirm the actual current PR head in GitHub. The option diffs below show the original scope and do not confer approval.
 
-- **#896:** [A](https://github.com/d4rkpr10r-Labs/krellbot/pull/896#issuecomment-7701020185) chosen, awaiting Joe's confirmation on head `ea8682af267875b9714c228b4846ae74bddaa636`. Root stays unchanged. The explicit extent section is separate instruction draft [#1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154). No root-driven rebase.
+- **#896:** [A](https://github.com/d4rkpr10r-Labs/krellbot/pull/896#issuecomment-7701020185) chosen, awaiting Joe's confirmation on head `ea8682af267875b9714c228b4846ae74bddaa636`. Root stays unchanged. The explicit extent section is separate instruction PR [#1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154). No root-driven rebase.
 - **#933:** [B](https://github.com/d4rkpr10r-Labs/krellbot/pull/933#issuecomment-7701015563) chosen, awaiting Joe's confirmation on head `905ccff4c2caeccf14325bd76870c0030701b63f`. Both stale-label directions passed locally; the whole named file passed 16/16. [Hosted CI](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49300930558) passed at that head. First-paint scope also covers #897, #912, #916, #930, #943, #1024. Refresh dependent branches in batch order, then rerun checks.
 - **#900:** [A](https://github.com/d4rkpr10r-Labs/krellbot/pull/900#issuecomment-7701022296) chosen, awaiting Joe's confirmation on head `8811d19d14e6b1ea460128a8a750c4a6674e133f`. No Option B workflow edit. The #933 parent is refreshed; [Exact-head CI](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49303455236) passed; the separate fixed-machine benchmark is not qualified.
 - **#903:** [A](https://github.com/d4rkpr10r-Labs/krellbot/pull/903#issuecomment-7701017880) chosen, awaiting Joe's confirmation on head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`. No Option B template edit. The #933 secondary parent is refreshed; [Exact-head CI](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49302398231) and [frozen build](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49302398353) passed. Later reporting heads have their own checks.
-- **#1075:** B is the tested paper-only proposal. Joe’s written decision is pending.
+## Delegated choices
+
+- [02 · #1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154) · F-01b instruction review on the corrected #933 base chosen by Joe's delegate, awaiting Joe's confirmation on head `528aa97d6da7214ac33c19ebfb436859a27df281`.
+- [12 · #1000](https://github.com/d4rkpr10r-Labs/krellbot/pull/1000) · D-06 private book trial B, offline until designation chosen by Joe's delegate, awaiting Joe's confirmation on head `6719a5cf2cfb5cfc47ebd19a5254c2327442c0a7`.
+- [12 · #1003](https://github.com/d4rkpr10r-Labs/krellbot/pull/1003) · C-09 study run by Joe independently of merging chosen by Joe's delegate, awaiting Joe's confirmation on head `fbcb9886907946de3f9e4b2f5749a0716cd6f058`.
+- [14 · #1015](https://github.com/d4rkpr10r-Labs/krellbot/pull/1015) · D-10 private book trial B, offline until designation chosen by Joe's delegate, awaiting Joe's confirmation on head `a2d856b44002d6dc3d66e42dc20160dd2bafe24c`.
+- [20 · #1014](https://github.com/d4rkpr10r-Labs/krellbot/pull/1014) · C-11 study run by Joe independently of merging chosen by Joe's delegate, awaiting Joe's confirmation on head `4e736bb9e584af8d5e01a3de96b785baadd2ac8b`.
+- [22 · #1075](https://github.com/d4rkpr10r-Labs/krellbot/pull/1075) · B for R-04a and R-11a, comparing the shared writer’s generation under the paper freeze lock chosen by Joe's delegate, awaiting Joe's confirmation on head `bbad62589da6c63bd48d142045ae8157c236e1a2`.
+- [29 · #1120](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120) · B for D-06 and D-10, bounded private public-book access after host designation chosen by Joe's delegate, awaiting Joe's confirmation on head `2cf0d908e075d5e66dbe86e6034f3df73ff642bb`.
+- [32 · #1119](https://github.com/d4rkpr10r-Labs/krellbot/pull/1119) · One Linux host for F-02, P-02, P-04, X-07 and the separate private book trial chosen by Joe's delegate, awaiting Joe's confirmation on head `18eee2e7c4268291c6c8fb5aade34ccec5dee267`.
+- [34 · #1122](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122) · Pack execution first, then agent controls, competitive gaps and remaining work chosen by Joe's delegate, awaiting Joe's confirmation on head `af7cd0a36b8590d7d1e8ac4c4bedf6c9c9d6fe47`.
+
+The reporting row identifies the commit used to generate this snapshot. Publishing it advances #1122.
+Use [the pinned issue](https://github.com/d4rkpr10r-Labs/krellbot/issues/918) for the publication SHA and confirm the current head in the PR.
+[Host checklist and both launch commands](../fixed-runner/README.md) · [Job evidence](../measurements/delegated-checks.md)
 
 The protection rules, required checks, paper-only release and live qualification
 stay unchanged. Agents cannot approve, merge or enable auto-merge. Joe retains
@@ -31,7 +45,7 @@ the existing safeguards. A failed test still needs a fix. The public beta
 stays paper-only and M46.E13 still governs 1.0.
 
 **B.** Add an explicit limit to those exceptions in the instruction file.
-Option B’s section is under separate review in #1154 above #896.
+Option B’s section is under separate review in #1154 on #933 after #896 in review order.
 
 <details><summary>Additional diff for B</summary>
 
@@ -156,16 +170,13 @@ must refresh it after rebases. Regenerate the reports on the updated chain.
 
 [Exact A and B diffs and verification](1075.md) · [Rebase list](rebase.md#1075)
 
-A keeps the active command and the workstation's stale-view check. B carries
-the reviewed generation into the shared command and compares it under the
-existing lock. The combined local rehearsal covers B and both success
-fixtures. Joe must authorize that scope against the current #1075 head.
+B checks the generation under the shared lock before a paper release. The two
+named fixtures send the generation they reviewed. A remains available in
+the original comparison. Confirm the new writer head before landing.
 
 ## Refresh before review
 
-The initial impact map covered the 221 PRs open on 13 December 2026
-(New York), before this packet and the new trial supplements. Refresh it
-to include later heads. The packet itself follows #1087, so changes to
+This packet covers all 260 open revisions. Refresh the map after each new push. The packet itself follows #1087, so changes to
 #896, #933 or #903 also require rebasing it.
 
 Use a full clone with the current PR heads fetched. The read-only report

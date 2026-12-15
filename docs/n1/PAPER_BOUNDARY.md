@@ -196,23 +196,23 @@ The shared live_gate.py also contains paper freeze logic. Every original class a
 | [#1072 · be0660c68d](https://github.com/d4rkpr10r-Labs/krellbot/commit/be0660c68d48a943622ea17c6180fcbadf3d463b) | f73668fbfd74 |
 | [#1073 · 53ba908c7d](https://github.com/d4rkpr10r-Labs/krellbot/commit/53ba908c7dd4e9ebdf3f20ff02221a0f76b5b1ab) | 9b21d5f9a2d4 |
 | [#1074 · 71027b1d13](https://github.com/d4rkpr10r-Labs/krellbot/commit/71027b1d1328abbbd252accd54d43bdb20cf0ed5) | 605aa46fbddc |
-| [#1075 · 8760ff30c8](https://github.com/d4rkpr10r-Labs/krellbot/commit/8760ff30c8fe486b4f2551646165063546c60f96) | 9b21d5f9a2d4 |
+| [#1075 · bbad62589d](https://github.com/d4rkpr10r-Labs/krellbot/commit/bbad62589da6c63bd48d142045ae8157c236e1a2) | 7fcc51b85f12 |
 | [#1076 · 56df024653](https://github.com/d4rkpr10r-Labs/krellbot/commit/56df024653757753b0ec06c433f577c13f122144) | 605aa46fbddc |
 | [#1077 · 75a5aa9cb1](https://github.com/d4rkpr10r-Labs/krellbot/commit/75a5aa9cb1e554682b247f651d6514d54eb3e0ff) | 605aa46fbddc |
 | [#1078 · af51de15f1](https://github.com/d4rkpr10r-Labs/krellbot/commit/af51de15f1b5c549ef49c6a897703463b25c93a7) | 9b21d5f9a2d4 |
-| [#1079 · 522c6b1890](https://github.com/d4rkpr10r-Labs/krellbot/commit/522c6b18907f4372dd63a9d98d28d796d329576d) | 9b21d5f9a2d4 |
+| [#1079 · e40ca8b5e0](https://github.com/d4rkpr10r-Labs/krellbot/commit/e40ca8b5e00a41fca7e4883967dce0d2476ccad0) | 7fcc51b85f12 |
 | [#1080 · f7b1449c89](https://github.com/d4rkpr10r-Labs/krellbot/commit/f7b1449c89227a5b226bb950fa0e71c303a226a4) | 9b21d5f9a2d4 |
 | [#1081 · e567f49e16](https://github.com/d4rkpr10r-Labs/krellbot/commit/e567f49e16b1a9a674d0fbcff3284de406ccd404) | 9b21d5f9a2d4 |
-| [#1082 · 7b5144e2fc](https://github.com/d4rkpr10r-Labs/krellbot/commit/7b5144e2fc1c1ffc9e4f07f55474bde0937646fa) | 9b21d5f9a2d4 |
+| [#1082 · d0de0c087f](https://github.com/d4rkpr10r-Labs/krellbot/commit/d0de0c087f68153e2c75f60e18c02dc4f964e624) | 7fcc51b85f12 |
 | [#1083 · 46dea8a2eb](https://github.com/d4rkpr10r-Labs/krellbot/commit/46dea8a2eb14c4ef0a79bb9317acd7c695818b2a) | 3c3b87ba2c99 |
 | [#1084 · e363afaf2a](https://github.com/d4rkpr10r-Labs/krellbot/commit/e363afaf2ab7a9153c816bc1dbeefedbbb9328b0) | 605aa46fbddc |
-| [#1085 · 89fcaae967](https://github.com/d4rkpr10r-Labs/krellbot/commit/89fcaae96796157ba246402d0a6e973f290df3d9) | 9b21d5f9a2d4 |
+| [#1085 · 2b0bf50040](https://github.com/d4rkpr10r-Labs/krellbot/commit/2b0bf50040093f34c2ace23d8eee82e89cc3aed7) | 7fcc51b85f12 |
 | [#1086 · 4f27f53f92](https://github.com/d4rkpr10r-Labs/krellbot/commit/4f27f53f9222ae04f854c0f09a26a1cd26bba605) | 9b21d5f9a2d4 |
 | [#1087 · 9a4adc726a](https://github.com/d4rkpr10r-Labs/krellbot/commit/9a4adc726a446ce7604321b3b7d7a01093ad1ee4) | 3c3b87ba2c99 |
 | [#1088 · 1f85e2ab63](https://github.com/d4rkpr10r-Labs/krellbot/commit/1f85e2ab63cd5fc239f1e6cf051a85deb447a860) | f73668fbfd74 |
 | [#1089 · f2061ad823](https://github.com/d4rkpr10r-Labs/krellbot/commit/f2061ad823d35a6cb886810cd208d209d612b9bc) | 9b21d5f9a2d4 |
 | [#1090 · aed7913c85](https://github.com/d4rkpr10r-Labs/krellbot/commit/aed7913c85c663b41c8fb8c37731503442188a5c) | 605aa46fbddc |
-| [#1091 · 7796ab9040](https://github.com/d4rkpr10r-Labs/krellbot/commit/7796ab9040df4d68ed6a2a0bc61b8cdc7a81bc77) | 9b21d5f9a2d4 |
+| [#1091 · 48ccbf9ebe](https://github.com/d4rkpr10r-Labs/krellbot/commit/48ccbf9ebeda6766dd750cfae16bbf0f11cac382) | 7fcc51b85f12 |
 | [#1092 · 2ad75f8b2f](https://github.com/d4rkpr10r-Labs/krellbot/commit/2ad75f8b2f416b44166ee07511c7bdec46357aa1) | 605aa46fbddc |
 | [#1093 · 27ad2c9755](https://github.com/d4rkpr10r-Labs/krellbot/commit/27ad2c9755dcf2a0b2aa8db67f241d655433303f) | 605aa46fbddc |
 | [#1094 · 083b3f2ed3](https://github.com/d4rkpr10r-Labs/krellbot/commit/083b3f2ed3e7e4ad1897e32b5b77a5dec4e83f66) | 605aa46fbddc |
@@ -234,33 +234,33 @@ The shared live_gate.py also contains paper freeze logic. Every original class a
 | [#1110 · 61f91bd9d0](https://github.com/d4rkpr10r-Labs/krellbot/commit/61f91bd9d0fe1422f2c5cdea94b6b256f085fbb7) | 9b21d5f9a2d4 |
 | [#1111 · 0e86453cdf](https://github.com/d4rkpr10r-Labs/krellbot/commit/0e86453cdf2aedec11a628d791b9900088a2784c) | 3c3b87ba2c99 |
 | [#1112 · 691edafd4d](https://github.com/d4rkpr10r-Labs/krellbot/commit/691edafd4d6922e66b16a974955f1ea624fff578) | 3c3b87ba2c99 |
-| [#1113 · fc5e960dd0](https://github.com/d4rkpr10r-Labs/krellbot/commit/fc5e960dd0bc5ffa7add0b1d32ea156920ff1692) | 9b21d5f9a2d4 |
+| [#1113 · 5da770fa48](https://github.com/d4rkpr10r-Labs/krellbot/commit/5da770fa48e2f2cf5b27dd78b73b7b7aef68064a) | 9b21d5f9a2d4 |
 | [#1114 · 60c6425d95](https://github.com/d4rkpr10r-Labs/krellbot/commit/60c6425d9574d95658fb4a9267a691a127e9925b) | 9b21d5f9a2d4 |
 | [#1115 · f577e6a633](https://github.com/d4rkpr10r-Labs/krellbot/commit/f577e6a6331fef6f8882dd2baef5213381c62fa7) | f73668fbfd74 |
 | [#1116 · f196b49e8e](https://github.com/d4rkpr10r-Labs/krellbot/commit/f196b49e8e4cc50b36c424bc00a6e0d4d1b1a4c5) | 9b21d5f9a2d4 |
 | [#1117 · daae1a45a7](https://github.com/d4rkpr10r-Labs/krellbot/commit/daae1a45a7f5e3261ee83b7aea8ce347b4dbdb1d) | 9b21d5f9a2d4 |
 | [#1118 · b6fcda0e38](https://github.com/d4rkpr10r-Labs/krellbot/commit/b6fcda0e38bdad296141be473ffb3442d068001f) | 3c3b87ba2c99 |
 | [#1119 · 18eee2e7c4](https://github.com/d4rkpr10r-Labs/krellbot/commit/18eee2e7c4268291c6c8fb5aade34ccec5dee267) | 3c3b87ba2c99 |
-| [#1120 · d50a460806](https://github.com/d4rkpr10r-Labs/krellbot/commit/d50a460806609547ec072007dc0ef73ac318400b) | f73668fbfd74 |
+| [#1120 · 2cf0d908e0](https://github.com/d4rkpr10r-Labs/krellbot/commit/2cf0d908e075d5e66dbe86e6034f3df73ff642bb) | f73668fbfd74 |
 | [#1121 · f254477049](https://github.com/d4rkpr10r-Labs/krellbot/commit/f2544770491a76a50d1f702279cc2f0638568699) | f73668fbfd74 |
-| [#1122 · 77507943b7](https://github.com/d4rkpr10r-Labs/krellbot/commit/77507943b7cda26da8e420d360ee078c60337d27) | 3c3b87ba2c99 |
+| [#1122 · af7cd0a36b](https://github.com/d4rkpr10r-Labs/krellbot/commit/af7cd0a36b8590d7d1e8ac4c4bedf6c9c9d6fe47) | 3c3b87ba2c99 |
 | [#1123 · a5c58d1b18](https://github.com/d4rkpr10r-Labs/krellbot/commit/a5c58d1b1821be1d9ff7425a47848f04c8f82d81) | 3c3b87ba2c99 |
 | [#1124 · 4c8991a787](https://github.com/d4rkpr10r-Labs/krellbot/commit/4c8991a787f4beffbea9d43f59db35d2e019e339) | f73668fbfd74 |
 | [#1125 · 67f8874442](https://github.com/d4rkpr10r-Labs/krellbot/commit/67f88744424a7640a252edc7cc7d437ecf0b41c2) | f73668fbfd74 |
 | [#1126 · ac4e77153e](https://github.com/d4rkpr10r-Labs/krellbot/commit/ac4e77153e82e72fbfde8e1b934f393d26e84dd5) | 605aa46fbddc |
 | [#1127 · 53d5a05ef5](https://github.com/d4rkpr10r-Labs/krellbot/commit/53d5a05ef55bb91a505a5b25cbbd6d30538a76df) | 605aa46fbddc |
-| [#1128 · 4e100730ba](https://github.com/d4rkpr10r-Labs/krellbot/commit/4e100730badf9683ab3dddbc63548bdaa8fe96b1) | 9b21d5f9a2d4 |
+| [#1128 · 6150329dd1](https://github.com/d4rkpr10r-Labs/krellbot/commit/6150329dd14379710ef1a10fecd56219f00a9667) | 9b21d5f9a2d4 |
 | [#1129 · c1eabaa6fd](https://github.com/d4rkpr10r-Labs/krellbot/commit/c1eabaa6fd728c909e27fef17dcbcddc2a9973f8) | 605aa46fbddc |
-| [#1130 · 1aa82f9705](https://github.com/d4rkpr10r-Labs/krellbot/commit/1aa82f970565ef16fff8d46b97e8fc00093fd366) | 9b21d5f9a2d4 |
+| [#1130 · 3582c0fa5c](https://github.com/d4rkpr10r-Labs/krellbot/commit/3582c0fa5c500ba92dcad86ce2f17e25e7b49339) | 9b21d5f9a2d4 |
 | [#1131 · 1b5eac10a8](https://github.com/d4rkpr10r-Labs/krellbot/commit/1b5eac10a874c580715e690538d2f6446797a79d) | 3c3b87ba2c99 |
-| [#1132 · 6b46b1df47](https://github.com/d4rkpr10r-Labs/krellbot/commit/6b46b1df47e42a4324e34f060f7d2a86d8abfa3b) | 9b21d5f9a2d4 |
+| [#1132 · 17aeb7879f](https://github.com/d4rkpr10r-Labs/krellbot/commit/17aeb7879f06ce2addf16b4be831ab45eca5153e) | 9b21d5f9a2d4 |
 | [#1133 · 4ae30144ba](https://github.com/d4rkpr10r-Labs/krellbot/commit/4ae30144ba66ea58d5ec606f88930aa0a7f4fdee) | 9b21d5f9a2d4 |
-| [#1134 · 1b2e4f3f0f](https://github.com/d4rkpr10r-Labs/krellbot/commit/1b2e4f3f0f4fe903a4239c991df52ddc2e7b21de) | 9b21d5f9a2d4 |
+| [#1134 · 44f6df77c5](https://github.com/d4rkpr10r-Labs/krellbot/commit/44f6df77c584c011b57e4b0f0092c5dcb2d6d488) | 7fcc51b85f12 |
 | [#1135 · f692629df0](https://github.com/d4rkpr10r-Labs/krellbot/commit/f692629df0ee1d06e6b98991c4df6556c969121c) | 605aa46fbddc |
 | [#1136 · ea24d9db6a](https://github.com/d4rkpr10r-Labs/krellbot/commit/ea24d9db6af897d54944bee4d4a7924e98b0d53a) | 3c3b87ba2c99 |
-| [#1137 · e1ee07105c](https://github.com/d4rkpr10r-Labs/krellbot/commit/e1ee07105cde12bbbf2bff367a1ca3cb24fd3d43) | 9b21d5f9a2d4 |
+| [#1137 · 343f313ec3](https://github.com/d4rkpr10r-Labs/krellbot/commit/343f313ec30710d5e2cb5b6af614536fa7b95b54) | 9b21d5f9a2d4 |
 | [#1138 · a505d95695](https://github.com/d4rkpr10r-Labs/krellbot/commit/a505d9569530d719eb623a3ac92276ab326db993) | 605aa46fbddc |
-| [#1139 · a2828a0230](https://github.com/d4rkpr10r-Labs/krellbot/commit/a2828a02301b14ae013bbed7023d837d09a4f1ed) | 9b21d5f9a2d4 |
+| [#1139 · e8269f4843](https://github.com/d4rkpr10r-Labs/krellbot/commit/e8269f4843dcc5f327424803085b80942a36a71b) | 9b21d5f9a2d4 |
 | [#1140 · 62319ea01c](https://github.com/d4rkpr10r-Labs/krellbot/commit/62319ea01cffff2e88d269559675c010d0391f01) | f73668fbfd74 |
 | [#1141 · 0d07339160](https://github.com/d4rkpr10r-Labs/krellbot/commit/0d07339160d627ab9d4a598987e39397e1dcd0a6) | 605aa46fbddc |
 | [#1142 · 5d82fa2b4c](https://github.com/d4rkpr10r-Labs/krellbot/commit/5d82fa2b4c79cc2d8c0ae2de043a55f1d2c7060c) | 605aa46fbddc |
@@ -275,7 +275,7 @@ The shared live_gate.py also contains paper freeze logic. Every original class a
 | [#1151 · 5660fc0b59](https://github.com/d4rkpr10r-Labs/krellbot/commit/5660fc0b591e19e7ecad7cc88595b8db8ed2afaf) | 9b21d5f9a2d4 |
 | [#1152 · 01b87f0211](https://github.com/d4rkpr10r-Labs/krellbot/commit/01b87f02110c36da9c4cf09732ef4e1695bfce7d) | 3c3b87ba2c99 |
 | [#1153 · 74e0dcc536](https://github.com/d4rkpr10r-Labs/krellbot/commit/74e0dcc536127fb682ee1db28b05d3fe3eb0174a) | 3c3b87ba2c99 |
-| [#1154 · 13ca43f12c](https://github.com/d4rkpr10r-Labs/krellbot/commit/13ca43f12cd40291f6cdc4f9a2c2a07bd30a2567) | 3c3b87ba2c99 |
+| [#1154 · 528aa97d6d](https://github.com/d4rkpr10r-Labs/krellbot/commit/528aa97d6da7214ac33c19ebfb436859a27df281) | 3c3b87ba2c99 |
 | [#1155 · 7dabaa455d](https://github.com/d4rkpr10r-Labs/krellbot/commit/7dabaa455dea9c7a4db87f5d0490b625bbb96258) | f73668fbfd74 |
 | [#1156 · 93a9e324e8](https://github.com/d4rkpr10r-Labs/krellbot/commit/93a9e324e8a8946b4bb5f140d4dc310627615547) | f73668fbfd74 |
 
@@ -287,3 +287,4 @@ The shared live_gate.py also contains paper freeze logic. Every original class a
 - [605aa46fbddc](https://github.com/d4rkpr10r-Labs/krellbot/blob/71fdc7606ff6217eccf297ec8244b89767e3b82a/src/krellbot/application/live_gate.py) · EntryFrozen, FreezeState, _advance, _entry_lock, _freeze_lock, _generation, _generation_path, _legacy_kill, engage_kill, entry_commit, entry_decision, freeze_state, kill_state, release_kill
 - [9b21d5f9a2d4](https://github.com/d4rkpr10r-Labs/krellbot/blob/cf10590a4a3c09e771706a8d4812fa9695cedfeb/src/krellbot/application/live_gate.py) · EntryFrozen, FreezeState, _advance, _engage_locked, _entry_lock, _freeze_lock, _generation, _generation_path, _legacy_kill, _paper_loss_hold, check_paper_loss, engage_kill, entry_commit, entry_decision, freeze_state, kill_state, release_kill
 - [5dd3a19a5b60](https://github.com/d4rkpr10r-Labs/krellbot/blob/7b50582cba8d7f0620644fa49a1afb0021a10dad/src/krellbot/application/live_gate.py) · EntryFrozen, FreezeState, _advance, _engage, _engage_locked, _entry_lock, _freeze_lock, _generation, _generation_path, _legacy_kill, _paper_loss_hold, check_paper_loss, engage_kill, entry_commit, entry_decision, freeze_paper_entries, freeze_state, kill_state, release_kill
+- [7fcc51b85f12](https://github.com/d4rkpr10r-Labs/krellbot/blob/bbad62589da6c63bd48d142045ae8157c236e1a2/src/krellbot/application/live_gate.py) · EntryFrozen, FreezeState, _advance, _engage_locked, _entry_lock, _freeze_lock, _generation, _generation_path, _legacy_kill, _paper_loss_hold, check_paper_loss, engage_kill, entry_commit, entry_decision, freeze_state, kill_state, release_kill
