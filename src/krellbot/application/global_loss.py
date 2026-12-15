@@ -10,7 +10,7 @@ from decimal import Decimal, Inexact, localcontext
 
 from krellbot.config import home_file_lock
 from krellbot.domain.event_prices import parse_fixed_point
-from krellbot.paths import atomic_write
+from krellbot.paths import atomic_write, ensure_directory
 
 
 def _policy_path(home):
@@ -77,7 +77,7 @@ def record_mark(home, venue, market, side, price, stamp):
     with home_file_lock(home, ".observed-marks.lock") as acquired:
         if not acquired:
             raise ValueError("mark_lock_busy")
-        path.parent.mkdir(parents=True, exist_ok=True)
+        ensure_directory(path.parent)
         try:
             old = json.loads(path.read_bytes())
             if old["key"] == key and stamp < old["at_ms"] <= time.time_ns() // 1_000_000:

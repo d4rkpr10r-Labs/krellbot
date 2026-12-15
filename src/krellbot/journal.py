@@ -202,7 +202,7 @@ def _save_model(path: Path, fd: int, line: bytes, model: dict) -> None:
             return
         end = os.lseek(fd, 0, os.SEEK_CUR)
         target = _model_path(path)
-        target.parent.mkdir(mode=0o700, exist_ok=True)
+        paths.ensure_directory(target.parent, mode=0o700, parents=False)
         data = json.dumps([end, model, _model_digest(end, line, model)], separators=(",", ":"))
         dest = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
         try:

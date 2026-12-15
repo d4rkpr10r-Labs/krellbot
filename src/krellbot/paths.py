@@ -116,3 +116,15 @@ def atomic_write(path: Path, data: bytes, mode: int = 0o600) -> None:
             os.fsync(dir_fd)
         finally:
             os.close(dir_fd)
+
+
+def ensure_directory(path: Path, *, mode: int = 0o777, parents: bool = True) -> None:
+    """Check on every use. Let mkdir handle a race or an inconclusive probe."""
+    try:
+        if path.is_dir():
+            return
+    except OSError:
+        # Older Python versions can raise on a failed stat. Keep the
+        # original creation attempt and its error handling in that case.
+        pass
+    path.mkdir(mode=mode, parents=parents, exist_ok=True)
