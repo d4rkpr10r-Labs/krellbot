@@ -5,7 +5,7 @@
 ## Waiting on Joe
 
 - **[A on #896](https://github.com/d4rkpr10r-Labs/krellbot/pull/896).** Chosen, awaiting Joe's confirmation on head `ea8682af267875b9714c228b4846ae74bddaa636`.
-- **[B on #933](https://github.com/d4rkpr10r-Labs/krellbot/pull/933).** Chosen, awaiting Joe's confirmation on head `905ccff4c2caeccf14325bd76870c0030701b63f`.
+- **[#933](https://github.com/d4rkpr10r-Labs/krellbot/pull/933)** · Joe [confirmed B](https://github.com/d4rkpr10r-Labs/krellbot/pull/933#issuecomment-7726430549) on head `905ccff4c2caeccf14325bd76870c0030701b63f`. [Hex clearance](https://github.com/d4rkpr10r-Labs/krellbot/pull/933#pullrequestreview-6345945294) is comment-only. Joe controls protected squash. See the [paper beta preflight](reviews/beta4/README.md).
 - **[A on #900](https://github.com/d4rkpr10r-Labs/krellbot/pull/900).** Chosen, awaiting Joe's confirmation on head `8811d19d14e6b1ea460128a8a750c4a6674e133f`.
 - **[A on #903](https://github.com/d4rkpr10r-Labs/krellbot/pull/903).** Chosen, awaiting Joe's confirmation on head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`.
 - [02 · #1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154) · F-01b draft directly above unchanged #896 at `13ca43f12cd40291f6cdc4f9a2c2a07bd30a2567`; inherited Pause test red, not ready for confirmation.
