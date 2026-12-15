@@ -216,6 +216,15 @@ only the last closed close); otherwise it is the latest closed close. A
 stop fill lands at `min(stop, open) * (1 - sell_slip)` before any signal
 fill on the same bar. Strategy evaluation still acts on closed bars only.
 
+Protective stops can act on an observed low while a candle is still forming.
+If a read spans a close, the wallet remembers only candles already closed
+at both ends of the read as fully checked. When placing or repairing a
+stop, it also leaves any close after activation eligible for inspection.
+A later observation can still
+trigger the stop on a newly reported lower low, even after a restart. If
+the response includes both the provisional low and the next candle's low,
+the wallet checks them in time order and fills a resting stop only once.
+
 ### Reading a paper tick
 
 The forward paper ledger shows **Bar close v1**, the pack timeframe and

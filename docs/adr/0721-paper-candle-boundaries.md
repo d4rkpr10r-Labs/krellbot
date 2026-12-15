@@ -24,6 +24,13 @@ read begun exactly at close can qualify if the provider checks pass.
 Identify four-argument closed-only readers by signature before calling
 them. A transport error must not turn into a second, unfiltered read.
 
+For protective stops, dropping the entire observation could hide a low
+that already touched a stop. Check provisional lows in chronological
+order, excluding bars that have not yet opened. Advance each pair's
+persisted stop cursor only through bars closed at both ends of the read,
+and cap the initial cursor by the stop activation time for both entries
+and repairs. A later observation can still supply a lower final low.
+
 ## Consequences and reversal
 
 An ambiguous tick waits for another check. No indicator sees a provisional
