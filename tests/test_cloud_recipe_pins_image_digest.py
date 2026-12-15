@@ -1,5 +1,6 @@
 """Exercise the Droplet image selection offline with no registry or Git writes."""
 
+import os
 import subprocess
 from pathlib import Path
 
@@ -34,8 +35,12 @@ def run_pin(tmp_path, tag=TAG, digest=DIGEST, current="pinned", pull=0):
     (tmp_path / "pin-image.sh").write_text(
         (DROPLET / "pin-image.sh").read_text(encoding="utf-8"), encoding="utf-8", newline="\n"
     )
+    # Windows PATH resolves bash to the WSL launcher on hosted runners.
+    # Run the fixture through Git for Windows with its bundled POSIX tools.
+    bash = str(Path(os.environ["ProgramFiles"]) / "Git" / "bin" / "bash.exe") if os.name == "nt" else "bash"
+    (tmp_path / "fixture.sh").write_text(STUBS, encoding="utf-8", newline="\n")
     return subprocess.run(
-        ["bash", "-c", STUBS, "pin", tag, digest, current, str(pull)],
+        [bash, "fixture.sh", tag, digest, current, str(pull)],
         check=False,
         cwd=tmp_path,
         capture_output=True,
@@ -73,7 +78,14 @@ def test_pin_survives_restart_in_droplet_env(tmp_path):
     [{"tag": "main"}, {"digest": ""}, {"digest": "sha256:bad"}, {"digest": DIGEST + "a"}, {"current": "other"}],
 )
 def test_rejects_unpinned_or_wrong_revision_before_docker(tmp_path, kwargs):
-    assert run_pin(tmp_path, **kwargs).returncode != 0
+    proc = run_pin(tmp_path, **kwargs)
+    assert proc.returncode != 0
+    expected = "Invalid release tag or image digest"
+    if "current" in kwargs:
+        expected = "Check out the matching release tag first"
+    elif kwargs.get("digest") == "":
+        expected = "Supply its published sha256 digest"
+    assert expected in proc.stderr
     assert not (tmp_path / "calls").exists()
     assert (tmp_path / ".env").read_text(encoding="utf-8") == ORIGINAL
 
