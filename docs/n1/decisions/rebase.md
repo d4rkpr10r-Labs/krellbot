@@ -103,7 +103,7 @@ Current head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`.
 
 ## 1154
 
-[02 · #1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154) · F-01b instruction review on the corrected #933 base chosen by Joe's delegate, awaiting Joe's confirmation on head `528aa97d6da7214ac33c19ebfb436859a27df281`.
+[02 · #1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154) · F-01b draft directly above unchanged #896 at `13ca43f12cd40291f6cdc4f9a2c2a07bd30a2567`; inherited Pause test red, not ready for confirmation.
 
 0 downstream PRs.
 
@@ -171,6 +171,6 @@ Current head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`.
 
 ## 1122
 
-[34 · #1122](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122) · Pack execution first, then agent controls, competitive gaps and remaining work chosen by Joe's delegate, awaiting Joe's confirmation on head `af7cd0a36b8590d7d1e8ac4c4bedf6c9c9d6fe47`.
+[34 · #1122](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122) · Pack execution first, then agent controls, competitive gaps and remaining work chosen by Joe's delegate. For the current exact reporting head, see #1122 on GitHub.
 
 0 downstream PRs.

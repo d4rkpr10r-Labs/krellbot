@@ -9,7 +9,7 @@ The list records choices only. Joe must confirm the actual current PR head in Gi
 - **#903:** [A](https://github.com/d4rkpr10r-Labs/krellbot/pull/903#issuecomment-7701017880) chosen, awaiting Joe's confirmation on head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`. No Option B template edit. The #933 secondary parent is refreshed; [Exact-head CI](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49302398231) and [frozen build](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49302398353) passed. Later reporting heads have their own checks.
 ## Delegated choices
 
-- [02 · #1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154) · F-01b instruction review on the corrected #933 base chosen by Joe's delegate, awaiting Joe's confirmation on head `528aa97d6da7214ac33c19ebfb436859a27df281`.
+- [02 · #1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154) · F-01b draft directly above unchanged #896 at `13ca43f12cd40291f6cdc4f9a2c2a07bd30a2567`; inherited Pause test red, not ready for confirmation.
 - [12 · #1000](https://github.com/d4rkpr10r-Labs/krellbot/pull/1000) · D-06 private book trial B, offline until designation chosen by Joe's delegate, awaiting Joe's confirmation on head `6719a5cf2cfb5cfc47ebd19a5254c2327442c0a7`.
 - [12 · #1003](https://github.com/d4rkpr10r-Labs/krellbot/pull/1003) · C-09 study run by Joe independently of merging chosen by Joe's delegate, awaiting Joe's confirmation on head `fbcb9886907946de3f9e4b2f5749a0716cd6f058`.
 - [14 · #1015](https://github.com/d4rkpr10r-Labs/krellbot/pull/1015) · D-10 private book trial B, offline until designation chosen by Joe's delegate, awaiting Joe's confirmation on head `a2d856b44002d6dc3d66e42dc20160dd2bafe24c`.
@@ -45,7 +45,7 @@ the existing safeguards. A failed test still needs a fix. The public beta
 stays paper-only and M46.E13 still governs 1.0.
 
 **B.** Add an explicit limit to those exceptions in the instruction file.
-Option B’s section is under separate review in #1154 on #933 after #896 in review order.
+Option B’s section is a separate draft stacked directly above #896 in #1154.
 
 <details><summary>Additional diff for B</summary>
 

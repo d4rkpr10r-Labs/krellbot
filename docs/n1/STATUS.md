@@ -8,7 +8,7 @@
 - **[B on #933](https://github.com/d4rkpr10r-Labs/krellbot/pull/933).** Chosen, awaiting Joe's confirmation on head `905ccff4c2caeccf14325bd76870c0030701b63f`.
 - **[A on #900](https://github.com/d4rkpr10r-Labs/krellbot/pull/900).** Chosen, awaiting Joe's confirmation on head `8811d19d14e6b1ea460128a8a750c4a6674e133f`.
 - **[A on #903](https://github.com/d4rkpr10r-Labs/krellbot/pull/903).** Chosen, awaiting Joe's confirmation on head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`.
-- [02 · #1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154) · F-01b instruction review on the corrected #933 base chosen by Joe's delegate, awaiting Joe's confirmation on head `528aa97d6da7214ac33c19ebfb436859a27df281`.
+- [02 · #1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154) · F-01b draft directly above unchanged #896 at `13ca43f12cd40291f6cdc4f9a2c2a07bd30a2567`; inherited Pause test red, not ready for confirmation.
 - [12 · #1000](https://github.com/d4rkpr10r-Labs/krellbot/pull/1000) · D-06 private book trial B, offline until designation chosen by Joe's delegate, awaiting Joe's confirmation on head `6719a5cf2cfb5cfc47ebd19a5254c2327442c0a7`.
 - [12 · #1003](https://github.com/d4rkpr10r-Labs/krellbot/pull/1003) · C-09 study run by Joe independently of merging chosen by Joe's delegate, awaiting Joe's confirmation on head `fbcb9886907946de3f9e4b2f5749a0716cd6f058`.
 - [14 · #1015](https://github.com/d4rkpr10r-Labs/krellbot/pull/1015) · D-10 private book trial B, offline until designation chosen by Joe's delegate, awaiting Joe's confirmation on head `a2d856b44002d6dc3d66e42dc20160dd2bafe24c`.
@@ -293,7 +293,7 @@
 | R-12b | [#1151](https://github.com/d4rkpr10r-Labs/krellbot/pull/1151) | In review |
 | P-04c | [#1152](https://github.com/d4rkpr10r-Labs/krellbot/pull/1152) | In review |
 | V-05b | [#1153](https://github.com/d4rkpr10r-Labs/krellbot/pull/1153) | In review |
-| F-01b | [#1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154) | In review |
+| F-01b | [#1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154) | Draft; inherited Pause test red |
 | C-11e | [#1155](https://github.com/d4rkpr10r-Labs/krellbot/pull/1155) | In review |
 | C-11f | [#1156](https://github.com/d4rkpr10r-Labs/krellbot/pull/1156) | In review |
 
