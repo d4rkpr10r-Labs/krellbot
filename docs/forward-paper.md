@@ -85,7 +85,11 @@ have a known quote currency. A market has one account starting with zero units.
 A close permanently retires that account. Use `read` to recover its latest receipt.
 
 Use `advance` with that receipt to check the newest fresh local snapshot. Books must
-be less than 30 seconds old. Only a later, distinct book can support a fill. A skipped
+be less than 30 seconds old. A book with an identical payload to any earlier check
+cannot supply size again. Coinbase stream snapshots have no native sequence number.
+When REST resumes, its number must exceed every earlier REST number in this account,
+including before a restart or a close request. A refused book leaves the receipt
+unchanged. Check again after the recorder receives a new book. A skipped
 sequence, a recording gap or a 30-second interval cancels both quotes before the next
 match. A freeze cancels bids on the next check. A frozen offer may still sell inventory.
 If the book reaches 30 seconds before the check is saved, the account stays unchanged.

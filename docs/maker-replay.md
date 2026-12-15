@@ -41,6 +41,9 @@ bid cannot be funded it stays absent.
   comparing those books. Offers can still sell held units. The final
   observation closes all remaining orders and releases reservations.
 - Missing, stale, repeated or gapped books invalidate the interval.
+  Each payload must be distinct throughout the selected window. Coinbase
+  REST sequence numbers must increase even when the interval includes
+  stream snapshots between them. Stream books carry no native sequence.
   Replayed depth cannot establish queue priority or actual exchange fills.
   Fees use the paper taker rate on both sides. The change in account value
   marks inventory at the best bid before hypothetical exit costs, without
