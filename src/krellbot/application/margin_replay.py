@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal, localcontext
+from decimal import Context, Decimal, localcontext
 
 from krellbot.application.research_portfolio import market_identity
 from krellbot.application.venue_capabilities import coverage
@@ -135,8 +135,7 @@ class Position:
 
 
 def replay_margin(pack, tape):
-    with localcontext() as context:
-        context.prec = 60
+    with localcontext(Context(prec=60)):
         return _simulate(pack, tape)
 
 
