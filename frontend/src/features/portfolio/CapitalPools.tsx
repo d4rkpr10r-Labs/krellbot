@@ -16,8 +16,9 @@ type Pool = {
 };
 type Exposure = { requested: number; sources: { spot: string; events: string }; pools: Pool[] };
 
-function amount(value: string | null, unit: string) {
-  return typeof value === "string" && /^\d+(\.\d+)?$/.test(value) ? value + " " + unit : "Unknown";
+function amount(value: string | null, unit: string, signed = false) {
+  const pattern = signed ? /^-?\d+(\.\d+)?$/ : /^\d+(\.\d+)?$/;
+  return typeof value === "string" && pattern.test(value) ? value + " " + unit : "Unknown";
 }
 
 function current(mark: Mark | undefined, age: number) {
@@ -55,6 +56,7 @@ function PoolRow({ pool, requested }: { pool: Pool; requested: number }) {
 
   const spot = pool.pool_id.startsWith("spot:");
   const forward = pool.pool_id.startsWith("forward:");
+  const grid = pool.pool_id.startsWith("forward:grid:");
   const margin = pool.pool_id.startsWith("forward:margin:");
   const label = forward ? pool.venue + " · " + pool.pool_id.split(":")[1] + " · " + pool.pool_id.split(":")[2]?.slice(0,12)
     : spot ? pool.venue + " wallet" : pool.venue + " · " + pool.pool_id.split(":").slice(2).join(":");
@@ -62,8 +64,8 @@ function PoolRow({ pool, requested }: { pool: Pool; requested: number }) {
     <h3>{label} · {pool.currency}</h3>
     <dl>
       <div><dt>Available</dt><dd>{amount(pool.available, pool.currency)}</dd></div>
-      {!spot && <div><dt>Reserved for orders</dt><dd>{amount(pool.reserved, pool.currency)}</dd></div>}
-      <div><dt>{margin ? "Isolated collateral" : "Open cost"}</dt><dd>{amount(pool.open_cost, pool.currency)}</dd></div>
+      {!spot && <div><dt>{grid ? "Planned for bids" : "Reserved for orders"}</dt><dd>{amount(pool.reserved, pool.currency)}</dd></div>}
+      <div><dt>{margin ? "Isolated collateral" : "Open cost"}</dt><dd>{amount(pool.open_cost, pool.currency, margin)}</dd></div>
       <div><dt>Observed open value</dt><dd>{amount(valid ? pool.valuation!.open_value : null, pool.currency)}</dd></div>
       <div><dt>Paper result after fees</dt><dd>{valid && typeof pool.valuation!.net_after_fees === "string" &&
         /^-?\d+(\.\d+)?$/.test(pool.valuation!.net_after_fees) ? pool.valuation!.net_after_fees + " " + pool.currency : "Unknown"}</dd></div>
@@ -71,6 +73,8 @@ function PoolRow({ pool, requested }: { pool: Pool; requested: number }) {
     {pool.pool_id.startsWith("forward:maker:") ? <p>Forward quotes · Record and check the newest book in Run.
       Gains in this account cannot offset another account’s loss.</p> :
       forward && <p>Forward paper · Submit the next observation in Strategies. Gains in this account cannot offset another account’s loss.</p>}
+    {grid && <p>Planned bids include the fee. Each purchase still needs a new check.</p>}
+    {margin && <p>Collateral reflects carrying charges before open price changes. It can be negative while the marked position still covers maintenance.</p>}
     {pool.status === "mismatch" && <p>Wallet and ledger differ. Review this pool before relying on it.</p>}
     {pool.status === "unchecked" && <p>Some holdings could not be verified.</p>}
     {pool.status === "unresolved" && <p>Waiting for a confirmed outcome.</p>}

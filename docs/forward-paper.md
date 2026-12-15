@@ -118,3 +118,19 @@ A frozen account can reduce its position. Use the next observation in Strategies
 or the next book check in Run to process outstanding exits. A maker bid from
 before the freeze cannot buy after release. Checking that account clears the old
 bid. Opening the summary makes no trades and contacts no provider.
+
+### Reading balances
+
+**Planned for bids** on a grid account shows the amount set aside for outstanding
+purchases at their limit prices, including fees. Available cash excludes that amount.
+A pending sale uses existing inventory. Requesting closure removes outstanding bids.
+A bid still needs an eligible observation and entry authorization before it can fill.
+
+For example, a grid with 360 in cash and 40 planned for its next bid shows
+320 available. Requesting closure cancels the bid and makes the 40 available
+again. Cash is still 360. Cancelling a bid does not sell the inventory.
+
+Open cost on the grid excludes the fee. The paper result deducts fees once and
+includes price changes on remaining inventory. An isolated margin account shows
+the posted balance after carrying charges separately from its marked value.
+The posted balance can fall below zero if the open gain still covers maintenance.
