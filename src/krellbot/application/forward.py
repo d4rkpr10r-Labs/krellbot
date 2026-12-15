@@ -138,10 +138,19 @@ def _account(row):
         cost = Decimal(result["margin"])
         cash = Decimal(result["cash"])
         return quote, positions, cost, cash + cost - Decimal(tape["cash"]), Decimal(result["equity"]) - cash
-    qty = sum(Decimal(level["held"]) for level in result["levels"])
-    realized = sum(Decimal(level["realized"]) for level in result["levels"])
-    cost = Decimal(tape["cash"]) + realized - Decimal(result["cash"])
+    levels = result["levels"]
+    qty = sum(Decimal(level["held"]) for level in levels)
     price = _frames(tape)[-1]["close"]
+    # Each grid level reports unrealized P&L after entry fees. Recover its
+    # remaining basis before fees, including after a partial depth sale.
+    inclusive = sum(
+        Decimal(level["held"]) * Decimal(price) - Decimal(level["unrealized"])
+        for level in levels
+        if Decimal(level["held"])
+    )
+    with localcontext(Context(prec=60)):
+        cost = inclusive / (1 + Decimal(tape["fee_bps"]) / 10000)
+    realized = Decimal(result["cash"]) + cost - Decimal(tape["cash"])
     positions = [{"market": tape["pair"], "side": base, "quantity": format(qty, "f"), "price": price}] if qty else []
     return quote, positions, cost, realized, qty * Decimal(price)
 
@@ -155,6 +164,16 @@ def _pool(row):
             position.update(owner=row["pack"]["id"], status="open")
             position.setdefault("cost_basis", format(cost, "f"))
         cash = row["result"]["cash"]
+        # Project the current bid plan, never held offers. A close cancels
+        # remaining bids. Actual entry still needs a fresh gate decision.
+        reserved = Decimal(0)
+        for level in row["result"].get("levels", []):
+            order = level["resting"]
+            if order and order["side"] == "buy":
+                reserved += Decimal(order["qty"]) * Decimal(order["price"]) * (1 + Decimal(tape["fee_bps"]) / 10000)
+        available = Decimal(cash) - reserved
+        if available < 0 or reserved < 0:
+            raise ValueError("invalid_forward_reservation")
         return {
             "pool_id": "forward:"
             + ("margin" if "marks" in tape else "basket" if "series" in tape else "grid")
@@ -163,8 +182,8 @@ def _pool(row):
             "venue": tape["venue"],
             "currency": quote,
             "cash": cash,
-            "available": cash,
-            "reserved": None,
+            "available": format(available, "f"),
+            "reserved": format(reserved, "f"),
             "positions": positions,
             "open_cost": format(cost, "f"),
             "realized_after_fees": format(realized, "f"),
