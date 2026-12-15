@@ -12,24 +12,41 @@ from scripts.n1_waves import N1, REPO, backlog, item_for_branch
 OUTPUT = N1 / "reviews"
 # The private files prepared on C-11b cross a process boundary. They
 # never enter the history branch as executable code or Git ancestors.
-CASE_INPUTS = {"C-11c": ("C-11b",)}
+# The instruction supplement still needs the owner root even when
+# its Git base moves onto the GuidedWatch correction.
+EXTRA_INPUTS = {"C-11c": ("C-11b",), "F-01b": ("F-01",)}
 CHOICES = {
     896: "896-workflow-authority",
     933: "933-guided-run",
     900: "900-research-smoke",
     903: "903-pr-template",
 }
+DELEGATED = {
+    1154: "F-01b instruction review on the corrected #933 base",
+    1075: "B for R-04a and R-11a, comparing the shared writer’s generation under the paper freeze lock",
+    1119: "One Linux host for F-02, P-02, P-04, X-07 and the separate private book trial",
+    1120: "B for D-06 and D-10, bounded private public-book access after host designation",
+    1003: "C-09 study run by Joe independently of merging",
+    1014: "C-11 study run by Joe independently of merging",
+    1122: "Pack execution first, then agent controls, competitive gaps and remaining work",
+}
+
+
+def delegate_note(number, sha):
+    return f"{DELEGATED[number]} chosen by Joe's delegate, awaiting Joe's confirmation on head `{sha}`."
+
+
 MILESTONES = {
-    1003: "Joe runs the ten-person comprehension study.",
-    1014: "Joe runs the matched trials with real participants.",
-    1015: "Joe chooses provider access and redistribution terms.",
+    1003: "Joe runs the ten-person study separately from merge review.",
+    1014: "Joe runs the matched trials separately from merge review.",
+    1015: "Joe names the Linux host before the bounded private trial.",
     1075: (
-        "Decide on [#1075](../decisions/1075.md) whether to authorize "
-        "the shared command to compare the reviewed generation under the freeze lock."
+        "Review [#1075](../decisions/1075.md) for the change to "
+        "the shared command that compares the reviewed generation under the freeze lock."
     ),
     1119: "Joe designates the benchmark machine.",
     1154: "Joe reviews the separate AGENTS.md clarification.",
-    1120: "Joe chooses offline, private measurement or cleared aggregates.",
+    1120: "Keep collection offline until Joe names the private trial host.",
     1121: "Joe verifies consent and retains the private scoring records.",
 }
 
@@ -54,7 +71,7 @@ def dependency_map(rows, parents, requires, landed=(), pause_copies=()):
         needed = set() if base is None else {base}
         if n in pause_copies:
             needed.add(933)
-        for name in (*requires.get(item, ()), *CASE_INPUTS.get(item, ())):
+        for name in (*requires.get(item, ()), *EXTRA_INPUTS.get(item, ())):
             if name in landed:
                 continue
             if name not in codes:
@@ -96,24 +113,85 @@ def dependency_map(rows, parents, requires, landed=(), pause_copies=()):
     return result
 
 
-def batches(deps):
+# Reasons follow the PR even if a parent lands and the batches shift.
+REASONS = {
+    896: "Set the review rules and correct GuidedWatch before dependent work.",
+    1154: "Review the instruction change alongside the freeze gate and pack schema.",
+    925: "Check recurring buys against the pack contract before more complex orders.",
+    935: "Build scaled orders on recurring execution and establish the spot freeze.",
+    945: "Check grid sizing and managed stops before the workstation exposes them.",
+    949: "Pair grid controls with the limits and loss checks users will encounter.",
+    961: "Reach basket rebalancing once order controls and exposure checks exist.",
+    966: "Expose the basket workflow after its rebalance rules are reviewable.",
+    973: "Verify margin replay and risk reporting before users select a margin pack.",
+    985: "Check TradingView inputs before a sender can deliver them.",
+    1036: "Establish execution labels before routing a saved pack to a venue.",
+    1037: "Join venue accounting to execution and verify available book depth.",
+    1013: "Check joint pack rules and maker orders before exposing both workflows.",
+    1029: "Review joint and maker controls before the shared pack router uses them.",
+    1047: "Route validated packs first and then check remote status access.",
+    1056: "Start forward grids and review the local MCP tools their users can call.",
+    1057: "Add forward baskets and check what agents may put in a draft.",
+    1059: "Extend forward execution to margin and check integrated agent drafts.",
+    1062: "Review the editor after its execution modes and before maker setup.",
+    1064: "Add forward maker orders alongside cross-venue matching and replay.",
+    1070: "Check quoting and price depth before guiding users through setup.",
+    1075: "Verify freeze generation and outstanding commitments before resumption.",
+    1078: "Bind submitted inputs to the risk evidence a user reviews.",
+    1081: "Check setup and balances before examples can reach a paper run.",
+    1089: "Keep example drafts identifiable through the operations handoff.",
+    1091: "Check resumption and basket preflight after the balance and status reads.",
+    1107: "Pin exits and check maker continuity before scheduled handoff.",
+    1110: "Carry exit rules and portable metadata into the saved review.",
+    1113: "Trace refusals to their source after exit and draft handoffs.",
+    1128: "Verify comparison identity before relying on journal evidence.",
+    1130: "Handle missing prices before tightening the observation boundary.",
+    1132: "Check closed candles before comparing replay results across machines.",
+    1137: "Isolate replay arithmetic before the final evidence review.",
+    1139: "Close the execution review by preserving unknown paper outcomes.",
+}
+
+
+def priority(item):
+    if item.startswith(("T-", "R-", "C-05", "C-08", "C-06", "C-07", "C-02", "Q-05", "V-09", "V-10", "C-04a")):
+        return 0
+    if item.startswith(("O-", "C-10", "C-12")):
+        return 1
+    if item.startswith(("D-", "E-", "M-", "S-", "X-", "V-", "Q-", "P-")):
+        return 2
+    return 3
+
+
+def batches(deps, items=None):
     if any(not parents <= deps.keys() for parents in deps.values()):
         raise ValueError("missing prerequisite")
     try:
         chain = list(TopologicalSorter(deps).static_order())
     except CycleError as error:
         raise ValueError("cycle in review dependencies") from error
+    value = {n: priority(items[n]) if items else 3 for n in deps}
+    inherited = value.copy()
     depth = dict.fromkeys(deps, 1)
     for n in reversed(chain):
         for earlier in deps[n]:
+            inherited[earlier] = min(inherited[earlier], inherited[n])
             depth[earlier] = max(depth[earlier], depth[n] + 1)
+    horizon = max(depth.values(), default=0)
     done = set()
     order = []
     while len(done) < len(deps):
-        ready = sorted(
-            (n for n, parents in deps.items() if n not in done and parents <= done),
-            key=lambda n: (n != 896, n != 933, n != 1154, -depth[n], n),
-        )[:10]
+        eligible = [n for n, parents in deps.items() if n not in done and parents <= done]
+        if len(order) < 2:
+            ready = sorted(eligible, key=lambda n: (n != 896, n != 933, n != 1154, -depth[n], n))[:10]
+        else:
+            # Preserve a slot for each chain that must advance this round.
+            # Fill the remaining seats in product order, including prerequisites.
+            critical = {n for n in eligible if depth[n] >= horizon - len(order)}
+            limit = min(10, max(8, len(critical)))
+            ready = sorted(
+                eligible,
+                key=lambda n: (n not in critical, inherited[n], -depth[n], value[n], n),
+            )[:limit]
         order.append(ready)
         done.update(ready)
     return order
@@ -137,7 +215,18 @@ def digest(index, group, cards, owners=(), heads=None):
     if not 1 <= len(group) <= 10 or len(set(group)) != len(group):
         raise ValueError("Expected one to ten distinct PRs")
     decisions = [f"[Choose scope on #{n}](../decisions/README.md#{CHOICES[n]})." for n in group if n in CHOICES]
-    decisions.extend(MILESTONES[n] for n in group if n in MILESTONES)
+    if heads:
+        decisions = []
+        for n in group:
+            if n in CHOICES:
+                option = "B" if n == 933 else "A"
+                decisions.append(
+                    f"[{option} on #{n}](../decisions/README.md#{CHOICES[n]}) chosen, "
+                    f"awaiting Joe's confirmation on head `{heads[n][0]}`."
+                )
+            if n in DELEGATED:
+                decisions.append(f"[#{n}](../decisions/README.md#delegated-choices) · {delegate_note(n, heads[n][0])}")
+    decisions.extend(MILESTONES[n] for n in group if n in MILESTONES and (not heads or n not in DELEGATED))
     routed = ", ".join(f"#{n}" for n in group if n in owners)
     if routed:
         decisions.append(f"Code Owner review applies to {routed}.")
@@ -145,9 +234,11 @@ def digest(index, group, cards, owners=(), heads=None):
     lines = [
         f"# Review batch {index:02}",
         "",
+        "SHA snapshot before publication. See each PR for live CI and #1122 for the report commit.",
+        "",
         f"**Joe** · {lead}",
         "",
-        "| PR | Change | Review risk | Test evidence |",
+        "| PR | Change | Review risk | Recorded test evidence |",
         "| --- | --- | --- | --- |",
     ]
     if heads:
@@ -180,8 +271,8 @@ def digest(index, group, cards, owners=(), heads=None):
     return "\n".join(lines) + "\n"
 
 
-def review_pages(deps, cards, owners=(), heads=None):
-    order = batches(deps)
+def review_pages(deps, cards, owners=(), heads=None, items=None):
+    order = batches(deps, items)
     rank = {n: i for i, group in enumerate(order, 1) for n in group}
     pages = {}
     index = [
@@ -203,15 +294,27 @@ def review_pages(deps, cards, owners=(), heads=None):
             "[Current status](../STATUS.md)"
         ),
         "",
-        "| Batch | PRs in order | Earlier batches needed |",
-        "| --- | --- | --- |",
+        (
+            "After 01 and 02, the first priority is the path from the pack store to execution. "
+            "The 1.0 goal is for a new customer to run a paid pack live. Joe controls paid access, "
+            "signing and M46 live qualification. This stack is paper-only. Next come Krell’s local "
+            "agent controls, gaps with OctoBot and other peers, then supporting work. Prerequisites "
+            "inherit the priority of what they unlock. The longest chain advances each round, "
+            "so independent work can proceed alongside it. Human studies do not gate merges."
+        ),
+        "",
+        "| Batch | PRs in order | Earlier batches needed | Why this batch comes here |",
+        "| --- | --- | --- | --- |",
     ]
     for i, group in enumerate(order, 1):
         pages[f"{i:02}.md"] = digest(i, group, cards, owners, heads)
         prior = sorted({rank[parent] for n in group for parent in deps[n]})
         ids = ", ".join(f"#{n}" for n in group)
         need = ", ".join(f"{j:02}" for j in prior) or "None"
-        index.append(f"| [{i:02}]({i:02}.md) | {ids} | {need} |")
+        reason = next((note for n, note in REASONS.items() if n in group), None)
+        if reason is None:
+            reason = f"Review {cards[group[0]][0]} once its prerequisites are met."
+        index.append(f"| [{i:02}]({i:02}.md) | {ids} | {need} | {reason} |")
     pages["README.md"] = "\n".join(index) + "\n"
     return pages
 
@@ -251,7 +354,7 @@ def build(rows, notes):
         paths = git("diff", "--no-renames", "--name-only", before, sha).splitlines()
         if owner_paths(paths, rules):
             owners.add(n)
-    return review_pages(deps, cards, owners, heads)
+    return review_pages(deps, cards, owners, heads, {r["number"]: code(r) for r in rows})
 
 
 if __name__ == "__main__":

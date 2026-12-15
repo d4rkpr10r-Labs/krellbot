@@ -180,3 +180,41 @@ def test_owner_instruction_supplement_routes_after_root_and_shows_head():
     cards = {n: ["Change", "Risk", "Evidence"] for n in deps}
     page = digest(2, [1154], cards, heads={1154: (followup["headRefOid"], 896)})
     assert "Current head" in page and followup["headRefOid"] in page
+
+
+def test_review_priority_reaches_pack_prerequisites_and_preserves_the_long_chain():
+    deps = {896: set(), 933: set(), 1154: {896, 933}}
+    deps.update({n: {1154} for n in range(1, 13)})
+    deps[101] = {12}
+    deps[102] = {1}
+    items = dict.fromkeys(deps, "F-04")
+    items.update({101: "T-10b", 11: "O-04", 10: "D-06", 9: "C-11"})
+    groups = batches(deps, items)
+    assert groups[:2] == [[896, 933], [1154]]
+    assert groups[2][:4] == [12, 1, 11, 10]
+    assert len(groups[2]) == 8
+    assert groups[3][0] == 101
+    assert len(groups) == 4
+
+
+def test_instruction_dependency_preserves_owner_root_after_guided_rebase():
+    root = row(896, "F-01")
+    guided = row(933, "F-02a")
+    child = row(1154, "F-01b", guided["headRefName"])
+    rows = [root, guided, child]
+    parents = {p["headRefOid"]: [] for p in rows}
+    parents[child["headRefOid"]] = [guided["headRefOid"]]
+    deps = dependency_map(rows, parents, {})
+    assert deps[1154] == {896, 933}
+    cards = {n: ["Change", "Risk", "Evidence"] for n in deps}
+    index = review_pages(deps, cards)["README.md"]
+    assert "Why this batch comes here" in index
+    assert "M46" in index and "paid pack" in index
+
+
+def test_delegate_choice_uses_the_input_revision_and_preserves_owner_confirmation():
+    cards = {1075: ["Review writer", "Race", "Paper release checks"]}
+    for sha in ("a" * 40, "b" * 40):
+        page = digest(22, [1075], cards, heads={1075: (sha, 1070)})
+        assert f"chosen by Joe's delegate, awaiting Joe's confirmation on head `{sha}`" in page
+        assert "approved" not in page.lower()

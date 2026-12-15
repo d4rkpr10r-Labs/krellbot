@@ -19,8 +19,8 @@ output_dir=$1
 )
 umask 077
 mkdir -- "$output_dir"
-cp -- "$handoff_dir/README.md" "$handoff_dir/check-10f154fd.bundle" \
-    "$handoff_dir/draft-setup.bundle" "$handoff_dir/historical-dry-run.json" \
+cp -- "$handoff_dir/run-bench.sh" "$handoff_dir/README.md" "$handoff_dir/check-10f154fd.bundle" \
+    "$handoff_dir/bench-inverse.bundle" "$handoff_dir/draft-setup.bundle" "$handoff_dir/historical-dry-run.json" \
     "$archive_evidence" "$output_dir/"
 (
     cd -- "$output_dir"
