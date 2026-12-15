@@ -71,6 +71,7 @@ files; it holds one line saying what it is for.
 
 from __future__ import annotations
 
+import contextvars
 import copy
 import errno
 import json
@@ -98,6 +99,23 @@ def config_path(home: Path) -> Path:
     return Path(home) / CONFIG_FILENAME
 
 
+_STOP_HANDOFF = contextvars.ContextVar("paper_stop_handoff", default=False)
+
+
+@contextmanager
+def _paper_stop_transaction(home: Path) -> Iterator[bool]:
+    """Confirm a stale lock denial only while acquiring a paper stop raise."""
+    from contextlib import ExitStack
+
+    with ExitStack() as locks:
+        token = _STOP_HANDOFF.set(True)
+        try:
+            acquired = locks.enter_context(_paper_command_transaction(home))
+        finally:
+            _STOP_HANDOFF.reset(token)
+        yield acquired
+
+
 @contextmanager
 def _paper_command_transaction(home: Path, *, timeout: float = 5.0) -> Iterator[bool]:
     """Serialize the commands that change armed records with one another.
@@ -112,12 +130,12 @@ def _paper_command_transaction(home: Path, *, timeout: float = 5.0) -> Iterator[
     Keep the lock file's identity stable across handoffs. Kernel locks release
     on process exit, and the deadline bounds waiting on another command.
     """
-    with home_file_lock(home, ".paper-command.lock", timeout=timeout) as acquired:
+    with home_file_lock(home, ".paper-command.lock", timeout=timeout, confirm_handoff=_STOP_HANDOFF.get()) as acquired:
         yield acquired
 
 
 @contextmanager
-def home_file_lock(home: Path, filename: str, *, timeout: float = 5.0) -> Iterator[bool]:
+def home_file_lock(home: Path, filename: str, *, timeout: float = 5.0, confirm_handoff: bool = False) -> Iterator[bool]:
     """Take a bounded cross-process lock using a stable, application-owned filename."""
     home = Path(home)
     paths.ensure_directory(home)
@@ -148,6 +166,9 @@ def home_file_lock(home: Path, filename: str, *, timeout: float = 5.0) -> Iterat
 
         deadline = time.monotonic() + timeout
         while True:
+            # A paper waiter can be descheduled between a kernel denial
+            # and reading the clock. Only a pre-deadline probe can be stale.
+            before_deadline = confirm_handoff and time.monotonic() < deadline
             try:
                 acquire()
                 acquired = True
@@ -157,6 +178,9 @@ def home_file_lock(home: Path, filename: str, *, timeout: float = 5.0) -> Iterat
                     raise
                 remaining = deadline - time.monotonic()
                 if remaining <= 0:
+                    if before_deadline:
+                        # One nonblocking check on the same fd. No extra wait.
+                        continue
                     yield False
                     return
                 time.sleep(min(0.05, remaining))

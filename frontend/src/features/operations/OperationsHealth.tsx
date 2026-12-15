@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import { ObservationStatus } from "./ObservationStatus";
 
 const endpoint = "/api/v1/operations/status";
 const statuses = {
@@ -12,6 +13,7 @@ type Check = {
   file_only?: boolean; eligible?: boolean; last_ms: number | null; next_ms: number | null;
 };
 type Status = {
+  observer?: unknown;
   schema_version: number; as_of_ms: number; frozen: boolean;
   schedule: {
     enabled: boolean | null; capacity: number; offline: boolean; error: boolean;
@@ -133,6 +135,7 @@ export function OperationsHealth() {
             {status.events && <> · {status.events.filter(row => row.eligible).length} eligible</>}
             {schedule.offline && " · Event feeds offline"}
           </div>
+          <ObservationStatus value={status.observer} />
           <ul>
             <li><strong>Market</strong><strong>Health</strong><strong>Last check</strong><strong>Next estimate</strong></li>
             <Checks rows={status.spot} spot />
