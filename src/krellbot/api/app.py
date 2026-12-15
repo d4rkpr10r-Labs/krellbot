@@ -2032,6 +2032,16 @@ def create_app(
                 )
             try:
                 state = live_gate.engage_kill(s.home, reason=reason, now=_now_seconds())
+            except live_gate.EntryFrozen as exc:
+                return JSONResponse(
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "code": str(exc),
+                        "ok": False,
+                        "effect": "refused",
+                        "message": "Cannot confirm the freeze. Check the workstation state.",
+                    }
+                )
             except ValueError as exc:
                 return JSONResponse(
                     {
@@ -2054,8 +2064,23 @@ def create_app(
                 status_code=200,
             )
         if command == "operations.release_kill":
+            paper_release = release_policy.paper_only_release_active()
+            generation = inner.get("reviewed_generation") if paper_release else None
+            if paper_release and (type(generation) is not int or not 1 <= generation <= 2**53 - 1):
+                return JSONResponse(
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "code": "freeze_generation_required",
+                        "ok": False,
+                        "effect": "refused",
+                        "message": "Review the current freeze before releasing it.",
+                    }
+                )
             try:
-                state = live_gate.release_kill(s.home)
+                if paper_release:
+                    state = live_gate.release_kill(s.home, reviewed_generation=generation)
+                else:
+                    state = live_gate.release_kill(s.home)
             except live_gate.EntryFrozen as exc:
                 return JSONResponse(
                     {
@@ -3395,6 +3420,25 @@ def create_app(
 
         headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
         return StreamingResponse(_emit(), media_type="text/event-stream", headers=headers)
+
+    @app.get("/api/v1/operations/entry-freeze/committed")
+    def entry_freeze_committed(request: Request) -> Response:
+        import sqlite3
+
+        from krellbot.application.freeze_report import committed
+        from krellbot.storage.database import StoreError
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        try:
+            summary = committed(s.home)
+        except live_gate.EntryFrozen:
+            return JSONResponse({"code": "freeze_changed"}, status_code=409)
+        except (OSError, ValueError, ArithmeticError, TypeError, KeyError, AttributeError, sqlite3.Error, StoreError):
+            return JSONResponse({"code": "freeze_report_unavailable"}, status_code=503)
+        return JSONResponse(summary, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/v1/operations/entry-freeze")
     def entry_freeze(request: Request) -> Response:

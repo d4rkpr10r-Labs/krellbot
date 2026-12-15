@@ -1,11 +1,13 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
   type JSX,
 } from "react";
+import { samePaperFreeze, useEntryFreeze } from "./EntryFreeze";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { formatMarket } from "../../components/format/marketName";
 import { NameDetails } from "../../components/format/NameDetails";
@@ -88,10 +90,11 @@ const PACK_LABEL = "Strategy";
 const MARKET_LABEL = "Market";
 const MODE_LABEL = "Mode";
 const ENTRIES_LABEL = "Entries";
-const PAGE_SUB_LIVE_IN_PLACE =
-  "Live status, kill switch, and deployment controls first. Scheduler, notifications, journal, and live authorization stay under Advanced.";
-const PAGE_SUB_LIVE_GROUPED =
-  "Live status, kill switch, and deployment controls first. Scheduler, notifications, and journal stay under Advanced.";
+function operationsSubtitle(liveInPlace: boolean, hasFreezeControl: boolean): string {
+  const control = hasFreezeControl ? "entry freeze" : "kill switch";
+  const advanced = liveInPlace ? "journal, and live authorization" : "and journal";
+  return `Live status, ${control}, and deployment controls first. Scheduler, notifications, ${advanced} stay under Advanced.`;
+}
 const PROMOTE_LABEL = "Promote to live candidate";
 // What the live section holds, named as the person sees it (M46.A3).
 const LIVE_SECTION_CONTENTS = "Promote to live candidate, Live authorization and the link to Deploy.";
@@ -368,6 +371,8 @@ export function OperationsView({
   const agentActivity = agentActivityClient ?? defaultAgentActivityClient;
   const outerRelease = useReleasePolicy();
   const alertsHeading = useRef<HTMLHeadingElement>(null);
+  const freeze = useEntryFreeze();
+  const refreshFreeze = freeze?.refresh;
   const [killReason, setKillReason] = useState<string>("");
   const killInFlight = useRef(false);
   const [killPending, setKillPending] = useState(false);
@@ -400,8 +405,29 @@ export function OperationsView({
     setSchedulerFocus(false);
   }, []);
 
-  const { view, viewSession, fetchError, refreshing, lastSuccessAgeMs, refresh } =
-    useOperationsRefresh(client, { session: outerRelease.session });
+  const { view, viewSession, viewFreezeGeneration, fetchError, refreshing, lastSuccessAgeMs, refresh } =
+    useOperationsRefresh(client, { session: outerRelease.session, freezeGeneration: freeze?.state?.generation });
+
+  // A scheduler or another tab can change the gate between Operations polls.
+  // Refresh the reason and age too, even if a freeze was released and re-engaged.
+  const paperRelease = view?.live.release_policy === "paper_only";
+  const generation = freeze?.state?.generation;
+  const freezeCurrent = !freeze || (
+    !freeze.stale && typeof generation === "number" && generation === viewFreezeGeneration &&
+    freeze.state?.engaged === view?.live.kill_switch.engaged && !fetchError
+  );
+  const reviewedGeneration = useRef<number | null>(null);
+  useLayoutEffect(() => {
+    reviewedGeneration.current = freezeCurrent ? generation ?? null : null;
+    return () => { reviewedGeneration.current = null; };
+  }, [freezeCurrent, generation]);
+  const previousGeneration = useRef(generation);
+  useEffect(() => {
+    if (previousGeneration.current !== generation) {
+      previousGeneration.current = generation;
+      void refresh();
+    }
+  }, [generation, refresh]);
 
   const handlePromote = useCallback(
     async (venue: string, pair: string): Promise<void> => {
@@ -525,9 +551,17 @@ export function OperationsView({
     setKillPending(true);
     setKillFeedback(null);
     try {
+      if (action === "release" && (
+        (paperRelease && (!freeze || typeof generation !== "number" || !Number.isSafeInteger(generation) || generation <= 0)) ||
+        (freeze && (!freezeCurrent || !(await samePaperFreeze(freeze)) || reviewedGeneration.current !== generation))
+      )) {
+        setKillFeedback("No command sent. Review the current freeze before releasing it.");
+        await refresh();
+        return;
+      }
       const result = action === "engage"
         ? await client.engageKill(reason.trim())
-        : await client.releaseKill();
+        : paperRelease ? await client.releaseKill(generation ?? undefined) : await client.releaseKill();
       if (result?.ok === true) {
         if (action === "engage") {
           setKillReason((current) => current === reason ? "" : current);
@@ -546,10 +580,11 @@ export function OperationsView({
         err instanceof Error ? err.message : String(err)
       } — ${UNKNOWN_OUTCOME_TEXT}`);
     } finally {
+      refreshFreeze?.();
       killInFlight.current = false;
       setKillPending(false);
     }
-  }, [client, killReason, refresh]);
+  }, [client, freeze, freezeCurrent, generation, killReason, paperRelease, refresh, refreshFreeze]);
 
   const handleAck = useCallback(
     async (alertId: string): Promise<void> => {
@@ -696,7 +731,7 @@ export function OperationsView({
         <div className="kbot-shell__pagehead-copy kbot-ops__head-titles">
           <h1 className="kbot-shell__heading">Operations</h1>
           <p className="kbot-shell__pagesub kbot-ops__pagesub">
-            {liveInPlace ? PAGE_SUB_LIVE_IN_PLACE : PAGE_SUB_LIVE_GROUPED}
+            {operationsSubtitle(liveInPlace, Boolean(freeze))}
           </p>
           <p className="kbot-ops__read-age" data-testid="ops-last-read-age">
             {lastSuccessAgeMs === null
@@ -751,14 +786,15 @@ export function OperationsView({
 
           <section
             className="kbot-ops__panel kbot-ops__panel--kill"
-            aria-label="Kill switch"
+            aria-label={freeze ? "Freeze new entries" : "Kill switch"}
             data-testid="ops-kill"
           >
-            <h2 className="kbot-ops__panel-title">Kill switch</h2>
+            <h2 className="kbot-ops__panel-title">{freeze ? "Freeze new entries" : "Kill switch"}</h2>
             <p className="kbot-ops__kill-state" data-testid="ops-kill-state">
-              {killStateText(view.live.kill_switch.engaged, view.live.kill_switch.reason)}
+              {freezeCurrent ? killStateText(view.live.kill_switch.engaged, view.live.kill_switch.reason)
+                : "Waiting for the current freeze details."}
             </p>
-            {view.live.kill_switch.engaged && typeof view.live.kill_switch.engaged_at === "number" ? (
+            {freezeCurrent && view.live.kill_switch.engaged && typeof view.live.kill_switch.engaged_at === "number" ? (
               <p className="kbot-ops__kill-since" data-testid="ops-kill-engaged-since">
                 Engaged for: {formatEngagedAge(Date.now() / 1000 - view.live.kill_switch.engaged_at)}
               </p>
@@ -787,19 +823,19 @@ export function OperationsView({
                   void handleKill("engage");
                 }}
               >
-                Engage kill switch
+                {freeze ? "Freeze new entries" : "Engage kill switch"}
               </button>
               {killEngaged ? (
                 <button
                   type="button"
                   data-testid="ops-kill-release"
-                  disabled={killPending}
+                  disabled={killPending || !freezeCurrent}
                   aria-busy={killPending || undefined}
                   onClick={() => {
                     void handleKill("release");
                   }}
                 >
-                  Release kill switch
+                  {freeze ? "Release entry freeze" : "Release kill switch"}
                 </button>
               ) : null}
             </div>
@@ -808,7 +844,9 @@ export function OperationsView({
                 {killFeedback}
               </p>
             ) : null}
-            <p className="kbot-ops__kill-helper">{KILL_HELPER}</p>
+            <p className="kbot-ops__kill-helper">{freeze
+              ? "Blocks arms, resumes and new exposure across spot, Kalshi and Polymarket. Strategy and protective exits, short covers, manual close, settlement, reconciliation, recording and research continue. Earlier fills stand."
+              : KILL_HELPER}</p>
           </section>
         </div>
 
@@ -917,7 +955,7 @@ export function OperationsView({
                         <button
                           type="button"
                           data-testid={resumeButtonId(deployment.venue, deployment.pair)}
-                          disabled={resumePending}
+                          disabled={resumePending || killEngaged}
                           onClick={() => {
                             void handleResume(deployment.venue, deployment.pair);
                           }}

@@ -1,5 +1,6 @@
 import { useState } from "react";
 import { getCsrf } from "../../session";
+import { useEntryFreeze } from "../operations/EntryFreeze";
 import "./MakerReplay.signal.css";
 
 type Market = { venue: string; pair: string };
@@ -48,9 +49,10 @@ export function ForwardQuotes({venue, pair}: Market) {
   const [confirmation, setConfirmation] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const frozen = useEntryFreeze()?.state?.engaged === true;
 
   async function command(action: "start" | "read" | "advance" | "close") {
-    if (busy || (action === "close" && confirmation !== "CLOSE")) return;
+    if (busy || (action === "start" && frozen) || (action === "close" && confirmation !== "CLOSE")) return;
     setConfirmation("");
     setError("");
     if (action === "start" && ![input.lifetime, input.reprice_bps].every(v => /^\d+$/.test(v))) {
@@ -97,7 +99,9 @@ export function ForwardQuotes({venue, pair}: Market) {
           <input value={input[k]} disabled={busy} onChange={e => setInput({...input,[k]:e.target.value})}/>
         </label>)}
       </div>
-      <button type="button" disabled={busy} className={button} onClick={() => command("start")}>Start paper quotes</button>
+      {frozen && <p>Entry freeze blocks new quote accounts. Read an existing account to check or close it.</p>}
+      <button type="button" disabled={busy || frozen} className={button}
+        onClick={() => command("start")}>Start paper quotes</button>
     </> : <>
       <p role="status">Account {row.status} · Book #{row.sequence} · {new Date(row.observed_ms).toISOString()}</p>
       <p>Cash {row.cash} ({row.reserved_cash} reserved) · Units {row.inventory} ({row.reserved_units} reserved)

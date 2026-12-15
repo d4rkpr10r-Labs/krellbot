@@ -584,10 +584,14 @@ def _engage_locked(home: Path, clean_reason: str, clean_now: int) -> KillState:
     return KillState(True, clean_reason, clean_now)
 
 
-def release_kill(home: Path) -> KillState:
-    """Remove the kill switch file if present and return the released state."""
+def release_kill(home: Path, *, reviewed_generation: int | None = None) -> KillState:
+    """Release the reviewed freeze while holding the same lock as its writers."""
     path = kill_path(home)
     with _freeze_lock(home):
+        if reviewed_generation is not None:
+            record = _generation(home)
+            if type(reviewed_generation) is not int or not record.engaged or record.generation != reviewed_generation:
+                raise EntryFrozen("freeze_generation_changed")
         if freeze_state(home).engaged:
             path.parent.mkdir(parents=True, exist_ok=True)
             _advance(home, engaged=False)

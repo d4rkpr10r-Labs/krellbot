@@ -2,6 +2,7 @@ import { forecastWindow, hasScheduledWork, observationAge, rotation, type Slot }
 import coverage from "../paper/paperCoverage.json";
 import { EventContract, useCapabilities } from "../paper/PaperContract";
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEntryFreeze } from "../operations/EntryFreeze";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
@@ -85,6 +86,7 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh,
   canArm: boolean;
   refresh?: () => void;
 }) {
+  const frozen = useEntryFreeze()?.state?.engaged === true;
   const id = useId();
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -102,7 +104,7 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh,
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending.current || !canArm) return;
+    if (pending.current || frozen || !canArm) return;
     const form = new FormData(event.currentTarget);
     const value = (field: string) => String(form.get(field) ?? "").trim();
     const observed = new Date(value("observed")).getTime();
@@ -146,7 +148,7 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh,
             <option value="manual">Enter a forecast</option><option value="pack">Import a strategy pack</option>
           </select>
         </label>
-        {setup === "pack" && <ImportPredictionPack provider={provider} market={market} canArm={canArm} arm={async pack => {
+        {setup === "pack" && <ImportPredictionPack provider={provider} market={market} canArm={canArm && !frozen} arm={async pack => {
           setBusy(true);
           try { await startRun(pack.id, { pack }); }
           finally { setBusy(false); }
@@ -168,7 +170,7 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh,
             <label>Maximum contracts per order<input name="quantity" required type="number" inputMode="decimal" min="0.01" max="1000000" step="0.01" /></label>
           </fieldset>
           {message && <p role="alert">{message}</p>}
-          <button className="market-arm--primary" type="submit" disabled={busy || !canArm}>{busy ? "Starting…" : "Start paper run"}</button>
+          <button className="market-arm--primary" type="submit" disabled={busy || frozen || !canArm}>{busy ? "Starting…" : "Start paper run"}</button>
         </form>
         {!canArm && <div className="market-controls">
           <p className="market-caution" role="status">Refresh the market to confirm it is open and eligible. Your inputs are kept here.</p>
@@ -219,6 +221,7 @@ function RunCard({ run, onChange, now, slot }: { run: Run; onChange: () => void;
   const pending = useRef(false);
   const armInFlight = useSyncExternalStore(subscribeArming, () => arming.has(run.run_id));
   const waiting = !!action || armInFlight;
+  const frozen = useEntryFreeze()?.state?.engaged === true;
   async function command(next: Command) {
     if (pending.current || arming.has(run.run_id)) return;
     pending.current = true; count(commanding, run.run_id, 1); setAction(next); setError("");
@@ -284,7 +287,7 @@ function RunCard({ run, onChange, now, slot }: { run: Run; onChange: () => void;
     <div className="market-controls">
       <button type="button" disabled={waiting} onClick={() => void command("tick")}>Check market now</button>
       {run.state !== "stopped" && <>
-        <button type="button" disabled={waiting} onClick={() => void command(run.state === "armed" ? "pause" : "resume")}>{run.state === "armed" ? "Pause entries" : "Resume entries"}</button>
+        <button type="button" disabled={waiting || (frozen && run.state === "paused")} onClick={() => void command(run.state === "armed" ? "pause" : "resume")}>{run.state === "armed" ? "Pause entries" : "Resume entries"}</button>
         <button type="button" className="market-stop--danger" aria-expanded={confirmStop} disabled={waiting} onClick={() => setConfirmStop(!confirmStop)}>Stop run</button>
       </>}
     </div>

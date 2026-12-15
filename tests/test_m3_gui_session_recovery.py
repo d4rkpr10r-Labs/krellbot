@@ -272,7 +272,12 @@ def test_csrf_endpoint_returns_session_csrf_and_it_works(
     assert result["code"] == "kill_switch_engaged", result
 
     # Clean up so the kill file does not leak into other assertions.
-    release = {"schema_version": "1", "command": "operations.release_kill", "payload": {}}
+    generation = json.loads((home / "run" / "entry-freeze.json").read_bytes())["generation"]
+    release = {
+        "schema_version": "1",
+        "command": "operations.release_kill",
+        "payload": {"reviewed_generation": generation},
+    }
     s, _h4, payload4, _c4 = _post_json(
         app,
         "/api/v1/commands",
@@ -284,6 +289,7 @@ def test_csrf_endpoint_returns_session_csrf_and_it_works(
         ],
     )
     assert s == 200, (s, payload4)
+    assert json.loads(payload4)["ok"] is True
 
 
 # ---------------------------------------------------------------------------

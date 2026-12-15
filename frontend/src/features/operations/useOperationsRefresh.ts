@@ -14,6 +14,7 @@ export type OperationsRefreshOptions = {
    * from this session from one read before a reconnect.
    */
   session?: number;
+  freezeGeneration?: number | null;
 };
 
 export type OperationsRefreshState = {
@@ -23,6 +24,7 @@ export type OperationsRefreshState = {
    * read started. `null` until a read has answered.
    */
   viewSession: number | null;
+  viewFreezeGeneration: number | null;
   fetchError: string | null;
   refreshing: boolean;
   lastSuccessAt: number | null;
@@ -70,6 +72,7 @@ export function useOperationsRefresh(
 
   const [view, setView] = useState<OperationsViewModel | null>(null);
   const [viewSession, setViewSession] = useState<number | null>(null);
+  const [viewFreezeGeneration, setViewFreezeGeneration] = useState<number | null>(null);
   const [fetchError, setFetchError] = useState<string | null>(null);
   const [refreshing, setRefreshing] = useState(false);
   const [lastSuccessAt, setLastSuccessAt] = useState<number | null>(null);
@@ -79,6 +82,10 @@ export function useOperationsRefresh(
   const inFlightRef = useRef(false);
   const mountedRef = useRef(false);
   // The release session as of the latest render: a read keeps the one it starts in.
+  // Keep the reason bound to the generation when this read began, including
+  // when a failed refresh leaves the older Operations view on screen.
+  const freezeRef = useRef(options.freezeGeneration ?? null);
+  freezeRef.current = options.freezeGeneration ?? null;
   const sessionRef = useRef(options.session ?? 0);
   sessionRef.current = options.session ?? 0;
 
@@ -89,6 +96,7 @@ export function useOperationsRefresh(
     seqRef.current += 1;
     const seq = seqRef.current;
     const session = sessionRef.current;
+    const freezeGeneration = freezeRef.current;
     inFlightRef.current = true;
     setRefreshing(true);
     try {
@@ -98,6 +106,7 @@ export function useOperationsRefresh(
       }
       setView(next);
       setViewSession(session);
+      setViewFreezeGeneration(freezeGeneration);
       setFetchError(null);
       setLastSuccessAt(Date.now());
     } catch (err) {
@@ -152,5 +161,5 @@ export function useOperationsRefresh(
   const lastSuccessAgeMs =
     lastSuccessAt === null ? null : Math.max(0, nowMs - lastSuccessAt);
 
-  return { view, viewSession, fetchError, refreshing, lastSuccessAt, lastSuccessAgeMs, refresh };
+  return { view, viewSession, viewFreezeGeneration, fetchError, refreshing, lastSuccessAt, lastSuccessAgeMs, refresh };
 }

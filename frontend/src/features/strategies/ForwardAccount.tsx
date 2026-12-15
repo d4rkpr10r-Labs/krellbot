@@ -1,5 +1,6 @@
 import { useState, type ReactNode } from "react";
 import { getCsrf } from "../../session";
+import { useEntryFreeze } from "../operations/EntryFreeze";
 import type { Kind, Result } from "./GridReplay";
 import { isMargin } from "./MarginSummary";
 
@@ -37,13 +38,18 @@ export function ForwardAccount({ revision, kind, render }: {
   const [account, setAccount] = useState<Account | null>(null);
   const [raw, setRaw] = useState("");
   const [confirmation, setConfirmation] = useState("");
-  const [busy, setBusy] = useState(false);
+  const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
+  const frozen = useEntryFreeze()?.state?.engaged === true;
+  // Block submission through either startup form, even one already open.
+  // A read can still recover a running account so it can advance or close.
+  const busy = pending || (!account && frozen);
 
   async function apply(action: "read" | "start" | "advance" | "close") {
     const authenticated = action === "advance" || action === "close";
-    if (busy || (authenticated && !account) || (action === "close" && confirmation !== "CLOSE")) return;
-    setBusy(true);
+    if (action === "start" && frozen) return;
+    if (pending || (authenticated && !account) || (action === "close" && confirmation !== "CLOSE")) return;
+    setPending(true);
     setError("");
     setConfirmation("");
     const controller = new AbortController();
@@ -88,7 +94,7 @@ export function ForwardAccount({ revision, kind, render }: {
       setError("Result unknown. Use Read account before retrying.");
     } finally {
       window.clearTimeout(timeout);
-      setBusy(false);
+      setPending(false);
     }
   }
 
@@ -96,8 +102,9 @@ export function ForwardAccount({ revision, kind, render }: {
     <summary>Forward paper account</summary>
     <p>This revision has its own local balance. It advances only when you submit data. Check the source yourself.
       Even protective exits need your next observation. Check holdings in Paper risk.</p>
-    <button type="button" className={button} disabled={busy} onClick={() => apply("read")}>Read account</button>
-    {busy && <p role="status">Checking account…</p>}
+    <button type="button" className={button} disabled={pending} onClick={() => apply("read")}>Read account</button>
+    {pending && <p role="status">Checking account…</p>}
+    {!account && frozen && <p>Entry freeze blocks new accounts. Read an existing account to process exits or close it.</p>}
     {error && <p role="alert">{error}</p>}
     {account && <>
       <p role="status">Account {account.status} · Receipt {account.receipt.slice(0, 12)}</p>
@@ -113,7 +120,7 @@ export function ForwardAccount({ revision, kind, render }: {
       <p>{kind === "basket" ? "Include series with one aligned candle per pair on each step."
         : kind === "margin" ? "Each step needs pair, frames, one aligned mark in marks and rates with only the rate due, or an empty list."
         : "Each step needs pair and frames with a single candle. Include an aligned book for depth mode."}</p>
-      <label>Forward observation JSON<textarea disabled={busy} rows={4} spellCheck={false} value={raw}
+      <label>Forward observation JSON<textarea disabled={pending} rows={4} spellCheck={false} value={raw}
         onChange={e => setRaw(e.target.value)}/></label>
       <button type="button" className={button} disabled={busy || !raw.trim()}
         onClick={() => apply(account ? "advance" : "start")}>
