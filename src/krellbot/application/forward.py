@@ -246,17 +246,45 @@ def _view(row, receipt):
     }
 
 
-def safe_pool(home, pool):
+def clock_ms(lower=1, upper=None):
+    """A backward clock or an elapsed exclusive deadline invalidates this commit."""
+    ns = time.time_ns()
+    if type(ns) is not int:
+        raise Conflict
+    stamp = ns // 1_000_000
+    if not lower <= stamp < 8_640_000_000_000_000 or (upper is not None and stamp >= upper):
+        raise Conflict
+    return stamp
+
+
+def same_generation(recorded, expected):
+    return type(recorded) is int and recorded >= 0 and recorded == expected
+
+
+def latest_generation(recorded, observed):
+    # Reductions must not teach an established account to trust a restored, older home.
+    return max((n for n in (recorded, observed) if type(n) is int and n >= 0), default=None)
+
+
+def safe_pool(home, pool, expires_ms):
+    """Return the exclusive entry deadline, or None when the reduction must stand."""
     if not global_loss.enabled(home):
-        return True
+        return expires_ms
     try:
+        # Anchor before the report so time spent reading wallets cannot extend a mark.
+        anchor = clock_ms()
         report = global_loss.report(home, candidate=pool)
-        age_ms = time.time_ns() // 1000000 - pool["observed_ms"]
-        if pool["currency"] in report["limits"] and not 0 <= age_ms < report["max_age_seconds"] * 1000:
-            return False
-        return all(item["state"] == "clear" for item in report["usage"].values())
+        if any(item["state"] != "clear" for item in report["usage"].values()):
+            return None
+        if pool["currency"] in report["limits"]:
+            # Even a flat reduction could become a first purchase.
+            expires_ms = min(expires_ms, pool["observed_ms"] + report["max_age_seconds"] * 1000)
+        for remaining in report["fresh_for_ms"].values():
+            if remaining is not None:
+                expires_ms = min(expires_ms, anchor + remaining)
+        return expires_ms
     except (OSError, ValueError, ArithmeticError, TypeError):
-        return False
+        return None
 
 
 def command(home, revision, body, snapshot):
@@ -270,7 +298,7 @@ def command(home, revision, body, snapshot):
     with home_file_lock(home, ".forward.lock") as locked:
         if not locked:
             raise Conflict
-        now = time.time_ns() // 1000000
+        now = clock_ms() if action != "read" else None
         generation = snapshot.generation if not snapshot.engaged else None
         if action == "start":
             draft = StrategyDraftService(home).get(revision)
@@ -313,9 +341,17 @@ def command(home, revision, body, snapshot):
                     row["close_at"] = len(_frames(tape)) - 1
                 if _close_ms(tape) > now:
                     raise ValueError
+                start = row["started_ms"]
+                floor = row.get("resumed_ms", start)
+                # Legacy nonzero generations have no evidence of the first check after release.
+                reset = not same_generation(row["generation"], generation) or (
+                    generation != 0 and "resumed_ms" not in row
+                )
                 if (
-                    generation != row["generation"]
-                    or _frames(tape)[-1]["ts_ms"] < row["started_ms"]
+                    reset
+                    or type(start) is not int
+                    or type(floor) is not int
+                    or not 0 < start <= floor <= _frames(tape)[-1]["ts_ms"]
                     or now - _close_ms(tape) >= TF_MS[tape["timeframe"]]
                 ):
                     generation = None
@@ -326,19 +362,34 @@ def command(home, revision, body, snapshot):
         if action != "advance" or (generation is not None and row["close_at"] is None):
             row["result"] = _run(row)
         with live_gate.entry_decision(home, generation) as allowed:
-            if action == "start" and not allowed:
-                raise Conflict
-            if action == "advance" and (
-                not allowed or row["close_at"] is not None or not safe_pool(home, _pool(reductions))
-            ):
-                row = reductions
+            deadline = None
+            if action == "start":
+                if not allowed:
+                    raise Conflict
+                deadline = _close_ms(tape) + TF_MS[tape["timeframe"]]
+            elif action == "advance" and allowed and row["close_at"] is None:
+                deadline = safe_pool(home, _pool(reductions), _close_ms(tape) + TF_MS[tape["timeframe"]])
+            checked = clock_ms(now)
+            if action == "start":
+                row["started_ms"] = checked
+                if generation:
+                    row["resumed_ms"] = checked
+            elif action == "advance":
+                if deadline is None or checked >= deadline:
+                    row = reductions
+                    deadline = None
+                if reset:
+                    # This check may process an old bar. Its close is not the release time.
+                    row["resumed_ms"] = max(checked, floor) if type(floor) is int else checked
             if action != "start" and row["result"]["fills"][: len(prior)] != prior:
                 raise Conflict
-            row["generation"] = snapshot.generation
+            row["generation"] = latest_generation(row.get("generation"), snapshot.generation)
             receipt = digest(row)
             view = _view(row, receipt)
             _pool(row)
             path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(path, json.dumps({**row, "receipt": receipt}, allow_nan=False).encode(), mode=0o600)
+            data = json.dumps({**row, "receipt": receipt}, allow_nan=False).encode()
+            clock_ms(checked, deadline)
+            atomic_write(path, data, mode=0o600)
             live_gate.check_paper_loss(home)
             return view

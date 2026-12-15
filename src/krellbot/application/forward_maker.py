@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 from decimal import Context, Decimal, localcontext
 
 from krellbot.application import forward, live_gate, market_maker
@@ -85,7 +84,9 @@ def _latest(home, market, prior, now):
     gap = bool(row["gap"])
     if prior:
         if (
-            row["sequence"] <= prior["sequence"]
+            type(prior["committed_ms"]) is not int
+            or prior["committed_ms"] < prior["observed_ms"]
+            or row["sequence"] <= prior["sequence"]
             or stamp <= prior["committed_ms"]
             or book["payload_sha256"] == prior["book_sha256"]
             or book["source_sequence"] is not None
@@ -189,7 +190,7 @@ def command(home, body, snapshot):
     with home_file_lock(home, ".maker-v1.lock") as acquired, localcontext(Context(prec=80)):
         if not acquired:
             raise forward.Conflict
-        now = time.time_ns() // 1000000
+        now = forward.clock_ms() if action != "read" else None
         history = _load(path) if path.exists() else {"steps": []}
         steps = history["steps"]
         prior = steps[-1] if steps else None
@@ -215,19 +216,29 @@ def command(home, body, snapshot):
             candidate = _stop(prior)
         else:
             row, gap = _latest(home, market, prior, now)
-            if prior and (generation != prior["generation"] or prior["status"] == "closing"):
+            if prior and (not forward.same_generation(prior["generation"], generation) or prior["status"] == "closing"):
                 generation = None
             candidate = _step(market, settings, prior, row, gap, True)
         with live_gate.entry_decision(home, generation) as allowed:
+            deadline = None
             if action != "close":
-                if allowed and forward.safe_pool(home, _pool(candidate)):
+                deadline = row["observed_ms"] + 2 * INTERVAL_MS
+                entry_until = forward.safe_pool(home, _pool(candidate), deadline) if allowed else None
+                if entry_until is not None and forward.clock_ms(now) < entry_until:
                     candidate = _step(market, settings, prior, row, gap, False)
+                    deadline = entry_until
                 elif action == "start":
                     raise forward.Conflict
-            candidate.update(generation=snapshot.generation, committed_ms=time.time_ns() // 1000000)
+            checked = forward.clock_ms(now, deadline)
+            candidate.update(
+                generation=forward.latest_generation(prior and prior["generation"], snapshot.generation),
+                committed_ms=checked,
+            )
             steps.append(candidate)
             receipt = digest(steps)
             path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(path, json.dumps({"steps": steps, "receipt": receipt}).encode(), mode=0o600)
+            data = json.dumps({"steps": steps, "receipt": receipt}).encode()
+            forward.clock_ms(checked, deadline)
+            atomic_write(path, data, mode=0o600)
             live_gate.check_paper_loss(home)
             return {**candidate, "receipt": receipt}
