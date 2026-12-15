@@ -662,11 +662,15 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mapfile -t zips < <(find release-assets -type f -name '*.zip' | sort)
-          if [ "${#zips[@]}" -eq 0 ]; then
-            echo "::error::no release zips downloaded"
-            exit 1
-          fi
+          # All three builds still supply evidence to --verify-archives.
+          # Only supported desktop ZIPs belong on the GitHub release.
+          zips=(
+            release-assets/krellbot-windows-x86_64.zip
+            release-assets/krellbot-macos-arm64.zip
+          )
+          for zip in "${zips[@]}"; do
+            test -s "$zip" || { echo "::error::Missing desktop ZIP $zip"; exit 1; }
+          done
 
           # Honest release notes from signing-status markers. Never claim
           # notarized / Authenticode unless the platform markers say so.
