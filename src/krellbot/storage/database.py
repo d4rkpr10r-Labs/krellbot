@@ -109,16 +109,21 @@ class OperationalStore:
             del self._local.conn
             conn.close()
 
+    def _validate_header(self, *, allow_empty: bool) -> None:
+        with self.path.open("rb", buffering=0) as database:
+            header = database.read(16)
+        if header != b"SQLite format 3\x00" and not (allow_empty and not header):
+            raise StoreCorrupt("database header is not sqlite")
+
     def connect(self) -> sqlite3.Connection:
         existing = getattr(self._local, "conn", None)
         if existing is not None:
             return existing
-        if self.path.exists() and self.path.read_bytes()[:16] not in {
-            b"",
-            b"SQLite format 3\x00",
-        }:
-            raise StoreCorrupt("database header is not sqlite")
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if self.path.exists():
+            # Only identify the file here. SQLite validates the schema below.
+            self._validate_header(allow_empty=True)
+        else:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
         try:
             conn = sqlite3.connect(self.path, isolation_level=None, timeout=0.05, check_same_thread=False)
         except (sqlite3.DatabaseError, OSError) as exc:
@@ -143,10 +148,24 @@ class OperationalStore:
         return conn
 
     def _migrate(self, conn: sqlite3.Connection) -> None:
-        conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)")
-        row = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
-        current = int(row[0] or 0)
-        if current < 1:
+        def current() -> bool:
+            row = conn.execute("SELECT MAX(version) FROM schema_migrations").fetchone()
+            return int(row[0] or 0) >= 1
+
+        # Readers of an existing ledger must not compete for the WAL writer.
+        table = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='table' AND name='schema_migrations' COLLATE NOCASE"
+        ).fetchone()
+        if table and current():
+            return
+
+        # isolation_level=None requires an explicit BEGIN. Publish the tables
+        # and version together, rechecking after any competing opener finished.
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            conn.execute("CREATE TABLE IF NOT EXISTS schema_migrations (version INTEGER PRIMARY KEY)")
+            if current():
+                return
             conn.execute(
                 """
                 CREATE TABLE IF NOT EXISTS ledger (

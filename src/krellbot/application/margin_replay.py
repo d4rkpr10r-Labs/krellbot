@@ -62,7 +62,7 @@ def _rates(terms, rows, marks, interval):
     return rates
 
 
-def _prepare(pack, tape):
+def _prepare(pack, tape, *, reductions=False):
     if not isinstance(pack, dict) or check_document(pack) or "margin" not in pack.get("execution", {}):
         raise ValueError("expected an isolated margin pack")
     if not isinstance(tape, dict) or set(tape) - {"frozen_ms"} != _FIELDS:
@@ -72,8 +72,8 @@ def _prepare(pack, tape):
     if not isinstance(terms, dict) or set(terms) != _TERMS or terms["source"] != "public_recording":
         raise ValueError("missing public economics")
     subject = {key: tape[key] for key in ("venue", "pair", "timeframe", "cash", "fee_bps", "frames")}
-    cash, fee, bars = recording_inputs(pack, subject, False)
-    _, _, marks = recording_inputs(pack, {**subject, "frames": tape["marks"]}, False)
+    cash, fee, bars = recording_inputs(pack, subject, False, reductions=reductions)
+    _, _, marks = recording_inputs(pack, {**subject, "frames": tape["marks"]}, False, reductions=reductions)
     market = market_identity(tape["venue"], tape["pair"])
     if (
         not market
@@ -140,8 +140,9 @@ def replay_margin(pack, tape):
         return _simulate(pack, tape)
 
 
-def _simulate(pack, tape):
-    cash, fee, bars, marks, rates, frozen, lot = _prepare(pack, tape)
+def _simulate(pack, tape, *, blocked=(), close_at=None):
+    cash, fee, bars, marks, rates, frozen, lot = _prepare(pack, tape, reductions=close_at is not None)
+    frozen.update(bars[i].ts_ms for i in blocked)
     terms = tape["instrument"]
     plan = pack["execution"]["margin"]
     perpetual = plan["product"] == "linear_perpetual"
@@ -192,7 +193,9 @@ def _simulate(pack, tape):
                     {"bar": i, "rate": _text(rate), "mark": _text(mark.open), "cash_change": _text(movement)}
                 )
             protect(mark.open, opening=True)
-            if state.qty and signal == "exit":
+            if state.qty and close_at is not None and i >= close_at:
+                close(bar.open, "manual_exit")
+            elif state.qty and signal == "exit":
                 close(bar.open, "signal_exit")
         elif not state.liquidated and signal == "entry" and bar.ts_ms not in frozen:
             budget = state.cash * int(pack["risk"]["max_account_pct"]) / 100
@@ -247,6 +250,10 @@ def _simulate(pack, tape):
         "model": declaration("isolated_mark", tape["timeframe"]),
         **ledger,
         "product": plan["product"],
+        "venue": terms["venue"],
+        "pair": terms["pair"],
+        "side": plan["side"],
+        "leverage": leverage,
         "quote": terms["quote"],
         "funding": funding,
         "fills": fills,

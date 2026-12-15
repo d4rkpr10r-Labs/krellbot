@@ -58,6 +58,7 @@ import errno
 import hashlib
 import json
 import os
+import sqlite3
 import time
 from collections.abc import Callable
 from contextlib import nullcontext
@@ -102,6 +103,7 @@ from krellbot.storage.outbox import (
     audited_coids,
     dispatched_coids,
 )
+from krellbot.storage.paper_reader import PaperTickReader
 from krellbot.venues.base import OrderOutcome, OrderRef, PairRules, ProtectiveStopRejectedError, VenueRejectedError
 from krellbot.venues.paper import SLIPPAGE_BPS, PaperVenue
 
@@ -241,7 +243,10 @@ def arm_pack(
         print("no such pack", flush=True)
         return 2
     try:
-        pack_data = json.loads(pack_path.read_text(encoding="utf-8"))
+        paper_bytes = pack_path.read_bytes() if mode == "paper" else None
+        pack_data = json.loads(
+            paper_bytes.decode("utf-8") if paper_bytes is not None else pack_path.read_text(encoding="utf-8")
+        )
     except json.JSONDecodeError:
         print("invalid JSON", flush=True)
         return 2
@@ -375,7 +380,7 @@ def arm_pack(
             return 1
 
     kb_paths.ensure_layout()
-    sha = hashlib.sha256(pack_path.read_bytes()).hexdigest()
+    sha = hashlib.sha256(paper_bytes if paper_bytes is not None else pack_path.read_bytes()).hexdigest()
     armed = kb_config.ArmedPack(
         pack_path=str(pack_path),
         pack_sha256=sha,
@@ -649,6 +654,8 @@ def _dispatch_place(
                 if (
                     current is None
                     or not _same_run(current, entry_arm)
+                    or current.pack_sha256 != entry_arm.pack_sha256
+                    or kb_config.paper_rules(home, current)[1]
                     or current.hold_generation != entry_arm.hold_generation
                     or not paper_actions.transition(paper_actions.spot_state(current), "buy")
                 ):
@@ -662,7 +669,7 @@ def _dispatch_place(
     return state, captured[0]
 
 
-def _audit_paper_fault_fills(*, home: Path, venue_obj: Any) -> None:
+def _audit_paper_fault_fills(*, home: Path, venue_obj: Any, paper_reader: PaperTickReader | None = None) -> None:
     """Classify venue fills for paper mode and write late_fill / unknown_ack audits.
 
     A fill whose coid is in the Outbox's dispatched set but matches no
@@ -678,8 +685,9 @@ def _audit_paper_fault_fills(*, home: Path, venue_obj: Any) -> None:
         # tick; the audit is best-effort and the next tick can re-run it.
         return
     store = OperationalStore(home / "ops.sqlite")
-    dispatched = dispatched_coids(store)
-    already = audited_coids(store, kinds=("late_fill", "unknown_ack"))
+    source = paper_reader.for_path(store.path) if paper_reader is not None else store
+    dispatched = dispatched_coids(source)
+    already = audited_coids(source, kinds=("late_fill", "unknown_ack"))
     fills = list(getattr(snap, "recent_fills", []) or [])
     open_coids = {getattr(o, "coid", None) for o in (getattr(snap, "open_orders", []) or [])}
     for fill in fills:
@@ -814,8 +822,12 @@ def tick(
             return 0
 
         # C3: store open BEFORE any venue call.
+        paper_reader = None
         try:
-            OperationalStore(home / "ops.sqlite").connect()
+            if guard.paper_only and not guard.blocked and all(arm.mode == "paper" for arm in armed_for_venue):
+                paper_reader = PaperTickReader(home / "ops.sqlite")
+            else:
+                OperationalStore(home / "ops.sqlite").connect()
         except StoreError as exc:
             print(f"store refused: {exc.code}", flush=True)
             for live_armed in armed_for_venue:
@@ -849,9 +861,10 @@ def tick(
             journal=journal,
             now=now,
             paper_intents_only=guard.blocked,
+            paper_reader=paper_reader,
         )
         snap = venue_obj.snapshot()
-        obligations_view = kb_obligations.read_obligations(home)
+        obligations_view = kb_obligations.read_obligations(home, paper_reader=paper_reader)
         snap_balances = _snapshot_balances(snap)
         snap_orders = _snapshot_orders(snap)
         fills_before = {f.coid for f in (snap.recent_fills or [])}
@@ -867,7 +880,11 @@ def tick(
         loss_updates: dict[str, dict] = {}
 
         for arm_order_index, armed in enumerate(armed_for_venue):
-            pack = armed_pack_dict(home, armed)
+            rule_hold = None
+            if armed.mode == "paper":
+                pack, rule_hold = _checked_paper_pack(home, armed)
+            else:
+                pack = armed_pack_dict(home, armed)
             schedule = None
             if armed.mode == "paper" and recurring_plan(pack) and not kb_pack_lint.check_document(pack):
                 schedule, pack = pack, signal_rules(pack)
@@ -879,6 +896,13 @@ def tick(
             candles = list(reader(venue, armed.pair) or [])
             latest = candles[-1] if candles else None
             bar_ts = int(latest.ts_ms) if latest is not None else 0
+            if armed.mode == "paper":
+                from krellbot.application import global_loss
+
+                if latest:
+                    global_loss.record_close(home, venue, armed.pair, pack, latest)
+                if global_loss.enabled(home):
+                    live_gate.check_paper_loss(home)
             if candles and _already_journaled(home, armed.pack_id, bar_ts, venue=venue, pair=armed.pair):
                 if on_pack_completed is not None:
                     on_pack_completed(armed.pack_id, armed.pair)
@@ -1131,7 +1155,12 @@ def tick(
                     try:
                         # The pack's own stop rule over this tick's candles, never
                         # below the stop recorded with the position's entry.
-                        repair, rule_priced = _stop_price(pack, candles, home=home, identity=identity)
+                        if rule_hold:
+                            # A pinned copy keeps exits running, but cannot
+                            # establish that the active stop rule is readable.
+                            repair, rule_priced = _recorded_entry_stop(home, identity), False
+                        else:
+                            repair, rule_priced = _stop_price(pack, candles, home=home, identity=identity)
                         if not rule_priced:
                             # The rule gives no price. Nothing is guessed and
                             # nothing is sold: the stop recorded at entry is
@@ -1251,6 +1280,8 @@ def tick(
                     obligations_view = kb_obligations.read_obligations(home)
 
             trace_extra = _paper_model(armed.mode, pack)
+            if rule_hold:
+                trace_extra["paper_rules"] = rule_hold
             if not candles:
                 _record_tick(
                     journal,
@@ -1290,7 +1321,8 @@ def tick(
             # marker, never with ``entries_paused``: on live that flag is the
             # restore fence's mark, which would halt the whole venue's tick.
             entries_suppressed = (
-                not paper_actions.transition(paper_actions.spot_state(armed), "buy", frozen=kill_engaged)
+                bool(rule_hold)
+                or not paper_actions.transition(paper_actions.spot_state(armed), "buy", frozen=kill_engaged)
                 if armed.mode == "paper"
                 else armed.entries_paused or kill_engaged or armed.closed_by_operator_at is not None
             )
@@ -1311,7 +1343,7 @@ def tick(
                 now=now,
             )
             if armed.mode == "paper" and pack.get("risk", {}).get("protections"):
-                from .protections import paper_status
+                from .protections import paper_status, protection_ref
 
                 protections = paper_status(
                     home,
@@ -1324,6 +1356,7 @@ def tick(
                     fills=snap.recent_fills or [],
                     fee_bps=_fee_bps_for_venue(venue),
                 )
+                trace_extra["protection_ref"] = protection_ref(armed, pack["risk"]["protections"])
                 trace_extra["protections"] = protections
                 # As in backtesting, a stopped bar cannot also open a new position.
                 loss_refusal = loss_refusal or protections["reason"] or ("same_bar_stop" if stop_fill_qty else None)
@@ -1344,7 +1377,7 @@ def tick(
                 order = installment(
                     armed,
                     schedule,
-                    previous_installment(snap.installments, kb_journal.read_records_lenient(home), armed),
+                    previous_installment(snap.installments, kb_journal.read_records_lenient(home), armed, owned=owned),
                     bar_ts=bar_ts,
                     owned=owned,
                     blocked=(
@@ -1751,6 +1784,8 @@ def tick(
             elif (
                 owned > Decimal(0)
                 and stop_to_raise is not None
+                # Preserve the recorded replacement on this repair tick.
+                and not (rule_hold and stop_price_unavailable)
                 and not repair_exited
                 and not stops_unexplained
                 and not attribution_held
@@ -1817,6 +1852,8 @@ def tick(
                     **entry_skipped,
                 },
             )
+            if armed.mode == "paper":
+                live_gate.check_paper_loss(home)
             if recorded and armed.mode == "paper" and journal is kb_journal.append:
                 paper_tick_evidence.save(
                     home,
@@ -1873,7 +1910,14 @@ def tick(
                 raise
 
         if any(a.mode == "paper" for a in armed_for_venue):
-            _audit_paper_fault_fills(home=home, venue_obj=venue_obj)
+            try:
+                _audit_paper_fault_fills(home=home, venue_obj=venue_obj, paper_reader=paper_reader)
+            except (StoreError, sqlite3.Error, OSError) as exc:
+                if paper_reader is None:
+                    raise
+                any_refused = True
+                code = exc.code if isinstance(exc, StoreError) else StoreError.code
+                print(f"store refused: {code}", flush=True)
 
         _emit_telemetry(
             venue=venue,
@@ -3097,7 +3141,15 @@ def _unrecorded_unlinked_sell(home: Path, identity: OwnershipIdentity, fills: li
 
 
 def _resolve_obligations(
-    home: Path, *, venue: str, venue_obj: Any, snap: Any, journal, now: float, paper_intents_only: bool = False
+    home: Path,
+    *,
+    venue: str,
+    venue_obj: Any,
+    snap: Any,
+    journal,
+    now: float,
+    paper_intents_only: bool = False,
+    paper_reader: PaperTickReader | None = None,
 ) -> dict[str, OrderOutcome]:
     """Record evidence for each unresolved intent on ``venue`` and retire what it settles.
 
@@ -3124,7 +3176,7 @@ def _resolve_obligations(
     looked up in this pass, by coid.
     """
     seen: dict[str, OrderOutcome] = {}
-    view = kb_obligations.read_obligations(home)
+    view = kb_obligations.read_obligations(home, paper_reader=paper_reader)
     if not view.available:
         return seen
     lookup = getattr(venue_obj, "order_outcome", None)
@@ -4792,8 +4844,19 @@ def _already_journaled(home: Path, pack_id: str, bar_ts: int, *, venue: str, pai
     return False
 
 
+def _checked_paper_pack(home: Path, armed: kb_config.ArmedPack) -> tuple[dict, str | None]:
+    payload, reason = kb_config.paper_rules(home, armed)
+    try:
+        pack = json.loads(payload.decode("utf-8"))
+    except (UnicodeError, ValueError, RecursionError):
+        return {}, "unavailable"
+    return (pack, reason) if isinstance(pack, dict) else ({}, "unavailable")
+
+
 def armed_pack_dict(home: Path, armed: kb_config.ArmedPack) -> dict:
     """Read the pack JSON bytes for the engine to evaluate."""
+    if armed.mode == "paper":
+        return _checked_paper_pack(home, armed)[0]
     path = Path(armed.pack_path)
     if not path.exists():
         return {}

@@ -32,3 +32,30 @@
   border-top: 1px solid var(--line);
 }
 .kbot-grid-replay [role="alert"] { color: var(--danger-text); }
+.kbot-forward {
+  min-width: 0;
+  border-block: 1px solid var(--line);
+  padding: 8px 0;
+}
+.kbot-forward summary { cursor: pointer; font-weight: 600; }
+.kbot-forward :is(button, input) { margin-block: 6px; }
+.kbot-forward input { background: var(--navy); border: 1px solid var(--line); }
+.kbot-observation {
+  min-width: 0;
+  border: 1px solid var(--line);
+  margin-inline: 0;
+}
+.kbot-observation legend { max-width: 100%; }
+.kbot-observation__fields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(126px, 100%), 1fr));
+  gap: 8px;
+}
+.kbot-observation input { padding-inline: 8px; }
+.kbot-observation select {
+  min-width: 44px;
+  min-height: 44px;
+  max-width: 100%;
+}
+.kbot-observation .kbot-observation__confirm { grid-template-columns: 44px 1fr; align-items: center; }
+.kbot-observation__confirm input { width: 44px; height: 44px; margin: 0; }

@@ -12,6 +12,16 @@ When a new start would replace a running revision, keyboard focus moves
 to the comparison heading as the question opens. Review the changes
 before confirming or cancel to leave the current run alone.
 
+## Choose a paper account
+
+Scheduled spot strategies in Run use a shared venue wallet. For grid, basket or
+margin plans, open the validated revision in Strategies and choose
+[Forward paper account](forward-paper.md). For maker quotes, select a venue and pair
+under Run → Spot order books → Record watched pairs and open **Forward quotes**.
+These accounts use separate simulated balances. They require a manual check for each
+observation, including while closing. The Paper risk dashboard reports holdings,
+marks and loss policy by pool. Replay starts a separate simulation.
+
 ## Check a paper market
 
 The Run picker uses the same coverage list as the local paper service.
@@ -125,6 +135,20 @@ This is what the engine does today.
   placing the stop fails, the tick market-exits the owned qty.
 - **Pause new buys** sets `entries_paused`. It stops new entries only.
   Exits, stop repair and `raise_stop` keep running.
+- **Changed strategy file.** When a numbered paper run starts, the workstation
+  keeps a local copy of the checked rules. Removing or replacing its active
+  file holds purchases. Operations → Journal says which rules remain
+  available. The journal records `paper_rules` as
+  `pinned_exits_only` when the verified copy can still supply the candle
+  interval, timed exits and protective raises. If the resting stop also
+  disappears, repair uses the entry record and raises the critical
+  `stop_price_unavailable` alert described above. A later check can raise
+  the restored stop. Restore the original strategy bytes to make
+  the next eligible entry possible. Any pause or freeze still applies.
+  If neither copy matches, automatic strategy exits cannot be verified.
+  An offline check records `unavailable`. An online check without a trusted
+  interval cannot fetch candles. Restore the original file before relying on
+  the strategy to manage exits.
 - **Stop paper run** ends new buys. The default keeps managed exits.
   The run leaves the active list. With a position, its pinned strategy
   continues to check exits, repair its stop and raise it on paper ticks
@@ -135,6 +159,15 @@ This is what the engine does today.
   Starting another revision of the same strategy transfers management to
   that revision. A different strategy cannot take a held position.
   Historical records from earlier builds alone cannot confirm protection.
+  A verified open scheduled position keeps its spent budget, original
+  ceiling, first fill and completed profit targets when you start it again.
+  A lower cap applies immediately. The new revision sets exit rules and
+  intervals. After a partial profit sale, new buys stay off until flat
+  even if you remove the targets. An earlier waiting buy is discarded.
+  If the wallet and journal
+  cannot confirm the open lot, check Operations for `schedule_unknown`,
+  `holding_age_unknown` or `basis_unknown`. Existing protection, ordinary
+  exit signals and manual close remain available.
 - **Close position** (`positions.close`, the pair typed back) runs the
   tick's exit now, under the venue's tick lock, without waiting for a bar.
   It cancels the pair's stop, sells exactly the quantity the strategy owns
@@ -191,6 +224,11 @@ The paper venue's state lives at
 `$KRELLBOT_HOME/run/paper-<venue>.json` and is written via
 `paths.atomic_write`. A crash mid-write leaves the previous file intact
 and never leaves a stray `.tmp` sibling.
+
+Each tick checks the directories for its locks, wallet, observed prices
+and fill model evidence. Missing directories are created as needed.
+Existing directories still require the same locks and durable writes.
+See [ADR 1171](adr/1171-paper-parent-directories.md).
 
 ```
 {
@@ -265,7 +303,7 @@ On Run, an immediately available market status takes precedence over the fleet s
 
 ## Paper exposure by capital pool
 
-Open **Run → Advanced → Paper exposure by capital pool** to compare available
+Open **Run → Advanced → Paper risk dashboard** to compare available
 cash and the cost of open holdings. Refresh pools after a check or settlement.
 A spot venue shares one wallet across runs. USD and USDT on that wallet have
 separate rows. Each prediction run has a separate allocation. Kalshi uses USD
@@ -278,6 +316,27 @@ Unknown holdings stay unknown. A mismatch means recorded cash or holdings
 disagree with ledger evidence. Review the affected pool before relying on it.
 The authenticated local read is `GET /api/v1/paper/exposure`. It reports any
 unavailable source independently. No conversion rate or current price is implied.
+
+## Event family limits
+
+A family includes all contracts under one provider event. Both outcomes and every paper run share its allowance. Link related events explicitly, including events on different venues. This describes exposure without assuming identical settlement rules.
+
+Read `GET /api/v1/paper/family-risk` in the local session. The response contains native families, policy revision, limits and one usage row per limit in request order. To replace the policy, send the current revision and the full list to `PUT /api/v1/paper/family-risk` with the workstation session, loopback origin and CSRF header. For example, an initial policy can limit two related events to one open market across both venues.
+
+```json
+{
+  "revision": 0,
+  "limits": [{
+    "events": ["kalshi:KXTEST-26DEC", "polymarket:12345"],
+    "max_loss": {"USD": "12.50", "pUSD": "10"},
+    "max_markets": 1
+  }]
+}
+```
+
+Use the exact Kalshi event ticker or Polymarket event ID. A single event sets its own limit. Include exactly the currencies of the selected events. Up to 64 groups of 32 events fit within a 64 KiB request. Loss limits are nonnegative fixed-point strings. Open market counts range from 0 to 10,000. All matching groups apply. An empty list clears the policy. A stale revision returns 409. Read the current limits before retrying.
+
+Loss usage includes open cost, fees, losses realized per contract and owner, and worst-case pending purchase cost including fees. Selling or settling releases open cost. Realized losses and fees still consume allowance. An order above a cap is refused or cancelled before a simulated fill. Exits and settlement continue. Unknown units mean identity or settlement evidence is missing. Refresh the affected run with a new observation before relying on that limit.
 
 ## Entry freeze generation
 
@@ -304,3 +363,9 @@ When switching markets, the position chart starts the new read as soon as it dis
 A pause or stop accepted before the next paper purchase commits holds that purchase. Look for a skipped installment marked paused. Its budget remains unspent. The existing protective sale can still run. This applies to both locally armed and signed alert strategies.
 
 Hyperliquid and HollaEx paper positions support the same choice between keeping managed exits and closing with a typed pair. Close uses the public candle source of the selected venue and the strategy's managed quantity. Residual base dust remains in the local wallet.
+
+### Public wallets in the risk dashboard
+
+Hyperliquid spot uses a separate USDC pool. HollaEx spot uses USDT. Its public tier sets the simulated fee, charged in BTC on buys and USDT on sells. The screen explains the fee basis before the public read. The ledger accounts for the BTC charge and any remaining dust when a managed exit sells less than the total wallet balance.
+
+The risk dashboard includes these paper wallets even after removal of a run. A loss limit uses only observations within its configured age. An expired bar with a residual holding makes that value stale and blocks new entries when the loss policy applies. Existing exits continue. Operations shows scheduled checks for the supported public instruments.

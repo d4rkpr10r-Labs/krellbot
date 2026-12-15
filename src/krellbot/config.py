@@ -75,6 +75,7 @@ import copy
 import errno
 import json
 import os
+import stat
 import threading
 import time
 from collections.abc import Iterator
@@ -119,7 +120,7 @@ def _paper_command_transaction(home: Path, *, timeout: float = 5.0) -> Iterator[
 def home_file_lock(home: Path, filename: str, *, timeout: float = 5.0) -> Iterator[bool]:
     """Take a bounded cross-process lock using a stable, application-owned filename."""
     home = Path(home)
-    home.mkdir(parents=True, exist_ok=True)
+    paths.ensure_directory(home)
     fd = os.open(home / filename, os.O_RDWR | os.O_CREAT, 0o600)
     acquired = False
     try:
@@ -372,7 +373,7 @@ def save_config(home: Path, config: Config) -> None:
     with guard as acquired, _save_lock(home):
         if acquired is False:
             raise ConfigConflict("", "", "could not acquire paper entry lock")
-        current = _read_file(path)
+        current, on_disk = _read_file(path)
         numbered = _number_new_arms(home, config, current)
         try:
             payload = _unread_keys(config.loaded.raw if config.loaded is not None else {})
@@ -388,7 +389,13 @@ def save_config(home: Path, config: Config) -> None:
                 exact = False
             if config.retiring is not None or numbered:
                 _transfer_paper_exits(home, payload, config.retiring, numbered)
-            _publish_config(path, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
+            if config.entry_generation is not None:
+                for new in numbered:
+                    if new.mode == "paper" and paper_rules(home, new)[1]:
+                        raise ConfigConflict(new.venue, new.pair, "paper strategy changed before arming")
+            data = _encode_config(payload)
+            if changed or numbered or data != on_disk or not _private_paper_config(path, config, data):
+                _publish_config(path, data)
         except BaseException:
             for record in numbered:
                 record.arm_id = NEW_ARM_ID  # the numbers stay used: a gap, never a repeat
@@ -407,6 +414,34 @@ def _still_held(home: Path, record: ArmedPack) -> bool:
     identity = OwnershipIdentity(pack_id=record.pack_id, venue=record.venue, pair=record.pair, mode="paper")
     held = project_ownership(home, identity)
     return held.ambiguous or held.attributable_qty > 0
+
+
+def paper_rules(home: Path, record: ArmedPack) -> tuple[bytes, str | None]:
+    """Return the exact bytes checked. A fallback can only manage existing holdings."""
+    import hashlib
+
+    source = Path(record.pack_path)
+    directory = home / "run" / "managed-exits"
+    try:
+        data = source.read_bytes()
+    except OSError:
+        data = b""
+    # An unnumbered pre-snapshot arm used the file itself. Its managed copy,
+    # if detached later, is digest-bound like any other managed account.
+    if record.arm_id is None and source.parent != directory:
+        return data, None
+    digest = record.pack_sha256
+    if data and hashlib.sha256(data).hexdigest() == digest:
+        return data, None
+    if len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+        try:
+            pinned = (directory / (digest + ".json")).read_bytes()
+        except OSError:
+            pass
+        else:
+            if hashlib.sha256(pinned).hexdigest() == digest:
+                return pinned, "pinned_exits_only"
+    return b"", "unavailable"
 
 
 def _pin_pack(home: Path, record: ArmedPack) -> Path | None:
@@ -632,15 +667,46 @@ def _save_lock(home: Path) -> Iterator[None]:
         _SAVE_THREAD_LOCK.release()
 
 
-def _read_file(path: Path) -> dict | None:
-    """The file as it is now: {} without one, None when it cannot be read as a config."""
+def _read_file(path: Path) -> tuple[dict | None, bytes | None]:
+    """The locked file and its exact bytes. Missing is {}, unreadable is None."""
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        data = path.read_bytes()
+        raw = json.loads(data.decode("utf-8"))
     except FileNotFoundError:
-        return {}
+        return {}, None
     except (OSError, UnicodeDecodeError, json.JSONDecodeError):
-        return None
-    return raw if isinstance(raw, dict) else None
+        return None, None
+    return (raw, data) if isinstance(raw, dict) else (None, None)
+
+
+def _encode_config(payload: dict) -> bytes:
+    return (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8")
+
+
+def _private_paper_config(path: Path, config: Config, data: bytes) -> bool:
+    """Under the save lock, keep only a private file of fully recognized paper records."""
+    if config.loaded is None or config.live_first_armed or config.unread or not config.armed:
+        return False
+    if len(config.loaded.keys) != len(config.armed):
+        return False
+    records = []
+    for arm in config.armed:
+        if arm.mode != "paper" or arm.stored is None:
+            return False
+        records.append(arm.stored.read_as)
+    # Saving normally preserves unknown fields and coerced values. Only the
+    # typed records themselves must reproduce these bytes to avoid replacement.
+    if _encode_config({"armed": records, "live_first_armed": False}) != data:
+        return False
+    try:
+        info = path.lstat()
+    except OSError:
+        return False
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        return False
+    if os.name == "nt":
+        return not info.st_file_attributes & (stat.FILE_ATTRIBUTE_READONLY | stat.FILE_ATTRIBUTE_REPARSE_POINT)
+    return stat.S_IMODE(info.st_mode) == 0o600 and info.st_uid == os.geteuid()
 
 
 def _record_key(a: ArmedPack) -> tuple[str, str]:

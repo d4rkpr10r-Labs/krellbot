@@ -1,6 +1,8 @@
 import { useRef, useState } from "react";
 import { getCsrf } from "../../session";
 import { BasketSummary, type Basket } from "./BasketSummary";
+import { MarginSummary, isMargin, type Margin } from "./MarginSummary";
+import { ForwardAccount } from "./ForwardAccount";
 import "./GridReplay.signal.css";
 
 type Order = { side: "buy" | "sell"; price: string; qty: string };
@@ -8,13 +10,14 @@ type Level = {
   level: number; buy: string; sell: string; held: string; stop: string | null;
   realized: string; unrealized: string; resting: Order | null; pending_exit: string | null;
 };
-type Kind = "grid" | "basket";
+export type Kind = "grid" | "basket" | "margin";
+const titles = { grid: "Grid", basket: "Basket", margin: "Margin" };
 type Fill = Order & { bar: number; level?: number; symbol?: string; reason: string; fee: string; cash: string };
-type Result = {
+export type Result = {
   version: number; mode: string; model: { id: string; size: string; assumptions: string };
   cash: string; fills: Fill[];
   sha256: { pack: string; recording: string; decisions: string; cash: string };
-} & ({levels: Level[]} | Basket);
+} & ({levels: Level[]} | Basket | Margin);
 const pageSize = 25;
 const domains = { pack: "Pack", recording: "Recording", decisions: "Ordered decisions", cash: "Cash ledger" } as const;
 const button = "kbot-strategy-editor__action";
@@ -26,7 +29,7 @@ function order(row: Order) {
 
 function Results({ result }: { result: Result }) {
   const [start, setStart] = useState(0);
-  const kind = "weights" in result ? "basket" : "grid";
+  const kind = "funding" in result ? "margin" : "weights" in result ? "basket" : "grid";
   const end = Math.min(result.fills.length, start + pageSize);
   function download() {
     const url = URL.createObjectURL(new Blob([JSON.stringify(result)], {type:"application/json"}));
@@ -36,10 +39,10 @@ function Results({ result }: { result: Result }) {
     link.click();
     URL.revokeObjectURL(url);
   }
-  return <section aria-label={kind === "grid" ? "Grid results" : "Basket results"}>
+  return <section aria-label={titles[kind] + " results"}>
     <p role="status">{result.fills.length} simulated fills{"levels" in result && " · Remaining cash " + result.cash}</p>
     <p>{result.model.assumptions}</p>
-    {"weights" in result ? <BasketSummary result={result} /> : <>
+    {"funding" in result ? <MarginSummary result={result} /> : "weights" in result ? <BasketSummary result={result} /> : <>
     <p>{result.model.id === "grid_cross" ? "Bar crossings · Available size unknown" : "Recorded book · Queue position unknown"}</p>
     <h4>Levels</h4>
     <p>Unrealized results use the last close before exit fees.</p>
@@ -56,7 +59,7 @@ function Results({ result }: { result: Result }) {
       <h4>Fills {start+1}–{end} of {result.fills.length}</h4>
       <ol start={start+1}>
         {result.fills.slice(start,end).map((fill,i) => <li key={i}>
-          Bar {fill.bar} · {fill.symbol ?? "Level " + fill.level} · {order(fill)} · {fill.reason.replaceAll("_", " ")} · Fee {fill.fee} · Cash {fill.cash}
+          Bar {fill.bar} · {kind === "margin" ? "Isolated" : fill.symbol ?? "Level " + fill.level} · {order(fill)} · {fill.reason.replaceAll("_", " ")} · Fee {fill.fee} · Cash {fill.cash}
         </li>)}
       </ol>
       {result.fills.length > pageSize && <>
@@ -68,12 +71,12 @@ function Results({ result }: { result: Result }) {
       <dl>{(Object.keys(domains) as Array<keyof typeof domains>).map(key =>
         <div key={key}><dt>{domains[key]}</dt><dd><code>{result.sha256[key]}</code></dd></div>)}</dl>
     </details>
-    <button type="button" className={button} onClick={download}>Download {kind} result</button>
+    {result.mode === "paper_replay" && <button type="button" className={button} onClick={download}>Download {kind} result</button>}
   </section>;
 }
 
-export function GridReplay({revision, kind = "grid"}: {revision: string; kind?: Kind}) {
-  const label = kind === "basket" ? "Basket replay" : "Grid replay";
+export function GridReplay({revision, kind = "grid",pack}: {revision: string; kind?: Kind; pack?:Record<string,unknown>}) {
+  const label = titles[kind] + " replay";
   const [raw, setRaw] = useState("");
   const [result, setResult] = useState<Result | null>(null);
   const [busy, setBusy] = useState(false);
@@ -109,6 +112,7 @@ export function GridReplay({revision, kind = "grid"}: {revision: string; kind?: 
       if (!response.ok) {
         setError(response.status === 413 ? "Use krellbot " + kind + " for large recordings."
           : response.status === 409 ? "Save and validate this " + kind + " again."
+          : kind === "margin" ? "Replay unavailable. Check the contract, paired mark candles and rate calendar."
           : "Replay unavailable. Check the recording format, market, timeframe and timestamps.");
         return;
       }
@@ -117,7 +121,7 @@ export function GridReplay({revision, kind = "grid"}: {revision: string; kind?: 
       const data:Result = answer?.result;
       if (answer?.revision_id !== revision || data?.version !== 1 || data.mode !== "paper_replay" ||
           data.sha256?.pack !== revision || !Array.isArray(data.fills) ||
-          (kind === "grid"
+          (kind === "margin" ? !("funding" in data) || !isMargin(data) : kind === "grid"
             ? !("levels" in data) || !Array.isArray(data.levels) || !["grid_cross", "depth_constrained"].includes(data.model?.id)
             : !("weights" in data) || !Array.isArray(data.weights) || !Array.isArray(data.decisions) ||
               data.model?.id !== "next_open" || typeof data.within_tolerance !== "boolean") ||
@@ -132,9 +136,12 @@ export function GridReplay({revision, kind = "grid"}: {revision: string; kind?: 
       if (token === operation.current) setBusy(false);
     }
   }
-  return <section className="kbot-grid-replay" aria-label={label}>
+  return <div className="kbot-grid-replay">
+    <ForwardAccount key={revision} pack={pack} revision={revision} kind={kind} render={data=><Results result={data}/>} />
+    <section className="kbot-grid-replay" aria-label={label}>
     <h4>{label}</h4>
     <p>Choose a local recording up to 1 MiB or paste JSON. This simulation starts with the recording’s cash. It cannot place orders on a paper account.</p>
+    {kind === "margin" && <p>Include public contract terms, mark candles and the complete rate calendar. Verify the source yourself. Executable size is unknown.</p>}
     <label>Recording file<input type="file" accept=".json,application/json" onChange={event=>{
       const file=event.target.files?.[0];
       event.target.value="";
@@ -146,5 +153,6 @@ export function GridReplay({revision, kind = "grid"}: {revision: string; kind?: 
     </button>
     {error && <p role="alert">{error}</p>}
     {result && <Results result={result}/>}
-  </section>;
+    </section>
+  </div>;
 }

@@ -30,9 +30,10 @@ import jsonschema
 from . import indicators as ind
 from . import parameters as sweep
 from .event_contract import check_event
-from .formats import EVENT_ARM_REFUSAL, PLAN_ARM_REFUSAL, UNKNOWN_REFUSAL, pack_format
+from .formats import EVENT_ARM_REFUSAL, JOINT_ARM_REFUSAL, PLAN_ARM_REFUSAL, UNKNOWN_REFUSAL, pack_format
+from .joint import check_joint
 from .modes import check_mode_contract
-from .spot_plan import check_execution
+from .spot_plan import check_basket_allocation, check_execution
 
 _MAX_DEPTH = 3
 _MAX_LOOKBACK = 600
@@ -74,6 +75,8 @@ def check(pack: Any, *, expand_parameters: bool = True) -> list[dict]:
         return []
     if kind == "event_contract":
         return [{"field": "asset_class", "message": EVENT_ARM_REFUSAL}]
+    if kind == "joint":
+        return [{"field": "asset_class", "message": JOINT_ARM_REFUSAL}]
     if kind == "spot_plan":
         return [{"field": "execution", "message": PLAN_ARM_REFUSAL}]
     if kind == "unknown" and "schema_version" in pack:
@@ -459,6 +462,8 @@ def check_document(pack: object) -> list[dict]:
     kind = pack_format(pack)
     if kind == "event_contract":
         return check_event(pack)
+    if kind == "joint":
+        return check_joint(pack)
     if kind != "spot_plan":
         return check(pack)
 
@@ -466,7 +471,10 @@ def check_document(pack: object) -> list[dict]:
     # never persisted, hashed or sent to the evaluator.
     base = {**pack, "schema_version": 1}
     base.pop("execution", None)
-    return check_execution(pack) + check(base)
+    errors = check_execution(pack) + check(base)
+    if not errors and "basket" in pack["execution"]:
+        return check_basket_allocation(pack)
+    return errors
 
 
 def lint_pack(path) -> list[dict]:

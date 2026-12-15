@@ -849,7 +849,7 @@ class PaperVenue:
 
     def _persist(self) -> None:
         path = _state_path(self._home, self.venue)
-        path.parent.mkdir(parents=True, exist_ok=True)
+        kb_paths.ensure_directory(path.parent)
         body = json.dumps(self._state, sort_keys=True, default=_decimal_default)
         kb_paths.atomic_write(path, body.encode("utf-8"))
         self._cursor_migration_pending = False
