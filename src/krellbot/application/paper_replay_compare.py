@@ -1224,6 +1224,32 @@ def _explain_settings(protections, descriptions):
                 descriptions[code] = f"{text} Configured {settings}."
 
 
+def _journal_refusals(ticks, armed, supplements, uncertain, protections) -> dict:
+    """Paper signal gates only. Never manufacture a replay row, fill price or comparable index."""
+    report = {"version": "1", "events": [], "rules": {}, "unknown": 0}
+    for index, (stamp, records) in enumerate(sorted(ticks.items())):
+        if stamp in uncertain:
+            report["unknown"] += 1
+            continue
+        paper = _paper_bar(records, armed, stamp, {}, {})
+        if paper.unreadable is not None:
+            report["unknown"] += 1
+            continue
+        # The journal alone cannot establish a reconciliation hold.
+        paper.detail = {**paper.detail, "reconcile_blocked": supplements.get(stamp, {}).get("reconcile_blocked")}
+        collect(
+            report,
+            index=index,
+            stamp=stamp,
+            paper=paper,
+            replay=None,
+            entry_gate=_entry_gate,
+            exit_gate=_exit_gate,
+        )
+    _explain_settings(protections, report["rules"])
+    return report
+
+
 def project_replay_compare(
     home: Path,
     *,
@@ -1324,6 +1350,8 @@ def project_replay_compare(
     elif body["research_run"] is None:
         body["notes"].append(NOTE_NO_RESEARCH_RUN)
     if chosen is None:
+        if page is not None:
+            body["journal_refusals"] = _journal_refusals(ticks, armed, supplements, uncertain, protections)
         return _unavailable(body, CODE_NO_COVERING_DATASET)
 
     candles, start = _replay_range(chosen, window, tf_ms)

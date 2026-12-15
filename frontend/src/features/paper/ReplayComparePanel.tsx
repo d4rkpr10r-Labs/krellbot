@@ -4,7 +4,7 @@ import { useSnapshot } from "../markets/useSnapshot";
 import { conditionSentence, explainPack } from "../strategies/explainPack";
 import { DecisionMarkers, type DecisionMarker } from "./DecisionMarkers";
 import { RerunDecision, type ReplayReference } from "./RerunDecision";
-import { RefusalInspector, type Refusals } from "./RefusalInspector";
+import { JournalRefusals, RefusalInspector, type Refusals } from "./RefusalInspector";
 import { ScheduledDecisions, type Schedule } from "./ScheduledDecisions";
 import { SynchronizedModes, type HistoricalBar } from "./SynchronizedModes";
 import "./ReplayComparePanel.signal.css";
@@ -37,6 +37,7 @@ type Answer = {
   venue: string; pair: string; pack_id: string;
   unavailable?: { message: string; code?: string };
   scheduled?: Schedule;
+  journal_refusals?: Refusals & { version: string; unknown: number };
   window: { from_bar_ms: number; to_bar_ms: number };
   replay: ReplayReference;
   research_run: { run_id: string; same_dataset: boolean } | null;
@@ -142,7 +143,11 @@ function Window({ market, request, open, prefix }: {
     return <ScheduledDecisions report={data.scheduled} expected={request.identity} start={request.start}
       open={(start, identity) => open({start,identity})} />;
   }
-  if (data.status === "unavailable") return <p role="status">Unavailable · {data.unavailable?.message ?? "Unknown reason"}</p>;
+  if (data.status === "unavailable") return <>
+    <p role="status">Unavailable · {data.unavailable?.message ?? "Unknown reason"}</p>
+    {!link && !request.identity && data.unavailable?.code === "no_covering_dataset" && data.journal_refusals &&
+      <JournalRefusals data={data.journal_refusals} />}
+  </>;
   const info = data.comparison;
   if (data.status !== "compared" || info?.version !== "1" || !info.attribution?.coverage ||
       !info.page || !info.rules || !Array.isArray(data.bars) || !data.bars.length ||
