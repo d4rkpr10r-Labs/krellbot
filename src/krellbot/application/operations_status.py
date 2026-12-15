@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from krellbot import journal
 from krellbot.application import alerts, markets, paper, prediction_runs, venue_capabilities
+from krellbot.application.manual_status import manual_status
 from krellbot.data.scheduled_venues import PUBLIC_CANDLE_HOSTS
 from krellbot.domain.event_contract import strategy_owner
 from krellbot.pack.venue_registry import PUBLIC_MARKETS
@@ -145,6 +146,7 @@ def snapshot(home, *, now_ms, scheduler):
     result = {
         "schema_version": 1,
         "as_of_ms": now_ms,
+        "manual": manual_status(home, now_ms),
         "schedule": {
             "enabled": enabled,
             "installed": (scheduler or {}).get("installed"),
