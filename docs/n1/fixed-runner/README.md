@@ -12,6 +12,7 @@ estimate for the browser and parallel workers. The performance gates
 remain those in Appendix E.
 
 - [ ] Name one idle Ubuntu 24.04 LTS x86-64 host by its exact `hostname`.
+  Export `JOE_NAMED_HOST` with that exact name before both runs.
   Reserve at least four dedicated CPU cores, 16 GiB RAM and 20 GiB free
   local scratch. Keep power mode and resource limits fixed.
 - [ ] Provide a private local account without credentials, a reviewed

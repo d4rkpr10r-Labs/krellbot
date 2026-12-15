@@ -22,6 +22,8 @@ CHOICES = {
     903: "903-pr-template",
 }
 DELEGATED = {
+    1000: "D-06 private book trial B, offline until designation",
+    1015: "D-10 private book trial B, offline until designation",
     1154: "F-01b instruction review on the corrected #933 base",
     1075: "B for R-04a and R-11a, comparing the shared writer’s generation under the paper freeze lock",
     1119: "One Linux host for F-02, P-02, P-04, X-07 and the separate private book trial",

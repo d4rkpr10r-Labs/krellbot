@@ -7,6 +7,10 @@ if [[ $# != 1 ]]; then
     printf 'Usage: bash run-bench.sh NEW_PRIVATE_DIRECTORY\n' >&2
     exit 2
 fi
+if [[ $(uname -s) != Linux || -z ${JOE_NAMED_HOST:-} || $(hostname) != "$JOE_NAMED_HOST" ]]; then
+    echo 'Run on the Linux host designated by Joe. Check JOE_NAMED_HOST.' >&2
+    exit 2
+fi
 packet=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd -P)
 (cd -- "$packet" && sha256sum --check SHA256SUMS)
 if [[ -L "$1" ]]; then
