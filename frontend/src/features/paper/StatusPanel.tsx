@@ -57,7 +57,6 @@ import {
 import type { PlainTime, TimeOptions } from "../../components/format/timeFormat";
 import type { PaperPositionAge } from "./client";
 // M32.5: the fee Krellbot assumes on the picked venue, from the engine's venue matrix.
-import { formatVenueName } from "../../components/format/marketName";
 import {
   subscribeVenueCapabilityMatrix,
   venueCapabilityMatrixRead,
