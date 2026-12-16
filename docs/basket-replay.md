@@ -4,6 +4,21 @@ For a continuing wallet, choose [Forward paper account](forward-paper.md#basket-
 validated revision. Supply one aligned candle per asset on each step. A missing leg leaves the
 wallet unchanged.
 
+## Check the allocation
+
+For a complete draft, choose **Strategies → Paper plan examples → Basket**.
+If assembling a document manually, use the reserved `"id": "mode-rebalance"`
+and a nonempty public `origin` identifying the source. The account cap must
+cover the entire non-cash target. For example, 50% BTC and 30% ETH need an
+account cap of at least 80%.
+
+Validation checks market identity before requesting a recording. A target
+must identify each asset once, with an optional cash target in the one quote
+currency. Kraken XBTUSD and XXBTZUSD represent the same BTC holding. Do not
+use both as separate assets. Spell an ambiguous pair with a dash, such as
+SHIB-USD. Execution needs exactly 100% at 60-digit execution precision, including cash. Only the
+original v1 teaching mode allows a rounding tolerance in its metadata.
+
 ## Replay a recording
 
 Use `krellbot basket basket.json prices.json` to simulate an allocation in
