@@ -9,6 +9,32 @@ into both studies. No automation counts as a participant.
 | C-09 | 3, one each for spot, Kalshi and Polymarket | [Comprehension](comprehension.md) |
 | C-11 | 6, matched A/B cases against Freqtrade, Homerun and Bot for Kalshi | [Competitive trial](competitive-trial.md) |
 
+## Rehearse the display before each study
+
+Use invented answers and a disposable study directory. Have a second
+operator inspect the participant display from the participant's seat.
+Run this check on the actual terminal, display and sharing setup.
+
+1. Keep the moderator terminal on a private display. Show only the paper
+   app and the current public task card on the participant display.
+   Disable mirroring, notifications, recording and shared clipboard history.
+   Never share the desktop, collector terminal or its scrollback.
+2. Open the private key sheet and enter a distinctive synthetic grade.
+   Reveal the next task. Inspect the participant view, including its
+   window switcher and accessible history. Neither the key nor the prior
+   response, grade, session code or private prompt should be accessible.
+3. Repeat with an interruption during grading. Confirm that no session
+   was saved and the next public task starts without prior material.
+   Hidden input and an alternate terminal screen are additional safeguards.
+   They cannot protect an exposed moderator window.
+4. Run reports privately. Never run `--sheet` on a shared terminal.
+   Inspect only the aggregate report for handoff. Remove the disposable
+   inputs and outputs before collecting real observations.
+
+If private material is visible, stop before collecting responses and
+correct the display setup. A synthetic check cannot attest to consent,
+native evidence or a participant result.
+
 ## Prepare before recruiting
 
 Run these commands from the checkout with Python 3.10 or newer. Use a
