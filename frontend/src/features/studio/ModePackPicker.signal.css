@@ -1,74 +1,68 @@
+/* KRELL-SIGNAL-20261010. Keep the graph in view while choosing a mode. */
 .kbot-mode-pack-picker {
-  margin: var(--space-stack, 12px) 0;
-  max-width: 36rem;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-2) var(--space-4);
+  flex-wrap: wrap;
+  min-width: 0;
+  padding: var(--space-4) var(--space-5);
+  background: var(--panel-bg-translucent);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
 }
 
 .kbot-mode-pack-picker__eyebrow {
   margin: 0;
-  font-size: 0.75rem;
-  letter-spacing: 0.04em;
-  text-transform: uppercase;
-  color: var(--text-secondary, #abc4d8);
+  font-size: var(--font-size-lg);
+  color: var(--text);
 }
 
-.kbot-mode-pack-picker__hint {
-  margin: 0.35rem 0 0.75rem;
-  font-size: 0.875rem;
-  color: var(--text-secondary, #abc4d8);
+.kbot-mode-pack-picker__hint,
+.kbot-mode-pack-picker__struggle-text {
+  margin: var(--space-1) 0 0;
+  font-size: var(--font-size-sm);
+  color: var(--muted);
+  line-height: 1.5;
 }
 
 .kbot-mode-pack-picker__list {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem;
+  gap: var(--space-2);
   margin: 0;
   padding: 0;
   list-style: none;
 }
 
-.kbot-mode-pack-picker__button {
-  appearance: none;
-  border: 1px solid var(--panel-border, #22465d);
-  background: var(--panel-bg, #14222e);
-  color: var(--text-primary, #e9f0f5);
-  padding: 0.4rem 0.75rem;
-  font: inherit;
-  cursor: pointer;
-}
-
-.kbot-mode-pack-picker__button:hover,
-.kbot-mode-pack-picker__button:focus-visible {
-  border-color: var(--focus-ring, #a8d8d1);
-  outline: 2px solid var(--focus-ring, #a8d8d1);
-  outline-offset: 1px;
-}
-
 .kbot-mode-pack-picker__struggles {
-  margin-top: 0.9rem;
+  flex-basis: 100%;
+  border-top: 1px solid var(--line);
+}
+
+.kbot-mode-pack-picker summary {
+  cursor: pointer;
+  font-size: var(--font-size-sm);
+  min-height: var(--control-height);
+  padding-block: var(--space-3);
+  box-sizing: border-box;
+  color: var(--accent);
+  font-weight: var(--font-weight-label);
+}
+
+.kbot-mode-pack-picker summary:hover {
+  color: var(--text);
 }
 
 .kbot-mode-pack-picker__struggle-list {
   display: grid;
-  gap: 0.5rem;
-  margin: 0;
-}
-
-.kbot-mode-pack-picker__struggle-item {
-  display: grid;
-  gap: 0.15rem;
-  min-width: 0;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 21rem), 1fr));
+  gap: var(--space-4);
+  margin: var(--space-4) 0 0;
 }
 
 .kbot-mode-pack-picker__struggle-title {
-  font-size: 0.8125rem;
-  font-weight: 600;
-  color: var(--text-primary, #e9f0f5);
-}
-
-.kbot-mode-pack-picker__struggle-text {
-  margin: 0;
-  font-size: 0.8125rem;
-  line-height: 1.45;
-  color: var(--text-secondary, #abc4d8);
-  overflow-wrap: anywhere;
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-label);
+  color: var(--text);
 }

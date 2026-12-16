@@ -194,14 +194,17 @@ export function NothingChecksRunNote({ health, className, linkClassName, onFollo
 }
 
 export function PaperHealthDetails({ health }: { health: PaperHealth | null }): JSX.Element {
-  const needsScheduler = health?.armed && (!health.scheduler_installed || !health.scheduler_enabled || health.scheduler_error);
+  const needsScheduler = nothingChecksRun(health) || (health?.armed && health.scheduler_error);
   const failureCode = feedFailureCode(health);
-  return <div data-testid="paper-run-health" role="status">
+  return <div className="kbot-paper-health" data-testid="paper-run-health" role="status">
     <p>{paperHealthSentence(health)}</p>
-    <NothingChecksRunNote health={health} />
+    <NothingChecksRunNote health={health} className="kbot-paper-health__caution" />
     {failureCode ? <FeedRecoveryStep code={failureCode} /> : null}
-    {health?.last_check ? <p>Last check: {new Date(health.last_check * 1000).toLocaleString()}</p> : null}
-    {health?.last_success ? <p>Last successful check: {new Date(health.last_success * 1000).toLocaleString()}</p> : null}
-    {needsScheduler ? <p>Automatic checks need attention. <a href={automaticChecksHref(health)}>Review automatic checks</a></p> : null}
+    {health?.last_check ? <p className="kbot-paper-health__time">Last check: {new Date(health.last_check * 1000).toLocaleString()}</p> : null}
+    {health?.last_success ? <p className="kbot-paper-health__time">Last successful check: {new Date(health.last_success * 1000).toLocaleString()}</p> : null}
+    {needsScheduler ? <p className="kbot-paper-health__time">
+      {health?.scheduler_error ? "Automatic checks need attention. " : null}
+      <a href={automaticChecksHref(health)}>Review automatic checks</a>
+    </p> : null}
   </div>;
 }
