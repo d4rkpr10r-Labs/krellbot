@@ -24,9 +24,30 @@ export type OwnedRevisionBytes = {
   bytes: string;
 };
 
+/**
+ * One armed run of a strategy and the saved revision it runs, from
+ * `GET /api/v1/strategies/running-revision`.
+ */
+export type RunningRevision = {
+  venue: string;
+  pair: string;
+  /** "paper" or "live", as the armed record stores it. */
+  mode: string;
+  /** The saved revision whose exact bytes the run uses; `null` when it isn't one. */
+  revision_id: string | null;
+  /** Why `revision_id` is `null` ("not a saved revision"); `null` otherwise. */
+  reason: string | null;
+};
+
 export type LibraryClient = {
   listOwned(): Promise<OwnedDraftSummary[]>;
   getJson(revisionId: string): Promise<OwnedRevisionBytes>;
+  /**
+   * The armed runs of the strategy whose pack id is `packId`, each with the
+   * saved revision it runs. Reads only. A client without it offers no
+   * comparison with what runs.
+   */
+  listRunning?(packId: string): Promise<RunningRevision[]>;
 };
 
 type RawOwnedSummary = {
@@ -88,6 +109,55 @@ async function getJson<T>(url: string, failure: string): Promise<T> {
   return (await response.json()) as T;
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function nonEmptyString(raw: unknown): string | null {
+  return typeof raw === "string" && raw !== "" ? raw : null;
+}
+
+/**
+ * The running revision of the record armed on `venue` and `pair`, or `null`
+ * when nothing of strategy `packId` is armed there any more (disarmed, or
+ * armed with another strategy, since the armed list was read).
+ */
+async function readRunningRevision(
+  venue: string,
+  pair: string,
+  packId: string,
+): Promise<RunningRevision | null> {
+  const query = new URLSearchParams({ venue, pair }).toString();
+  const response = await fetch(`/api/v1/strategies/running-revision?${query}`, {
+    method: "GET",
+    credentials: "include",
+    headers: { "X-Krellbot-CSRF": getCsrf() },
+  });
+  if (response.status === 404) {
+    return null;
+  }
+  if (!response.ok) {
+    throw new Error(`running revision read failed: ${response.status}`);
+  }
+  const body: unknown = await response.json();
+  if (
+    !isRecord(body) ||
+    body.pack_id !== packId ||
+    body.venue !== venue ||
+    body.pair !== pair ||
+    typeof body.mode !== "string"
+  ) {
+    return null;
+  }
+  return {
+    venue,
+    pair,
+    mode: body.mode,
+    revision_id: nonEmptyString(body.revision_id),
+    reason: nonEmptyString(body.reason),
+  };
+}
+
 export function createLibraryClient(): LibraryClient {
   return {
     async listOwned(): Promise<OwnedDraftSummary[]> {
@@ -120,6 +190,23 @@ export function createLibraryClient(): LibraryClient {
         state: asDraftState(body.state),
         bytes: JSON.stringify(pack),
       };
+    },
+    async listRunning(packId: string): Promise<RunningRevision[]> {
+      // The armed list keeps its closed shape; the revision each record runs
+      // has its own read.
+      const armed = await getJson<{ records?: unknown }>("/api/v1/paper/armed", "armed list failed");
+      const records = Array.isArray(armed.records) ? armed.records : [];
+      const mine = records.filter(
+        (record): record is { venue: string; pair: string } =>
+          isRecord(record) &&
+          record.pack_id === packId &&
+          typeof record.venue === "string" &&
+          typeof record.pair === "string",
+      );
+      const runs = await Promise.all(
+        mine.map((record) => readRunningRevision(record.venue, record.pair, packId)),
+      );
+      return runs.filter((run): run is RunningRevision => run !== null);
     },
   };
 }

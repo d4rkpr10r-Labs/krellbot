@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import hashlib
 import hmac
 import ipaddress
 import json
@@ -104,6 +103,7 @@ from krellbot.application.research_portfolio import portfolio_request_refusal
 from krellbot.application.research_sweep import sweep_request_refusal
 from krellbot.application.research_walk_forward import walk_forward_request_refusal
 from krellbot.application.strategy import (
+    NOT_A_SAVED_REVISION,
     DraftNotRunnable,
     RevisionNotFound,
     StrategyDraftService,
@@ -184,6 +184,9 @@ class _AppState:
     krell_ledger: object = None  # agent.confirm.ConfirmLedger
     krell_loop_factory: object = None  # Callable[[], agent.krell_loop.KrellLoop]
     krell_lock: object = None  # threading.Lock
+    # True while one strategy-file review or commit of this app is in the
+    # default thread pool (M31.4). Read and set only on the event loop.
+    bundle_import_running: bool = False
 
 
 def _app_now(s: _AppState) -> int:
@@ -1344,34 +1347,20 @@ def _fleet_detail_href(*, venue: str, pair: str) -> str:
     return "/?" + urlencode({"view": "workstation", "venue": venue, "pair": pair})
 
 
-_HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
-
-
 def _fleet_revision_id(home: Path, record: kb_config.ArmedPack) -> str | None:
     """The saved library revision an armed record runs, by exact content.
 
-    A revision's id is the sha256 of its stored bytes, and the armed
-    record keeps the sha256 of the file it armed. They are equal only when
-    the run armed exactly that revision's bytes, however it was armed. The
-    tick reads ``record.pack_path`` again each time without checking that
-    digest, so the file there must still hash to it too. Any other pack (a
-    different file armed by path, or an armed file that is missing,
-    unreadable or changed since) is ``None``. The id is one the library
-    already lists, so the row discloses nothing new.
+    ``StrategyDraftService.running_revision_id`` decides: the record's
+    hash must name a stored revision whose bytes still hash to it, and the
+    armed file must still hold those bytes. Any other pack (a different
+    file armed by path, or an armed file that is missing, unreadable or
+    changed since, or either file not a regular file of at most
+    ``MAX_REVISION_BYTES``) is ``None``. The id is one the library already
+    lists, so the row discloses nothing new. It reads files: the route
+    builds the fleet view off the event loop.
     """
 
-    sha = record.pack_sha256
-    if not isinstance(sha, str) or _HEX_SHA256.fullmatch(sha) is None:
-        return None
-    try:
-        armed_now = hashlib.sha256(Path(record.pack_path).read_bytes()).hexdigest()
-        if armed_now != sha:
-            return None
-        path = StrategyDraftService(home=home).revision_path(sha)
-        stored = hashlib.sha256(path.read_bytes()).hexdigest()
-    except (RevisionNotFound, OSError):
-        return None
-    return sha if stored == sha else None
+    return StrategyDraftService(home=home).running_revision_id(record.pack_path, record.pack_sha256)
 
 
 def _fleet_row_for_record(record: kb_config.ArmedPack, tick_index: dict, *, home: Path) -> dict:
@@ -5638,6 +5627,8 @@ def create_app(
         rows by ``(venue, pair)`` so multi-pair fleets never collapse to
         ``armed[0]``. ``armed_count`` is the unfiltered armed total.
         Cash, quantity, stop, cap, and pack path never appear on the wire.
+        The view is built in a worker thread, so its file reads never hold
+        the event loop.
         """
 
         s = _state(request.app)
@@ -5645,7 +5636,9 @@ def create_app(
         if denied is not None:
             return denied
 
-        body = _fleet_armed_view(
+        # Off the event loop: the view reads config.json, the whole journal and each armed pack.
+        body = await asyncio.to_thread(
+            _fleet_armed_view,
             s.home,
             venue=request.query_params.get("venue"),
             pair=request.query_params.get("pair"),
@@ -7391,6 +7384,236 @@ def create_app(
         rows = _draft_service(s).list_owned_summaries()
         body = {"schema_version": SCHEMA_VERSION, "drafts": rows}
         return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/v1/strategies/running-revision")
+    async def running_revision(request: Request) -> Response:
+        """The saved revision the armed record on ``venue`` and ``pair`` runs.
+
+        Same session/loopback gate as the other draft reads (``_gate_get``),
+        no CSRF. ``venue`` and ``pair`` are required, each once (400
+        ``invalid_request``); no record armed on exactly that venue and pair
+        is 404 ``not_armed``. The answer is ``{schema_version, venue, pair,
+        mode, pack_id, revision_id, reason}``: ``revision_id`` is the library
+        revision whose exact bytes the record runs
+        (``StrategyDraftService.running_revision_id``), or ``null`` with
+        ``reason`` ``"not a saved revision"``. The strategy comparison diffs a
+        draft against it. ``GET /api/v1/paper/armed`` keeps its closed row
+        shape; this route never names the pack path, its hash, cash, cap or
+        stop. A damaged ``config.json`` is 500 ``armed_records_unreadable``
+        with a fixed message. Read-only for paper and live records alike: it
+        changes no arm, config, journal, draft or order, and creates nothing
+        in the home. Every file it reads (``config.json``, the armed file, the
+        stored revision) is read in a worker thread, so a slow disk never
+        holds the event loop.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        def refused(status_code: int, code: str, message: str) -> Response:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "code": code, "message": message},
+                status_code=status_code,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        def unreadable() -> Response:
+            return refused(500, "armed_records_unreadable", "Krellbot could not read the armed records.")
+
+        venues = request.query_params.getlist("venue")
+        pairs = request.query_params.getlist("pair")
+        if len(venues) > 1 or len(pairs) > 1:
+            # Never pick one of two names: answer only for the record named.
+            return refused(400, "invalid_request", "send venue and pair once")
+        venue = (venues[0] if venues else "").strip()
+        pair = (pairs[0] if pairs else "").strip()
+        if not venue or not pair:
+            return refused(400, "invalid_request", "send venue and pair")
+        try:
+            config = await asyncio.to_thread(kb_config.load_config, s.home)
+        except (OSError, ValueError, ArithmeticError, RecursionError):
+            # A damaged config.json: unreadable or not UTF-8, a number that is
+            # not one (decimal.InvalidOperation, OverflowError), an integer too
+            # long to convert, or nesting too deep to read.
+            return unreadable()
+        record = kb_config.find_armed(config, venue, pair)
+        if record is None:
+            return refused(404, "not_armed", f"not armed: {venue} {pair}")
+        try:
+            # Reads and hashes the armed file and the stored revision (bounded, regular files only).
+            revision_id = await asyncio.to_thread(
+                _draft_service(s).running_revision_id, record.pack_path, record.pack_sha256
+            )
+        except ValueError:
+            # A pack path no file can have (an embedded NUL, a lone surrogate).
+            revision_id = None
+        body = {
+            "schema_version": SCHEMA_VERSION,
+            "venue": record.venue,
+            "pair": record.pair,
+            "mode": record.mode,
+            "pack_id": record.pack_id,
+            "revision_id": revision_id,
+            "reason": None if revision_id is not None else NOT_A_SAVED_REVISION,
+        }
+        try:
+            return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
+        except ValueError:
+            # A stored field no UTF-8 answer can carry (a lone surrogate).
+            return unreadable()
+
+    # ---- strategy bundles (M31.4) ----------------------------------------
+    #
+    # Export is a read behind ``_gate_get``. The dry run and the commit sit
+    # behind ``_gate_state_change`` and read a bounded raw body: the bundle
+    # file's own bytes, untrusted. Only the commit writes, and only new
+    # drafts through the draft store (``application.strategy_bundle``).
+    # After the gate and the body bound, ``_run_bundle_import`` admits one
+    # dry run or commit of this app to the default thread pool at a time.
+
+    def _bundle_refusal(refused) -> Response:
+        return JSONResponse(refused.to_dict(), status_code=refused.status, headers={"Cache-Control": "no-store"})
+
+    async def _run_bundle_import(s: _AppState, work: Callable[..., dict], *args, **kwargs) -> dict:
+        """Run one strategy-file dry run or commit in the default thread pool, or refuse it at once.
+
+        Every ``asyncio.to_thread`` route shares that pool (``positions.close``
+        among them), so admission is decided here, on the event loop, before
+        anything is handed to it: while this app has a dry run or commit
+        there, another raises ``BundleRefused("import_in_progress")`` (409)
+        and takes no worker. The engine's own lock still orders imports, and
+        no request of this app waits for it in a worker.
+
+        The place is given back when the job's thread is done, whether it
+        answered or raised. A request cancelled while its job runs does not
+        give it back early: the job is shielded and keeps its place until its
+        thread is done, so no second job waits in the pool behind it. Another
+        app on the same home in this process has its own place; its job
+        waits for the engine's lock in a worker of its own loop's pool.
+        """
+
+        from krellbot.application import strategy_bundle as bundle_app
+
+        if s.bundle_import_running:
+            raise bundle_app.BundleRefused("import_in_progress")
+        job = asyncio.ensure_future(asyncio.to_thread(work, *args, **kwargs))
+        s.bundle_import_running = True
+
+        def give_back(_job: asyncio.Future) -> None:
+            s.bundle_import_running = False
+
+        job.add_done_callback(give_back)
+        return await asyncio.shield(job)
+
+    def _bundle_failed(code: str, message: str) -> Response:
+        # Never the exception text (CodeQL: information exposure).
+        body = {"schema_version": SCHEMA_VERSION, "ok": False, "code": code, "message": message}
+        return JSONResponse(body, status_code=500, headers={"Cache-Control": "no-store"})
+
+    async def _bounded_bundle_body(request: Request, limit: int) -> bytes | None:
+        """The request body, or ``None`` once it is longer than ``limit`` bytes."""
+
+        declared = request.headers.get("content-length", "")
+        if declared.isascii() and declared.isdigit():
+            digits = declared.lstrip("0")
+            # Counted before int(): a length of thousands of digits is too large, never a crash.
+            if len(digits) > len(str(limit)) or int(digits or "0") > limit:
+                return None
+        body = bytearray()
+        async for chunk in request.stream():
+            if len(body) + len(chunk) > limit:
+                return None
+            body.extend(chunk)
+        return bytes(body)
+
+    @app.get("/api/v1/strategies/bundles/{strategy_id}")
+    async def export_strategy_bundle(request: Request, strategy_id: str) -> Response:
+        """Download one owned strategy as a bundle file (schema ``"1"``); read-only."""
+
+        from krellbot.application import strategy_bundle as bundle_app
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        safe_id = bundle_app.safe_strategy_id(strategy_id)
+        if safe_id is None:
+            return _bundle_refusal(bundle_app.BundleRefused("invalid_strategy_id"))
+        try:
+            body = await asyncio.to_thread(bundle_app.export_bundle, s.home, safe_id, jobs=s.jobs)
+        except bundle_app.BundleRefused as refused:
+            return _bundle_refusal(refused)
+        except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
+            return _bundle_failed("bundle_unavailable", "Krellbot could not build this strategy file.")
+        return Response(
+            content=body,
+            media_type="application/json",
+            headers={
+                "Cache-Control": "no-store",
+                "Content-Disposition": f'attachment; filename="{bundle_app.export_filename(safe_id)}"',
+            },
+        )
+
+    @app.post("/api/v1/strategies/bundles/dry-run")
+    async def dry_run_strategy_bundle(request: Request) -> Response:
+        """Report what importing the posted bundle would do; writes nothing.
+
+        While this app runs another dry run or commit, 409
+        ``import_in_progress`` at once (``_run_bundle_import``).
+        """
+
+        from krellbot.application import strategy_bundle as bundle_app
+
+        s = _state(request.app)
+        denied = _gate_state_change(request, s)
+        if denied is not None:
+            return denied
+        body = await _bounded_bundle_body(request, bundle_app.MAX_BUNDLE_BYTES)
+        if body is None:
+            return _bundle_refusal(bundle_app.BundleRefused("bundle_too_large"))
+        try:
+            report = await _run_bundle_import(s, bundle_app.dry_run, s.home, body)
+        except bundle_app.BundleRefused as refused:
+            return _bundle_refusal(refused)
+        except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
+            return _bundle_failed("bundle_unavailable", "Krellbot could not read this strategy file.")
+        return JSONResponse(report, status_code=200, headers={"Cache-Control": "no-store"})
+
+    @app.post("/api/v1/strategies/bundles/commit")
+    async def commit_strategy_bundle(request: Request) -> Response:
+        """Create the reviewed plan's new drafts from the posted bundle, and nothing else.
+
+        The ``X-Krellbot-Import-Plan`` header must carry the ``plan_sha256``
+        the dry run of these same bytes returned, and the plan must still
+        hold (409 ``confirmation_required`` / ``plan_changed`` otherwise).
+        While this app runs another dry run or commit, 409
+        ``import_in_progress`` at once and nothing is written.
+        A commit that stops part way is 500 ``bundle_import_incomplete``,
+        answered from the disk just after the step that failed: the drafts it
+        saved, those already here, the revisions with no file in the drafts
+        folder, and those whose file is not a complete draft or that could not
+        be checked because the folder could not be read.
+        """
+
+        from krellbot.application import strategy_bundle as bundle_app
+
+        s = _state(request.app)
+        denied = _gate_state_change(request, s)
+        if denied is not None:
+            return denied
+        body = await _bounded_bundle_body(request, bundle_app.MAX_BUNDLE_BYTES)
+        if body is None:
+            return _bundle_refusal(bundle_app.BundleRefused("bundle_too_large"))
+        plan = request.headers.get(bundle_app.PLAN_HEADER, "")
+        try:
+            result = await _run_bundle_import(s, bundle_app.commit, s.home, body, plan_sha256=plan)
+        except bundle_app.BundleRefused as refused:
+            return _bundle_refusal(refused)
+        except Exception:  # noqa: BLE001 — the commit reports its own writes; this is before any.
+            return _bundle_failed("bundle_unavailable", "Krellbot could not import this strategy file.")
+        return JSONResponse(result, status_code=200 if result["ok"] else 500, headers={"Cache-Control": "no-store"})
 
     # ---- research result download (lane E) ------------------------------
 

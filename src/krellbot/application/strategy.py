@@ -44,6 +44,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import sys
 import unicodedata
 from collections.abc import Callable
@@ -64,7 +65,66 @@ STATE_ARCHIVED = "archived"
 
 _RUNNABLE_STATES = frozenset({STATE_VALIDATED, STATE_DEPLOYED})
 
+# Why an armed record names no saved revision (``running_revision_id`` is None).
+NOT_A_SAVED_REVISION = "not a saved revision"
+
+# The largest armed pack or stored revision ``running_revision_id`` reads.
+# Neither the pack loader nor the draft routes cap a pack's size, so this is
+# the bound the agent already reads an armed record's ``pack_path`` with
+# (``krellbot.agent.core.MAX_PACK_BYTES``, 1 MiB; this module cannot import
+# it, because the agent imports this one). A saved revision is a small JSON
+# document (every bundled pack is under 1 KiB), so no real pack nears it.
+MAX_REVISION_BYTES = 1024 * 1024
+
+_HEX_SHA256 = re.compile(r"[0-9a-f]{64}")
+
 _IS_WINDOWS = sys.platform == "win32"
+
+
+def _read_regular_file(path: str | Path, max_bytes: int) -> bytes | None:
+    """The bytes of ``path`` when it is a regular file of at most ``max_bytes``, else ``None``.
+
+    Never waits on a named pipe, a device, a socket or a directory, and never
+    reads one: the path is checked before it is opened, opened without
+    blocking where the platform allows it, and checked again on the open
+    descriptor, which is the one read. At most one byte more than
+    ``max_bytes`` is ever read, and a file that turns out larger is ``None``.
+    Symlinks are followed. An ``OSError``, closing the file included, is
+    ``None``; a path no file can have (an embedded NUL, an unencodable
+    character) raises ``ValueError``.
+    """
+
+    try:
+        info = os.stat(path)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > max_bytes:
+            return None
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    except OSError:
+        return None
+    close_failed = False
+    try:
+        opened = os.fstat(fd)
+        if not stat.S_ISREG(opened.st_mode) or opened.st_size > max_bytes:
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while total <= max_bytes:
+            chunk = os.read(fd, max_bytes + 1 - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    except OSError:
+        return None
+    finally:
+        try:
+            os.close(fd)
+        except OSError:
+            # A file system can report an error on close (a network flush): like any other OSError.
+            close_failed = True
+    if close_failed or total > max_bytes:
+        return None
+    return b"".join(chunks)
 
 
 def _as_runnable(value: object) -> bool:
@@ -514,6 +574,43 @@ class StrategyDraftService:
         """Return the on-disk canonical bytes of ``revision_id``."""
 
         return self.revision_path(revision_id).read_bytes()
+
+    def running_revision_id(self, pack_path: str | Path, pack_sha256: object) -> str | None:
+        """The saved revision an armed record runs, by exact content, or ``None``.
+
+        ``pack_path`` and ``pack_sha256`` are the armed record's. A revision's
+        id is the sha256 of its stored bytes, and the armed record keeps the
+        sha256 of the file it armed, so they are equal only when the run armed
+        exactly that revision's bytes, however it was armed. The tick reads
+        ``pack_path`` again each time without checking that digest, so the
+        file there must still hash to it too. Any other pack (a different
+        file armed by path, an armed file that is missing, unreadable or
+        changed since, or a draft store that cannot be read) is ``None``:
+        :data:`NOT_A_SAVED_REVISION`. So is either file when it is not a
+        regular file of at most :data:`MAX_REVISION_BYTES`: a named pipe, a
+        device or a directory is never read or waited on, and a larger file is
+        never read whole or hashed. ``pack_path`` is read as ``Path(pack_path)``,
+        as the tick and the agent read it, so a trailing ``/`` or ``/.`` names
+        the same file. A hash that is not a lowercase sha256 is never looked
+        up, and neither file is read. A path no file can have raises
+        ``ValueError``. Reads only; nothing is created or rewritten. The reads
+        block on the disk, so an ``async`` caller runs this off its event loop.
+        """
+
+        if not isinstance(pack_sha256, str) or _HEX_SHA256.fullmatch(pack_sha256) is None:
+            return None
+        armed_now = _read_regular_file(Path(pack_path), MAX_REVISION_BYTES)
+        if armed_now is None or hashlib.sha256(armed_now).hexdigest() != pack_sha256:
+            return None
+        try:
+            stored_path = self.revision_path(pack_sha256)
+        except OSError:
+            # RevisionNotFound is a FileNotFoundError; a draft store that cannot be listed is an OSError.
+            return None
+        stored = _read_regular_file(stored_path, MAX_REVISION_BYTES)
+        if stored is None or hashlib.sha256(stored).hexdigest() != pack_sha256:
+            return None
+        return pack_sha256
 
     def list_owned_summaries(self) -> list[dict]:
         """Return one read-only summary per owned revision, newest first.
