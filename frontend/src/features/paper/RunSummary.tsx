@@ -5,6 +5,7 @@ import type { PredictionPack } from "../markets/PredictionPack";
 import { conditionSentence, explainPack } from "../strategies/explainPack";
 import type { OwnedRevisionBytes } from "../strategies/libraryClient";
 import { paperCoverage } from "./marketAvailability";
+import { forwardSummary } from "./ForwardSummary";
 import { scheduledSummary } from "./scheduledSummary";
 import "./RunSummary.css";
 
@@ -57,7 +58,7 @@ export function spotSummary(bytes: string, market?: Market): Summary {
       return scheduledSummary(pack.execution, marketLabel, words(rules.entry), words(rules.exit),
         rules.allocation.text, stop, source, pack.risk?.protections) ?? unavailable;
     }
-    return unavailable;
+    return forwardSummary(pack, marketLabel, words(rules.entry), words(rules.exit)) ?? unavailable;
   }
   return {
     market: labels && rules.timeframe.supported ? labels + " · " + rules.timeframe.text : "Unknown",

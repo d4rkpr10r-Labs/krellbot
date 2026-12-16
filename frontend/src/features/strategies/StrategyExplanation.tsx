@@ -11,7 +11,7 @@ import {
   type ExplainResult,
   type OperatorFiringNote,
 } from "./explainPack";
-import { SpotSummary } from "../paper/RunSummary";
+import { SpotSummary, spotSummary } from "../paper/RunSummary";
 import { StrategyExplanationCsvExport } from "./StrategyExplanationCsvExport";
 import "./StrategyExplanation.signal.css";
 
@@ -101,10 +101,12 @@ function TriggerKindList({
  * apart from the entry and exit sentences, which stay as they are.
  */
 function FiringBlock({
+  plan,
   notes,
   entry,
   exit,
 }: {
+  plan: boolean;
   notes: OperatorFiringNote[];
   entry: ConditionExplanation;
   exit: ConditionExplanation;
@@ -137,7 +139,8 @@ function FiringBlock({
         className="kbot-feature__strategy-explanation-detail"
         data-testid="strategy-explanation-format-limits"
       >
-        {FORMAT_LIMITS_NOTE} {CLOSED_BARS_NOTE}
+        {plan ? "The entry and exit conditions use closed bars. The saved execution plan determines when orders can fill."
+          : <>{FORMAT_LIMITS_NOTE} {CLOSED_BARS_NOTE}</>}
       </p>
     </div>
   );
@@ -155,11 +158,19 @@ export function StrategyExplanation({
   bytes,
   revisionId,
 }: StrategyExplanationProps): JSX.Element {
-  const explanation = useMemo<ExplainResult>(
+  const rules = useMemo<ExplainResult>(
     () => explainPack(bytes, revisionId),
     [bytes, revisionId],
   );
 
+  const pack = rules.parsed ? JSON.parse(bytes) : null;
+  const plan = pack?.schema_version === 1.1;
+  const review = plan ? spotSummary(bytes) : null;
+  const explanation = review ? {
+    ...rules,
+    allocation: { text: review.size, supported: review.size !== "Unknown" },
+    stop: { text: review.loss, supported: review.loss !== "Unknown", semantics: [] },
+  } : rules;
   const savedLabel =
     explanation.savedStatus === "saved"
       ? `Saved revision ${explanation.revisionId}`
@@ -265,6 +276,7 @@ export function StrategyExplanation({
           </ul>
 
           <FiringBlock
+            plan={plan}
             notes={explanation.firing ?? []}
             entry={explanation.entry}
             exit={explanation.exit}
@@ -290,7 +302,7 @@ export function StrategyExplanation({
             ))}
           </ul>
 
-          {explanation.markets.map((market, index) => market.venue && market.pair ? (
+          {(!plan || pack.execution?.budget_schedule) && explanation.markets.map((market, index) => market.venue && market.pair ? (
             <SpotContract key={index} venue={market.venue} pair={market.pair} timeframe={explanation.timeframe.interval ?? ""} />
           ) : null)}
 
