@@ -100,4 +100,27 @@ it("refuses a full-balance commission on a basket before submitting",()=>{
   enter("Trading fee (bps)","10000");submit();
   expect(post).not.toHaveBeenCalled();
   expect(screen.getByRole("alert").textContent).toContain("9999");
+  enter("Trading fee (bps)","9999");submit();
+  expect(JSON.parse(post.mock.calls[0][1].body).observation.fee_bps).toBe(9999);
+});
+
+it("refuses 10000 bps for margin and submits the exact upper bound",()=>{
+  const post=setup({margin:{product:"linear_perpetual"}});
+  enter("SUIUSD candles",bars);enter("Mark candles",bars);
+  enter("Quote currency","USD");enter("Contract lot","0.01");enter("Maximum leverage","10");
+  enter("Maintenance (bps)","300");enter("Liquidation fee (bps)","10");
+  enter("Bars between rates","1");enter("Rate history","0,0.001\n3600000,-0.002");
+  const confirmation=screen.getByLabelText("I checked the public contract terms and rates") as HTMLInputElement;
+  enter("Trading fee (bps)","10000");
+  fireEvent.click(confirmation);submit();
+  expect(post).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert").textContent).toContain("9999");
+  enter("Trading fee (bps)","9999");
+  expect(confirmation.checked).toBe(false);
+  submit();
+  expect(post).not.toHaveBeenCalled();
+  expect(screen.getByRole("alert").textContent).toContain("Check the public contract terms");
+  fireEvent.click(confirmation);submit();
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(JSON.parse(post.mock.calls[0][1].body).observation.fee_bps).toBe(9999);
 });
