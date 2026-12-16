@@ -142,6 +142,19 @@ only the last closed close); otherwise it is the latest closed close. A
 stop fill lands at `min(stop, open) * (1 - sell_slip)` before any signal
 fill on the same bar. Strategy evaluation still acts on closed bars only.
 
+### Reading a paper tick
+
+The forward paper ledger shows **Bar close v1**, the pack timeframe and
+the pricing assumptions on newly recorded ticks. The model describes a
+pricing rule even when no order filled. **Executable size unknown** means
+bars cannot tell you whether the simulated quantity was available at that
+price. The monthly model evidence is stored separately under
+`$KRELLBOT_HOME/paper-fill-models/`. The original journal and daily-loss
+cash-flow keys stay unchanged. Missing or mismatched declarations show
+an unknown model, including on older ticks.
+Compare the [backtest fill rules](backtest.md#fill-rules) before comparing
+the two sets of fills.
+
 ## State file
 
 The paper venue's state lives at
@@ -218,7 +231,7 @@ above the current stop — the engine never lowers a stop.
 
 ## Paper exposure by capital pool
 
-Open **Run → Advanced → Paper exposure by capital pool** to compare available
+Open **Run → Advanced → Paper risk dashboard** to compare available
 cash and the cost of open holdings. Refresh pools after a check or settlement.
 A spot venue shares one wallet across runs. USD and USDT on that wallet have
 separate rows. Each prediction run has a separate allocation. Kalshi uses USD
@@ -231,6 +244,27 @@ Unknown holdings stay unknown. A mismatch means recorded cash or holdings
 disagree with ledger evidence. Review the affected pool before relying on it.
 The authenticated local read is `GET /api/v1/paper/exposure`. It reports any
 unavailable source independently. No conversion rate or current price is implied.
+
+## Event family limits
+
+A family includes all contracts under one provider event. Both outcomes and every paper run share its allowance. Link related events explicitly, including events on different venues. This describes exposure without assuming identical settlement rules.
+
+Read `GET /api/v1/paper/family-risk` in the local session. The response contains native families, policy revision, limits and one usage row per limit in request order. To replace the policy, send the current revision and the full list to `PUT /api/v1/paper/family-risk` with the workstation session, loopback origin and CSRF header. For example, an initial policy can limit two related events to one open market across both venues.
+
+```json
+{
+  "revision": 0,
+  "limits": [{
+    "events": ["kalshi:KXTEST-26DEC", "polymarket:12345"],
+    "max_loss": {"USD": "12.50", "pUSD": "10"},
+    "max_markets": 1
+  }]
+}
+```
+
+Use the exact Kalshi event ticker or Polymarket event ID. A single event sets its own limit. Include exactly the currencies of the selected events. Up to 64 groups of 32 events fit within a 64 KiB request. Loss limits are nonnegative fixed-point strings. Open market counts range from 0 to 10,000. All matching groups apply. An empty list clears the policy. A stale revision returns 409. Read the current limits before retrying.
+
+Loss usage includes open cost, fees, losses realized per contract and owner, and worst-case pending purchase cost including fees. Selling or settling releases open cost. Realized losses and fees still consume allowance. An order above a cap is refused or cancelled before a simulated fill. Exits and settlement continue. Unknown units mean identity or settlement evidence is missing. Refresh the affected run with a new observation before relying on that limit.
 
 ## Entry freeze generation
 
@@ -249,6 +283,8 @@ The scheduler still visits armed packs. It discards a signal if the generation
 changed before the local paper purchase, even when the freeze was released
 during that tick. Protective stops, exits, manual close, reconciliation,
 prediction settlement and isolated research continue.
+
+When switching markets, the position chart starts the new read as soon as it displays the market’s loading state. Old responses cannot replace the new chart. A delayed read leaves the market visible with a loading message.
 
 ### Reading the current pause state
 

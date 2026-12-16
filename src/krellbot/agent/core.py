@@ -827,7 +827,7 @@ _KEY_RULE_KEYWORDS = frozenset({"$schema", "$id", "$defs", "additionalProperties
 # Plain-words notes for defs whose meaning the keywords alone do not carry.
 # A tuple def must have one: it is the only place its items' order is said.
 _PACK_DEF_NOTES: dict[str, str] = {
-    "leaf": "A comparison [left, op, right]; left and right are a price field, a number or an indicator name.",
+    "leaf": "[left, op, right] compares fields, numbers or indicators.",
 }
 # Defs given one compact, permissive form instead of being inlined: recursive
 # ones, and ones whose inlined form would not fit the listing's byte budget.
@@ -835,9 +835,15 @@ _PACK_COMPACT_DEFS: dict[str, str] = {
     "all_any": (
         'A group: {"all": [conditions]} or {"any": [conditions]}, exactly one key; groups nest at most two levels.'
     ),
+    "protections": (
+        "Use version=1 and one or more rule objects. Values are integers. Each rule requires lock_bars 1..1000. "
+        "Except cooldown, each needs trades 1..100 plus its field. "
+        "stoploss_guard stops 1..trades, drawdown_lock max_drawdown_bps 1..10000, "
+        "low_profit_lock min_profit_bps -10000..10000."
+    ),
     "parameter": 'Sweep: {"path": "risk.stop.pct", "type": "number", "values": [2, 3]}',
 }
-_PACK_NOTE = "Shaped like the example in the tool description."
+_PACK_NOTE = "Follow the example pack."
 # Said once at the root when every object in the source is closed.
 _CLOSED_NOTE = "Every object takes only the keys shown."
 
@@ -1054,26 +1060,22 @@ DRAFT_PACK_SCHEMA: dict = _draft_pack_schema()
 # One complete pack the validator passes (``tests/test_krell_draft_tool_format.py``).
 DRAFT_EXAMPLE_PACK: dict = {
     "schema_version": 1,
-    "id": "ema-cross-momentum",
+    "id": "trend",
     "version": "1.0.0",
-    "label": "EMA cross with momentum",
+    "label": "Trend",
     "author": "krell",
     "timeframe": "1h",
-    "indicators": {
-        "fast": {"fn": "ema", "src": "close", "len": 12},
-        "slow": {"fn": "sma", "src": "close", "len": 50},
-        "mom": {"fn": "roc", "src": "close", "len": 10},
-    },
-    "entry": {"all": [["fast", "crosses_above", "slow"], ["mom", ">", 0]]},
-    "exit": {"any": [["fast", "crosses_below", "slow"], ["close", "<", "slow"]]},
+    "indicators": {"avg": {"fn": "ema", "src": "close", "len": 12}},
+    "entry": ["close", "crosses_above", "avg"],
+    "exit": ["close", "crosses_below", "avg"],
     "risk": {"max_account_pct": 20, "stop": {"type": "pct", "pct": 4}},
     "markets": [{"venue": "kraken", "pair": "BTCUSD"}],
 }
 
 DRAFT_DESCRIPTION = (
-    "Save and validate a strategy draft. Supply parent_revision_id to edit it. The result includes runnable "
-    "and errors. A draft never trades. id: your own short slug, or leave it out and one is made from the "
-    "label. Example pack: " + json.dumps(DRAFT_EXAMPLE_PACK)
+    "Save and validate a draft. Returns runnable and errors. A draft never trades. "
+    "id: your own short slug, or leave it out and one is made from the label. Example pack: "
+    + json.dumps(DRAFT_EXAMPLE_PACK, separators=(",", ":"))
 )
 
 
