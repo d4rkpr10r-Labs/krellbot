@@ -22,10 +22,10 @@ While a venue's hold stands:
   sells an order the person placed. The tick journals why (``restore_hold``,
   and an ``intent_refused`` code that Operations raises as an alert);
 * an intent the restored outbox left unresolved is reconciled by the live
-  tick from the venue's own record (``run._resolve_obligations``; no live
-  tick runs while the restore's kill switch is engaged, nor until a live
-  grant is typed after the restore), never sent again, and holds its arm
-  until it is settled. A buy that record says
+  tick from the venue's own record (``run._resolve_obligations``, only while
+  live ticks run on the venue: never while the restore's kill switch is
+  engaged, nor while a live arm there has no live grant), never sent again,
+  and holds its arm until it is settled. A buy that record says
   filled is settled only once a stop rests on its pair, and the hold places
   no stop: until the person protects or sells what it bought at the venue,
   nothing from Krellbot does, and the tick says so (``CODE_UNPROTECTED``).
@@ -282,13 +282,16 @@ def _remaining(order: Any) -> Decimal:
     return left if left > 0 else Decimal(0)
 
 
-# The tick asks the venue and settles only while live ticks run on it (``live_gate.check_live_tick``): never while
-# the restore's kill switch is engaged, and never until a live grant is typed after the restore, because one from
-# the saved home never counts. The person can read these texts before then, so they say when.
+# The tick asks the venue and settles only while live ticks run on it (``live_gate.check_live_tick``): the kill
+# switch released, ``KRELLBOT_ENABLE_LIVE`` set, a build that runs live ticks, and a live grant in force for every
+# live arm on the venue, because one refused arm stops the venue's whole tick. The restore's fence removes any grant
+# before a live tick can run, unless the restore can neither record its progress nor remove the grant
+# (``live_gate.engage_restore_fence``). The person can read these texts before then, so they say when, and name the
+# grant only as something live ticks need.
 _UNKNOWN_OUTCOME_MESSAGE = (
     "An order in the restored records has an unknown outcome. Krellbot never sends it again. When the kill switch "
-    "is released and a live grant for this market has been typed since the restore, each live tick asks the "
-    "exchange for that order's own record, and the comparison runs again once the exchange answers."
+    "is released and live ticks run on this exchange again (they need a live grant for this market), each live "
+    "tick asks the exchange for that order's own record, and the comparison runs again once the exchange answers."
 )
 
 
@@ -314,15 +317,16 @@ def _settling_message(buys: int, bought: str, *, named: bool) -> str:
     """The buys filled and a stop rests on the pair: the tick settles them, then compares."""
     if buys == 1:
         rest = (
-            "A stop rests on this market now, so when the kill switch is released and a live grant for this market "
-            "has been typed since the restore, the next live tick settles the buy from the exchange's record. "
-            "Krellbot never sends it again, and the comparison runs again once it is settled."
+            "A stop rests on this market now, so when the kill switch is released and live ticks run on this "
+            "exchange again (they need a live grant for this market), the next live tick settles the buy from the "
+            "exchange's record. Krellbot never sends it again, and the comparison runs again once it is settled."
         )
     else:
         rest = (
-            "A stop rests on this market now, so when the kill switch is released and a live grant for this market "
-            "has been typed since the restore, the next live tick settles the buys from the exchange's records. "
-            "Krellbot never sends them again, and the comparison runs again once they are settled."
+            "A stop rests on this market now, so when the kill switch is released and live ticks run on this "
+            "exchange again (they need a live grant for this market), the next live tick settles the buys from the "
+            "exchange's records. Krellbot never sends them again, and the comparison runs again once they are "
+            "settled."
         )
     return f"{_bought_message(buys, bought, named=named)} {rest}"
 

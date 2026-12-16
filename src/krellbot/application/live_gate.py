@@ -824,13 +824,20 @@ def _parse_restore_hold(raw: bytes) -> RestoreHold | None:
 def restore_hold(home: Path, venue: str) -> RestoreHold | None:
     """``venue``'s restore hold; ``None`` when there is none.
 
-    Never raises. A file that cannot be read, or that does not name
-    ``venue``, is an unreadable hold: it holds every live arm on the venue.
+    Never raises. Only a hold file that is not there means there is none. A
+    run folder that cannot be resolved, whatever the error, and a file that
+    cannot be read, or that does not name ``venue``, are an unreadable hold:
+    it holds every live arm on the venue.
     """
     if type(venue) is not str or not venue:
         return None  # no hold is ever written for such a name
     try:
-        raw = restore_hold_path(home, venue).read_bytes()
+        path = restore_hold_path(home, venue)
+    except OSError:
+        # Even "not found": resolving does not need the folder to be there, so whether a hold stands is not known.
+        return _unreadable_hold(venue)
+    try:
+        raw = path.read_bytes()
     except FileNotFoundError:
         return None
     except OSError:
@@ -867,8 +874,8 @@ def restore_holds(home: Path) -> list[RestoreHold]:
             except OSError:
                 parsed = None
             venue = parsed.venue if parsed is not None else None
-            # By name alone: only ``restore_hold`` resolves the folder, and it reads an error there as it
-            # reads one opening the file.
+            # By name alone: only ``restore_hold`` resolves the folder, and it reads any error there as an
+            # unreadable hold.
             if venue is None or _restore_hold_file_name(venue) != name:
                 continue
         hold = restore_hold(home, venue)

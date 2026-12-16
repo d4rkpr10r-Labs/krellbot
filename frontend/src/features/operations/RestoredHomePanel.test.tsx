@@ -158,8 +158,9 @@ describe("RestoredHomePanel", () => {
     );
     const restored = within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-restored");
     expect(restored.textContent).toContain(
-      "2 orders with an unknown outcome. Krellbot never sends them again. When the kill switch is released and a " +
-        "live grant for this market has been typed since the restore, each live tick asks Kraken about them.",
+      "2 orders with an unknown outcome. Krellbot never sends them again. When the kill switch is released and " +
+        "live ticks run on this exchange again (they need a live grant for this market), each live tick asks " +
+        "Kraken about them.",
     );
     const venue = within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-venue");
     expect(venue.textContent).toContain("This run's stops were not read.");
@@ -172,8 +173,9 @@ describe("RestoredHomePanel", () => {
   it("says a restored buy the exchange has not answered for waits for its answer", async () => {
     const unanswered =
       "An order in the restored records has an unknown outcome. Krellbot never sends it again. When the kill " +
-      "switch is released and a live grant for this market has been typed since the restore, each live tick asks " +
-      "the exchange for that order's own record, and the comparison runs again once the exchange answers.";
+      "switch is released and live ticks run on this exchange again (they need a live grant for this market), " +
+      "each live tick asks the exchange for that order's own record, and the comparison runs again once the " +
+      "exchange answers.";
     const waiting = held({
       message: HELD_MESSAGE,
       arms: [
@@ -193,8 +195,46 @@ describe("RestoredHomePanel", () => {
     expect(within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-message").textContent).toBe(unanswered);
     const restored = within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-restored");
     expect(restored.textContent).toContain(
-      "1 order with an unknown outcome. Krellbot never sends it again. When the kill switch is released and a live " +
-        "grant for this market has been typed since the restore, each live tick asks Kraken about it.",
+      "1 order with an unknown outcome. Krellbot never sends it again. When the kill switch is released and live " +
+        "ticks run on this exchange again (they need a live grant for this market), each live tick asks Kraken " +
+        "about it.",
+    );
+    expect(within(block).queryByRole("button", { name: /Confirm/ })).toBeNull();
+    expect(fake.confirmRestoredHome).not.toHaveBeenCalled();
+  });
+
+  it("says nothing of live ticks for an order with an unknown outcome in a build that runs none", async () => {
+    // The engine's words for the paper-only build, which is what ships: no live grant can be typed there.
+    const paperOnly = held({
+      message:
+        "v0.9.7 is a paper-only release: live order send is disabled regardless of environment, stored keys, or " +
+        "authorization. This is temporary; an owner-approved code change can re-enable live trading.",
+      account: {
+        available: false,
+        label: "Kraken account",
+        message: "Krellbot does not read the Kraken account in this build.",
+        balances: [],
+      },
+      arms: [
+        arm({
+          agrees: false,
+          message: "Krellbot does not read the exchange for this run in this build.",
+          restored: { position: "0", stop_qty: "0", unknown_orders: 1 },
+          venue: { position: null, stops: null, other_orders: null },
+        }),
+      ],
+      can_confirm: false,
+    });
+    const fake = client([{ venues: [paperOnly] }]);
+    render(<RestoredHomePanel client={fake} />);
+    const block = await screen.findByTestId("ops-restored-home-venue-kraken");
+
+    const restored = within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-restored");
+    expect(restored.textContent).toContain("1 order with an unknown outcome. Krellbot never sends it again.");
+    expect(restored.textContent).not.toContain("live tick");
+    expect(restored.textContent).not.toContain("grant");
+    expect(within(block).getByTestId("ops-restored-home-arm-kraken-SUIUSD-venue").textContent).toContain(
+      "Not read.",
     );
     expect(within(block).queryByRole("button", { name: /Confirm/ })).toBeNull();
     expect(fake.confirmRestoredHome).not.toHaveBeenCalled();

@@ -27,6 +27,8 @@ const READ_FAILED = "The comparison could not be read again, so what is shown ma
 const CONFIRM_UNANSWERED =
   "Krellbot did not answer, so the confirmation may not have been saved. The comparison is read again below.";
 const CANNOT_READ = "cannot be read";
+/** A run's message from a build that runs no live tick (`run/restored_home.py`; its acceptance test pins it). */
+const NOT_READ_IN_THIS_BUILD = "Krellbot does not read the exchange for this run in this build.";
 
 export type RestoredHomePanelProps = {
   client: RestoredHomeClient;
@@ -65,13 +67,17 @@ function restoredLines(arm: RestoredHomeArm, venueLabel: string): string[] {
   } else if (unknown === 0) {
     lines.push("No order with an unknown outcome.");
   } else {
-    // Only a live tick asks the exchange, and none runs while the kill switch is engaged or until a live grant is
-    // typed after the restore: say when, as the run's own message does, because this is read before then too.
     const them = plural(unknown, "it", "them");
+    const line =
+      `${unknown} ${plural(unknown, "order", "orders")} with an unknown outcome. ` +
+      `Krellbot never sends ${them} again.`;
+    // Only a live tick asks the exchange. Say when, as the run's own message does, because this is read before then
+    // too, and name the grant only as something live ticks need. A build that runs no live tick never asks.
     lines.push(
-      `${unknown} ${plural(unknown, "order", "orders")} with an unknown outcome. Krellbot never sends ${them} ` +
-        "again. When the kill switch is released and a live grant for this market has been typed since the " +
-        `restore, each live tick asks ${venueLabel} about ${them}.`,
+      arm.message === NOT_READ_IN_THIS_BUILD
+        ? line
+        : `${line} When the kill switch is released and live ticks run on this exchange again (they need a live ` +
+            `grant for this market), each live tick asks ${venueLabel} about ${them}.`,
     );
   }
   return lines;

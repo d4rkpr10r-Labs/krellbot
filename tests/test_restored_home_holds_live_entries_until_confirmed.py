@@ -51,7 +51,7 @@ from fakes.live_grant import write_grant
 
 import krellbot
 from krellbot import journal as kb_journal
-from krellbot import run
+from krellbot import release_policy, run
 from krellbot.api.app import CSRF_HEADER, SESSION_COOKIE
 from krellbot.application import alerts as alerts_app
 from krellbot.application import live_gate
@@ -1129,19 +1129,22 @@ def test_a_run_folder_that_resolves_to_a_file_system_root_still_names_its_restor
         assert path.name.startswith("restore-hold-")
 
 
-def test_a_run_folder_that_cannot_be_resolved_reads_each_restore_hold_as_held(home, monkeypatch):
+@pytest.mark.parametrize("error", [OSError, FileNotFoundError], ids=["an error", "not found"])
+def test_a_run_folder_that_cannot_be_resolved_reads_each_restore_hold_as_held(error, home, monkeypatch):
     venues = (KRAKEN, "Kraken Pro")  # one hold named for its venue, one for the venue's digest
     for venue in venues:
         live_gate.write_restore_hold(home, live_gate.RestoreHold(venue=venue, engaged_at=SAVED_AT, journal=()))
 
     def unresolvable(path, *args, **kwargs):
-        raise OSError("the run folder could not be resolved")
+        raise error("the run folder could not be resolved")
 
-    # As on a network home the file system cannot resolve right now; only the holds are touched inside this block.
+    # As on a network home the file system cannot resolve right now, or a relative home whose working folder is
+    # gone, which says "not found" although the hold is there. Only the holds are touched inside this block.
     with monkeypatch.context() as failing:
         failing.setattr(os.path, "realpath", unresolvable)
         listed = live_gate.restore_holds(home)
         one_by_one = [live_gate.restore_hold(home, venue) for venue in venues]
+        sends = [live_gate.check_live_send(home, venue=venue, pair=KRAKEN_PAIR).code for venue in venues]
         with pytest.raises(OSError):  # a hold is written only into the folder as resolved
             live_gate.write_restore_hold(home, live_gate.RestoreHold(venue=KRAKEN, engaged_at=NOW, journal=()))
         live_gate.clear_restore_holds(home)
@@ -1151,7 +1154,24 @@ def test_a_run_folder_that_cannot_be_resolved_reads_each_restore_hold_as_held(ho
 
     assert listed == [unreadable(venue) for venue in sorted(venues)], "held, never left out"
     assert one_by_one == [unreadable(venue) for venue in venues]
+    assert sends == [live_gate.CODE_RESTORE_UNCONFIRMED] * len(venues), "nothing is sent while a hold may stand"
     assert not list((home / "run").glob("restore-hold-*")), "every hold is removed, readable or not"
+
+
+def test_a_home_with_no_run_folder_has_no_restore_hold(tmp_path, monkeypatch):
+    # Resolving a folder that is not there is not an error: only opening the hold finds nothing.
+    with_grant = tmp_path / "home"
+    with_grant.mkdir()
+    write_grant(with_grant, venue=KRAKEN, pair=KRAKEN_PAIR)
+    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "1")
+    not_there = tmp_path / "not-there"
+
+    for home in (with_grant, not_there):
+        assert not (home / "run").exists()
+        assert [live_gate.restore_hold(home, venue) for venue in (KRAKEN, "Kraken Pro")] == [None, None]
+        assert live_gate.restore_holds(home) == []
+    assert live_gate.check_live_send(with_grant, venue=KRAKEN, pair=KRAKEN_PAIR).ok is True
+    assert not not_there.exists(), "reading wrote nothing"
 
 
 # ---- entries wait for the person ----------------------------------------------------------
@@ -1487,8 +1507,8 @@ def test_unknown_outcomes_in_the_restored_outbox_are_reconciled_never_resent(tmp
 LOST_BUY = _coid("entry", H, venue=KRAKEN, pair=KRAKEN_PAIR)
 UNANSWERED_MESSAGE = (
     "An order in the restored records has an unknown outcome. Krellbot never sends it again. When the kill switch "
-    "is released and a live grant for this market has been typed since the restore, each live tick asks the "
-    "exchange for that order's own record, and the comparison runs again once the exchange answers."
+    "is released and live ticks run on this exchange again (they need a live grant for this market), each live "
+    "tick asks the exchange for that order's own record, and the comparison runs again once the exchange answers."
 )
 UNPROTECTED_MESSAGE = (
     "The exchange has answered: this run's buy, not yet settled in the restored records, filled 5. "
@@ -1505,10 +1525,13 @@ UNPROTECTED_MESSAGE = (
 )
 SETTLING_MESSAGE = (
     "The exchange has answered: this run's buy, not yet settled in the restored records, filled 5. "
-    "A stop rests on this market now, so when the kill switch is released and a live grant for this market has "
-    "been typed since the restore, the next live tick settles the buy from the exchange's record. Krellbot never "
-    "sends it again, and the comparison runs again once it is settled."
+    "A stop rests on this market now, so when the kill switch is released and live ticks run on this exchange "
+    "again (they need a live grant for this market), the next live tick settles the buy from the exchange's "
+    "record. Krellbot never sends it again, and the comparison runs again once it is settled."
 )
+# A run's message in a build that runs no live tick. Restored home's panel keys on this exact sentence
+# (``frontend/src/features/operations/RestoredHomePanel.tsx``) to leave out when a live tick asks the exchange.
+NOT_READ_IN_THIS_BUILD = "Krellbot does not read the exchange for this run in this build."
 
 
 def _restored_with_a_lost_buy(tmp_path_factory, monkeypatch) -> Path:
@@ -1546,6 +1569,26 @@ def test_a_restored_buy_the_exchange_has_not_answered_for_waits_for_its_answer(t
     assert row["message"] == UNANSWERED_MESSAGE
     assert row["restored"]["unknown_orders"] == 1
     assert row["venue"]["stops"] is None, "this run's stops are not read while an order's outcome is unknown"
+
+
+def test_a_paper_only_build_counts_a_restored_unknown_outcome_and_asks_no_exchange(tmp_path_factory, monkeypatch):
+    restored = _restored_with_a_lost_buy(tmp_path_factory, monkeypatch)
+    # The build that ships: no live grant can be typed, and no live tick runs, so nothing asks the exchange.
+    monkeypatch.setattr(release_policy, "PAPER_ONLY_RELEASE", True)
+    grant = live_gate.grant_authorization(
+        restored, venue=KRAKEN, pair=KRAKEN_PAIR, expires_at=NOW + H, confirmation="LIVE", now=NOW
+    )
+    assert (grant.ok, grant.code) == (False, live_gate.CODE_PAPER_ONLY_RELEASE)
+    assert _tick(restored, KRAKEN, _Untouchable(), HOLD) == 1
+
+    venue = _Exchange(pair=KRAKEN_PAIR, base=OWNED)
+    view = _compare(restored, KRAKEN, venue)
+    assert venue.calls == []
+    assert view["can_confirm"] is False
+    [row] = view["arms"]
+    assert row["message"] == NOT_READ_IN_THIS_BUILD
+    assert row["restored"]["unknown_orders"] == 1, "the restored records still say what they hold"
+    assert row["venue"] == {"position": None, "stops": None, "other_orders": None}
 
 
 def test_a_restored_buy_that_filled_with_nothing_protecting_it_is_shown_as_unprotected(tmp_path_factory, monkeypatch):
@@ -1689,9 +1732,9 @@ def test_restored_buys_that_filled_are_told_together():
     assert (settling.agrees, settling.code) == (False, None)
     assert settling.message == (
         "The exchange has answered: this run's 2 buys, not yet settled in the restored records, filled 5 in all. "
-        "A stop rests on this market now, so when the kill switch is released and a live grant for this market has "
-        "been typed since the restore, the next live tick settles the buys from the exchange's records. Krellbot "
-        "never sends them again, and the comparison runs again once they are settled."
+        "A stop rests on this market now, so when the kill switch is released and live ticks run on this exchange "
+        "again (they need a live grant for this market), the next live tick settles the buys from the exchange's "
+        "records. Krellbot never sends them again, and the comparison runs again once they are settled."
     )
 
 
