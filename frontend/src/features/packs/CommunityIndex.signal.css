@@ -108,13 +108,6 @@
 .kbot-community-index__install {
   min-height: 44px;
   min-width: 44px;
-  padding: 0 14px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-control);
-  background: var(--action-primary-bg);
-  color: var(--navy);
-  font-weight: 700;
-  cursor: pointer;
 }
 
 .kbot-community-index__install:disabled,
