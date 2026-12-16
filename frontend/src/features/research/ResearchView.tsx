@@ -2974,7 +2974,7 @@ function SelectedBarDetail({
           </p>
         ) : legs.length === 0 ? (
           <p className="kbot-research__bar-note">
-            Saved rows only — No fill on this bar. An incomplete archive can omit fills.
+            No fill recorded for this bar. An incomplete archive can omit fills.
           </p>
         ) : (
           <ul className="kbot-research__bar-fill-list">

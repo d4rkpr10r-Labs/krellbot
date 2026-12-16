@@ -167,7 +167,7 @@ describe("selected research bar names its decision and fill", () => {
     ).map((node) => node.textContent);
     expect(outcomes).toEqual(["true", "false"]);
 
-    expect(text(detail, "research-bar-fills")).toMatch(/no fill on this bar/i);
+    expect(text(detail, "research-bar-fills")).toContain("No fill recorded for this bar.");
   });
 
   it("names hold while the backtest is long and shows the buy that filled on that bar", async () => {
@@ -274,7 +274,7 @@ describe("selected research bar names its decision and fill", () => {
     );
     expect(text(detail, "research-bar-decision")).toBe("Decision: enter");
     expect(text(detail, "research-bar-stop")).toMatch(/^Stop price: 90\b/);
-    expect(text(detail, "research-bar-fills")).toMatch(/no fill on this bar/i);
+    expect(text(detail, "research-bar-fills")).toContain("No fill recorded for this bar.");
 
     // A read that never settles does not hold the first bar's decision back.
     cleanup();
@@ -284,7 +284,7 @@ describe("selected research bar names its decision and fill", () => {
     );
     expect(text(pending, "research-bar-decision")).toBe("Decision: stay flat");
     expect(pending.textContent ?? "").toMatch(J4_DECISION);
-    expect(text(pending, "research-bar-fills")).toMatch(/no fill on this bar/i);
+    expect(text(pending, "research-bar-fills")).toContain("No fill recorded for this bar.");
   });
 
   it("reads fills once per loaded result, only after a bar is selected", async () => {
@@ -326,8 +326,9 @@ describe("selected research bar separates a scheduled order from a recorded fill
     const detail = await decisionFor(makeClient({ getFills: vi.fn().mockResolvedValue({ fills }) }), 3000);
     expect(await within(detail).findByText("No buy fill recorded.")).toBeDefined();
     expect(text(detail, "research-bar-fills")).toContain(
-      "Saved rows only — No fill on this bar. An incomplete archive can omit fills.",
+      "No fill recorded for this bar. An incomplete archive can omit fills.",
     );
+    expect(text(detail, "research-bar-fills")).not.toMatch(/no fill on this bar/i);
     expect(text(detail, "research-bar-decision")).toBe("Decision: enter");
   });
 
@@ -342,13 +343,13 @@ describe("selected research bar separates a scheduled order from a recorded fill
     expect(text(detail, "research-bar-decision")).toBe("Decision: enter");
     expect(text(detail, "research-bar-decision-note")).toContain("Buy scheduled for the next bar's open.");
     expect(await within(detail).findByText("No buy fill recorded.")).toBeDefined();
-    expect(text(detail, "research-bar-fills")).toContain("No fill on this bar.");
+    expect(text(detail, "research-bar-fills")).toContain("No fill recorded for this bar.");
   });
 
   it.each([3000, 8000])("confirms a next-open buy even if it later stops on that candle (%i)", async stamp => {
     const detail = await decisionFor(makeClient(), stamp);
     expect(await within(detail).findByText("Buy fill confirmed.")).toBeDefined();
-    expect(text(detail, "research-bar-fills")).toContain("No fill on this bar.");
+    expect(text(detail, "research-bar-fills")).toContain("No fill recorded for this bar.");
   });
 
   it.each([
@@ -449,6 +450,7 @@ describe("selected research bar without rule targets", () => {
     expect(text(detail, "research-bar-decision")).toBe("Decision: unavailable");
     expect(text(detail, "research-bar-fills")).toMatch(/fills unavailable for this run/i);
     expect(text(detail, "research-bar-fills")).not.toMatch(/no fill on this bar/i);
+    expect(text(detail, "research-bar-fills")).not.toMatch(/no fill recorded for this bar/i);
   });
 });
 
