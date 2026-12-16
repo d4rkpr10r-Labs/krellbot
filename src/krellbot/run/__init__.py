@@ -1366,7 +1366,7 @@ def tick(
                 order = installment(
                     armed,
                     schedule,
-                    previous_installment(snap.installments, kb_journal.read_records_lenient(home), armed),
+                    previous_installment(snap.installments, kb_journal.read_records_lenient(home), armed, owned=owned),
                     bar_ts=bar_ts,
                     owned=owned,
                     blocked=(
