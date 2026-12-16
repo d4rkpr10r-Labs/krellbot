@@ -687,4 +687,16 @@ jobs:
               --prerelease \
               --notes "${NOTES}"
           fi
+          # --clobber replaces only same-name assets. Inspect the entire target,
+          # including drafts and later pages, before touching either desktop ZIP.
+          api_url=$(gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --json apiUrl --jq .apiUrl)
+          release_id=${api_url##*/}
+          [[ $release_id =~ ^[0-9]+$ ]] || { echo "::error::Invalid target release ID"; exit 1; }
+          assets=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases/$release_id/assets" --jq '.[].name')
+          while IFS= read -r asset; do
+            case "$asset" in
+              *[Ll][Ii][Nn][Uu][Xx]*.[Zz][Ii][Pp]) echo "::error::Target release already contains a Linux ZIP. Owner review required."; exit 1 ;;
+            esac
+          done <<< "$assets"
+
           gh release upload "${GITHUB_REF_NAME}" "${zips[@]}" --repo "${GITHUB_REPOSITORY}" --clobber
