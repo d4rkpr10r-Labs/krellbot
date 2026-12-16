@@ -219,12 +219,22 @@ def command(home, body, snapshot):
                 generation = None
             candidate = _step(market, settings, prior, row, gap, True)
         with live_gate.entry_decision(home, generation) as allowed:
-            if action != "close":
-                if allowed and forward.safe_pool(home, _pool(candidate)):
-                    candidate = _step(market, settings, prior, row, gap, False)
-                elif action == "start":
-                    raise forward.Conflict
-            candidate.update(generation=snapshot.generation, committed_ms=time.time_ns() // 1000000)
+            # Evidence can expire during admission, shared valuation or matching.
+            # Retain the reduction-only step unless the commit clock also agrees.
+            proposed = None
+            if (
+                action != "close"
+                and allowed
+                and forward.safe_pool(home, _pool(candidate))
+                and 0 <= time.time_ns() // 1000000 - row["observed_ms"] < 2 * INTERVAL_MS
+            ):
+                proposed = _step(market, settings, prior, row, gap, False)
+            committed_ms = time.time_ns() // 1000000
+            if proposed is not None and 0 <= committed_ms - row["observed_ms"] < 2 * INTERVAL_MS:
+                candidate = proposed
+            elif action == "start":
+                raise forward.Conflict
+            candidate.update(generation=snapshot.generation, committed_ms=committed_ms)
             steps.append(candidate)
             receipt = digest(steps)
             path.parent.mkdir(parents=True, exist_ok=True)

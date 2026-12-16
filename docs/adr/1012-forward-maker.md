@@ -21,3 +21,12 @@ There is no live account or automatic restart.
 **Reversal.** Disable starts and fresh bids, retain reductions and the read-only risk
 projection until all balances are settled. Original replay calls lack a continuing
 state and retain their prior output.
+
+## Admission clock
+
+A capture can expire while waiting for admission or pricing shared losses.
+Under the admission lock, require a nonnegative age strictly below two
+capture intervals after valuation and again before accepting the proposed
+step. A new account is refused if that check fails. An existing account
+keeps its reduction-only step, cancelling resting bids without authorizing
+fresh exposure. Manual close retains its own evidence checks.
