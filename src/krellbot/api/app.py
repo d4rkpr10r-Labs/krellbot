@@ -2046,7 +2046,18 @@ def create_app(
                 status_code=200,
             )
         if command == "operations.release_kill":
-            state = live_gate.release_kill(s.home)
+            try:
+                state = live_gate.release_kill(s.home)
+            except live_gate.EntryFrozen as exc:
+                return JSONResponse(
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "code": str(exc),
+                        "ok": False,
+                        "effect": "refused",
+                        "message": "Cannot safely release the freeze. Check the workstation state.",
+                    }
+                )
             return JSONResponse(
                 {
                     "schema_version": SCHEMA_VERSION,
@@ -3378,6 +3389,19 @@ def create_app(
 
         headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
         return StreamingResponse(_emit(), media_type="text/event-stream", headers=headers)
+
+    @app.get("/api/v1/operations/entry-freeze")
+    def entry_freeze(request: Request) -> Response:
+        """Report the local freeze without disclosing the operator's private reason."""
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        snapshot = live_gate.freeze_state(s.home)
+        return JSONResponse(
+            {"schema_version": "1", "generation": snapshot.generation, "engaged": snapshot.engaged},
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/v1/operations")
     async def operations(request: Request) -> Response:
@@ -5424,6 +5448,10 @@ def create_app(
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
+
+    from krellbot.api import risk as _risk
+
+    _risk.register(app)
 
     # ---- M30.9: account-wide exposure by asset (read-only) ----
 

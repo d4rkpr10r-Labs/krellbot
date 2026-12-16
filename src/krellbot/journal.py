@@ -129,6 +129,12 @@ def summarize_record(record: dict, *, mode: str | None = None) -> str:
 
     if kind == "tick":
         slot = detail.get("installment")
+        if isinstance(slot, dict) and slot.get("reason") == "limit_waiting":
+            limit = slot.get("limit")
+            price = limit.get("price") if isinstance(limit, dict) else None
+            return f"{head} waiting for limit {price or 'unknown'}"
+        if isinstance(slot, dict) and slot.get("reason") == "time_exit":
+            return f"{head} time exit, sold {qty('exit_qty')}, remaining {qty('owned_qty_after')}"
         if isinstance(slot, dict) and slot.get("reason") == "take_profit":
             return f"{head} take-profit sale {qty('exit_qty')}, remaining {qty('owned_qty_after')}"
         if isinstance(slot, dict) and slot.get("outcome") == "filled":

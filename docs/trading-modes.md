@@ -112,6 +112,38 @@ protection can be verified.
 A newly armed position with no recorded average cost waits for an ordinary
 exit or manual close before using profit targets.
 
+#### Limits and time exits
+
+For a scheduled buy with a ceiling of 10 quote units per coin, use this
+execution object.
+
+```json
+"execution": {
+  "entries": [{"order_type": "limit", "limit_price": "10", "time_in_force": "gtd", "timeout_bars": 2, "weight_bps": 10000}],
+  "limit_model": "close_confirmed_v1",
+  "time_exit_bars": 6,
+  "budget_schedule": {"every_bars": 5, "installment_quote": "25", "cap_quote": "100"}
+}
+```
+
+An eligible signal starts one waiting instruction. The signal bar and the
+next two bars may fill it. Both the modeled closed price and the execution
+quote must fit under the ceiling after slippage. Fees count toward the 25
+unit budget. A low between closes cannot trigger a fill. Executable
+quantity is unknown from bars alone. Sizing uses available cash at the
+fill. No cash is reserved while waiting.
+
+Choose `gtc` to wait without a deadline. Choose `ioc` or `fok` to try only
+on the signal bar. This model fills the whole calculated quantity or
+cancels. A flat signal can still fill an existing instruction. An exit,
+stop, pause or freeze cancels waiting buys when observed. Expired orders
+never catch up. The journal shows placement time, expiry and outcome.
+
+The optional holding limit applies to market orders too. Six bars after
+the first buy, the next observed closed bar exits any remaining units.
+Buying again does not reset the clock. Stops and ordinary exits can sell
+earlier. A freeze still permits the sale.
+
 ### Grid (`kind: "grid"`)
 
 For a multi-order ladder with level P&L, see [Grid replay](grid-replay.md).

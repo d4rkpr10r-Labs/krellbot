@@ -7,6 +7,7 @@ from decimal import Decimal
 
 from krellbot.data.candles import TF_MS
 from krellbot.execution.ladder import Ladder, progress
+from krellbot.execution.timing import Timing, timing
 
 
 @dataclass
@@ -24,6 +25,7 @@ class Installment:
     reason: str
     ladder: Ladder | None = None
     stop_coid: str = ""
+    clock: Timing | None = None
     coid: str = ""
     debit: Decimal = Decimal(0)
 
@@ -40,9 +42,10 @@ class Installment:
     def finish(self, refusal: str | None) -> dict:
         if self.ready:
             self.reason = refusal or "not_filled"
-        outcome = {"filled": "filled", "not_due": "waiting"}.get(self.reason, "skipped")
+        outcome = {"filled": "filled", "not_due": "waiting", "limit_waiting": "waiting"}.get(self.reason, "skipped")
         return {
             **({"ladder": self.ladder.receipt()} if self.ladder else {}),
+            **(self.clock.receipt(self.reason) if self.clock else {}),
             "version": 1,
             "arm_id": self.arm_id,
             "stop_coid": self.stop_coid,
@@ -81,6 +84,7 @@ def previous_installment(wallet: dict, records: list[dict], armed) -> dict:
         if slot["bar_ms"] > previous.get("bar_ms", -1):
             previous.setdefault("anchor_ms", slot["anchor_ms"])
             previous["bar_ms"] = slot["bar_ms"]
+            previous["limit"] = slot.get("limit")
             if "ladder" in previous and "ladder" in slot:
                 previous["ladder"] = {**previous["ladder"], "peak": slot["ladder"]["peak"]}
         # A protective repair can occur between buys. Trust its journaled
@@ -134,4 +138,5 @@ def installment(armed, pack: dict, prior: dict, *, bar_ts: int, owned: Decimal, 
         reason,
         ladder,
         prior.get("stop_coid", "") if owned else "",
+        timing(pack["execution"], prior, bar_ts, TF_MS[pack["timeframe"]], owned, blocked),
     )
