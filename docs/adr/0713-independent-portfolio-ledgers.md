@@ -19,7 +19,9 @@ restrictions. Use one job deadline and check cancellation at each dataset
 and pool boundary.
 
 The study hashes ordered child inputs and flattened pack identities. Each
-ledger retains a separate run ID, complete result and audit counts. No
+ledger retains a separate run ID, complete result and audit counts. The
+fill-model declaration binds to that ledger ID and interval. The study
+can contain several intervals, so a shared declaration is ambiguous. No
 combined return, net balance or currency conversion is implied. A failed
 or cancelled job exposes no partial results.
 

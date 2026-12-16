@@ -855,6 +855,25 @@ describe("Separate portfolio ledgers", () => {
     return { wire, result };
   }
 
+  it("binds each displayed model to the selected pool run and never reuses a grouped label", async () => {
+    const { wire } = grouped();
+    const model = {id:"next_open", version:1, resolution:"bar", size:"unknown", timeframe:"1h"};
+    const rows = [
+      { run_id:RUN_ID, model:{ ...model, assumptions:"First ledger model" } },
+      { run_id:"7".repeat(64), model:{ ...model, assumptions:"Second ledger model" } },
+    ];
+    vi.stubGlobal("fetch", vi.fn(async () => Response.json({ ...wire, fill_models:rows })));
+    const client=makeClient({getPortfolio:createHttpClient().getPortfolio});
+    await runPortfolio(client);
+    expect(screen.getByTestId("spot-fill-model").textContent).toContain("First ledger model");
+    fireEvent.change(screen.getByLabelText("Inspect pool"), {target:{value:"1"}});
+    expect(screen.getByTestId("spot-fill-model").textContent).toContain("Second ledger model");
+    rows.reverse();
+    const stale = await client.getPortfolio?.("pf-1");
+    expect(stale?.pools?.[0].fill_models).toBeUndefined();
+    expect(stale?.pools?.[1].fill_models).toBeUndefined();
+  });
+
   it("funds each pool separately and selects its own ledger", async () => {
     const client = makeClient({ getPortfolio: vi.fn(async () => portfolioOf(grouped().wire)) });
     await renderSetup(client);
