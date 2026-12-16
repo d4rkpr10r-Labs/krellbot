@@ -9,6 +9,7 @@ import "./PacksView.signal.css";
 
 export type PacksViewProps = {
   client: PacksClient;
+  onOpenMarkets?: () => void;
   /** Optional navigation hook to open Settings → Trust & billing / Privacy. */
   onOpenSettings?: (section: SettingsSection) => void;
 };
@@ -20,7 +21,7 @@ export type PacksViewProps = {
  * First-viewport density (docs/ui-density.md): catalogue rows (or short
  * actionable empty) above the fold. Contract: KRELL-SIGNAL-20261010.
  */
-export function PacksView({ client, onOpenSettings }: PacksViewProps): JSX.Element {
+export function PacksView({ client, onOpenSettings, onOpenMarkets }: PacksViewProps): JSX.Element {
   // Bumping the key remounts PackLibrary so it re-reads after install.
   const [libraryEpoch, setLibraryEpoch] = useState(0);
 
@@ -34,33 +35,32 @@ export function PacksView({ client, onOpenSettings }: PacksViewProps): JSX.Eleme
         className="kbot-packs-view__first-viewport"
         data-testid="packs-first-viewport"
       >
-        <header className="kbot-packs-view__head">
-          <h1 className="kbot-packs-view__title">Packs</h1>
-          <p className="kbot-packs-view__lede">
-            Add ready-made strategies to your library from the signed catalogue
-            or the community index.
-          </p>
-          <p
-            className="kbot-packs-view__settings-note"
-            data-testid="packs-settings-note"
-          >
-            Disclosures, activation keys, refunds, and telemetry live in{" "}
-            {onOpenSettings ? (
-              <button
-                type="button"
-                className="kbot-packs-view__settings-link"
-                data-testid="packs-settings-trust-link"
-                onClick={() => onOpenSettings("trust")}
-              >
-                Settings → Trust &amp; billing
-              </button>
-            ) : (
-              <span>Settings → Trust &amp; billing</span>
-            )}
-            .
-          </p>
+        <header className="kbot-shell__pagehead">
+          <div className="kbot-shell__pagehead-copy">
+            <h1 className="kbot-shell__heading">Packs</h1>
+            <p className="kbot-shell__pagesub kbot-packs-view__lede">
+              Add ready-made strategies to your library from the signed catalogue
+              or the community index.
+            </p>
+          </div>
+          {onOpenMarkets ? (
+            <button
+              type="button"
+              onClick={onOpenMarkets}
+              title="Open the matching Kalshi or Polymarket contract to import a prediction pack"
+            >
+              Prediction market packs
+            </button>
+          ) : null}
+        </header>
+        <div className="kbot-packs-view__tools">
           <details className="kbot-packs-view__how" data-testid="packs-how-packs-work">
             <summary className="kbot-packs-view__how-summary">How packs work</summary>
+            <p className="kbot-packs-view__how-copy">
+              For a prediction market pack, open its Kalshi or Polymarket
+              contract in Markets. Import the file there and review the
+              forecast and simulated capital before starting a paper run.
+            </p>
             <p className="kbot-packs-view__how-copy" data-testid="packs-lanes">
               Three pack lanes stay distinct. Krellbot packs come from the
               ed25519-signed catalogue. Community packs come from the unpaid
@@ -114,7 +114,21 @@ export function PacksView({ client, onOpenSettings }: PacksViewProps): JSX.Eleme
               index and not starter examples.
             </p>
           </details>
-        </header>
+          <div data-testid="packs-settings-note">
+            {onOpenSettings ? (
+              <button
+                type="button"
+                data-testid="packs-settings-trust-link"
+                title="Review paid pack terms, activate a key or request a refund"
+                onClick={() => onOpenSettings("trust")}
+              >
+                Settings → Trust &amp; billing
+              </button>
+            ) : (
+              <span>Settings → Trust &amp; billing</span>
+            )}
+          </div>
+        </div>
         <PackCatalogue
           client={client}
           onInstalled={handleInstalled}

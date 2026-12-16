@@ -1,4 +1,4 @@
-import { useMemo, type ChangeEvent, type JSX } from "react";
+import { useEffect, useMemo, useRef, type ChangeEvent, type JSX } from "react";
 import { paperPairOptions } from "../paper/marketAvailability";
 import "./OwnedStrategyForm.signal.css";
 import {
@@ -141,9 +141,9 @@ const TEXT_FIELD_LABELS: Record<TextFieldName, string> = {
 };
 
 const TEXT_FIELD_HINTS: Partial<Record<TextFieldName, string>> = {
-  id: "lowercase-with-hyphens, max 32 characters; editing it starts a different strategy",
-  pair: "uppercase like XXBTZUSD, XETHZUSD, or BTC-USD",
-  secondPair: "leave blank for one market; set to add a second paper market (max two)",
+  id: "Use up to 32 lowercase letters, digits or hyphens. Keep the ID when editing a saved strategy.",
+  pair: "Use the exchange symbol, such as XXBTZUSD or BTC-USD.",
+  secondPair: "Leave blank to use one market.",
   fastLength: "must be shorter than the slow average length",
   atrMult: "greater than 0 and at most 20",
   entryConfirmThreshold: "numeric close threshold paired with the entry nesting",
@@ -256,6 +256,15 @@ export function OwnedStrategyForm({
   const atrStop = state.stopKind === "atr";
   const showEntryConfirm = state.entryNesting !== "leaf";
   const showExitConfirm = state.exitNesting !== "leaf";
+  const secondMarket = useRef<HTMLDetailsElement>(null);
+  const hasSecondPair = state.secondPair.trim() !== "";
+  useEffect(() => {
+    // Open on a two-market draft, but leave focus in the field if the
+    // user clears the symbol to replace it.
+    if (hasSecondPair && secondMarket.current) {
+      secondMarket.current.open = true;
+    }
+  }, [hasSecondPair]);
 
   const renderTextField = (field: TextFieldName): JSX.Element => (
     <label
@@ -292,14 +301,73 @@ export function OwnedStrategyForm({
         aria-label="Owned strategy form"
         data-testid="owned-strategy-form"
       >
-        <h3 className="kbot-owned-strategy-form__title">Owned strategy</h3>
+        <h3 className="kbot-owned-strategy-form__title">Your strategy</h3>
         <p className="kbot-owned-strategy-form__hint">
-          Guided pack coverage: close versus one indicator or a fast/slow
-          crossover, optional all/any confirm nesting, percentage or ATR stop,
-          and one or two Kraken or Coinbase paper markets. Advanced JSON stays
-          available below; validate before arm is unchanged.
+          Choose close versus one indicator or a fast/slow crossover. Save and
+          validate before arming on paper.
         </p>
         <div className="kbot-owned-strategy-form__grid">
+          {renderTextField("name")}
+          {renderTextField("id")}
+          <h4 className="kbot-owned-strategy-form__section">Markets</h4>
+          <label
+            className="kbot-owned-strategy-form__field"
+            htmlFor="kbot-owned-strategy-venue"
+          >
+            <span className="kbot-owned-strategy-form__field-label">
+              Market venue
+            </span>
+            <select
+              id="kbot-owned-strategy-venue"
+              className="kbot-owned-strategy-form__select"
+              value={state.venue}
+              onChange={handleSelectChange("venue")}
+            >
+              {VENUES.map((venue) => (
+                <option key={venue} value={venue}>
+                  {VENUE_LABELS[venue]}
+                </option>
+              ))}
+            </select>
+          </label>
+          {renderTextField("pair")}
+          <datalist id="kbot-owned-strategy-pair-options">
+            {paperPairOptions(state.venue).map((pair) => <option key={pair} value={pair} />)}
+          </datalist>
+          <datalist id="kbot-owned-strategy-secondPair-options">
+            {paperPairOptions(state.secondVenue).map((pair) => <option key={pair} value={pair} />)}
+          </datalist>
+          <details className="kbot-owned-strategy-form__optional" ref={secondMarket}>
+            <summary>
+              Second paper market
+              {hasSecondPair ? ` · ${VENUE_LABELS[state.secondVenue]} ${state.secondPair}` : " (optional)"}
+            </summary>
+            <div className="kbot-owned-strategy-form__grid">
+              {renderTextField("secondPair")}
+              <label
+                className="kbot-owned-strategy-form__field"
+                htmlFor="kbot-owned-strategy-secondVenue"
+              >
+                <span className="kbot-owned-strategy-form__field-label">
+                  Second venue
+                </span>
+                <select
+                  id="kbot-owned-strategy-secondVenue"
+                  className="kbot-owned-strategy-form__select"
+                  value={state.secondVenue}
+                  onChange={handleSelectChange("secondVenue")}
+                  disabled={!hasSecondPair}
+                >
+                  {VENUES.map((venue) => (
+                    <option key={venue} value={venue}>
+                      {VENUE_LABELS[venue]}
+                    </option>
+                  ))}
+                </select>
+              </label>
+            </div>
+          </details>
+          <h4 className="kbot-owned-strategy-form__section">Indicators</h4>
           <label
             className="kbot-owned-strategy-form__field"
             htmlFor="kbot-owned-strategy-recipe"
@@ -330,60 +398,6 @@ export function OwnedStrategyForm({
               ? "Recipe: two-average crossover. Enter and exit comparisons now mean fast average versus slow average. A Fast average length field has appeared."
               : "Recipe: close versus one average. Enter and exit comparisons now mean close versus the single average. The Fast average length field is hidden."}
           </p>
-          {renderTextField("name")}
-          {renderTextField("id")}
-          <label
-            className="kbot-owned-strategy-form__field"
-            htmlFor="kbot-owned-strategy-venue"
-          >
-            <span className="kbot-owned-strategy-form__field-label">
-              Market venue
-            </span>
-            <select
-              id="kbot-owned-strategy-venue"
-              className="kbot-owned-strategy-form__select"
-              value={state.venue}
-              onChange={handleSelectChange("venue")}
-            >
-              {VENUES.map((venue) => (
-                <option key={venue} value={venue}>
-                  {VENUE_LABELS[venue]}
-                </option>
-              ))}
-            </select>
-          </label>
-          {renderTextField("pair")}
-          {renderTextField("secondPair")}
-          <datalist id="kbot-owned-strategy-pair-options">
-            {paperPairOptions(state.venue).map((pair) => <option key={pair} value={pair} />)}
-          </datalist>
-          <datalist id="kbot-owned-strategy-secondPair-options">
-            {paperPairOptions(state.secondVenue).map((pair) => <option key={pair} value={pair} />)}
-          </datalist>
-          <label
-            className="kbot-owned-strategy-form__field"
-            htmlFor="kbot-owned-strategy-secondVenue"
-          >
-            <span className="kbot-owned-strategy-form__field-label">
-              Second venue
-            </span>
-            <select
-              id="kbot-owned-strategy-secondVenue"
-              className="kbot-owned-strategy-form__select"
-              value={state.secondVenue}
-              onChange={handleSelectChange("secondVenue")}
-              disabled={state.secondPair.trim() === ""}
-            >
-              {VENUES.map((venue) => (
-                <option key={venue} value={venue}>
-                  {VENUE_LABELS[venue]}
-                </option>
-              ))}
-            </select>
-          </label>
-          {crossover ? renderTextField("fastLength") : null}
-          {renderTextField("length")}
-          {renderTextField("maxAccountPct")}
           <label
             className="kbot-owned-strategy-form__field"
             htmlFor="kbot-owned-strategy-timeframe"
@@ -422,6 +436,10 @@ export function OwnedStrategyForm({
               ))}
             </select>
           </label>
+          {crossover ? renderTextField("fastLength") : null}
+          {renderTextField("length")}
+          <h4 className="kbot-owned-strategy-form__section">Risk limits</h4>
+          {renderTextField("maxAccountPct")}
           <label
             className="kbot-owned-strategy-form__field"
             htmlFor="kbot-owned-strategy-stopKind"
@@ -450,6 +468,7 @@ export function OwnedStrategyForm({
           ) : (
             renderTextField("stopPct")
           )}
+          <h4 className="kbot-owned-strategy-form__section">Entry and exit rules</h4>
           <label
             className="kbot-owned-strategy-form__field"
             htmlFor="kbot-owned-strategy-entryComparison"
@@ -582,6 +601,7 @@ export function OwnedStrategyForm({
         {problemList.length > 0 ? (
           <ul
             className="kbot-owned-strategy-form__problems"
+            role="alert"
             data-testid="owned-strategy-form-problems"
           >
             {problemList.map((problem) => (

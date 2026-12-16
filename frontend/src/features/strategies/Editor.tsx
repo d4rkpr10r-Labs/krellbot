@@ -53,6 +53,8 @@ export type EditorProps = {
   onRevision?: (summary: DraftSummary, bytes: string) => void;
   /** Handoff a validated revision to Run (paper arming lives exclusively in Run). */
   onOpenInRun?: (revisionId: string) => void;
+  /** Research reads the last saved revision from the shell. */
+  onOpenResearch?: () => void;
   /**
    * The draft's bytes while it has no saved revision (a picked starter, a
    * copy, a pasted or typed pack), and null once it has one, so the view
@@ -134,12 +136,16 @@ export function Editor({
   copiedDraft,
   onRevision,
   onOpenInRun,
+  onOpenResearch,
   onUnsavedDraftChange,
   armedRunsClient,
   libraryClient,
 }: EditorProps): JSX.Element {
   const initialRawJson = initial?.bytes ?? copiedDraft?.bytes ?? "";
   const [rawJson, setRawJson] = useState<string>(initialRawJson);
+  // Compare against the editor's bytes at save time. The server may format
+  // the pack differently, and typing may continue while the request runs.
+  const [savedBytes, setSavedBytes] = useState(initialRawJson);
   const [ownedForm, setOwnedForm] = useState<OwnedStrategyFormState | null>(() =>
     readOwnedStrategy(parsePack(initialRawJson)),
   );
@@ -342,6 +348,9 @@ export function Editor({
     invalidatePendingFileRead();
     if (currentPack) {
       const merged: Pack = { ...currentPack, label: nextLabel };
+      if (ownedForm) {
+        setOwnedForm({ ...ownedForm, name: nextLabel });
+      }
       setRawJson(JSON.stringify(merged, null, 2));
     } else {
       const seed: Pack = { label: nextLabel };
@@ -445,6 +454,7 @@ export function Editor({
         return;
       }
       setSeededFresh(false);
+      setSavedBytes(rawJson);
       if (summary.outcome === "unchanged") {
         setSaveOutcome(summarizeSaveOutcome("unchanged", summary.revision_id).label);
         return;
@@ -512,7 +522,7 @@ export function Editor({
         return;
       }
       setTrackedLastSummary(summary);
-      onRevision?.(summary, rawJson);
+      onRevision?.(summary, savedBytes);
     } catch (err) {
       if (!draftOpScopeIsCurrent(scope)) {
         return;
@@ -606,6 +616,11 @@ export function Editor({
 
   const canOpenInRun =
     lastSummary !== null && lastSummary.state === "validated";
+  const editedSinceSave = lastSummary !== null && rawJson !== savedBytes;
+  const hasDraft = rawJson.trim() !== "";
+  const nextStep = !hasDraft && !lastSummary ? "create"
+    : !lastSummary || editedSinceSave ? "save"
+    : canOpenInRun ? "run" : "validate";
 
   const handleOpenInRun = (): void => {
     if (!canOpenInRun || !lastSummary) {
@@ -660,14 +675,14 @@ export function Editor({
         <div className="kbot-strategy-editor__head-copy">
           <h2 className="kbot-strategy-editor__title">Strategy draft</h2>
           <p className="kbot-strategy-editor__intro">
-            Choose an example or enter your own rules. Save the draft, then
-            validate the saved revision before arming it for paper trading.
+            Save a draft locally, then validate it for a backtest or paper run.
           </p>
         </div>
         <div className="kbot-strategy-editor__head-actions">
           <button
             type="button"
-            className="kbot-strategy-editor__action"
+            className={actionClass(nextStep === "create")}
+            title="Replace the draft in the editor with a new strategy"
             onClick={handleStartOwnedStrategy}
           >
             Create new owned strategy
@@ -690,11 +705,9 @@ export function Editor({
                 </span>
                 Strategy identity and readable rules
               </h3>
-              <span className="kbot-strategy-editor__group-note">
-                Changes also update the JSON below
-              </span>
             </header>
             <div className="kbot-strategy-editor__group-body">
+              <StarterPicker onPick={handleStarterPick} compact={hasDraft} />
               {ownedForm && formSupported ? (
                 <OwnedStrategyForm
                   state={ownedForm}
@@ -716,12 +729,9 @@ export function Editor({
                   className="kbot-strategy-editor__unsupported"
                   data-testid="owned-strategy-form-unsupported"
                 >
-                  This pack is not supported by the form (it uses features outside
-                  the guided subset: indicators, ATR/pct stops, single-level
-                  all/any confirm nesting, and up to two kraken/coinbase/binance/gate/pionex/okx/bybit/kucoin/ourbit/toobit/xt/mexc/deepcoin/lbank/bitget/htx/btcc/cryptocom/binanceus/phemex/bingx/coinex/bitmart/weex
-                  paper markets).
-                  Edit it as JSON below; the form will not rewrite it. Imported
-                  pack ownership is not verified.
+                  This pack is not supported by the form. Edit it in Technical
+                  JSON below. The form will not rewrite it. Imported pack
+                  ownership is not verified.
                 </p>
               ) : null}
               {runningCopyOrigin && !copiedDraft ? (
@@ -744,22 +754,6 @@ export function Editor({
                     : `${copyOriginLabel(copiedDraft.origin)} — unsaved draft; Save creates a new revision`}
                 </p>
               ) : null}
-              <label
-                className="kbot-strategy-editor__field"
-                htmlFor="kbot-strategy-editor-label"
-              >
-                <span className="kbot-strategy-editor__field-label">Label</span>
-                <input
-                  id="kbot-strategy-editor-label"
-                  className="kbot-strategy-editor__input"
-                  type="text"
-                  value={labelValue}
-                  onChange={(event) => handleLabelChange(event.target.value)}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              </label>
-              <StarterPicker onPick={handleStarterPick} />
             </div>
           </section>
 
@@ -776,13 +770,10 @@ export function Editor({
                 id="kbot-strategy-editor-technical-title"
               >
                 <span className="kbot-strategy-editor__chevron" aria-hidden="true" />
-                <span className="kbot-strategy-editor__step" aria-hidden="true">
-                  2
-                </span>
                 Technical JSON, import and export
               </span>
               <span className="kbot-strategy-editor__group-note">
-                Import or edit a pack as JSON
+                Optional
               </span>
             </summary>
             <div className="kbot-strategy-editor__technical-body">
@@ -790,6 +781,21 @@ export function Editor({
                 Edit the JSON directly for rules the form cannot display.
                 Export pack downloads the current draft.
               </p>
+              <label
+                className="kbot-strategy-editor__field"
+                htmlFor="kbot-strategy-editor-label"
+              >
+                <span className="kbot-strategy-editor__field-label">Label</span>
+                <input
+                  id="kbot-strategy-editor-label"
+                  className="kbot-strategy-editor__input"
+                  type="text"
+                  value={labelValue}
+                  onChange={(event) => handleLabelChange(event.target.value)}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
               <label
                 className="kbot-strategy-editor__field"
                 htmlFor="kbot-strategy-editor-json"
@@ -867,13 +873,10 @@ export function Editor({
                 id="kbot-strategy-editor-save-title"
               >
                 <span className="kbot-strategy-editor__step" aria-hidden="true">
-                  3
+                  2
                 </span>
                 Save and validation
               </h3>
-              <span className="kbot-strategy-editor__group-note">
-                Save before validating
-              </span>
             </header>
             <div className="kbot-strategy-editor__group-body">
               {lastSummary ? (
@@ -889,6 +892,11 @@ export function Editor({
                   No saved revision yet — Save creates one.
                 </p>
               )}
+              {editedSinceSave ? (
+                <p role="status" className="kbot-strategy-editor__changed">
+                  Unsaved changes. Save to include them in validation, backtests and paper runs.
+                </p>
+              ) : null}
               {saveOutcome !== null ? (
                 <p
                   className="kbot-strategy-editor__outcome"
@@ -921,7 +929,8 @@ export function Editor({
               <div className="kbot-strategy-editor__actions">
                 <button
                   type="button"
-                  className="kbot-strategy-editor__action kbot-strategy-editor__action--primary"
+                  className={actionClass(nextStep === "save")}
+                  aria-busy={saving}
                   aria-keyshortcuts="Control+S Meta+S"
                   onClick={() => {
                     void handleSave();
@@ -931,7 +940,7 @@ export function Editor({
                 </button>
                 <button
                   type="button"
-                  className="kbot-strategy-editor__action kbot-strategy-editor__action--secondary"
+                  className={actionClass(nextStep === "validate")}
                   onClick={() => {
                     void handleValidate();
                   }}
@@ -941,8 +950,7 @@ export function Editor({
                 </button>
               </div>
               <p className="kbot-strategy-editor__hint">
-                Save keeps earlier revisions. If the same rules are already saved,
-                Krellbot reuses that revision. Validate checks the saved rules.
+                Save keeps earlier versions. Validate checks the saved rules without starting a run.
               </p>
             </div>
           </section>
@@ -957,30 +965,36 @@ export function Editor({
                 id="kbot-strategy-editor-run-title"
               >
                 <span className="kbot-strategy-editor__step" aria-hidden="true">
-                  4
+                  3
                 </span>
                 Run this strategy
               </h3>
-              <span className="kbot-strategy-editor__group-note">
-                Needs a validated revision
-              </span>
             </header>
             <div className="kbot-strategy-editor__group-body">
               <p className="kbot-strategy-editor__hint">
-                Paper arming, pause, and stop controls live in Run. Validate a
-                saved revision first, then open it in Run to pick a venue and
-                paper balance.
+                {canOpenInRun
+                  ? "Choose a market and simulated balance in Run. Review both before you start."
+                  : "Needs a validated revision"}
               </p>
               <div className="kbot-strategy-editor__actions">
                 <button
                   type="button"
-                  className="kbot-strategy-editor__action kbot-strategy-editor__action--arm"
+                  className={actionClass(nextStep === "run")}
                   data-testid="editor-open-in-run"
                   onClick={handleOpenInRun}
                   disabled={!canOpenInRun}
                 >
                   Open in Run →
                 </button>
+                {onOpenResearch && canOpenInRun ? (
+                  <button
+                    type="button"
+                    className="kbot-strategy-editor__action"
+                    onClick={onOpenResearch}
+                  >
+                    Backtest in Research
+                  </button>
+                ) : null}
               </div>
             </div>
           </section>
@@ -988,6 +1002,10 @@ export function Editor({
       </div>
     </section>
   );
+}
+
+function actionClass(primary: boolean): string {
+  return "kbot-strategy-editor__action" + (primary ? " kbot-strategy-editor__action--primary" : "");
 }
 
 function ErrorBlock({ error }: { error: ValidationError }): JSX.Element {

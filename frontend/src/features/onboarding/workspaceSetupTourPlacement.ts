@@ -138,6 +138,8 @@ export function placeSetupTourCallout(input: {
   viewport: Viewport;
   target: Box | null;
   card: { width: number; height: number };
+  /** A full-width sheet can be shorter than the floating callout. */
+  sheetHeight?: number;
   blocked?: Box[];
   avoid?: Box[];
   /** Never covered: the view's h1 and every visible control but the card's own. */
@@ -181,7 +183,7 @@ export function placeSetupTourCallout(input: {
     (viewport.width - cardW) / 2,
   );
   const sheet = (): SetupTourPlacement => {
-    const height = Math.min(input.card.height, Math.max(96, viewport.height - margin * 2));
+    const height = Math.min(input.sheetHeight ?? input.card.height, Math.max(96, viewport.height - margin * 2));
     return {
       card: { top: viewport.height - height, left: 0, width: viewport.width, height },
       spotlight,

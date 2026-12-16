@@ -92,10 +92,13 @@ The local application shell is **compact, horizontal and product-led**
 (`frontend/src/shell/WorkstationShell.tsx` + `frontend/src/styles/shell.css`):
 
 1. Sticky brand bar: the supplied outlined wordmark, inline view navigation
-   (active tab underlined in seafoam), then status context (mode + truthful
-   availability), Jobs, and the command palette affordance.
+   (active tab underlined in seafoam), a persistent Prediction markets
+   shortcut, status context (mode + truthful availability), Jobs, Ask Krell
+   and the command palette. The market shortcut stays visible on phones
+   while the primary tabs scroll. More also lists Markets for existing users.
 2. Workspace home (`AppHome`) is one hero panel, plus the starter chooser
-   when it is open, in a centred column (`--page-column-max`) that Settings
+   when it is open. Crypto strategies and Prediction markets share the
+   hero, divided by a hairline in a centred column (`--page-column-max`) that Settings
    shares, for orientation only — never fabricated portfolio equity or
    sample bots. With the chooser closed, the hero sits at the optical
    centre of the height under the brand bar (a little above the middle),
