@@ -14,6 +14,7 @@ import type {
   ValidationError,
 } from "./client";
 import { OwnedStrategyForm } from "./OwnedStrategyForm";
+import { PaperPlanExamples } from "./PaperPlanExamples";
 import { StarterPicker } from "./StarterPicker";
 import type { StarterExample } from "./StarterPicker.client";
 import {
@@ -181,6 +182,7 @@ export function Editor({
   // True after a starter example seeded the draft: the next Save must
   // create a fresh revision even when an `initial` revision was
   // previously loaded (a starter pick is never a reopen/edit).
+  const [fromCopy, setFromCopy] = useState(!!copiedDraft);
   const [seededFresh, setSeededFresh] = useState(false);
   const [saveOutcome, setSaveOutcome] = useState<string | null>(null);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -195,6 +197,8 @@ export function Editor({
   const draftLifetime = useRef(0);
   const seedFreshDraft = (): void => {
     draftLifetime.current += 1;
+    setFromCopy(false);
+    setRunningCopyOrigin(null);
   };
   // Latest-value mirrors readable from promise continuations after awaits.
   const clientRef = useRef(client);
@@ -659,6 +663,10 @@ export function Editor({
       ? "margin" in execution ? "margin" : "basket" in execution ? "basket" : "grid" in execution ? "grid" : null
       : null;
   const hasDraft = rawJson.trim() !== "";
+  const editorState = useMemo(
+    () => ({ occupied: !!(rawJson || ownedForm || lastSummary || importError), unsaved: lastSummary ? null : rawJson }),
+    [rawJson, ownedForm, lastSummary, importError],
+  );
   const nextStep = !hasDraft && !lastSummary ? "create"
     : !lastSummary || editedSinceSave ? "save"
     : replayKind ? "replay" : canOpenInRun ? "run" : "validate";
@@ -749,6 +757,7 @@ export function Editor({
             </header>
             <div className="kbot-strategy-editor__group-body">
               <StarterPicker onPick={handleStarterPick} compact={hasDraft} />
+              <PaperPlanExamples editor={editorState} onPick={handleStarterPick} />
               {ownedForm && formSupported ? (
                 <OwnedStrategyForm
                   state={ownedForm}
@@ -785,7 +794,7 @@ export function Editor({
                     : `Copy of the running revision ${runningCopyOrigin.revision_id} — unsaved draft; Save creates a new revision`}
                 </p>
               ) : null}
-              {copiedDraft ? (
+              {copiedDraft && fromCopy ? (
                 <p
                   className="kbot-strategy-editor__copy-origin"
                   data-testid="editor-copy-origin"
