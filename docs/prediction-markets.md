@@ -1,6 +1,8 @@
 # Paper trading event contracts
 
-Open **More → Markets** in the workstation. Choose **Kalshi** or **Polymarket**, open a contract, and inspect its question, rules, close time and book. Search filters the page you have loaded. Use the page controls to fetch more markets. The URL identifies both the provider and market, so a saved link reopens that contract.
+Choose **Browse markets** on the welcome screen, **Browse prediction markets** in Workspace, or **Prediction markets** in the header. You can also use **More → Markets** or search for either provider with Ctrl+K (⌘K on Mac). No crypto strategy or exchange key is needed.
+
+Choose **Kalshi** or **Polymarket**, open a contract, and inspect its question, resolution rules, close time and YES/NO quotes. Search filters the page you have loaded. Use the page controls to fetch more markets. The URL identifies both the provider and market, so a saved link reopens that contract.
 
 ## Read the book
 
@@ -10,9 +12,9 @@ Check the timestamp alongside the source. A stale snapshot or an empty side offe
 
 ## Start and follow a run
 
-1. From the contract, open the paper strategy form. Enter an independent estimate of the probability of YES, its source, observation time and expiry. A manual estimate is sufficient to exercise the workflow.
+1. On an eligible open contract, choose **Paper trade this market → Enter a forecast**. Enter an independent estimate of the probability of YES, its source, observation time and expiry. For example, enter `0.65` for a 65% chance. Use local time and set an expiry within 30 days of observation.
 2. Set simulated capital, maximum order quantity and minimum edge per contract. Each run funds its strategy once. Its capital is also its maximum exposure to loss. A different run cannot spend that allocation.
-3. Start the run, then check it from Markets or Run. A tick compares the estimate for each leg with the cost of buying at the displayed executable size, including estimated taker fees. A favorable comparison can create a limit intent. The local matcher needs fresh depth observed after the decision to simulate a fill. An empty, stale or insufficient book can leave the strategy waiting or produce a smaller fill.
+3. Choose **Start paper run**. Expand **Prediction paper runs** under **Prediction markets** or **Run** to check it. A tick compares the estimate for each leg with the cost of buying at the displayed executable size, including estimated taker fees. A favorable comparison can create a limit intent. The local matcher needs fresh depth observed after the decision to simulate a fill. An empty, stale or insufficient book can leave the strategy waiting or produce a smaller fill.
 4. Inspect the decision and the order receipt. They show which leg was chosen, the filled quantity, fees and cash movement. A run with an open position holds it for the result. Pausing or stopping entries leaves the position visible. A stopped run can still reconcile a result.
 5. After the provider finalizes the outcome, check the position for its payout and realized P&L. Close time, news and the last trade do not establish a winner. Missing or conflicting evidence leaves the position pending or unresolved. A repeated observation cannot pay the same result twice.
 
@@ -39,7 +41,7 @@ On the contract page, capture successive observations and download the recording
 
 ## Work with Krell or MCP
 
-Ask Krell to list public prediction markets, look up an exact market ID, or show local paper status. MCP exposes the same reads as `prediction_markets`, `prediction_market`, and `prediction_paper_status`. Use `prediction_pack_schema` to inspect the format and `draft` to save a strategy for review. Open Markets to review the forecast and start the paper run.
+Ask Krell to list public prediction markets, look up an exact market ID, or show local paper status. MCP exposes the same reads as `prediction_markets`, `prediction_market`, and `prediction_paper_status`. Use `prediction_pack_schema` to inspect the format and `draft` to save a strategy for review. Open **Prediction markets** to review the forecast and start the paper run.
 
 ## Data and simulation limits
 

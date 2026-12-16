@@ -218,26 +218,26 @@ function priceDataWords(outcome: PriceDataOutcome): string {
 /** The same instructions the Advanced arm form links for replay markets. */
 const OFFLINE_REPLAY_DOCS = "https://github.com/d4rkpr10r-Labs/krellbot/blob/main/docs/paper.md#run-a-tick";
 
-const STEP_COPY: Record<GuidedStepId, { title: string; explain: string }> = {
+const STEP_COPY: Record<GuidedStepId, { label: string; title: string; explain: string }> = {
   strategy: {
+    label: "Strategy",
     title: "Pick a strategy",
-    explain:
-      "A strategy is a set of rules that decides when to buy and when to sell. Only strategies that passed their check in Strategies can run, so those are the ones listed here.",
+    explain: "Choose the rules for buying and selling crypto. Only validated strategies can run.",
   },
   market: {
+    label: "Market",
     title: "Pick a market",
-    explain:
-      "The market is the coin pair the strategy trades, on one exchange. The note under your choice says how the run gets that market's prices.",
+    explain: "Choose a coin pair and exchange. Check how the strategy gets its prices before continuing.",
   },
   limits: {
+    label: "Limits",
     title: "Set the balance and limits",
-    explain:
-      "The paper balance is pretend money the run starts with. Nothing real is bought or sold, and the money never leaves this computer.",
+    explain: "Choose how much simulated cash to start with. You can also limit new buys after a loss.",
   },
   review: {
+    label: "Review",
     title: "Review",
-    explain:
-      "Check your choices before the run starts. Everything here is paper: pretend money and simulated trades, with no real orders.",
+    explain: "Check the market and amounts. This paper run simulates orders on your computer.",
   },
 };
 
@@ -269,8 +269,7 @@ function watchCopy(watch: Watch): { progress: string; title: string; explain: st
     return {
       progress: "1 paper run going",
       title: "Your paper run",
-      explain:
-        "This run trades pretend money on this computer, and nothing real is bought or sold. This page updates after each market check.",
+      explain: "Follow market checks, simulated cash and positions here.",
     };
   }
   const count = watch.kind === "many" ? watch.rows.length : watch.count;
@@ -278,15 +277,13 @@ function watchCopy(watch: Watch): { progress: string; title: string; explain: st
     return {
       progress: "1 paper run going",
       title: "Your paper run",
-      explain:
-        "You have a paper run going on pretend money. Advanced shows its full status, and it's where you pause or stop it.",
+      explain: "Open Advanced to see the status of this run.",
     };
   }
   return {
     progress: `${count} paper runs going`,
     title: "Your paper runs",
-    explain:
-      "Each run trades pretend money on this computer, and nothing real is bought or sold. Open one in Advanced to see all of it, pause new buys or stop it.",
+    explain: "Open a run in Advanced to inspect simulated fills, pause new buys or stop the run.",
   };
 }
 
@@ -846,11 +843,12 @@ export function GuidedRun({
       : null;
 
   let body: ReactNode = null;
+  let secondary: ReactNode = null;
   if (stepId === "strategy") {
     body = (
       <>
         {drafts.status === "loading" ? (
-          <p className="kbot-guided-run__hint" data-testid="run-guided-strategies-loading">
+          <p className="kbot-guided-run__hint" role="status" data-testid="run-guided-strategies-loading">
             Loading your strategies…
           </p>
         ) : drafts.status === "failed" ? (
@@ -865,11 +863,10 @@ export function GuidedRun({
         ) : strategies.length === 0 ? (
           <div className="kbot-guided-run__empty" data-testid="run-guided-strategies-empty">
             <p>
-              You don&apos;t have a strategy that&apos;s ready to run yet. Open Strategies to pick a free
-              starter or check one of your own, or ask Krell to draft one.
+              No strategy is ready yet. Pick a free starter in Strategies or validate a draft of your own.
             </p>
             <div className="kbot-guided-run__row">
-              <button type="button" onClick={onOpenStrategies}>
+              <button type="button" className="kbot-guided-run__primary" onClick={onOpenStrategies}>
                 Open Strategies
               </button>
               <button type="button" onClick={onAskKrell}>
@@ -908,11 +905,16 @@ export function GuidedRun({
             })}
           </fieldset>
         )}
+      </>
+    );
+    // Keep the route forward beside the choice, even with a large pack library.
+    secondary = (
+      <aside className="kbot-guided-run__extras" aria-label="Other ways to start">
         {installed.status === "ready" && installed.value.length > 0 ? (
           <div className="kbot-guided-run__installed" data-testid="run-guided-installed">
             <h3 className="kbot-guided-run__subhead">Installed packs</h3>
             <p className="kbot-guided-run__hint">
-              Installed packs can&apos;t run until they are saved and checked in Strategies.
+              Save and validate a pack in Strategies to run it here.
             </p>
             <ul className="kbot-guided-run__packs">
               {installed.value.map((row) => {
@@ -946,21 +948,23 @@ export function GuidedRun({
         ) : null}
         <p className="kbot-guided-run__rehearsal" data-testid="run-guided-rehearsal">
           <span>
-            Want to see a run first? Advanced has a built-in Synthetic paper rehearsal on simulated data.
+            Try a rehearsal offline with simulated prices and a separate balance.
           </span>
           <button type="button" onClick={onOpenRehearsal}>
             Show it in Advanced
           </button>
         </p>
-      </>
+      </aside>
     );
   } else if (stepId === "market") {
     body =
       markets.length === 0 ? (
-        <p className="kbot-guided-run__caution" data-testid="run-guided-no-market">
-          This strategy doesn&apos;t name a market a paper run can use. Pick another strategy, or change
-          its market in Strategies.
-        </p>
+        <div className="kbot-guided-run__problem">
+          <p className="kbot-guided-run__caution" data-testid="run-guided-no-market">
+            This strategy has no supported market. Go back to pick another strategy or edit its market.
+          </p>
+          <button type="button" onClick={onOpenStrategies}>Open Strategies</button>
+        </div>
       ) : (
         <>
           <fieldset className="kbot-guided-run__choices" data-testid="run-guided-market-list">
@@ -1079,75 +1083,73 @@ export function GuidedRun({
     const lossExample = example(choices.balance, choices.lossLimitPct);
     body = (
       <>
-        <div className="kbot-guided-run__field">
-          <label className="kbot-guided-run__label" htmlFor={`${ids}-balance`}>
-            Paper balance
-          </label>
-          <input
-            id={`${ids}-balance`}
-            className="kbot-guided-run__input"
-            data-testid="run-guided-balance"
-            type="text"
-            inputMode="decimal"
-            aria-invalid={!balanceOk || undefined}
-            aria-describedby={!balanceOk ? `${ids}-balance-error` : undefined}
-            value={choices.balance}
-            onChange={(event) => {
-              const balance = event.target.value;
-              setChoices((current) => ({ ...current, balance }));
-            }}
-          />
-          {!balanceOk ? (
-            <p id={`${ids}-balance-error`} className="kbot-guided-run__error" data-testid="run-guided-balance-error">
-              Enter a plain amount above 0, for example 1000 or 250.50
+        <div className="kbot-guided-run__limits">
+          <div className="kbot-guided-run__field">
+            <label className="kbot-guided-run__label" htmlFor={`${ids}-balance`}>
+              Paper balance
+            </label>
+            <input
+              id={`${ids}-balance`}
+              className="kbot-guided-run__input"
+              data-testid="run-guided-balance"
+              type="text"
+              inputMode="decimal"
+              aria-invalid={!balanceOk || undefined}
+              aria-describedby={`${ids}-risk${!balanceOk ? ` ${ids}-balance-error` : ""}`}
+              value={choices.balance}
+              onChange={(event) => {
+                const balance = event.target.value;
+                setChoices((current) => ({ ...current, balance }));
+              }}
+            />
+            {!balanceOk ? (
+              <p id={`${ids}-balance-error`} className="kbot-guided-run__error" data-testid="run-guided-balance-error">
+                Enter a plain amount above 0, for example 1000 or 250.50
+              </p>
+            ) : null}
+            <p className="kbot-guided-run__hint" id={`${ids}-risk`} data-testid="run-guided-risk-cap">
+              {riskCap === undefined || riskCap.status === "loading"
+                ? "Reading this strategy's risk per buy…"
+                : riskPct === null
+                  ? "This strategy's risk per buy couldn't be read."
+                  : `This strategy puts at most ${riskPct}% of the balance into each buy${
+                      riskAmount !== null ? `, about ${riskAmount} at the start` : ""
+                    }. Later buys use the current balance. Edit the strategy to change this limit.`}
             </p>
-          ) : null}
-        </div>
+          </div>
 
-        <div className="kbot-guided-run__field" data-testid="run-guided-risk-cap">
-          <p className="kbot-guided-run__label">Risk per buy</p>
-          <p className="kbot-guided-run__hint">
-            {riskCap === undefined || riskCap.status === "loading"
-              ? "Reading this strategy's risk per buy…"
-              : riskPct === null
-                ? "This strategy's risk per buy couldn't be read."
-                : `This strategy puts at most ${riskPct}% of the balance into each buy${
-                    riskAmount !== null ? `, about ${riskAmount} at the start` : ""
-                  }. Later buys are sized from what the run holds then. To change it, edit the strategy in Strategies.`}
-          </p>
-        </div>
-
-        <div className="kbot-guided-run__field">
-          <label className="kbot-guided-run__label" htmlFor={`${ids}-loss`}>
-            Daily loss limit, % of the balance (optional)
-          </label>
-          <input
-            id={`${ids}-loss`}
-            className="kbot-guided-run__input"
-            data-testid="run-guided-loss-limit"
-            type="text"
-            inputMode="decimal"
-            aria-invalid={!lossLimitOk || undefined}
-            aria-describedby={`${ids}-loss-explain${!lossLimitOk ? ` ${ids}-loss-error` : ""}`}
-            value={choices.lossLimitPct}
-            onChange={(event) => {
-              const lossLimitPct = event.target.value;
-              setChoices((current) => ({ ...current, lossLimitPct }));
-            }}
-          />
-          <p id={`${ids}-loss-explain`} className="kbot-guided-run__hint" data-testid="run-guided-loss-limit-explain">
-            If today&apos;s losses reach this share of the balance, the run stops buying until 00:00 UTC.
-            Selling and stops keep working.{" "}
-            {lossExample !== null
-              ? `For example, ${lossExample.pct}% of ${groupThousands(lossExample.balance)} stops new buys for the day after a ${lossExample.amount} loss. `
-              : ""}
-            Leave it empty for no limit.
-          </p>
-          {!lossLimitOk ? (
-            <p id={`${ids}-loss-error`} className="kbot-guided-run__error" data-testid="run-guided-loss-limit-error">
-              Enter a percent above 0 and at most 100, e.g. 5 or 2.5
+          <div className="kbot-guided-run__field">
+            <label className="kbot-guided-run__label" htmlFor={`${ids}-loss`}>
+              Daily loss limit, % of the balance (optional)
+            </label>
+            <input
+              id={`${ids}-loss`}
+              className="kbot-guided-run__input"
+              data-testid="run-guided-loss-limit"
+              type="text"
+              inputMode="decimal"
+              aria-invalid={!lossLimitOk || undefined}
+              aria-describedby={`${ids}-loss-explain${!lossLimitOk ? ` ${ids}-loss-error` : ""}`}
+              value={choices.lossLimitPct}
+              onChange={(event) => {
+                const lossLimitPct = event.target.value;
+                setChoices((current) => ({ ...current, lossLimitPct }));
+              }}
+            />
+            <p id={`${ids}-loss-explain`} className="kbot-guided-run__hint" data-testid="run-guided-loss-limit-explain">
+              If today&apos;s losses reach this share of the balance, the run stops buying until 00:00 UTC.
+              Selling and stops keep working.{" "}
+              {lossExample !== null
+                ? `For example, ${lossExample.pct}% of ${groupThousands(lossExample.balance)} stops new buys for the day after a ${lossExample.amount} loss. `
+                : ""}
+              Leave it empty for no limit.
             </p>
-          ) : null}
+            {!lossLimitOk ? (
+              <p id={`${ids}-loss-error`} className="kbot-guided-run__error" data-testid="run-guided-loss-limit-error">
+                Enter a percent above 0 and at most 100, e.g. 5 or 2.5
+              </p>
+            ) : null}
+          </div>
         </div>
 
         <div className="kbot-guided-run__policy" data-testid="run-guided-policy">
@@ -1158,15 +1160,18 @@ export function GuidedRun({
               {policyRead === null || !policyRead.ok ? (
                 <p className="kbot-guided-run__hint">Your limits in {LIMITS_PLACE} couldn&apos;t be read.</p>
               ) : policyRead.invalid === null ? (
-                <p className="kbot-guided-run__hint">
-                  {`When Krell starts a paper run for you, it can use a balance of at most ${groupThousands(
-                    policyRead.policy.agents.max_paper_balance,
-                  )}, risk at most ${policyRead.policy.agents.max_risk_cap_pct}% per buy, and ${
-                    policyRead.policy.agents.require_daily_loss_limit
-                      ? "must set a daily loss limit"
-                      : "doesn't need a daily loss limit"
-                  }. You set these limits in ${LIMITS_PLACE}.`}
-                </p>
+                <details className="kbot-guided-run__agent-limits">
+                  <summary>Limits when Krell starts a run for you</summary>
+                  <p className="kbot-guided-run__hint">
+                    {`When Krell starts a paper run for you, it can use a balance of at most ${groupThousands(
+                      policyRead.policy.agents.max_paper_balance,
+                    )}, risk at most ${policyRead.policy.agents.max_risk_cap_pct}% per buy, and ${
+                      policyRead.policy.agents.require_daily_loss_limit
+                        ? "must set a daily loss limit"
+                        : "doesn't need a daily loss limit"
+                    }. You set these limits in ${LIMITS_PLACE}.`}
+                  </p>
+                </details>
               ) : null}
               {paperBlock !== null ? <PaperBlockLine block={paperBlock} /> : null}
               <LimitsButton onClick={onOpenAgentLimits} />
@@ -1248,7 +1253,7 @@ export function GuidedRun({
         ) : null}
         <p className="kbot-guided-run__hint" data-testid="run-guided-arm-note">
           {canArm
-            ? "Arm on paper starts this run now, with pretend money. Next you can watch it here."
+            ? "Arming saves your setup. Check the run here to see whether automatic checks are on."
             : "Starting a paper run isn't available on this screen. Switch to Advanced to see why."}
         </p>
         {armState.kind === "refused" ? (
@@ -1456,9 +1461,18 @@ export function GuidedRun({
       aria-labelledby={`${ids}-title`}
     >
       {runsNote}
-      <p className="kbot-guided-run__progress" data-testid="run-guided-progress">
-        Step {stepIndex + 1} of {GUIDED_STEPS.length}
-      </p>
+      <div className="kbot-guided-run__outline">
+        <p className="kbot-guided-run__progress" data-testid="run-guided-progress">
+          Step {stepIndex + 1} of {GUIDED_STEPS.length}
+        </p>
+        <ol className="kbot-guided-run__steps" aria-label="Crypto paper run setup">
+          {GUIDED_STEPS.map((step, index) => (
+            <li key={step} aria-current={step === stepId ? "step" : undefined} data-complete={index < stepIndex}>
+              {STEP_COPY[step].label}
+            </li>
+          ))}
+        </ol>
+      </div>
       <h2
         // A new view mounts a new title, so focusing it is announced.
         key={`title-${viewId}`}
@@ -1476,7 +1490,7 @@ export function GuidedRun({
       <div className="kbot-guided-run__body" key={`body-${stepId}`}>
         {body}
       </div>
-      <div className="kbot-guided-run__nav">
+      <div className="kbot-guided-run__nav" hidden={stepId === "strategy" && strategiesEmpty && !addingRun}>
         {stepIndex === 0 && addingRun && watch !== null ? (
           <button
             type="button"
@@ -1504,6 +1518,7 @@ export function GuidedRun({
             type="button"
             className="kbot-guided-run__primary"
             data-testid="run-guided-arm"
+            aria-busy={armBusy}
             disabled={!armReady}
             onClick={() => void armNow()}
           >
@@ -1514,6 +1529,7 @@ export function GuidedRun({
             type="button"
             className="kbot-guided-run__primary"
             data-testid="run-guided-next"
+            title={stepId === "limits" ? "Review your choices" : STEP_COPY[GUIDED_STEPS[stepIndex + 1]].title}
             disabled={!canContinue[stepId]}
             onClick={() => go(1)}
           >
@@ -1521,6 +1537,7 @@ export function GuidedRun({
           </button>
         )}
       </div>
+      {secondary}
     </section>
   );
 }

@@ -291,7 +291,7 @@ export function PackLibrary({
               type="search"
               className="kbot-pack-library__search"
               data-testid="pack-library-search"
-              placeholder="pack_id, version or permission"
+              placeholder="Pack ID, version or permission"
               value={query}
               onChange={(event) => {
                 setQuery(event.target.value);
