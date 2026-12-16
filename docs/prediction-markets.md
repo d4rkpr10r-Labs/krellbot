@@ -201,6 +201,23 @@ Each pass tries two eligible runs and one due watch per provider, then waits one
 
 The worker’s `age` section counts watched markets, unknown books and the shortfall against the under-30-second target. Missing observations count toward the shortfall. A null p95 means that coverage is incomplete or the watchlist is empty. Age uses the older timestamp of the market and the book. After a rate limit, the worker waits for at least the provider’s retry delay. Repeated failures double the delay from one to 64 seconds. The pause survives restart. The next pass can still serve the other provider. A failed later book cannot justify a fill.
 
+### Read local book age
+
+Open **Markets → Local book age** and refresh after the observation worker
+runs. The last 2,048 public book requests are grouped by provider, market
+and native identity. Timestamps show the last request. Transport p95 stays
+unknown when delivery is missing. This measures age at delivery, excluding
+time until the next poll. Local receipt age omits upstream latency. Closed
+contracts and failures before book lookup are outside this report.
+
+REST remains the default. With `--book-mode compare` each due book also
+probes streaming under the configured budgets and archives only the REST
+result. A spot probe adds one subscription per budgeted watch. Missing readings count as unknown.
+Use `--book-mode auto` to follow the displayed choice. Stream qualification
+requires 30 fresh paired readings within one day and lower streaming p95.
+The paired p95 columns use only the qualifying sample. A fallback resets
+eligibility. [ADR 0410](adr/0410-local-observation-age.md) documents the scope.
+
 ### Stream and REST book evidence
 
 The capture adapter accepts full Kalshi order book snapshots, paired Polymarket token book events, Coinbase snapshots and Kraken v2 books. It falls back once to the existing REST read for disconnects, stale data, wrong instruments, unreadable messages and incremental updates. A failed REST read stays a failure. No old book fills a gap. Counters distinguish completed stream reads, REST attempts and fallbacks.
