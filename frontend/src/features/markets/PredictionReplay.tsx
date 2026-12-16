@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getCsrf } from "../../session";
-import { readJson, type Provider } from "./client";
+import { PROVIDERS, readJson, type Provider } from "./client";
 
 const FORMAT = "krellbot.prediction-recording.v1";
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -70,7 +70,11 @@ export function PredictionReplay({ provider, market_id }: { provider: Provider; 
   function load(file: File) {
     void act(async signal => {
       if (file.size > MAX_FILE_BYTES) throw new Error("The recording must be 2 MiB or smaller.");
-      const data = recordingFrom(JSON.parse(await file.text()));
+      const contents = await file.text();
+      let parsed: unknown;
+      try { parsed = JSON.parse(contents); }
+      catch { throw new Error("Choose a valid Krellbot JSON recording."); }
+      const data = recordingFrom(parsed);
       if (!signal.aborted) { setRecording(data); setImported(true); setResult(null); }
     });
   }
@@ -107,33 +111,42 @@ export function PredictionReplay({ provider, market_id }: { provider: Provider; 
   }
   const count = recording?.observations.length ?? 0;
   return <details className="market-panel"><summary>Record and replay observations</summary>
-    <p>Capture at least two observations of this market, or import a recording. Replay uses the recorded depth and fees in a separate paper account.</p>
-    <div className="market-controls">
+    <p className="market-note">Capture at least two observations at different times, or import a recording up to 2 MiB. Replay uses a separate simulated balance.</p>
+    <div className="market-controls market-recording">
       <button type="button" disabled={busy || imported || count >= 100} onClick={capture}>Capture observation</button>
-      <label>Import recording <input type="file" accept=".json,application/json" disabled={busy}
+      <label className="market-field">Import recording <input type="file" accept=".json,application/json" disabled={busy}
         onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (file) load(file); }} /></label>
       {recording && <><button type="button" onClick={download} disabled={busy}>Export recording</button>
         <button type="button" disabled={busy} onClick={() => { setRecording(null); setResult(null); setImported(false); setError(""); }}>Clear recording</button></>}
     </div>
     {busy && <p role="status">Processing observations…</p>}
     {error && <p role="alert">{error}</p>}
-    {recording && <p>{imported ? "Imported file · declared source " : "Captured source "}{recording.source} · {recording.market_id} · {count} observation{count===1?"":"s"} · {timeLabel(recording.observations[0].captured_at_ms)} – {timeLabel(recording.observations[count-1].captured_at_ms)}</p>}
+    {recording && <p role="status">{imported ? "Imported file · declared source " : "Captured source "}{recording.source} · {PROVIDERS[recording.provider]} · {recording.market_id} · {count} observation{count===1?"":"s"} · {timeLabel(recording.observations[0].captured_at_ms)} – {timeLabel(recording.observations[count-1].captured_at_ms)}</p>}
+    {count === 1 && <p className="market-note">{imported ? "Import a recording with at least two observations to run a replay." : "Capture a newer observation to unlock the replay form."}</p>}
     {count >= 2 && <form className="market-arm" onChange={() => setResult(null)} onSubmit={run}>
-      <p>Use a forecast available by the first observation. Enter its observation and expiry in local time.</p>
-      <label>YES probability <input name="probability_yes" type="number" min="0" max="1" step="0.000001" required /></label>
-      <label>Forecast source <input name="source" maxLength={200} required /></label>
-      <label>Forecast observed <input name="as_of_ms" type="datetime-local" step="1" required /></label>
-      <label>Forecast expires <input name="expires_at_ms" type="datetime-local" step="1" required /></label>
-      <label>Paper capital <input name="capital" defaultValue="100" type="number" min="0.000001" max="1000000" step="0.000001" required /></label>
-      <label>Maximum contracts <input name="quantity" defaultValue="1" type="number" min="0.01" max="1000000" step="0.01" required /></label>
-      <label>Minimum edge per contract <input name="minimum_edge" defaultValue="0.02" type="number" min="0" max="0.999999" step="0.000001" required /></label>
+      <fieldset disabled={busy}><legend>Forecast for replay</legend>
+        <p className="market-note">Use a forecast available by the first observation. Enter its observation and expiry in local time.</p>
+        <label>YES probability <input name="probability_yes" type="number" min="0" max="1" step="0.000001" required /></label>
+        <label>Forecast source <input name="source" maxLength={200} required /></label>
+        <label>Forecast observed <input name="as_of_ms" type="datetime-local" step="1" required /></label>
+        <label>Forecast expires <input name="expires_at_ms" type="datetime-local" step="1" required /></label>
+      </fieldset>
+      <fieldset disabled={busy}><legend>Replay limits</legend>
+        <label>Paper capital <input name="capital" defaultValue="100" type="number" min="0.000001" max="1000000" step="0.000001" required /></label>
+        <label>Maximum contracts <input name="quantity" defaultValue="1" type="number" min="0.01" max="1000000" step="0.01" required /></label>
+        <label>Minimum edge per contract <input name="minimum_edge" defaultValue="0.02" type="number" min="0" max="0.999999" step="0.000001" required /></label>
+      </fieldset>
       <button disabled={busy} type="submit">Replay recording</button>
     </form>}
-    {result && <section aria-label="Replay result"><h4>{result.label}</h4>
+    {result && <section className="market-result" aria-label="Replay result"><h3>{result.label}</h3>
       <p>{result.observation_count} observations · {result.gaps_over_60s} gaps over 60 seconds. Fills use up to 20 recorded levels per side. Queue position and depth between observations are unknown.</p>
-      <dl className="market-facts"><dt>Ending cash</dt><dd>{result.account.cash}</dd><dt>Estimated fees</dt><dd>{result.account.fees}</dd><dt>Realized P&amp;L</dt><dd>{result.account.realized_pnl}</dd></dl>
+      <dl className="market-facts market-balance">
+        <div><dt>Ending cash</dt><dd>{result.account.cash}</dd></div>
+        <div><dt>Estimated fees</dt><dd>{result.account.fees}</dd></div>
+        <div><dt>Realized P&amp;L</dt><dd>{result.account.realized_pnl}</dd></div>
+      </dl>
       {result.pending_at_end && <p>An entry was waiting for a newer book when the recording ended.</p>}
-      <ol>{result.events.map(e => <li key={e.at_ms}>{timeLabel(e.at_ms)} · {e.status} · {e.reason.replaceAll("_"," ")}{e.order && " · filled " + e.order.filled}</li>)}</ol>
+      <ol className="market-events">{result.events.map(e => <li key={e.at_ms}>{timeLabel(e.at_ms)} · {e.status.replaceAll("_", " ")} · {e.reason.replaceAll("_"," ")}{e.order && " · filled " + e.order.filled}</li>)}</ol>
       <details><summary>Model and recording details</summary><p>{result.fill_model} · {result.fee_model}</p><p>Recording SHA-256 <code>{result.sha256}</code></p>
         <p>Strategy SHA-256 <code>{result.strategy_sha256}</code></p></details>
     </section>}

@@ -417,6 +417,10 @@ export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
           {loading ? "Loading…" : "Refresh"}
         </button>
       </header>
+      <p className="kbot-feature__live-guardrails-root__helper" id="guardrail-revision-help">
+        Choose a venue to see its current checks. Add a strategy revision ID to
+        check the protective stop and account limit.
+      </p>
 
       {loadError !== null ? (
         <p
@@ -463,10 +467,11 @@ export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
             id="live-guardrails-revision"
             className="kbot-feature__live-guardrails-root__input"
             data-testid="live-guardrails-revision"
+            aria-describedby="guardrail-revision-help"
             value={revisionId}
             disabled={pending || loading}
             onChange={handleRevisionChange}
-            placeholder="optional — checks stop + max account pct"
+            placeholder="Optional strategy revision"
           />
         </label>
         <button
@@ -490,6 +495,7 @@ export function LiveGuardrails({ client }: LiveGuardrailsProps): JSX.Element {
               "kbot-feature__live-guardrails-root__result-line " + VERDICT_CLASS[verdictOf(view)]
             }
             data-testid="live-guardrails-ok"
+            role="status"
             data-ok={view.ok === true ? "true" : "false"}
             data-verdict={verdictOf(view)}
           >

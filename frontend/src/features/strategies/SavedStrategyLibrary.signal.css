@@ -13,16 +13,16 @@
  *   text        #E9F0F5  muted  #ABC4D8  seafoam #A8D8D1 (selection/focus)
  *   sage        #B3DDA8 (affirmative primary)  coral #CC9689 (caution)
  *
- * Selectors are intentionally nested (.kbot-strategy-library .…__btn)
- * so shared shell button rules such as `.kbot-shell button` cannot
- * erase the intended sage-primary / seafoam-secondary hierarchy.
+ * Actions inherit the shell's secondary controls. The editor owns
+ * the primary action, including while the library is open.
  */
 
 .kbot-strategy-library {
   display: grid;
-  gap: 14px;
+  gap: var(--space-4);
   max-width: 100%;
   min-width: 0;
+  overflow-wrap: anywhere;
   color: var(--text, #e9f0f5);
 }
 
@@ -46,14 +46,12 @@
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
-  padding: 16px 18px;
-  background: var(--surface, #14222e);
-  border: 1px solid var(--line, #22465d);
-  border-radius: 11px;
 }
 
 .kbot-strategy-library__heading {
   min-width: 0;
+  display: grid;
+  gap: var(--space-1);
 }
 
 .kbot-strategy-library__title {
@@ -63,8 +61,7 @@
 }
 
 .kbot-strategy-library__intro {
-  margin-top: 6px;
-  font-size: var(--font-size-md);
+  font-size: var(--font-size-sm);
   line-height: 1.6;
   color: var(--muted, #abc4d8);
   max-width: 56ch;
@@ -88,10 +85,30 @@
   min-width: 0;
 }
 
+@media (min-width: 721px) {
+  .kbot-strategy-library__filters {
+    justify-content: flex-start;
+    gap: var(--space-4);
+  }
+
+  .kbot-strategy-library__filters .kbot-strategy-library__search:first-child {
+    flex: 1 1 21rem;
+  }
+
+  .kbot-strategy-library__search input[type="search"] {
+    flex: 1 1 20rem;
+  }
+
+  .kbot-strategy-library__filters .kbot-strategy-library__search .kbot-strategy-library__select {
+    width: auto;
+  }
+}
+
 .kbot-strategy-library .kbot-strategy-library__search-input {
-  min-height: 36px;
+  min-height: var(--control-height);
   min-width: 0;
-  width: min(340px, 100%);
+  max-width: 100%;
+  width: min(20rem, 100%);
   padding: 6px 12px;
   background: var(--navy, #0e1c29);
   color: var(--text, #e9f0f5);
@@ -108,103 +125,42 @@
   outline-offset: 2px;
 }
 
-/* --- shared button base (nested so shell rules cannot flatten it) --- */
-
-.kbot-strategy-library .kbot-strategy-library__btn,
-.kbot-strategy-library .kbot-strategy-library__new,
-.kbot-strategy-library .kbot-strategy-library__search-clear,
-.kbot-strategy-library .kbot-strategy-library__reopen,
-.kbot-strategy-library .kbot-strategy-library__compare,
-.kbot-strategy-library .kbot-strategy-library__copy {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 8px;
-  min-height: 34px;
-  padding: 6px 14px;
-  border-radius: 7px;
-  font-size: var(--font-size-sm);
-  font-weight: 600;
-  white-space: nowrap;
-  cursor: pointer;
-  background: color-mix(in srgb, var(--panel, #18354a) 40%, var(--surface, #14222e));
-  border: 1px solid var(--line, #22465d);
-  color: var(--text, #e9f0f5);
-}
-
-.kbot-strategy-library .kbot-strategy-library__btn:hover:not(:disabled),
-.kbot-strategy-library .kbot-strategy-library__new:hover:not(:disabled),
-.kbot-strategy-library .kbot-strategy-library__search-clear:hover:not(:disabled),
-.kbot-strategy-library .kbot-strategy-library__reopen:hover:not(:disabled),
-.kbot-strategy-library .kbot-strategy-library__compare:hover:not(:disabled),
-.kbot-strategy-library .kbot-strategy-library__copy:hover:not(:disabled) {
-  border-color: color-mix(in srgb, var(--seafoam, #a8d8d1) 45%, var(--line, #22465d));
-}
-
-.kbot-strategy-library .kbot-strategy-library__btn:focus-visible,
-.kbot-strategy-library .kbot-strategy-library__new:focus-visible,
-.kbot-strategy-library .kbot-strategy-library__search-clear:focus-visible,
-.kbot-strategy-library .kbot-strategy-library__reopen:focus-visible,
-.kbot-strategy-library .kbot-strategy-library__compare:focus-visible,
-.kbot-strategy-library .kbot-strategy-library__copy:focus-visible {
-  outline: 2px solid var(--seafoam, #a8d8d1);
-  outline-offset: 2px;
-}
-
-.kbot-strategy-library .kbot-strategy-library__btn:disabled,
-.kbot-strategy-library .kbot-strategy-library__new:disabled,
-.kbot-strategy-library .kbot-strategy-library__search-clear:disabled,
-.kbot-strategy-library .kbot-strategy-library__reopen:disabled,
-.kbot-strategy-library .kbot-strategy-library__compare:disabled,
-.kbot-strategy-library .kbot-strategy-library__copy:disabled {
-  opacity: 0.5;
-  cursor: not-allowed;
-}
-
-/* sage carries the affirmative primary action only */
-.kbot-strategy-library .kbot-strategy-library__new,
 .kbot-strategy-library .kbot-strategy-library__reopen {
-  background: var(--sage, #b3dda8);
-  border-color: var(--sage, #b3dda8);
-  color: var(--action-primary-text, #172a1d);
+  color: var(--accent);
 }
 
-.kbot-strategy-library .kbot-strategy-library__new:hover:not(:disabled),
-.kbot-strategy-library .kbot-strategy-library__reopen:hover:not(:disabled) {
-  background: color-mix(in srgb, var(--sage, #b3dda8) 92%, #ffffff);
-  border-color: color-mix(in srgb, var(--sage, #b3dda8) 92%, #ffffff);
-}
-
-/* seafoam supports the secondary selection/inspection actions */
-.kbot-strategy-library .kbot-strategy-library__compare,
-.kbot-strategy-library .kbot-strategy-library__copy,
-.kbot-strategy-library .kbot-strategy-library__search-clear {
-  background: color-mix(in srgb, var(--seafoam, #a8d8d1) 10%, var(--surface, #14222e));
-  border-color: color-mix(in srgb, var(--seafoam, #a8d8d1) 45%, var(--line, #22465d));
-  color: var(--text, #e9f0f5);
+.kbot-strategy-library__search-input::file-selector-button {
+  color: var(--text);
+  background: var(--panel);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-control);
+  padding: var(--space-1) var(--space-2);
+  margin-right: var(--space-2);
+  cursor: pointer;
 }
 
 .kbot-strategy-library__count {
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   color: var(--muted, #abc4d8);
-  white-space: nowrap;
 }
 
 /* --- grouped inventory --- */
 
-.kbot-strategy-library__group {
+.kbot-strategy-library section.kbot-strategy-library__group[aria-label] {
   display: grid;
   gap: 8px;
   min-width: 0;
+  padding: 0;
+  border: 0;
+  background: none;
 }
 
 .kbot-strategy-library__group-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   flex-wrap: wrap;
-  padding: 0 4px;
 }
 
 .kbot-strategy-library__group-title {
@@ -225,7 +181,6 @@
   margin: 0;
   padding: 0;
   display: grid;
-  gap: 8px;
   min-width: 0;
 }
 
@@ -234,10 +189,8 @@
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
   gap: 12px;
-  padding: 12px 14px;
-  background: var(--surface, #14222e);
-  border: 1px solid var(--line, #22465d);
-  border-radius: 9px;
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--line);
   min-width: 0;
 }
 
@@ -353,11 +306,6 @@
     gap: 12px;
   }
 
-  .kbot-strategy-library__head,
-  .kbot-strategy-library__row {
-    padding: 12px;
-  }
-
   .kbot-strategy-library__row {
     grid-template-columns: minmax(0, 1fr);
     align-items: stretch;
@@ -369,17 +317,6 @@
 
   .kbot-strategy-library__row-actions > * {
     flex: 1 1 auto;
-  }
-
-  /* Reachable touch targets on narrow screens. */
-  .kbot-strategy-library .kbot-strategy-library__search-input,
-  .kbot-strategy-library .kbot-strategy-library__btn,
-  .kbot-strategy-library .kbot-strategy-library__new,
-  .kbot-strategy-library .kbot-strategy-library__search-clear,
-  .kbot-strategy-library .kbot-strategy-library__reopen,
-  .kbot-strategy-library .kbot-strategy-library__compare,
-  .kbot-strategy-library .kbot-strategy-library__copy {
-    min-height: 44px;
   }
 
   .kbot-strategy-library__search {
@@ -394,10 +331,6 @@
   .kbot-strategy-library__toolbar {
     align-items: stretch;
     flex-direction: column;
-  }
-
-  .kbot-strategy-library__count {
-    white-space: normal;
   }
 }
 
