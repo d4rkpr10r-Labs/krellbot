@@ -11,3 +11,12 @@ Complete protective execution before checking the resulting loss. For an execute
 ## Alternatives, consequences and reversal
 
 Checking only at the next admission would leave the operator looking at a breached limit without a freeze. Checking before the sale would miss its cost. A denied close still leaves no execution evidence. Existing exits and settlement remain available while frozen. No live authority or execution rule changes. Reversal removes the two calls from the paper close path. Existing freezes still require deliberate release.
+
+## Contention after settlement
+
+A completed sale cannot be undone by a delayed risk check. Report the pending
+check in the command message without changing its code, quantities or effect.
+This also covers a stop observed during the initial snapshot. Never hold the
+entry lock across a venue request. A subsequent admission under the lock
+evaluates the current loss before allowing a buy. There is no promise of an
+immediate durable freeze while the lock is busy.
