@@ -96,3 +96,18 @@ def test_a_locked_comparison_does_not_return_a_journal_fallback(home):
     result = inspect(home)
     assert result["unavailable"]["code"] == "holdout_locked"
     assert "journal_refusals" not in result and "comparison" not in result
+
+
+def test_journal_only_counts_identical_cross_run_refusals_as_one_unknown_bar(home, monkeypatch):
+    from tests.test_comparison_arm_identity import duplicate_refusals
+
+    duplicate_refusals(home, monkeypatch)
+    before = _tree(home)
+    result = inspect(home)
+    assert result["status"] == "unavailable"
+    assert result["unavailable"]["code"] == "no_covering_dataset"
+    assert result["window"]["paper_ticks"] == 2
+    assert "comparison" not in result
+    assert result["journal_refusals"] == {"version": "1", "events": [], "rules": {}, "unknown": 1}
+    assert "entries_paused" not in json.dumps(result)
+    assert _tree(home) == before
