@@ -87,7 +87,7 @@
 }
 
 @supports (background-clip: text) {
-  [data-theme="signal-night"] :is(.app-home__title, .kbot-shell__heading) {
+  [data-theme="signal-night"] .app-home__title {
     width: fit-content;
     background: linear-gradient(100deg, var(--text), var(--seafoam) 56%, var(--ambient-lilac));
     background-clip: text;

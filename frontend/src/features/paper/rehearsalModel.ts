@@ -46,9 +46,10 @@ export function isEvaluating(status: RehearsalStatus | null): boolean {
   return classifyRehearsalStatus(status) === "running";
 }
 
-/** A fresh start is a new run only from idle, exited or stopped. */
+/** Current engines return paused after an exit. Earlier clients reporting
+ * "exited" support a new start there. A permanent stop never allows one. */
 export function canStart(lifecycle: RehearsalLifecycle): boolean {
-  return lifecycle === "idle" || lifecycle === "exited" || lifecycle === "stopped";
+  return lifecycle === "idle" || lifecycle === "exited";
 }
 
 export function canPause(lifecycle: RehearsalLifecycle): boolean {
@@ -59,14 +60,14 @@ export function canResume(lifecycle: RehearsalLifecycle): boolean {
   return lifecycle === "paused";
 }
 
-/** Exit ends the run but keeps the rehearsal configured for a new start. */
+/** Exit follows the sample strategy's exit rule. */
 export function canExit(lifecycle: RehearsalLifecycle): boolean {
   return lifecycle === "running" || lifecycle === "paused";
 }
 
-/** Stop is the hard halt: no further evaluation until a new start. */
+/** Stop permanently ends the sample. Never offer it on an unreadable state. */
 export function canStop(lifecycle: RehearsalLifecycle): boolean {
-  return lifecycle !== "stopped" && lifecycle !== "exited";
+  return lifecycle === "idle" || lifecycle === "running" || lifecycle === "paused";
 }
 
 export function lifecycleSentence(lifecycle: RehearsalLifecycle): string {
@@ -78,9 +79,9 @@ export function lifecycleSentence(lifecycle: RehearsalLifecycle): string {
     case "paused":
       return "Rehearsal paused";
     case "exited":
-      return "Rehearsal exited — start again for a new run";
+      return "Rehearsal complete. The sample strategy closed its position.";
     case "stopped":
-      return "Rehearsal stopped — evaluation halted until a new start";
+      return "Rehearsal stopped permanently. You can still review the simulated results.";
     default:
       return "Rehearsal status unknown";
   }

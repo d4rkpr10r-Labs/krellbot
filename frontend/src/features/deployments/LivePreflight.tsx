@@ -223,6 +223,7 @@ function PreflightRequestForm({ request }: { request: LivePreflightRequest }): J
     <form
       className="kbot-feature__live-preflight-root__form"
       data-testid="live-preflight-form"
+      aria-busy={request.pending}
       onSubmit={(event) => {
         void request.handleSubmit(event);
       }}
@@ -281,7 +282,7 @@ function PreflightRequestForm({ request }: { request: LivePreflightRequest }): J
         data-testid="live-preflight-submit"
         disabled={request.pending}
       >
-        Run preflight
+        {request.pending ? "Checking…" : "Run preflight"}
       </button>
     </form>
   );
@@ -297,6 +298,16 @@ export function LivePreflightForm(): JSX.Element {
   return (
     <div className="kbot-feature__live-preflight-root">
       <PreflightRequestForm request={request} />
+      {/* In the collapsed layout the answer may be several screens above the form. */}
+      {request.result !== null || request.errorMessage !== null ? (
+        <button
+          type="button"
+          className="kbot-feature__live-preflight-root__jump"
+          onClick={() => document.getElementById("live-preflight-answer")?.focus()}
+        >
+          {request.errorMessage ? "View preflight error" : "View preflight result"}
+        </button>
+      ) : null}
     </div>
   );
 }
@@ -323,8 +334,78 @@ export function LivePreflight({ formInPanel = true }: LivePreflightProps): JSX.E
   return <LivePreflightPanel formInPanel={formInPanel} />;
 }
 
-function LivePreflightPanel({ formInPanel }: { formInPanel: boolean }): JSX.Element {
+/** A local filter only. No change here modifies the preflight form or its result. */
+function VenueDirectory(): JSX.Element {
   const releaseText = useReleaseCopy();
+  const [query, setQuery] = useState("");
+  const term = query.trim().toLowerCase();
+  const matches = VENUE_LIVE_STATUS.filter(({ name, id, market, packPair }) =>
+    [name, id, market, packPair].some((value) => value.toLowerCase().includes(term)),
+  );
+  return (
+    <div className="kbot-feature__live-preflight-root__directory">
+      <div className="kbot-feature__live-preflight-root__toolbar">
+        <label>
+          Crypto venues
+          <input
+            type="search"
+            aria-label="Filter crypto venues by name or pair"
+            placeholder="Filter by name or pair"
+            value={query}
+            onChange={(event) => setQuery(event.target.value)}
+          />
+        </label>
+        <span role="status">
+          {matches.length > 0
+            ? `${matches.length} of ${VENUE_LIVE_STATUS.length} venues`
+            : "No matching venues. Try another name or pair."}
+        </span>
+      </div>
+      <div
+        className="kbot-feature__live-preflight-root__venue-scroll"
+        role="region"
+        aria-label="Venue status list"
+        tabIndex={0}
+      >
+        <table
+          className="kbot-feature__live-preflight-root__venues"
+          aria-label="Where live trading is possible"
+          data-testid="live-preflight-paper-only-venues"
+        >
+          <thead>
+            <tr>
+              <th scope="col">Venue</th>
+              <th scope="col">Live status</th>
+            </tr>
+          </thead>
+          <tbody>
+            {matches.map((row) => (
+              <tr key={row.id} data-testid={`live-preflight-venue-${row.id}`}>
+                <th scope="row">{row.name}</th>
+                <td>
+                  {row.qualified ? (
+                    <>
+                      Qualified for live trading on{" "}
+                      <span title={`Pack pair: ${row.packPair}`}>{row.market}</span>.{" "}
+                      {releaseText.preflightQualifiedNote}
+                    </>
+                  ) : (
+                    <>
+                      Paper only: not qualified for live trading. Paper runs use{" "}
+                      <span title={`Pack pair: ${row.packPair}`}>{row.market}</span>.
+                    </>
+                  )}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+    </div>
+  );
+}
+
+function LivePreflightPanel({ formInPanel }: { formInPanel: boolean }): JSX.Element {
   const request = useSharedLivePreflightRequest();
   const { result, errorMessage } = request;
 
@@ -352,50 +433,24 @@ function LivePreflightPanel({ formInPanel }: { formInPanel: boolean }): JSX.Elem
         <h2 className="kbot-feature__live-preflight-root__title">
           Live preflight
         </h2>
-        <p>Check the selected account and strategy revision. A preflight check
-          cannot place an order or enable live trading.</p>
+        <p>
+          Check the selected account and strategy revision. A preflight check
+          cannot place an order or enable live trading.
+        </p>
       </header>
       {formInPanel ? <PreflightRequestForm request={request} /> : null}
-      <table
-        className="kbot-feature__live-preflight-root__venues"
-        data-testid="live-preflight-paper-only-venues"
-      >
-        <caption className="kbot-feature__live-preflight-root__venues-caption">
-          Where live trading is possible
-        </caption>
-        <thead>
-          <tr>
-            <th scope="col">Venue</th>
-            <th scope="col">Live status</th>
-          </tr>
-        </thead>
-        <tbody>
-          {VENUE_LIVE_STATUS.map((row) => (
-            <tr key={row.id} data-testid={`live-preflight-venue-${row.id}`}>
-              <th scope="row">{row.name}</th>
-              <td>
-                {row.qualified ? (
-                  <>
-                    Qualified for live trading on{" "}
-                    <span title={`Pack pair: ${row.packPair}`}>{row.market}</span>.{" "}
-                    {releaseText.preflightQualifiedNote}
-                  </>
-                ) : (
-                  <>
-                    Paper only: not qualified for live trading. Paper runs use{" "}
-                    <span title={`Pack pair: ${row.packPair}`}>{row.market}</span>.
-                  </>
-                )}
-              </td>
-            </tr>
-          ))}
-        </tbody>
-      </table>
       {result !== null ? (
         <div
           className="kbot-feature__live-preflight-root__result"
           data-testid="live-preflight-result"
+          id="live-preflight-answer"
+          tabIndex={-1}
         >
+          <strong role="status">
+            {result.ok === true
+              ? "Preflight passed. No order was placed."
+              : "Preflight did not pass. No order was placed."}
+          </strong>
           <p
             className={
               "kbot-feature__live-preflight-root__result-line " +
@@ -475,10 +530,13 @@ function LivePreflightPanel({ formInPanel }: { formInPanel: boolean }): JSX.Elem
           className="kbot-feature__live-preflight-root__error"
           role="alert"
           data-testid="live-preflight-error"
+          id="live-preflight-answer"
+          tabIndex={-1}
         >
           {errorMessage}
         </p>
       ) : null}
+      <VenueDirectory />
     </section>
   );
 }

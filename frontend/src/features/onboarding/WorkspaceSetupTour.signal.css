@@ -51,9 +51,9 @@
   box-sizing: border-box;
   display: grid;
   align-content: start;
-  gap: 8px;
+  gap: var(--space-2);
   max-height: calc(100% - 24px);
-  padding: 14px 14px 12px;
+  padding: var(--space-4);
   overflow: auto;
   pointer-events: auto;
   border: 1px solid var(--line, #22465d);
@@ -95,44 +95,45 @@
 
 .kbot-setup-tour__actions {
   display: flex;
-  flex-wrap: nowrap;
-  gap: 6px;
+  flex-wrap: wrap;
+  gap: var(--space-2);
   align-items: center;
-  margin-top: 4px;
+  margin-top: var(--space-1);
 }
 
-.kbot-setup-tour__next,
-.kbot-setup-tour__back,
-.kbot-setup-tour__skip {
+.kbot-setup-tour .kbot-setup-tour__actions button {
   box-sizing: border-box;
-  min-height: 44px;
-  padding: 8px 10px;
-  white-space: nowrap;
-  border-radius: var(--radius-control, 7px);
+  min-height: var(--control-height);
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-pill);
   font: inherit;
-  font-size: var(--font-size-sm);
-  font-weight: 700;
+  font-size: var(--control-font-size);
+  font-weight: var(--font-weight-label);
   cursor: pointer;
 }
 
-.kbot-setup-tour__next {
+.kbot-setup-tour button.kbot-setup-tour__next {
+  font-weight: var(--font-weight-action);
   background: var(--action-primary-bg, var(--sage, #b3dda8));
   color: var(--action-primary-text, #172a1d);
   border: 1px solid color-mix(in srgb, var(--sage, #b3dda8) 55%, var(--line, #22465d));
 }
 
-.kbot-setup-tour__back,
-.kbot-setup-tour__skip {
-  background: color-mix(in srgb, var(--panel, #18354a) 40%, var(--surface, #14222e));
+.kbot-setup-tour .kbot-setup-tour__back {
+  background: transparent;
   color: var(--text, #e9f0f5);
   border: 1px solid var(--line, #22465d);
   font-weight: 600;
 }
 
-.kbot-setup-tour__skip {
+.kbot-setup-tour button.kbot-setup-tour__skip {
   margin-left: auto;
+  padding-inline: var(--space-1);
+  border: none;
   background: transparent;
   color: var(--muted, #abc4d8);
+  text-decoration: underline;
+  text-underline-offset: 3px;
 }
 
 .kbot-setup-tour__next:hover:not(:disabled),
@@ -171,6 +172,33 @@
   border-radius: var(--radius-panel, 11px) var(--radius-panel, 11px) 0 0;
   max-height: 50vh;
   padding-bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+}
+
+/* On a wide display, reserve space for the 360px floating card and its
+   margins. Keep the header intact and the content and tour centred together. */
+@media (min-width: 1200px) {
+  body:has(.kbot-setup-tour) .kbot-shell:not(.kbot-shell--krell-docked) .kbot-shell__main {
+    --tour-space: 384px;
+    --tour-main: calc(var(--page-column-max) + 2 * var(--space-page-x));
+    width: min(100% - var(--tour-space), var(--tour-main));
+    margin-inline: max(0px, (100% - var(--tour-main) - var(--tour-space)) / 2) auto;
+  }
+}
+
+/* A wide sheet has room for the controls beside the instructions. */
+@media (min-width: 1024px) {
+  .kbot-setup-tour__card--sheet {
+    grid-template-columns: minmax(0, 1fr) auto;
+    padding-inline: max(var(--space-5), (100vw - var(--page-column-max)) / 2);
+    column-gap: var(--space-5);
+  }
+
+  .kbot-setup-tour__card--sheet .kbot-setup-tour__actions {
+    grid-column: 2;
+    grid-row: 1 / span 3;
+    align-self: center;
+    margin: 0;
+  }
 }
 
 /* The tour sets the sheet's measured height on <html> while docked. */

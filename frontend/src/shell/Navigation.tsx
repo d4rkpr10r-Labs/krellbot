@@ -48,6 +48,14 @@ export const MORE_VIEWS: ReadonlyArray<NavItem> = [
   { id: "deployments", label: "Deploy" },
 ];
 
+const VIEW_DESCRIPTIONS: Partial<Record<View, string>> = {
+  research: "Backtest crypto strategies and replay candles",
+  markets: "Prediction markets on Kalshi and Polymarket",
+  studio: "Edit strategy rules as a graph",
+  operations: "Manage alerts, the scheduler and running strategies",
+  deployments: "Check deployment requirements and limits",
+};
+
 const INDICATOR_HEIGHT = 2;
 
 const MORE_IDS = new Set<View>(MORE_VIEWS.map((view) => view.id));
@@ -305,18 +313,14 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
     const update = (): void => markStripEdges(strip);
     update();
     strip.addEventListener("scroll", update, { passive: true });
-    const observer =
-      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(update);
-    observer?.observe(strip);
     return () => {
       strip.removeEventListener("scroll", update);
-      observer?.disconnect();
     };
   }, []);
 
   // The current tab shows in full in a sideways-scrolling strip, however
   // the view was reached (a click, a link, the palette), and again once the
-  // bundled fonts have set the tabs' final widths.
+  // bundled fonts have set the tabs' final widths or the strip resizes.
   useEffect(() => {
     let cancelled = false;
     const reveal = (): void => {
@@ -332,12 +336,16 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
       }
     };
     reveal();
+    const observer =
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reveal);
+    if (stripRef.current) observer?.observe(stripRef.current);
     const fonts = typeof document === "undefined" ? undefined : document.fonts;
     if (fonts && typeof fonts.ready?.then === "function") {
       void fonts.ready.then(reveal);
     }
     return () => {
       cancelled = true;
+      observer?.disconnect();
     };
   }, [active, activeInMore]);
 
@@ -369,6 +377,25 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
     target: FocusTarget,
   ): void => {
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) {
+      return;
+    }
+    // A vertical menu supports conventional Up/Down traversal without
+    // activating a view (or starting a data read) until Enter or Space.
+    if (event.key === "ArrowDown" || event.key === "ArrowUp") {
+      const direction = event.key === "ArrowDown" ? 1 : -1;
+      const count = MORE_VIEWS.length;
+      const index = target.kind === "more"
+        ? (direction === 1 ? 0 : count - 1)
+        : MORE_VIEWS.findIndex((view) => view.id === target.id);
+      if (index < 0) return;
+      event.preventDefault();
+      const next = MORE_VIEWS[target.kind === "more" ? index : (index + direction + count) % count];
+      if (!moreOpen) {
+        focusOnOpenRef.current = next.id;
+        setMoreOpen(true);
+      } else {
+        focusNavTarget(navRef.current, { kind: "view", id: next.id });
+      }
       return;
     }
     const index = focusOrder.findIndex((entry) =>
@@ -421,6 +448,8 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
         key={view.id}
         type="button"
         data-view={view.id}
+        title={VIEW_DESCRIPTIONS[view.id]}
+        aria-description={VIEW_DESCRIPTIONS[view.id]}
         className={
           "kbot-nav__item kbot-shell__nav-item" +
           (isActive
@@ -483,6 +512,7 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
             (activeInMore ? " kbot-nav__more-toggle--current" : "")
           }
           aria-expanded={moreOpen}
+          aria-description="Use the up and down arrows to explore more destinations"
           aria-controls={moreBodyId}
           aria-current={activeInMore ? "true" : undefined}
           data-testid="kbot-nav-more-toggle"
@@ -511,7 +541,9 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
             handleMoreBlur(event);
           }}
         >
-          More
+          More<svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true">
+            <path d="m3 6 5 5 5-5" fill="none" stroke="currentColor" strokeWidth="1.7" />
+          </svg>
         </button>
       </div>
       <div
