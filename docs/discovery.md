@@ -50,3 +50,11 @@ more than one filter. Open the linked title to inspect the contract's rules.
 **Try on paper** runs the neutral scenario immediately. Review the ordered
 decisions, fees and cash alongside the decision digest. If another capture
 changed the evidence, recheck the interval before starting another trial.
+
+Removing a watch cancels pending activity notifications, including failed
+deliveries awaiting another attempt. Saving the same contract again starts
+a new watch. Before each send the workstation checks the exact captured
+marker and the saved watch under the local watch lock, then releases the
+lock before contacting the destination. A send already in progress cannot
+be recalled. Older markers without a saved generation remain readable
+but are ineligible for delivery.

@@ -9,3 +9,12 @@
 **Consequences**  Removing and saving a watch again requires fresh evidence for a new alert. Synthetic fixtures cannot generate a provider alert. A slow destination cannot build a queue of pending requests or consume provider budget. Existing notification passes can deliver the same saved alert once.
 
 **Reversal**  Remove the capture hook and the worker delivery hook. Existing archived books, paper records and acknowledgements require no conversion.
+
+## Delivery after removal
+
+A capture records the saved timestamp with the observation. Its encoded
+marker determines the alert ID, so even a different observation in the
+same second cannot authorize an earlier queued send. Removal invalidates
+the marker under the same lock. Every destination checks both the marker
+and membership again just before dispatch. Lock contention leaves delivery
+pending. The network never holds the watch lock.
