@@ -135,6 +135,20 @@ This is what the engine does today.
   placing the stop fails, the tick market-exits the owned qty.
 - **Pause new buys** sets `entries_paused`. It stops new entries only.
   Exits, stop repair and `raise_stop` keep running.
+- **Changed strategy file.** When a numbered paper run starts, the workstation
+  keeps a local copy of the checked rules. Removing or replacing its active
+  file holds purchases. Operations → Journal says which rules remain
+  available. The journal records `paper_rules` as
+  `pinned_exits_only` when the verified copy can still supply the candle
+  interval, timed exits and protective raises. If the resting stop also
+  disappears, repair uses the entry record and raises the critical
+  `stop_price_unavailable` alert described above. A later check can raise
+  the restored stop. Restore the original strategy bytes to make
+  the next eligible entry possible. Any pause or freeze still applies.
+  If neither copy matches, automatic strategy exits cannot be verified.
+  An offline check records `unavailable`. An online check without a trusted
+  interval cannot fetch candles. Restore the original file before relying on
+  the strategy to manage exits.
 - **Stop paper run** ends new buys. The default keeps managed exits.
   The run leaves the active list. With a position, its pinned strategy
   continues to check exits, repair its stop and raise it on paper ticks
