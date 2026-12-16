@@ -1859,6 +1859,7 @@ def tick(
                     home,
                     recorded,
                     armed.pack_sha256,
+                    arm_id=armed.arm_id,
                     blocked=reconcile_blocked,
                     reference=modeled_px,
                     stop_change=stop_change,

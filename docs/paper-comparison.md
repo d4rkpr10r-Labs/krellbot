@@ -54,6 +54,19 @@ intervals with no bar on either side, outside the list of observed rows.
 Coverage describes the recorded comparisons. It cannot establish equal
 market inputs, execution quality or performance.
 
+## Restarting the same paper strategy
+
+Each new comparison page includes a `comparison.run_sha256` value.
+**Journal**, **Rule**, **Trigger** and **Fill** links check the run as
+well as the pack, data, bar and time. If an older link cannot be verified
+after restarting, close the panel and choose **Why different?** again.
+
+A verified tick from another run cannot supply a signal or refusal here.
+After a restart in the same second, a tick without a verifiable run number
+can show **Unknown**. Check the original journal before relying on that
+bar. Other recorded bars remain available. See
+[ADR 1127](adr/1127-paper-comparison-identity.md).
+
 ## Paper order references and reconciliation
 
 On new paper evaluations, a local file linked to the journal preserves

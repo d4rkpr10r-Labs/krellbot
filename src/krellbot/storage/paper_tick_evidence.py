@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 from pathlib import Path
+from typing import NamedTuple
 
 from krellbot import paths, sanitize
 
@@ -34,6 +35,7 @@ def save(
     tick: dict,
     pack_sha256: str,
     *,
+    arm_id: str | None = None,
     blocked: bool,
     reference: str | None,
     stop_change: dict[str, str] | None = None,
@@ -44,41 +46,61 @@ def save(
     try:
         key = _tick_key(sanitize.redact(tick))
         body = {"tick": key, "pack": pack_sha256, "reconcile_blocked": blocked, "modeled_px": reference}
+        if arm_id is not None:
+            body["arm_id"] = arm_id
         if stop_change:
             body["stop_change"] = stop_change
         path = home / "evidence" / _DIR / (key + ".json")
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
-        paths.atomic_write(path, _encode({"version": 1, "body": body, "sha256": _digest(body)}))
+        version = 1 if arm_id is None else 2
+        paths.atomic_write(path, _encode({"version": version, "body": body, "sha256": _digest(body)}))
     except (OSError, TypeError, ValueError, RecursionError):
         return
 
 
+class Evidence(NamedTuple):
+    pack: str
+    arm_id: str | None
+    fields: dict
+
+
 def read(home: Path, tick: dict, pack_sha256: str) -> dict:
     """Only verified, allowlisted fields can supplement an existing paper tick."""
+    evidence = lookup(home, tick)
+    return evidence.fields if evidence and evidence.pack == pack_sha256 else {}
+
+
+def lookup(home: Path, tick: dict) -> Evidence | None:
+    """Separate evidence for a different run from an unverified record."""
     if tick["detail"].get("mode") != "paper":
-        return {}
+        return None
     try:
         key = _tick_key(tick)
         path = home / "evidence" / _DIR / (key + ".json")
         with path.open("rb") as stream:
             data = stream.read(4097)
         if len(data) > 4096:
-            return {}
+            return None
         item = json.loads(data)
         body = item["body"]
+        version = item["version"]
         if (
-            item["version"] != 1
+            type(version) is not int
+            or version not in (1, 2)
+            or not isinstance(body, dict)
+            or (version == 1 and "arm_id" in body)
+            or (version == 2 and not re.fullmatch(r"[1-9][0-9]*", body["arm_id"]))
             or item["sha256"] != _digest(body)
             or body["tick"] != key
-            or body["pack"] != pack_sha256
+            or not re.fullmatch(r"[a-f0-9]{64}", body["pack"])
         ):
-            return {}
+            return None
         blocked, price = body["reconcile_blocked"], body["modeled_px"]
         if type(blocked) is not bool or (
             price is not None
             and (not isinstance(price, str) or not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]{1,3})?", price))
         ):
-            return {}
+            return None
         fields = {"reconcile_blocked": blocked, "modeled_px": price}
         change = body.get("stop_change")
         if isinstance(change, dict) and all(
@@ -87,6 +109,6 @@ def read(home: Path, tick: dict, pack_sha256: str) -> dict:
             for key in ("from", "to")
         ):
             fields["stop_change"] = {"from": change["from"], "to": change["to"]}
-        return fields
+        return Evidence(body["pack"], body.get("arm_id"), fields)
     except (OSError, ValueError, KeyError, TypeError, RecursionError):
-        return {}
+        return None

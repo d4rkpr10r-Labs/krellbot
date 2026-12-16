@@ -213,6 +213,7 @@ REASON_TEXT: dict[str, str] = {
         "Paper sent no entry and recorded no gate explaining the hold. Earlier ticks can lack "
         "reconcile_blocked evidence, so the reason is unknown."
     ),
+    "run_identity_unknown": "This tick shares the run’s start second and its run number could not be verified.",
     "duplicate_ticks": "The journal has more than one paper tick for this bar, so which one acted is unknown.",
     "tick_unreadable": "This paper tick's quantities cannot be read.",
     "dataset_ends": "The dataset ends at this bar, so the backtest has no next bar to fill at.",
@@ -404,6 +405,30 @@ def _evaluation_ticks(records: list[dict], armed: kb_config.ArmedPack) -> dict[i
             continue
         out.setdefault(bar_ts, []).append(record)
     return out
+
+
+def _run_ticks(home: Path, ticks: dict[int, list[dict]], armed: kb_config.ArmedPack):
+    """Exclude verified prior runs. Never assign an ambiguous boundary tick to a replacement."""
+    selected: dict[int, list[dict]] = {}
+    supplements: dict[int, dict] = {}
+    uncertain = set()
+    for stamp, records in ticks.items():
+        for tick in records:
+            evidence = paper_tick_evidence.lookup(home, tick)
+            if evidence is not None:
+                if evidence.pack != armed.pack_sha256 or (evidence.arm_id and evidence.arm_id != armed.arm_id):
+                    continue
+                supplements[stamp] = evidence.fields
+            # The first number has no earlier numbered arm. Older journals
+            # use only whole seconds, so a replacement needs stronger proof.
+            if (
+                tick["ts"] == armed.armed_at_ts
+                and armed.arm_id not in (None, "1")
+                and (evidence is None or evidence.arm_id is None)
+            ):
+                uncertain.add(stamp)
+            selected.setdefault(stamp, []).append(tick)
+    return selected, supplements, uncertain
 
 
 def _wallet_fills(home: Path, venue: str, pair: str) -> tuple[dict[str, dict], dict[str, dict]]:
@@ -1253,6 +1278,13 @@ def project_replay_compare(
     if not isinstance(tf, str) or tf not in TF_MS:
         body["window"] = {"from_bar_ms": min(ticks), "to_bar_ms": max(ticks), "paper_ticks": _tick_count(ticks)}
         return _unavailable(body, CODE_REPLAY_REFUSED, refusal_code="unsupported_timeframe")
+    # Keep the typed refusal for an invalid pack. Scheduled receipts
+    # have their own mandatory arm number and validation.
+    refusal = None if scheduled else _pack_refusal(pack, armed)
+    if not scheduled and refusal is None:
+        ticks, supplements, uncertain = _run_ticks(home, ticks, armed)
+        if not ticks:
+            return _unavailable(body, CODE_NO_TICKS)
     tf_ms = TF_MS[tf]
     window = (_first_bar(armed, min(ticks), tf_ms), max(ticks))
     body["window"] = {"from_bar_ms": window[0], "to_bar_ms": window[1], "paper_ticks": _tick_count(ticks)}
@@ -1269,7 +1301,6 @@ def project_replay_compare(
             )
             _explain_settings(pack.get("risk", {}).get("protections"), body["scheduled"]["rules"])
         return _unavailable(body, CODE_SCHEDULED)
-    refusal = _pack_refusal(pack, armed)
     if refusal is not None:
         return _unavailable(body, CODE_REPLAY_REFUSED, refusal_code=refusal)
 
@@ -1358,15 +1389,16 @@ def project_replay_compare(
     rows = []
     refusals = {"events": [], "rules": {}}
     for bar_ts in sorted(set(ticks) | inside):
-        paper = _paper_bar(ticks[bar_ts], armed, bar_ts, by_coid, stops) if bar_ts in ticks else None
+        paper = None
+        if bar_ts in ticks and bar_ts not in uncertain:
+            paper = _paper_bar(ticks[bar_ts], armed, bar_ts, by_coid, stops)
         if paper is not None and paper.unreadable is None:
-            supplement = paper_tick_evidence.read(home, ticks[bar_ts][0], armed.pack_sha256)
             paper.detail = {
                 **paper.detail,
                 "reconcile_blocked": None,
                 "modeled_px": None,
                 "stop_change": None,
-                **supplement,
+                **supplements.get(bar_ts, {}),
             }
         replay = replayed.get(bar_ts) if bar_ts in inside else None
         if page is not None:
@@ -1379,7 +1411,10 @@ def project_replay_compare(
                 entry_gate=_entry_gate,
                 exit_gate=_exit_gate,
             )
-        row = _classify(bar_ts, paper, replay, tf_ms=tf_ms)
+        if bar_ts in uncertain:
+            row = _row(bar_ts, CLASS_UNKNOWN, "run_identity_unknown", side=SIDE_PAPER, replay=replay)
+        else:
+            row = _classify(bar_ts, paper, replay, tf_ms=tf_ms)
         if row["gate"] and row["gate"]["journaled"] is not None and row["gate"]["journaled"] not in RULES:
             row["gate"]["journaled"] = "unknown"
         if page is not None and paper is not None:
@@ -1394,6 +1429,8 @@ def project_replay_compare(
     if page is not None:
         _explain_settings(protections, refusals["rules"])
         body["comparison"]["refusals"] = refusals
+        run_key = [armed.venue, armed.pair, armed.pack_sha256, armed.armed_at_ts, armed.arm_id]
+        body["comparison"]["run_sha256"] = hashlib.sha256(json.dumps(run_key).encode()).hexdigest()
         # Only expose the rules and evidence for the listed bars. No
         # descriptions, operator notes, pack paths or raw journal payloads.
         body["comparison"]["rules"] = {

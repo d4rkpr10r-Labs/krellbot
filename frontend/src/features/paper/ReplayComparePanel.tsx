@@ -42,6 +42,7 @@ type Answer = {
   research_run: { run_id: string; same_dataset: boolean } | null;
   comparison: {
     version: string;
+    run_sha256?: string;
     refusals?: Refusals;
     first_divergence: Tag | null; first_unknown: Tag | null;
     rules: Record<string, unknown>;
@@ -146,12 +147,17 @@ function Window({ market, request, open, prefix }: {
   if (data.status !== "compared" || info?.version !== "1" || !info.attribution?.coverage ||
       !info.page || !info.rules || !Array.isArray(data.bars) || !data.bars.length ||
       !data.replay?.pack_sha256 || !data.replay.data_manifest_sha256) return <p role="alert">{cannotVerify}</p>;
-  const identity = JSON.stringify([data.replay.pack_sha256, data.replay.data_manifest_sha256, data.window, data.bar_count]);
+  if (info.run_sha256 !== undefined &&
+      (typeof info.run_sha256 !== "string" || !/^[0-9a-f]{64}$/.test(info.run_sha256))) {
+    return <p role="alert">{cannotVerify}</p>;
+  }
+  const identity = JSON.stringify([info.run_sha256, data.replay.pack_sha256, data.replay.data_manifest_sha256, data.window, data.bar_count]);
   const { page, first_divergence: first, first_unknown: unknown } = info;
   const focus = request.start === "first" ? first?.index ?? unknown?.index : undefined;
   const index = selected ?? link?.index ?? focus ?? page.start;
   const bar = data.bars[index - page.start];
-  const fingerprint = data.replay.pack_sha256 + "-" + data.replay.data_manifest_sha256;
+  const fingerprint = data.replay.pack_sha256 + "-" + data.replay.data_manifest_sha256 +
+    (info.run_sha256 ? "-" + info.run_sha256 : "");
   if ((request.identity && identity !== request.identity) || !bar ||
       (link && selected === null && (link.stamp !== bar.bar_ts || link.fingerprint !== fingerprint))) {
     return <p role="alert">The evidence changed. Close and reopen the comparison.</p>;
@@ -227,7 +233,7 @@ export function ReplayComparePanel(market: Market) {
   const prefix = "paper-" + market.venue + "-" + market.pair + "-";
   function fromHash(): Request | null {
     if (!window.location.hash.startsWith("#" + prefix)) return null;
-    const parts = /^(\d{1,10})-(\d{1,15})-([a-f0-9]{64}-[a-f0-9]{64})-(Journal|Rule|Trigger|Fill)$/.exec(window.location.hash.slice(prefix.length + 1));
+    const parts = /^(\d{1,10})-(\d{1,15})-([a-f0-9]{64}-[a-f0-9]{64}(?:-[a-f0-9]{64})?)-(Journal|Rule|Trigger|Fill)$/.exec(window.location.hash.slice(prefix.length + 1));
     if (!parts) return null;
     const index = Number(parts[1]);
     return { start: index, link: { index, stamp: Number(parts[2]), fingerprint: parts[3] } };
