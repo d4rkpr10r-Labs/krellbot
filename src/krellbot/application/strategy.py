@@ -142,6 +142,22 @@ def _as_runnable(value: object) -> bool:
     return value is True
 
 
+def _unique_metadata(fields: list[tuple[str, object]]) -> dict:
+    meta = dict(fields)
+    if len(meta) != len(fields):
+        raise ValueError("Ambiguous draft metadata.")
+    return meta
+
+
+def _eligible(pack: dict, meta: dict) -> bool:
+    return (
+        (pack_format(pack) == "spot" or recurring_plan(pack))
+        and meta.get("state") in _RUNNABLE_STATES
+        and _as_runnable(meta.get("runnable"))
+        and not meta.get("errors")
+    )
+
+
 def _canonical_bytes(pack: dict) -> bytes:
     """Render the canonical supported v1 JSON for ``pack``.
 
@@ -315,11 +331,68 @@ class StrategyDraftService:
         path = self._rev_path(strategy_id, revision_id)
         kb_paths.atomic_write(path, canonical)
 
-    def _read_meta(self, strategy_id: str, revision_id: str) -> dict:
-        return json.loads(self._meta_path(strategy_id, revision_id).read_text(encoding="utf-8"))
+    @staticmethod
+    def checked_record(strategy_id: str, revision_id: str, raw: bytes, metadata: bytes) -> tuple[dict, dict]:
+        """Read one exact draft and its own metadata, including from bounded agent reads."""
+        try:
+            if hashlib.sha256(raw).hexdigest() != revision_id:
+                raise RevisionNotFound(revision_id)
+            pack = json.loads(raw.decode("utf-8"))
+            meta = json.loads(metadata.decode("utf-8"), object_pairs_hook=_unique_metadata)
+            if (
+                not isinstance(pack, dict)
+                or str(pack.get("id")) != strategy_id
+                or _canonical_bytes(pack) != raw
+                or not isinstance(meta, dict)
+                or meta.get("schema_version") != SCHEMA_VERSION
+                or meta.get("revision_id") != revision_id
+                or meta.get("strategy_id") != strategy_id
+                or meta.get("state") not in (STATE_DRAFT, STATE_VALIDATED, STATE_DEPLOYED, STATE_ARCHIVED)
+                or not isinstance(meta.get("errors", []), list)
+            ):
+                raise RevisionNotFound(revision_id)
+        except (ValueError, RecursionError):
+            raise RevisionNotFound(revision_id) from None
+        return pack, meta
 
-    def _read_pack(self, strategy_id: str, revision_id: str) -> dict:
-        return json.loads(self._rev_path(strategy_id, revision_id).read_text(encoding="utf-8"))
+    def _record(self, strategy_id: str, revision_id: str) -> tuple[dict, dict]:
+        revision = self._rev_path(strategy_id, revision_id)
+        metadata = self._meta_path(strategy_id, revision_id)
+        try:
+            if not revision.is_file() or not metadata.is_file():
+                raise RevisionNotFound(revision_id)
+            return self.checked_record(strategy_id, revision_id, revision.read_bytes(), metadata.read_bytes())
+        except OSError:
+            raise RevisionNotFound(revision_id) from None
+
+    def changed_card_source(self, revision_id: str) -> tuple[Path, bytes] | None:
+        """Krell can show a changed draft's fingerprint, never arm these bytes."""
+        try:
+            path = self.revision_path(revision_id)
+            raw = _read_regular_file(path, MAX_REVISION_BYTES)
+            meta_raw = _read_regular_file(path.with_suffix(".meta.json"), MAX_REVISION_BYTES)
+            if not raw or not meta_raw or hashlib.sha256(raw).hexdigest() == revision_id:
+                return None
+            meta = json.loads(meta_raw, object_pairs_hook=_unique_metadata)
+            if (
+                not isinstance(meta, dict)
+                or meta.get("schema_version") != SCHEMA_VERSION
+                or meta.get("revision_id") != revision_id
+                or meta.get("strategy_id") != path.parent.name
+                or meta.get("state") not in (STATE_VALIDATED, STATE_DEPLOYED)
+                or meta.get("runnable") is not True
+                or meta.get("errors") != []
+            ):
+                return None
+            return path, raw
+        except (OSError, ValueError, RecursionError):
+            return None
+
+    def research_snapshot(self, revision_id: str) -> tuple[Path, dict]:
+        """Resolve a revision for research, which also permits intact unvalidated drafts."""
+        path = self.revision_path(revision_id)
+        pack, _ = self._record(path.parent.name, revision_id)
+        return path, pack
 
     # ---- create --------------------------------------------------------
 
@@ -352,7 +425,10 @@ class StrategyDraftService:
         # record so repeated POSTs are idempotent and the on-disk file
         # is not rewritten.
         if self._rev_path(strategy_id, rev_id).exists():
-            summary = self._summary(strategy_id, rev_id)
+            try:
+                summary = self._summary(strategy_id, rev_id)
+            except RevisionNotFound:
+                raise ValueError("The saved draft no longer matches this revision.") from None
             summary["outcome"] = "existing"
             return summary
 
@@ -406,7 +482,8 @@ class StrategyDraftService:
         rev_id = _revision_id(pack)
         self._ensure_strategy_dir(strategy_id)
         canonical = _canonical_bytes(pack)
-        parent_canonical = self.canonical_bytes(parent_revision_id)
+        parent_pack, _ = self._record(strategy_id, parent_revision_id)
+        parent_canonical = _canonical_bytes(parent_pack)
 
         # Branch 1 — unchanged save. Canonical bytes equal the parent.
         # The on-disk meta + rev files for the parent must be
@@ -462,7 +539,7 @@ class StrategyDraftService:
         strategy_id = self._strategy_for_revision(revision_id)
         assert strategy_id is not None
 
-        pack = self._read_pack(strategy_id, revision_id)
+        pack, meta = self._record(strategy_id, revision_id)
         kind = pack_format(pack)
         errors = kb_pack_lint.check_document(pack)
         state = (
@@ -470,7 +547,6 @@ class StrategyDraftService:
         )
         runnable = (kind == "spot" or recurring_plan(pack)) and state == STATE_VALIDATED
 
-        meta = self._read_meta(strategy_id, revision_id)
         meta["pack_format"] = kind
         meta["state"] = state
         meta["runnable"] = runnable
@@ -492,8 +568,7 @@ class StrategyDraftService:
             raise RevisionNotFound(revision_id)
         strategy_id = self._strategy_for_revision(revision_id)
         assert strategy_id is not None
-        meta = self._read_meta(strategy_id, revision_id)
-        pack = self._read_pack(strategy_id, revision_id)
+        pack, meta = self._record(strategy_id, revision_id)
         kind = pack_format(pack)
         if kind == "joint":
             raise DraftNotRunnable(revision_id, reason=JOINT_ARM_REFUSAL)
@@ -503,7 +578,7 @@ class StrategyDraftService:
             raise DraftNotRunnable(
                 revision_id, reason=EVENT_ARM_REFUSAL if kind == "event_contract" else UNKNOWN_REFUSAL
             )
-        if meta.get("state") not in (STATE_VALIDATED, STATE_DEPLOYED):
+        if not _eligible(pack, meta) or kb_pack_lint.check_document(pack):
             raise DraftNotRunnable(revision_id, reason="state is not validated or deployed")
         meta["state"] = STATE_DEPLOYED
         meta["runnable"] = True
@@ -527,7 +602,10 @@ class StrategyDraftService:
             return None
         strategy_id = self._strategy_for_revision(revision_id)
         assert strategy_id is not None
-        return self._summary(strategy_id, revision_id)
+        try:
+            return self._summary(strategy_id, revision_id)
+        except RevisionNotFound:
+            return None
 
     def strategy_id_of(self, revision_id: str) -> str | None:
         """The strategy id that stores ``revision_id``, or ``None`` when it is not stored."""
@@ -620,12 +698,13 @@ class StrategyDraftService:
             return None
         return pack_sha256
 
-    def list_owned_summaries(self) -> list[dict]:
+    def list_owned_summaries(self, *, exporting: str | None = None) -> list[dict]:
         """Return one read-only summary per owned revision, newest first.
 
         The owned set is exactly what the drafts tree holds: every
         ``<home>/drafts/<strategy_id>/<revision_id>.json`` with a
-        readable sibling meta file. Imported packs that never became an
+        matching digest and sibling metadata. Bundle exports refuse an
+        incomplete selected strategy. Imported packs that never became an
         owned revision live elsewhere (``<home>/packs``) and never
         appear here.
 
@@ -646,17 +725,17 @@ class StrategyDraftService:
             if not strategy_dir.is_dir():
                 continue
             strategy_id = strategy_dir.name
+            if exporting is not None and strategy_id != exporting:
+                continue
             for rev_path in sorted(strategy_dir.glob("*.json")):
                 if rev_path.name.endswith(".meta.json"):
                     continue
                 revision_id = rev_path.stem
-                meta_path = self._meta_path(strategy_id, revision_id)
                 try:
-                    meta = json.loads(meta_path.read_text(encoding="utf-8"))
-                    pack = json.loads(rev_path.read_text(encoding="utf-8"))
-                except (OSError, ValueError):
-                    continue
-                if not isinstance(meta, dict) or not isinstance(pack, dict):
+                    pack, meta = self._record(strategy_id, revision_id)
+                except RevisionNotFound:
+                    if exporting is not None:
+                        raise
                     continue
                 kind = pack_format(pack)
                 markets = pack.get("markets")
@@ -676,7 +755,7 @@ class StrategyDraftService:
                         "parent_revision_id": meta.get("parent_revision_id"),
                         "state": str(meta.get("state", STATE_DRAFT)),
                         "pack_format": kind,
-                        "runnable": (kind == "spot" or recurring_plan(pack)) and _as_runnable(meta.get("runnable")),
+                        "runnable": _eligible(pack, meta),
                         "created_at": str(meta.get("created_at", "")),
                         "origin": _meta_origin(meta),
                         "id": pack.get("id") if isinstance(pack.get("id"), str) else "",
@@ -719,7 +798,7 @@ class StrategyDraftService:
             raise DraftNotRunnable(revision_id, reason=PLAN_ARM_REFUSAL)
         if snap["pack_format"] == "event_contract":
             raise DraftNotRunnable(revision_id, reason=EVENT_ARM_REFUSAL)
-        if snap.get("runnable") is not True:
+        if snap.get("runnable") is not True or kb_pack_lint.check_document(snap["pack"]):
             raise DraftNotRunnable(revision_id, reason="state is not validated")
         return self.revision_path(revision_id), snap["pack"]
 
@@ -735,7 +814,7 @@ class StrategyDraftService:
         strategy_id = self._strategy_for_revision(revision_id)
         assert strategy_id is not None
         before = self.canonical_bytes(revision_id)
-        meta = self._read_meta(strategy_id, revision_id)
+        _, meta = self._record(strategy_id, revision_id)
         meta["editor"] = editor
         self._write_meta(strategy_id, revision_id, meta)
         after = self.canonical_bytes(revision_id)
@@ -744,8 +823,7 @@ class StrategyDraftService:
         return self._summary(strategy_id, revision_id)
 
     def _summary(self, strategy_id: str, revision_id: str) -> dict:
-        meta = self._read_meta(strategy_id, revision_id)
-        pack = self._read_pack(strategy_id, revision_id)
+        pack, meta = self._record(strategy_id, revision_id)
         kind = pack_format(pack)
         summary = {
             "schema_version": SCHEMA_VERSION,
@@ -754,7 +832,7 @@ class StrategyDraftService:
             "revision_id": revision_id,
             "parent_revision_id": meta.get("parent_revision_id"),
             "state": str(meta.get("state", STATE_DRAFT)),
-            "runnable": (kind == "spot" or recurring_plan(pack)) and _as_runnable(meta.get("runnable")),
+            "runnable": _eligible(pack, meta),
             "created_at": str(meta.get("created_at", "")),
             "errors": list(meta.get("errors") or []),
             "origin": _meta_origin(meta),

@@ -208,7 +208,9 @@ export function StrategyExplanation({
           className="kbot-feature__strategy-explanation-unparsed"
           data-testid="strategy-explanation-unparsed"
         >
-          {explanation.savedStatus === "saved" ? (
+          {explanation.ambiguousFields ? (
+            "Check for repeated fields and use finite numbers. Review and export are unavailable until the fields are unambiguous."
+          ) : explanation.savedStatus === "saved" ? (
             <>
               The saved content is not readable JSON, so its rules cannot be explained
               here. Nothing about it is assumed or invented.

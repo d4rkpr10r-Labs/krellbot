@@ -1,3 +1,4 @@
+import { AmbiguousPackField, parsePackJson } from "./packJson";
 import { publicVenue, publicPair } from "../paper/marketAvailability";
 /**
  * Pure, deterministic explanation of a saved strategy revision's stored pack
@@ -72,6 +73,7 @@ export type ExplainResult = {
   savedStatus: "saved" | "unsaved";
   /** true when the bytes parsed as a JSON object. */
   parsed: boolean;
+  ambiguousFields?: true;
   /** Stored fields we can show but not verify. */
   metadata: {
     label: string | null;
@@ -682,14 +684,16 @@ function readMetadataString(pack: Record<string, Json>, key: string): string | n
 export function explainPack(bytes: string, revisionId: string | null): ExplainResult {
   const savedStatus = revisionId === null ? "unsaved" : "saved";
   let parsed = false;
+  let ambiguous = false;
   let pack: Record<string, Json> = {};
   try {
-    const value = JSON.parse(bytes) as Json;
+    const value = parsePackJson(bytes);
     if (isRecord(value)) {
       pack = value;
       parsed = true;
     }
-  } catch {
+  } catch (error) {
+    ambiguous = error instanceof AmbiguousPackField;
     parsed = false;
   }
 
@@ -742,6 +746,7 @@ export function explainPack(bytes: string, revisionId: string | null): ExplainRe
     revisionId,
     savedStatus,
     parsed,
+    ...(ambiguous && { ambiguousFields: true as const }),
     metadata: {
       label: readMetadataString(pack, "label"),
       packId: readMetadataString(pack, "id"),
