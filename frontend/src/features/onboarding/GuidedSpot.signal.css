@@ -1,0 +1,28 @@
+/* KRELL-SIGNAL-20261010 · one tutorial inside the Workspace panel */
+.kbot-guided-spot {
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-4);
+  display: grid;
+  gap: var(--space-3);
+  line-height: 1.5;
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+}
+.kbot-guided-spot :is(h3, h4, p) { margin: 0; }
+.kbot-guided-spot__controls,
+.kbot-guided-spot__controls label {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--space-2);
+}
+.kbot-guided-spot__outcomes {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr));
+  gap: var(--space-4);
+  font-variant-numeric: tabular-nums;
+}
+.kbot-guided-spot__outcomes section { display: grid; gap: var(--space-2); align-content: start; }
+.kbot-guided-spot__outcomes h4 { color: var(--seafoam); }
+.kbot-guided-spot summary { cursor: pointer; }
+.kbot-guided-spot details p { margin-top: var(--space-2); }
