@@ -1,14 +1,15 @@
 # Getting started
 
 Krellbot is free and runs on your computer. It does not hold your money. The
-public release is paper-only: it places no live orders. You can start with an
-included strategy and no exchange account.
+public release is paper-only and places no live orders. Try a free crypto
+strategy or test a forecast on Kalshi or Polymarket.
+Neither path requires an exchange account or API key.
 
 ## Install
 
-Run the command for your system. [Install details](#install-details) below
-cover what it writes and how to remove it. Use the Linux command on Linux and
-the macOS command on macOS; they are different installers.
+On Windows, use the [portable ZIP](#windows-x86-64-portable-zip).
+On Linux or macOS, run the command for your system. [Install details](#install-details)
+cover what the installer writes and how to remove it.
 
 ```sh
 # Linux
@@ -17,27 +18,90 @@ curl -fsSL 'https://krellbot.dev/api/install?os=linux' | sh
 curl -fsSL 'https://krellbot.dev/api/install?os=mac' | sh
 ```
 
-```powershell
-# Windows
-irm 'https://krellbot.dev/api/install?os=win' | iex
-```
-
 Then run `krellbot`. It starts the workstation on your computer only
 (loopback) and opens it in your browser.
 
+### Windows x86-64 portable ZIP
+
+These steps assume a fresh machine. Leave hourly checks off for the trial.
+If you've used Krellbot before, close the old workstation first. A new
+extraction folder still shares the default data folder with older versions
+and any scheduled tasks. For an isolated trial, run the following line in
+the PowerShell window from step 4 **before** launching Krellbot. Repeat it
+in each new PowerShell window you use for the trial. Your existing
+strategies and history stay in the original folder.
+
+```powershell
+$env:KRELLBOT_HOME = Join-Path $env:USERPROFILE '.krellbot-beta-trial'
+```
+
+1. Download `krellbot-windows-x86_64.zip` from
+   [Krellbot releases](https://github.com/d4rkpr10r-Labs/krellbot/releases).
+   Open a regular PowerShell window in the download folder and run
+
+   ```powershell
+   (Get-FileHash -Algorithm SHA256 .\krellbot-windows-x86_64.zip).Hash
+   ```
+
+2. Compare the hash with the SHA-256 for that ZIP on the same release page.
+   Stop if it differs or is missing. This beta is unsigned.
+3. Right-click the ZIP, choose **Extract All** and select a new, empty
+   folder. Keep `krellbot.exe` and the entire `_internal` folder together.
+4. In File Explorer, open the extracted folder containing `krellbot.exe`.
+   Type `powershell` in the address bar, press Enter and run
+
+   ```powershell
+   .\krellbot.exe workstation --open
+   ```
+
+Keep PowerShell open while using Krellbot. If the browser doesn't open,
+copy the full `http://127.0.0.1` address and port from PowerShell into your
+browser. Press Ctrl+C in PowerShell to stop. Repeat step 4 to reopen.
+
+If Windows blocks the download or launch, stop. Keep your security settings
+unchanged and save the exact error message for a [bug report](#report-a-bug).
+
 ## Your first run
 
-On a fresh install the first-run wizard opens. It has five short steps:
+On a fresh install, choose where to start. **Browse markets** takes you
+straight to [prediction markets](#try-a-prediction-market). It saves no
+crypto strategy and starts no run. You can always choose **Workspace** to
+start a crypto strategy later.
+
+The **Crypto strategies** path takes five steps.
 
 1. **Welcome.** Press **Let's go**. If you want Krell now, choose **Meet Krell
    (connect your AI)** instead. You can also do that later.
-2. **Pick one free strategy to try.** Press **Use** on a starter.
-3. **Start it with pretend money.** Press **Start paper run**.
-4. **Check the status.** It says the run is on this computer, paper only.
-   Press **Looks good**.
+2. **Pick one free strategy to try.** Keep **Kraken · BTC/USD** selected
+   and press **Try Dual moving average**.
+3. **Start it with pretend money.** Review the 1,000 USD simulated balance
+   and press **Start paper run**.
+4. **Check the status.** An armed run means the setup was saved. Press
+   **Looks good**.
 5. **You're set.** Press **Open Krellbot** to reach your workspace.
+   **Show me around** starts an optional tour.
 
 You need no exchange account, key or license for any of this.
+
+### See a simulated trade offline
+
+Open **Run → Advanced**, expand **Synthetic paper rehearsal** and press
+**Start rehearsal**. Watch **Simulated fills** for the sample strategy's
+trades. The rehearsal uses synthetic prices and keeps its own balance.
+It leaves your armed strategy untouched.
+
+### Check your armed strategy
+
+**Source demo.** Leave the hourly check off. To use public prices,
+[check the demo once](cli.md#check-the-demo-once) in its separate data folder.
+
+**Installed release.** For automatic checks, follow **Turn on the hourly
+check** or open **More → Operations → Scheduler**. Choose **Install**, then
+**Enable** if needed. Keep the computer awake and online so Krellbot can
+read public prices.
+
+In **Run → Advanced**, look for **Last successful check** under **Paper
+status**. A check can succeed without making a trade.
 
 ## Run: Guided or Advanced
 
@@ -59,7 +123,20 @@ Guided uses the same paper engine as Advanced. Your choice is remembered.
 
 ## Try a prediction market
 
-Choose **More → Markets** to browse Kalshi or Polymarket without an exchange account. Open a contract to see its rules, prices and available size. You can enter a dated forecast and test it with simulated capital, or replay a recording locally. [Prediction markets walkthrough](prediction-markets.md)
+1. Choose **Browse markets** on first launch or **Prediction markets** in
+   the workstation header. **More → Markets** also works. In older builds,
+   use **Let’s go → Skip setup** to reach the workstation first.
+2. Choose **Kalshi** or **Polymarket**. Open a contract and read its
+   resolution rules. Compare the YES and NO quotes, available size and
+   time of the last update.
+3. On an eligible open contract choose **Paper trade this market → Enter a
+   forecast**. Enter your probability of YES as a decimal, its source and
+   timing. Set the paper balance, order limit and minimum edge.
+4. Choose **Start paper run**. Expand **Prediction paper runs** here or
+   under **Run** to check the decision, simulated fills and settlement.
+
+See the [prediction markets walkthrough](prediction-markets.md) for
+examples of when a run waits for more data and how to replay a recording.
 
 ## Arm a paper strategy
 
@@ -186,6 +263,10 @@ or an idea.
 
 ## Install details
 
+The Windows portable ZIP runs from its extracted folder. It uses the default
+data home below and adds no launcher to `PATH`. For terminal commands in
+this guide, use `.\krellbot.exe` in that folder in place of `krellbot`.
+
 The site installer downloads a per-user, one-directory frozen release,
 verifies its SHA-256 digest before staging anything, and writes the
 launcher next to your shell's `PATH`.
@@ -200,6 +281,8 @@ the keyring, then an explicitly configured `KRELLBOT_<VEN>_KEYFILE` if no
 keyring pair exists. A partial environment pair is an error.
 
 ### What gets written
+
+These paths apply to the site installer.
 
 | What | POSIX | Windows |
 | --- | --- | --- |
@@ -285,7 +368,7 @@ Linux policy: [docs/signing.md](signing.md).
 
 ### PATH check
 
-If the launcher is not on your `PATH`:
+If the site installer's launcher is not on your `PATH`:
 
 - POSIX: add `~/.local/bin` to your shell's `PATH`. The installer's
   README prints the exact line for `bash`, `zsh`, and `fish`.
