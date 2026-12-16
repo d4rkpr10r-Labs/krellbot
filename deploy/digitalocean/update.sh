@@ -67,22 +67,9 @@ activate() {
         { echo "Workstation not healthy" >&2; return 1; }
     else
       started=$(docker inspect --format '{{.State.StartedAt}}' "$id")
-      docker exec "$id" python -c '
-import datetime, json, sys, time
-start = int(datetime.datetime.fromisoformat(sys.argv[1].replace("Z", "+00:00")).timestamp())
-for _ in range(30):
-    try:
-        with open("/data/service/scheduler_heartbeat.json") as f:
-            beat = json.load(f)
-        now = int(time.time())
-        if beat.get("kind") == "container" and max(start, now - 7200) <= beat["updated_at"] <= now:
-            break
-    except (OSError, ValueError, KeyError):
-        pass
-    time.sleep(1)
-else:
-    sys.exit("No fresh scheduler heartbeat since container startup")
-' "$started"
+      probe=$(cat ../digitalocean/heartbeat.py)
+      [[ -n $probe ]]
+      docker exec "$id" python -c "$probe" "$started"
     fi
   done
   switching=false

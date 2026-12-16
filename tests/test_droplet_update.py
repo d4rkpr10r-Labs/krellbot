@@ -113,3 +113,24 @@ def test_update_keeps_boot_checkout_and_both_pins_together(tmp_path, mode, code)
         assert "candidate" in after and after.count(f"krellbot:v2.0.0@sha256:{NEW}") == 2
         assert "exec scheduler python" in calls and ".State.Health.Status" in calls
         assert "Verified workstation and scheduler" in proc.stdout
+
+
+def test_heartbeat_must_be_written_after_container_start_even_within_one_second(tmp_path):
+    from deploy.digitalocean.heartbeat import ready, start_ns
+
+    path = tmp_path / "scheduler_heartbeat.json"
+    second = 1767225600
+    start = start_ns("2026-01-01T00:00:00.900000123Z")
+    assert start == second * 10**9 + 900000123
+    now = (second + 1) * 10**9
+    path.write_text('{"kind":"container","updated_at":1767225600}', encoding="utf-8")
+    old = second * 10**9 + 100000000
+    os.utime(path, ns=(old, old))
+    assert not ready(path, start, now)
+    fresh = second * 10**9 + 950000000
+    os.utime(path, ns=(fresh, fresh))
+    assert ready(path, start, now)
+    assert not ready(path, fresh, now)
+    path.write_text('{"kind":"container","updated_at":1767225599}', encoding="utf-8")
+    os.utime(path, ns=(fresh, fresh))
+    assert not ready(path, start, now)
