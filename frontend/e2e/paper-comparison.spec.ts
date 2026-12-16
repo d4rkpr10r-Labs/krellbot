@@ -113,3 +113,32 @@ _with_backtest(Path(os.environ["KRELLBOT_HOME"]))
   expect(await chart.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
   journey.assertGuards();
 });
+
+test("Strategy review records a decision and leaves the ETH paper run active", async ({ journey }) => {
+  const { page, workstation } = journey;
+  const seed = runGuardedCli(["-c", `
+import os
+from pathlib import Path
+from tests.test_synchronized_modes import _with_backtest
+_with_backtest(Path(os.environ["KRELLBOT_HOME"]))
+`], { home: workstation.homeDir, commandLog: workstation.commandLog });
+  expect(seed.status, seed.stderr).toBe(0);
+  await workstation.restartSameHome();
+  await page.addInitScript(() => localStorage.setItem("krellbot.run.mode.v1", '{"mode":"advanced"}'));
+  await page.goto(workstation.baseURL.replace(/\/$/, "") + "/?view=workstation");
+  await journey.waitForSessionReady(page);
+  await page.getByRole("button", { name: "Review strategy" }).click({ timeout: 5000 });
+  const card = page.getByRole("region", { name: "Strategy review" });
+  await expect(card).toContainText("Same decision 23");
+  await card.getByLabel("Reason").fill("Verify stop assumptions.");
+  await card.getByRole("button", { name: "Record retire" }).click();
+  await expect(card).toContainText("Verify stop assumptions.");
+  await page.reload();
+  await journey.waitForSessionReady(page);
+  await page.getByRole("button", { name: "Review strategy" }).click();
+  await expect(card).toContainText("Verify stop assumptions.");
+  await expect(page.getByRole("button", { name: "Stop paper run", exact: true })).toBeEnabled();
+  await page.setViewportSize({ width: 390, height: 844 });
+  expect(await card.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+  journey.assertGuards();
+});

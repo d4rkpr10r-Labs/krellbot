@@ -180,3 +180,17 @@ local home. Decisions include the linked run ID when verified, review
 key, reason and UTC time. The file is private to the workstation, stored
 in plain text, and separate from receipts and journals. Keep credentials
 and other secrets out of the reason.
+
+### Review a paper deployment
+
+1. Open **Run**, switch to **Advanced**, then choose **Review strategy**.
+2. Check the backtest dates and run ID. Check the paper interval, unknown
+   bars and gates beside them. A dataset warning means the replay and
+   the linked backtest used different source data.
+3. Enter a reason. Choose **Record keep**, **Record pause entries** or
+   **Record retire**. The newest entry appears first in the local history.
+   After an interrupted request, refresh and check that history before
+   trying again.
+4. If you want to change the deployment, use **Pause new buys** or
+   **Stop paper run** separately under **Control the run**. Read the
+   consequences there before confirming a command.
