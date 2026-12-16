@@ -271,7 +271,7 @@ export function PackCatalogue({
 
       <div className="kbot-pack-catalogue__body">
         {document === null && error === null ? (
-          <p className="kbot-pack-catalogue__loading" data-testid="pack-catalogue-loading">
+          <p className="kbot-pack-catalogue__loading" role="status" data-testid="pack-catalogue-loading">
             Loading catalogue…
           </p>
         ) : document === null ? (

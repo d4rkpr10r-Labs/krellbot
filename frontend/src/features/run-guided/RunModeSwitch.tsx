@@ -27,6 +27,9 @@ export function RunModeSwitch({ mode, onChange }: RunModeSwitchProps): JSX.Eleme
           key={item.mode}
           type="button"
           className="kbot-run-mode__option"
+          title={item.mode === "guided"
+            ? "Set up a crypto paper run step by step or follow a running strategy"
+            : "See paper balances, controls, simulated fills and the offline rehearsal"}
           aria-pressed={mode === item.mode}
           data-testid={`run-mode-${item.mode}`}
           onClick={() => onChange(item.mode)}

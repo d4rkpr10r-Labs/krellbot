@@ -38,8 +38,9 @@
   color: var(--text);
   display: grid;
   grid-template-rows: auto 1fr;
-  gap: 20px;
-  padding: 0 0 32px;
+  gap: var(--space-5);
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0 0 var(--space-6);
   box-sizing: border-box;
   font-family: var(--font-ui);
   font-size: var(--font-size-md);
@@ -228,6 +229,25 @@
   border: 0;
 }
 
+/* The market browser stays in reach even when the tab strip scrolls. */
+.kbot-shell__market-tools {
+  display: flex;
+  align-items: center;
+  gap: inherit;
+  max-width: 100%;
+}
+
+.kbot-shell .kbot-shell__brandbar .kbot-shell__markets {
+  color: var(--seafoam);
+  padding-inline: var(--space-3);
+  white-space: nowrap;
+}
+
+.kbot-shell .kbot-shell__brandbar .kbot-shell__markets:is(:hover, [aria-current="page"]) {
+  background-color: color-mix(in srgb, var(--seafoam) 8%, transparent);
+  border-color: var(--seafoam);
+}
+
 /* ============ status strip ============ */
 
 .kbot-status {
@@ -306,7 +326,67 @@
   gap: var(--space-section, 16px);
   align-content: start;
   min-width: 0;
-  padding: 4px var(--space-page-x, 22px) 0;
+  grid-template-columns: minmax(0, 1fr);
+  padding: 0 var(--space-page-x, 22px);
+}
+
+.kbot-shell__main:is([data-page="workstation"], [data-page="strategies"], [data-page="packs"]) {
+  width: min(100%, calc(var(--page-column-max) + 2 * var(--space-page-x)));
+  margin-inline: auto;
+}
+
+.kbot-shell__session-help {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-4);
+}
+
+.kbot-shell__main :is(h1, h2, h3, p, label, button, summary) {
+  overflow-wrap: anywhere;
+}
+
+.kbot-shell__main :is(h1, h2, h3) {
+  text-wrap: balance;
+}
+
+.kbot-shell__main :is(button, input, select, textarea, summary, a, [tabindex]) {
+  scroll-margin-top: 80px;
+}
+
+.kbot-shell__main :is(input, select, textarea) {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.kbot-shell__main :is(input[type="checkbox"], input[type="radio"]) {
+  accent-color: var(--seafoam);
+}
+
+.kbot-shell__main :is(select, summary) {
+  cursor: pointer;
+}
+
+.kbot-shell__main :is(select, input, textarea):focus-visible {
+  border-color: var(--focus-ring);
+}
+
+.kbot-shell__main :is(input, select, textarea)[aria-invalid="true"] {
+  border-color: var(--danger-border);
+}
+
+.kbot-shell__main :is(input, select, textarea):disabled {
+  cursor: not-allowed;
+  color: var(--muted);
+}
+
+.kbot-shell__main a[href]:where(:not([class])) {
+  color: var(--seafoam);
+  text-decoration: underline;
+  text-underline-offset: 3px;
+}
+
+.kbot-shell__main a[href]:hover {
+  color: var(--text);
 }
 
 /* Disclosure sections already carry panel chrome; avoid double frames. */
@@ -328,7 +408,7 @@
   justify-content: space-between;
   gap: 16px;
   flex-wrap: wrap;
-  margin: 2px 0 4px;
+  margin: 0;
 }
 
 .kbot-shell__pagehead-copy {
@@ -342,11 +422,11 @@
   margin: 0;
 }
 
-.kbot-shell__pagesub {
-  margin: 6px 0 0;
+.kbot-shell__pagehead .kbot-shell__pagesub {
+  margin: var(--space-2) 0 0;
   color: var(--muted);
   font-size: var(--font-size-md);
-  max-width: 56ch;
+  max-width: 66ch;
 }
 
 /* Strategies' Library toggle is a pill beside the page, not a full-width bar. */
@@ -357,7 +437,7 @@
 .kbot-shell__workstation {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  gap: var(--space-stack, 12px);
+  gap: var(--space-4);
   align-items: start;
 }
 
@@ -367,7 +447,7 @@
 
 .kbot-shell__workstation-main {
   display: grid;
-  gap: var(--space-stack, 12px);
+  gap: var(--space-4);
   min-width: 0;
 }
 
@@ -378,13 +458,6 @@
   min-width: 0;
   position: sticky;
   top: 76px;
-}
-
-/* M18.3 — denser first-viewport composition for paper workstation. */
-.kbot-shell__workstation-main > .kbot-paper-status,
-.kbot-shell__workstation-main > .kbot-fleet,
-.kbot-shell__workstation-main > .kbot-workstation-alerts {
-  padding: 12px 14px;
 }
 
 @media (max-width: 920px) {
@@ -413,8 +486,35 @@
   background: var(--panel-bg-translucent);
   border: 1px solid var(--line);
   border-radius: var(--radius-panel);
-  padding: 16px 18px;
+  padding: clamp(var(--space-4), 1.8vw, var(--space-5));
   min-width: 0;
+}
+
+/* A disclosure owns its summary padding. Avoid the extra shell section
+   and button frames, including when nested in a feature panel. */
+.kbot-shell .kbot-shell__main section.kbot-disclosure {
+  padding: 0;
+}
+
+.kbot-shell .kbot-shell__main section.kbot-disclosure--bare {
+  background: transparent;
+  border: 0;
+  border-radius: 0;
+}
+
+.kbot-shell .kbot-disclosure > button.kbot-disclosure__summary {
+  justify-content: space-between;
+  padding: var(--space-3) var(--space-4);
+  border: 0;
+  border-radius: 0;
+}
+
+.kbot-shell .kbot-disclosure--bare > button.kbot-disclosure__summary {
+  padding-inline: 0;
+}
+
+.kbot-shell .kbot-disclosure > button.kbot-disclosure__summary:focus-visible {
+  outline-offset: -2px;
 }
 
 /* Panel titles across mounted feature surfaces */
@@ -611,8 +711,8 @@
   color: var(--text);
   border: 1px solid var(--line);
   border-radius: var(--radius-field);
-  padding: 7px 10px;
-  min-height: 34px;
+  padding: var(--space-2) var(--space-3);
+  min-height: var(--control-height);
 }
 
 .kbot-shell textarea {
@@ -623,7 +723,7 @@
 
 .kbot-shell input::placeholder,
 .kbot-shell textarea::placeholder {
-  color: color-mix(in srgb, var(--muted) 60%, transparent);
+  color: color-mix(in srgb, var(--muted) 80%, transparent);
 }
 
 /* ============ tables (runs, armed records, ops, library) ============ */
@@ -637,7 +737,8 @@
 .kbot-shell th,
 .kbot-shell td {
   text-align: left;
-  padding: 7px 9px;
+  padding: var(--space-3);
+  font-variant-numeric: tabular-nums;
   border-bottom: 1px solid color-mix(in srgb, var(--line) 55%, transparent);
 }
 
@@ -1069,6 +1170,43 @@
   }
 }
 
+/* A predictable two-row header beats individual controls wrapping at
+   tablet sizes. Keep the row of product destinations together. */
+@media (min-width: 641px) and (max-width: 1259px) {
+  .kbot-shell__brandbar {
+    row-gap: var(--space-1);
+    padding: var(--space-2) var(--space-4);
+  }
+
+  .kbot-shell__brandbar .kbot-shell__nav-root {
+    order: 1;
+    flex-basis: 100%;
+  }
+
+  .kbot-shell__head-utils {
+    gap: var(--space-2);
+  }
+}
+
+@media (max-width: 1259px) {
+  .kbot-shell__main :is(button, input, select, textarea, summary, a, [tabindex]) {
+    scroll-margin-top: 164px;
+  }
+}
+
+/* Abbreviate only the idle paper status and the initial preview.
+   Keep the full text for assistive technology and never hide a grant. */
+@media (max-width: 919px), (min-width: 1260px) and (max-width: 1535px) {
+  .kbot-status:is([data-paper-only], [data-unavailable]) :is(.kbot-status__orders, .kbot-status__divider) {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    clip-path: inset(50%);
+    overflow: hidden;
+    white-space: nowrap;
+  }
+}
+
 /* ============ narrow / mobile layout ============ */
 
 @media (max-width: 640px) {
@@ -1112,24 +1250,31 @@
     padding: 6px 10px;
   }
 
-  .kbot-shell__brandbar .kbot-status {
+  .kbot-shell__market-tools {
     order: 4;
     width: 100%;
+    flex-direction: row-reverse;
+    flex-wrap: wrap-reverse;
+    justify-content: space-between;
+  }
+
+  .kbot-shell__brandbar .kbot-status {
     min-height: 30px;
-    padding: 4px 10px;
-    justify-content: flex-start;
-    flex-wrap: wrap;
-    font-size: var(--font-size-xs);
+    padding: var(--space-1) var(--space-2);
   }
 
   /* The strip scrolls inside itself; the nav stays unclipped so More's
    * menu can open under it. */
   .kbot-shell__brandbar .kbot-shell__nav-root {
-    order: 5;
+    order: 6;
     flex: 0 0 auto;
     width: 100%;
     min-width: 0;
     max-width: 100%;
+  }
+
+  .kbot-shell__main :is(button, input, select, textarea, summary, a, [tabindex]) {
+    scroll-margin-top: 176px;
   }
 
   /* Reachable controls with >=44px touch targets on narrow screens: the
@@ -1228,6 +1373,37 @@
 
   .kbot-shell__palette-keys {
     display: none;
+  }
+}
+
+@media (max-width: 359px) {
+  .kbot-shell__brandbar {
+    padding-inline: var(--space-2);
+    column-gap: var(--space-1);
+  }
+
+  .kbot-shell__brand .kbot-wordmark {
+    height: 15px;
+  }
+}
+
+@media (min-width: 641px) and (max-width: 715px) {
+  .kbot-shell__brandbar {
+    padding-inline: var(--space-3);
+    column-gap: var(--space-2);
+  }
+
+  .kbot-shell__brandbar .kbot-wordmark {
+    height: 16px;
+  }
+
+  .kbot-shell .kbot-shell__brandbar .kbot-shell__markets,
+  .kbot-shell__brandbar .kbot-status {
+    padding-inline: var(--space-2);
+  }
+
+  .kbot-shell__head-utils {
+    gap: var(--space-1);
   }
 }
 

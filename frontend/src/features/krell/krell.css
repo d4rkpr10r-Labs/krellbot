@@ -11,6 +11,19 @@
  * outrank the shell's `.kbot-shell button { font: inherit; color: inherit }`.
  */
 
+/* The tab is a page. Only the connection form or conversation is a panel. */
+.kbot-shell .kbot-shell__main > section.kbot-krell--tab {
+  display: grid;
+  align-content: start;
+  gap: var(--space-5);
+  width: min(100%, var(--page-column-max));
+  margin-inline: auto;
+  padding: 0;
+  background: none;
+  border: 0;
+  box-shadow: none;
+}
+
 /* Header button: text only, like the command palette affordance. */
 .kbot-shell .kbot-krell__ask {
   display: inline-flex;
@@ -68,22 +81,32 @@
 
 .kbot-krell__panel-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: var(--space-tight);
 }
 
 .kbot-krell .kbot-krell__btn {
-  min-height: 34px;
-  padding: 6px 12px;
-  background: var(--panel);
+  min-height: var(--control-height);
+  padding: 0 var(--space-4);
+  background: transparent;
   color: var(--text);
   border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  font-size: var(--font-size-sm);
+  border-radius: var(--radius-pill);
+  font-size: var(--control-font-size);
   font-weight: 600;
 }
 
-.kbot-krell .kbot-krell__btn:hover:not(:disabled) {
+.kbot-krell .kbot-krell__btn:not(.kbot-krell__btn--danger):hover:not(:disabled) {
   border-color: var(--seafoam);
+}
+
+.kbot-krell .kbot-krell__btn--danger {
+  color: var(--danger-text);
+  border-color: var(--danger-border);
+}
+
+.kbot-krell .kbot-krell__btn--danger:hover:not(:disabled) {
+  border-color: var(--danger-text);
 }
 
 .kbot-krell__confirm {
@@ -91,6 +114,11 @@
   align-items: center;
   gap: var(--space-tight);
   flex-wrap: wrap;
+}
+
+.kbot-krell__confirm .kbot-krell__line {
+  color: var(--text);
+  font-size: var(--font-size-md);
 }
 
 /* The welcome (M39.5): flat on the page, no box. */
@@ -254,8 +282,9 @@
   flex-direction: column;
   gap: var(--space-stack);
   min-height: 0;
-  padding: 14px;
-  background: var(--surface);
+  min-width: 0;
+  padding: clamp(var(--space-4), 2vw, var(--space-5));
+  background: var(--panel-bg-translucent);
   border: 1px solid var(--line);
   border-radius: var(--radius-panel);
 }
@@ -314,6 +343,8 @@
 
 .kbot-krell__bubble {
   display: grid;
+  margin: 0;
+  line-height: 1.5;
   gap: 6px;
   min-width: 0;
   max-width: 100%;
@@ -390,12 +421,12 @@
 }
 
 .kbot-krell .kbot-krell__chip {
-  min-height: 34px;
+  min-height: var(--control-height);
   padding: 4px 12px;
   background: transparent;
   color: var(--muted);
   border: 1px solid var(--line);
-  border-radius: 999px;
+  border-radius: var(--radius-pill);
   font-size: var(--font-size-sm);
   font-weight: 500;
 }
@@ -407,12 +438,12 @@
 
 /* Secondary, so a confirm card's Confirm is the conversation's one sage primary. */
 .kbot-krell .kbot-krell__send {
-  min-height: 44px;
+  min-height: var(--control-height);
   padding: 8px 16px;
-  background: var(--panel);
+  background: transparent;
   color: var(--seafoam);
   border: 1px solid var(--seafoam);
-  border-radius: var(--radius-control);
+  border-radius: var(--radius-pill);
   font-weight: 700;
 }
 
@@ -638,13 +669,13 @@
 
 /* The one sage primary: an open confirm card's Confirm. */
 .kbot-krell .kbot-krell__go {
-  min-height: 34px;
-  padding: 6px 14px;
+  min-height: var(--control-height);
+  padding: 0 var(--space-5);
   background: var(--action-primary-bg);
   color: var(--action-primary-text);
   border: 1px solid var(--action-primary-bg);
-  border-radius: var(--radius-control);
-  font-size: var(--font-size-sm);
+  border-radius: var(--radius-pill);
+  font-size: var(--control-font-size);
   font-weight: 700;
 }
 

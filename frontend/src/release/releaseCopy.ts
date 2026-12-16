@@ -131,9 +131,9 @@ export type ReleaseCopy = {
 };
 
 const PAPER_ONLY_COPY: ReleaseCopy = {
-  settingsSafetyNav: "Paper-only posture",
+  settingsSafetyNav: "Simulated orders only",
   settingsPageSub:
-    "Exchange keys, paper-only posture, disclosures, privacy, and local session controls — stored on this computer only.",
+    "Manage privacy, optional exchange keys and sessions on this computer. Trading is paper-only.",
   settingsSafetyNote:
     "This release is paper-only. Strategies simulate on your computer with pretend funds and never submit live orders.",
   agentsNote:
@@ -142,7 +142,7 @@ const PAPER_ONLY_COPY: ReleaseCopy = {
     "Paper trading needs no exchange key. Storing a key does not enable live trading in this paper-only release.",
   homePurpose: "Start a free strategy with pretend money. Live trading stays off in this release.",
   tourWorkspaceBody:
-    "This workspace simulates on your computer with pretend money. Live trading stays off in this release.",
+    "Both paths use simulated funds on this computer. Live trading stays off in this release.",
   aboutOperationsShows: " with live trading disabled.",
   wizardLiveChip: "Live trading unavailable",
   wizardNotPaperSentence: "Live trading unavailable.",

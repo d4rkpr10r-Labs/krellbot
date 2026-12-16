@@ -41,11 +41,11 @@ Navigation destinations (`?view=`) stay stable. Capabilities relocate only via p
 
 First-run is a full-screen wizard gate, not a coach painted on the cockpit. After complete or skip, this guide applies to the mounted shell: Advanced stays collapsed and reachable, and the wizard win screen is the only celebration.
 
-**Nav tiers:** Primary = Workspace (`home`), Run (`workstation` — UI label **Run**), Strategies (`strategies`), Packs (`packs`), Settings (`settings`). More = Research (`research`), Markets (`markets`), Strategy studio (`studio`), Operations (`operations`), Deploy (`deployments`). Pause/disarm stay on Run; Operations kill switch remains ≤2 clicks from an armed paper state (deep link from Run when needed).
+The persistent **Prediction markets** shortcut opens `markets` from every view. Primary tabs include Krell, Workspace (`home`), Run (`workstation` — UI label **Run**), Strategies (`strategies`), Packs (`packs`), Settings (`settings`). **More** contains Research (`research`), Markets (`markets`), Strategy studio (`studio`), Operations (`operations`), Deploy (`deployments`). Pause/disarm stay on Run; Operations kill switch remains ≤2 clicks from an armed paper state (deep link from Run when needed).
 
 | Capability | Destination | Disclosure |
 | --- | --- | --- |
-| Workspace orientation / next step | `home` | Essential hero + **one** sage CTA into free paper starter (or Open paper run when armed) + quiet setup tour replay |
+| Workspace orientation / next step | `home` | Crypto starter or active run alongside Browse prediction markets, with a quiet setup tour link |
 | Home-mounted starter chooser | `home` (Chooser A) | Primary task; free local starter default; catalogue secondary |
 | Paper arm / pause entries / resume / disarm / raise stop | `workstation` (Run) | Essential status + primary arm/controls |
 | Synthetic paper rehearsal | `workstation` (inside Paper status) | Primary (paper/test-run controls) |
@@ -60,7 +60,8 @@ First-run is a full-screen wizard gate, not a coach painted on the cockpit. Afte
 | Strategy author / validate / library | `strategies` | Primary editor; Library toggle; deep JSON Advanced |
 | Pack library (installed) | `strategies` Packs toggle | Contextual toggle |
 | Catalogue browse / install | `packs` | Primary (“get a strategy”); disclosures under Settings → Trust & billing |
-| Prediction market discovery, rules and order books | `markets` | More → Markets; choose Kalshi or Polymarket, then a contract |
+| Prediction market discovery, rules and order books | `markets` | Browse markets on welcome, Prediction markets in the header or More → Markets |
+| Forecast results and settlement | `markets` or `workstation` | Expand Prediction paper runs |
 | Research / backtest / evidence | `research` | Full view unchanged; **nav: More** |
 | Strategy graph / authoring | `studio` | Full canvas unchanged; **nav: More**; no soft tips after first arm |
 | Kill switch / live status / deployments pause-resume | `operations` | Essential on Operations view; **nav: More** (reachable from Run) |

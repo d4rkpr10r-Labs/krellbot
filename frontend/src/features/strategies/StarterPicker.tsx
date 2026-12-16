@@ -25,6 +25,8 @@ export type StarterPickerProps = {
    * short blurbs. `editor` — Studio raw-JSON seeding list (default).
    */
   variant?: "editor" | "consumer";
+  /** When editing, keep alternate starters within reach above the rules. */
+  compact?: boolean;
 };
 
 type LoadState =
@@ -56,6 +58,7 @@ export function StarterPicker({
   loadStarters = fetchStarters,
   eager = false,
   variant = "editor",
+  compact = false,
 }: StarterPickerProps): JSX.Element {
   const rootRef = useRef<HTMLElement | null>(null);
   const [state, setState] = useState<LoadState>({ kind: "idle" });
@@ -142,15 +145,16 @@ export function StarterPicker({
       }
       data-testid="starter-picker"
       data-variant={variant}
+      data-compact={compact || undefined}
       aria-label={consumer ? "Free paper strategies" : "Free starter examples"}
     >
       {consumer ? null : (
         <>
           <h3 className="kbot-starter-picker__title">Free Starter Examples</h3>
           <p className="kbot-starter-picker__hint">
-            Free, read-only example packs. Picking one loads a fresh editable
-            copy — it is not a reopen of any saved revision. Save, Validate, and
-            Arm behave exactly as before.
+            {compact
+              ? "Choosing another starter replaces unsaved edits."
+              : "Choose an example to edit a copy. The original stays read-only."}
           </p>
         </>
       )}
@@ -177,7 +181,7 @@ export function StarterPicker({
         </div>
       ) : null}
       {state.kind === "idle" || state.kind === "loading" ? (
-        <p className="kbot-starter-picker__status" data-testid="starter-picker-loading">
+        <p className="kbot-starter-picker__status" role="status" data-testid="starter-picker-loading">
           Loading starter examples…
         </p>
       ) : null}
@@ -213,19 +217,24 @@ export function StarterPicker({
                 className="kbot-starter-picker__item"
                 data-testid={`starter-picker-item-${example.id}`}
               >
-                <span className="kbot-starter-picker__item-label">
-                  {card.title}
-                </span>
-                <span className="kbot-starter-picker__item-description">
-                  {card.description}
-                </span>
+                {!compact ? (
+                  <>
+                    <span className="kbot-starter-picker__item-label">
+                      {card.title}
+                    </span>
+                    <span className="kbot-starter-picker__item-description">
+                      {card.description}
+                    </span>
+                  </>
+                ) : null}
                 <button
                   type="button"
                   className="kbot-starter-picker__action"
                   aria-label={`Use ${card.title}`}
+                  title={compact ? card.description : undefined}
                   onClick={() => onPick(pickPayload)}
                 >
-                  {consumer ? "Use" : `Use ${card.title}`}
+                  {compact ? card.title : "Use"}
                 </button>
               </li>
             );
