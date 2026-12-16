@@ -3,7 +3,7 @@
  * Contract: KRELL-SIGNAL-20261010.
  *
  * Root-scoped to .kbot-pack-catalogue. Shares tokens from
- * src/styles/tokens.css. Sage is the sole affirmative Install action.
+ * src/styles/tokens.css. Row actions use shared secondary buttons.
  */
 
 .kbot-pack-catalogue {
@@ -184,13 +184,6 @@
 .kbot-pack-catalogue__checkout {
   min-height: 44px;
   min-width: 44px;
-  padding: 0 14px;
-  border: 1px solid transparent;
-  border-radius: var(--radius-control);
-  background: var(--action-primary-bg);
-  color: var(--navy);
-  font-weight: 700;
-  cursor: pointer;
 }
 
 .kbot-pack-catalogue__install:disabled,

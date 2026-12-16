@@ -35,9 +35,45 @@
 
 .kbot-guided-run {
   display: grid;
-  gap: var(--space-stack, 12px);
+  gap: var(--space-4);
   align-content: start;
-  max-width: 760px;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.kbot-guided-run__outline {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2) var(--space-5);
+  flex-wrap: wrap;
+}
+
+.kbot-guided-run__steps {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: var(--space-2);
+  flex: 1 1 24rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-label);
+  color: var(--muted);
+}
+
+.kbot-guided-run__steps li {
+  border-top: 2px solid var(--line);
+  padding-block: var(--space-1);
+}
+
+.kbot-guided-run__steps li[data-complete="true"] {
+  border-top-color: var(--seafoam);
+}
+
+.kbot-guided-run__steps [aria-current="step"] {
+  color: var(--seafoam);
+  border-top-color: currentColor;
+  font-weight: var(--font-weight-action);
 }
 
 .kbot-guided-run__progress {
@@ -51,6 +87,7 @@
 
 .kbot-shell__main .kbot-guided-run h2.kbot-guided-run__title {
   margin: 0;
+  scroll-margin-top: calc(var(--control-height) * 3 + var(--space-7));
   font-size: var(--font-size-lg);
   letter-spacing: -0.2px;
 }
@@ -61,11 +98,11 @@
 }
 
 .kbot-guided-run__explain {
-  margin: 0;
-  color: var(--text);
+  margin: calc(-1 * var(--space-2)) 0 0;
+  color: var(--muted);
   font-size: var(--font-size-md);
   line-height: 1.55;
-  max-width: 62ch;
+  max-width: 75ch;
 }
 
 .kbot-guided-run__body {
@@ -79,7 +116,7 @@
 }
 
 .kbot-guided-run__hint {
-  font-size: var(--font-size-md);
+  font-size: var(--font-size-sm);
   line-height: 1.5;
   max-width: 62ch;
 }
@@ -95,15 +132,41 @@
   font-size: var(--font-size-md);
 }
 
-.kbot-guided-run__body .kbot-guided-run__rehearsal {
+.kbot-guided-run__extras {
+  display: grid;
+  gap: var(--space-4);
+  min-width: 0;
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+}
+
+.kbot-guided-run__extras p {
+  margin: 0;
+}
+
+.kbot-guided-run__rehearsal {
   display: flex;
   flex-wrap: wrap;
+  justify-content: space-between;
   align-items: center;
-  gap: 8px 12px;
-  padding-top: 10px;
-  border-top: 1px solid var(--line);
+  gap: var(--space-2) var(--space-3);
   color: var(--muted);
-  font-size: var(--font-size-md);
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+}
+
+.kbot-guided-run__rehearsal span {
+  flex: 1 1 18rem;
+}
+
+.kbot-guided-run__body [data-price-data] {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-2);
+}
+
+.kbot-guided-run__body [data-price-data="failed"] {
+  color: var(--danger-text);
 }
 
 /* A new step's body fades in, as a new view does (opacity only). */
@@ -214,12 +277,21 @@
 
 .kbot-guided-run__choice {
   display: flex;
-  align-items: flex-start;
-  gap: 10px;
-  min-height: 44px;
-  padding: 10px 2px;
+  align-items: center;
+  gap: var(--space-3);
+  min-height: var(--control-height);
+  padding: var(--space-3) var(--space-2);
   border-top: 1px solid var(--line);
   cursor: pointer;
+}
+
+.kbot-guided-run__choice:hover,
+.kbot-guided-run__choice:focus-within {
+  background: color-mix(in srgb, var(--panel) 45%, transparent);
+}
+
+.kbot-guided-run__choice:has(input:checked) {
+  box-shadow: inset 2px 0 0 var(--seafoam);
 }
 
 .kbot-guided-run__choice:last-child {
@@ -228,11 +300,11 @@
 
 /*
  * The picked market's exact venue and symbol (M41.15), under its choice and
- * in line with the choice's text: past the radio (13px) and the choice's gap.
+ * in line with the choice's text, past the radio and its gap.
  */
 .kbot-guided-run__choice-details {
   min-width: 0;
-  padding: 0 2px var(--space-2) calc(2px + 13px + 10px);
+  padding: 0 0 var(--space-2) calc(var(--space-2) + var(--space-4) + var(--space-3));
 }
 
 .kbot-guided-run__choice-details:last-child {
@@ -240,7 +312,9 @@
 }
 
 .kbot-guided-run__choice input {
-  margin: 3px 0 0;
+  margin: 0;
+  width: var(--space-4);
+  height: var(--space-4);
   accent-color: var(--seafoam);
   flex: 0 0 auto;
 }
@@ -284,7 +358,8 @@
 .kbot-guided-run__installed,
 .kbot-guided-run__policy {
   display: grid;
-  gap: 8px;
+  gap: var(--space-3);
+  min-width: 0;
   justify-items: start;
 }
 
@@ -296,52 +371,96 @@
 }
 
 /* Fields */
+.kbot-guided-run__limits {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 19rem), 1fr));
+  gap: var(--space-4) var(--space-5);
+}
+
 .kbot-guided-run__field {
   display: grid;
-  gap: 6px;
-  max-width: 62ch;
+  align-content: start;
+  gap: var(--space-2);
+  min-width: 0;
 }
 
 .kbot-guided-run__label {
   margin: 0;
   font-weight: 650;
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
 }
 
 .kbot-guided-run__input {
-  width: min(100%, 220px);
+  width: 100%;
+  min-width: 0;
+  min-height: var(--control-height);
   font-family: var(--font-mono);
 }
 
 .kbot-guided-run__policy {
-  padding-top: 10px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  padding-top: var(--space-3);
   border-top: 1px solid var(--line);
+}
+
+.kbot-guided-run__agent-limits {
+  flex: 1 1 20rem;
+  min-width: 0;
+}
+
+.kbot-guided-run__agent-limits summary {
+  color: var(--seafoam);
+  cursor: pointer;
+  padding-block: var(--space-3);
+  min-height: var(--control-height);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-label);
 }
 
 /* Review */
 .kbot-guided-run__review {
   margin: 0;
   display: grid;
+  font-variant-numeric: tabular-nums;
+  border-bottom: 1px solid var(--line);
 }
 
 .kbot-guided-run__review-row {
   display: grid;
-  grid-template-columns: minmax(120px, 180px) minmax(0, 1fr);
-  gap: 4px 16px;
-  padding: 9px 2px;
+  grid-template-columns: minmax(120px, 20%) minmax(0, 1fr);
+  gap: var(--space-1) var(--space-4);
+  padding: var(--space-3) 0;
+  align-items: baseline;
   border-top: 1px solid var(--line);
 }
 
-.kbot-guided-run__review-row:last-child {
-  border-bottom: 1px solid var(--line);
+.kbot-guided-run__review-row > dd:has(> .kbot-name-details) {
+  display: flex;
+  gap: 0 var(--space-2);
+  justify-content: space-between;
+  align-items: baseline;
+  flex-wrap: wrap;
 }
 
-.kbot-guided-run__review-row dt {
+.kbot-guided-run__review-row > dd > .kbot-name-details {
+  margin-block: calc(-1 * var(--space-2));
+}
+
+.kbot-guided-run__review-row > dd > .kbot-name-details[open] {
+  margin-bottom: 0;
+  flex-basis: 100%;
+}
+
+.kbot-guided-run__review-row > dt {
   color: var(--muted);
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-label);
 }
 
-.kbot-guided-run__review-row dd {
+.kbot-guided-run__review-row > dd {
   margin: 0;
   min-width: 0;
   overflow-wrap: anywhere;
@@ -366,7 +485,11 @@
   flex-wrap: wrap;
   justify-content: space-between;
   gap: 8px;
-  padding-top: 4px;
+  padding-top: var(--space-1);
+}
+
+.kbot-guided-run__nav[hidden] {
+  display: none;
 }
 
 .kbot-shell .kbot-guided-run__primary {
@@ -380,7 +503,34 @@
   border-color: var(--seafoam);
 }
 
+@media (min-width: 760px) {
+  .kbot-guided-run__facts {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: var(--space-5);
+  }
+
+  .kbot-guided-run__facts .kbot-guided-run__review-row {
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+  }
+}
+
 @media (max-width: 640px) {
+  .kbot-guided-run__steps {
+    gap: var(--space-1);
+    font-size: var(--font-size-xs);
+  }
+
+  .kbot-run-mode {
+    width: 100%;
+  }
+
+  .kbot-run-mode__option,
+  .kbot-guided-run__row button,
+  .kbot-guided-run__rehearsal button {
+    flex: 1 1 auto;
+  }
+
   .kbot-guided-run__review-row {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -396,6 +546,7 @@
   /* When one watch action's label wraps, both keep the same height. */
   .kbot-guided-run__watch .kbot-guided-run__nav {
     align-items: stretch;
+    justify-content: center;
   }
 
   .kbot-guided-run__link {

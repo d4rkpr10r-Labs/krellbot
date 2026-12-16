@@ -169,6 +169,10 @@ function StatusStripBody({ live }: { live: LiveStatus | null }): JSX.Element {
   const hasPolicy = live?.release_policy === "paper_only" || live?.release_policy === "live_allowed";
   const liveEnabled = live?.live_enabled === true && live.release_policy !== "paper_only";
   const grantOnly = !hasPolicy && !liveEnabled && (live?.authorized.length ?? 0) > 0;
+  // Keep all safety details visible unless the engine explicitly reports
+  // paper-only, with no grants or alerts competing for attention.
+  const paperOnly = live?.release_policy === "paper_only" && !engaged &&
+    live.authorized.length === 0 && !live.promotion_available;
   const mode = liveEnabled ? "Live enabled" : "Paper";
   const engagedAt = engaged ? engagedAtText(live?.kill_switch.engaged_at ?? null) : null;
   const view = live;
@@ -178,6 +182,9 @@ function StatusStripBody({ live }: { live: LiveStatus | null }): JSX.Element {
       role="region"
       aria-label={engaged ? "Status — kill switch engaged" : "Status"}
       data-testid="kbot-status-strip"
+      data-paper-only={paperOnly || undefined}
+      data-unavailable={live === null || undefined}
+      title={paperOnly ? ordersText(live) : live === null ? ORDERS_UNAVAILABLE_TEXT : undefined}
     >
       <span
         className={
@@ -192,8 +199,9 @@ function StatusStripBody({ live }: { live: LiveStatus | null }): JSX.Element {
         </>
       ) : (
         <span>
-          {hasPolicy || liveEnabled ? "Trading capability: " : "Preview: "}
+          {paperOnly ? null : hasPolicy || liveEnabled ? "Trading capability: " : "Preview: "}
           <strong className="kbot-status__mode" aria-label={`Mode ${mode}`}>{mode}</strong>
+          {paperOnly && <span className="kbot-status__mode"> only</span>}
         </span>
       )}
       <span className="kbot-status__divider" aria-hidden="true">·</span>

@@ -30,6 +30,26 @@
   outline-offset: 2px;
 }
 
+.kbot-name-details__toggle::before {
+  content: "";
+  width: 0.4em;
+  height: 0.4em;
+  margin-inline: 2px var(--space-2);
+  border-block-end: 2px solid currentColor;
+  border-inline-end: 2px solid currentColor;
+  transform: rotate(-45deg);
+}
+
+.kbot-name-details[open] > .kbot-name-details__toggle::before {
+  transform: rotate(45deg);
+}
+
+/* Keep the copy controls out of the layout while the receipt is closed.
+   A browser can retain their last layout when it skips rendering the rows. */
+.kbot-name-details:not([open]) > .kbot-name-details__rows {
+  display: none;
+}
+
 .kbot-name-details__rows {
   display: grid;
   gap: var(--space-2);

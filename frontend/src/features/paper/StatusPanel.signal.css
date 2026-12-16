@@ -8,7 +8,7 @@
 
 .kbot-paper-status {
   display: grid;
-  gap: var(--space-tight, 8px);
+  gap: var(--space-4);
   align-content: start;
   min-width: 0;
 }
@@ -20,7 +20,7 @@
   justify-content: space-between;
   gap: 8px 16px;
   margin: 0;
-  padding-bottom: 6px;
+  padding-bottom: var(--space-3);
   border-bottom: 1px solid color-mix(in srgb, var(--line) 70%, transparent);
 }
 
@@ -39,8 +39,8 @@
 
 .kbot-paper-status__next {
   margin: 0;
-  font-size: var(--font-size-md);
-  font-weight: 700;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-label);
   color: var(--seafoam);
 }
 
@@ -52,9 +52,96 @@
 
 .kbot-paper-status__first-viewport {
   display: grid;
-  gap: var(--space-tight, 8px);
+  gap: var(--space-3);
   align-content: start;
   min-width: 0;
+}
+
+.kbot-paper-status__identity,
+.kbot-paper-health {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  align-items: baseline;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.kbot-paper-status__identity {
+  justify-content: space-between;
+}
+
+.kbot-paper-status__identity summary {
+  padding-block: var(--space-2);
+  min-height: var(--control-height);
+  cursor: pointer;
+  color: var(--text);
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-title);
+}
+
+.kbot-paper-status__identity summary::marker {
+  color: var(--accent);
+}
+
+.kbot-paper-health p {
+  margin: 0;
+  line-height: 1.5;
+}
+
+.kbot-paper-health p:not(.kbot-paper-health__time) {
+  flex-basis: 100%;
+}
+
+.kbot-paper-health__time,
+.kbot-paper-status__availability {
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.kbot-paper-health__caution {
+  color: var(--caution-text);
+}
+
+.kbot-paper-status__loss-limit > [role="region"] {
+  display: grid;
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+}
+
+.kbot-paper-status__loss-limit > button::after {
+  content: "▸";
+  color: var(--muted);
+}
+
+.kbot-paper-status__loss-limit > button[aria-expanded="true"]::after {
+  transform: rotate(90deg);
+}
+
+.kbot-paper-status__availability,
+.kbot-paper-status__position,
+.kbot-paper-status__error {
+  margin: 0;
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+
+.kbot-paper-status .kbot-paper-status__position {
+  font-size: var(--font-size-md);
+  font-variant-numeric: tabular-nums;
+  justify-content: space-between;
+  padding-block: var(--space-2);
+}
+
+.kbot-paper-status button.kbot-paper-status__position::after {
+  content: "›" / "";
+  color: var(--seafoam);
+  font-size: var(--font-size-lg);
+}
+
+.kbot-paper-status button.kbot-paper-status__position[aria-pressed="true"]::after {
+  transform: rotate(90deg);
 }
 
 .kbot-paper-status__entries,
@@ -94,6 +181,8 @@
   display: grid;
   gap: var(--space-2);
   min-width: 0;
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
 }
 
 .kbot-shell__main .kbot-paper-status h3.kbot-paper-status__control-title {
@@ -129,18 +218,13 @@
   gap: var(--space-stack, 12px);
   align-content: start;
   min-width: 0;
-  padding: 14px 14px 16px;
-  border: 1px solid var(--line, #22465d);
-  border-radius: var(--radius-panel, 11px);
-  background: color-mix(in srgb, var(--panel, #18354a) 72%, var(--surface, #14222e));
 }
 
 .kbot-paper-status__prompt {
   margin: 0;
   font-size: var(--font-size-md);
   line-height: 1.45;
-  color: var(--text, #e9f0f5);
-  max-width: 48ch;
+  color: var(--muted);
 }
 
 .kbot-paper-status__first-session .kbot-paper-status__arm {
@@ -152,7 +236,7 @@
 
 .kbot-paper-status__arm {
   display: grid;
-  gap: 10px;
+  gap: var(--space-3);
   min-width: 0;
   max-width: 100%;
 }
@@ -164,19 +248,30 @@
   color: var(--text, #e9f0f5);
 }
 
+/* Retain heading navigation when the enclosing disclosure or prompt
+   already provides the title visually. Standalone panels show both. */
+.kbot-paper-status__first-session .kbot-paper-status__arm-title,
+.kbot-paper-status__rehearsal .kbot-rehearsal__title {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
 .kbot-paper-status__arm-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
-  gap: 10px;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 15rem), 1fr));
+  gap: var(--space-4);
   min-width: 0;
 }
 
 .kbot-paper-status__field {
   display: grid;
-  gap: 5px;
+  gap: var(--space-2);
   min-width: 0;
   max-width: 100%;
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   font-weight: 600;
   color: var(--muted, #abc4d8);
 }
@@ -185,9 +280,11 @@
   color: var(--muted, #abc4d8);
 }
 
-.kbot-paper-status__select,
-.kbot-paper-status__input {
+.kbot-paper-status .kbot-paper-status__field :is(.kbot-paper-status__select, .kbot-paper-status__input) {
   width: 100%;
+  min-height: var(--control-height);
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-body);
   min-width: 0;
   max-width: 100%;
   overflow: hidden;
@@ -209,6 +306,16 @@
 
 .kbot-paper-status__arm > .kbot-paper-status__action {
   justify-self: start;
+}
+
+/* When the caller explicitly opens the rehearsal, its Start button takes
+   priority over the paper form for as long as that disclosure is open. */
+.kbot-shell .kbot-paper-status:not(:has(.kbot-paper-status__rehearsal [data-open="1"]))
+  .kbot-paper-status__arm > .kbot-paper-status__action:enabled {
+  background: var(--action-primary-bg);
+  border-color: var(--action-primary-bg);
+  color: var(--action-primary-text);
+  font-weight: var(--font-weight-action);
 }
 
 .kbot-paper-status__raise-stop {
@@ -258,11 +365,31 @@
   color: var(--caution-text, #e2c193);
 }
 
-.kbot-paper-chart--honest-empty {
-  padding: 10px 12px;
-  border: 1px dashed color-mix(in srgb, var(--line) 80%, transparent);
-  border-radius: var(--radius-control);
-  background: color-mix(in srgb, var(--navy) 35%, var(--surface));
+/* Inside Paper status, disclosures and charts share the outer panel. */
+.kbot-shell__main .kbot-paper-status :is(.kbot-disclosure--bare, .kbot-rehearsal, .kbot-rehearsal__panel, .kbot-paper-chart__panel) {
+  border: 0;
+  border-top: 1px solid var(--line);
+  border-radius: 0;
+  background: transparent;
+  padding: var(--space-4) 0 0;
+}
+
+.kbot-shell__main .kbot-paper-status .kbot-disclosure--bare {
+  padding-top: 0;
+}
+
+.kbot-shell .kbot-paper-status .kbot-disclosure--bare > .kbot-disclosure__summary {
+  padding: var(--space-3) 0;
+  border: 0;
+  border-radius: 0;
+}
+
+.kbot-paper-status__rehearsal {
+  min-width: 0;
+}
+
+.kbot-paper-status > .kbot-paper-status__rehearsal > .kbot-disclosure {
+  border-top: 0;
 }
 
 .kbot-paper-chart--honest-empty .kbot-paper-chart__empty {
@@ -274,11 +401,9 @@
 
 /* Compact chart panels in the first viewport (armed). */
 .kbot-paper-status__first-viewport .kbot-paper-chart {
-  gap: 8px;
-}
-
-.kbot-paper-status__first-viewport .kbot-paper-chart__panel {
-  padding: 10px 12px 12px;
+  gap: var(--space-4);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 24rem), 1fr));
+  align-items: start;
 }
 
 .kbot-paper-status__first-viewport .kbot-paper-chart__svg {
@@ -292,13 +417,6 @@
 
   .kbot-paper-status__arm > .kbot-paper-status__action {
     width: 100%;
-    min-height: 44px;
-  }
-
-  /* Specific enough to beat the shell's compact 34px field rule
-     (.kbot-shell input:not([type="checkbox"]):not([type="radio"])). */
-  .kbot-paper-status label.kbot-paper-status__field select.kbot-paper-status__select,
-  .kbot-paper-status label.kbot-paper-status__field input.kbot-paper-status__input {
     min-height: 44px;
   }
 
@@ -341,7 +459,8 @@
 
   /* Run-health links (scheduler review, diagnostic report) are whole
      44px targets instead of a line-wrapped inline link. */
-  .kbot-paper-status__first-viewport > [role="status"] a[href] {
+  .kbot-paper-status__first-viewport > [role="status"] a[href],
+  .kbot-paper-status__availability a[href] {
     display: inline-flex;
     align-items: center;
     min-height: 44px;
