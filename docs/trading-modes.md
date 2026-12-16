@@ -26,6 +26,30 @@ See [Pack format](pack-format.md).
 
 ## Start a paper plan without writing JSON
 
+Open **Compare two pinned runs** under any of the nine paper plan examples.
+Change **Example size** to see how a smaller order changes the first fill,
+number of fills and ending cash. The basket moves 25 percentage points from
+BTC to cash. The grids and margin plans halve the account cap. The remaining
+plans reduce the amount available per cycle. The same prices apply to both
+trials. This selector leaves any open draft alone. **Use as new draft** copies
+the original settings.
+
+For recurring buys, the 25 USD version uses its 60 USD budget in three buys
+while the 10 USD version keeps buying through the fourth check. These four
+checks use a synthetic 1 USD close and a 0.01 SUI minimum. Actual order rules
+can differ. Cash omits holdings and isolated collateral. Compare quantities,
+fees and order counts before drawing conclusions from that balance.
+
+**Trial evidence** shows SHA-256 hashes. For the three scheduled examples,
+these cover the exact pack, close series including the warm-up, ordered
+decision times with outcomes, reasons and allocations, and ordered fills
+with final balances. Grid, basket and margin trials display each replay
+engine's recording, decision and ledger hashes. All are synthetic. Run
+`python -m pytest tests/test_pinned_plan_examples.py` to reproduce them.
+For deliberate refreshes only, `python -m tests.test_pinned_plan_examples`
+rebuilds the bundled data with temporary wallets and a fake keyring.
+Review the changed inputs and outputs together.
+
 In **Strategies**, open **Paper plan examples**. Choose an example to see the
 market, timing, stop and budget before creating a draft. Select **Use as new
 draft**. If another draft is open, save any changes you want to keep before
