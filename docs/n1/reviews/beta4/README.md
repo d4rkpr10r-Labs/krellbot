@@ -1,15 +1,12 @@
 # Paper beta.4 verification
 
-[Working handoff and inventory](https://github.com/d4rkpr10r-Labs/krellbot/issues/918#issuecomment-7722603461) · Preflight only. No candidate yet. Keep this reporting branch outside the release tree.
+[Current evidence](https://github.com/d4rkpr10r-Labs/krellbot/issues/918#issuecomment-7741136799) · Paper-only preflight. No release authorization. Keep this reporting branch outside the release tree.
 
 ## Source and build
 
-Protected squash [`025b068b2c0b468c085b4a73166b8f20d25d72ac`](https://github.com/d4rkpr10r-Labs/krellbot/commit/025b068b2c0b468c085b4a73166b8f20d25d72ac) landed with the reviewed tree. [#1157](https://github.com/d4rkpr10r-Labs/krellbot/pull/1157) is now `9975fd2d4547ce8cb0e7e8411606917dd8680c8a` on that parent. [Fresh CI](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49574853810) · [PR packages](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49574850310). The refreshed head contains one copy of the two-line change. Its local Linux frozen preview passed 79 Python and 16 Guided Run cases on the source tree. The packaged offline run recovered from an interrupted start, refused an entry without rules, filled on the second fixture and retained the position on restart. No candidate qualification yet.
+The protected squashes for #933, #1157 and #1158 landed. Use [run 49627667784](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49627667784) from [main `4d870245fbcc574eec16ff3a3da6964f5c866ed4`](https://github.com/d4rkpr10r-Labs/krellbot/commit/4d870245fbcc574eec16ff3a3da6964f5c866ed4), tree `0759a8f1903bff8f5811eec4a79fb196d817bc9b`. All three native jobs passed with signing off and publication skipped. They omitted the previous archive. Desktop acceptance now covers Windows x86-64 and Apple silicon. Preserve Linux receipts as historical evidence.
 
-1. After Joe's protected squash of #933, inspect its first parent and diff. The expected tree over beta.3 is `3efd4e29cc94045e369c389cad8490477a3856d6`. Reconcile intervening changes before refreshing #1157. Compare the one-commit diff of `7eb8cca03bfec0085a8c39c387bc7f7d6859bd54` with the refreshed diff by stable patch ID (`c3681efa88b431b368e66e6df626c812f40e0884`). Expect two insertions only in src/krellbot/cli.py and one refusal guard. Verify the nine required jobs on the new SHA, repeat the offline paths below and obtain fresh Hex review. Joe handles confirmation and queue.
-2. Once both land, fetch main. Record the full commit and tree. If no other changes landed, the expected combined tree is `c0916e0a0960e5f8e9b78e747fdc89d4924ada86`. Check that PAPER_ONLY_RELEASE is True. A tree hash or temporary PR merge is insufficient as a build ID.
-3. Before dispatch, verify the existing KRELLBOT_SIGN_RELEASE variable is absent or off with authorized read access. A 403 is unknown. True or 1 overrides a false input. Park dispatch if uncertain. Check KRELLBOT_RELEASE_BASE_URL and treat a placeholder as preflight-only. Use the existing release-frozen workflow_dispatch on main with sign_release=false. Ensure the run's head_sha matches the pin. Never push a release tag for this check. A v* tag push can publish automatically.
-4. Download each krellbot-PLATFORM-ARCH artifact and retain its run URL and digest. Validate the **inner** ZIP against manifest-PLATFORM-ARCH.json and signing-status-PLATFORM-ARCH.json. Use Get-FileHash -Algorithm SHA256 on Windows, shasum -a 256 on macOS and sha256sum on Linux. Check byte count, architecture, ZIP integrity and embedded krellbot-build.json source_commit. Compare installed binary hashes to extracted binaries and the verifier receipt. Record OS security prompts without bypassing them. Do not substitute an outer artifact digest or a different rebuild.
+Download the linked artifact directly on each isolated native host. Do not rebuild or substitute another ZIP. Validate the **inner** ZIP against manifest-PLATFORM-ARCH.json and signing-status-PLATFORM-ARCH.json. Use Get-FileHash -Algorithm SHA256 on Windows, shasum -a 256 on macOS and sha256sum on Linux. Check byte count, architecture, ZIP integrity and embedded krellbot-build.json source_commit. Compare installed binary hashes to extracted binaries and the verifier receipt. Record OS security prompts without bypassing them. Do not substitute an outer artifact digest or a different rebuild.
 
 ## Archive receipts
 
@@ -23,15 +20,17 @@ Protected squash [`025b068b2c0b468c085b4a73166b8f20d25d72ac`](https://github.com
 
 | Candidate | Run / source / inner hash | Fresh / recovery / fill / restart | beta.3 upgrade / refusal |
 | --- | --- | --- | --- |
-| Windows x86-64 | pending | untested | untested |
-| macOS arm64 | pending | untested | untested |
-| Linux x86-64 | pending | untested | untested |
+| Windows x86-64 | [Artifact](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49627667784/artifacts/16920338716) · `22229d88a1e379eaa4c32667d2dc3830e53e620cdb053c636954161e62c89965` | Installed browser 26/26, full journey pending | pending |
+| macOS arm64 | [Artifact](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49627667784/artifacts/16920888615) · `c23a7c967eeb78bc8b68721de878910916178591e60b1ec0b1e5e0e3f2f443f5` | Separate browser pass and journey pending | pending |
+| Linux x86-64 | Historical only | Desktop paused | Desktop paused |
 
 Linux combined **preview only** · local source `55bc5b88ede0ee9ad9e4398bb97f2738413a0d6b`, SHA-256 `7a170bae5ec619e3427e5ae54105ff8a3586c2f9c886f1f47cc6c2fd397febb6`. The installed preview recovered from an offline start, showed the fixture fill, retained state after restart and preserved a beta.3 install's data. This is separate from GitHub's #1157-only build.
 
-## Repeat on each native machine
+## Repeat on each active native target
 
-Use a fresh standard OS user, a clean browser profile, no credentials or keyring entries, no provider connectivity and loopback only. Set KRELLBOT_HOME to a unique empty directory per trial for every process. Use separate fresh and upgrade trials. Keep checks off. Extract the complete Windows ZIP to an empty folder, keeping _internal. On macOS use ditto -x -k and check the actual bundle layout. On Linux use the bundled installer under the disposable account. Launch the extracted or installed executable outside the source tree with `workstation --port 0` and open its printed loopback address.
+Run the Mac browser journey separately. The non-Windows executable check in the pinned browser helper expects ELF and rejects Mach-O. Leave it intact. Record native browser results separately.
+
+Use a fresh standard OS user, a clean browser profile, no credentials or keyring entries, no provider connectivity and loopback only. Set KRELLBOT_HOME to a unique empty directory per trial for every process. Use separate fresh and upgrade trials. Keep checks off. Extract the complete Windows ZIP to an empty folder, keeping _internal. On macOS use ditto -x -k and check the actual bundle layout. Launch the extracted or installed executable outside the source tree with `workstation --port 0` and open its printed loopback address.
 
 1. Select Crypto strategies, Dual moving average, Kraken BTC/USD, 1h, 1,000 simulated USD. Disconnect the browser from loopback just before Start. Confirm the unknown outcome and restore connectivity. Check status first. Start again only after the UI confirms no run. Expect exactly one saved run, no automatic check, no position and no P&L.
 2. With the same trial home and no cached instrument rules, run the packaged executable with `tick --venue kraken --offline-candles <absolute path to cross.csv>`. Expect an entry signal refused for missing instrument rules, zero quantity and no simulated buy. Verify both the journal and summary. Never run this in a real user home.
@@ -54,7 +53,7 @@ _ensure_paper_instrument_rules(home, load_config(home).armed,
 5. Independently use Run → Advanced → Synthetic paper rehearsal → Start rehearsal. Observe a BUY and SELL on its own ledger, with the guided balance unchanged. This is the credential-free click-through demonstration. The preceding tick fixture is a diagnostic.
 6. In the upgrade trial start with the verified beta.3 ZIP. Create and record a paper position, then stop the app and back up its isolated home. Switch to the candidate ZIP using a fresh extraction or the platform's bundled installer. Preserve the same home. Verify config, journal and wallet before startup, then compare the selected market, position, cash, fill count and Settings after restart. Save redacted screenshots and receipt hashes for both paths. Run the existing frozen paper smoke against the packaged binary for the hard live-arm refusal. No live order or credentials.
 
-**Retained failure.** The beta.2 → beta.3 Linux control failed the existing previous-archive smoke during rollback after Settings saved schema 3. Beta.2 successfully re-armed where the helper expected legacy refusal. The v0.9.9 → Linux preview legacy check passed. Neither result qualifies beta.3 → candidate. Keep the helper and expectation unchanged and report its actual result separately from native upgrade observations. Hosted build smoke omits --previous-archive.
+**Retained failure.** The beta.2 → beta.3 Linux control failed the existing previous-archive smoke during rollback after Settings saved schema 3. Beta.2 successfully re-armed where the helper expected legacy refusal. The v0.9.9 → Linux preview legacy check passed. Neither result qualifies the target upgrade. The landed #1158 helper identifies the previous ZIP by digest. Require v0.9.9 refusal, beta.3 re-arm and disarm, unchanged policy bytes and roll-forward limit 2. Unknown inputs must fail before launch.
 
 ## Draft wording pending native and deployed-site checks
 

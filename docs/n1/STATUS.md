@@ -1,14 +1,19 @@
 # n+1 status
 
-2026-12-15 · [Traceability](TRACEABILITY.md) · [Acceptance](PLAN.md)
+2026-12-16 · [Traceability](TRACEABILITY.md) · [Acceptance](PLAN.md)
 
 ## Paper beta.4
 
 - **[#933](https://github.com/d4rkpr10r-Labs/krellbot/pull/933)** · Joe [confirmed B](https://github.com/d4rkpr10r-Labs/krellbot/pull/933#issuecomment-7726430549) on head `905ccff4c2caeccf14325bd76870c0030701b63f`. [Hex clearance](https://github.com/d4rkpr10r-Labs/krellbot/pull/933#pullrequestreview-6345945294) is comment-only. Protected squash [`025b068b2c0b468c085b4a73166b8f20d25d72ac`](https://github.com/d4rkpr10r-Labs/krellbot/commit/025b068b2c0b468c085b4a73166b8f20d25d72ac) landed with the reviewed tree. See the [paper beta preflight](reviews/beta4/README.md).
-- [#1157](https://github.com/d4rkpr10r-Labs/krellbot/pull/1157) is now `9975fd2d4547ce8cb0e7e8411606917dd8680c8a` on that parent. [Fresh CI](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49574853810) · [PR packages](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49574850310). This independent diagnostic fix is outside the 260 n+1 PR count.
+- [#1157](https://github.com/d4rkpr10r-Labs/krellbot/pull/1157) landed at `f5d409b096d399c327dc26a0e9f75c92e96925ad`. [#1158](https://github.com/d4rkpr10r-Labs/krellbot/pull/1158) landed at `4d870245fbcc574eec16ff3a3da6964f5c866ed4`. Use [unsigned preflight 49627667784](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49627667784) for Windows and Apple silicon. Linux desktop is paused. Preserve Linux CI and the server runtime.
+- [#1159](https://github.com/d4rkpr10r-Labs/krellbot/pull/1159) restricts desktop uploads. [#1161](https://github.com/d4rkpr10r-Labs/krellbot/pull/1161) stages DigitalOcean updates away from the boot checkout. Both have new review fixes. See [current heads and evidence](https://github.com/d4rkpr10r-Labs/krellbot/issues/918#issuecomment-7741136799). These changes are outside the original 260 PR inventory.
+- Review inventory on 16 December included 289 open PRs and 26 formal reviews. Signoff follows the exact revision. [#866](https://github.com/d4rkpr10r-Labs/krellbot/pull/866) and [#880](https://github.com/d4rkpr10r-Labs/krellbot/pull/880) have conflicts with main. Keep live-only work separate from paper beta.4.
 
 ## Waiting on Joe
 
+- **DigitalOcean CI.** [Hex cleared #1160](https://github.com/d4rkpr10r-Labs/krellbot/pull/1160#pullrequestreview-6364001407) at `b4922ad96621d97ed6ba4cf3b5800eabedef9096`. Owner workflow approval and protected squash unblock refreshing #1161. No registry publication or provisioning.
+- **Desktop preflight.** Connect isolated Windows x86-64 and Apple silicon hosts with GitHub Actions artifact read access. Use the [native checks](reviews/beta4/README.md). Hold release workflow approval for #1159 until the revised asset guard clears review.
+- **Licence and startup scope.** [#864](https://github.com/d4rkpr10r-Labs/krellbot/pull/864#issuecomment-7653807136) records the pending alert and diagnostic file decisions for #860 and #881 and the oversized pack listing policy.
 - **[A on #896](https://github.com/d4rkpr10r-Labs/krellbot/pull/896).** Chosen, awaiting Joe's confirmation on head `ea8682af267875b9714c228b4846ae74bddaa636`.
 - **[A on #900](https://github.com/d4rkpr10r-Labs/krellbot/pull/900).** Chosen, awaiting Joe's confirmation on head `8811d19d14e6b1ea460128a8a750c4a6674e133f`.
 - **[A on #903](https://github.com/d4rkpr10r-Labs/krellbot/pull/903).** Chosen, awaiting Joe's confirmation on head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`.
