@@ -61,7 +61,7 @@ import os
 import sqlite3
 import time
 from collections.abc import Callable
-from contextlib import ExitStack, nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from pathlib import Path
@@ -2547,8 +2547,31 @@ def _close_locked(
             close_pack = armed_pack_dict(home, armed)
         except (OSError, ValueError, TypeError, RecursionError):
             pass
+
+    from krellbot.venues.paper import PaperVenue
+
+    class SnapshotRefused(Exception):
+        pass
+
+    @contextmanager
+    def guard_paper_snapshot():
+        # TickLock precedes the arm writer. Release the latter before
+        # recording a triggered stop or entering loss settlement.
+        with kb_config._paper_command_transaction(home) as acquired:
+            if not acquired:
+                raise SnapshotRefused("config_busy")
+            current = kb_config.find_armed(kb_config.load_config(home), venue, pair)
+            if _paper_close_changed(armed, current):
+                raise SnapshotRefused("paper_run_changed")
+            yield
+
     try:
-        snap = venue_obj.snapshot()
+        if mode == "paper" and isinstance(venue_obj, PaperVenue):
+            snap = venue_obj.guarded_snapshot(guard_paper_snapshot)
+        else:
+            snap = venue_obj.snapshot()
+    except SnapshotRefused as refusal:
+        return ClosePositionResult(code=str(refusal), mode=mode)
     except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
         return ClosePositionResult(code="venue_unavailable", mode=mode)
 

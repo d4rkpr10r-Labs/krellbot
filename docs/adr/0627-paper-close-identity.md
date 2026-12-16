@@ -9,7 +9,7 @@ and even start second can all be the same.
 
 ## Options and decision
 
-Holding the settings lock across a candle read would stall other commands.
+Keep the initial candle fetch outside the settings lock.
 Keep the typed pair check and existing lock order. Retain the paper run
 identity read at the start of the command. Match the run number, start
 time, market, mode, strategy, version and source digest when the venue lock
@@ -19,7 +19,12 @@ Changing only the pause or freeze leaves the same run eligible to close.
 
 ## Consequences and reversal
 
-This adds a local configuration read before a paper snapshot. It does not
+A paper snapshot can execute a resting stop. After loading the pack,
+revalidate the confirmed arm inside the snapshot under the arm writer
+lock and keep that lock through stop processing. The venue tick lock
+comes first. Release the writer before settling losses, then recheck
+the arm under the writer again before marking a close. A busy writer
+refuses the close without touching the wallet. It does not
 bind an earlier browser view to a command that has yet to arrive. The
 managed exit transfer, loss check, live authorization and request format
 stay unchanged. No data migration is needed. Remove the checks only after

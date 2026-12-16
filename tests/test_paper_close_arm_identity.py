@@ -83,3 +83,37 @@ def test_confirmation_cannot_follow_the_position_to_a_replacement(home, monkeypa
     assert [fill["side"] for fill in closed["recent_fills"]] == ["buy", "sell"]
     assert not closed["open_orders"] and not Decimal(closed["balances"]["SUI"])
     assert live_gate.freeze_state(home).engaged
+
+
+def test_rearm_before_snapshot_cannot_trigger_the_replacement_stop(home, monkeypatch):
+    plan = examples()["timed"]
+    paper.arm(home, plan)
+    initial = step(home, monkeypatch, "9")
+    assert initial["open_orders"]
+    (old,) = config.load_config(home).armed
+    read = PaperVenue.snapshot
+    replaced = []
+
+    def change_before_snapshot(self):
+        if not replaced:
+            replaced.append(True)
+            rearm(home, plan)
+        return read(self)
+
+    def crossing(venue, pair, tf, transport, **kwargs):
+        return [paper.fixture._bar(i, price) for i, price in enumerate(("10", "9", "1"))]
+
+    monkeypatch.setattr(PaperVenue, "snapshot", change_before_snapshot)
+    monkeypatch.setattr(cli, "_default_fetch", crossing)
+    monkeypatch.setattr(cli, "_default_transport", paper.fixture._FailingTransport)
+    result = run.close_position(
+        home=home, **paper.MARKET, confirmation="SUIUSD", clock=lambda: paper.fixture.NOW_S + 3600
+    )
+    assert replaced
+    (active,) = config.load_config(home).armed
+    assert active.arm_id != old.arm_id and not active.closed_by_operator_at
+    current = paper.fixture._wallet(home, "kraken")
+    assert current["recent_fills"] == initial["recent_fills"]
+    assert current["open_orders"] == initial["open_orders"]
+    assert current["balances"] == initial["balances"]
+    assert result.code == "paper_run_changed" and result.effect == "refused"
