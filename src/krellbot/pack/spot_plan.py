@@ -12,7 +12,12 @@ from jsonschema import Draft202012Validator
 
 # Free-text metadata must be portable. Never repeat a rejected value in the message.
 _PRIVATE = re.compile(
-    r"(?:^|[\s=,;('\"<])(?:(?:~|\.{1,2}|[a-z]:)?[\\/])|file:[\\/]+|\bbearer\s+\S|"
+    # A local path can follow punctuation directly, including Unicode
+    # quotes and underscores. Keep BTC/USD and HTTP(S) references,
+    # but reject credentials in the URL authority before a path or query.
+    r"\bhttps?://[^\\/\s?#]*@|"
+    r"(?:(?<![\w\\/])|(?<=_))(?!(?<=\bhttps:)//|(?<=\bhttp:)//)(?:~|\.{1,2}|[a-z]:)?[\\/]|"
+    r"file:[\\/]+|\bbearer\s+\S|"
     r"(?:api[_ -]?key|password|secret|token|private[_ -]?notes?)\s*[:=]|"
     r"-----BEGIN .*PRIVATE KEY|hooks\.slack\.com/services/|discord\.com/api/webhooks/|api\.telegram\.org/bot",
     re.IGNORECASE,
