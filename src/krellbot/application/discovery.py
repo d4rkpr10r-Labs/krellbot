@@ -250,6 +250,6 @@ def record_move(home, key, now, saved_at):
                     watchlist._identity(item) == key and item["saved_at_ms"] == saved_at
                     for item in watchlist.saved_markets(home)["items"]
                 ):
-                    record_watch_activity(home, *key, *books)
+                    record_watch_activity(home, *key, *books, saved_at=saved_at)
     except (sqlite3.Error, OSError, PredictionReadError, *_MALFORMED):
         return
