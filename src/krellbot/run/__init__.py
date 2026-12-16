@@ -75,6 +75,7 @@ from krellbot.application import entitlements as kb_entitlements
 from krellbot.application import live_gate
 from krellbot.data.instruments import InstrumentMetadataError
 from krellbot.domain import trace as kb_trace
+from krellbot.domain.spot_fill_models import declaration as fill_model
 from krellbot.execution import obligations as kb_obligations
 from krellbot.pack import evaluate as kb_evaluate
 from krellbot.pack import lint as kb_pack_lint
@@ -87,7 +88,7 @@ from krellbot.run.reconcile import (
     stop_fill_history,
 )
 from krellbot.storage import live_marker
-from krellbot.storage.database import OperationalStore, StoreError, StoreFull
+from krellbot.storage.database import OperationalStore, StoreError, StoreFull, tick_store_scope
 from krellbot.storage.outbox import (
     ModeError,
     Outbox,
@@ -656,6 +657,7 @@ def _audit_paper_fault_fills(*, home: Path, venue_obj: Any) -> None:
 # ---- tick ----------------------------------------------------------------
 
 
+@tick_store_scope()
 def tick(
     *,
     venue: str,
@@ -782,6 +784,7 @@ def tick(
                     bar_ts=0,
                     detail={
                         "reason": "store_refused",
+                        **_paper_model(live_armed.mode, {}),
                         "mode": live_armed.mode,
                         "code": exc.code,
                         "intent_refused": exc.code,
@@ -1198,6 +1201,7 @@ def tick(
                         pass
                     obligations_view = kb_obligations.read_obligations(home)
 
+            trace_extra = _paper_model(armed.mode, pack)
             if not candles:
                 _record_tick(
                     journal,
@@ -1207,6 +1211,7 @@ def tick(
                     bar_ts=0,
                     detail={
                         "reason": "no_candles",
+                        **trace_extra,
                         "mode": armed.mode,
                         "pair": armed.pair,
                         "ensure_stop_failed": ensure_stop_failed,
@@ -1216,7 +1221,6 @@ def tick(
                     on_pack_completed(armed.pack_id, armed.pair)
                 continue
 
-            trace_extra: dict = {}
             if armed.mode == "paper":
                 paper_trace = kb_trace.paper_decision_trace(pack, candles)
                 trace_extra["decision_trace_bars"] = len(paper_trace)
@@ -1253,6 +1257,23 @@ def tick(
                 venue=venue,
                 now=now,
             )
+            if armed.mode == "paper" and pack.get("risk", {}).get("protections"):
+                from .protections import paper_status
+
+                protections = paper_status(
+                    home,
+                    identity,
+                    pack,
+                    state=loss_updates.get(kb_daily_loss.arm_key(identity)) if loss_states is not None else None,
+                    starting_cash=armed.starting_cash,
+                    bar_ms=bar_ts,
+                    stop_qty=stop_fill_qty,
+                    fills=snap.recent_fills or [],
+                    fee_bps=_fee_bps_for_venue(venue),
+                )
+                trace_extra["protections"] = protections
+                # As in backtesting, a stopped bar cannot also open a new position.
+                loss_refusal = loss_refusal or protections["reason"] or ("same_bar_stop" if stop_fill_qty else None)
             # Unresolved intents on this venue and mode (or of unknown scope),
             # or an unreadable store, hold new entries. Exits and protection
             # are not gated here.
@@ -2271,6 +2292,13 @@ def _close_locked(
     if not candles:
         return ClosePositionResult(code="candles_unavailable", mode=mode)
     bar_ts = int(candles[-1].ts_ms)
+    # A missing or unreadable pack must never block a protective close.
+    close_pack = {}
+    if mode == "paper":
+        try:
+            close_pack = armed_pack_dict(home, armed)
+        except (OSError, ValueError, TypeError, RecursionError):
+            pass
     try:
         snap = venue_obj.snapshot()
     except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
@@ -2475,6 +2503,7 @@ def _close_locked(
             "pair": pair,
             "mode": mode,
             "reason": CLOSE_REASON,
+            **_paper_model(mode, close_pack),
             "close_coid": coid,
             "entry_qty": "0",
             "exit_qty": str(sold),
@@ -4495,6 +4524,12 @@ def _cash_for(venue_obj: Any, pair: str) -> Decimal:
         if b.asset == quote:
             return Decimal(str(b.free))
     return Decimal(0)
+
+
+def _paper_model(mode: str, pack: dict) -> dict:
+    if mode != "paper":
+        return {}
+    return {"fill_model": fill_model("bar_close", pack.get("timeframe") if isinstance(pack, dict) else None)}
 
 
 def _record_tick(
