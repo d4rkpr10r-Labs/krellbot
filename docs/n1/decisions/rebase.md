@@ -161,7 +161,7 @@ Current head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`.
 
 ## 1120
 
-[29 · #1120](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120) · B for D-06 and D-10, bounded private public-book access after host designation chosen by Joe's delegate, awaiting Joe's confirmation on head `2cf0d908e075d5e66dbe86e6034f3df73ff642bb`.
+[29 · #1120](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120) · B for D-06 and D-10, bounded private public-book access after host designation chosen by Joe's delegate, awaiting Joe's confirmation on head `583e9204a79880bc31bfe530beab6048ee311ba7`.
 
 0 downstream PRs.
 

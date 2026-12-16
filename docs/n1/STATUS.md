@@ -40,7 +40,7 @@
 - [14 · #1015](https://github.com/d4rkpr10r-Labs/krellbot/pull/1015) · D-10 private book trial B, offline until designation chosen by Joe's delegate, awaiting Joe's confirmation on head `ccd9bce9a68f9b63fa625b8471820423243e5d5a`.
 - [20 · #1014](https://github.com/d4rkpr10r-Labs/krellbot/pull/1014) · C-11 study run by Joe independently of merging chosen by Joe's delegate, awaiting Joe's confirmation on head `4e736bb9e584af8d5e01a3de96b785baadd2ac8b`.
 - [22 · #1075](https://github.com/d4rkpr10r-Labs/krellbot/pull/1075) · B for R-04a and R-11a, comparing the shared writer’s generation under the paper freeze lock chosen by Joe's delegate, awaiting Joe's confirmation on head `bbad62589da6c63bd48d142045ae8157c236e1a2`.
-- [29 · #1120](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120) · B for D-06 and D-10, bounded private public-book access after host designation chosen by Joe's delegate, awaiting Joe's confirmation on head `2cf0d908e075d5e66dbe86e6034f3df73ff642bb`.
+- [29 · #1120](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120) · B for D-06 and D-10, bounded private public-book access after host designation chosen by Joe's delegate, awaiting Joe's confirmation on head `583e9204a79880bc31bfe530beab6048ee311ba7`.
 - [32 · #1119](https://github.com/d4rkpr10r-Labs/krellbot/pull/1119) · One Linux host for F-02, P-02, P-04, X-07 and the separate private book trial chosen by Joe's delegate, awaiting Joe's confirmation on head `18eee2e7c4268291c6c8fb5aade34ccec5dee267`.
 - [34 · #1122](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122) · Pack execution first, then agent controls, competitive gaps and remaining work chosen by Joe's delegate, awaiting Joe's confirmation on head `af7cd0a36b8590d7d1e8ac4c4bedf6c9c9d6fe47`.
 - **One Linux host.** Name the idle machine, reserve the private account and supply verified public identifiers. Run benchmarks offline. Permit only the four public venues’ HTTPS and WebSocket book endpoints for the separate bounded trial after designation. Keep results and recordings private. [Checklist and commands](https://github.com/d4rkpr10r-Labs/krellbot/blob/n1/F-04d-review-batches/docs/n1/fixed-runner/README.md)
@@ -51,6 +51,12 @@
 ## [Review batches](reviews/README.md)
 
 [01](reviews/01.md) · [02](reviews/02.md) · [03](reviews/03.md) · [04](reviews/04.md) · [05](reviews/05.md) · [06](reviews/06.md) · [07](reviews/07.md) · [08](reviews/08.md) · [09](reviews/09.md) · [10](reviews/10.md) · [11](reviews/11.md) · [12](reviews/12.md) · [13](reviews/13.md) · [14](reviews/14.md) · [15](reviews/15.md) · [16](reviews/16.md) · [17](reviews/17.md) · [18](reviews/18.md) · [19](reviews/19.md) · [20](reviews/20.md) · [21](reviews/21.md) · [22](reviews/22.md) · [23](reviews/23.md) · [24](reviews/24.md) · [25](reviews/25.md) · [26](reviews/26.md) · [27](reviews/27.md) · [28](reviews/28.md) · [29](reviews/29.md) · [30](reviews/30.md) · [31](reviews/31.md) · [32](reviews/32.md) · [33](reviews/33.md) · [34](reviews/34.md)
+
+### Follow-up checks · 16 December
+
+- [#942 Windows 3.10](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49749428201/job/153256871247) failed creating an event loop before FastAPI ran. The sweep suite closed all 609 loops locally. With the sweep fixture it closed all 58, and all 68 tests still passed. The Windows result must be checked separately.
+- [#946 Windows 3.10](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49749439374/job/153256908159) exceeded 35 minutes. The new head includes the revised parent. No timeout or check changed.
+- [#1120](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120#issuecomment-7764915621) remains offline. The earlier confirmation on 2cf0d908 applies only there. Record Joe’s designated hostname and exact approved revision together before collection. The local checks enforce a match, not authorization.
 
 ### Paper evidence refresh · 16 December
 
