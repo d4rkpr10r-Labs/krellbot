@@ -32,6 +32,9 @@ after reveal. Give identical generic orientation with no worked examples.
 
 ### Build parallel forms and a private key
 
+Start with the [six reproducible Krellbot candidates](native-cases.md).
+Keep their proposed answers private and check both products independently.
+
 For each pair, prepare cases A and B in **each** product, using native
 paper/research facilities. Use synthetic or lawfully available read-only
 inputs, no funded operations or account access. Choose two different
