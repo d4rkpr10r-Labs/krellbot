@@ -389,6 +389,10 @@ def save_config(home: Path, config: Config) -> None:
                 exact = False
             if config.retiring is not None or numbered:
                 _transfer_paper_exits(home, payload, config.retiring, numbered)
+            if config.entry_generation is not None:
+                for new in numbered:
+                    if new.mode == "paper" and paper_rules(home, new)[1]:
+                        raise ConfigConflict(new.venue, new.pair, "paper strategy changed before arming")
             data = _encode_config(payload)
             if changed or numbered or data != on_disk or not _private_paper_config(path, config, data):
                 _publish_config(path, data)
@@ -410,6 +414,34 @@ def _still_held(home: Path, record: ArmedPack) -> bool:
     identity = OwnershipIdentity(pack_id=record.pack_id, venue=record.venue, pair=record.pair, mode="paper")
     held = project_ownership(home, identity)
     return held.ambiguous or held.attributable_qty > 0
+
+
+def paper_rules(home: Path, record: ArmedPack) -> tuple[bytes, str | None]:
+    """Return the exact bytes checked. A fallback can only manage existing holdings."""
+    import hashlib
+
+    source = Path(record.pack_path)
+    directory = home / "run" / "managed-exits"
+    try:
+        data = source.read_bytes()
+    except OSError:
+        data = b""
+    # An unnumbered pre-snapshot arm used the file itself. Its managed copy,
+    # if detached later, is digest-bound like any other managed account.
+    if record.arm_id is None and source.parent != directory:
+        return data, None
+    digest = record.pack_sha256
+    if data and hashlib.sha256(data).hexdigest() == digest:
+        return data, None
+    if len(digest) == 64 and all(c in "0123456789abcdef" for c in digest):
+        try:
+            pinned = (directory / (digest + ".json")).read_bytes()
+        except OSError:
+            pass
+        else:
+            if hashlib.sha256(pinned).hexdigest() == digest:
+                return pinned, "pinned_exits_only"
+    return b"", "unavailable"
 
 
 def _pin_pack(home: Path, record: ArmedPack) -> Path | None:
