@@ -1,5 +1,8 @@
 # C-09 · First decision comprehension
 
+For blank scoring sheets, case checks and detailed analysis, use the
+[moderator checklist](README.md) with this protocol.
+
 Joe runs this study with ten first-time users. The kit contains no observed
 human results. The goal is at least eight correct, unaided completions in
 **less than five minutes on each path**, with the same ten users on all three.
