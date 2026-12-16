@@ -55,3 +55,9 @@ Keep each cancellation associated with its original head.
   35 minutes. No pytest failure appeared before cancellation. No rerun
   or timeout edit. [New CI](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49807936006) covers the separate
   interrupted-clock fix on `d6809315cea29cec980c33810dd8986e66f48b2b`.
+
+At 14:07 UTC three further Windows 3.10 jobs ended after about 35 minutes. Each log ended in cancellation with no preceding pytest FAILED line. The last pass locates progress only. No reruns or gate changes.
+
+- [#1078](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49807224166/job/153454423361) at `cc8362ed95aba1742aee0781a4682b2c4f3b8608` reached 92% in `test_spot_stop_variants.py`.
+- [#1081](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49807242962/job/153454489362) at `9080e135a6b9df9afe139d608f36e0788e7504b8` reached 97% in `test_web_history_fetch_uses_tick_hosts_only.py`.
+- [#1106](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49807395585/job/153455035541) at `48501d99fc87e1ff0fb59c14a4992fa3d1cc2a73` reached 81% in `test_research_allow_gaps_boolean.py`.
