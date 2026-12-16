@@ -5534,7 +5534,13 @@ def create_app(
         try:
             # It reads the journal, the wallet, datasets and stored research runs, and replays a backtest.
             body = await asyncio.to_thread(
-                project_replay_compare, s.home, venue=venue, pair=pair, page=page, read_runs=read_runs
+                project_replay_compare,
+                s.home,
+                venue=venue,
+                pair=pair,
+                page=page,
+                read_runs=read_runs,
+                read_history=getattr(jobs, "comparison_bars", None),
             )
         except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
             return refused(500, "replay_compare_unavailable", "Krellbot could not compare this paper run.")
