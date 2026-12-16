@@ -1,4 +1,5 @@
 import { FillModel, ScoredModels } from "./FillModel";
+import { RecordedDepth } from "./RecordedDepth";
 import { WorkerCapacity } from "./WorkerCapacity";
 import {
   memo,
@@ -2772,6 +2773,7 @@ function ResultPanel({
         />
         {selectedBar ? (
           <SelectedBarDetail
+            jobId={jobId}
             bar={selectedBar}
             decision={describeBarDecision(
               trace,
@@ -2794,6 +2796,7 @@ function ResultPanel({
 }
 
 type SelectedBarDetailProps = {
+  jobId: string | null;
   bar: TraceBar;
   decision: BarDecision;
   /** The same decision's stop line with every digit, for a `title` when rounded. */
@@ -2803,6 +2806,7 @@ type SelectedBarDetailProps = {
 };
 
 function SelectedBarDetail({
+  jobId,
   bar,
   decision,
   exactStop,
@@ -2891,6 +2895,9 @@ function SelectedBarDetail({
           </ul>
         )}
       </div>
+      {jobId && typeof bar.bar_ts === "number" && legs?.[0] && (
+        <RecordedDepth key={jobId + "/" + bar.bar_ts} jobId={jobId} stamp={bar.bar_ts} leg={legs[0]} />
+      )}
     </div>
   );
 }
