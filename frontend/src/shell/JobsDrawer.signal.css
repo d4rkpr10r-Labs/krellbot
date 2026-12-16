@@ -45,7 +45,10 @@
 
 .kbot-shell__jobs-root .kbot-jobs__dialog {
   gap: 12px;
-  padding: 16px 18px 18px;
+  padding: var(--space-5);
+  max-height: 100%;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   border: 1px solid var(--line, #22465d);
   border-radius: var(--radius-panel, 11px);
   background: var(--surface, #14222e);
@@ -95,14 +98,14 @@
 }
 
 .kbot-shell__jobs-root .kbot-jobs__toolbar button {
-  min-height: 34px;
-  padding: 6px 14px;
-  background: var(--panel, #18354a);
+  min-height: var(--control-height);
+  padding: 0 var(--space-4);
+  background: transparent;
   color: var(--text, #e9f0f5);
   border: 1px solid var(--line, #22465d);
-  border-radius: var(--radius-control, 7px);
+  border-radius: var(--radius-pill);
   font-family: inherit;
-  font-size: var(--font-size-sm);
+  font-size: var(--control-font-size);
   font-weight: 600;
   letter-spacing: 0.01em;
   cursor: pointer;
@@ -122,10 +125,9 @@
 
 .kbot-shell__jobs-root .kbot-jobs__loading {
   margin: 0;
-  padding: 10px 14px;
-  border: 1px dashed color-mix(in srgb, var(--line, #22465d) 80%, transparent);
-  border-radius: var(--radius-control, 7px);
-  background: color-mix(in srgb, var(--navy, #0e1c29) 30%, var(--surface, #14222e));
+  padding: var(--space-4) 0;
+  border-top: 1px solid var(--line);
+  justify-items: start;
   font-family: inherit;
   font-size: var(--font-size-md);
   line-height: 1.65;
@@ -136,11 +138,10 @@
 .kbot-shell__jobs-root .kbot-jobs__empty {
   margin: 0;
   display: grid;
-  gap: 4px;
-  padding: 10px 14px;
-  border: 1px dashed color-mix(in srgb, var(--line, #22465d) 80%, transparent);
-  border-radius: var(--radius-control, 7px);
-  background: color-mix(in srgb, var(--navy, #0e1c29) 30%, var(--surface, #14222e));
+  gap: var(--space-3);
+  padding: var(--space-4) 0;
+  border-top: 1px solid var(--line);
+  justify-items: start;
 }
 
 .kbot-shell__jobs-root .kbot-jobs__empty .kbot-jobs__empty-title {
@@ -197,8 +198,8 @@
 
 .kbot-shell__jobs-root .kbot-jobs__retry {
   flex: none;
-  min-height: 34px;
-  padding: 5px 12px;
+  min-height: var(--control-height);
+  padding: 0 var(--space-4);
   background: color-mix(in srgb, var(--panel, #18354a) 60%, var(--surface, #14222e));
   border: 1px solid color-mix(in srgb, var(--caution-text, #e2c193) 45%, var(--line, #22465d));
   border-radius: var(--radius-control, 7px);
@@ -229,7 +230,8 @@
   font-family: inherit;
   font-size: var(--font-size-sm);
   line-height: 1.6;
-  min-height: 34px;
+  min-height: var(--control-height);
+  overflow-wrap: anywhere;
   cursor: default;
 }
 
@@ -237,6 +239,7 @@
   cursor: pointer;
 }
 
+.kbot-shell__jobs-root .kbot-jobs__row[role="button"]:hover,
 .kbot-shell__jobs-root .kbot-jobs__row:focus-visible {
   outline: 2px solid var(--focus-ring, var(--seafoam, #a8d8d1));
   outline-offset: 1px;

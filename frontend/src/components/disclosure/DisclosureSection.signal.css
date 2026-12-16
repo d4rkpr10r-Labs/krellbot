@@ -85,8 +85,9 @@
 .kbot-disclosure__lede {
   margin: 0;
   color: var(--muted);
-  font-size: var(--font-size-md);
-  line-height: 1.45;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-body);
+  line-height: 1.5;
   max-width: 62ch;
 }
 
@@ -96,7 +97,7 @@
   color: var(--muted);
   font-size: var(--font-size-xs);
   line-height: 1;
-  margin-top: 4px;
+  margin-top: 0;
   transition: transform var(--motion-duration-fast) var(--motion-ease-standard);
 }
 
@@ -107,7 +108,7 @@
 .kbot-disclosure__body {
   display: grid;
   gap: 12px;
-  padding: 0 14px 14px;
+  padding: var(--space-4);
   border-top: 1px solid var(--line);
   min-width: 0;
 }
@@ -133,6 +134,12 @@
 .kbot-disclosure--bare .kbot-disclosure__body {
   border-top: 0;
   padding: 12px 0 0;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .kbot-disclosure__body:not([hidden]) {
+    animation: kbot-shell-fade-in var(--motion-duration-fast) var(--motion-ease-standard);
+  }
 }
 
 @media (prefers-reduced-motion: reduce) {

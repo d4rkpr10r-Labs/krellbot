@@ -7,6 +7,8 @@ import {
   formatQuantity,
 } from "../../components/format/decimalFormat";
 import { plainTime } from "../../components/format/timeFormat";
+import { formatMarket, formatPair } from "../../components/format/marketName";
+import { formatStrategyName } from "../../components/format/strategyName";
 import type { PaperClient, PaperRun, PaperRunFillAmounts, PaperRunFills, PaperRunsClient } from "./client";
 import {
   PAPER_FILLS_CSV_NUMBER_COLUMNS,
@@ -387,6 +389,9 @@ function PaperFillsCsvExport({ exportFills }: { exportFills: () => Promise<Paper
 
 export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsPanelProps): JSX.Element {
   const detailId = useId();
+  const trigger = useRef<HTMLTableRowElement>(null);
+  const detail = useRef<HTMLElement>(null);
+  const search = useRef<HTMLInputElement>(null);
   const [runs, setRuns] = useState<PaperRun[] | null>(null);
   const [leftovers, setLeftovers] = useState<Leftovers>(NO_LEFTOVERS);
   const [venue, setVenue] = useState("");
@@ -516,12 +521,20 @@ export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsP
     void load();
   };
 
-  const handleSelectRun = (run: PaperRun): void => {
+  const handleSelectRun = (run: PaperRun, row: HTMLTableRowElement): void => {
+    trigger.current = row;
     setSelected(run);
+    // Only an explicit choice may move the viewport, never a refresh.
+    window.requestAnimationFrame?.(() => {
+      if (trigger.current === row) detail.current?.scrollIntoView?.({ block: "nearest" });
+    });
   };
 
   const handleCloseDetail = (): void => {
     setSelected(null);
+    // A filter can remove the original row while its detail stays open.
+    (trigger.current?.isConnected ? trigger.current : search.current)?.focus();
+    trigger.current = null;
   };
 
   const venues = Array.from(new Set((runs ?? []).map((run) => run.venue)));
@@ -540,7 +553,7 @@ export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsP
   const filteredRuns = (runs ?? []).filter((runRow) =>
     (venue === "" || runRow.venue === venue) &&
     (status === "" || runRow.status === status) &&
-    (needle === "" || [runRow.pack_id, runRow.pair, runRow.summary].some(
+    (needle === "" || [runRow.pack_id, runRow.pair, formatPair(runRow), formatStrategyName(runRow.pack_id), runRow.summary].some(
       (field) => field.toLowerCase().includes(needle),
     )),
   );
@@ -573,7 +586,7 @@ export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsP
       <header className="kbot-paper-runs__head">
         <div className="kbot-paper-runs__head-titles">
           <h2 className="kbot-paper-runs__title">Paper runs</h2>
-          {runs !== null ? (
+          {runs !== null && (runs.length !== 0 || !errorMessage) ? (
             <p
               className="kbot-paper-runs__count"
               data-testid="paper-last-runs-count"
@@ -582,6 +595,15 @@ export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsP
             </p>
           ) : null}
         </div>
+        <button
+          type="button"
+          className="kbot-paper-runs__action"
+          onClick={handleRefresh}
+          disabled={loading}
+          data-testid="paper-last-runs-refresh"
+        >
+          Refresh
+        </button>
         <div className="kbot-paper-runs__filters" role="group" aria-label="Filter paper runs" data-testid="paper-last-runs-filter">
           <label>
             Venue
@@ -592,7 +614,7 @@ export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsP
           </label>
           <label>
             Search
-            <input type="text" aria-label="Search runs by pack, pair or summary" value={query} onChange={(event) => setQuery(event.target.value)} data-testid="paper-last-runs-filter-query" />
+            <input ref={search} type="text" placeholder="Strategy, pair or result" aria-label="Search runs by pack, pair or summary" value={query} onChange={(event) => setQuery(event.target.value)} data-testid="paper-last-runs-filter-query" />
           </label>
           <label>
             Status
@@ -606,37 +628,30 @@ export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsP
               setVenue("");
               setQuery("");
               setStatus("");
+              search.current?.focus();
             }}>
               Clear filters
             </button>
           ) : null}
         </div>
-        <button
-          type="button"
-          className="kbot-paper-runs__action"
-          onClick={handleRefresh}
-          disabled={loading}
-          data-testid="paper-last-runs-refresh"
-        >
-          Refresh
-        </button>
       </header>
-      {exportPaperFills !== undefined ? <PaperFillsCsvExport exportFills={exportPaperFills} /> : null}
       <div className="kbot-paper-runs__body">
         <section
           className="kbot-paper-runs__panel"
           aria-label="Paper run history list"
           data-testid="paper-last-runs-list-panel"
         >
-          <h3 className="kbot-paper-runs__panel-title">Runs</h3>
-          {errorMessage !== null ? (
-            <p
-              className="kbot-paper-runs__error"
-              role="alert"
-              data-testid="paper-last-runs-error"
-            >
-              {errorMessage}
+          {filteredRuns.length > 0 ? (
+            <p className="kbot-paper-runs__hint" role="status">
+              {filtersActive ? `Showing ${filteredRuns.length} of ${runs?.length}. ` : ""}
+              Select a run to see its simulated fills. Times are local.
             </p>
+          ) : null}
+          {errorMessage !== null ? (
+            <div>
+              <p>{runs?.length ? "Showing the last available history." : "History unavailable."} Choose Refresh to try again.</p>
+              <p className="kbot-paper-runs__error" role="alert" data-testid="paper-last-runs-error">{errorMessage}</p>
+            </div>
           ) : null}
           {loading && runs === null ? (
             <p
@@ -646,7 +661,7 @@ export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsP
               Loading paper runs…
             </p>
           ) : runs !== null && runs.length === 0 ? (
-            <p className="kbot-paper-runs__empty" data-testid="paper-last-runs-empty">
+            <p className="kbot-paper-runs__empty" hidden={errorMessage !== null} data-testid="paper-last-runs-empty">
               No journalled paper runs yet — an armed pack waits for its first
               tick.
             </p>
@@ -690,13 +705,13 @@ export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsP
                         aria-expanded={isSelected}
                         aria-controls={detailId}
                         aria-label={`Open run detail for ${run.venue} ${run.pair}`}
-                        onClick={() => {
-                          handleSelectRun(run);
+                        onClick={(event) => {
+                          handleSelectRun(run, event.currentTarget);
                         }}
                         onKeyDown={(event) => {
                           if (event.key === "Enter" || event.key === " ") {
                             event.preventDefault();
-                            handleSelectRun(run);
+                            handleSelectRun(run, event.currentTarget);
                           }
                         }}
                         data-testid={`paper-last-runs-row-${run.venue}-${run.pair}`}
@@ -770,11 +785,17 @@ export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsP
           <section
             className="kbot-paper-runs__panel kbot-paper-runs__detail"
             id={detailId}
+            ref={detail}
+            onKeyDown={(event) => {
+              if (event.key === "Escape") handleCloseDetail();
+            }}
             aria-label="Selected paper run detail"
             data-testid="paper-last-runs-detail"
           >
             <div className="kbot-paper-runs__detail-head">
-              <h3 className="kbot-paper-runs__panel-title">Run detail</h3>
+              <h3 className="kbot-paper-runs__panel-title">
+                {formatMarket(selected)} · {formatStrategyName(selected.pack_id) || "Run detail"}
+              </h3>
               <button
                 type="button"
                 className="kbot-paper-runs__action"
@@ -836,7 +857,7 @@ export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsP
                           <th scope="col">Stop trigger</th>
                         </>
                       ) : null}
-                      <th scope="col">Coid</th>
+                      <th scope="col" title="Client order ID">Coid</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -903,6 +924,7 @@ export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsP
           </section>
         ) : null}
       </div>
+      {exportPaperFills !== undefined ? <PaperFillsCsvExport exportFills={exportPaperFills} /> : null}
     </section>
   );
 }

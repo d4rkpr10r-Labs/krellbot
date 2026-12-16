@@ -9,9 +9,9 @@
  * wizard). Choose, Start paper run, and status use the existing strategy
  * and paper clients (paper arm only — no live). The wizard win screen
  * is the celebration; the shell does not toast over it. Finishing the
- * wizard arms the setup tour in the same exit; Skip setup does not (skip
- * means skip), and Workspace and the Krell welcome still offer the tour.
- * The tour is not mounted while this wizard is up.
+ * wizard starts no tour unless the user explicitly chooses Show me around.
+ * Browsing prediction markets completes setup directly on the welcome step,
+ * without saving a starter or starting a crypto paper run.
  * A failed session start is retried on the wizard's next action, not
  * kept until reload (KQ-04).
  *
@@ -114,6 +114,10 @@ export function App(): JSX.Element {
           }}
           onMeetKrell={() => {
             syncViewToHistory("krell", "replace");
+            setWizardDismissed(true);
+          }}
+          onBrowseMarkets={() => {
+            syncViewToHistory("markets", "replace");
             setWizardDismissed(true);
           }}
         />

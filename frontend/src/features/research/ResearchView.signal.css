@@ -7,11 +7,7 @@
  * and every color/typography value comes from the shared tokens
  * (`frontend/src/styles/tokens.css`). No new palette, fonts or artwork.
  *
- * Geometry contract: `.kbot-research__trace-button` height (24px) MUST equal
- * TRACE_ROW_HEIGHT in ResearchView.tsx — the virtualized spacer and row
- * offsets are computed from that constant and rows overlap if they diverge.
- * The row also carries the same 24px as an inline height style, which stays
- * the geometry source of truth; this rule mirrors it for the CSS-only path.
+ * TraceList owns row geometry, including touch height, spacer and offsets.
  */
 
 .kbot-research {
@@ -21,61 +17,120 @@
   min-width: 0;
 }
 
-.kbot-research__intro {
-  display: grid;
-  gap: 4px;
-  min-width: 0;
-  margin: 0 2px;
+/* The portal and the candle picker share the page and data panel. */
+.kbot-research__host section.kbot-research[role],
+.kbot-research .kbot-research__panel section.kbot-research__history,
+.kbot-research .kbot-research__history section.kbot-disclosure--bare {
+  background: none;
+  border: 0;
+  padding: 0;
 }
 
-.kbot-research__intro p {
-  margin: 0;
-  color: var(--muted);
-  font-size: 12.5px;
-  line-height: 1.6;
-  max-width: 70ch;
+.kbot-research__disclosure {
+  color: var(--text);
+  min-width: 0;
+}
+
+.kbot-research__disclosure > summary {
+  padding-block: var(--space-3);
+  cursor: pointer;
+  min-height: var(--control-height);
+  box-sizing: border-box;
+  font-weight: var(--font-weight-label);
+  color: var(--accent);
+}
+
+.kbot-research__disclosure > summary:hover {
+  color: var(--text);
+}
+
+.kbot-research__result > button,
+.kbot-research > button,
+.kbot-research__source-action {
+  justify-self: start;
 }
 
 /* ============ setup: readable panels ============ */
 
 .kbot-research__setup {
   display: grid;
-  grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr);
-  gap: 12px;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.kbot-research__window {
+  grid-column: 1 / -1;
+}
+
+@media (min-width: 1061px) {
+  /* Line up all three input labels when a note wraps to a second line. */
+  .kbot-research__setup > :not(.kbot-research__window) > .kbot-research__panel-note {
+    min-block-size: 2lh;
+  }
+}
+
+@media (min-width: 641px) and (max-width: 1060px) {
+  .kbot-research__setup {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kbot-research__costs {
+    grid-column: 1 / -1;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kbot-research__costs > :is(h2, p) {
+    grid-column: 1 / -1;
+  }
+}
+
+.kbot-research__history {
   min-width: 0;
 }
 
 .kbot-research__panel {
   display: grid;
-  gap: 10px;
+  gap: var(--space-3);
   align-content: start;
-  background: color-mix(in srgb, var(--navy) 45%, var(--surface));
+  background: var(--panel-bg-translucent);
   border: 1px solid var(--line);
   border-radius: var(--radius-panel);
-  padding: 14px 16px 16px;
+  padding: var(--space-4);
   min-width: 0;
 }
 
 .kbot-research__panel-title {
   margin: 0;
-  font-size: 10.5px;
-  font-weight: 700;
-  letter-spacing: 1.2px;
-  text-transform: uppercase;
-  color: var(--muted);
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-title);
+  color: var(--text);
+  scroll-margin-top: 9rem;
 }
 
 .kbot-research__panel-note {
   margin: 0;
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.55;
   color: var(--muted);
 }
 
 .kbot-research__window-grid {
   display: grid;
-  gap: 10px;
+  gap: var(--space-3);
   min-width: 0;
+}
+
+.kbot-research__window-grid .kbot-research__window-ms,
+.kbot-research__date-window {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+@media (max-width: 1230px) {
+  .kbot-research__window-grid .kbot-research__window-ms,
+  .kbot-research__date-window {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
 }
 
 .kbot-research__window-ms {
@@ -111,7 +166,7 @@
 }
 
 .kbot-research__inuse-label {
-  font-size: 9.5px;
+  font-size: var(--font-size-xs);
   letter-spacing: 1px;
   text-transform: uppercase;
   color: var(--muted);
@@ -119,7 +174,7 @@
 
 .kbot-research__inuse-value {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text);
   overflow-wrap: anywhere;
 }
@@ -135,11 +190,9 @@
 }
 
 .kbot-research .kbot-research__action {
-  /* Re-establish control hierarchy over the shell's generic button rule. */
-  background: color-mix(in srgb, var(--panel) 55%, var(--surface));
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  color: var(--text);
+  min-height: var(--control-height);
+  border-radius: var(--radius-pill);
+  font-size: var(--control-font-size);
 }
 
 .kbot-research .kbot-research__action--primary {
@@ -160,7 +213,7 @@
   gap: 6px;
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   color: var(--muted);
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
@@ -182,7 +235,7 @@
   gap: 8px;
   margin: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   min-height: 34px;
 }
 
@@ -192,23 +245,6 @@
   flex: none;
   border-radius: 50%;
   background: var(--seafoam);
-  animation: kbot-research-pulse 1.4s ease-in-out infinite;
-}
-
-@keyframes kbot-research-pulse {
-  0%,
-  100% {
-    opacity: 1;
-  }
-  50% {
-    opacity: 0.35;
-  }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .kbot-research__status-dot {
-    animation: none;
-  }
 }
 
 .kbot-research__alert {
@@ -218,7 +254,7 @@
   background: var(--caution-bg);
   border-radius: var(--radius-control);
   padding: 10px 12px;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
   overflow-wrap: anywhere;
   min-width: 0;
@@ -230,7 +266,7 @@
   border: 1px solid var(--danger-border);
   border-radius: var(--radius-control);
   padding: 10px 12px;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
   overflow-wrap: anywhere;
   min-width: 0;
@@ -246,8 +282,8 @@
 
 .kbot-research__result-context {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-  gap: 0;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  row-gap: var(--space-4);
   background: color-mix(in srgb, var(--panel) 30%, var(--surface));
   border: 1px solid var(--line);
   border-radius: var(--radius-panel);
@@ -257,19 +293,31 @@
 
 .kbot-research__result-context-item {
   display: grid;
+  align-content: start;
   gap: 4px;
   padding: 0 14px;
   border-right: 1px solid var(--line);
   min-width: 0;
 }
 
+.kbot-research__result-context-item:nth-child(4n),
 .kbot-research__result-context-item:last-child {
   border-right: 0;
 }
 
+@media (max-width: 1060px) {
+  .kbot-research__result-context {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .kbot-research__result-context-item:nth-child(even) {
+    border-right: 0;
+  }
+}
+
 /* The listed missing bars, reachable without hover. */
 .kbot-research__coverage-missing {
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--muted);
 }
 
@@ -292,12 +340,11 @@
   grid-column: 1 / -1;
   border-right: 0;
   border-top: 1px solid var(--line);
-  margin-top: 12px;
   padding-top: 12px;
 }
 
 .kbot-research__result-context-label {
-  font-size: 9.5px;
+  font-size: var(--font-size-xs);
   letter-spacing: 1px;
   text-transform: uppercase;
   color: var(--muted);
@@ -305,7 +352,7 @@
 
 .kbot-research__result-context-value {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text);
   overflow-wrap: anywhere;
 }
@@ -322,15 +369,15 @@
   display: grid;
   gap: 6px;
   align-content: start;
-  background: color-mix(in srgb, var(--navy) 45%, var(--surface));
+  background: var(--panel-bg-translucent);
   border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  padding: 13px 14px 14px;
+  border-radius: var(--radius-panel);
+  padding: var(--space-4);
   min-width: 0;
 }
 
 .kbot-research__metric-label {
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   letter-spacing: 0.8px;
   text-transform: uppercase;
   color: var(--muted);
@@ -339,7 +386,7 @@
 .kbot-research__metric-value {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 20px;
+  font-size: var(--font-size-lg);
   letter-spacing: -0.5px;
   color: var(--text);
   overflow-wrap: anywhere;
@@ -347,14 +394,62 @@
 
 .kbot-research__metric--unavailable .kbot-research__metric-value {
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-research__metric-source {
-  font-size: 9.5px;
+  margin: 0;
+  font-size: var(--font-size-xs);
   color: var(--muted);
   letter-spacing: 0.4px;
   overflow-wrap: anywhere;
+}
+
+.kbot-research__metrics--overview {
+  gap: 1px;
+  background: var(--line);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-panel);
+  overflow: hidden;
+}
+
+.kbot-research__metrics--overview .kbot-research__metric {
+  border: 0;
+  border-radius: 0;
+  background: var(--surface);
+}
+
+.kbot-research__metrics--overview .kbot-research__metric:nth-child(-n+3) {
+  background: var(--panel);
+}
+
+/* The data fingerprint needs one readable line on wide screens. */
+.kbot-research__metrics--overview .kbot-research__metric:last-child {
+  grid-column: 1 / -1;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+}
+
+.kbot-research__metrics--overview .kbot-research__metric:last-child dd {
+  font-size: var(--font-size-sm);
+}
+
+.kbot-research__sources {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
+  gap: var(--space-4);
+  margin: 0;
+  padding: var(--space-4);
+  background: var(--panel-bg-translucent);
+  border-radius: var(--radius-panel);
+  font-size: var(--font-size-sm);
+}
+
+.kbot-research__sources .kbot-research__metric-source {
+  margin-top: var(--space-1);
+  letter-spacing: normal;
 }
 
 /* ============ per calendar year (metrics.per_year) ============ */
@@ -367,7 +462,7 @@
 .kbot-research__per-year-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-research__per-year-table th,
@@ -379,7 +474,7 @@
 }
 
 .kbot-research__per-year-table th[scope="col"] {
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   letter-spacing: 0.8px;
   text-transform: uppercase;
@@ -458,7 +553,7 @@
 
 .kbot-research__equity-curve-title {
   margin: 0;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 1.2px;
   text-transform: uppercase;
@@ -467,7 +562,7 @@
 
 .kbot-research__equity-curve-source {
   margin: 0;
-  font-size: 9.5px;
+  font-size: var(--font-size-xs);
   color: var(--muted);
   letter-spacing: 0.4px;
 }
@@ -475,7 +570,7 @@
 .kbot-research__equity-curve-empty {
   margin: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-research__equity-curve-svg {
@@ -514,7 +609,7 @@
 .kbot-research__equity-curve-axis {
   fill: var(--muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--font-size-xs);
 }
 
 /* ============ price with trades (trace closes + markers) ============ */
@@ -540,7 +635,7 @@
 
 .kbot-research__price-trades-title {
   margin: 0;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 1.2px;
   text-transform: uppercase;
@@ -549,7 +644,7 @@
 
 .kbot-research__price-trades-source {
   margin: 0;
-  font-size: 9.5px;
+  font-size: var(--font-size-xs);
   color: var(--muted);
   letter-spacing: 0.4px;
 }
@@ -557,7 +652,7 @@
 .kbot-research__price-trades-empty {
   margin: 0;
   color: var(--muted);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-research__price-trades-svg {
@@ -603,7 +698,7 @@
 .kbot-research__price-trades-axis {
   fill: var(--muted);
   font-family: var(--font-mono);
-  font-size: 10px;
+  font-size: var(--font-size-xs);
 }
 
 /* ============ trace ============ */
@@ -630,14 +725,14 @@
 
 .kbot-research__trace-title {
   margin: 0;
-  font-size: 14px;
+  font-size: var(--font-size-md);
   font-weight: 700;
 }
 
 .kbot-research__trace-count {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   color: var(--muted);
 }
 
@@ -646,8 +741,8 @@
 }
 
 .kbot-research .kbot-research__trace-button {
-  /* Mirrors TRACE_ROW_HEIGHT (24). Keep both in sync. */
-  height: 24px;
+  /* The shared button floor would overlap virtual rows on desktop. */
+  min-height: 0;
   display: block;
   width: 100%;
   box-sizing: border-box;
@@ -659,8 +754,7 @@
   background: transparent;
   color: var(--muted);
   font-family: var(--font-mono);
-  font-size: 11.5px;
-  min-height: 0;
+  font-size: var(--font-size-xs);
 }
 
 .kbot-research .kbot-research__trace-button:hover {
@@ -686,7 +780,7 @@
 
 .kbot-research__bar-detail-title {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   font-weight: 700;
   color: var(--text);
 }
@@ -694,7 +788,7 @@
 .kbot-research__bar-close {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text);
 }
 
@@ -715,7 +809,7 @@
   border: 1px solid var(--line);
   border-radius: var(--radius-control);
   padding: 7px 10px;
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   background: color-mix(in srgb, var(--navy) 40%, var(--surface));
   min-width: 0;
 }
@@ -745,14 +839,14 @@
 
 .kbot-research__bar-decision {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   font-weight: 700;
   color: var(--text);
 }
 
 .kbot-research__bar-note {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--muted);
 }
 
@@ -760,7 +854,7 @@
 .kbot-research__bar-hash {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text);
   overflow-wrap: anywhere;
 }
@@ -791,7 +885,7 @@
 
 .kbot-research__bar-fills-title {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   font-weight: 700;
   color: var(--text);
 }
@@ -810,7 +904,7 @@
   border-radius: var(--radius-control);
   padding: 6px 10px;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   color: var(--text);
   background: color-mix(in srgb, var(--navy) 40%, var(--surface));
   overflow-wrap: anywhere;
@@ -832,7 +926,7 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   color: var(--muted);
   border-radius: var(--radius-control);
@@ -857,7 +951,7 @@
   background: var(--navy);
   padding: 12px 14px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   line-height: 1.55;
   color: var(--muted);
   white-space: pre;
@@ -873,7 +967,8 @@
 }
 
 .kbot-research__field-label {
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-label);
   color: var(--muted);
 }
 
@@ -881,47 +976,45 @@
   width: 100%;
   min-width: 0;
   box-sizing: border-box;
-  font-family: var(--font-mono);
-  font-size: 12.5px;
+  font-family: var(--font-ui);
+  font-size: var(--font-size-md);
+}
+
+.kbot-research input.kbot-research__input:not([type="checkbox"]):not([type="radio"]),
+.kbot-research select.kbot-research__input {
+  min-height: var(--control-height);
 }
 
 .kbot-research__date-window {
   display: grid;
   gap: 10px;
-  border-top: 1px dashed var(--line);
-  padding-top: 12px;
   min-width: 0;
 }
 
-.kbot-research__date-window-title {
-  margin: 0;
-  font-size: 12.5px;
-  font-weight: 700;
-  color: var(--text);
-}
-
 .kbot-research__date-window-note {
+  grid-column: 1 / -1;
   margin: 0;
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.55;
   color: var(--muted);
 }
 
 .kbot-research__utc-invalid {
   color: var(--caution-text);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
 }
 
 .kbot-research__utc-ordering {
   margin: 0;
   color: var(--caution-text);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
 }
 
 .kbot-research__hint {
   margin: 0;
   color: var(--muted);
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
 }
 
 /* ============ holdout lock and confirmation run ============ */
@@ -949,20 +1042,20 @@
 }
 
 .kbot-research__holdout-bounds {
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text);
   overflow-wrap: anywhere;
 }
 
 .kbot-research__holdout-reveals {
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   color: var(--muted);
 }
 
 .kbot-research__holdout-tamper {
   margin: 0;
   color: var(--caution-text);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   overflow-wrap: anywhere;
 }
 
@@ -998,7 +1091,7 @@
 }
 
 .kbot-research__confirm-title {
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   font-weight: 700;
   color: var(--text);
 }
@@ -1006,7 +1099,7 @@
 .kbot-research__revision {
   margin: 0;
   font-family: var(--font-mono);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   color: var(--seafoam);
   overflow-wrap: anywhere;
 }
@@ -1014,7 +1107,7 @@
 .kbot-research__trace-empty {
   margin: 0;
   color: var(--muted);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
 }
 
 /* ============ narrow layout (<= 640px) ============ */
@@ -1028,6 +1121,8 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .kbot-research__window-grid .kbot-research__window-ms,
+  .kbot-research__date-window,
   .kbot-research__window-ms {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1036,9 +1131,20 @@
     grid-template-columns: minmax(0, 1fr);
   }
 
+  .kbot-research__metrics--overview .kbot-research__metric:not(:last-child) {
+    grid-template-columns: minmax(0, 1fr) auto;
+    align-items: center;
+    padding: var(--space-3);
+  }
+
+  .kbot-research__metrics--overview .kbot-research__metric-value {
+    font-size: var(--font-size-md);
+  }
+
   .kbot-research__inuse,
   .kbot-research__result-context {
     grid-template-columns: minmax(0, 1fr);
+    row-gap: 0;
   }
 
   .kbot-research__inuse-item,
@@ -1059,8 +1165,7 @@
     margin-top: 0;
   }
 
-  /* Ordinary controls keep >= 44px touch targets; dense trace rows stay
-     deliberately 24px with their own internal scrolling. */
+  /* TraceList manages the touch target height for its virtual rows. */
   .kbot-research .kbot-research__action,
   .kbot-research__job,
   .kbot-research__status,
@@ -1084,6 +1189,6 @@
   }
 
   .kbot-research__export {
-    font-size: 10.5px;
+    font-size: var(--font-size-xs);
   }
 }

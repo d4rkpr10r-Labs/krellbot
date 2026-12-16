@@ -37,11 +37,29 @@
   max-width: 100%;
   min-width: 0;
   overflow: hidden;
-  background: var(--surface, #14222e);
+  background: var(--panel-bg-translucent, var(--surface, #14222e));
   border: 1px solid var(--line, #22465d);
   border-radius: var(--radius-panel, 11px);
   padding: 10px;
   box-sizing: border-box;
+}
+
+/* Leave room for the prompt and mode picker while no strategy is open. */
+.kbot-graph-canvas[data-empty] {
+  height: clamp(96px, 14vh, 160px);
+  border-style: dashed;
+}
+
+.kbot-graph-canvas__empty {
+  position: absolute;
+  inset: 0;
+  display: grid;
+  place-items: center;
+  padding: var(--space-3);
+  margin: 0;
+  color: var(--muted);
+  text-align: center;
+  pointer-events: none;
 }
 
 .kbot-graph-canvas *,

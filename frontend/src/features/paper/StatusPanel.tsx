@@ -1,5 +1,7 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type JSX } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { formatMarket, formatVenueName } from "../../components/format/marketName";
+import { formatStrategyName } from "../../components/format/strategyName";
 import {
   exactTitle,
   formatMoney,
@@ -73,6 +75,9 @@ export type {
 
 export type StatusPanelProps = {
   client: PaperClient;
+  /** Open the isolated rehearsal for this visit when chosen in Guided. */
+  openRehearsal?: boolean;
+  onOpenStrategies?: () => void;
   /** Reports a position click to the shell inspector (toggle). */
   onPositionSelect?: (position: PaperPosition | null) => void;
   /** When true, the owned-position control shows as the inspector subject. */
@@ -1515,8 +1520,8 @@ function formatRevisionOptionLabel(row: PaperArmDraftSummary): string {
     row.revision_id.length > SHORT_REVISION_MAX
       ? `${row.revision_id.slice(0, 12)}…`
       : row.revision_id;
-  const pairSuffix = row.pair !== "" ? ` (${row.pair})` : "";
-  if (row.label !== "") {
+  const pairSuffix = row.pair ? ` (${row.pair})` : "";
+  if (row.label) {
     return `${row.label}${pairSuffix} — ${shortId}`;
   }
   return `${shortId}${pairSuffix}`;
@@ -1589,6 +1594,7 @@ function venueFeeAssumptionSentence(venue: string, read: VenueMatrixRead): strin
  */
 function ArmForm({
   client,
+  onOpenStrategies,
   onArmConfirmed,
   onPendingChange,
   preferredRevisionId = null,
@@ -1597,6 +1603,7 @@ function ArmForm({
   onReplaceNotStarted,
 }: {
   client: PaperClient;
+  onOpenStrategies?: () => void;
   /**
    * Fired exactly once per backend-confirmed arm (never on a refusal or an
    * unknown transport outcome), with the market it armed when the strategy
@@ -1625,6 +1632,7 @@ function ArmForm({
     typeof client.listOwnedDrafts === "function";
 
   const [drafts, setDrafts] = useState<PaperArmDraftSummary[] | null>(null);
+  const [draftRetry, setDraftRetry] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [revisionId, setRevisionId] = useState("");
   const [venue, setVenue] = useState(ARM_VENUES[0]);
@@ -1693,7 +1701,7 @@ function ArmForm({
     return () => {
       cancelled = true;
     };
-  }, [client, canArm, preferredRevisionId]);
+  }, [client, canArm, preferredRevisionId, draftRetry]);
 
   // M30.5: what this strategy's first paper buy would take at the typed
   // balance, read without arming once the form names a strategy, a market
@@ -1716,6 +1724,8 @@ function ArmForm({
     `${revisionId}\0${venue}\0${balance}`,
   );
   const submitRef = useRef<HTMLButtonElement>(null);
+  const formTitleId = useId();
+  const balanceErrorId = useId();
   const refocusSubmitRef = useRef(false);
   useEffect(() => {
     const submit = submitRef.current;
@@ -1880,8 +1890,8 @@ function ArmForm({
   };
 
   return (
-    <div className="kbot-paper-status__arm" data-testid="paper-arm-form">
-      <h3 className="kbot-paper-status__arm-title">Start your paper run</h3>
+    <div className="kbot-paper-status__arm" role="group" aria-labelledby={formTitleId} data-testid="paper-arm-form">
+      <h3 className="kbot-paper-status__arm-title" id={formTitleId}>Start your paper run</h3>
       {loadError !== null && drafts === null ? (
         <>
           <p
@@ -1898,42 +1908,32 @@ function ArmForm({
             type="button"
             className="kbot-paper-status__action"
             onClick={() => {
-              // An explicit retry is a new user action: reload the list.
-              const list = client.listOwnedDrafts;
-              if (list === undefined || inFlightRef.current) {
+              // Follow the same selection and cancellation rules as the first read.
+              if (inFlightRef.current) {
                 return;
               }
               setLoadError(null);
-              list
-                .call(client)
-                .then((rows) => {
-                  const armable = rows.filter((row) => row.runnable === true);
-                  setDrafts(armable);
-                  setRevisionId((current) =>
-                    current === "" && armable.length > 0
-                      ? armable[0].revision_id
-                      : current,
-                  );
-                })
-                .catch((reason: unknown) => {
-                  setDrafts(null);
-                  setLoadError(
-                    reason instanceof Error ? reason.message : String(reason),
-                  );
-                });
+              setDraftRetry((attempt) => attempt + 1);
             }}
           >
             Retry revisions
           </button>
         </>
       ) : drafts === null ? (
-        <p className="kbot-paper-status__empty" data-testid="paper-arm-loading">
+        <p className="kbot-paper-status__empty" role="status" data-testid="paper-arm-loading">
           Loading saved revisions…
         </p>
       ) : drafts.length === 0 ? (
-        <p className="kbot-paper-status__empty" data-testid="paper-arm-empty">
-          No runnable saved revisions. Open Strategies, save a draft, then validate it.
-        </p>
+        <>
+          <p className="kbot-paper-status__empty" data-testid="paper-arm-empty">
+            No strategy is ready yet. Open Strategies to pick a free starter or validate a saved draft.
+          </p>
+          {onOpenStrategies ? (
+            <button type="button" className="kbot-paper-status__action" onClick={onOpenStrategies}>
+              Open Strategies
+            </button>
+          ) : null}
+        </>
       ) : (
         <>
           <label
@@ -1987,11 +1987,14 @@ function ArmForm({
                 }}
                 disabled={pending}
               >
-                {ARM_VENUES.map((name) => (
-                  <option key={name} value={name}>
-                    {name}
-                  </option>
-                ))}
+                {ARM_VENUES.map((name) => {
+                  const market = selectedDraft?.markets?.find((entry) => entry.venue === name);
+                  return (
+                    <option key={name} value={name} disabled={selectedDraft?.markets !== undefined && !market?.pair}>
+                      {market?.pair ? formatMarket(market) : formatVenueName(name)}
+                    </option>
+                  );
+                })}
               </select>
             </label>
             <label
@@ -2005,6 +2008,8 @@ function ArmForm({
                 data-testid="paper-arm-balance"
                 type="text"
                 inputMode="decimal"
+                aria-invalid={!balanceValid || undefined}
+                aria-describedby={balanceValid ? undefined : balanceErrorId}
                 value={balance}
                 onChange={(event) => {
                   const next = event.target.value;
@@ -2025,11 +2030,11 @@ function ArmForm({
             </p>
           ) : null}
           {selectedDraft ? (
-            <p data-testid="paper-market-availability">
+            <p className="kbot-paper-status__availability" data-testid="paper-market-availability">
               {selectedPair
                 ? paperMarketAvailability(venue, selectedPair, selectedDraft.timeframe ?? "")
                 : selectedDraft.markets
-                  ? "This strategy has no market on the selected exchange."
+                  ? "This strategy has no market on the selected exchange. Choose an available venue or edit the strategy."
                   : "Check that the strategy has a market on the selected exchange."}
               {selectedPair && paperMarketAvailability(venue, selectedPair, selectedDraft.timeframe ?? "").includes("offline candle replay") ? (
                 <> <a href="https://github.com/d4rkpr10r-Labs/krellbot/blob/main/docs/paper.md#run-a-tick" target="_blank" rel="noreferrer">Offline replay instructions</a></>
@@ -2039,6 +2044,7 @@ function ArmForm({
           <SizePreviewNote read={sizePreview} testId="paper-arm-size-preview" armForm />
           {!balanceValid ? (
             <p
+              id={balanceErrorId}
               className="kbot-paper-status__error"
               data-testid="paper-arm-balance-error"
             >
@@ -2050,6 +2056,7 @@ function ArmForm({
             type="button"
             className="kbot-paper-status__action"
             data-testid="paper-arm-submit"
+            aria-busy={pending}
             disabled={armDisabled || armDiff.state.kind === "confirm"}
             onClick={() => {
               void handleArm();
@@ -2093,6 +2100,8 @@ function ArmForm({
 
 export function StatusPanel({
   client,
+  openRehearsal = false,
+  onOpenStrategies,
   onPositionSelect,
   positionSelected = false,
   select = null,
@@ -2106,6 +2115,15 @@ export function StatusPanel({
   armCapitalReader,
 }: StatusPanelProps): JSX.Element {
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE);
+  // A direct handoff only affects this visit. The saved disclosure choice
+  // for ordinary Advanced visits stays intact, even when it was closed.
+  const [rehearsalFirst] = useState(openRehearsal);
+  const rehearsalRef = useRef<HTMLDivElement>(null);
+  useLayoutEffect(() => {
+    if (rehearsalFirst) {
+      rehearsalRef.current?.querySelector<HTMLButtonElement>(".kbot-disclosure__summary")?.focus();
+    }
+  }, [rehearsalFirst]);
   // Synchronous guard so a rapid double click cannot dispatch a duplicate
   // command before React re-renders the disabled buttons.
   const inFlightRef = useRef(false);
@@ -2767,13 +2785,30 @@ export function StatusPanel({
 
   const nextActionLabel = paperControls
     ? "Next: pause new buys, resume, or stop"
-    : state.status === null
-      ? "Next: waiting for paper status"
-      : state.unavailable
-        ? "Next: retry paper status"
+    : state.unavailable
+      ? "Next: retry paper status"
+      : state.status === null
+        ? "Next: waiting for paper status"
         : state.status?.armed
           ? "Next: controls unavailable"
           : "Next: start your paper run";
+
+  const rehearsal = (
+    <div className="kbot-paper-status__rehearsal" ref={rehearsalRef}>
+      <DisclosureSection
+        bare
+        title="Synthetic paper rehearsal"
+        summary="Try simulated fills with sample prices and a separate balance."
+        badge="Advanced"
+        badgeTone="advanced"
+        defaultOpen={rehearsalFirst}
+        storageKey={rehearsalFirst ? undefined : "krellbot.disclosure.paper.rehearsal"}
+        data-testid="paper-rehearsal-disclosure"
+      >
+        <RehearsalPanel client={rehearsalClient} />
+      </DisclosureSection>
+    </div>
+  );
 
   return (
     <section
@@ -2783,6 +2818,7 @@ export function StatusPanel({
       data-testid="paper-status-panel"
       data-pending={state.pending ?? ""}
     >
+      {rehearsalFirst ? rehearsal : null}
       <header className="kbot-paper-status__head">
         <h2 ref={titleRef} tabIndex={-1} className="kbot-paper-status__title">
           Paper status
@@ -2808,20 +2844,21 @@ export function StatusPanel({
         >
         {paperControls ? (
           <>
+            <div className="kbot-paper-status__identity" data-testid="paper-status-identity">
+              <details>
+                <summary title="Show the strategy ID and exchange symbol">
+                  {formatStrategyName(state.status?.pack_id) || "Paper strategy"}
+                  {chartMarket ? ` · ${formatMarket(chartMarket)}` : null}
+                </summary>
+                <p className="kbot-paper-status__pack" data-testid="paper-status-pack">
+                  {state.status?.pack_id} on {state.status?.venue} {state.status?.pair}
+                </p>
+              </details>
+              <p className="kbot-paper-status__entries" data-testid="paper-status-entries">
+                {entriesStatusText(state.sentence === "Entries paused", lossLimitHold)}
+              </p>
+            </div>
             {client.getHealth ? <PaperHealthDetails health={health} /> : null}
-            <p
-              className="kbot-paper-status__entries"
-              data-testid="paper-status-entries"
-            >
-              {entriesStatusText(state.sentence === "Entries paused", lossLimitHold)}
-            </p>
-            <p
-              className="kbot-paper-status__pack"
-              data-testid="paper-status-pack"
-            >
-              {state.status?.pack_id} on {state.status?.venue}{" "}
-              {state.status?.pair}
-            </p>
             {typeof state.status?.armed_count === "number" &&
             state.status.armed_count > 1 ? (
               <p
@@ -2900,9 +2937,6 @@ export function StatusPanel({
               readable={detailsReadable}
               pair={state.status?.pair}
             />
-            {/* M30.5: the next entry's size, beside (never inside) the Owned
-                position sentence, from `GET /api/v1/paper/size-preview`. */}
-            <SizePreviewNote read={sizePreview} testId="paper-size-preview" />
             {/* M30.1: the paper P&L ledger for this market, beside (never
                 inside) the Owned position sentence, which stays as it is.
                 Read through the client's `getPnlLedger`; a client without it
@@ -2919,20 +2953,9 @@ export function StatusPanel({
                 refreshKey={armEpoch + runRereads}
               />
             ) : null}
-            {/* P&L + position (or mark) series from journal/export APIs,
-                for the strategy this status shows. One read per armed
-                mount / armEpoch bump / refreshKey bump / market change
-                (both counters only grow, so their sum changes with
-                either); fakes in tests.
-                Keyed on the market so a switch never shows the old
-                strategy's chart while the new one is read. */}
-            <PaperPnlPositionChart
-              key={chartMarket ? `${chartMarket.venue} ${chartMarket.pair}` : "none"}
-              client={client}
-              armed={true}
-              refreshKey={armEpoch + runRereads}
-              market={chartMarket}
-            />
+            {/* M30.5: the next entry's size, beside (never inside) the Owned
+                position sentence, from `GET /api/v1/paper/size-preview`. */}
+            <SizePreviewNote read={sizePreview} testId="paper-size-preview" />
             {/* M41: the run's controls are one "Control the run" group, Stop
                 in the destructive style, with what Pause and Stop do inside
                 it. The panel's own tools (Export, Refresh status) sit apart,
@@ -3012,6 +3035,20 @@ export function StatusPanel({
                 </button>
               </div>
             </div>
+            {/* P&L + position (or mark) series from journal/export APIs,
+                for the strategy this status shows. One read per armed
+                mount / armEpoch bump / refreshKey bump / market change
+                (both counters only grow, so their sum changes with
+                either); fakes in tests.
+                Keyed on the market so a switch never shows the old
+                strategy's chart while the new one is read. */}
+            <PaperPnlPositionChart
+              key={chartMarket ? `${chartMarket.venue} ${chartMarket.pair}` : "none"}
+              client={client}
+              armed={true}
+              refreshKey={armEpoch + runRereads}
+              market={chartMarket}
+            />
             {/* Raise the resting stop. Mounted only in the armed paper
                 branch. The current stop is shown read-only above
                 (paper-resting-stop); the input is never prefilled and
@@ -3150,6 +3187,7 @@ export function StatusPanel({
               </div>
             ) : null}
             <DisclosureSection
+              bare
               key={`arm-another-${armsConfirmed}`}
               title="Start another paper run"
               summary="Arm another validated strategy on a different venue or pair"
@@ -3165,6 +3203,7 @@ export function StatusPanel({
             >
               <ArmForm
                 client={client}
+                onOpenStrategies={onOpenStrategies}
                 onArmConfirmed={handleArmConfirmed}
                 onPendingChange={handleArmPending}
                 preferredRevisionId={preferredRevisionId}
@@ -3221,6 +3260,7 @@ export function StatusPanel({
             </p>
             <ArmForm
               client={client}
+              onOpenStrategies={onOpenStrategies}
               onArmConfirmed={handleArmConfirmed}
               onPendingChange={handleArmPending}
               preferredRevisionId={preferredRevisionId}
@@ -3229,8 +3269,9 @@ export function StatusPanel({
               onReplaceNotStarted={handleReplaceNotStarted}
             />
             <DisclosureSection
+              bare
               title="Paper chart"
-              summary="Empty until a paper run records fills — never fabricated"
+              summary="See profit, loss and position history once the run records data."
               badge="Advanced"
               badgeTone="advanced"
               defaultOpen={false}
@@ -3251,20 +3292,9 @@ export function StatusPanel({
           </div>
         )}
         </div>
-        {/* Rehearsal stays collapsed behind Advanced even after arming so
-            arming a paper run never opens a caution-badged fixture walkthrough. */}
+        {rehearsalFirst ? null : rehearsal}
         <DisclosureSection
-          title="Synthetic paper rehearsal"
-          summary="Fixture walkthrough — not market data"
-          badge="Advanced"
-          badgeTone="advanced"
-          defaultOpen={false}
-          storageKey="krellbot.disclosure.paper.rehearsal"
-          data-testid="paper-rehearsal-disclosure"
-        >
-          <RehearsalPanel client={rehearsalClient} />
-        </DisclosureSection>
-        <DisclosureSection
+          bare
           title="TradingView alert"
           summary="Validate an alert without placing an order"
           badge="Advanced"
