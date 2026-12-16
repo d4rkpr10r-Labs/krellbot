@@ -197,7 +197,9 @@ def _print_dsl_pack(pack):
     if pack.get("schema_version") == 1.1:
         from krellbot.pack.spot_plan import recurring_plan
 
-        if "basket" in pack.get("execution", {}):
+        if "margin" in pack.get("execution", {}):
+            print("  Isolated paper replay. Use krellbot margin with contract terms, marks and rates.")
+        elif "basket" in pack.get("execution", {}):
             print("  Shared-wallet paper replay. Use krellbot basket with a local recording. No orders are armed.")
         elif "grid" in pack.get("execution", {}):
             print("  Spot grid replay only. Use krellbot grid with a local recording. No orders are armed.")
@@ -829,7 +831,7 @@ def cmd_backtest(args):
 
 def usage():
     print(
-        "Usage: krellbot list | show <plan> | search <text> | setup <license-key> | setup-kraken <key-file> | keys add <venue> --file <path> | run <plan> | lint <pack.json> | basket <pack.json> <recording.json> | grid <pack.json> <recording.json> | backtest <pack.json> [--venue kraken|coinbase] [--data csv] [--json] | data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF | arm <pack.json> --venue kraken|coinbase --mode paper|live [--paper-balance USD] | disarm --venue NAME --pair PAIR | stop --venue NAME --pair PAIR --price N | tick [--venue NAME] [--offline-candles csv] | status [--venue NAME] | journal --tail N | service install|uninstall|status [--dry-run] [--root PATH] | backup create --out PATH | backup restore --from PATH | doctor [--json] | workstation|ui [--port N] [--dist PATH] [--open] | community list | community install <id> | telemetry enable | telemetry disable | telemetry show | mcp",
+        "Usage: krellbot list | show <plan> | search <text> | setup <license-key> | setup-kraken <key-file> | keys add <venue> --file <path> | run <plan> | lint <pack.json> | margin <pack.json> <recording.json> | basket <pack.json> <recording.json> | grid <pack.json> <recording.json> | backtest <pack.json> [--venue kraken|coinbase] [--data csv] [--json] | data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF | arm <pack.json> --venue kraken|coinbase --mode paper|live [--paper-balance USD] | disarm --venue NAME --pair PAIR | stop --venue NAME --pair PAIR --price N | tick [--venue NAME] [--offline-candles csv] | status [--venue NAME] | journal --tail N | service install|uninstall|status [--dry-run] [--root PATH] | backup create --out PATH | backup restore --from PATH | doctor [--json] | workstation|ui [--port N] [--dist PATH] [--open] | community list | community install <id> | telemetry enable | telemetry disable | telemetry show | mcp",
         file=sys.stderr,
     )
     return 2
@@ -2544,8 +2546,10 @@ def main(argv):
         return 0
     if len(argv) < 2 or argv[1] in {"-h", "--help", "help"}:
         return usage()
-    if argv[1] in {"grid", "basket"}:
-        if argv[1] == "basket":
+    if argv[1] in {"grid", "basket", "margin"}:
+        if argv[1] == "margin":
+            from krellbot.application.margin_replay import replay_margin as replay
+        elif argv[1] == "basket":
             from krellbot.application.basket import replay_basket as replay
         else:
             from krellbot.execution.grid import replay_grid as replay
