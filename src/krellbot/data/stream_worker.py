@@ -42,7 +42,7 @@ def _open(url, **options):
 
 
 class SocketSnapshots:
-    """Take the first complete snapshot. Reconnect for the next sample rather than retain unchecked deltas."""
+    """Return the first non-control frame for strict snapshot validation. Never scan past a rejected candidate."""
 
     def __init__(self, *, connect=None, clock_ms=None, reserve=None):
         self.dial = connect or _open
