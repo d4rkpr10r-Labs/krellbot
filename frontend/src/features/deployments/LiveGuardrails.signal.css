@@ -7,7 +7,8 @@
 
 .kbot-feature__live-guardrails-root {
   display: grid;
-  gap: 14px;
+  container: guardrails / inline-size;
+  gap: var(--space-4);
   align-content: start;
   min-width: 0;
   max-width: 100%;
@@ -30,14 +31,14 @@
   display: flex;
   align-items: baseline;
   justify-content: space-between;
-  gap: 10px;
+  gap: var(--space-3);
   flex-wrap: wrap;
   min-width: 0;
 }
 
 .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__title {
   margin: 0;
-  font-size: 18px;
+  font-size: var(--font-size-lg);
   font-weight: 700;
   letter-spacing: -0.01em;
   color: var(--text, #e9f0f5);
@@ -45,14 +46,14 @@
 
 .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__refresh {
   margin: 0;
-  min-height: 34px;
+  min-height: var(--control-height);
   padding: 6px 12px;
   border: 1px solid var(--line, #22465d);
-  border-radius: 7px;
-  background: var(--panel, #18354a);
+  border-radius: var(--radius-pill);
+  background: transparent;
   color: var(--text, #e9f0f5);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   cursor: pointer;
 }
@@ -73,10 +74,10 @@
 
 .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__field {
   display: grid;
-  gap: 6px;
+  gap: var(--space-2);
   align-content: start;
   min-width: 0;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -85,14 +86,14 @@
 
 .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__input {
   width: 100%;
-  min-height: 34px;
+  min-height: var(--control-height);
   padding: 7px 10px;
   background: var(--navy, #0e1c29);
   border: 1px solid var(--line, #22465d);
   border-radius: var(--radius-control, 7px);
   color: var(--text, #e9f0f5);
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-weight: 400;
   font-variant-numeric: tabular-nums;
   letter-spacing: normal;
@@ -108,15 +109,15 @@
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  min-height: 34px;
+  min-height: var(--control-height);
   padding: 7px 13px;
   /* Coral-derived, dark enough that its label reads at >= 4.5:1 (M41.4). */
   background: color-mix(in srgb, var(--coral, #cc9689) 55%, var(--navy, #0e1c29));
   border: 1px solid color-mix(in srgb, var(--coral, #cc9689) 70%, var(--line, #22465d));
-  border-radius: var(--radius-control, 7px);
+  border-radius: var(--radius-pill);
   color: var(--text, #e9f0f5);
   font-family: var(--font-ui, "Manrope", system-ui, sans-serif);
-  font-size: 12.5px;
+  font-size: var(--control-font-size);
   font-weight: 700;
   cursor: pointer;
 }
@@ -131,15 +132,13 @@
   gap: 8px;
   align-content: start;
   min-width: 0;
-  padding: 12px 14px;
-  background: color-mix(in srgb, var(--panel, #18354a) 22%, var(--surface, #14222e));
-  border: 1px solid var(--line, #22465d);
-  border-radius: var(--radius-panel, 11px);
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
 }
 
 .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__result-line {
   margin: 0;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.6;
   color: var(--text, #e9f0f5);
   overflow-wrap: anywhere;
@@ -173,27 +172,26 @@
 
 .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__rail {
   display: grid;
-  gap: 2px;
-  padding: 10px 12px;
-  border: 1px solid var(--line, #22465d);
-  border-radius: var(--radius-control, 7px);
-  background: color-mix(in srgb, var(--navy, #0e1c29) 40%, var(--surface, #14222e));
+  grid-template-columns: minmax(0, 1fr) auto;
+  gap: var(--space-1) var(--space-3);
+  align-items: baseline;
+  padding: var(--space-2) var(--space-3);
+  border-inline-start: 2px solid var(--line);
+  overflow-wrap: anywhere;
 }
 
 .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__rail--blocking {
-  border-color: color-mix(in srgb, var(--coral, #cc9689) 45%, var(--line, #22465d));
+  border-color: var(--danger-border);
 }
 
 .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__rail-label {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.06em;
-  text-transform: uppercase;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-label);
   color: var(--muted, #abc4d8);
 }
 
 .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__rail-state {
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-weight: 700;
   color: var(--seafoam, #a8d8d1);
 }
@@ -205,15 +203,26 @@
 }
 
 .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__rail-message {
-  font-size: 12px;
+  grid-column: 1 / -1;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
   color: var(--text, #e9f0f5);
   overflow-wrap: anywhere;
 }
 
+@container guardrails (min-width: 640px) {
+  .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__rail {
+    grid-template-columns: minmax(10rem, 23%) 7rem minmax(0, 1fr);
+  }
+
+  .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__rail-message {
+    grid-column: auto;
+  }
+}
+
 .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__rail-code {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   color: var(--muted, #abc4d8);
 }
 
@@ -227,22 +236,25 @@
 }
 
 .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__details {
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--muted, #abc4d8);
 }
 
 .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__details > summary {
   cursor: pointer;
   font-weight: 600;
+  min-height: var(--control-height);
+  align-content: center;
+  color: var(--seafoam);
 }
 
 .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__details-list {
   display: grid;
-  grid-template-columns: max-content minmax(0, 1fr);
+  grid-template-columns: fit-content(45%) minmax(0, 1fr);
   gap: 4px 12px;
   margin: 8px 0 0;
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   overflow-wrap: anywhere;
 }
 
@@ -260,7 +272,7 @@
   background: color-mix(in srgb, var(--navy, #0e1c29) 35%, var(--surface, #14222e));
   border: 1px solid color-mix(in srgb, var(--coral, #cc9689) 45%, var(--line, #22465d));
   border-radius: var(--radius-control, 7px);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   line-height: 1.6;
   color: var(--danger-text, #e0a296);
   overflow-wrap: anywhere;
@@ -268,7 +280,7 @@
 
 .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__helper {
   margin: 0;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   line-height: 1.55;
   color: var(--muted, #abc4d8);
 }
@@ -276,7 +288,6 @@
 .kbot-feature__live-guardrails-root :is(button, input, select):focus-visible {
   outline: 2px solid var(--seafoam, #a8d8d1);
   outline-offset: 2px;
-  border-radius: 4px;
 }
 
 @media (max-width: 640px) {

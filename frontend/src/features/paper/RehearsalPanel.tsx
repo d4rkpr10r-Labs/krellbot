@@ -425,6 +425,7 @@ export function RehearsalPanel({ client }: RehearsalPanelProps): JSX.Element {
   }
 
   const busy = state.pending !== null || activeCommand !== null;
+  const exited = lifecycle === "paused" && state.status?.outcome === "exited";
   const announcedCommand = state.pending ?? activeCommand;
   const label =
     state.status?.label !== undefined && state.status.label.length > 0
@@ -508,9 +509,163 @@ export function RehearsalPanel({ client }: RehearsalPanelProps): JSX.Element {
                 className="kbot-rehearsal__sentence"
                 data-testid="rehearsal-sentence"
               >
-                {lifecycleSentence(lifecycle)}
+                {exited
+                  ? "The sample strategy closed its position. Review the fills or stop the rehearsal permanently."
+                  : lifecycleSentence(lifecycle)}
               </p>
             )}
+            <section
+              className="kbot-rehearsal__panel kbot-rehearsal__commands"
+              aria-label="Rehearsal commands"
+              data-testid="rehearsal-commands-panel"
+            >
+              {!exited && lifecycle !== "stopped" && lifecycle !== "exited" ? (
+                <p>
+                  Pause blocks new buys. Exit follows the sample strategy’s rule to close an open position.
+                  Stop permanently ends this rehearsal and keeps its simulated holdings and fills.
+                </p>
+              ) : null}
+              <div className="kbot-rehearsal__actions">
+                <button
+                  type="button"
+                  className="kbot-rehearsal__action kbot-rehearsal__action--primary"
+                  disabled={busy || !canStart(lifecycle)}
+                  aria-keyshortcuts="Enter Space"
+                  aria-busy={state.pending === "start" || commandInFlightRef.current.has("start") ? "true" : undefined}
+                  data-testid="rehearsal-command-start"
+                  onClick={() => {
+                    if (commandInFlightRef.current.has("start") || inFlightRef.current) return;
+                    commandInFlightRef.current.add("start");
+                    setActiveCommand("start");
+                    void runCommand("start", () => client.start()).finally(() => {
+                      commandInFlightRef.current.delete("start");
+                      setActiveCommand(null);
+                    });
+                  }}
+                >
+                  {state.pending === "start" ? "Starting…" : commandInFlightRef.current.has("start") ? REHEARSAL_COMMAND_BUSY_LABELS.start : "Start rehearsal"}
+                </button>
+                <button
+                  type="button"
+                  className="kbot-rehearsal__action"
+                  disabled={busy || !canPause(lifecycle)}
+                  aria-keyshortcuts="Enter Space"
+                  aria-busy={state.pending === "pause" || commandInFlightRef.current.has("pause") ? "true" : undefined}
+                  data-testid="rehearsal-command-pause"
+                  onClick={() => {
+                    if (commandInFlightRef.current.has("pause") || inFlightRef.current) return;
+                    commandInFlightRef.current.add("pause");
+                    setActiveCommand("pause");
+                    void runCommand("pause", () => client.pause()).finally(() => {
+                      commandInFlightRef.current.delete("pause");
+                      setActiveCommand(null);
+                    });
+                  }}
+                >
+                  {state.pending === "pause" ? "Pausing…" : commandInFlightRef.current.has("pause") ? REHEARSAL_COMMAND_BUSY_LABELS.pause : "Pause rehearsal"}
+                </button>
+                <button
+                  type="button"
+                  className="kbot-rehearsal__action"
+                  disabled={busy || exited || !canResume(lifecycle)}
+                  aria-keyshortcuts="Enter Space"
+                  aria-busy={state.pending === "resume" || commandInFlightRef.current.has("resume") ? "true" : undefined}
+                  data-testid="rehearsal-command-resume"
+                  onClick={() => {
+                    if (commandInFlightRef.current.has("resume") || inFlightRef.current) return;
+                    commandInFlightRef.current.add("resume");
+                    setActiveCommand("resume");
+                    void runCommand("resume", () => client.resume()).finally(() => {
+                      commandInFlightRef.current.delete("resume");
+                      setActiveCommand(null);
+                    });
+                  }}
+                >
+                  {state.pending === "resume" ? "Resuming…" : commandInFlightRef.current.has("resume") ? REHEARSAL_COMMAND_BUSY_LABELS.resume : "Resume rehearsal"}
+                </button>
+                <button
+                  type="button"
+                  className="kbot-rehearsal__action"
+                  disabled={busy || exited || !canExit(lifecycle)}
+                  aria-keyshortcuts="Enter Space"
+                  aria-busy={state.pending === "exit" || commandInFlightRef.current.has("exit") ? "true" : undefined}
+                  data-testid="rehearsal-command-exit"
+                  title="Advance the sample until the strategy closes its position or the sample ends"
+                  onClick={() => {
+                    if (commandInFlightRef.current.has("exit") || inFlightRef.current) return;
+                    commandInFlightRef.current.add("exit");
+                    setActiveCommand("exit");
+                    void runCommand("exit", () => client.exit()).finally(() => {
+                      commandInFlightRef.current.delete("exit");
+                      setActiveCommand(null);
+                    });
+                  }}
+                >
+                  {state.pending === "exit" ? "Exiting…" : commandInFlightRef.current.has("exit") ? REHEARSAL_COMMAND_BUSY_LABELS.exit : "Exit rehearsal"}
+                </button>
+                <button
+                  type="button"
+                  className="kbot-rehearsal__action"
+                  disabled={busy || !canStop(lifecycle)}
+                  aria-keyshortcuts="Enter Space"
+                  aria-busy={state.pending === "stop" || commandInFlightRef.current.has("stop") ? "true" : undefined}
+                  title="Permanently stop this rehearsal and keep its simulated holdings and fills"
+                  data-testid="rehearsal-command-stop"
+                  data-tone="danger"
+                  onClick={() => {
+                    if (commandInFlightRef.current.has("stop") || inFlightRef.current) return;
+                    commandInFlightRef.current.add("stop");
+                    setActiveCommand("stop");
+                    void runCommand("stop", () => client.stop()).finally(() => {
+                      commandInFlightRef.current.delete("stop");
+                      setActiveCommand(null);
+                    });
+                  }}
+                >
+                  {state.pending === "stop" ? "Stopping…" : commandInFlightRef.current.has("stop") ? REHEARSAL_COMMAND_BUSY_LABELS.stop : "Stop rehearsal"}
+                </button>
+                <button
+                  type="button"
+                  className="kbot-rehearsal__action"
+                  disabled={busy}
+                  aria-keyshortcuts="Enter Space"
+                  aria-busy={commandInFlightRef.current.has("refresh") ? "true" : undefined}
+                  data-testid="rehearsal-command-refresh"
+                  onClick={() => {
+                    if (commandInFlightRef.current.has("refresh") || inFlightRef.current) return;
+                    commandInFlightRef.current.add("refresh");
+                    setActiveCommand("refresh");
+                    void refreshStatus().finally(() => {
+                      commandInFlightRef.current.delete("refresh");
+                      setActiveCommand(null);
+                    });
+                  }}
+                >
+                  {commandInFlightRef.current.has("refresh") ? REHEARSAL_COMMAND_BUSY_LABELS.refresh : "Refresh status"}
+                </button>
+              </div>
+              <p aria-live="polite" className="kbot-rehearsal__command-status" data-testid="rehearsal-commands-busy-status">
+                {announcedCommand !== null ? REHEARSAL_COMMAND_ANNOUNCEMENTS[announcedCommand] : "Settled"}
+              </p>
+            </section>
+            {state.unknownOutcome !== null ? (
+              <p
+                className="kbot-rehearsal__unknown"
+                role="alert"
+                data-testid="rehearsal-unknown"
+              >
+                {state.unknownOutcome}
+              </p>
+            ) : null}
+            {state.errorMessage !== null ? (
+              <p
+                className="kbot-rehearsal__error"
+                role="alert"
+                data-testid="rehearsal-error"
+              >
+                {state.errorMessage}
+              </p>
+            ) : null}
             {state.status !== null ? (
               <section
                 className="kbot-rehearsal__panel"
@@ -518,11 +673,11 @@ export function RehearsalPanel({ client }: RehearsalPanelProps): JSX.Element {
                 data-testid="rehearsal-holdings-panel"
               >
                 <h3 className="kbot-rehearsal__panel-title">
-                  Holdings / cash
+                  Simulated holdings and cash
                 </h3>
                 <dl className="kbot-rehearsal__facts">
                   <div>
-                    <dt>Cursor</dt>
+                    <dt>Progress</dt>
                     <dd
                       className="kbot-rehearsal__num"
                       data-testid="rehearsal-cursor"
@@ -576,6 +731,9 @@ export function RehearsalPanel({ client }: RehearsalPanelProps): JSX.Element {
                 {state.status.recent_fills.length > 0 ? (
                   <div
                     className="kbot-rehearsal__scroll"
+                    role="region"
+                    aria-label="Simulated fills"
+                    tabIndex={0}
                     data-testid="rehearsal-fills-scroll"
                   >
                     <table className="kbot-rehearsal__fills">
@@ -588,7 +746,7 @@ export function RehearsalPanel({ client }: RehearsalPanelProps): JSX.Element {
                           <th scope="col">Side</th>
                           <th scope="col">Qty</th>
                           <th scope="col">Price</th>
-                          <th scope="col">Coid</th>
+                          <th scope="col" title="Client order ID">Coid</th>
                         </tr>
                       </thead>
                       <tbody>
@@ -644,155 +802,6 @@ export function RehearsalPanel({ client }: RehearsalPanelProps): JSX.Element {
                 )}
                 <RehearsalFillsCsvExport fills={state.status.recent_fills} />
               </section>
-            ) : null}
-            <section
-              className="kbot-rehearsal__panel kbot-rehearsal__commands"
-              aria-label="Rehearsal commands"
-              data-testid="rehearsal-commands-panel"
-            >
-              <h3 className="kbot-rehearsal__panel-title">Rehearsal commands</h3>
-              <p>
-                Start runs a separate sample strategy on synthetic candles. Pause
-                blocks new entries. Stop ends further evaluations and keeps the
-                simulated holdings and fills. A stopped rehearsal cannot restart.
-              </p>
-              <div className="kbot-rehearsal__actions">
-                <button
-                  type="button"
-                  className="kbot-rehearsal__action kbot-rehearsal__action--primary"
-                  disabled={busy || !canStart(lifecycle)}
-                  aria-keyshortcuts="Enter Space"
-                  aria-busy={state.pending === "start" || commandInFlightRef.current.has("start") ? "true" : undefined}
-                  data-testid="rehearsal-command-start"
-                  onClick={() => {
-                    if (commandInFlightRef.current.has("start") || inFlightRef.current) return;
-                    commandInFlightRef.current.add("start");
-                    setActiveCommand("start");
-                    void runCommand("start", () => client.start()).finally(() => {
-                      commandInFlightRef.current.delete("start");
-                      setActiveCommand(null);
-                    });
-                  }}
-                >
-                  {state.pending === "start" ? "Starting…" : commandInFlightRef.current.has("start") ? REHEARSAL_COMMAND_BUSY_LABELS.start : "Start rehearsal"}
-                </button>
-                <button
-                  type="button"
-                  className="kbot-rehearsal__action"
-                  disabled={busy || !canPause(lifecycle)}
-                  aria-keyshortcuts="Enter Space"
-                  aria-busy={state.pending === "pause" || commandInFlightRef.current.has("pause") ? "true" : undefined}
-                  data-testid="rehearsal-command-pause"
-                  onClick={() => {
-                    if (commandInFlightRef.current.has("pause") || inFlightRef.current) return;
-                    commandInFlightRef.current.add("pause");
-                    setActiveCommand("pause");
-                    void runCommand("pause", () => client.pause()).finally(() => {
-                      commandInFlightRef.current.delete("pause");
-                      setActiveCommand(null);
-                    });
-                  }}
-                >
-                  {state.pending === "pause" ? "Pausing…" : commandInFlightRef.current.has("pause") ? REHEARSAL_COMMAND_BUSY_LABELS.pause : "Pause rehearsal"}
-                </button>
-                <button
-                  type="button"
-                  className="kbot-rehearsal__action"
-                  disabled={busy || !canResume(lifecycle)}
-                  aria-keyshortcuts="Enter Space"
-                  aria-busy={state.pending === "resume" || commandInFlightRef.current.has("resume") ? "true" : undefined}
-                  data-testid="rehearsal-command-resume"
-                  onClick={() => {
-                    if (commandInFlightRef.current.has("resume") || inFlightRef.current) return;
-                    commandInFlightRef.current.add("resume");
-                    setActiveCommand("resume");
-                    void runCommand("resume", () => client.resume()).finally(() => {
-                      commandInFlightRef.current.delete("resume");
-                      setActiveCommand(null);
-                    });
-                  }}
-                >
-                  {state.pending === "resume" ? "Resuming…" : commandInFlightRef.current.has("resume") ? REHEARSAL_COMMAND_BUSY_LABELS.resume : "Resume rehearsal"}
-                </button>
-                <button
-                  type="button"
-                  className="kbot-rehearsal__action"
-                  disabled={busy || !canExit(lifecycle)}
-                  aria-keyshortcuts="Enter Space"
-                  aria-busy={state.pending === "exit" || commandInFlightRef.current.has("exit") ? "true" : undefined}
-                  data-testid="rehearsal-command-exit"
-                  onClick={() => {
-                    if (commandInFlightRef.current.has("exit") || inFlightRef.current) return;
-                    commandInFlightRef.current.add("exit");
-                    setActiveCommand("exit");
-                    void runCommand("exit", () => client.exit()).finally(() => {
-                      commandInFlightRef.current.delete("exit");
-                      setActiveCommand(null);
-                    });
-                  }}
-                >
-                  {state.pending === "exit" ? "Exiting…" : commandInFlightRef.current.has("exit") ? REHEARSAL_COMMAND_BUSY_LABELS.exit : "Exit rehearsal"}
-                </button>
-                <button
-                  type="button"
-                  className="kbot-rehearsal__action"
-                  disabled={busy || !canStop(lifecycle)}
-                  aria-keyshortcuts="Enter Space"
-                  aria-busy={state.pending === "stop" || commandInFlightRef.current.has("stop") ? "true" : undefined}
-                  data-testid="rehearsal-command-stop"
-                  onClick={() => {
-                    if (commandInFlightRef.current.has("stop") || inFlightRef.current) return;
-                    commandInFlightRef.current.add("stop");
-                    setActiveCommand("stop");
-                    void runCommand("stop", () => client.stop()).finally(() => {
-                      commandInFlightRef.current.delete("stop");
-                      setActiveCommand(null);
-                    });
-                  }}
-                >
-                  {state.pending === "stop" ? "Stopping…" : commandInFlightRef.current.has("stop") ? REHEARSAL_COMMAND_BUSY_LABELS.stop : "Stop rehearsal"}
-                </button>
-                <button
-                  type="button"
-                  className="kbot-rehearsal__action"
-                  disabled={busy}
-                  aria-keyshortcuts="Enter Space"
-                  aria-busy={commandInFlightRef.current.has("refresh") ? "true" : undefined}
-                  data-testid="rehearsal-command-refresh"
-                  onClick={() => {
-                    if (commandInFlightRef.current.has("refresh") || inFlightRef.current) return;
-                    commandInFlightRef.current.add("refresh");
-                    setActiveCommand("refresh");
-                    void refreshStatus().finally(() => {
-                      commandInFlightRef.current.delete("refresh");
-                      setActiveCommand(null);
-                    });
-                  }}
-                >
-                  {commandInFlightRef.current.has("refresh") ? REHEARSAL_COMMAND_BUSY_LABELS.refresh : "Refresh status"}
-                </button>
-              </div>
-              <p aria-live="polite" data-testid="rehearsal-commands-busy-status">
-                {announcedCommand !== null ? REHEARSAL_COMMAND_ANNOUNCEMENTS[announcedCommand] : "Settled"}
-              </p>
-            </section>
-            {state.unknownOutcome !== null ? (
-              <p
-                className="kbot-rehearsal__unknown"
-                role="alert"
-                data-testid="rehearsal-unknown"
-              >
-                {state.unknownOutcome}
-              </p>
-            ) : null}
-            {state.errorMessage !== null ? (
-              <p
-                className="kbot-rehearsal__error"
-                role="alert"
-                data-testid="rehearsal-error"
-              >
-                {state.errorMessage}
-              </p>
             ) : null}
           </>
         )}
