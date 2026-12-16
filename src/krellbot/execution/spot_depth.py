@@ -1,8 +1,20 @@
 """Depth-constrained spot orders against one supplied snapshot, without any wallet access."""
 
-from decimal import Decimal, localcontext
+from decimal import ROUND_HALF_EVEN, Context, Decimal, DivisionByZero, InvalidOperation, Overflow, localcontext
 
 from krellbot.data.spot_books import _AMOUNT, DEPTH
+
+# Copy this context for each calculation. Even the sign of a zero affects receipt hashes.
+_DEPTH_CONTEXT = Context(
+    prec=72,  # Up to 30 digits per factor plus fees and 50 levels.
+    rounding=ROUND_HALF_EVEN,
+    Emin=-999999,
+    Emax=999999,
+    capitals=1,
+    clamp=0,
+    flags=[],
+    traps=[InvalidOperation, DivisionByZero, Overflow],
+)
 
 
 def _positive(number: Decimal) -> bool:
@@ -52,8 +64,7 @@ def walk(book: dict, *, side: str, quantity: Decimal, limit: Decimal | None, fee
     legs = []
     left = quantity
     fee = total = Decimal(0)
-    with localcontext() as ctx:
-        ctx.prec = 72  # Up to 30 digits per factor plus fees and 50 levels.
+    with localcontext(_DEPTH_CONTEXT):
         residual[take] = []
         for p, q in book[take]:
             price, size = Decimal(p), Decimal(q)
@@ -113,8 +124,7 @@ def walk_queue(
         residual = order.pop("remaining_depth")
         legs.extend({**leg, "order": position} for leg in order["legs"])
         orders.append(order)
-    with localcontext() as ctx:
-        ctx.prec = 72
+    with localcontext(_DEPTH_CONTEXT):
         totals = {
             key: format(sum(Decimal(o[key]) for o in orders), "f")
             for key in ("requested", "filled", "remaining", "notional", "fee", "quantity_delta", "cash_delta")

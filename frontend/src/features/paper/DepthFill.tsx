@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
 import type { FillLeg } from "../research/client";
@@ -188,6 +188,23 @@ export function DepthFill({ item }: { item: Item }) {
 function Simulation({ item }: { item: Item }) {
   const ref = item.research;
   const first = item.recent[0];
+  // plainTime omits the current local year. Refresh on a new observation
+  // list or calendar year, independently of order and queue edits.
+  const localYear = new Date(Date.now()).getFullYear();
+  const { barTime, options } = useMemo(() => {
+    if (ref) return { barTime: plainTime(ref.bar_ts).text };
+    return {
+      options: item.recent.map((r) => (
+        <option
+          key={r.sequence}
+          value={r.sequence}
+          disabled={r.gap !== null && r.gap !== "missed_interval"}
+        >
+          #{r.sequence} · {plainTime(r.observed_ms).text}
+        </option>
+      )),
+    };
+  }, [ref, item.recent, localYear]);
   const [sequence, setSequence] = useState(ref ? String(first.sequence) : "");
   const [earlier, setEarlier] = useState("");
   const older = sequence === "older";
@@ -289,7 +306,7 @@ function Simulation({ item }: { item: Item }) {
         {ref ? (
           <>
             <p>Original fill · {side} {quantity} {ref.base} at {ref.original.price} {ref.quote} · Fee {ref.original.fee} {ref.quote}.</p>
-            <p>Bar open {plainTime(ref.bar_ts).text} ({ref.bar_ts} ms) · {item.venue} {item.pair} · Book {sequence} observed at {first.observed_ms} ms.
+            <p>Bar open {barTime} ({ref.bar_ts} ms) · {item.venue} {item.pair} · Book {sequence} observed at {first.observed_ms} ms.
               Delay begins at the open. Each order uses {ref.fee_bps} bps.</p>
           </>
         ) : (
@@ -299,15 +316,7 @@ function Simulation({ item }: { item: Item }) {
               <select value={sequence} onChange={(e) => setSequence(e.target.value)}>
                 <option value="">Choose a snapshot</option>
                 {first?.sequence > 1 && <option value="older">Earlier sequence…</option>}
-                {item.recent.map((r) => (
-                  <option
-                    key={r.sequence}
-                    value={r.sequence}
-                    disabled={r.gap !== null && r.gap !== "missed_interval"}
-                  >
-                    #{r.sequence} · {plainTime(r.observed_ms).text}
-                  </option>
-                ))}
+                {options}
               </select>
             </label>
             {older && <label>Earlier sequence

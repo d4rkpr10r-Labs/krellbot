@@ -136,8 +136,12 @@ offline mode.
 
 Under **Record watched pairs**, choose **Simulate against recorded depth**
 on a pair. Select a snapshot from its latest five observations or choose
-**Earlier sequence** and enter its number. Check the returned market,
-sequence, observed time and book digest. Enter a
+**Earlier sequence** and enter its number. Snapshot times use your local
+clock and include the year for observations outside the current year.
+A missed interval before a valid snapshot leaves that snapshot selectable.
+Invalid books and failed reads are disabled.
+
+Check the returned market, sequence, observed time and book digest. Enter a
 quantity in base units and optionally a limit price. **Simulate fill**
 walks asks for a buy and bids for a sell. If a buy requests five units
 and only two are available, two fill and three remain unfilled. Review
@@ -224,6 +228,10 @@ delay**, enter 1 to 300,000 milliseconds and simulate. The first result is
 the original fill. The four comparison rows use one level or up to 50,
 immediately and at the first recorded book reaching your delay. Each row
 starts with fresh depth and the same order and optional FIFO settings.
+
+Spot fills and FIFO totals use fixed 72-digit decimal arithmetic. Replaying
+the same recorded inputs and settings preserves the fill, ledger delta and
+comparison hashes even if the caller has different decimal settings.
 
 The actual delay can be longer. A 20-second delay on a 15-second cadence
 can use a book 30 seconds later. A missing, damaged or skipped recording
