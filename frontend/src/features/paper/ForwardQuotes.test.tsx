@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { SpotRecorder } from "./SpotRecorder";
 
@@ -64,4 +64,38 @@ it.each([{market:{...market,pair:"BTC-USD"}},{receipt:"x"},{orders:[null]}])("ne
   fireEvent.click(button("Read quote account"));
   await screen.findByRole("alert");
   expect(screen.queryByText("Check newest book")).toBeNull();
+});
+
+it.each([29999,30000])("labels only a book expired at commit as expired at %i ms",async age=>{
+  const http=await setup();
+  http.mockResolvedValueOnce(Response.json({...row,frozen:true,committed_ms:row.observed_ms+age,
+    orders:[],events:[{side:"buy",order:1,status:"cancelled",reason:"frozen"}]}));
+  fireEvent.click(button("Read quote account"));
+  await screen.findByText(/cancelled .*bids blocked/);
+  expect(Boolean(screen.queryByText(/Book expired/))).toBe(age===30000);
+  expect(Boolean(screen.queryByText(/available cash and entry freeze/))).toBe(age<30000);
+});
+
+it("discards a pending receipt after a market switch",async()=>{
+  const http=vi.fn().mockResolvedValueOnce(Response.json({schema_version:"1",items:[]}));
+  vi.stubGlobal("fetch",http);
+  const {rerender}=render(<SpotRecorder {...market}/>);
+  fireEvent.click(screen.getByText("Record watched pairs"));
+  fireEvent.click(await screen.findByText(/Forward quotes for coinbase ETH-USD/));
+  let finish!: (value:Response)=>void;
+  http.mockReturnValueOnce(new Promise<Response>(resolve=>{finish=resolve;}));
+  fireEvent.click(button("Read quote account"));
+  await screen.findByText(/Checking quote account/);
+  const next={...market,pair:"BTC-USD"};
+  rerender(<SpotRecorder {...next}/>);
+  fireEvent.click(await screen.findByText(/Forward quotes for coinbase BTC-USD/));
+  await act(async()=>finish(Response.json(row)));
+  expect(screen.queryByText("Check newest book")).toBeNull();
+  http.mockResolvedValueOnce(Response.json({...row,market:next,receipt:"b".repeat(64)}));
+  fireEvent.click(button("Read quote account"));
+  await screen.findByText(/Order 1/);
+  http.mockResolvedValueOnce(Response.json({...row,market:next,receipt:"c".repeat(64)}));
+  fireEvent.click(button("Check newest book"));
+  expect(JSON.parse(http.mock.calls.at(-1)![1].body)).toEqual({...next,action:"advance",receipt:"b".repeat(64)});
+  await screen.findByText(/Order 1/);
 });
