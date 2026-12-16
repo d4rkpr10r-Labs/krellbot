@@ -23,3 +23,13 @@ empty. Keep the scorer, consent process, timers and counterbalancing
 unchanged. Replace the candidates with independently verified native
 cases before freezing the study if the matching products require other
 inputs. After a protocol change, version the protocol and restart the study.
+
+## Verify the package boundary after transfer
+
+An unchanged digest does not establish that the answer key is private.
+Reject a POSIX root that allows group or other access. Read the expected
+directories directly and reject additional folders, including empty ones.
+The previous recursive glob could omit inaccessible directories. Leave
+unknown material and permissions untouched. Windows ACLs and the actual
+participant display still need operator inspection. Returning to a
+file-only comparison would lose these checks.

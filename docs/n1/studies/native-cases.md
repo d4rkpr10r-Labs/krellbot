@@ -13,7 +13,10 @@ PYTHONPATH=src python -m scripts.study_cases verify "$cases"
 
 Preparation refuses an existing directory. Verification runs all six
 simulations again and checks every file byte against the package. It
-refuses changed, missing, extra or linked files. Keep the original
+refuses changed, missing, extra or linked files and unexpected directories.
+On POSIX the package root must deny all group and other access, including
+after transfer. On Windows use a private account and check the folder ACL
+before use. Verification cannot certify Windows permissions. Keep the original
 directory intact. If a command fails, check the checkout, environment
 and destination. Rebuild into a new directory.
 

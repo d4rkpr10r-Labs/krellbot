@@ -7,6 +7,7 @@ import csv
 import hashlib
 import io
 import json
+import os
 from datetime import datetime, timezone
 from decimal import Context, Decimal, localcontext
 from pathlib import Path
@@ -221,12 +222,21 @@ def main(argv=None):
                 with dest.open("xb") as stream:
                     stream.write(data)
         else:
+            # The two prompts are public to the participant, the sibling key is not.
+            if os.name == "posix" and root.stat().st_mode & 0o077:
+                raise ValueError
+            folders = {root / folder for name in package for folder in Path(name).parents}
             actual = set()
-            for path in root.rglob("*"):
-                if path.is_symlink() or not (path.is_dir() or path.is_file()):
+            for folder in sorted(folders):
+                if folder.is_symlink() or not folder.is_dir():
                     raise ValueError
-                if path.is_file():
-                    if path.stat().st_nlink != 1:
+                # Unlike rglob, iterdir raises if an expected directory cannot be read.
+                for path in folder.iterdir():
+                    if path.is_symlink():
+                        raise ValueError
+                    if path in folders:
+                        continue
+                    if not path.is_file() or path.stat().st_nlink != 1:
                         raise ValueError
                     actual.add(path.relative_to(root).as_posix())
             if actual != set(package) or any(
