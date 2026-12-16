@@ -10,6 +10,7 @@ const labels = {
 type Settings = Record<keyof typeof labels, string>;
 type Row = {
   market: Market; receipt: string; status: "active" | "closing" | "closed";
+  committed_ms?: number; frozen?: boolean;
   sequence: number; observed_ms: number; fee_bps: number; bid: string;
   settings: Omit<Settings, "lifetime" | "reprice_bps"> & { lifetime: number; reprice_bps: number };
   cash: string; inventory: string; reserved_cash: string; reserved_units: string;
@@ -84,7 +85,8 @@ export function ForwardQuotes({venue, pair}: Market) {
   return <details className="kbot-maker">
     <summary>Forward quotes for {venue} {pair}</summary>
     <p>One continuing paper account for this pair. Watch it and record due books before each check.
-      Only a newer snapshot under 30 seconds old can advance. Skips cancel old quotes.
+      New bids require a newer snapshot under 30 seconds old through the end of the check.
+      If it expires during the check, sales can still reduce inventory. Skips cancel old quotes.
       Fills need visible depth across the limit. Queue priority is unknown.</p>
     <button type="button" className={button} disabled={busy} onClick={() => command("read")}>Read quote account</button>
     {busy && <p role="status">Checking quote account…</p>}
@@ -106,8 +108,14 @@ export function ForwardQuotes({venue, pair}: Market) {
         · Reprice movement {row.settings.reprice_bps} bps</p>
       <ul>{row.orders.map(o => <li key={o.number}>Order {o.number} · {o.side} {o.left} at {o.price}</li>)}</ul>
       <h5>Last check</h5>
+      {row.status === "active" && row.frozen === true && <p>
+        {typeof row.committed_ms === "number" && integer(row.committed_ms) &&
+          row.committed_ms - row.observed_ms >= 30000
+          ? "Book expired before the check finished. Record a fresh book before bidding."
+          : "Bids blocked. Check the recording time, available cash and entry freeze."}
+      </p>}
       {row.events.length + row.fills.length === 0 && <p>No order changes or fills.</p>}
-      <ul>{row.events.map((e,i) => <li key={i}>#{e.order} · {e.side} · {e.status} · {e.reason.replaceAll("_"," ")}</li>)}</ul>
+      <ul>{row.events.map((e,i) => <li key={i}>#{e.order} · {e.side} · {e.status} · {e.reason === "frozen" ? "bids blocked" : e.reason.replaceAll("_"," ")}</li>)}</ul>
       <ul>{row.fills.map((f,i) => <li key={i}>{f.side} {f.quantity} at {f.price} · Fee {f.fee}</li>)}</ul>
       {row.status === "closing" && <p>Keep checking until all inventory sells into observed bids.</p>}
       {row.status !== "closed" &&
