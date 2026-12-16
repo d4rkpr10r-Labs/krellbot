@@ -168,6 +168,8 @@ qualified; `levels` does not invent resting ladder orders on the venue.
 
 ### Rebalance (`kind: "rebalance"`)
 
+For target-weight orders on one wallet, see [Basket replay](basket-replay.md).
+
 Requires:
 
 - `mode.targets`: 1–8 `{ "symbol": "...", "weight_pct": N }` rows

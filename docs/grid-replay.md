@@ -54,3 +54,17 @@ Inspect `levels` for inventory, remaining orders and realized P&L after fees.
 Unrealized P&L marks units at the last close before exit costs. Each
 `fills` row names the zero-based bar, one-based level and remaining cash.
 `sha256` separates the plan, recording, ordered decisions and cash ledger.
+
+## Replay in the workstation
+
+In **Strategies**, open the 1.1 grid in **Technical JSON**, save and validate
+it. In **Grid replay**, choose a local JSON recording or paste it, then select
+**Replay grid**. The first result shows cash and per-level inventory. Use the
+fill pages to inspect limits, stops and fees. Expand **SHA-256 digests** to
+check which pack and recording produced the result. Download the result to
+keep a copy before editing. Changing the pack or recording clears the result.
+
+The workstation uses the exact saved revision. Unsaved edits, a changed
+revision on disk or a draft import require validation before replay. Use
+the CLI for inputs over 1 MiB or more than 50,000 frames times levels.
+The simulation never arms a run or writes to the paper wallet.

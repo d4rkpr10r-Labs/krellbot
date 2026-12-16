@@ -36,6 +36,8 @@ sell 30% at a 5% gain and 70% at a 10% gain. The trailing stop distance is
 
 - `entries` is required. Each list contains 1–50 rows whose integer
   `weight_bps` total exactly 10,000. Rows keep their order.
+- For [basket replay](basket-replay.md), add `execution.basket` to a
+  rebalance pack and choose the market that drives its signals.
 - For [grid replay](grid-replay.md), pair two or more GTC limit entries with
   `grid.sell_limits` and choose `grid_cross` or `depth_constrained`. A grid
   cannot combine with a schedule or independent profit and trailing rules.
