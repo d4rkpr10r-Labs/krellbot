@@ -1,6 +1,6 @@
 # Rebase impact by owner decision
 
-Snapshot of 260 open PRs. The SHA-256 of the numbers, heads and bases is `506955e0c24c8ca1b7a9ffac07671714656363b005d51f6d77ca1fb8b7cfb6f0`.
+Historical dependency snapshot of 260 open PRs. The decision references below were refreshed separately on 2026-12-16. The SHA-256 of the numbers, heads and bases is `506955e0c24c8ca1b7a9ffac07671714656363b005d51f6d77ca1fb8b7cfb6f0`.
 
 Each list excludes the edited PR itself. It follows current PR bases, earlier revisions and secondary Git
 parents. #933 includes copies of its exact regression on independent stacks. Use batch order for landing. Combine lists for simultaneous edits and recheck each
@@ -111,7 +111,7 @@ Current head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`.
 
 ## 1000
 
-[12 · #1000](https://github.com/d4rkpr10r-Labs/krellbot/pull/1000) · D-06 private book trial B, offline until designation chosen by Joe's delegate, awaiting Joe's confirmation on head `6719a5cf2cfb5cfc47ebd19a5254c2327442c0a7`.
+[12 · #1000](https://github.com/d4rkpr10r-Labs/krellbot/pull/1000) · D-06 private book trial B, offline until designation chosen by Joe's delegate, awaiting Joe's confirmation on head `aeca050a9f47ff740da4d92780578ad91d53834d`.
 
 20 downstream PRs.
 
@@ -131,7 +131,7 @@ Current head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`.
 
 ## 1015
 
-[14 · #1015](https://github.com/d4rkpr10r-Labs/krellbot/pull/1015) · D-10 private book trial B, offline until designation chosen by Joe's delegate, awaiting Joe's confirmation on head `a2d856b44002d6dc3d66e42dc20160dd2bafe24c`.
+[14 · #1015](https://github.com/d4rkpr10r-Labs/krellbot/pull/1015) · D-10 private book trial B, offline until designation chosen by Joe's delegate, awaiting Joe's confirmation on head `ccd9bce9a68f9b63fa625b8471820423243e5d5a`.
 
 16 downstream PRs.
 
