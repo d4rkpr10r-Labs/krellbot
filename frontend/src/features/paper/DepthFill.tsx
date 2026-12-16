@@ -1,8 +1,18 @@
 import { useEffect, useRef, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
+import type { FillLeg } from "../research/client";
 
+type Reference = {
+  job_id: string;
+  bar_ts: number;
+  study_sha256: string;
+  receipt_sha256: string;
+  run_id: string;
+  original: FillLeg;
+};
 type Item = {
+  research?: Reference & {fee_bps:number; book_sha256:string; base:string; quote:string};
   venue: string;
   pair: string;
   recent: { sequence: number; observed_ms: number; gap: string | null }[];
@@ -30,6 +40,8 @@ type Study = {
   variants: Variant[];
 };
 type Result = {
+  gap: string | null;
+  research?: Reference;
   sensitivity?: Study;
   venue: string;
   pair: string;
@@ -58,6 +70,17 @@ type Result = {
   receipt_sha256: string;
   book_sha256: string;
 };
+
+function sameSelection(expected: Item["research"], row: Result) {
+  const ref = row.research;
+  if (!expected) return ref === undefined;
+  return row.gap === null && ref?.job_id === expected.job_id && ref.bar_ts === expected.bar_ts &&
+    ref.study_sha256 === expected.study_sha256 && ref.run_id === expected.run_id &&
+    ref.receipt_sha256 === expected.receipt_sha256 && row.book_sha256 === expected.book_sha256 &&
+    row.fee_bps === expected.fee_bps && ref.original?.is_stop === false &&
+    ref.original.side === expected.original.side && ref.original.qty === expected.original.qty &&
+    ref.original.price === expected.original.price && ref.original.fee === expected.original.fee;
+}
 
 function boundStudy(row: Result, delay: number) {
   const study = row.sensitivity;
@@ -156,16 +179,21 @@ export function DepthFill({ item }: { item: Item }) {
   const [open, setOpen] = useState(false);
   return (
     <details onToggle={(e) => setOpen(e.currentTarget.open)}>
-      <summary>Simulate against recorded depth</summary>
+      <summary>{item.research ? "Stress this opening fill" : "Simulate against recorded depth"}</summary>
       {open && <Simulation item={item} />}
     </details>
   );
 }
 
 function Simulation({ item }: { item: Item }) {
-  const [sequence, setSequence] = useState("");
-  const [side, setSide] = useState("buy");
-  const [quantity, setQuantity] = useState("");
+  const ref = item.research;
+  const first = item.recent[0];
+  const [sequence, setSequence] = useState(ref ? String(first.sequence) : "");
+  const [earlier, setEarlier] = useState("");
+  const older = sequence === "older";
+  const selected = Number(older ? earlier : sequence);
+  const [side, setSide] = useState<string>(ref?.original.side ?? "buy");
+  const [quantity, setQuantity] = useState(ref?.original.qty ?? "");
   const [limit, setLimit] = useState("");
   const [compare, setCompare] = useState(false);
   const [delay, setDelay] = useState("15000");
@@ -190,7 +218,8 @@ function Simulation({ item }: { item: Item }) {
     const payload = {
       venue: item.venue,
       pair: item.pair,
-      sequence: Number(sequence),
+      sequence: selected,
+      ...(ref ? {research:{job_id:ref.job_id, bar_ts:ref.bar_ts, study_sha256:ref.study_sha256}} : {}),
       side,
       quantity,
       limit: limit || null,
@@ -214,7 +243,9 @@ function Simulation({ item }: { item: Item }) {
         row.venue !== item.venue ||
         row.pair !== item.pair ||
         row.sequence !== payload.sequence ||
-        row.observed_ms !== item.recent.find((r) => r.sequence === row.sequence)?.observed_ms ||
+        (older ? !Number.isSafeInteger(row.observed_ms) || row.observed_ms < 0 || row.observed_ms >= first.observed_ms
+          : row.observed_ms !== item.recent.find((r) => r.sequence === row.sequence)?.observed_ms) ||
+        !sameSelection(ref, row) ||
         row.side !== side ||
         (share
           ? row.queue?.model !== "fifo_takers_v1" ||
@@ -255,36 +286,50 @@ function Simulation({ item }: { item: Item }) {
       </p>
       <fieldset disabled={busy} onChange={clear}>
         <legend>Historical order</legend>
-        <label>
-          Book sequence
-          <select value={sequence} onChange={(e) => setSequence(e.target.value)}>
-            <option value="">Choose a snapshot</option>
-            {item.recent.map((r) => (
-              <option
-                key={r.sequence}
-                value={r.sequence}
-                disabled={r.gap !== null && r.gap !== "missed_interval"}
-              >
-                #{r.sequence} · {plainTime(r.observed_ms).text}
-              </option>
-            ))}
-          </select>
-        </label>
-        <label>
-          Side
-          <select value={side} onChange={(e) => setSide(e.target.value)}>
-            <option value="buy">Buy</option>
-            <option value="sell">Sell</option>
-          </select>
-        </label>
-        <label>
-          Base quantity
-          <input inputMode="decimal" value={quantity} onChange={(e) => setQuantity(e.target.value)} />
-        </label>
-        <label>
-          Limit price (optional)
-          <input inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} />
-        </label>
+        {ref ? (
+          <>
+            <p>Original fill · {side} {quantity} {ref.base} at {ref.original.price} {ref.quote} · Fee {ref.original.fee} {ref.quote}.</p>
+            <p>Bar open {plainTime(ref.bar_ts).text} ({ref.bar_ts} ms) · {item.venue} {item.pair} · Book {sequence} observed at {first.observed_ms} ms.
+              Delay begins at the open. Each order uses {ref.fee_bps} bps.</p>
+          </>
+        ) : (
+          <>
+            <label>
+              Book sequence
+              <select value={sequence} onChange={(e) => setSequence(e.target.value)}>
+                <option value="">Choose a snapshot</option>
+                {first?.sequence > 1 && <option value="older">Earlier sequence…</option>}
+                {item.recent.map((r) => (
+                  <option
+                    key={r.sequence}
+                    value={r.sequence}
+                    disabled={r.gap !== null && r.gap !== "missed_interval"}
+                  >
+                    #{r.sequence} · {plainTime(r.observed_ms).text}
+                  </option>
+                ))}
+              </select>
+            </label>
+            {older && <label>Earlier sequence
+              <input type="number" min={1} max={first.sequence-1} value={earlier} onChange={e=>setEarlier(e.target.value)} />
+            </label>}
+            <label>
+              Side
+              <select value={side} onChange={(e) => setSide(e.target.value)}>
+                <option value="buy">Buy</option>
+                <option value="sell">Sell</option>
+              </select>
+            </label>
+            <label>
+              Base quantity
+              <input inputMode="decimal" value={quantity} onChange={(e) => setQuantity(e.target.value)} />
+            </label>
+            <label>
+              Limit price (optional)
+              <input inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} />
+            </label>
+          </>
+        )}
         <label>
           <input type="checkbox" checked={share} onChange={(e) => setShare(e.target.checked)} />
           Share depth in arrival order
@@ -338,6 +383,7 @@ function Simulation({ item }: { item: Item }) {
           className="kbot-paper-runs__action"
           disabled={
             !sequence ||
+            (older && (!Number.isSafeInteger(selected) || selected < 1 || selected >= first.sequence)) ||
             !quantity ||
             (share && (!ahead || !repeats)) ||
             (compare && (!Number.isInteger(Number(delay)) || Number(delay) < 1 || Number(delay) > 300000))
@@ -347,9 +393,12 @@ function Simulation({ item }: { item: Item }) {
           Simulate fill
         </button>
       </fieldset>
-      {error && <p role="alert">Fill unavailable. Check the prices and quantity or refresh the recording.</p>}
+      {error && <p role="alert">{ref
+        ? "Fill unavailable. Check recorded depth again. The selected run or book may have changed."
+        : "Fill unavailable. Check the book sequence, prices and quantity or refresh the recording."}</p>}
       {result && (
         <div role="status">
+          <p>{result.venue} {result.pair} · Book {result.sequence} · {plainTime(result.observed_ms).text} ({result.observed_ms} ms)</p>
           <p>
             Filled {result.filled} of {result.requested} · {result.remaining} unfilled
           </p>

@@ -91,6 +91,23 @@ class ObservationStore:
                 return None
             return {**row, "sample": json.loads(row["sample"]) if row["sample"] is not None else None}
 
+    def from_sequence(self, provider, market_id, sequence, *, limit):
+        """Read a bounded forward window, including gaps, anchored at an explicit local sequence."""
+        if (
+            type(sequence) is not int
+            or not 1 <= sequence <= 2**53 - 1
+            or type(limit) is not int
+            or not 1 <= limit <= 64
+        ):
+            raise ValueError("Invalid archive window.")
+        with closing(self._connect(read_only=True)) as conn:
+            rows = conn.execute(
+                """SELECT * FROM observation_v1 WHERE provider=? AND market_id=? AND sequence>=?
+                   ORDER BY sequence LIMIT ?""",
+                (provider, market_id, sequence, limit),
+            )
+            return [{**row, "sample": json.loads(row["sample"]) if row["sample"] is not None else None} for row in rows]
+
     def heads(self, keys):
         with closing(self._connect()) as conn:
             return {key: dict(row) for key in keys if (row := self._last(conn, *key))}

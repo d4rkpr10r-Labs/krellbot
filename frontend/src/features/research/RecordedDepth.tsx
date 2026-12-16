@@ -1,7 +1,9 @@
 import { useEffect, useRef, useState } from "react";
+import { DepthFill } from "../paper/DepthFill";
 import type { FillLeg } from "./client";
 
 type Evidence = {
+  job_id?: string;
   run_id: string;
   receipt_sha256: string;
   original: FillLeg;
@@ -53,7 +55,7 @@ export function RecordedDepth({jobId, stamp, leg}: {jobId:string; stamp:number; 
       const s: Study = await response.json();
       const sha = (v: string) => /^[a-f0-9]{64}$/.test(v);
       const amount = (value: string) => typeof value === "string" && /^\d+(?:\.\d+)?$/.test(value);
-      if (!["kraken","coinbase"].includes(s.venue) || !s.pair || !s.base || !s.quote ||
+      if ((s.job_id !== undefined && s.job_id !== jobId) || !["kraken","coinbase"].includes(s.venue) || !s.pair || !s.base || !s.quote ||
           !Number.isSafeInteger(s.other_legs) || s.other_legs < 0 || !sha(s.run_id) || !sha(s.receipt_sha256) || s.bar_ts !== stamp ||
           s.original.side !== leg.side || s.original.qty !== leg.qty || s.original.price !== leg.price ||
           s.original.fee !== leg.fee || s.original.is_stop !== leg.is_stop ||
@@ -93,5 +95,15 @@ export function RecordedDepth({jobId, stamp, leg}: {jobId:string; stamp:number; 
         {result.other_legs > 0 && <p>The same-bar stop is excluded. {reasons.stop_timing}</p>}
       </>}
     </div>
+    {result && typeof result === "object" && result.status !== "unknown" && result.job_id === jobId &&
+      <DepthFill key={result.study_sha256} item={{
+        venue:result.venue, pair:result.pair,
+        recent:[{sequence:result.sequence, observed_ms:stamp-result.age_ms, gap:null}],
+        research:{
+          job_id:jobId, bar_ts:stamp, original:leg, fee_bps:result.fee_bps,
+          base:result.base, quote:result.quote, book_sha256:result.book_sha256,
+          study_sha256:result.study_sha256, receipt_sha256:result.receipt_sha256, run_id:result.run_id,
+        },
+      }} />}
   </section>;
 }

@@ -135,7 +135,9 @@ offline mode.
 ### Simulate against recorded depth
 
 Under **Record watched pairs**, choose **Simulate against recorded depth**
-on a pair. Select a snapshot from its latest five observations. Enter a
+on a pair. Select a snapshot from its latest five observations or choose
+**Earlier sequence** and enter its number. Check the returned market,
+sequence, observed time and book digest. Enter a
 quantity in base units and optionally a limit price. **Simulate fill**
 walks asks for a buy and bids for a sell. If a buy requests five units
 and only two are available, two fill and three remain unfilled. Review
@@ -173,6 +175,15 @@ unknown trigger time or missing evidence leaves the result unknown.
 A stop later on the same bar is excluded. The displayed prices replace
 the backtest's assumed slippage and retain its fee rate. No order is sent
 and the backtest, balances and later decisions stay unchanged.
+
+Choose **Stress this opening fill** to compare different depths and
+arrival delays or model competing orders on that exact snapshot. Review
+the original fill price, size, time and fee. They come from the backtest.
+An order keeps that size and fee rate while the book supplies simulated
+prices. Delays start at the bar open. A missing observation or a gap
+leaves delayed outcomes unknown. Changed source evidence requires a new
+depth check. You can still study an old recording after stopping its
+watch. The simulation never rewrites the rest of the run.
 
 ### Workstation model receipts
 
@@ -217,7 +228,8 @@ starts with fresh depth and the same order and optional FIFO settings.
 The actual delay can be longer. A 20-second delay on a 15-second cadence
 can use a book 30 seconds later. A missing, damaged or skipped recording
 leaves the affected comparison unknown. No order is sent and balances
-stay unchanged. The study uses at most 64 recent observations.
+stay unchanged. The study reads up to 64 observations from your selected
+sequence forward.
 
 API clients may add `"sensitivity":{"model":"recorded_latency_v1","delay_ms":20000}`
 to a depth-fill request. [ADR 0714](adr/0714-depth-delay-sensitivity.md)
