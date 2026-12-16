@@ -72,3 +72,7 @@ Both interrupted jobs reached the 35-minute limit in Test. Neither printed a fai
 | #1132 `5f82e37ef935e207b3dad3db37427dab27a52962` | [Windows 3.13](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49890474788/job/153749803831), 9,269 passed, last line at 89% | [30m51s pytest](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49434148584/job/152166659969) | 285 → 326, 738 → 911, 1125 → 1394, 1657 → 2059 |
 
 Times start at the first passing line. Match the test names at quarter points of the interrupted passing lines to the earlier log, ending at the last pass. The two new tests together accounted for under 0.4 seconds between consecutive passing lines on each runner. These are approximate log intervals, not isolated test timings. Delay grew across the suite. The data does not establish why. Neither interrupted revision is verified.
+
+## Replay arithmetic
+
+[#1137 Windows 3.10](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49899352719/job/153781617261) on `810ec387d5f959be6244ad2d56ac4d629c5d7cbf` exceeded 35 minutes. All three altered-prototype cases passed at 81%. The last passing line was in test_tick_candles.py at 95%. The interrupted summary recorded 9,818 passes and 50 skips. The [separate 12-case local basket preflight](https://github.com/d4rkpr10r-Labs/krellbot/pull/1137#issuecomment-7786006980) passed under the same altered defaults. Full Windows evidence remains incomplete.
