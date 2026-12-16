@@ -257,6 +257,12 @@ class PolymarketPublic:
     def get_recording_book(self, market_id: str) -> tuple[dict, dict]:
         """Retain the exact identity used to check each native CLOB response."""
         market = _identity(self._row(market_id))
+        return self.get_identified_book(market_id, market), market
+
+    def get_identified_book(self, market_id: str, market: dict) -> dict:
+        """Read book endpoints only for a previously identified binary contract."""
+        if not valid_recorded_identity(market, market_id):
+            raise PolymarketDataError("Polymarket: invalid book identity")
         result = {"provider": POLYMARKET, "market_id": market_id}
         stamps = []
         for leg in ("yes", "no"):
@@ -275,7 +281,7 @@ class PolymarketPublic:
             result[f"{leg}_bids"] = _levels(book.get("bids"), bids=True)
             result[f"{leg}_asks"] = _levels(book.get("asks"), bids=False)
         result["observed_at_ms"] = min(stamps)
-        return result, market
+        return result
 
     def _winner(self, market: dict) -> str:
         """An explicit, single winning token from a closed, identity-matched CLOB market."""
