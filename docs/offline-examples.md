@@ -66,3 +66,28 @@ pUSD on Polymarket. Settlement is still unknown.
 Choose **Restart the example** and repeat the two steps to see the same
 result. Changes in depth, price or fees can give different results on
 other recordings.
+
+## Review the example before starting your own run
+
+On a spot starter card, **Explore a pinned run** keeps the example on
+Kraken SUI/USD. Changing **Example allocation** affects only that example.
+After choosing a strategy, check **Before this paper run** and the costs
+above **Start paper run**. They describe the selected market and saved
+strategy. For example, choosing Coinbase BTC/USD does not change the
+Kraken example or copy its trial allocation into your account.
+
+In **Markets**, open an eligible event contract and choose **Paper trade
+this market**. Expand **Try the pinned Kalshi example** or **Try the
+pinned Polymarket example** above the setup fields. This is a separate
+synthetic market with its own 90% YES forecast. Neither replay step starts
+a run or supplies your estimate. At the example price, five YES contracts
+cost 2.50 plus fees. Settlement at zero would lose 2.5875 USD on Kalshi
+or 2.5625 pUSD on Polymarket.
+
+Close the example and review your own forecast or pack. Check the contract,
+minimum edge, size, limits and blocking conditions before choosing Start.
+Obtaining a current public book is separate from the offline replay.
+After **Check market now**, a complete fill shows the estimated advantage
+after fees at decision time and which side a later book could fill. A
+missing or inconsistent receipt leaves that explanation unknown. Open
+**Paper order receipts** for the actual simulated amounts.
