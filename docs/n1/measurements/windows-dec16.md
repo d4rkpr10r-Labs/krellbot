@@ -52,5 +52,6 @@ Keep each cancellation associated with its original head.
   [Windows 3.10](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49796749407/job/153418106944).
   The last pass was the previous-rewrites-the-policy rollback case in
   `test_upgrade_keeps_home_and_armed_runs.py`. The runner cancelled after
-  35 minutes. No pytest failure appeared before cancellation. Hold this
-  head. No rerun or timeout edit.
+  35 minutes. No pytest failure appeared before cancellation. No rerun
+  or timeout edit. [New CI](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49807936006) covers the separate
+  interrupted-clock fix on `d6809315cea29cec980c33810dd8986e66f48b2b`.
