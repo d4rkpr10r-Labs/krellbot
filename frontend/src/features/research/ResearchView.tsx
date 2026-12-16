@@ -2973,7 +2973,9 @@ function SelectedBarDetail({
                 : "Fills unavailable for this run."}
           </p>
         ) : legs.length === 0 ? (
-          <p className="kbot-research__bar-note">No fill on this bar.</p>
+          <p className="kbot-research__bar-note">
+            Saved rows only — No fill on this bar. An incomplete archive can omit fills.
+          </p>
         ) : (
           <ul className="kbot-research__bar-fill-list">
             {legs.map((leg, index) => (

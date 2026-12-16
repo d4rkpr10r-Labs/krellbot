@@ -321,6 +321,16 @@ describe("selected research bar names its decision and fill", () => {
 });
 
 describe("selected research bar separates a scheduled order from a recorded fill", () => {
+  it("limits a missing fill to the saved rows when later fills are present", async () => {
+    const fills = { "7000": FILLS.fills["7000"] };
+    const detail = await decisionFor(makeClient({ getFills: vi.fn().mockResolvedValue({ fills }) }), 3000);
+    expect(await within(detail).findByText("No buy fill recorded.")).toBeDefined();
+    expect(text(detail, "research-bar-fills")).toContain(
+      "Saved rows only — No fill on this bar. An incomplete archive can omit fills.",
+    );
+    expect(text(detail, "research-bar-decision")).toBe("Decision: enter");
+  });
+
   it("keeps the entry decision when a tiny budget resulted in no buy", async () => {
     // First signal and next open in test_backtest_trade_excursions, starting cash 0.0000001.
     // The engine rounds the quantity to zero and returns an empty fills map.

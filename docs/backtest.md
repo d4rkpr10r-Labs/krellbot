@@ -40,7 +40,9 @@ only when that bar records a matching positive quantity. A protective
 stop can sell before a scheduled exit. A tiny balance can leave a buy
 with no fill. An unavailable file, unreadable amounts, contradictory
 legs or ambiguous timestamps leave the outcome unknown. The fill list
-for the selected bar stays separate from this next-bar check.
+for the selected bar stays separate from this next-bar check. Both
+describe only the saved rows. An incomplete archive can omit fills,
+so a missing row cannot prove that the simulator executed nothing.
 
 Compare the candle open with each execution price independently. No price
 is inferred from another. An unreadable value or ambiguous unit stays
