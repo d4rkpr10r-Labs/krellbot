@@ -29,7 +29,7 @@ the explanation still matches before accepting the update.
 
 ## Try the three starter strategies
 
-In the first-run wizard or the Workspace starter chooser, expand
+In the first-run wizard, Workspace starter chooser or Strategies under Free Starter Examples, expand
 **Explore a pinned run** on any starter. All three use the same 49
 synthetic hourly Kraken SUI/USD candles even if you plan to run on a
 different market. Each example shows a buy signal, the next open fill,
@@ -48,6 +48,14 @@ synthetic bars that include a high-volume rise and reversal. Run
 nine results and check catalogue coverage. Use
 `python -m tests.test_pinned_starter_runs` for a deliberate refresh
 and review each changed receipt.
+
+## Check a running strategy before pausing buys
+
+After starting your own paper run, open **Run**. A list can show **On**
+while the workstation is still confirming the selected market. **Pause new
+buys** stays disabled until a status reply confirms this paper run can
+take the action. If the status check fails, check the run again before
+acting. Viewing a pinned example cannot pause a strategy.
 
 ## Replay a waiting decision on Kalshi or Polymarket
 

@@ -212,7 +212,7 @@ export function useGuidedPauses(): GuidedPauses {
 }
 
 /** A status read for this market that answered, and its number. */
-type StatusReadAnswer = { read: number; entriesPaused: boolean };
+type StatusReadAnswer = { read: number; entriesPaused: boolean; client: WatchClient };
 
 /** A status read that says nothing about this market's new buys: it failed, or didn't name this run. */
 type StatusReadMiss = { read: number; reason: string };
@@ -462,15 +462,18 @@ export function WatchRunFacts({
         (next) => {
           if (cancelled) return;
           setStatus({ status: "ready", value: next });
-          if (forMarket(next, select)) {
-            setLastStatusRead({ read, entriesPaused: next.entries_paused === true });
+          const matches = forMarket(next, select);
+          if (matches && next.mode === "paper" && typeof next.entries_paused === "boolean") {
+            setLastStatusRead({ read, entriesPaused: next.entries_paused, client });
           } else {
             setLastStatusMiss({
               read,
               reason:
                 next.armed !== true
                   ? `the status read says no run is armed on ${select.venue} ${select.pair}`
-                  : `the status read didn't name ${select.venue} ${select.pair}`,
+                  : matches
+                    ? "the status read didn't confirm the paper run's entry setting"
+                    : `the status read didn't name ${select.venue} ${select.pair}`,
             });
           }
           if (next.armed !== true) {
@@ -568,7 +571,12 @@ export function WatchRunFacts({
   const packId = statusValue?.pack_id ?? row?.pack_id ?? null;
   const strategyLabel = engineStrategyLabel(strategies, packId, select) ?? label;
   const fleetPaused = status.status === "loading" && !showFleetFallback ? null : row?.entries_paused ?? null;
-  const paused = statusValue !== null ? statusValue.entries_paused === true : fleetPaused;
+  const paused = statusValue === null ? fleetPaused :
+    typeof statusValue.entries_paused === "boolean" ? statusValue.entries_paused : null;
+  // The same client's confirmed setting stands during a background refresh.
+  // A failed reply, incomplete status or client change cannot authorize a pause.
+  const confirmed = statusValue?.mode === "paper" && statusValue.entries_paused === false &&
+    lastStatusRead?.client === client ? lastStatusRead : null;
   // Advanced offers its controls only for a paper run; the status read
   // decides, and the runs row stands in until it answers.
   const paperRun = (statusValue?.mode ?? row?.mode) === "paper";
@@ -698,7 +706,7 @@ export function WatchRunFacts({
           market={market}
           outcome={pauseOutcome}
           pauses={pauses}
-          lastStatusRead={lastStatusRead}
+          lastStatusRead={confirmed}
           onConfirmed={() => {
             onStatusMutatedRef.current?.();
           }}
