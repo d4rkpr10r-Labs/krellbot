@@ -43,6 +43,7 @@ export function ModePackPicker({
   const [rows, setRows] = useState<ModePackRow[] | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(true);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     let cancelled = false;
@@ -67,29 +68,32 @@ export function ModePackPicker({
     return () => {
       cancelled = true;
     };
-  }, [loadModes]);
+  }, [loadModes, retry]);
 
   return (
     <div className="kbot-mode-pack-picker" data-testid="studio-mode-pack-picker">
-      <p className="kbot-mode-pack-picker__eyebrow">Built-in modes</p>
-      <p className="kbot-mode-pack-picker__hint">
-        Open DCA, grid, or rebalance as a readable graph. Save execution still
-        validates. Not live market performance.
-      </p>
+      <div>
+        <h2 className="kbot-mode-pack-picker__eyebrow">Built-in modes</h2>
+        <p className="kbot-mode-pack-picker__hint">
+          Choose a mode to create a local draft and inspect its rules.
+        </p>
+      </div>
       {busy ? (
-        <p data-testid="studio-mode-pack-loading">Loading modes…</p>
+        <p role="status" data-testid="studio-mode-pack-loading">Loading modes…</p>
       ) : null}
       {error ? (
-        <p
+        <div
           className="kbot-shell__error"
           role="alert"
           data-testid="studio-mode-pack-error"
         >
-          {error}
-        </p>
+          <p>Couldn’t read the built-in modes.</p>
+          <button type="button" onClick={() => setRetry((count) => count + 1)}>Try again</button>
+          <details><summary>Details</summary>{error}</details>
+        </div>
       ) : null}
       {rows && rows.length === 0 ? (
-        <p data-testid="studio-mode-pack-empty">No built-in mode packs shipped.</p>
+        <p data-testid="studio-mode-pack-empty">No modes available. Open a saved draft in Strategies to inspect its graph.</p>
       ) : null}
       {rows && rows.length > 0 ? (
         <ul className="kbot-mode-pack-picker__list">
@@ -110,13 +114,11 @@ export function ModePackPicker({
         </ul>
       ) : null}
       {rows ? (
-        <div
+        <details
           className="kbot-mode-pack-picker__struggles"
           data-testid="studio-struggle-copy"
         >
-          <p className="kbot-mode-pack-picker__eyebrow">
-            When each tends to struggle
-          </p>
+          <summary>When each strategy tends to struggle</summary>
           <p className="kbot-mode-pack-picker__hint">
             Market conditions that work against each rule set. Not a forecast
             or a performance claim.
@@ -137,7 +139,7 @@ export function ModePackPicker({
               </div>
             ))}
           </dl>
-        </div>
+        </details>
       ) : null}
     </div>
   );

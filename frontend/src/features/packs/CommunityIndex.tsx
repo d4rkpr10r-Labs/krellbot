@@ -174,15 +174,18 @@ export function CommunityIndex({
         {meta.honesty} Review the rules and validate the pack before starting a paper run.
       </p>
       {document !== null ? (
-        <p className="kbot-community-index__meta" data-testid="community-index-meta">
-          {document.index_url ? `index ${document.index_url}` : "index unavailable"}
-          {document.fetched_at ? ` · fetched ${document.fetched_at}` : ""}
-        </p>
+        <details>
+          <summary>Source and last update</summary>
+          <p className="kbot-community-index__meta" data-testid="community-index-meta">
+            {document.index_url ? `index ${document.index_url}` : "index unavailable"}
+            {document.fetched_at ? ` · fetched ${document.fetched_at}` : ""}
+          </p>
+        </details>
       ) : null}
 
       <div className="kbot-community-index__body">
         {document === null && error === null ? (
-          <p className="kbot-community-index__loading" data-testid="community-index-loading">
+          <p className="kbot-community-index__loading" role="status" data-testid="community-index-loading">
             Loading community index…
           </p>
         ) : document === null ? (
