@@ -111,9 +111,16 @@ def _paper_command_transaction(home: Path, *, timeout: float = 5.0) -> Iterator[
     Keep the lock file's identity stable across handoffs. Kernel locks release
     on process exit, and the deadline bounds waiting on another command.
     """
+    with home_file_lock(home, ".paper-command.lock", timeout=timeout) as acquired:
+        yield acquired
+
+
+@contextmanager
+def home_file_lock(home: Path, filename: str, *, timeout: float = 5.0) -> Iterator[bool]:
+    """Take a bounded cross-process lock using a stable, application-owned filename."""
     home = Path(home)
     home.mkdir(parents=True, exist_ok=True)
-    fd = os.open(home / ".paper-command.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(home / filename, os.O_RDWR | os.O_CREAT, 0o600)
     acquired = False
     try:
         if os.name == "nt":
