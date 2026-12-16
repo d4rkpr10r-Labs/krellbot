@@ -81,6 +81,14 @@ _journal(home, *_flat_until_entry(arm, intent_refused="daily_loss_limit"))
   await expect(panel.getByRole("heading", { name: "Bar 4 · A gate held the signal" })).toBeVisible();
   await expect(panel.getByRole("button", { name: /Paper.*fill/ })).toHaveCount(0);
   await expect(panel).toContainText("Paper · No recorded market order fill");
+  await panel.getByText(/Rejected decisions/).click();
+  await panel.getByLabel("Refusal direction").selectOption("exit");
+  await expect(panel).toContainText("No recorded refusals match");
+  await panel.getByLabel("Refusal direction").selectOption("entry");
+  await panel.getByLabel("Refusal code").selectOption("daily_loss_limit");
+  await panel.getByRole("combobox", { name: "Inspect bar", exact: true }).selectOption("0");
+  await panel.getByRole("button", { name: "Inspect bar 4" }).click();
+  await expect(panel.getByRole("heading", { name: "Bar 4 · A gate held the signal" })).toBeVisible();
   journey.assertGuards();
 });
 
