@@ -21,3 +21,12 @@ local edits. Imported evidence has no authority to initialize a balance.
 
 **Reversal.** Disable new starts. Continue processing reductions until flat, retain the
 ledgers for exposure and history, then retire the route. Pure replay is independent.
+
+### Time at entry admission
+
+Checking time only on arrival lets a previously eligible observation expire
+during replay or while waiting for the entry lock. Check the closed interval
+again under that lock after risk evaluation. If the bar is now in the future
+or at least one interval old, select the already computed reductions-only
+result. Keep the observation and any permitted exits. This changes neither
+the replay clock nor the definition of a closed candle.
