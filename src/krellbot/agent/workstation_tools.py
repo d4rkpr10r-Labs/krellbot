@@ -85,6 +85,10 @@ def _spec(
                     body["effect"] = "drafted"
                 return cap_result(name, body)
             return cap_result(name, function(ctx.home, **params), drop_back=trim)
+        except workstation_drafts.ProposalStoreFull:
+            return ToolRefusal(
+                "unavailable", "Local proposal storage is full. Ask the operator to archive reviewed drafts.", name
+            ).to_dict()
         except HoldoutLockRefusal:
             return ToolRefusal("holdout_locked", "The local holdout prevents this calculation.", name).to_dict()
         except (OSError, StoreError, sqlite3.Error, PredictionReadError):

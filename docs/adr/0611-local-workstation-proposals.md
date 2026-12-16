@@ -13,3 +13,13 @@ requires original data to verify and never accepts provenance on trust.
 Operators must still enter any change through the relevant local control.
 Remove the draft registrations to reverse this feature. Existing drafts
 remain local and inert.
+
+### Bound the local review backlog
+
+Allow 256 distinct proposals and 256 MiB of stored file content per home,
+whichever fills first. This accommodates four maximum-size experiment
+manifests while limiting directory scans for small requests. Serialize
+admission and replacement with the same local writer lock. Existing
+identical proposals remain readable and repeatable. Never evict a proposal
+by age or overwrite a modified file to make room. An operator can archive
+reviewed records offline. The agent receives no removal or promotion tool.

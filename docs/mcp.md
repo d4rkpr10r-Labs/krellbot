@@ -247,6 +247,16 @@ data separately. A review target records its selected index, request and
 evidence hashes so you can identify later changes. Retain the original
 comparison request. A changed policy revision marks the old draft stale.
 
+The local store accepts up to 256 proposals or 256 MiB of files, whichever
+comes first. New proposals stop at the limit. Reading or repeating an
+identical proposal still works. Nothing expires automatically.
+
+To make room, stop the local MCP writers. Match each reviewed draft ID to
+its JSON filename in `workstation-drafts-v1`. Move only finished proposals
+into a private archive outside that directory. Keep pending drafts in
+place. Preserve the original filenames and inputs for later verification.
+Restart the writers after checking the archive.
+
 To act, review and enter the proposed settings in the workstation. Drafting
 alone does not save a bookmark, add a registry entry, arm a strategy, change
 risk controls or count as evidence of skill.

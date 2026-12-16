@@ -5,14 +5,22 @@ from __future__ import annotations
 import json
 import os
 import re
+import stat
 import tempfile
 
 from krellbot.application import experiment_verifier, forecasts, global_loss, watchlist, workstation_research
 from krellbot.execution import family_risk
 from krellbot.research import experiment_manifest as manifest
+from krellbot.run.lock import TickLock
 from krellbot.storage.read_only import read_sqlite_snapshot
 
+MAX_PROPOSALS = 256
+MAX_PROPOSAL_BYTES = 256 * 1024 * 1024
 _DIRECTORY = "workstation-drafts-v1"
+
+
+class ProposalStoreFull(ValueError):
+    """A distinct proposal would exceed the local review budget."""
 
 
 def _directory(home):
@@ -138,12 +146,36 @@ def save(home, kind, params, now):
     ref = manifest.digest(record)
     root = _directory(home)
     root.mkdir(mode=0o700, parents=True, exist_ok=True)
-    with tempfile.TemporaryDirectory(dir=root) as tmp:
-        with tempfile.NamedTemporaryFile(dir=tmp, delete=False) as handle:
-            handle.write(raw)
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(handle.name, root / (ref + ".json"))
+    with TickLock(home, _DIRECTORY) as held:
+        if not held:
+            raise OSError("Proposal store busy")
+        target = root / (ref + ".json")
+        if target.is_symlink():
+            raise ValueError
+        if target.exists():
+            info = target.lstat()
+            if not stat.S_ISREG(info.st_mode) or info.st_size != len(raw) or target.read_bytes() != raw:
+                raise ValueError
+            return _result(kind, ref, proposal)
+
+        total = len(raw)
+        if total > MAX_PROPOSAL_BYTES:
+            raise ProposalStoreFull
+        with os.scandir(root) as entries:
+            for count, entry in enumerate(entries, 1):
+                if count >= MAX_PROPOSALS:
+                    raise ProposalStoreFull
+                if not entry.is_file(follow_symlinks=False):
+                    raise ValueError
+                total += entry.stat(follow_symlinks=False).st_size
+                if total > MAX_PROPOSAL_BYTES:
+                    raise ProposalStoreFull
+        with tempfile.TemporaryDirectory(dir=root) as tmp:
+            with tempfile.NamedTemporaryFile(dir=tmp, delete=False) as handle:
+                handle.write(raw)
+                handle.flush()
+                os.fsync(handle.fileno())
+            os.replace(handle.name, target)
     return _result(kind, ref, proposal)
 
 
