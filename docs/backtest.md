@@ -98,6 +98,12 @@ when the workstation observed the snapshot. Coinbase also supplies a
 sequence number. Kraken's sequence stays unknown. A failed or unusable
 response clears the preview. These sizes can change between snapshots.
 
+The `truncated` flag describes only levels discarded by the workstation.
+Kraken receives a request for at most 50 levels per side. If it returns
+exactly 50, `truncated: false` means all returned levels fit. Liquidity
+beyond the snapshot remains unknown. Never infer a complete book from
+that flag when replaying an order.
+
 ### Workstation model receipts
 
 New research results show **Next open v1**, the timeframe, pricing rule

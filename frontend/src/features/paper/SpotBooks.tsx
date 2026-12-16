@@ -147,7 +147,11 @@ function SpotBookPreview() {
             {book.venue} {book.pair} · Observed {plainTime(book.observed_ms).text} · Exchange sequence{" "}
             {book.source_sequence ?? "unknown"}
           </p>
-          <p>Up to 50 levels per side. {book.truncated ? "The response included more levels." : ""}</p>
+          <p>
+            Up to 50 levels per side.{" "}
+            {book.truncated ? "The response included more levels." : "All returned levels are shown."}{" "}
+            Deeper liquidity is unknown.
+          </p>
           <div className="kbot-paper-runs__book">
             <Depth label="Bids" rows={book.bids} />
             <Depth label="Asks" rows={book.asks} />
