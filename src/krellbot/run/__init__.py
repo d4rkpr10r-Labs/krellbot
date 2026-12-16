@@ -2548,7 +2548,7 @@ def _close_locked(
         except (OSError, ValueError, TypeError, RecursionError):
             pass
 
-    from krellbot.venues.paper import PaperVenue
+    from krellbot.venues.paper import PaperVenue, paper_close_guard
 
     class SnapshotRefused(Exception):
         pass
@@ -2565,10 +2565,13 @@ def _close_locked(
                 raise SnapshotRefused("paper_run_changed")
             yield
 
+    protection = (
+        paper_close_guard(venue_obj, guard_paper_snapshot)
+        if mode == "paper" and isinstance(venue_obj, PaperVenue)
+        else nullcontext()
+    )
     try:
-        if mode == "paper" and isinstance(venue_obj, PaperVenue):
-            snap = venue_obj.guarded_snapshot(guard_paper_snapshot)
-        else:
+        with protection:
             snap = venue_obj.snapshot()
     except SnapshotRefused as refusal:
         return ClosePositionResult(code=str(refusal), mode=mode)

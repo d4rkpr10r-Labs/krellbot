@@ -117,3 +117,28 @@ def test_rearm_before_snapshot_cannot_trigger_the_replacement_stop(home, monkeyp
     assert current["open_orders"] == initial["open_orders"]
     assert current["balances"] == initial["balances"]
     assert result.code == "paper_run_changed" and result.effect == "refused"
+
+
+def test_refused_close_restores_the_previous_snapshot_guard(home):
+    from contextlib import contextmanager
+
+    from krellbot.venues.paper import default_rules, paper_close_guard
+
+    venue = PaperVenue("kraken", rules_provider=default_rules, candle_reader=lambda *_: [], home=home)
+    calls = []
+
+    @contextmanager
+    def outer():
+        calls.append("outer")
+        yield
+
+    def refuse():
+        calls.append("refused")
+        raise RuntimeError("changed arm")
+
+    with paper_close_guard(venue, outer):
+        with pytest.raises(RuntimeError, match="changed arm"), paper_close_guard(venue, refuse):
+            venue.snapshot()
+        venue.snapshot()
+    venue.snapshot()
+    assert calls == ["refused", "outer"]

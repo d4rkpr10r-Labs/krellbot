@@ -26,7 +26,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
-from contextlib import AbstractContextManager, nullcontext
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
@@ -281,15 +281,6 @@ class PaperVenue:
         return rules
 
     _snapshot_guard: Callable[[], AbstractContextManager] = nullcontext
-
-    def guarded_snapshot(self, guard: Callable[[], AbstractContextManager]) -> Truth:
-        """Guard only this close's snapshot on its tick-locked venue."""
-        previous = self._snapshot_guard
-        self._snapshot_guard = guard
-        try:
-            return self.snapshot()
-        finally:
-            self._snapshot_guard = previous
 
     def snapshot(self) -> Truth:
         with self._snapshot_guard():
@@ -869,6 +860,17 @@ class PaperVenue:
 
 
 # ---- helpers --------------------------------------------------------------
+
+
+@contextmanager
+def paper_close_guard(venue: PaperVenue, guard: Callable[[], AbstractContextManager]):
+    """Scope the arm check to one tick-locked paper snapshot, including on refusal."""
+    previous = venue._snapshot_guard
+    venue._snapshot_guard = guard
+    try:
+        yield
+    finally:
+        venue._snapshot_guard = previous
 
 
 def _base_quote(pair: str) -> tuple[str, str]:

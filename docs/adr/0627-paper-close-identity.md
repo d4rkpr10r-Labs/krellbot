@@ -21,7 +21,8 @@ Changing only the pause or freeze leaves the same run eligible to close.
 
 A paper snapshot can execute a resting stop. After loading the pack,
 revalidate the confirmed arm inside the snapshot under the arm writer
-lock and keep that lock through stop processing. The venue tick lock
+lock and keep that lock through stop processing. Keep the standard snapshot call as the only venue read here. Scope the
+arm check to that call and restore it even on refusal. The venue tick lock
 comes first. Release the writer before settling losses, then recheck
 the arm under the writer again before marking a close. A busy writer
 refuses the close without touching the wallet. It does not
