@@ -1,6 +1,9 @@
 # Krellbot
 
-Krellbot is a free, open-source workstation for testing spot crypto strategies and binary prediction markets on your computer. Load a strategy pack, replay candles to inspect its decisions, or arm the strategy with a simulated balance. The public release is paper-only. You can start with an included strategy and no exchange account.
+Krellbot is a free, open-source workstation for testing spot crypto strategies and binary prediction markets on your computer. The public release is paper-only. Both paths use simulated capital and need no exchange account or API key.
+
+- **[Crypto strategies](docs/getting-started.md#your-first-run)** — Start with a free strategy, replay candles to inspect its decisions, or arm it with a paper balance.
+- **[Prediction markets](docs/prediction-markets.md)** — Browse Kalshi or Polymarket, inspect YES/NO quotes and test your own forecast against available size and estimated fees.
 
 Site: https://krellbot.dev
 Docs: https://krellbot.dev/docs/
@@ -11,6 +14,10 @@ Contributing: [CONTRIBUTING.md](CONTRIBUTING.md)
 Code of conduct: [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)
 
 ## Install
+
+To try the code in this repository, [build and start the workstation](docs/cli.md#build-from-source),
+then follow [your first run](docs/getting-started.md#your-first-run). The site
+installers below download the published build, which may differ from this checkout.
 
 The [installation guide](https://krellbot.dev/docs/install) lists the supported processors for each operating system. Minimal Linux images need CA certificates,
 curl and unzip first.
@@ -23,10 +30,25 @@ curl -fsSL 'https://krellbot.dev/api/install?os=linux' | sh
 curl -fsSL 'https://krellbot.dev/api/install?os=mac' | sh
 ```
 
+### Windows x86-64 portable ZIP
+
+These steps assume a fresh machine. If you previously installed Krellbot,
+use the separate trial data folder in the quickstart. Leave hourly checks off.
+
+Follow the [Windows quickstart](docs/getting-started.md#windows-x86-64-portable-zip)
+to verify the download and extract the entire ZIP to a new, empty folder.
+Open a regular PowerShell window in the folder containing `krellbot.exe`
+and `_internal`, then run
+
 ```powershell
-# Windows
-irm 'https://krellbot.dev/api/install?os=win' | iex
+.\krellbot.exe workstation --open
 ```
+
+Keep PowerShell open. If the browser doesn't open, use the printed
+`http://127.0.0.1` address including its port. If Windows blocks the app,
+stop and leave your security settings unchanged.
+
+### Site installer
 
 The site installer downloads a per-user, one-directory frozen release
 (artifact + SHA-256 manifest pinned by the site), verifies the digest
@@ -37,7 +59,7 @@ The site installer downloads a per-user, one-directory frozen release
 `%LOCALAPPDATA%\Krellbot\bin\krellbot.cmd` (Windows). Running `krellbot`
 with no arguments (or `krellbot ui --open` / `krellbot workstation --open`)
 starts the workstation on loopback and opens it in your default browser.
-Then [arm your first paper strategy](#arm-your-first-paper-strategy).
+Then [arm your first paper strategy](#arm-your-first-paper-strategy) or [try an event contract](#try-an-event-contract).
 
 **Signing status (this release):** HTTPS-pinned SHA-256 before extract.
 Published cuts stay an **unsigned prerelease** until owner signing
@@ -51,7 +73,8 @@ build**.
 
 ## Update policy
 
-Re-run the same install command. Each release is staged under
+For the portable Windows ZIP, repeat the quickstart in a new folder.
+For a site install, re-run the same install command. Each release is staged under
 `~/.local/share/krellbot/versions/<version>/` (or the Windows
 equivalent) and the launcher swaps only after a smoke check. The prior
 launcher is kept at `~/.local/bin/krellbot.prior` until the new one
@@ -68,6 +91,9 @@ retained by default.
 
 ## Where things live
 
+The table covers site installs. The portable Windows program stays in
+the folder you extracted and uses the same default data home.
+
 | What | POSIX | Windows |
 | --- | --- | --- |
 | Data home (`$KRELLBOT_HOME`, default) | `~/.krellbot/` | `%USERPROFILE%\.krellbot\` |
@@ -80,13 +106,15 @@ state, the journal, and receipts. The workstation uses the operating system’s 
 
 ## Arm your first paper strategy
 
-Run `krellbot` to open the local workstation. Follow the [first paper strategy walkthrough](https://krellbot.dev/docs/getting-started) for the version installed by the website. It shows how to save and validate a free starter, arm it with simulated cash, and check its first candle. An armed row confirms the configuration. A completed tick tells you that the engine evaluated the strategy. A strategy can complete a tick without making a trade.
+Once the workstation opens, follow the [first paper strategy walkthrough](https://krellbot.dev/docs/getting-started). It shows how to save and validate a free starter, arm it with simulated cash, and check its first candle. An armed row confirms the configuration. A completed tick tells you that the engine evaluated the strategy. A strategy can complete a tick without making a trade.
 
 A research run is optional before arming. If you want an offline demonstration,
 [paper trading](docs/paper.md) documents the public repository pack/candle
 fixtures; demonstration fixture results are not market performance.
 
-You can also browse Kalshi and Polymarket from **More → Markets**, inspect executable YES and NO prices, and test a forecast with simulated capital. See [prediction markets](docs/prediction-markets.md).
+## Try an event contract
+
+Choose **Browse markets** on the welcome screen or **Prediction markets** in the header. The **More → Markets** route also works in earlier builds. Select a provider and contract, read the resolution rules, then choose **Paper trade this market** on an eligible contract. Follow the [prediction markets walkthrough](docs/prediction-markets.md) to review decisions, simulated fills and settlement.
 
 ## Private access from your Tailscale devices
 

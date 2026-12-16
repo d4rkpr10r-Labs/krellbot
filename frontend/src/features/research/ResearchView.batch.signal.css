@@ -43,14 +43,14 @@
   display: grid;
   gap: 2px;
   min-width: 0;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--text);
   overflow-wrap: anywhere;
 }
 
 .kbot-research__batch-draft-dataset {
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   color: var(--muted);
   overflow-wrap: anywhere;
 }
@@ -73,7 +73,7 @@
   border: 1px solid var(--line);
   border-radius: 999px;
   color: var(--muted);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 600;
 }
 
@@ -110,7 +110,7 @@
 /* A row header reads as its market and window, not as a column caption. */
 .kbot-research__batch-table th[scope="row"] {
   font-family: var(--font-ui);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   letter-spacing: normal;
   text-transform: none;
   white-space: normal;
@@ -128,7 +128,7 @@
 
 .kbot-research__batch-member-window {
   margin-top: 2px;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   color: var(--muted);
 }
 
@@ -144,7 +144,7 @@
 .kbot-research__batch-table td.kbot-research__batch-run-id {
   min-width: 10rem;
   max-width: 12rem;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   text-align: left;
   white-space: normal;
   overflow-wrap: anywhere;
@@ -250,7 +250,7 @@
   .kbot-research__batch-table tbody td::before {
     content: attr(data-label);
     font-family: var(--font-ui);
-    font-size: 11px;
+    font-size: var(--font-size-xs);
     color: var(--muted);
   }
 }
