@@ -595,3 +595,15 @@ recipient reviews the bundle before importing new revisions as drafts. The
 recipient's existing validation is preserved for identical bytes. Imported
 receipts stay separate from local evidence. Validate and reproduce with local
 inputs before using any result. See [ADR 1010](adr/1010-pack-export-and-routing.md).
+
+If a saved revision disappears from the library, check its original file
+and matching metadata. A changed or incomplete pair cannot be validated,
+reused as an existing import or scored under the previous ID. A damaged
+sibling also blocks exporting the whole strategy. Restore both original
+files or save your changes as a fresh draft. A paper run started from a
+revision uses a snapshot of the approved bytes. Editing the draft later
+cannot change that run. See [ADR 0719](adr/0719-draft-identity-on-use.md).
+
+Krell may still show a paper confirmation card for a revision whose file
+changed after validation. Confirming that card cannot start a run. Save
+and validate the intended strategy as a new revision.

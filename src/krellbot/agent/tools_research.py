@@ -351,7 +351,15 @@ def _revision_bytes(ctx: ToolContext, tool: str, revision_id: str) -> bytes | di
     except RevisionNotFound:
         return invalid_request(tool, f"revision not found: {revision_id}").to_dict()
     raw = read_pack_input(ctx.home, path)
-    return raw if raw is not None else invalid_request(tool, MESSAGE_REVISION_UNREADABLE).to_dict()
+    metadata = read_pack_input(ctx.home, path.with_suffix(".meta.json"))
+    if raw is not None and metadata is not None:
+        try:
+            StrategyDraftService.checked_record(path.parent.name, revision_id, raw, metadata)
+        except RevisionNotFound:
+            pass
+        else:
+            return raw
+    return invalid_request(tool, MESSAGE_REVISION_UNREADABLE).to_dict()
 
 
 def _pack_bytes(ctx: ToolContext, tool: str, params: dict) -> bytes | dict:

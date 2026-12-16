@@ -689,7 +689,7 @@ def _record_text(record: Any, section: str, key: str) -> str | None:
     return value if isinstance(value, str) and value else None
 
 
-def _pack_identity(path: Path) -> dict:
+def _pack_identity(path: Path, pack: dict | None = None) -> dict:
     """Resolve a pack file's receipt identity and strategy id, or nothing.
 
     ``pack_sha256`` is the receipt's identity: canonical JSON of the
@@ -700,10 +700,11 @@ def _pack_identity(path: Path) -> dict:
     from krellbot.backtest.receipt import pack_sha256
     from krellbot.strategy_ir.v1 import strip_editor
 
-    try:
-        pack = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return {}
+    if pack is None:
+        try:
+            pack = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return {}
     if not isinstance(pack, dict):
         return {}
     out: dict = {"pack_sha256": pack_sha256(strip_editor(pack))}
@@ -713,15 +714,16 @@ def _pack_identity(path: Path) -> dict:
     return out
 
 
-def _pack_markets(pack_path: Any) -> list[tuple[str, str]]:
+def _pack_markets(pack_path: Any, pack: dict | None = None) -> list[tuple[str, str]]:
     """The ``(venue, pair)`` markets a pack file names, in order; none when it cannot say."""
 
     if not pack_path:
         return []
-    try:
-        pack = json.loads(Path(str(pack_path)).read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return []
+    if pack is None:
+        try:
+            pack = json.loads(Path(str(pack_path)).read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            return []
     markets = pack.get("markets") if isinstance(pack, dict) else None
     if not isinstance(markets, list):
         return []
@@ -740,7 +742,9 @@ def _market_words(markets: list[tuple[str, str]]) -> str:
     return ", ".join(f"{venue} {pair}" for venue, pair in markets)
 
 
-def _resolve_market(pack_path: Any, venue: Any, pair: Any) -> tuple[str, Any, dict | None]:
+def _resolve_market(
+    pack_path: Any, venue: Any, pair: Any, snapshot: dict | None = None
+) -> tuple[str, Any, dict | None]:
     """The venue and pair a research request runs, or a plain-words refusal.
 
     A request that names a venue keeps it. One that names none runs the pack's
@@ -750,7 +754,7 @@ def _resolve_market(pack_path: Any, venue: Any, pair: Any) -> tuple[str, Any, di
     nothing here: the research run refuses that pack in its own words.
     """
 
-    markets = _pack_markets(pack_path)
+    markets = _pack_markets(pack_path, snapshot)
     venue_text = venue if isinstance(venue, str) and venue else ""
     pair_text = pair if isinstance(pair, str) and pair else None
     if not markets:
@@ -2073,10 +2077,10 @@ class JobManager:
 
         from krellbot.application.research import ResearchService
 
-        pack_path, refusal = self._resolve_pack_path(request_payload)
+        pack_path, snapshot, refusal = self._resolve_pack_path(request_payload)
         if refusal is not None or not pack_path:
             return None
-        pack = ResearchService(home=self._home).load_pack(Path(str(pack_path)))
+        pack = snapshot if snapshot is not None else ResearchService(home=self._home).load_pack(Path(str(pack_path)))
         if pack is None:
             return {"code": "invalid_pack", "message": SWEEP_PACK_UNREADABLE_MESSAGE}
         return sweep_size_refusal(pack, request_payload)
@@ -2138,10 +2142,10 @@ class JobManager:
         from krellbot.application.research import ResearchService
         from krellbot.pack import lint as pack_lint
 
-        pack_path, refusal = self._resolve_pack_path(request_payload)
+        pack_path, snapshot, refusal = self._resolve_pack_path(request_payload)
         if refusal is not None or not pack_path:
             return None
-        pack = ResearchService(home=self._home).load_pack(Path(str(pack_path)))
+        pack = snapshot if snapshot is not None else ResearchService(home=self._home).load_pack(Path(str(pack_path)))
         if pack is None:
             return {"code": "invalid_pack", "message": WALK_FORWARD_PACK_UNREADABLE_MESSAGE}
         # The grid's size first, as the sweep and the runner check it: a grid over the cap is named with its
@@ -2157,7 +2161,9 @@ class JobManager:
             lint_errors = ["nested too deep to lint"]
         if lint_errors:
             return {"code": "invalid_pack", "message": WALK_FORWARD_PACK_INVALID_MESSAGE}
-        venue, pair, refusal = _resolve_market(pack_path, request_payload.get("venue"), request_payload.get("pair"))
+        venue, pair, refusal = _resolve_market(
+            pack_path, request_payload.get("venue"), request_payload.get("pair"), snapshot
+        )
         if refusal is not None:
             return None
         dataset_csv, refusal = _resolve_dataset_id(
@@ -3105,10 +3111,11 @@ class JobManager:
             refusal = self._record_holdout(run_job, outcome, identity, store_held=store_held)
         return (None if refusal is None else refusal["code"]), run_job.holdout_reveal
 
-    def _resolve_pack_path(self, request_payload: dict) -> tuple[Any, dict | None]:
+    def _resolve_pack_path(self, request_payload: dict) -> tuple[Any, dict | None, dict | None]:
         """The pack file a research request runs: its ``pack_path``, else its revision's file.
 
-        Returns ``(pack_path, refusal)``; ``refusal`` is the ``not_found``
+        Returns ``(pack_path, snapshot, refusal)``. A revision supplies one checked
+        snapshot for identity, sizing and scoring. A refusal is the ``not_found``
         outcome of a revision the draft store does not hold. The request's
         ``pack_path`` wins over its ``revision_id``, as the API's refusal of
         both together expects.
@@ -3120,14 +3127,19 @@ class JobManager:
             from krellbot.application.strategy import RevisionNotFound, StrategyDraftService
 
             try:
-                pack_path = str(StrategyDraftService(home=self._home).revision_path(revision_id))
+                path, pack = StrategyDraftService(home=self._home).research_snapshot(revision_id)
+                return str(path), pack, None
             except RevisionNotFound:
-                return "", {
-                    "ok": False,
-                    "code": JOB_ERROR_NOT_FOUND,
-                    "message": "revision not found",
-                }
-        return pack_path, None
+                return (
+                    "",
+                    None,
+                    {
+                        "ok": False,
+                        "code": JOB_ERROR_NOT_FOUND,
+                        "message": "revision not found",
+                    },
+                )
+        return pack_path, None, None
 
     def _research_request(self, request_payload: dict, identity: dict) -> tuple[Any, dict | None]:
         """The ``ResearchRequest`` a research request makes, and the run inputs the job layer resolves.
@@ -3143,12 +3155,14 @@ class JobManager:
         from krellbot.application.research import ResearchRequest
 
         identity["engine_version"] = engine_version
-        pack_path, refused = self._resolve_pack_path(request_payload)
+        pack_path, snapshot, refused = self._resolve_pack_path(request_payload)
         if refused is not None:
             return None, refused
         if pack_path:
-            identity.update(_pack_identity(Path(str(pack_path))))
-        venue, pair, refusal = _resolve_market(pack_path, request_payload.get("venue"), request_payload.get("pair"))
+            identity.update(_pack_identity(Path(str(pack_path)), snapshot))
+        venue, pair, refusal = _resolve_market(
+            pack_path, request_payload.get("venue"), request_payload.get("pair"), snapshot
+        )
         if refusal is not None:
             return None, {"ok": False, **refusal}
         if venue:
@@ -3181,6 +3195,7 @@ class JobManager:
 
         kwargs: dict = {
             "pack_path": Path(str(pack_path)) if pack_path else Path("."),
+            "pack": snapshot,
             "venue": str(venue),
             "pair": str(pair) if isinstance(pair, str) else None,
             "timeframe": str(timeframe) if isinstance(timeframe, str) else None,
@@ -3247,7 +3262,9 @@ class JobManager:
         base_request, refused = self._research_request(request_payload, base_identity)
         if refused is not None:
             return None, failed(refused.get("code"))
-        pack = ResearchService(home=self._home).load_pack(base_request.pack_path)
+        pack = base_request.pack
+        if pack is None:
+            pack = ResearchService(home=self._home).load_pack(base_request.pack_path)
         if pack is None:
             return None, failed("missing_pack")
         if pack_lint.is_legacy(pack):

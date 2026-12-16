@@ -3992,6 +3992,7 @@ class PaperService:
         requires_license: bool | None = None,
         daily_loss_limit_pct: Decimal | None = None,
         source_path: Path | None = None,
+        revision_bytes: bytes | None = None,
     ) -> CommandResultV1:
         """Arm a pack in paper mode, optionally with a daily loss limit.
 
@@ -4080,6 +4081,19 @@ class PaperService:
                 correlation_id,
                 rev_before,
             )
+
+        if revision_bytes is not None:
+            from krellbot.agent.arm_registry import snapshot_pack
+
+            if hashlib.sha256(revision_bytes).hexdigest() != pack_path.stem:
+                return self._refusal(CODE_INVALID_REQUEST, "Draft revision changed.", correlation_id, rev_before)
+            source_path = pack_path
+            try:
+                pack_path = snapshot_pack(self._home, revision_bytes)
+            except OSError:
+                return self._refusal(
+                    CODE_INVALID_REQUEST, "Cannot save the paper snapshot.", correlation_id, rev_before
+                )
 
         try:
             cap = _resolve_cap(pack_path)

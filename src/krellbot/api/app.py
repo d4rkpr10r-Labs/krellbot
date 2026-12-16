@@ -2444,7 +2444,10 @@ def create_app(
             if revision_id:
                 try:
                     draft = _draft_service(s)
+                    from krellbot.application.strategy import _canonical_bytes
+
                     pack_path, _pack = draft.pack_for_arm(revision_id)
+                    revision_bytes = _canonical_bytes(_pack)
                 except RevisionNotFound:
                     return JSONResponse(
                         {
@@ -2507,6 +2510,7 @@ def create_app(
                 mode=inner.get("mode", "paper"),
                 paper_balance=Decimal(inner["paper_balance"]),
                 correlation_id=correlation_id,
+                **({"revision_bytes": revision_bytes} if revision_id else {}),
             )
             if result.ok:
                 # Funnel arm event: pack id stem only — never strategy source.
