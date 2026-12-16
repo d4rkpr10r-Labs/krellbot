@@ -82,7 +82,7 @@ from pathlib import Path
 from typing import Any
 
 from krellbot.api.jobs import JOB_KIND_RESEARCH_BACKTEST, JOB_STATE_SUCCEEDED, receipt_canonical_sha256
-from krellbot.application.strategy import StrategyDraftService
+from krellbot.application.strategy import RevisionNotFound, StrategyDraftService
 from krellbot.backtest.receipt import pack_sha256 as receipt_pack_sha256
 from krellbot.pack import lint as pack_lint
 from krellbot.pack.formats import pack_format
@@ -592,17 +592,6 @@ def _assess(entry: _Revision, strategy_id: str, store: StrategyDraftService) -> 
     if _store_canonical(pack) != raw:
         entry.leave_out("not_canonical")
         return
-    if store.exists(entry.revision_id):
-        if store.strategy_id_of(entry.revision_id) != strategy_id:
-            entry.leave_out("held_by_another_strategy")
-            return
-        if not _usable(store, entry.revision_id):
-            # Its file is here without readable details: the library does not show it, the draft
-            # store cannot save over it, and nothing in this file is built on it.
-            entry.leave_out("not_usable_here")
-            return
-        entry.action = ACTION_EXISTS
-        return
     if pack_format(pack) not in _SUPPORTED:
         entry.leave_out("unsupported_format")
         return
@@ -615,6 +604,17 @@ def _assess(entry: _Revision, strategy_id: str, store: StrategyDraftService) -> 
             entry.leave_out("unsupported_format")
         else:
             entry.leave_out("lint_failed", errors)
+        return
+    if store.exists(entry.revision_id):
+        if store.strategy_id_of(entry.revision_id) != strategy_id:
+            entry.leave_out("held_by_another_strategy")
+            return
+        if not _usable(store, entry.revision_id):
+            # Its file is here without readable details: the library does not show it, the draft
+            # store cannot save over it, and nothing in this file is built on it.
+            entry.leave_out("not_usable_here")
+            return
+        entry.action = ACTION_EXISTS
         return
     entry.action = ACTION_CREATE
 
@@ -993,7 +993,10 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
     if safe_id is None:
         raise BundleRefused("invalid_strategy_id")
     store = StrategyDraftService(Path(home))
-    rows = [row for row in store.list_owned_summaries() if row.get("strategy_id") == safe_id]
+    try:
+        rows = store.list_owned_summaries(exporting=safe_id)
+    except RevisionNotFound:
+        raise BundleRefused("unsafe_revision") from None
     if not rows:
         raise BundleRefused("strategy_not_found")
     if not any(row.get("pack_format") in _SUPPORTED for row in rows):
