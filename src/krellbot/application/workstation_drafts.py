@@ -170,7 +170,10 @@ def save(home, kind, params, now):
                 total += entry.stat(follow_symlinks=False).st_size
                 if total > MAX_PROPOSAL_BYTES:
                     raise ProposalStoreFull
-        with tempfile.TemporaryDirectory(dir=root) as tmp:
+        # A terminated writer may leave scratch files. Keep them outside the admission scan.
+        if root.stat().st_dev != root.parent.stat().st_dev:
+            raise OSError("Proposal staging requires the same filesystem")
+        with tempfile.TemporaryDirectory(dir=root.parent, prefix=".proposal-stage-") as tmp:
             with tempfile.NamedTemporaryFile(dir=tmp, delete=False) as handle:
                 handle.write(raw)
                 handle.flush()

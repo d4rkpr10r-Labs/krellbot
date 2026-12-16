@@ -23,3 +23,13 @@ admission and replacement with the same local writer lock. Existing
 identical proposals remain readable and repeatable. Never evict a proposal
 by age or overwrite a modified file to make room. An operator can archive
 reviewed records offline. The agent receives no removal or promotion tool.
+
+### Interrupted writes
+
+Stage in a private sibling directory on the same filesystem. A process
+exit either side of the atomic rename can leave staging data. It cannot
+add a directory to the admission scan. Refuse split filesystems and keep
+rejecting unexpected directories in the store. Automatically deleting
+unknown entries could erase operator data. With all writers stopped,
+operators can inspect private `.proposal-stage-*` directories in the home
+and remove confirmed abandoned staging data. Treat it as sensitive.
