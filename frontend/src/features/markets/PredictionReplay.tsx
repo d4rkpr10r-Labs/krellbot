@@ -1,3 +1,4 @@
+import { WatchRecording } from "./WatchRecording";
 import { RecordingPreview, inspect, type Preview } from "./RecordingPreview";
 import { RecordingCoverage } from "./PriceWindow";
 import { useEffect, useRef, useState, type FormEvent } from "react";
@@ -176,6 +177,12 @@ export function PredictionReplay({ provider, market_id, saved }: {
       <p>Saved pack SHA-256 <code>{saved.pack_revision}</code></p>
     </>}
     <p className="market-note">Capture at least two observations at different times, or import up to 10,000 observations. The request limit is 256 MiB including settings. Replay uses a separate simulated balance.</p>
+    {saved && !busy && !recording && !imported &&
+      <WatchRecording key={provider+":"+market_id} provider={provider} market_id={market_id}
+        onUse={(file,meta)=>{
+          if(request.current) return;
+          setError(""); setImported(file); setPreview(meta); setExpected(meta.sha256); setResult(null);
+        }}/>}
     <div className="market-controls market-recording">
       <button type="button" disabled={busy || imported !== null || count >= 100} onClick={capture}>Capture observation</button>
       <label className="market-field">Import recording <input type="file" accept=".json,application/json" disabled={busy}
