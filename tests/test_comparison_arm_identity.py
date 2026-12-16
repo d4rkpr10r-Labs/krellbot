@@ -102,3 +102,39 @@ def test_delayed_earlier_tick_and_different_pack_are_excluded_by_verified_eviden
     paper_tick_evidence.save(home, old, current.pack_sha256, arm_id=frozen_arm.arm_id, blocked=False, reference=None)
     paper_tick_evidence.save(home, other, "a" * 64, blocked=False, reference=None)
     assert read(home)["unavailable"]["code"] == "no_ticks_since_arm"
+
+
+def duplicate_refusals(home, monkeypatch):
+    """Model a journal collision directly. The scheduler deduplicates a repeated bar."""
+    stamp = int(time.time())
+    monkeypatch.setattr(run, "_now_seconds", lambda: stamp)
+    monkeypatch.setattr(cli, "_now_seconds_tick", lambda: stamp)
+    first_arm = _arm_eth(home)
+    first = _tick(first_arm, 4, "entry", entries_paused=True)
+    first["ts"] = first_arm.armed_at_ts
+    _journal(home, first)
+    paper_tick_evidence.save(home, first, first_arm.pack_sha256, arm_id=first_arm.arm_id, blocked=False, reference=None)
+    assert paper_tick_evidence.lookup(home, first).arm_id == first_arm.arm_id
+
+    current = rearm(home)
+    assert current.arm_id != first_arm.arm_id
+    assert current.armed_at_ts == first_arm.armed_at_ts
+    second = _tick(current, 4, "entry", entries_paused=True)
+    second["ts"] = current.armed_at_ts
+    assert json.dumps(first) == json.dumps(second)
+    _journal(home, second)
+    paper_tick_evidence.save(home, second, current.pack_sha256, arm_id=current.arm_id, blocked=False, reference=None)
+    assert paper_tick_evidence.lookup(home, first).arm_id == current.arm_id
+
+
+def test_identical_refusals_from_two_arms_cannot_borrow_the_last_sidecar(home, monkeypatch):
+    duplicate_refusals(home, monkeypatch)
+    _store_dataset(home, J10_ROWS)
+    result = read(home)
+    assert result["window"]["paper_ticks"] == 2
+    (bar,) = result["bars"]
+    assert bar["class"] == "unknown" and bar["reason_code"] == "duplicate_ticks"
+    assert bar["attribution"]["data"] == "unknown"
+    assert not any(m["source"] == "paper" for m in bar["markers"])
+    assert not result["comparison"]["refusals"]["events"]
+    assert "entries_paused" not in json.dumps(result)
