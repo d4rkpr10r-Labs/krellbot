@@ -1294,3 +1294,24 @@ all three original cases unchanged, plus the new regressions. The manifest
 records the command. This verifies the selected cases on the corrected
 revision. It cannot establish the cause of every earlier failure or
 certify the full combined suite or the fixed-machine timing gate.
+
+## Risk stack before landing on 16 December
+
+On [#1030](https://github.com/d4rkpr10r-Labs/krellbot/pull/1030) at
+`e243d123139c679b3ca853b793aaf46d92851f2e`, the second parent remained
+`de8c8a2d1d9bd2dc6fdbef5d11efcc24a332ece8`. Two threads entered the
+same service on the protected CSV, synchronized before nominal scoring.
+Fee and slippage inputs were 40 and 10 basis points in one request and
+12 and 25 in the other. The reuse objects were distinct. Each full result
+equaled its serial control, costs differed, and both contexts cleared.
+The separate changed-input test retained the nominal result, withheld both
+cost estimates and evaluated the shortened tape again. Repeat after landing.
+These three local checks provide no speed measurement.
+
+On [#1043](https://github.com/d4rkpr10r-Labs/krellbot/pull/1043) at
+`5badab6329d6be97b13daa13a62c27386d048274`, a separate Linux process
+loaded the isolated paper config while an authenticated stop ran. The
+reader saw 102 armed observations before seeing disarm. A new process
+also read disarmed and the journal recorded one disarm receipt. The probe
+and six snapshot cases passed. Windows file sharing semantics still need
+the installed preview with active status reads.
