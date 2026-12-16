@@ -1052,7 +1052,7 @@ export function Editor({
                 </p>
               )}
               {replayKind && lastSummary && (
-                <GridReplay key={lastSummary.revision_id} revision={lastSummary.revision_id} kind={replayKind} />
+                <GridReplay key={lastSummary.revision_id} revision={lastSummary.revision_id} kind={replayKind} pack={lastSummary.pack} />
               )}
               <div className="kbot-strategy-editor__actions">
                 <button
