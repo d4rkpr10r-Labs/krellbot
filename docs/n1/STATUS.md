@@ -75,6 +75,13 @@ The [monthly evidence reader](https://github.com/d4rkpr10r-Labs/krellbot/pull/91
 
 The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuecomment-7763510351) now inherits the original #1005 cleanup in #920. The earlier #926 and #1000 rehearsals exposed a SQLite checkpoint during a read. #955 retains its separate regression. The refreshed #1000 and #1005 trees each carry the cleanup once. See [batch 12](reviews/12.md) and [batch 13](reviews/13.md) for local counts and hosted runs. A link to a running check does not establish clearance.
 
+### Checks on unmerged branches · 16 December
+
+- [#937](https://github.com/d4rkpr10r-Labs/krellbot/pull/937#issuecomment-7767340507) now states that deeper liquidity is unknown when Kraken returns exactly 50 levels. The flag only describes local truncation.
+- [#965](https://github.com/d4rkpr10r-Labs/krellbot/pull/965#issuecomment-7767339582) distinguishes unknown fill evidence from an observed empty result. [#972](https://github.com/d4rkpr10r-Labs/krellbot/pull/972#issuecomment-7767478084) passed at 390 × 844 with session bootstrap and operations blocked. These were local checks. Repeat after landing.
+- [#1030 and #1043](measurements/review-rehearsal.md#risk-stack-before-landing-on-16-december) passed separate checks for concurrent scoring and a Linux config reader during Stop. Native Windows evidence remains outstanding.
+- [#1049](https://github.com/d4rkpr10r-Labs/krellbot/pull/1049) now includes #1048 and carries #1015 at `29cae62954409dca84a6db0b2b553cc922352c02` as its second parent. Use the batch links to verify hosted results before review.
+
 ## Pull requests
 
 260 PRs opened · 1 merged · 258 in review · 1 draft.
