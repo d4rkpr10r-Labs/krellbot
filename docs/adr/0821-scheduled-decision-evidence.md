@@ -41,3 +41,26 @@ projection respects the existing page limit.
 
 Remove the optional projection and its UI together. The v1 comparison,
 paper journal, wallet and original pack remain unchanged.
+
+## Index cost on a long arm
+
+Only the detailed receipts are paged. Each request sorts and validates
+the interval, hashes all accepted rows and returns the complete compact
+index. A small detail limit gives no bound on response size or latency.
+
+On 16 December the isolated Linux Python 3.13 fixture used 25 details,
+one ambiguous bar and one blocked installment. Timings include projection
+and compact JSON encoding. They exclude journal reads, transport and UI.
+Each number is one observation, without a speed threshold.
+
+| Valid bars | Page | Bytes | Projection and encoding |
+| ---: | --- | ---: | ---: |
+| 1,000 | First blocker | 61,545 | 9.57 ms |
+| 1,000 | Start at zero | 61,493 | 9.26 ms |
+| 10,000 | First blocker | 581,794 | 136.40 ms |
+| 10,000 | Start at zero | 581,716 | 110.37 ms |
+
+Run `pytest -q -s tests/test_long_scheduled_arm.py` to repeat. Both
+pages retain the same identity and one unknown. The index remains a
+scaling limit for long-running arms. No end-to-end qualification follows
+from these local measurements.
