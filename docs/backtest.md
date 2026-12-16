@@ -104,6 +104,20 @@ exactly 50, `truncated: false` means all returned levels fit. Liquidity
 beyond the snapshot remains unknown. Never infer a complete book from
 that flag when replaying an order.
 
+### Record spot books
+
+In **Spot order books**, select the pair and open **Record watched pairs**.
+Choose **Watch pair** to save it locally. **Record due books** takes one
+pass, reading up to two due pairs per venue, oldest due first. A pair
+becomes due 15 seconds after each attempt. Failed reads count too.
+
+**Refresh recordings** reads the latest five local sequence numbers per
+pair. A failed or invalid read and a backwards Coinbase sequence leave a
+gap with no usable depth. A missed interval can appear beside a new
+snapshot. The previous period stays unknown. **Stop watching** removes
+the pair from later passes and keeps its history. Watching the pair again
+continues the sequence.
+
 ### Workstation model receipts
 
 New research results show **Next open v1**, the timeframe, pricing rule
