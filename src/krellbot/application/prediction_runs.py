@@ -7,11 +7,12 @@ import json
 import re
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import asdict
 from decimal import Decimal
 from pathlib import Path
 
+from krellbot.application import live_gate
 from krellbot.domain.event_contract import (
     LOCAL_PAPER,
     PRODUCTION,
@@ -24,8 +25,9 @@ from krellbot.domain.event_contract import (
 from krellbot.domain.event_prices import EventContractBook
 from krellbot.execution.event_contracts import OutcomeBooks, PredictionPaperLedger
 from krellbot.pack.event_contract import RUN_FIELDS, pack_from_run
+from krellbot.predictions.comparison import observe_book, observe_market
 from krellbot.predictions.edge import MAX_AGE_MS, decide, prepare_arm, require_current_forecast
-from krellbot.predictions.fees import FeeUnavailable
+from krellbot.predictions.fees import FeeSchedule, FeeUnavailable
 from krellbot.predictions.public_http import PredictionReadError
 from krellbot.run.lock import TickLock
 from krellbot.storage.database import OperationalStore, StoreError
@@ -79,8 +81,11 @@ def _read_runs(path, run_id=None):
     return read_sqlite_snapshot(path, select, missing=[])
 
 
-def _book(provider, run, now):
-    raw = provider.get_book(run["market_id"])
+def _book(provider, run, now, trace):
+    if run["provider"] == "polymarket" and hasattr(provider, "get_recording_book"):
+        raw, native_ids = provider.get_recording_book(run["market_id"])
+    else:
+        raw, native_ids = provider.get_book(run["market_id"]), None
     if raw["provider"] != run["provider"] or raw["market_id"] != run["market_id"]:
         raise ValueError("book_identity_mismatch")
     stamp = raw["observed_at_ms"]
@@ -94,6 +99,7 @@ def _book(provider, run, now):
         return EventContractBook.from_yes_coordinate(bids=levels("bids"), asks=levels("asks"))
 
     yes = native("yes")
+    observe_book(trace, raw, native_ids)
     return (OutcomeBooks(yes, native("no")) if run["provider"] == "polymarket" else yes), stamp
 
 
@@ -126,6 +132,9 @@ class PredictionRuns:
     def command(self, action: str, body: dict):
         if action not in ("arm", "tick", "pause", "resume", "stop") or not isinstance(body, dict):
             raise ValueError("Invalid prediction paper command.")
+        freeze = live_gate.freeze_state(self.home)
+        if action in ("arm", "resume") and freeze.engaged:
+            raise live_gate.EntryFrozen(live_gate.CODE_KILL_SWITCH)
         if action == "arm":
             config, pack = prepare_arm(body)
             revision = _revision(pack)
@@ -164,19 +173,21 @@ class PredictionRuns:
                             "last_check_ms": 0,
                         }
                     # Persist identity first. Funding is idempotent on the same allocation.
-                    (self.home / "run" / "prediction-runs.enabled").touch(exist_ok=True)
-                    self._save(db, run)
-                    _ledger(store, run).fund(owner, Decimal(run["capital"]))
+                    with live_gate.entry_commit(self.home, freeze.generation):
+                        (self.home / "run" / "prediction-runs.enabled").touch(exist_ok=True)
+                        self._save(db, run)
+                        _ledger(store, run).fund(owner, Decimal(run["capital"]))
                 elif run is None:
                     raise ValueError("Unknown prediction run.")
                 elif action == "tick":
-                    return self._tick(store, db, run, request_id)
+                    return self._tick(store, db, run, request_id, freeze)
                 else:
                     if run["state"] == "stopped" and action != "stop":
                         raise ValueError("A stopped run cannot resume.")
                     run["state"] = {"pause": "paused", "resume": "armed", "stop": "stopped"}[action]
                     run.pop("signal", None)
-                    self._save(db, run)
+                    with live_gate.entry_commit(self.home, freeze.generation) if action == "resume" else nullcontext():
+                        self._save(db, run)
                 return self._view(run, store)
 
     @staticmethod
@@ -212,7 +223,7 @@ class PredictionRuns:
                 )
                 self._save(tx, run)
 
-    def _tick(self, store, db, run, request_id):
+    def _tick(self, store, db, run, request_id, freeze):
         owner = strategy_owner(run["run_id"])
         ledger = _ledger(store, run)
         ledger.fund(owner, Decimal(run["capital"]))
@@ -223,8 +234,9 @@ class PredictionRuns:
         if existing:
             return {**self._view(run, store), "last_decision": json.loads(existing[0])}
         db.execute("INSERT INTO prediction_ticks VALUES (?,?,NULL)", params)
+        trace = {}
         try:
-            decision = self._decide(run, ledger, owner, request_id)
+            decision = self._decide(run, ledger, owner, request_id, freeze, trace)
         except PredictionReadError as exc:
             decision = {"status": "refused", "reason": exc.code}
         except (ValueError, KeyError, ArithmeticError, TypeError, OverflowError) as exc:
@@ -240,6 +252,8 @@ class PredictionRuns:
         decision["pack_revision"] = run["pack_revision"]
         decision["request_id"] = request_id
         run.update(last_decision=decision, last_check_ms=self.now())
+        if trace:
+            decision["comparison"] = {**trace, "checked_ms": run["last_check_ms"]}
         with store.transaction() as tx:
             tx.execute(
                 "UPDATE prediction_ticks SET decision=? WHERE run_id=? AND request_id=?", (_json(decision), *params)
@@ -247,13 +261,17 @@ class PredictionRuns:
             self._save(tx, run)
         return self._view(run, store)
 
-    def _decide(self, run, ledger, owner, request_id):
+    def _decide(self, run, ledger, owner, request_id, freeze, trace):
         client = self.providers[run["provider"]]
-        market = client.get_paper_market(run["market_id"])
+        if run["provider"] == "polymarket" and hasattr(client, "get_recording_market"):
+            market, native_ids = client.get_recording_market(run["market_id"])
+        else:
+            market, native_ids = client.get_paper_market(run["market_id"]), None
         if market.id != EventContractId(run["provider"], PRODUCTION, run["market_id"]):
             raise ValueError("market_identity_mismatch")
         if not 0 <= self.now() - market.observed_at_ms <= MAX_AGE_MS:
             raise ValueError("stale_market")
+        observe_market(trace, market, native_ids)
         position = ledger.observe(market, owner=owner)
         if position["status"] != "no_position":
             status = position["status"]
@@ -264,6 +282,15 @@ class PredictionRuns:
             }
         if run["state"] != "armed":
             return {"status": "no_trade", "reason": "entries_" + run["state"]}
+        # Reconciliation and final payouts above remain available. A retained
+        # decision may span a freeze/release or restart between observations.
+        if (
+            freeze.engaged
+            or freeze != live_gate.freeze_state(self.home)
+            or (run.get("signal") and run["signal"].get("freeze_generation") != freeze.generation)
+        ):
+            run.pop("signal", None)
+            return {"status": "refused", "reason": live_gate.CODE_KILL_SWITCH}
         eligible = trading_eligibility(market, now_ms=self.now())
         if not eligible.eligible:
             return {"status": "refused", "reason": eligible.reasons[0]}
@@ -271,15 +298,20 @@ class PredictionRuns:
             return {"status": "refused", "reason": "forecast_expired"}
         fees = client.get_paper_fees(run["market_id"])
         if isinstance(fees, FeeUnavailable):
-            return {"status": "refused", "reason": "fee_schedule_unavailable"}
+            run.pop("signal", None)
+            return {"status": "refused", "reason": "fee_schedule_unavailable", "fee_reason": fees.reason}
         # A venue can return the same book again. Retain the first decision
         # briefly so the next tick can execute only on genuinely newer depth.
         signal = run.get("signal")
-        fee_key = {k: str(v) for k, v in asdict(fees).items()}
+        terms = fees.terms() if isinstance(fees, FeeSchedule) else asdict(fees)
+        fee_key = {k: str(v) for k, v in terms.items()}
+        if isinstance(fees, FeeSchedule) and signal and signal["choice"].get("fee_model") != fees.model_version:
+            run.pop("signal")
+            signal = None
         if signal and (signal["fee_schedule"] != fee_key or self.now() - signal["created_ms"] > MAX_AGE_MS):
             run.pop("signal")
             signal = None
-        book, stamp = _book(client, run, self.now)
+        book, stamp = _book(client, run, self.now, trace)
         account = ledger.snapshot(owner)
         if account["orders"] and any(o["status"] in ("reserved", "needs_reconcile") for o in account["orders"]):
             return {"status": "refused", "reason": "previous_order_needs_reconciliation"}
@@ -297,16 +329,25 @@ class PredictionRuns:
             if choice["status"] != "trade":
                 return choice
             created = self.now()
-            signal = {"choice": choice, "fee_schedule": fee_key, "created_ms": created, "decision_id": request_id}
+            signal = {
+                "choice": choice,
+                "fee_schedule": fee_key,
+                "created_ms": created,
+                "decision_id": request_id,
+                "freeze_generation": freeze.generation,
+            }
             run["signal"] = signal
             # Kalshi's public HTTP Date is rounded to whole seconds.
             # Wait until its next possible timestamp before the post-intent read.
             if run["provider"] == "kalshi" and not stamp % 1000:
                 self.wait((1000 - created % 1000) / 1000)
-            fresh, when = _book(client, run, self.now)
+            fresh, when = _book(client, run, self.now, trace)
         else:
             choice, created = signal["choice"], signal["created_ms"]
             fresh, when = book, stamp
+        if freeze != live_gate.freeze_state(self.home):
+            run.pop("signal", None)
+            return {"status": "refused", "reason": live_gate.CODE_KILL_SWITCH}
         if when <= created:
             return {**choice, "status": "waiting", "reason": "awaiting_post_intent_book"}
         provenance = OrderProvenance(owner, run["run_id"], run["pack_revision"], signal["decision_id"], request_id)
@@ -326,8 +367,14 @@ class PredictionRuns:
             quantity=Decimal(choice["quantity"]),
             limit_price=Decimal(choice["limit_price"]),
             fees=fees,
+            freeze_generation=freeze.generation,
         )
-        return {**choice, "status": order["status"], "order": order}
+        return {
+            **choice,
+            "status": order["status"],
+            "reason": order.get("cancel_reason", choice["reason"]),
+            "order": order,
+        }
 
 
 def tick_scheduled_predictions(home, *, providers=None, clock_ms=None):
