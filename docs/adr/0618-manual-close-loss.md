@@ -26,6 +26,14 @@ immediate durable freeze while the lock is busy.
 Keep the receipt and warning together through a same-market status refresh.
 Clear both when the confirmed market, mode or pack changes, or the strategy
 is disarmed. A new command still clears its predecessor. This is a transient
-confirmation. The status projection has no unique arm ID, so replacing the
-same pack on the same market without observing a disarm is indistinguishable
-from a refresh. A page reload does not reconstruct the receipt.
+confirmation.
+
+Market and pack alone cannot distinguish a re-arm between status reads.
+The session-gated paper status response now supplies the home's existing
+arm number in the X-Krellbot-Paper-Arm header. The JSON contract stays
+unchanged. Compare the exact decimal strings, including beyond JavaScript's
+safe integer range. A changed or lost number clears the receipt. Two
+legacy reads without an arm number still have only market and pack
+grouping. This is transient display metadata, never command authority.
+A page reload does not reconstruct the receipt. Removing the header
+restores the weaker legacy grouping.
