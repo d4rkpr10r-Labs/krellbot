@@ -104,10 +104,16 @@ Clients that support MCP prompts offer them as slash commands, for example
 
 ## Tools
 
-The frozen smoke checks every documented tool and its input schema without
-invoking it. Its summary counts distinct names returned by the server in
-the original 22-tool set and the added workstation tools. Any extra names
-contribute to the total only and cannot replace a missing documented tool.
+The frozen smoke checks that each documented tool lists an object input
+schema without invoking the tool. Its summary counts distinct names
+returned by the server in the original 22-tool set and the added workstation
+tools. Extra names contribute to the total only and cannot replace a
+missing documented tool.
+
+Krell and MCP share a `draft` listing capped at 6,000 UTF-8 bytes. It
+includes an English example, a runnable pack example and the limits for
+all four optional entry protections. The pack validator checks explicit
+packs. An English request only creates an unvalidated draft.
 
 Effects: `read` changes nothing; `research` writes drafts or runs
 backtests in-process (no jobs, no orders); `change` acts on **paper**
@@ -260,3 +266,34 @@ Restart the writers after checking the archive.
 To act, review and enter the proposed settings in the workstation. Drafting
 alone does not save a bookmark, add a registry entry, arm a strategy, change
 risk controls or count as evidence of skill.
+
+## Draft a spot strategy in English
+
+Both Krell and MCP accept one `english` field on the existing `draft`
+tool. This route creates an **unvalidated draft**. It never starts paper
+or live trading. Review the stored pack before separately validating it.
+Use only the strategy sentence. Keep credentials out of requests.
+
+```json
+{"english":"Mean reversion for ETH/USD on Coinbase with 8% allocation and a 4% stop"}
+```
+
+The hourly templates are **mean reversion**, **range breakout** and
+**dual moving average**. Specify the market, venue, whole-number
+allocation from 1 to 100% and stop from 1 to 99%. A supplied percentage
+stop replaces the template stop, including the breakout's original ATR
+rule. The allocation caps order size. The stop cannot guarantee the sale
+price or bound account losses.
+
+For custom hourly moving-average lengths, try this sentence.
+
+```json
+{"english":"Buy BTC/USD on Coinbase when the 9-hour SMA crosses above the 23-hour SMA and sell on the reverse. Use 5% allocation and a 3% stop."}
+```
+
+Use a USD or USDT pair in the workstation's hourly paper coverage.
+A different sentence, an ambiguous market, a mixed command or a request
+to run the draft is refused. English input is limited to 240 ASCII
+characters. The audit record retains the outcome and omits the request
+sentence. The normal pack and prediction pack inputs keep their existing
+validation behavior.
