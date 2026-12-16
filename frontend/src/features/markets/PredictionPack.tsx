@@ -60,6 +60,7 @@ export function ImportPredictionPack({ provider, market, canArm, arm }: {
     finally { pending.current = false; setBusy(false); }
   }
   return <div className="market-arm">
+    <p className="market-note">Choose a version 2 event-contract pack for this contract (up to 16 KiB). Review the forecast and limits before starting the run.</p>
     <label>Strategy pack JSON<input type="file" accept=".json,application/json" disabled={busy} onChange={event => {
       const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) void load(file);
     }} /></label>
@@ -75,8 +76,7 @@ export function ImportPredictionPack({ provider, market, canArm, arm }: {
           ["Capital per run", pack.risk.per_run_capital], ["Maximum loss", pack.risk.max_loss],
         ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
       </dl>
-      {!canArm && <p role="status">Refresh the contract to confirm it is open and eligible.</p>}
-      <button type="button" disabled={busy || !canArm} onClick={() => void start()}>{busy ? "Starting…" : "Start paper run from pack"}</button>
+      <button type="button" className="market-arm--primary" disabled={busy || !canArm} onClick={() => void start()}>{busy ? "Starting…" : "Start paper run from pack"}</button>
     </>}
     {error && <p role="alert">{error}</p>}
   </div>;
