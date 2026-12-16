@@ -52,3 +52,12 @@
 }
 .kbot-decision-track [data-kind="fill"] { border-color: var(--seafoam); }
 .kbot-decision-track [data-kind="refusal"] { border-color: var(--caution-text); }
+
+.kbot-stop-pair {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(16rem, 100%), 1fr));
+  gap: var(--space-3);
+  margin-top: var(--space-3);
+  font-variant-numeric: tabular-nums;
+}
+.kbot-stop-pair section { display: grid; align-content: start; gap: var(--space-2); }

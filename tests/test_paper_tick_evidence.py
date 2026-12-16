@@ -104,3 +104,16 @@ def test_sidecar_write_failure_cannot_change_a_tick(home: Path) -> None:
     result = _read(home)
     assert result["counts"]["match"] == 23
     assert result["bars"][4]["paper"]["modeled_px"] is None
+
+
+def test_verified_fill_model_and_optional_tick_details_are_independently_bound(home: Path) -> None:
+    _eth_engine_run(home)
+    _store_dataset(home, J10_ROWS)
+    complete = _record(home, 4)
+    assert complete["fill_model"]["id"] == "bar_close"
+    assert complete["modeled_px"] == J10_ROWS[4].split(",")[4]
+    for path in (home / "paper-fill-models").glob("*.jsonl"):
+        path.write_bytes(b"invalid\n")
+    remaining = _record(home, 4)
+    assert "fill_model" not in remaining
+    assert remaining["modeled_px"] == complete["modeled_px"]
