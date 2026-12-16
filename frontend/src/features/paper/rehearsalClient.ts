@@ -21,6 +21,8 @@ export type RehearsalStatus = {
   schema_version: string;
   label: string;
   status: string;
+  /** The engine exposes a completed exit as paused so Stop remains available. */
+  outcome?: "exited";
   cursor: number;
   total_bars: number;
   balances: Record<string, string>;
@@ -74,7 +76,8 @@ export function adaptRehearsalStatus(
   return {
     schema_version: str(raw.schema_version, "1"),
     label: str(raw.label),
-    status: str(raw.status, "idle"),
+    status: str(raw.status, "unknown"),
+    ...(raw.outcome === "exited" ? { outcome: "exited" as const } : {}),
     cursor: num(raw.cursor),
     total_bars: num(raw.total_bars),
     balances,

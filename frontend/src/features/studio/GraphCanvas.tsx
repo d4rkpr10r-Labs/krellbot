@@ -24,6 +24,7 @@ export type GraphCanvasNode = Node<GraphCanvasNodeData>;
 
 export type GraphCanvasProps = {
   nodes: GraphCanvasNode[];
+  emptyMessage?: string;
   edges?: Edge[];
   onAddConnection: (connection: Connection) => void;
   onSelectNode?: (nodeId: string) => void;
@@ -137,6 +138,7 @@ export function GraphCanvas(props: GraphCanvasProps): JSX.Element {
       ref={graphCanvasContainerRef}
       tabIndex={-1}
       className="kbot-graph-canvas"
+      data-empty={nodes.length === 0 || undefined}
       data-testid="graph-canvas"
     >
       <ReactFlow
@@ -152,6 +154,11 @@ export function GraphCanvas(props: GraphCanvasProps): JSX.Element {
         fitView={fitView}
         proOptions={{ hideAttribution: true }}
       />
+      {nodes.length === 0 && props.emptyMessage ? (
+        <p className="kbot-graph-canvas__empty" data-testid="studio-empty-canvas">
+          {props.emptyMessage}
+        </p>
+      ) : null}
       {refusal !== null ? (
         <EdgeRefusalNotice
           reason={refusal}

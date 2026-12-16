@@ -1271,8 +1271,7 @@ export function SavedStrategyLibrary({
             Saved strategy library
           </h2>
           <p className="kbot-strategy-library__intro">
-            Reopen a revision to edit its rules. Copy as new starts a separate
-            draft. Save in the editor to keep your changes.
+            Reopen a saved version to edit it, or choose Copy as new to start a separate draft.
           </p>
         </div>
         {onNewStrategy ? (
@@ -1320,7 +1319,7 @@ export function SavedStrategyLibrary({
         <StrategyFileOutcome state={importState} listed={listedRevisionIds} />
       ) : null}
       {showInventory ? (
-        <div className="kbot-strategy-library__toolbar">
+        <div className="kbot-strategy-library__toolbar kbot-strategy-library__filters">
           <div className="kbot-strategy-library__search">
             <input
               ref={searchRef}
@@ -1330,7 +1329,7 @@ export function SavedStrategyLibrary({
               data-testid="library-search"
               aria-label="Search saved strategies"
               aria-keyshortcuts="Control+F Meta+F"
-              placeholder="Search label, id, pair or timeframe"
+              placeholder="Search by name, ID, pair or timeframe"
               value={query}
               onChange={(event) => {
                 setQuery(event.target.value);
@@ -1389,7 +1388,7 @@ export function SavedStrategyLibrary({
             data-testid="library-search-count"
             aria-live="polite"
           >
-            {filteredRows.length} of {rows.length} saved revisions
+            {filteredRows.length} of {rows.length} saved {rows.length === 1 ? "revision" : "revisions"}
           </p>
         </div>
       ) : null}
@@ -1403,7 +1402,7 @@ export function SavedStrategyLibrary({
       ) : null}
       {phase === "error" ? (
         <p
-          className="kbot-strategy-library__empty"
+          className="kbot-strategy-library__error"
           data-testid="library-error"
           role="alert"
         >
