@@ -110,3 +110,21 @@ def test_private_trial_stops_and_preserves_partial_evidence(launch, tmp_path, mo
     assert not (output / "report.json").exists()
     (row,) = json.loads((output / "run/public-book-age-v1.json").read_text())
     assert row["rest"] is None and row["stream"] is None
+
+
+def test_private_trial_requires_both_designated_host_and_exact_revision(monkeypatch):
+    monkeypatch.setattr(socket, "gethostname", lambda: "trial-host")
+    monkeypatch.setattr(trial.subprocess, "check_output", lambda cmd, **kw: b"" if "status" in cmd else "a" * 40)
+    for host, sha in [
+        ("", ""),
+        ("trial-host", ""),
+        ("wrong-host", "a" * 40),
+        ("trial-host", "a" * 8),
+        ("trial-host", "b" * 40),
+    ]:
+        monkeypatch.setenv("JOE_NAMED_HOST", host)
+        monkeypatch.setenv("JOE_TRIAL_SHA", sha)
+        with pytest.raises(ValueError):
+            trial.revision()
+    monkeypatch.setenv("JOE_TRIAL_SHA", "a" * 40)
+    assert trial.revision() == "a" * 40

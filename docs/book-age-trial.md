@@ -74,8 +74,13 @@ separate redistribution rights.
 ### Collect the private sample on the designated machine
 
 On the designated machine, finish the offline benchmark first. Use a clean
-reviewed checkout with its frozen Python environment provisioned. Set
-`JOE_NAMED_HOST` to Joe's literal hostname. Use a private directory outside
+reviewed checkout with its frozen Python environment provisioned.
+Before any provider call, obtain Joe's written designation of the hostname
+and approved 40-character Git commit in the same trial record. Export those
+literal values as `JOE_NAMED_HOST` and `JOE_TRIAL_SHA`. Never populate them
+from local discovery. These checks catch operator mistakes. The written
+designation grants authority. A new head or host needs a new designation.
+Keep the trial offline if either is missing. Use a private directory outside
 the repository for inputs and results. The output directory must be new.
 The command rejects a proxy or a set `KRELLBOT_PREDICTIONS_OFFLINE` flag.
 

@@ -34,7 +34,12 @@ def revision():
     root = Path(__file__).resolve().parents[1]
     if subprocess.check_output(["git", "status", "--porcelain"], cwd=root):
         raise ValueError
-    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    head = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, text=True).strip()
+    # These pins must come from Joe's recorded designation, never from discovery.
+    host = os.environ.get("JOE_NAMED_HOST")
+    if not host or host != socket.gethostname() or len(head) != 40 or head != os.environ.get("JOE_TRIAL_SHA"):
+        raise ValueError
+    return head
 
 
 class PassExpired(Exception):
