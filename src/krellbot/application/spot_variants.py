@@ -99,6 +99,7 @@ def _simulate(
     if timing == "bar_close":
         scenario["pricing_note"] = "Only closed bars. Signals fill at their own close. Protection begins next bar."
         scenario["fill_model"]["assumptions"] = scenario["pricing_note"]
+        scenario["fill_model"]["execution_variant"] = "closed_bar_next_bar_protection_v1"
     return {
         "schema_version": "1",
         "status": "simulated",

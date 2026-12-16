@@ -106,3 +106,39 @@ def test_reentry_at_a_higher_close_does_not_raise_a_previous_positions_stop(mode
     replay = ReplayInputs("coinbase", "ETH-USD", ETH_BREAKOUT, "p", "d", candles, 0, Decimal(1000), 0)
     row = _simulate(replay, model, "bar_close", 0, 0)
     assert row["raise_count"] == (1 if model == "ratcheted_v1" else 0)
+
+
+def test_closed_bar_variant_is_machine_readable_and_bound_to_the_scenario(home):
+    from krellbot.application.spot_variants import _digest
+    from krellbot.domain.spot_fill_models import declaration
+
+    _eth_engine_run(home)
+    _store_dataset(home, J10_ROWS)
+    app = _build_app(home)
+    status, body = _get(app, URL, session=_session(app))
+    assert status == 200
+    for row in body["variants"]:
+        model = row["fill_model"]
+        if model["id"] == "next_open":
+            assert model == declaration("next_open", model["timeframe"])
+            continue
+        assert model["execution_variant"] == "closed_bar_next_bar_protection_v1"
+        assert "execution_variant" not in declaration("bar_close", model["timeframe"])
+        fields = (
+            "engine_version",
+            "venue",
+            "pair",
+            "pack_id",
+            "pack_sha256",
+            "data_manifest_sha256",
+            "stop_model",
+            "fill_model",
+            "fee_bps",
+            "slippage_bps",
+            "starting_cash",
+            "history_bars",
+            "trade_from_ms",
+            "to_ms",
+            "pricing_note",
+        )
+        assert _digest({k: row[k] for k in fields}) == row["scenario_sha256"]
