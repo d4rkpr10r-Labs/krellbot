@@ -541,3 +541,18 @@ def test_inventory_counts_only_distinct_names_returned_by_the_server():
     assert module._mcp_inventory(("watchlist", "draft", "draft", "other", "read")) == (
         "2 tools in the base set and 1 workstation tool (4 distinct tools over stdio, including 1 additional tool)"
     )
+
+
+def test_workstation_inventory_includes_proposals_and_the_draft_reader():
+    module = _smoke()
+    assert {
+        "draft_watchlist",
+        "draft_forecast",
+        "draft_experiment",
+        "draft_paper_risk",
+        "draft_why_different",
+        "workstation_draft",
+    } <= set(module.MCP_WORKSTATION_TOOLS)
+    assert module._mcp_inventory(module.MCP_DOCUMENTED_TOOLS) == (
+        "22 tools in the base set and 12 workstation tools (34 distinct tools over stdio)"
+    )

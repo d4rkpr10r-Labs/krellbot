@@ -276,6 +276,12 @@ const PHRASES = new Map<string, Phrase>([
   ["paper_risk", workstationPhrase("Read", "reading", "Read", "paper risk controls")],
   ["why_different", workstationPhrase("Compare", "comparing", "Compared", "spot replay and paper results")],
   ["event_why_different", workstationPhrase("Compare", "comparing", "Compared", "event replay and paper results")],
+  ["draft_watchlist", workstationPhrase("Draft", "drafting", "Drafted", "a watchlist change")],
+  ["draft_forecast", workstationPhrase("Draft", "drafting", "Drafted", "a forecast or skip")],
+  ["draft_experiment", workstationPhrase("Save", "saving", "Saved", "a draft experiment")],
+  ["draft_paper_risk", workstationPhrase("Draft", "drafting", "Drafted", "a paper risk change")],
+  ["draft_why_different", workstationPhrase("Save", "saving", "Saved", "a comparison for review")],
+  ["workstation_draft", workstationPhrase("Inspect", "inspecting", "Inspected", "a saved proposal")],
   [
     "prediction_pack_schema",
     {
@@ -438,6 +444,16 @@ const PARAM_LABELS = new Map<string, string>([
   ["recording_sha256", "Recording fingerprint"],
   ["scenario_sha256", "Scenario fingerprint"],
   ["comparison", "Comparison settings"],
+  ["action", "Proposed change"],
+  ["title", "Market title"],
+  ["declaration", "Forecast or skip"],
+  ["costs", "Trading costs"],
+  ["starting_cash", "Starting cash"],
+  ["section", "Risk category"],
+  ["policy", "Proposed limits"],
+  ["tool_name", "Comparison tool"],
+  ["request", "Comparison inputs"],
+  ["draft_id", "Draft fingerprint"],
 ]);
 
 /** The heading over a paper-arm card's strategy risk (M39.26). */

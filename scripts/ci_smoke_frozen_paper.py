@@ -119,6 +119,12 @@ MCP_WORKSTATION_TOOLS = (
     "paper_risk",
     "why_different",
     "event_why_different",
+    "draft_watchlist",
+    "draft_forecast",
+    "draft_experiment",
+    "draft_paper_risk",
+    "draft_why_different",
+    "workstation_draft",
 )
 # Every tool in the docs/mcp.md tools table, in its order.
 # tests/test_frozen_build_collects_mcp.py keeps the two in step.
