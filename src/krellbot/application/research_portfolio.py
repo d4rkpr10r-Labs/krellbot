@@ -1331,29 +1331,81 @@ def scored_document(document: dict, result: PortfolioResult) -> dict:
     }
 
 
+def _bound_ledger(pool: dict) -> bool:
+    """Match the declared order and the result to this specific ledger's hashed inputs."""
+    inputs, result = pool["run_inputs"], pool["result"]
+    settings = ("from_ms", "to_ms", "starting_capital", "fee_bps", "slippage_bps", "slippage_mult")
+    if (
+        any(pool[key] != inputs[key] for key in settings)
+        or any(result[key] != pool[key] for key in ("starting_capital", "fee_bps", "slippage_bps", "timeframe"))
+        or Decimal(result["slippage_mult"]) != Decimal(str(inputs["slippage_mult"]))
+        or not isinstance(result["packs"], list)
+    ):
+        return False
+    members = zip(inputs["packs"], pool["declared_order"], result["packs"], strict=True)
+    for index, (spec, entry, outcome) in enumerate(members):
+        market = market_identity(spec["venue"], spec["pair"])
+        if (
+            market is None
+            or pool["quote"] != market[1]
+            or entry["market"] != "/".join(market)
+            or pool["venue"] != spec["venue"]
+            or pool["timeframe"] != spec["tf"]
+            or entry["timeframe"] != spec["tf"]
+            or entry["index"] != index
+            or any(entry[key] != spec[key] for key in ("venue", "pair", "pack_sha256", "data_manifest_sha256"))
+            or any(outcome[key] != entry[key] for key in ("index", "pair", "pack_sha256", "pack_id", "pack_version"))
+        ):
+            return False
+    return True
+
+
 def bound_pools(document: dict, compute_id: Callable) -> bool:
-    """A grouped result can contain only the original ledgers for this job, never further groups."""
-    if document.get("profile") != POOL_PROFILE or document.get("status") != STATUS_SCORED:
-        return True
-    try:
-        result, inputs = document["result"], document["run_inputs"]
-        pools = result["pools"]
-        return (
-            isinstance(pools, list)
-            and 1 <= len(pools) <= MAX_POOL_PACKS
-            and document["run_id"] == compute_id(inputs)
-            and [pool["run_inputs"] for pool in pools] == inputs["pools"]
-            and [len(pool["declared_order"]) for pool in pools] == document["pool_sizes"]
-            and all(
-                "profile" not in pool
-                and pool["job_id"] == document["job_id"]
-                and pool["status"] == STATUS_SCORED
-                and pool["run_id"] == compute_id(pool["run_inputs"])
-                and isinstance(pool["result"]["packs"], list)
-                for pool in pools
-            )
+    """Bind the study-wide pack links to the exact ledgers that supplied them."""
+    inputs, result = document.get("run_inputs"), document.get("result")
+    if "profile" not in document:
+        # A damaged grouped record must not be accepted as a legacy single ledger.
+        return "pool_sizes" not in document and not any(
+            isinstance(value, dict) and "pools" in value for value in (inputs, result)
         )
-    except (ValueError, TypeError, KeyError, RecursionError):
+    if document["profile"] != POOL_PROFILE:
+        return False
+    scored = document.get("status") == STATUS_SCORED
+    if inputs is None:
+        return not scored and result is None
+    try:
+        children = inputs["pools"]
+        if (
+            inputs["profile"] != POOL_PROFILE
+            or not isinstance(children, list)
+            or not 1 <= len(children) <= MAX_POOL_PACKS
+            or not all(
+                isinstance(group["packs"], list) and 1 <= len(group["packs"]) <= MAX_POOL_PACKS for group in children
+            )
+            or document["run_id"] != compute_id(inputs)
+            or [len(group["packs"]) for group in children] != document["pool_sizes"]
+            or not 1 <= len(inputs["packs"]) <= MAX_POOL_PACKS
+            or inputs["packs"] != [spec for group in children for spec in group["packs"]]
+        ):
+            return False
+        if not scored:
+            return result is None
+        pools = result["pools"]
+        if not isinstance(pools, list) or [pool["run_inputs"] for pool in pools] != children:
+            return False
+        if not all(
+            "profile" not in pool
+            and pool["job_id"] == document["job_id"]
+            and pool["status"] == STATUS_SCORED
+            and pool["run_id"] == compute_id(pool["run_inputs"])
+            and all(pool[key] == document[key] for key in ("from_ms", "to_ms"))
+            and _bound_ledger(pool)
+            for pool in pools
+        ):
+            return False
+        order = (entry for pool in pools for entry in pool["declared_order"])
+        return document["declared_order"] == [{**entry, "index": i} for i, entry in enumerate(order)]
+    except (ValueError, TypeError, KeyError, ArithmeticError, RecursionError):
         return False
 
 

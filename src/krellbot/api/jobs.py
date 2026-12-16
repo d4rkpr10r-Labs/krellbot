@@ -1920,6 +1920,74 @@ class JobManager:
                 variants = len(packs)
         return {"run": record, "variants_tried": variants}
 
+    def linked_research(self, *, strategy_id: str, pack_sha256: str) -> dict:
+        """Link search and shared-capital jobs separately from individual receipts.
+
+        A sweep can name different variants of the same strategy. A portfolio
+        has a single joint result and must name the exact local pack in its
+        hashed inputs. No outcome is credited to an individual pack. Count
+        missing or inconsistent side-cars across the home because their pack
+        membership cannot be determined reliably.
+        """
+        with self._lock:
+            jobs = sorted(
+                (item.id, item.kind, item.job.state)
+                for item in self._jobs.values()
+                if item.kind in MULTI_RUN_JOB_KINDS
+                and item.kind != JOB_KIND_RESEARCH_BATCH
+                and item.job.state in JOB_STATES_TERMINAL
+            )
+        links = []
+        unknown = 0
+        for job_id, kind, state in jobs:
+            if not _SIDE_CAR_JOB_ID.fullmatch(job_id):
+                unknown += 1
+                continue
+            if kind == JOB_KIND_RESEARCH_PORTFOLIO:
+                doc = self._read_portfolio(job_id) or {}
+                inputs = doc.get("run_inputs")
+                packs = inputs.get("packs") if isinstance(inputs, dict) else None
+                if (
+                    not isinstance(packs, list)
+                    or not packs
+                    or not all(isinstance(p, dict) for p in packs)
+                    or doc.get("run_id") != compute_portfolio_run_id(inputs)
+                ):
+                    unknown += 1
+                    continue
+                if not any(p.get("pack_sha256") == pack_sha256 for p in packs):
+                    continue
+                members = [{"run_id": doc["run_id"], "matches_pack": True, "state": state}]
+            else:
+                records = (
+                    self._sweep_runs(job_id) if kind == JOB_KIND_RESEARCH_SWEEP else self._walk_forward_runs(job_id)
+                )
+                if not records:
+                    unknown += 1
+                    continue
+                members = []
+                incomplete = False
+                for run in records:
+                    try:
+                        run_id = compute_run_id(**run["inputs"])
+                    except (KeyError, TypeError, ValueError, OverflowError):
+                        incomplete = True
+                        continue
+                    if (
+                        run_id != run.get("run_id")
+                        or not isinstance(run.get("state"), str)
+                        or run["state"] not in JOB_STATES_TERMINAL
+                    ):
+                        incomplete = True
+                        continue
+                    same = run["inputs"]["pack_sha256"] == pack_sha256
+                    if same or _record_text(run, "request", "strategy_id") == strategy_id:
+                        members.append({"run_id": run_id, "matches_pack": same, "state": run["state"]})
+                unknown += int(incomplete)
+            if members:
+                links.append({"kind": kind, "job_id": job_id, "state": state, "runs": members})
+        return {"linked_jobs": links, "unverifiable_jobs": unknown}
+
     def run_evidence(self, *, strategy_id: str | None = None, pack_sha256: str | None = None) -> list[dict]:
         """Ended runs' stored evidence, as read-only copies, oldest job first.
 
@@ -1938,6 +2006,7 @@ class JobManager:
         job's stored id, never from a caller's text. The pack evidence
         record (``krellbot.application.pack_evidence``) reads these; nothing
         here is recomputed or written, and no job id or path is handed out.
+        See linked_research for separate multi-run links.
         A research.sweep job is not listed: its own record names no strategy
         or pack bytes, and its trials are not listed here yet. Nor is a
         research.walk_forward job, for the same reasons: its fold runs are
