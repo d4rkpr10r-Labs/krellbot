@@ -26,7 +26,7 @@ function HistoryResult({ history }: { history: History }) {
     link.href = url; link.download = [history.market_id, history.resource, history.start_ts, history.end_ts].join("-") + ".json";
     try { link.click(); } finally { window.setTimeout(() => URL.revokeObjectURL(url), 1000); }
   }
-  return <section aria-label="Historical data result">
+  return <section className="market-result" aria-label="Historical data result">
     <h3>{history.market_id} · {history.resource === "trades" ? "Historical trades" : history.period_minutes + "-minute candles"}</h3>
     <p>{history.origin} · {history.sources.length ? history.sources.join(" + ") : "No source rows"} · {history.complete ? "Complete request" : "Partial history"}</p>
     <p>Requested {stamp(history.start_ts * 1000)} – {stamp(history.end_ts * 1000)}.</p>
@@ -35,12 +35,12 @@ function HistoryResult({ history }: { history: History }) {
       <ul>{history.gaps.map((gap, i) => <li key={i}>{stamp(gap.start_ts * 1000)} – {stamp(gap.end_ts * 1000)} · {gap.reason.replaceAll("_", " ")}</li>)}</ul>
     </details>}
     {history.limitations.length > 0 && <ul>{history.limitations.map((limitation, i) => <li key={i}>{limitation}</li>)}</ul>}
-    {history.rows.length > 0 && <table><caption>First {Math.min(10, history.rows.length)} rows</caption>
+    {history.rows.length > 0 && <div className="market-table"><table><caption>First {Math.min(10, history.rows.length)} rows</caption>
       <thead><tr><th scope="col">Time</th>{(history.resource === "trades" ? ["YES", "NO", "Contracts"] : ["Open", "High", "Low", "Close", "Volume"]).map(name => <th key={name} scope="col">{name}</th>)}</tr></thead>
       <tbody>{history.resource === "trades"
         ? history.rows.slice(0, 10).map(trade => <tr key={trade.trade_id}><th scope="row">{stamp(trade.at_ms)}</th><td>{trade.yes_price}</td><td>{trade.no_price}</td><td>{trade.quantity}</td></tr>)
         : history.rows.slice(0, 10).map(candle => <tr key={candle.at_ms}><th scope="row">{stamp(candle.at_ms)}</th>{[candle.open, candle.high, candle.low, candle.close, candle.volume].map((value, i) => <td key={i}>{value ?? "—"}</td>)}</tr>)}</tbody>
-    </table>}
+    </table></div>}
     <button type="button" onClick={download}>Download full history JSON</button>
   </section>;
 }
@@ -79,7 +79,7 @@ export function KalshiHistory({ market = "" }: { market?: string }) {
     finally { request.current = null; if (!controller.signal.aborted) setBusy(false); }
   }
   return <details className="market-panel market-history"><summary>Historical trades and candles</summary>
-    <p>Look up an active or retired Kalshi ticker. Trades and candles show past activity. Recorded order books are required for paper replay.</p>
+    <p className="market-note">Look up to seven days of trades or candles for an active or retired Kalshi ticker. Paper replay needs recorded order books.</p>
     <form className="market-arm" onSubmit={submit} onChange={() => { setResult(null); setError(""); }}>
       <fieldset disabled={busy}><legend>History request</legend>
         <label>Kalshi ticker<input name="ticker" defaultValue={market} required maxLength={128} /></label>

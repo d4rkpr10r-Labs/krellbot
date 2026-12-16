@@ -89,8 +89,8 @@ export function PaperStarterChooser({
           Choose a free paper strategy
         </h2>
         <p className="kbot-paper-starter-chooser__lede">
-          Three free starters with pretend money on this computer. Browse packs
-          instead when you already know what you want.
+          Choose a crypto strategy to save it locally. Review the simulated
+          balance and market in Run before you start.
         </p>
         {onDismiss ? (
           <button

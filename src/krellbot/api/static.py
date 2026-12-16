@@ -45,6 +45,10 @@ BootstrapTokenSource = str | Callable[[], str | None] | None
 
 SHELL_NOT_BUILT_CODE = "shell_not_built"
 
+# Browser modules and styles require the right MIME type. The host's
+# associations (including the Windows registry) can map them to text/plain.
+_SHELL_MEDIA_TYPES = {".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css"}
+
 # Match the opening ``<head>`` tag, with or without attributes. The
 # Vite-emitted index.html uses the no-attribute form; the attribute
 # match keeps us safe against future build changes.
@@ -149,7 +153,9 @@ def serve_asset(dist_dir: Path, file_name: str) -> Response:
     path = _resolve_asset(dist_dir, file_name)
     if path is None:
         return Response(status_code=404)
-    media_type, _ = mimetypes.guess_type(str(path))
+    media_type = _SHELL_MEDIA_TYPES.get(path.suffix.lower())
+    if media_type is None:
+        media_type, _ = mimetypes.guess_type(str(path))
     return FileResponse(path, media_type=media_type or "application/octet-stream")
 
 

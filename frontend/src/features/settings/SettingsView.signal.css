@@ -10,6 +10,7 @@
 
 .kbot-settings {
   display: grid;
+  container: settings / inline-size;
   gap: var(--space-section, 16px);
   align-content: start;
   width: min(100%, var(--page-column-max, 1080px));
@@ -28,7 +29,7 @@
 .kbot-settings__layout {
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr);
-  gap: 20px;
+  gap: var(--space-5);
   align-items: start;
   min-width: 0;
 }
@@ -45,10 +46,37 @@
 
 .kbot-settings__nav {
   display: grid;
-  gap: 2px;
-  padding: 8px;
+  gap: var(--space-1);
+  padding: var(--space-2);
   position: sticky;
   top: 76px;
+  min-width: 0;
+  max-height: calc(100dvh - 96px);
+  overflow-y: auto;
+  scrollbar-width: thin;
+}
+
+/* The shell stacks its destinations under the utility row at tablet widths. */
+@media (max-width: 1259px) {
+  .kbot-settings__nav {
+    top: 128px;
+    max-height: calc(100dvh - 148px);
+  }
+}
+
+/* Give the trading, AI and account sections distinct groups. */
+@container settings (width > 760px) {
+  .kbot-settings__nav-item:is([data-section="ai"], [data-section="trust"]) {
+    position: relative;
+    margin-top: var(--space-3);
+  }
+
+  .kbot-settings__nav-item:is([data-section="ai"], [data-section="trust"])::before {
+    content: "";
+    position: absolute;
+    inset: calc(-1 * var(--space-2)) var(--space-3) auto;
+    border-top: 1px solid var(--line);
+  }
 }
 
 /* Nav entries are rows in the panel, not buttons boxed inside it. */
@@ -59,8 +87,8 @@
   align-items: start;
   gap: 2px;
   text-align: left;
-  padding: 9px 12px;
-  min-height: 44px;
+  padding: var(--space-2) var(--space-3);
+  min-height: var(--control-height);
   border: 0;
   border-radius: var(--radius-control, 6px);
   background: transparent;
@@ -95,7 +123,7 @@
 }
 
 .kbot-settings__nav-item--active .kbot-settings__nav-label {
-  color: var(--sage, #b3dda8);
+  color: var(--seafoam);
 }
 
 .kbot-settings__nav-note {
@@ -111,12 +139,12 @@
 
 .kbot-settings__panel {
   display: grid;
-  gap: 18px;
+  gap: var(--space-4);
   min-width: 0;
 }
 
 .kbot-shell .kbot-settings .kbot-settings__panel {
-  padding: 20px 22px 22px;
+  padding: var(--space-5);
 }
 
 /*
@@ -158,7 +186,7 @@
 
 .kbot-settings__panel-head {
   display: grid;
-  gap: 4px;
+  gap: var(--space-2);
 }
 
 .kbot-settings__panel-title {
@@ -216,7 +244,7 @@
 .kbot-settings__inline-actions {
   display: flex;
   flex-wrap: wrap;
-  gap: 12px 18px;
+  gap: 0 var(--space-5);
   align-items: center;
 }
 
@@ -241,9 +269,10 @@
   padding: 0;
   border: 0;
   background: transparent;
+  color: var(--seafoam);
 }
 
-.kbot-settings__link-btn:hover {
+.kbot-settings .kbot-settings__link-btn:hover {
   color: var(--text, #e9f0f5);
 }
 
@@ -506,7 +535,7 @@ pre.kbot-settings__code {
   --settings-row-gap: var(--space-stack, 12px);
   --settings-cols: var(--settings-label-col) minmax(0, 1fr);
   --settings-field-col: 2;
-  --settings-control-h: 40px;
+  --settings-control-h: var(--control-height);
 }
 
 /* Type scale: heading 16/700, a row's label 14/600, help 16 muted. */
@@ -658,7 +687,7 @@ pre.kbot-settings__code {
   grid-column: var(--settings-field-col);
 }
 
-/* Labels sit in the first column, centred on a 40px control. */
+/* Labels sit in the first column, centred on the adjacent control. */
 .kbot-settings .kbot-settings__panel :is(
     .kbot-settings__grid-form,
     .kbot-keys__form,
@@ -782,8 +811,8 @@ pre.kbot-settings__code {
   margin: 1px 0 0;
 }
 
-@media (max-width: 640px) {
-  .kbot-settings {
+@container settings (max-width: 640px) {
+  .kbot-settings__panel {
     --settings-cols: minmax(0, 1fr);
     --settings-field-col: 1;
     --settings-control-h: 44px;
@@ -861,25 +890,35 @@ pre.kbot-settings__code {
   }
 }
 
-@media (max-width: 780px) {
+/* A single touch-scroll strip keeps the section itself above the fold.
+   Use the available column width so a docked Krell panel also gets this layout. */
+@container settings (max-width: 760px) {
   .kbot-settings__layout {
     grid-template-columns: minmax(0, 1fr);
-    gap: 14px;
+    gap: var(--space-3);
   }
 
   .kbot-settings__nav {
-    position: static;
+    position: relative;
+    top: auto;
     display: flex;
-    flex-wrap: wrap;
-    gap: 6px;
-    padding: 6px;
+    overflow-x: auto;
+    max-height: none;
+    gap: var(--space-1);
+    padding: var(--space-1);
+    scroll-padding-inline: var(--space-2);
+    scrollbar-color: var(--line) transparent;
   }
 
   /* Scoped like the base rule above, which would otherwise outrank it. */
   .kbot-settings .kbot-settings__nav-item {
-    flex: 0 1 auto;
-    padding: 8px 12px;
-    min-height: 44px;
+    flex: none;
+    align-content: center;
+  }
+
+  .kbot-settings .kbot-settings__nav-item--active,
+  .kbot-settings .kbot-settings__nav-item--active:hover {
+    box-shadow: inset 0 -2px 0 var(--seafoam);
   }
 
   .kbot-settings__nav-note {

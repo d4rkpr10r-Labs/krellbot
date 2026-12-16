@@ -85,9 +85,10 @@ function isNonemptyString(value: unknown): value is string {
 export type JobsDrawerProps = {
   client?: JobsClient;
   onOpenResult?: (jobId: string) => void;
+  onOpenResearch?: () => void;
 };
 
-export function JobsDrawer({ client, onOpenResult }: JobsDrawerProps = {}): JSX.Element {
+export function JobsDrawer({ client, onOpenResult, onOpenResearch }: JobsDrawerProps = {}): JSX.Element {
   const [open, setOpen] = useState(false);
   const [jobs, setJobs] = useState<JobRow[] | null>(null);
   const [error, setError] = useState<{ blocked: boolean; detail: string } | null>(null);
@@ -261,7 +262,25 @@ export function JobsDrawer({ client, onOpenResult }: JobsDrawerProps = {}): JSX.
             role="dialog"
             aria-modal="true"
             aria-label="Jobs"
-            onKeyDown={onKeyDown}
+            onClick={(event) => {
+              if (event.target === event.currentTarget) closeAndRefocusTrigger();
+            }}
+            onKeyDown={(event) => {
+              onKeyDown(event);
+              if (event.key !== "Tab" || event.defaultPrevented || event.ctrlKey ||
+                  event.altKey || event.metaKey || event.nativeEvent.isComposing) return;
+              // The job list can change while open, so read the boundaries
+              // at the time of the keypress, including the current retry row.
+              const items = event.currentTarget.querySelectorAll<HTMLElement>(
+                'button:enabled, [tabindex="0"]',
+              );
+              const first = items[0];
+              const last = items[items.length - 1];
+              if (event.target === (event.shiftKey ? first : last)) {
+                event.preventDefault();
+                (event.shiftKey ? last : first)?.focus();
+              }
+            }}
           >
             <div className="kbot-jobs__dialog" data-testid="kbot-jobs-dialog">
               <div className="kbot-jobs__head">
@@ -270,6 +289,7 @@ export function JobsDrawer({ client, onOpenResult }: JobsDrawerProps = {}): JSX.
                   type="button"
                   className="kbot-jobs__close"
                   aria-label="Close jobs drawer"
+                  autoFocus
                   onClick={closeAndRefocusTrigger}
                 >
                   Close
@@ -298,7 +318,7 @@ export function JobsDrawer({ client, onOpenResult }: JobsDrawerProps = {}): JSX.
                 </div>
               ) : null}
               {jobs === null && !error ? (
-                <p className="kbot-jobs__loading" data-testid="jobs-loading">
+                <p className="kbot-jobs__loading" role="status" data-testid="jobs-loading">
                   {LOADING_TEXT}
                 </p>
               ) : null}
@@ -306,7 +326,17 @@ export function JobsDrawer({ client, onOpenResult }: JobsDrawerProps = {}): JSX.
                 jobs.length === 0 ? (
                   <div className="kbot-jobs__empty" data-testid="jobs-empty">
                     <p className="kbot-jobs__empty-title">{EMPTY_TITLE}</p>
-                    <p className="kbot-jobs__empty-detail">{EMPTY_TEXT}</p>
+                    <p className="kbot-jobs__empty-detail">
+                      {onOpenResearch ? "Start a backtest in Research. You can track its progress here and open the result when it’s ready." : EMPTY_TEXT}
+                    </p>
+                    {onOpenResearch && (
+                      <button type="button" onClick={() => {
+                        closeAndRefocusTrigger();
+                        onOpenResearch();
+                      }}>
+                        Open Research
+                      </button>
+                    )}
                   </div>
                 ) : (
                   <ul className="kbot-jobs__list">
