@@ -113,23 +113,16 @@ docker compose start
 
 ## Update
 
-Back up your paper data and record the old tag and digest. Set `tag` and `digest` from the same owner-published release in your shell. Run the following as the Krellbot admin. Stop on the first error.
+For an existing pinned installation, back up your paper data and record the current commit, tag and digest. Set `tag` and `digest` from the same owner-published release. Run as the Krellbot admin from the deployed checkout. Leave the old release in place until the updater runs.
 
 ```sh
-(
-  set -eu
-  cd /srv/krellbot/src
-  git fetch --tags
-  git checkout --detach "refs/tags/${tag:?}"
-  cd deploy/docker
-  bash ../digitalocean/pin-image.sh "$tag" "${digest:?}"
-  docker compose config --images
-  docker compose up -d --no-build
-  docker compose ps
-)
+cd /srv/krellbot/src
+bash deploy/digitalocean/update.sh "${tag:?}" "${digest:?}"
 ```
 
-Check both Krellbot services show the same tag and digest. A failed pull leaves the original `.env` in place. If startup fails, repeat with the previous pinned release and restore the snapshot if necessary. Never use `docker compose build` to recover a failed download. The explicit `source` setting is for old source-only tags without the overlay. It is refused for releases containing this recipe.
+The updater prepares a separate Git worktree and pulls the workstation, scheduler and Tailscale images there. A failed pull leaves both the boot checkout and its `.env` unchanged. Do not run `git checkout` or `docker compose build` by hand. Boot uses `docker compose up -d` from the deployed release.
+
+After the pulls, the updater switches the checkout and pin, starts Compose without building or pulling, and checks both running image IDs against the requested digest. Success requires a healthy workstation and a fresh scheduler heartbeat since startup. If activation fails it attempts to restore the previous checkout and pin and restart the previous stack. Check the exit status and logs. A power loss during activation or failed rollback requires manual recovery from the recorded release and backup. The updater never rolls back paper data.
 
 Your data stays in `/srv/krellbot/data`. Ubuntu's security updates install themselves every day. If you see "System restart required" when you log in, run `sudo reboot`: Krellbot starts again on its own. Docker's own updates come with `sudo apt update && sudo apt upgrade`.
 
