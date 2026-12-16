@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
@@ -67,13 +67,27 @@ async function armRun(runId: string, body: Record<string, unknown>, started: () 
   }
 }
 
-export function ArmPredictionRun({ provider, market, onStarted, canArm }: { provider: Provider; market: string; onStarted: () => void; canArm: boolean }) {
+export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh }: {
+  provider: Provider;
+  market: string;
+  onStarted: () => void;
+  canArm: boolean;
+  refresh?: () => void;
+}) {
+  const id = useId();
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
-  const [show, setShow] = useState(false);
+  // Only the first open creates a draft. Hiding it keeps the user's inputs
+  // until the run starts or they leave this contract.
+  const [draft, setDraft] = useState<"empty" | "open" | "hidden">("empty");
+  const show = draft === "open";
   const [setup, setSetup] = useState("manual");
   const pending = useRef(false);
-  const startRun = (runId: string, body: Record<string, unknown>) => armRun(runId, body, () => { setShow(false); onStarted(); });
+  const startRun = (runId: string, body: Record<string, unknown>) => armRun(runId, body, () => {
+    setDraft("empty");
+    setMessage("");
+    onStarted();
+  });
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -100,38 +114,56 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm }: { prov
       setMessage(error instanceof Error ? error.message : "Unable to start the paper run.");
     } finally { pending.current = false; setBusy(false); }
   }
-  if (!show && !canArm) return null;
+  if (draft === "empty" && !canArm) return null;
   return <section className="market-panel">
-    <h2>Paper trading</h2>
-    <p>Test your own probability estimate against the order book using simulated funds.</p>
-    <button type="button" aria-expanded={show} disabled={busy} onClick={() => setShow(!show)}>Paper trade this market</button>
-    {show && <label className="market-field">Strategy setup
-      <select value={setup} disabled={busy} onChange={event => setSetup(event.target.value)}>
-        <option value="manual">Enter a forecast</option><option value="pack">Import a strategy pack</option>
-      </select>
-    </label>}
-    {show && setup === "pack" && <ImportPredictionPack provider={provider} market={market} canArm={canArm} arm={async pack => {
-      setBusy(true);
-      try { await startRun(pack.id, { pack }); }
-      finally { setBusy(false); }
-    }} />}
-    {show && setup === "manual" && <form className="market-arm" onSubmit={submit}>
-      <fieldset disabled={busy}><legend>Simulated account and risk limits</legend>
-        <label>Run ID<input name="run_id" required maxLength={64} pattern={"[a-z0-9][a-z0-9._\\-]{0,63}"} title="Up to 64 lowercase letters, numbers, dots, hyphens or underscores. Start with a letter or number." placeholder="weather-paper-1" /></label>
-        <label>Paper capital (maximum run loss)<input name="capital" required type="number" inputMode="decimal" min="0.000001" max="1000000" step="0.000001" /></label>
-        <label>Maximum contracts per order<input name="quantity" required type="number" inputMode="decimal" min="0.01" max="1000000" step="0.01" /></label>
-      </fieldset>
-      <fieldset disabled={busy}><legend>Your estimate</legend>
-        <label>YES probability (0 to 1)<input name="probability_yes" required type="number" min="0" max="1" step="0.000001" inputMode="decimal" /></label>
-        <label>Minimum edge (0 to below 1)<input name="minimum_edge" required type="number" min="0" max="0.999999" step="0.000001" inputMode="decimal" /></label>
-        <label>Estimate source<input name="source" required maxLength={200} /></label>
-        <label>Estimate observed (local time)<input name="observed" required type="datetime-local" /></label>
-        <label>Estimate expires (local time)<input name="expires" required type="datetime-local" /></label>
-      </fieldset>
-      {message && <p role="alert">{message}</p>}
-      {!canArm && <p role="status">Refresh the market to confirm it is open and eligible. Your inputs are kept here.</p>}
-      <button type="submit" disabled={busy || !canArm}>{busy ? "Starting…" : "Start paper run"}</button>
-    </form>}
+    <div className="market-heading">
+      <div>
+        <h2>Test a forecast</h2>
+        <p className="market-note">Enter your estimate or import a strategy pack. All fills and balances are simulated locally.</p>
+      </div>
+      <button type="button" className={show ? undefined : "market-setup--primary"}
+        aria-expanded={show} aria-controls={id} disabled={busy}
+        onClick={() => setDraft(show ? "hidden" : "open")}>
+        {show ? "Hide setup" : "Paper trade this market"}
+      </button>
+    </div>
+    <div id={id} className="market-setup" hidden={!show}>
+      {draft !== "empty" && <>
+        <label className="market-field">Strategy setup
+          <select value={setup} disabled={busy} onChange={event => setSetup(event.target.value)}>
+            <option value="manual">Enter a forecast</option><option value="pack">Import a strategy pack</option>
+          </select>
+        </label>
+        {setup === "pack" && <ImportPredictionPack provider={provider} market={market} canArm={canArm} arm={async pack => {
+          setBusy(true);
+          try { await startRun(pack.id, { pack }); }
+          finally { setBusy(false); }
+        }} />}
+        <form hidden={setup !== "manual"} className="market-arm" onSubmit={submit}>
+          <fieldset disabled={busy}><legend>Your estimate</legend>
+            <p id={id + "-estimate"} className="market-note">Enter 0.65 for a 65% chance of YES. The minimum edge is the extra value you require per contract after estimated fees.</p>
+            <label>YES probability (0 to 1)<input name="probability_yes" aria-describedby={id + "-estimate"} required type="number" min="0" max="1" step="0.000001" inputMode="decimal" /></label>
+            <label>Minimum edge (0 to below 1)<input name="minimum_edge" aria-describedby={id + "-estimate"} required type="number" min="0" max="0.999999" step="0.000001" inputMode="decimal" /></label>
+            <label>Estimate source<input name="source" required maxLength={200} placeholder="e.g. My own forecast" /></label>
+            <p id={id + "-timing"} className="market-note">Use a current estimate that expires within 30 days of observation. Enter both times in your local time zone.</p>
+            <label>Estimate observed (local time)<input name="observed" aria-describedby={id + "-timing"} required type="datetime-local" /></label>
+            <label>Estimate expires (local time)<input name="expires" aria-describedby={id + "-timing"} required type="datetime-local" /></label>
+          </fieldset>
+          <fieldset disabled={busy}><legend>Simulated account and risk limits</legend>
+            <p className="market-note">Use a new run ID for a different forecast. This run can spend only its own paper capital.</p>
+            <label>Run ID<input name="run_id" required maxLength={64} pattern={"[a-z0-9][a-z0-9._\\-]{0,63}"} title="Up to 64 lowercase letters, numbers, dots, hyphens or underscores. Start with a letter or number." placeholder="weather-paper-1" /></label>
+            <label>Paper capital (maximum run loss)<input name="capital" required type="number" inputMode="decimal" min="0.000001" max="1000000" step="0.000001" /></label>
+            <label>Maximum contracts per order<input name="quantity" required type="number" inputMode="decimal" min="0.01" max="1000000" step="0.01" /></label>
+          </fieldset>
+          {message && <p role="alert">{message}</p>}
+          <button className="market-arm--primary" type="submit" disabled={busy || !canArm}>{busy ? "Starting…" : "Start paper run"}</button>
+        </form>
+        {!canArm && <div className="market-controls">
+          <p className="market-caution" role="status">Refresh the market to confirm it is open and eligible. Your inputs are kept here.</p>
+          {refresh && <button type="button" onClick={refresh} disabled={busy}>Refresh contract details</button>}
+        </div>}
+      </>}
+    </div>
   </section>;
 }
 
@@ -168,22 +200,27 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
     } finally { pending.current = false; count(commanding, run.run_id, -1); setAction(null); }
   }
   return <article className="market-run" aria-label={run.run_id}>
-    <h3>{run.run_id}</h3>
-    <p>{PROVIDERS[run.provider]} · {run.market_id} · {run.state}</p>
+    <div className="market-heading">
+      <div>
+        <h3>{run.run_id}</h3>
+        <p className="market-note">{PROVIDERS[run.provider]} · {run.market_id}</p>
+      </div>
+      <span className="market-state">{run.state}</span>
+    </div>
     <p>{run.last_decision
       ? <>Last decision · {run.last_decision.status.replaceAll("_", " ")}{run.last_decision.reason && " · " + run.last_decision.reason.replaceAll("_", " ")}</>
       : "Waiting for the first paper check."}</p>
+    {run.last_check_ms > 0 && <p className="market-note">Last checked {plainTime(run.last_check_ms).text}</p>}
+    <dl className="market-facts market-balance">
+      {[["Paper cash", run.account.cash], ["Available", run.account.available], ["Reserved", run.account.reserved], ["Fees", run.account.fees], ["Realized P&L", run.account.realized_pnl]].map(([label, amount]) =>
+        <div key={label}><dt>{label}</dt><dd title={amount}>{formatQuantity(amount)}</dd></div>)}
+    </dl>
     <details><summary>Strategy and estimate</summary>
       <p>Probability edge · YES estimate {run.probability_yes} · Minimum edge {run.minimum_edge} · Capital cap {run.capital}</p>
       <p>Source · {run.source}</p>
       <p>Observed {plainTime(run.as_of_ms).text} · Expires {plainTime(run.expires_at_ms).text}</p>
       <ExportPredictionPack runId={run.run_id} />
     </details>
-    {run.last_check_ms > 0 && <p>Last checked {plainTime(run.last_check_ms).text}</p>}
-    <dl className="market-facts">
-      {[["Paper cash", run.account.cash], ["Available", run.account.available], ["Reserved", run.account.reserved], ["Fees", run.account.fees], ["Realized P&L", run.account.realized_pnl]].map(([label, amount]) =>
-        <div key={label}><dt>{label}</dt><dd title={amount}>{formatQuantity(amount)}</dd></div>)}
-    </dl>
     {run.account.positions.length > 0 && <details><summary>Positions ({run.account.positions.length})</summary>
       <ul>{run.account.positions.map((position, index) => <li key={index}>
         {position.leg} · {formatQuantity(position.quantity)} contracts · Cost basis {position.cost_basis} · {position.status}
@@ -204,11 +241,14 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
       <button type="button" disabled={waiting} onClick={() => void command("tick")}>Check market now</button>
       {run.state !== "stopped" && <>
         <button type="button" disabled={waiting} onClick={() => void command(run.state === "armed" ? "pause" : "resume")}>{run.state === "armed" ? "Pause entries" : "Resume entries"}</button>
-        <button type="button" aria-expanded={confirmStop} disabled={waiting} onClick={() => setConfirmStop(!confirmStop)}>Stop run</button>
+        <button type="button" className="market-stop--danger" aria-expanded={confirmStop} disabled={waiting} onClick={() => setConfirmStop(!confirmStop)}>Stop run</button>
       </>}
     </div>
-    {confirmStop && <p>Stopping permanently ends new entries. Existing positions can still settle.{" "}
-      <button type="button" disabled={waiting} onClick={() => void command("stop")}>Confirm stop</button></p>}
+    {confirmStop && <div className="market-controls">
+      <p className="market-caution">Stopping permanently ends new entries. Existing positions can still settle.</p>
+      <button type="button" disabled={waiting} onClick={() => setConfirmStop(false)}>Cancel</button>
+      <button type="button" className="market-stop--danger" disabled={waiting} onClick={() => void command("stop")}>Confirm stop</button>
+    </div>}
     {waiting && <p role="status">{action ? "Waiting for the workstation…" : "Waiting for the paper run to start…"}</p>}
     {error && <p role="alert">{error}</p>}
   </article>;
@@ -219,19 +259,29 @@ function Runs() {
   const runs = useSnapshot<{ runs: Run[] }>(BASE + "/runs", revision);
   const refresh = () => setRevision(n => n + 1);
   return <>
-    <button type="button" onClick={refresh}>Refresh runs</button>
+    <button type="button" onClick={refresh} disabled={runs.loading}>Refresh runs</button>
     {runs.loading ? <p role="status">Loading paper runs…</p> : "error" in runs ? <p role="alert">{runs.error}</p>
-      : runs.value.runs.length === 0 ? <p>No prediction paper runs yet.</p>
+      : runs.value.runs.length === 0 ? <div>
+        <p>No prediction paper runs yet.</p>
+        <p className="market-note">Open an eligible contract in Prediction markets and choose “Paper trade this market” to test a forecast.</p>
+      </div>
       : runs.value.runs.map(run => <RunCard key={run.run_id} run={run} onChange={refresh} />)}
   </>;
 }
 
-export function PredictionRunsPanel({ initiallyOpen = false }: { initiallyOpen?: boolean }) {
+export function PredictionRunsPanel({ initiallyOpen = false, onBrowseMarkets }: {
+  initiallyOpen?: boolean;
+  onBrowseMarkets?: () => void;
+}) {
   const [open, setOpen] = useState(initiallyOpen);
   const region = useRef<HTMLElement>(null);
+  const bodyId = useId();
   useEffect(() => { if (initiallyOpen) region.current?.focus(); }, [initiallyOpen]);
   return <section className="market-panel market-paper" aria-label="Prediction paper runs" ref={region} tabIndex={-1}>
-    <h2><button type="button" aria-expanded={open} onClick={() => setOpen(!open)}>Prediction paper runs</button></h2>
-    {open && <Runs />}
+    <div className="market-heading">
+      <h2><button type="button" aria-controls={bodyId} aria-expanded={open} onClick={() => setOpen(!open)}>Prediction paper runs</button></h2>
+      {onBrowseMarkets && <button type="button" onClick={onBrowseMarkets}>Browse markets</button>}
+    </div>
+    <div id={bodyId} className="market-paper-body" hidden={!open}>{open && <Runs />}</div>
   </section>;
 }

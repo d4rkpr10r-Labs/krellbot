@@ -25,7 +25,7 @@
 .kbot-research__state-copy {
   margin: 0;
   font-family: var(--font-ui);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.6;
   color: var(--text);
   max-width: 62ch;
@@ -57,23 +57,9 @@
   display: block;
   margin-top: 6px;
   font-family: var(--font-mono);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   color: var(--muted);
   overflow-wrap: anywhere;
-}
-
-.kbot-research__state .kbot-research__action {
-  /* Same control vocabulary as the run bar actions; re-stated so the
-     shell's generic button rule cannot flatten this panel's button. */
-  min-height: 34px;
-  padding: 0 14px;
-  background: color-mix(in srgb, var(--panel) 55%, var(--surface));
-  border: 1px solid var(--line);
-  border-radius: var(--radius-control);
-  color: var(--text);
-  font-family: var(--font-ui);
-  font-size: 12.5px;
-  font-weight: 600;
 }
 
 .kbot-research__state .kbot-research__action:hover:not(:disabled) {
@@ -94,7 +80,7 @@
   border-radius: 999px;
   background: color-mix(in srgb, var(--caution-bg) 40%, var(--surface));
   font-family: var(--font-ui);
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.04em;
   color: var(--caution-text);
