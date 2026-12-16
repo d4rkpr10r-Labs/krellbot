@@ -19,7 +19,13 @@ for paper.
 ## Consequences and reversal
 
 A batch member without a single-run trace cannot provide this lane.
-The recorded fill file is job-linked, without its own execution hash.
+A sparse file alone cannot distinguish no trade from a missing row.
+Save a separate SHA-256 of the job ID and complete fill map for comparison.
+Changing the fill payload or job schema would change pinned evidence.
+A missing or mismatched checksum leaves absent and empty rows unknown.
+Keep independently readable legs visible. This detects accidental loss,
+not forgery, and never supplies execution inputs. Removing the checksum
+reader leaves empty rows unknown on every archive.
 This view cannot establish identical starting balances or execution
 quality. The optional reader and cursor can be removed independently
 without changing stored jobs, the wallet, or legacy comparison responses.

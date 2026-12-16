@@ -1,5 +1,7 @@
 """Window a stored research trace and its separate fill file by actual candle timestamps."""
 
+import hashlib
+import json
 import math
 import re
 
@@ -32,7 +34,13 @@ def _fills(raw) -> list[dict] | None:
     return result
 
 
-def recorded_bars(trace, fills, stamps: frozenset[int]) -> dict[int, dict]:
+def fill_inventory_digest(job_id: str, fills: dict) -> bytes:
+    """Witness the complete sparse map without changing the pinned job or fill payload."""
+    encoded = json.dumps([job_id, fills], sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(encoded).hexdigest().encode("ascii")
+
+
+def recorded_bars(trace, fills, stamps: frozenset[int], *, complete: bool = False) -> dict[int, dict]:
     if not isinstance(trace, list):
         return {}
     output: dict[int, dict] = {}
@@ -54,11 +62,15 @@ def recorded_bars(trace, fills, stamps: frozenset[int]) -> dict[int, dict]:
             or any(not _finite(data.get(k)) for k in _FIELDS)
         ):
             continue
+        legs = _fills(fills.get(str(ts), [])) if isinstance(fills, dict) else None
+        # A surviving leg is direct evidence. Absence needs the complete inventory.
+        if not complete and legs == []:
+            legs = None
         output[ts] = {
             "bar_ts": ts,
             "signal": target["reason"],
             "input": {k: data[k] for k in _FIELDS},
-            "fills": _fills(fills.get(str(ts), [])) if isinstance(fills, dict) else None,
+            "fills": legs,
         }
     return output
 
