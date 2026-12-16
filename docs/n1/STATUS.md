@@ -15,6 +15,8 @@
 
 ## Waiting on Joe
 
+- **Paper maker receipt on expiry.** [#1091 decision](https://github.com/d4rkpr10r-Labs/krellbot/pull/1091#issuecomment-7781363613) on `48ccbf9ebeda6766dd750cfae16bbf0f11cac382` with #1064 `87466fcf4487f7bb2bfd6558dca16ae898aaa935`. Choose the expiry and clock rollback outcomes and authorize the two named assertion updates in the [integration packet](decisions/maker-receipt.md). This blocks combining #1091 and #1134 with the refreshed maker chain. Keep #1075's writer authorization separate.
+
 - **DigitalOcean CI.** [Hex cleared #1160](https://github.com/d4rkpr10r-Labs/krellbot/pull/1160#pullrequestreview-6364001407) at `b4922ad96621d97ed6ba4cf3b5800eabedef9096`. Owner workflow approval and protected squash unblock refreshing #1161. No registry publication or provisioning.
 - **Desktop preflight.** Connect isolated Windows x86-64 and Apple silicon hosts with GitHub Actions artifact read access. Use the [native checks](reviews/beta4/README.md). [Hex cleared the asset guard on #1159](https://github.com/d4rkpr10r-Labs/krellbot/pull/1159#pullrequestreview-6364507472) at `9102e1dd76b60be6492edb0cee8fc70f23fc36bc`. Joe can now review the workflow and submit the protected squash once required gates pass. Keep tagging and publication separate.
 - **ASGI fixture scope.** [#942](https://github.com/d4rkpr10r-Labs/krellbot/pull/942) at `80ba0fd0531983b4320ca661a77d8ccc41f5060c` needs Joe’s explicit decision on sharing a scoped loop in `tests/test_ns06_api.py` and `tests/test_research_sweep_trial_ledger.py`. New files `tests/asgi_loop.py` and `tests/test_asgi_request_lifetime.py` cover cleanup and isolation. Preserve the assertions after #937 lands.
