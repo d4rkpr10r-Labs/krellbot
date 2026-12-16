@@ -126,6 +126,20 @@ python -m scripts.study_packet collect comprehension "$study" P01
 python -m scripts.study_packet collect competitive "$trial" P01
 ```
 
+Use a private interactive terminal. Disable recording, sharing and
+transcripts. Never pipe the collector. Confirm that the terminal
+supports hidden grade input before the
+study. Keep other terminals, prior responses and private material
+off the participant screen.
+
+The first Enter at the final answer or give-up stops timing. Turn
+the display away before pressing Enter again for private grading.
+In xterm-compatible terminals, grade prompts use the alternate screen.
+It clears before the next task. On all interactive terminals, enter yes
+or no without visible feedback. If the terminal cannot hide grades, record
+an interruption and withhold the result. Do not repeat the attempt.
+Return the display only for the next task reveal.
+
 Keep grades private while entering them. Never coach or repeat attempts.
 Stop at the first final answer or give-up. Mark any help as assisted and
 unanswered parts incorrect. Ask for permission before saving. Do not
