@@ -55,6 +55,26 @@ variables and restart. To rotate, replace the secret at both ends and restart.
 Keep secrets out of packs, alerts, logs and URLs. Use a new key per workstation.
 Leave Tailscale Serve disabled for signed intake.
 
+### Pair the included sender
+
+1. Start the workstation with the four variables above. In a second terminal
+   with the same configuration, run `krellbot tradingview-send`.
+2. In **Settings → Reconnect another browser → Show reconnect code**, copy
+   the private reconnect URL. Paste it directly into the sender's hidden
+   prompt. Never include the URL in an alert, shell argument or script.
+3. Wait for **Paired for paper only**. Paste an entry alert on one line or
+   connect a trusted JSON Lines source to standard input while retaining an
+   interactive terminal for pairing. Send only new events that occurred after
+   pairing. The sender strips the line ending, signs the original message and
+   reports the arm result. Stop with end of input.
+4. A refusal, freeze or uncertain response stops delivery. Check Paper
+   status and the journal, clear buffered messages and pair again. Never
+   replay an earlier trigger. The session stays in process memory only.
+
+The sender accepts only the workstation's exact loopback URL. It cannot
+listen for external webhooks. It signs trusted input, so restrict who can
+feed it messages and authenticate hosted alerts upstream.
+
 ### Local sender protocol
 
 1. With an existing paired session, read `GET /api/v1/alerts/tradingview`.
