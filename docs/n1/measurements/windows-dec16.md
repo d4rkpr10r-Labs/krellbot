@@ -1,0 +1,48 @@
+# Windows test timeouts on 16 December
+
+These seven jobs hit the existing 35-minute limit. The runner logs showed
+no pytest failure or error line before cancellation. The last reported
+file identifies where output ended. It does not identify a failing test.
+No cancelled job counts as passing. The counts below are log lines
+containing a pytest node ID and PASSED, not a completed suite total.
+
+| PR | Python | Job | Head | Pass lines | Last test file |
+| --- | --- | --- | --- | ---: | --- |
+| #1049 | 3.10 | [153351784846](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49777485632/job/153351784846) | `6d88d22f4ab75c114b47d07931d809524105d902` | 9,331 | `test_strategy_ownership_is_scoped_to_venue.py` |
+| #1056 | 3.10 | [153350950312](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49777241091/job/153350950312) | `9d0e1b51c3e7f392cb45ce2d4fb79236ba7fa8e1` | 9,965 | `test_xt_spot_adapter_fakes.py` |
+| #1059 | 3.13 | [153351038347](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49777265146/job/153351038347) | `02518d2b36c03ec0fabd7d7a8fa399fa840e352f` | 9,959 | `test_workstation_scheduler_launcher.py` |
+| #1062 | 3.10 | [153351053048](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49777269841/job/153351053048) | `c3d327690b9335c594d11670bdbd9ca2b06afbf9` | 9,407 | `test_strategy_bundle_round_trip.py` |
+| #1080 | 3.13 | [153354936465](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49778402856/job/153354936465) | `8029b9ff4697b2823a992e60e6a8a9c37c28b747` | 7,475 | `test_portfolio_equity_adds_up.py` |
+| #1084 | 3.10 | [153351961037](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49777538110/job/153351961037) | `57f628407b591566b1a802b7c71a31bf61022c2d` | 7,725 | `test_release_copy_follows_the_live_flag.py` |
+| #1124 | 3.10 | [153344306722](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49775314183/job/153344306722) | `792b97bc7ac996efa4946ebb9153bb4caad9ee1c` | 8,994 | `test_toobit_paper_arm.py` |
+
+Windows 3.10 on #1056 printed 100% before cancellation. Teardown and job
+success still require evidence. Keep all jobs and assertions intact.
+Test any correction against identical synthetic inputs and inspect
+exact-head checks after each substantive parent refresh.
+
+## Matched Windows runs
+
+Each row compares the previous successful revision on the same Python
+version with the interrupted revision. Values are elapsed seconds based
+on log timestamps, starting at the first common passed test. The first
+pair ends at the thousandth common passed test. The second pair ends
+at the last common passed test before interruption. These are progress
+markers, not per-test timings.
+
+| PR | Prior job | Common passes | First 1,000 prior / interrupted | Last common prior / interrupted |
+| --- | --- | ---: | ---: | ---: |
+| #1124 | [151711276165](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49306217322/job/151711276165) | 8,984 | 113 / 141 | 1504 / 2053 |
+| #1056 | [151728496370](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49311079529/job/151728496370) | 9,955 | 105 / 131 | 1585 / 2058 |
+| #1059 | [151728609530](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49311114263/job/151728609530) | 9,949 | 107 / 131 | 1500 / 2055 |
+| #1062 | [151728653328](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49311124181/job/151728653328) | 9,397 | 114 / 141 | 1570 / 2048 |
+| #1049 | [151728500793](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49311080294/job/151728500793) | 9,321 | 110 / 145 | 1482 / 2054 |
+| #1084 | [151728389744](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49311048302/job/151728389744) | 7,717 | 113 / 142 | 1243 / 2051 |
+| #1080 | [151728754641](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49311153457/job/151728754641) | 7,468 | 124 / 159 | 1198 / 2059 |
+
+All seven were slower by the first 1,000 common passes. The logs support
+a broad slowdown. They cannot isolate machine variability from code
+changes. Do not infer that a test named in the last line caused it.
+#1049, #1080 and #1084 now have substantive changes under fresh CI. Keep
+the four unchanged heads (#1056, #1059, #1062 and #1124) held. No job
+was re-run to discard its result.

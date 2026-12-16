@@ -131,7 +131,7 @@ Current head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`.
 
 ## 1015
 
-[14 · #1015](https://github.com/d4rkpr10r-Labs/krellbot/pull/1015) · D-10 private book trial B, offline until designation chosen by Joe's delegate, awaiting Joe's confirmation on head `29cae62954409dca84a6db0b2b553cc922352c02`.
+[14 · #1015](https://github.com/d4rkpr10r-Labs/krellbot/pull/1015) · D-10 private book trial B, offline until designation chosen by Joe's delegate, awaiting Joe's confirmation on head `38e5139f3d5e6bb53257b501f5ee4ac781194477`.
 
 16 downstream PRs.
 
@@ -161,7 +161,7 @@ Current head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`.
 
 ## 1120
 
-[29 · #1120](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120) · B for D-06 and D-10, bounded private public-book access after host designation chosen by Joe's delegate, awaiting Joe's confirmation on head `8272cc1070be46b06f93834a5ada79db4bbbe6b7`.
+[29 · #1120](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120) · B for D-06 and D-10, bounded private public-book access after host designation chosen by Joe's delegate, awaiting Joe's confirmation on head `e757852f8bc1f7c51de332301d2259b1473897c0`.
 
 0 downstream PRs.
 
