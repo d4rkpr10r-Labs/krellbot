@@ -129,9 +129,17 @@ def test_a_bad_clock_or_expiring_book_at_commit_leaves_maker_receipt_intact(home
     first = m.post("start")
     m.observe(2)
     change_clock_after_check(monkeypatch, m, clock)
-    m.post("advance", 409)
-    m.now = 60000
-    assert m.post("read") == first
+    if clock == 60000:
+        reduced = m.post("advance")
+        assert reduced["receipt"] != first["receipt"]
+        assert reduced["frozen"] is True and reduced["committed_ms"] == clock
+        assert not reduced["orders"] and not reduced["fills"]
+        assert Decimal(reduced["inventory"]) == Decimal(reduced["reserved_cash"]) == 0
+        assert m.post("read") == reduced
+    else:
+        m.post("advance", 409)
+        m.now = 60000
+        assert m.post("read") == first
     assert Decimal(m.post("close")["reserved_cash"]) == 0
 
 

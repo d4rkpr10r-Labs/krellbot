@@ -27,3 +27,19 @@ resumption timestamp in a nonzero generation start with a reductions-only check.
 Committed fills and standalone replay models remain unchanged. To reverse, freeze
 the home and drain outstanding positions before retiring the additional receipt
 field. Retain all historical receipts and the generation file.
+
+## Maker admission and receipt continuity
+
+On an existing account, price a reduction before evaluating new bids. Retain
+that step while the writer checks the generation, shared loss limits and
+book age. If the book reaches 30 seconds during admission, valuation or
+matching, discard the entry proposal. The reduction can still cancel bids,
+release their reservations and settle a previously authorized sale. A stale
+start creates no account.
+
+A backward or invalid clock cannot establish a new commit time. Refuse the
+request and leave the prior receipt intact. Once a step has been selected,
+check its deadline again under the writer lock after serialization. If a
+fresh step expires there, refuse the write rather than publishing its fills
+or silently switching the already hashed step. Manual close remains available
+after the clock recovers.

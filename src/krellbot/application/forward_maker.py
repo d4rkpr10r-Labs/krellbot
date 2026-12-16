@@ -231,15 +231,25 @@ def command(home, body, snapshot):
             candidate = _step(market, settings, prior, row, gap, True)
         with live_gate.entry_decision(home, generation) as allowed:
             deadline = None
+            # Keep the independently priced reduction until the entry passes both clock checks.
+            proposal = None
+            sampled = now
             if action != "close":
-                deadline = row["observed_ms"] + 2 * INTERVAL_MS
-                entry_until = forward.safe_pool(home, _pool(candidate), deadline) if allowed else None
-                if entry_until is not None and forward.clock_ms(now) < entry_until:
-                    candidate = _step(market, settings, prior, row, gap, False)
+                book_until = row["observed_ms"] + 2 * INTERVAL_MS
+                entry_until = forward.safe_pool(home, _pool(candidate), book_until) if allowed else None
+                sampled = forward.clock_ms(now)
+                if entry_until is not None and sampled < entry_until:
+                    proposal = _step(market, settings, prior, row, gap, False)
+            checked = forward.clock_ms(sampled)
+            if action != "close":
+                if proposal is not None and checked < entry_until:
+                    candidate = proposal
                     deadline = entry_until
                 elif action == "start":
                     raise forward.Conflict
-            checked = forward.clock_ms(now, deadline)
+                elif checked < book_until:
+                    # A fresh reduction must still survive serialization.
+                    deadline = book_until
             candidate.update(
                 generation=forward.latest_generation(prior and prior["generation"], snapshot.generation),
                 committed_ms=checked,
