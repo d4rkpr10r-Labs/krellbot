@@ -43,6 +43,14 @@ markers, not per-test timings.
 All seven were slower by the first 1,000 common passes. The logs support
 a broad slowdown. They cannot isolate machine variability from code
 changes. Do not infer that a test named in the last line caused it.
-#1049, #1080 and #1084 now have substantive changes under fresh CI. Keep
-the four unchanged heads (#1056, #1059, #1062 and #1124) held. No job
-was re-run to discard its result.
+All seven PRs now have changed code or dependencies under fresh CI.
+Keep each cancellation associated with its original head.
+
+## Later cancellations
+
+- #1151 at `f1780ab738437db57c9df55a6fd1645becdf01bd` reached 96% in
+  [Windows 3.10](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49796749407/job/153418106944).
+  The last pass was the previous-rewrites-the-policy rollback case in
+  `test_upgrade_keeps_home_and_armed_runs.py`. The runner cancelled after
+  35 minutes. No pytest failure appeared before cancellation. Hold this
+  head. No rerun or timeout edit.
