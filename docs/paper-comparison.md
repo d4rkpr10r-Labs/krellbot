@@ -158,3 +158,25 @@ and indicator history. On the synthetic ETH fixture the index 5 purchases
 both use 3051.5650200. Their quantities are 1.06858924 and 0.10685892
 respectively. These are simulated results. A recorded trade does not
 prove that size was available in the market.
+
+## Strategy review log
+
+`GET /api/v1/paper/strategy-review?venue=coinbase&pair=ETH-USD` reads a
+review of one active paper deployment. A completed comparison is required.
+The expected figures come from a verified saved backtest, if available.
+The observed counts compare each paper bar since arm with a local replay.
+Counts include unknown bars. These are separate windows and measures.
+No statistical test is applied.
+
+To save a decision, send the displayed `review_key`, venue, pair, decision
+(`keep`, `pause_entries` or `retire`) and a single-line reason of up to
+600 characters to `POST /api/v1/paper/strategy-review`. This requires a
+same-origin session and CSRF token. Reload if evidence changed or a tick
+was in progress. Recording a review has no effect on orders or controls.
+
+History lives in
+`strategy-reviews/<canonical-pack-sha256>/<venue>-<pair>.json` under the
+local home. Decisions include the linked run ID when verified, review
+key, reason and UTC time. The file is private to the workstation, stored
+in plain text, and separate from receipts and journals. Keep credentials
+and other secrets out of the reason.
