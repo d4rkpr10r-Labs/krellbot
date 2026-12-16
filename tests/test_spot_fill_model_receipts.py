@@ -198,3 +198,32 @@ def test_oversized_paper_evidence_preserves_receipts_and_order_state(home, limit
     before = {p: p.read_bytes() for p in home.rglob("*") if p.is_file()}
     assert journal.read_records_lenient(home) == receipts
     assert {p: p.read_bytes() for p in home.rglob("*") if p.is_file()} == before
+
+
+def test_nonregular_model_evidence_never_opens_or_hides_receipts(home, monkeypatch):
+    import os
+    from pathlib import Path
+
+    from krellbot import journal
+
+    _eth_engine_run(home)
+    (evidence,) = (home / "paper-fill-models").glob("*.jsonl")
+    receipts = journal.read_records_lenient(home)
+    for row in receipts:
+        if row["kind"] == "tick":
+            row["detail"].pop("fill_model")
+    evidence.unlink()
+    if hasattr(os, "mkfifo"):
+        os.mkfifo(evidence)
+    else:
+        evidence.mkdir()
+
+    # Fail before a blocking open can hang the test on a writerless pipe.
+    original = Path.open
+
+    def guard(path, *args, **kwargs):
+        assert path != evidence
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "open", guard)
+    assert journal.read_records_lenient(home) == receipts

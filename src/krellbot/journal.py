@@ -199,13 +199,11 @@ _MODEL_MONTH_RECORDS = 32_768
 
 def _models(path: Path) -> dict:
     """Read a month once. Ambiguous, torn and unknown declarations stay unavailable."""
-    try:
-        with _model_path(path).open("rb") as evidence:
-            data = evidence.read(_MODEL_MONTH_BYTES + 1)
-    except OSError:
-        return {}
+    from krellbot.application.strategy import _read_regular_file
+
+    data = _read_regular_file(_model_path(path), _MODEL_MONTH_BYTES)
     # Never trust a prefix. A later declaration can invalidate an earlier offset.
-    if len(data) > _MODEL_MONTH_BYTES or data.count(b"\n") > _MODEL_MONTH_RECORDS:
+    if data is None or data.count(b"\n") > _MODEL_MONTH_RECORDS:
         return {}
     models = {}
     for line in io.BytesIO(data):
