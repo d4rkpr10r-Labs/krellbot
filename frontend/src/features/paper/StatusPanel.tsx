@@ -9,7 +9,6 @@ import {
   formatQuantity,
   formatWholeOrCents,
 } from "../../components/format/decimalFormat";
-import { formatMarket, formatVenueName } from "../../components/format/marketName";
 import { DiagnosticReport } from "../diagnostics/DiagnosticReport";
 import { getCsrf } from "../../session";
 import { paperMarketAvailability } from "./marketAvailability";
