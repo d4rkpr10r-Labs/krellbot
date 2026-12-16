@@ -174,6 +174,10 @@ B checks the generation under the shared lock before a paper release. The two
 named fixtures send the generation they reviewed. A remains available in
 the original comparison. Confirm the new writer head before landing.
 
+## Paper maker receipts
+
+The [Codex reply and its scope](maker-receipt.md) cover option A and two named expectation changes on #1091. GitHub confirmation remains open. #1134 inherits them. This leaves the #1075 owner gate in place.
+
 ## Refresh before review
 
 This packet covers all 260 open revisions. Refresh the map after each new push. The packet itself follows #1087, so changes to
