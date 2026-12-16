@@ -34,6 +34,10 @@ def order(code):
     return sequence
 
 
+def card(path):
+    return SPOT if path.split("/")[0] == "freqtrade" else EVENT
+
+
 def collect(code, destination):
     if (
         input("Opt into six anonymous local comparison timings and grades? Type consent. Ctrl-C withdraws. ")
@@ -44,7 +48,7 @@ def collect(code, destination):
     for path in order(code):
         peer, tool, form = path.split("/")
         print(f"Prepare {tool}, {peer} comparison, form {form}.")
-        attempts.append(attempt(path, SPOT if peer == "freqtrade" else EVENT))
+        attempts.append(attempt(path, card(path)))
     row = {"protocol": VERSION, "code": code, "consented": True, "attempts": attempts}
     validate(row, version=VERSION, sequence=order)
     if input("Keep this anonymous session? Type save to write locally. ") == "save":
