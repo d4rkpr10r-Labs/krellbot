@@ -993,7 +993,7 @@ def confirm(
     (:func:`comparison`); the comparison must be the one the person saw, and
     agree. Then the restore's entries pause is cleared on each live arm of
     the venue, and the hold is removed. The kill switch is left as it is. A
-    refusal changes nothing.
+    failed hold removal can leave the pause cleared, but the hold still blocks entries.
     """
     if type(venue) is not str or not venue or not _utf8(venue) or type(token) is not str or not token:
         return ConfirmResult(CODE_BAD_INPUT, False, "The confirmation is not well formed. Nothing changed.")
@@ -1041,12 +1041,12 @@ def confirm(
         try:
             live_gate.clear_restore_hold(home, venue)
         except OSError:
-            return ConfirmResult(
-                CODE_NOT_SAVED,
-                False,
-                "The restore's pause was cleared, but its hold could not be removed, so new buys still wait. "
-                "Confirm again.",
+            message = (
+                "The restore's pause was cleared, but its hold could not be removed"
+                if paused
+                else "The restore hold could not be removed"
             )
+            return ConfirmResult(CODE_NOT_SAVED, False, f"{message}, so new buys still wait. Confirm again.")
     finally:
         lock.release()
     tail = (

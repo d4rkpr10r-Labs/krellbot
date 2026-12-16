@@ -2265,6 +2265,43 @@ def test_confirming_one_venue_leaves_another_venue_held(tmp_path_factory, monkey
     assert _held(restored, ENTRY) == [("unconfirmed", "restore_unconfirmed")]
 
 
+def test_confirmation_distinguishes_an_unresolvable_folder_from_an_absent_hold(tmp_path_factory, monkeypatch):
+    source = _saved_home(tmp_path_factory, monkeypatch, arms=[lambda d: _arm(d, venue=KRAKEN)])
+    restored = _restore(source, tmp_path_factory, monkeypatch)
+    venue = _Exchange(pair=KRAKEN_PAIR)
+    path = live_gate.restore_hold_path(restored, KRAKEN)
+    original = path.read_bytes()
+    clear = live_gate.clear_restore_hold
+
+    def unresolvable(*args, **kwargs):
+        raise FileNotFoundError("run folder unavailable")
+
+    def fail_only_during_clear(home, venue):
+        with monkeypatch.context() as failing:
+            failing.setattr(os.path, "realpath", unresolvable)
+            clear(home, venue)
+
+    with monkeypatch.context() as patched:
+        patched.setattr(live_gate, "clear_restore_hold", fail_only_during_clear)
+        first = _confirm(restored, KRAKEN, venue)
+        assert (first.ok, first.code) == (False, "restore_not_saved")
+        assert "pause was cleared" in first.message
+        assert [a.entries_paused for a in load_config(restored).armed] == [False]
+        assert path.read_bytes() == original
+
+        # A repeat failure must not claim to have saved the pause a second time.
+        again = _confirm(restored, KRAKEN, venue)
+        assert (again.ok, again.code) == (False, "restore_not_saved")
+        assert "pause was cleared" not in again.message
+        assert "new buys still wait" in again.message
+        assert path.read_bytes() == original
+
+    assert _confirm(restored, KRAKEN, venue).ok
+    assert not path.exists()
+    clear(restored, KRAKEN)  # An absent file at the resolved path is already clear.
+    assert venue.sent() == []
+
+
 def test_new_buys_wait_while_the_hold_stands_even_with_the_pause_cleared(tmp_path_factory, monkeypatch):
     source = _saved_home(tmp_path_factory, monkeypatch, arms=[lambda d: _arm(d, venue=KRAKEN)])
     restored = _restore(source, tmp_path_factory, monkeypatch)

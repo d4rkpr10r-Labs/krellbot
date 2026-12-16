@@ -904,10 +904,9 @@ def write_restore_hold(home: Path, hold: RestoreHold) -> None:
 
 def clear_restore_hold(home: Path, venue: str) -> None:
     """Remove ``venue``'s restore hold. ``OSError`` other than a missing file propagates."""
-    try:
-        restore_hold_path(home, venue).unlink()
-    except FileNotFoundError:
-        pass
+    # A missing run folder during resolution tells us nothing about the hold.
+    path = restore_hold_path(home, venue)
+    path.unlink(missing_ok=True)
 
 
 def clear_restore_holds(home: Path) -> None:
