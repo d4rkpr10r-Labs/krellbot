@@ -5,6 +5,7 @@ import { conditionSentence, explainPack } from "../strategies/explainPack";
 import { DecisionMarkers, type DecisionMarker } from "./DecisionMarkers";
 import { RerunDecision, type ReplayReference } from "./RerunDecision";
 import { RefusalInspector, type Refusals } from "./RefusalInspector";
+import { ScheduledDecisions, type Schedule } from "./ScheduledDecisions";
 import { SynchronizedModes, type HistoricalBar } from "./SynchronizedModes";
 import "./ReplayComparePanel.signal.css";
 
@@ -34,7 +35,8 @@ type Bar = {
 type Answer = {
   schema_version: string; status: string; mode: string;
   venue: string; pair: string; pack_id: string;
-  unavailable?: { message: string };
+  unavailable?: { message: string; code?: string };
+  scheduled?: Schedule;
   window: { from_bar_ms: number; to_bar_ms: number };
   replay: ReplayReference;
   research_run: { run_id: string; same_dataset: boolean } | null;
@@ -134,6 +136,11 @@ function Window({ market, request, open, prefix }: {
   const data = response.value;
   if (data?.schema_version !== "1" || data.mode !== "paper" || data.pack_id !== market.pack ||
       data.venue !== market.venue || data.pair !== market.pair) return <p role="alert">{cannotVerify}</p>;
+  if (data.status === "unavailable" && data.unavailable?.code === "scheduled_paper_only") {
+    if (link) return <p role="alert">{cannotVerify}</p>;
+    return <ScheduledDecisions report={data.scheduled} expected={request.identity} start={request.start}
+      open={(start, identity) => open({start,identity})} />;
+  }
   if (data.status === "unavailable") return <p role="status">Unavailable · {data.unavailable?.message ?? "Unknown reason"}</p>;
   const info = data.comparison;
   if (data.status !== "compared" || info?.version !== "1" || !info.attribution?.coverage ||

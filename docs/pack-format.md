@@ -4,8 +4,68 @@ A pack is a JSON file. One file, one pack. Put it in `~/.krellbot/packs/`.
 
 The client reads the file. It does not execute code from it. A pack is not an order.
 
-There are two formats. Legacy packs (`id` + `public_label` only) still list but
-do not run. New packs include `schema_version: 1` and follow the DSL below.
+Legacy packs (`id` + `public_label` only) still list but do not run.
+Spot packs use numeric schema version 1 or 1.1. Event contracts use their
+[own format](prediction-markets.md).
+
+## Spot execution plans (1.1)
+
+In **Strategies → Technical JSON**, start with a v1 document, change
+`schema_version` to `1.1` and add this top-level `execution` object.
+
+```json
+{
+  "entries": [
+    {"order_type": "market", "time_in_force": "ioc", "weight_bps": 6000},
+    {"order_type": "limit", "time_in_force": "gtd", "timeout_bars": 4, "limit_price": "35.1", "weight_bps": 4000}
+  ],
+  "take_profits": [
+    {"gain_bps": 500, "weight_bps": 3000},
+    {"gain_bps": 1000, "weight_bps": 7000}
+  ],
+  "trailing_stop_bps": 120,
+  "budget_schedule": {"every_bars": 6, "installment_quote": "12.50", "cap_quote": "100"}
+}
+```
+
+This example splits 12.50 quote units across successive six-bar slots up to 100 total.
+The entry rule gates the installment. The plan allocates 60% to an immediate
+market order and 40% to a limit order expiring after four bars. Its targets
+sell 30% at a 5% gain and 70% at a 10% gain. The trailing stop distance is
+1.2% from the high since entry. The existing risk limits still apply.
+
+- `entries` is required. Each list contains 1–50 rows whose integer
+  `weight_bps` total exactly 10,000. Rows keep their order.
+- For [isolated short or perpetual replay](margin-replay.md), choose
+  `execution.margin` with a single IOC market order. Recorded contract
+  economics, mark candles and carrying rates are required.
+- For [basket replay](basket-replay.md), add `execution.basket` to a
+  rebalance pack and choose the market that drives its signals.
+- For [grid replay](grid-replay.md), pair two or more GTC limit entries with
+  `grid.sell_limits` and choose `grid_cross` or `depth_constrained`. A grid
+  cannot combine with a schedule or independent profit and trailing rules.
+- Only limit orders specify a `limit_price`. Both order types can use
+  immediate-or-cancel (`ioc`) or fill-or-kill (`fok`). Limit orders also
+  accept good-till-cancelled (`gtc`) and good-till-date (`gtd`). Only
+  `gtd` requires and permits `timeout_bars`.
+- For [scheduled limits and time exits](trading-modes.md#limits-and-time-exits),
+  choose `"limit_model": "close_confirmed_v1"` for a plan containing a limit
+  order. Optional `time_exit_bars` takes an integer from 1 to 1,000,000
+  counted from the first buy.
+- Optional take-profit gains must be strictly increasing from 1 to 1,000,000
+  basis points. The optional trailing distance is 1–9,999 basis points.
+- A schedule is optional. Bar counts are integers from 1 to 1,000,000.
+  Prices and amounts are positive fixed-point strings with at most 12 digits
+  on each side of the decimal point. One installment must fit within the cap.
+
+**Validate** checks the signals and order instructions. The paper engine
+accepts [recurring market buys](trading-modes.md#recurring-paper-buys-in-11),
+including [weighted entries, profit sales and trailing protection](trading-modes.md#weighted-entries-and-profit-sales).
+For a scheduled limit, explicitly choose the limit model. The illustration
+above omits that choice and stays inspection-only. The v1 backtester refuses execution plans.
+Saving or importing a bundle creates drafts only. A changed instruction changes the pack digest and
+invalidates the previous evidence binding. The original v1 document and its
+digest stay unchanged. See the [execution schema](../src/krellbot/pack/schema-execution-v1.1.json).
 
 ## DSL packs
 
@@ -468,3 +528,42 @@ contract. Risk caps and order size must be positive and at most 1,000,000.
 
 Use `krellbot lint <file>` to validate this format. `krellbot list` labels
 these packs as prediction strategies. Start prediction paper runs in Markets.
+
+### Public paper market registry v2
+
+The original 24-venue registry remains the default. Two additional exact
+rows require a v1 spot pack with integer `"venue_registry_version": 2`
+and **one** market. Use `{"venue":"hyperliquid","pair":"UBTC-USDC"}`
+or `{"venue":"hollaex","pair":"BTC-USDT"}`. All other v1 fields and
+semantic checks still apply. Use the original document without this
+selector for existing venues. Execution plans in v1.1 are incompatible
+with these two additions. No key setup or live mode applies.
+
+Inspect the complete selected JSON Schema by calling
+`krellbot.pack.venue_registry.extension_schema(original)` with
+`original` read from `krellbot.pack/schema.json`. This preserves the
+previous schema and its generated tool contract. This stage adds syntax
+and accounting. See the capability registry for scheduled availability.
+
+In **Strategies**, enable **Additional public paper markets** for a
+single-market strategy. Choosing Hyperliquid or HollaEx inserts its
+verified pair and registry version. Choose an original venue to leave
+that registry. Coinbase also offers SOL-USD and LINK-USD suggestions
+when expanded. Its drafts retain the default pack format.
+Save and validate before selecting the revision in Run. Check the
+quote currency, budget and fee assumption before starting. Expand a
+fill in Paper runs to see its native fee amount and coin.
+
+### Public market orders and recurring plans
+
+The extra Hyperliquid and HollaEx contracts accept single-entry v1
+strategies. They use exact venue increments and fee assets. A recurring
+1.1 plan on either stays a draft. The paper wallet also rejects a direct
+installment buy or scaled sale on these two markets before changing any
+cash, protected quantity or recorded fills. A v1 entry still keeps its
+protective stop. The original markets retain recurring buys, scaled sales
+and timed exits where supported.
+
+In Guided Run, the additional Coinbase pairs keep the optional manual price
+history load alongside scheduled prices. Changing markets stops following
+that request. Return to the original market to check the same pending job.

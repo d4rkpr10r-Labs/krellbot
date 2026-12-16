@@ -1696,11 +1696,13 @@ def create_app(
     )
     app.state.krellbot = state
 
+    from krellbot.api import grid as _grid
     from krellbot.api import predictions as _predictions
     from krellbot.api import spot_variants as _spot_variants
     from krellbot.api import static as _static
     from krellbot.api import strategy_review as _strategy_review
 
+    _grid.register(app)
     _predictions.register(app)
     _spot_variants.register(app)
     _strategy_review.register(app)
@@ -1726,6 +1728,10 @@ def create_app(
             dist_dir=_resolve_dist_dir(dist_dir),
             home=state.home,
         )
+    else:
+        from krellbot.api import tradingview
+
+        tradingview.register(app)
 
     @app.post("/api/v1/session/bootstrap")
     async def bootstrap(request: Request) -> Response:
@@ -4779,6 +4785,31 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/api/v1/paper/capabilities")
+    def paper_capabilities(request: Request) -> Response:
+        """Local paper coverage, operating schedule and observed checks, without account data."""
+        from krellbot.application.venue_capabilities import capabilities
+        from krellbot.service.supervise import effective_scheduler_status
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        now = _app_now(s)
+        try:
+            scheduler = effective_scheduler_status(
+                s.home, write_root=_scheduler_write_root(s), supervisor=_scheduler_supervisor(s), now=now
+            )
+        except (OSError, RuntimeError, ValueError):  # Unknown schedule.
+            scheduler = None
+        selected = request.query_params.multi_items()
+        if selected not in ([], [("registry", "1")], [("registry", "2")]):
+            return JSONResponse({"code": "unknown_registry"}, status_code=400, headers={"Cache-Control": "no-store"})
+        version = int(selected[0][1]) if selected else 1
+        return JSONResponse(
+            capabilities(s.home, now=now, scheduler=scheduler, version=version), headers={"Cache-Control": "no-store"}
+        )
+
     @app.get("/api/v1/paper/assumptions")
     async def paper_assumptions(request: Request) -> Response:
         """What a paper run on one venue assumes, as the paper engine uses it.
@@ -4983,7 +5014,7 @@ def create_app(
         holds a strategy-owned position: its ``venue``, ``pair`` and
         ``pack_id`` (as Paper runs keys a run) and ``left_in_place`` with
         the ``asset``, ``qty`` and resting ``stop`` (null when none rests)
-        as exact Decimal strings. Stop paper run leaves these unmanaged.
+        as exact Decimal strings. New stops keep exits managed on paper ticks.
         Its own route, so ``/api/v1/paper/history`` keeps quantities and
         stops off its closed shape. A live run is never read. Read-only:
         never constructs a venue, writes, or reaches the network.
@@ -5080,7 +5111,7 @@ def create_app(
         never constructs a venue, writes, or reaches the network.
         """
 
-        from krellbot import secrets as kb_secrets
+        from krellbot.pack.venue_registry import paper_venues
 
         s = _state(request.app)
         denied = _gate_get(request, s)
@@ -5097,7 +5128,7 @@ def create_app(
         venue = request.query_params.get("venue") or ""
         pair = request.query_params.get("pair") or ""
         # The venue names a file under <home>/run, so only a known venue id passes.
-        if venue not in kb_secrets.VENUES:
+        if venue not in paper_venues(2):
             return refused("invalid_venue", "venue must be a known venue id, e.g. coinbase")
         if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
             return refused("invalid_pair", "pair must be a pair id such as ETH-USD or BTCUSDT")
@@ -5131,8 +5162,8 @@ def create_app(
         the read runs in a worker thread, off the event loop.
         """
 
-        from krellbot import secrets as kb_secrets
         from krellbot.application.paper import project_paper_pnl_ledger
+        from krellbot.pack.venue_registry import paper_venues
 
         s = _state(request.app)
         denied = _gate_get(request, s)
@@ -5149,7 +5180,7 @@ def create_app(
         venue = request.query_params.get("venue") or ""
         pair = request.query_params.get("pair")
         # The venue names a file under <home>/run, so only a known venue id passes.
-        if venue not in kb_secrets.VENUES:
+        if venue not in paper_venues(2):
             return refused(400, "invalid_venue", "venue must be a known venue id, e.g. coinbase")
         if pair is not None and _PAPER_FILLS_PAIR.fullmatch(pair) is None:
             return refused(400, "invalid_pair", "pair must be a pair id such as ETH-USD or BTCUSDT")
@@ -5251,8 +5282,8 @@ def create_app(
         performance. Never arms, constructs a venue, fetches or writes a file.
         """
 
-        from krellbot import secrets as kb_secrets
         from krellbot.application import paper as paper_app
+        from krellbot.pack.venue_registry import paper_venues
 
         s = _state(request.app)
         denied = _gate_get(request, s)
@@ -5271,7 +5302,7 @@ def create_app(
         pair = params.get("pair")
         revision_id = params.get("revision_id")
         raw_balance = params.get("paper_balance")
-        if venue not in kb_secrets.VENUES:
+        if venue not in paper_venues(2):
             return refused("invalid_venue", "venue must be a known venue id, e.g. kraken")
         if pair is not None:
             if revision_id is not None or raw_balance is not None:
@@ -5319,8 +5350,8 @@ def create_app(
         A live arm is never read. Never writes a file.
         """
 
-        from krellbot import secrets as kb_secrets
         from krellbot.application import paper as paper_app
+        from krellbot.pack.venue_registry import paper_venues
 
         s = _state(request.app)
         denied = _gate_get(request, s)
@@ -5336,7 +5367,7 @@ def create_app(
 
         venue = request.query_params.get("venue") or ""
         pair = request.query_params.get("pair") or ""
-        if venue not in kb_secrets.VENUES:
+        if venue not in paper_venues(2):
             return refused("invalid_venue", "venue must be a known venue id, e.g. kraken")
         if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
             return refused("invalid_pair", "pair must be a pair id such as SUIUSD or ETH-USD")
@@ -5477,8 +5508,8 @@ def create_app(
         the event loop. A failure answers a fixed message, never its text.
         """
 
-        from krellbot import secrets as kb_secrets
         from krellbot.application.paper import project_asset_exposure
+        from krellbot.pack.venue_registry import paper_venues
 
         s = _state(request.app)
         denied = _gate_get(request, s)
@@ -5494,7 +5525,7 @@ def create_app(
 
         venue = request.query_params.get("venue")
         # The venue names a file under <home>/run, so only a known venue id passes.
-        if venue is not None and venue not in kb_secrets.VENUES:
+        if venue is not None and venue not in paper_venues(2):
             return refused(400, "invalid_venue", "venue must be a known venue id, e.g. coinbase")
         try:
             # It reads the journal, wallets and Outbox per venue: off the event loop, as the ledger does.
@@ -5532,8 +5563,8 @@ def create_app(
         message, never its text.
         """
 
-        from krellbot import secrets as kb_secrets
         from krellbot.application.paper_replay_compare import comparison_page, project_replay_compare
+        from krellbot.pack.venue_registry import paper_venues
 
         s = _state(request.app)
         denied = _gate_get(request, s)
@@ -5549,7 +5580,7 @@ def create_app(
 
         venue = request.query_params.get("venue") or ""
         pair = request.query_params.get("pair") or ""
-        if venue not in kb_secrets.VENUES:
+        if venue not in paper_venues(2):
             return refused(400, "invalid_venue", "venue must be a known venue id, e.g. coinbase")
         if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
             return refused(400, "invalid_pair", "pair must be a pair id such as ETH-USD or BTCUSDT")

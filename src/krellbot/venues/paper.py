@@ -26,13 +26,17 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 from typing import Any, Protocol
 
 from krellbot import paths as kb_paths
 from krellbot.data.candles import TF_MS, drop_forming, is_forming, pricing_close
+from krellbot.data.expanded_spot import Rules as PublicRules
 from krellbot.data.instruments import InstrumentMetadataError
+from krellbot.execution.recurring import Installment
+from krellbot.pack.venue_registry import PUBLIC_MARKETS
 from krellbot.venues.base import (
     Balance,
     Fill,
@@ -115,6 +119,10 @@ class InsufficientQuoteCash(ValueError):
 
 
 def _fee_bps_for(venue: str) -> int:
+    if venue == "hyperliquid":
+        return 7
+    if venue == "hollaex":
+        raise ValueError("HollaEx requires the observed hosted tier rate")
     if venue == "kraken":
         return KRAKEN_TAKER_BPS
     if venue == "phemex":
@@ -167,6 +175,8 @@ def _seed_quote_asset(venue: str) -> str:
     Gate, Pionex, OKX, KuCoin, Deepcoin, LBank, and Crypto.com wave paper markets are USDT-quoted (``BTC-USDT``).
     Kraken and Coinbase wave paper markets seed ``USD``.
     """
+    if venue in PUBLIC_MARKETS:
+        return _base_quote(PUBLIC_MARKETS[venue])[1]
     if venue in {
         "binance",
         "gate",
@@ -230,7 +240,7 @@ class PaperVenue:
         self._rules_provider = rules_provider
         self._reader = candle_reader
         self._home = Path(home)
-        self._fee_bps = _fee_bps_for(venue)
+        self._fee_bps = None if venue in PUBLIC_MARKETS else _fee_bps_for(venue)
         self._slip = Decimal(SLIPPAGE_BPS) / Decimal(10_000)
         self._has_stored_key = has_stored_key
         self._validate_transport = validate_transport
@@ -260,7 +270,14 @@ class PaperVenue:
     # ---- Venue protocol ----------------------------------------------------
 
     def rules(self, pair: str) -> PairRules:
-        return self._rules_provider(pair)
+        rules = self._rules_provider(pair)
+        if (self.venue in PUBLIC_MARKETS or isinstance(rules, PublicRules)) and (
+            not isinstance(rules, PublicRules)
+            or (rules.venue, rules.pair) != (self.venue, pair)
+            or PUBLIC_MARKETS.get(self.venue) != pair
+        ):
+            raise ValueError("unverified paper market identity")
+        return rules
 
     def snapshot(self) -> Truth:
         self._apply_triggered_stops()
@@ -273,7 +290,10 @@ class PaperVenue:
         stop: Decimal,
         *,
         pair: str,
+        order: Installment | None = None,
     ) -> OrderRef:
+        if order is not None and self.venue in PUBLIC_MARKETS:
+            raise ValueError("paper: single-entry spot terms only")
         existing = self.order_by_coid(coid)
         if existing is not None:
             return OrderRef(
@@ -304,25 +324,59 @@ class PaperVenue:
         last_close = self._last_close_for(pair)
         if last_close is None:
             raise ValueError("paper: no candle available to price entry")
-        # Buy slippage applied to last close.
-        buy_price = (last_close * (Decimal(1) + self._slip)).quantize(
-            Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
-        )
-        # Validate notional after slippage.
-        notional = qty * buy_price
-        if notional < rules.costmin:
-            raise ValueError("notional below costmin")
+        base_fee = Decimal(0)
+        terms = {}
+        if isinstance(rules, PublicRules):
+            buy_price, protected, stop_q, base_fee, fee = rules.entry(qty, last_close, self._slip, stop)
+            notional = qty * buy_price
+            terms = {"rules_sha256": rules.source_sha256, "managed_qty": protected}
+        else:
+            protected = _quantize(qty, rules.lot_decimals)
+            stop_q = _quantize(stop, rules.price_decimals)
+            # Buy slippage applied to last close.
+            buy_price = (last_close * (Decimal(1) + self._slip)).quantize(
+                Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
+            )
+            if order and order.clock and order.clock.limit and buy_price > Decimal(order.clock.limit["price"]):
+                order.reason = "limit_price_exceeded"
+                raise ValueError("paper: execution price above the buy limit")
+            # Validate notional after slippage.
+            notional = qty * buy_price
+            if notional < rules.costmin:
+                raise ValueError("notional below costmin")
 
-        # Fee subtracted from quote balance.
-        fee = (notional * Decimal(self._fee_bps) / Decimal(10_000)).quantize(
-            Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
-        )
+            # Fee subtracted from quote balance.
+            fee = (notional * Decimal(self._fee_bps) / Decimal(10_000)).quantize(
+                Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
+            )
         base, quote = _base_quote(pair)
         available = self._state["balances"].get(quote, Decimal(0))
         if notional + fee > available:
             raise InsufficientQuoteCash("paper: insufficient quote cash for execution price and fee")
+        if order is not None:
+            if (coid, pair) != (order.coid, order.pair) or not order.ready or notional + fee > order.budget:
+                order.reason = "budget_exceeded"
+                raise InsufficientQuoteCash("paper: installment refused")
+            # One stop covers the whole campaign. Never lower the previous
+            # protection or absorb unrelated holdings into the order.
+            old = [o for o in self._state["open_orders"] if o["pair"] == pair and o.get("stop_price") is not None]
+            if not order.protected_by([(o.get("coid"), o.get("side"), Decimal(str(o["qty"]))) for o in old]):
+                order.reason = "protection_mismatch"
+                raise ValueError("paper: protection mismatch")
+            if old:
+                stop_q = max(stop_q, Decimal(str(old[0]["stop_price"])))
+                self._state["open_orders"].remove(old[0])
+            order.stop_coid = coid
+            protected = _quantize(qty + order.owned, rules.lot_decimals)
+            if order.ladder is not None:
+                order.ladder.buy(owned=order.owned, qty=qty, price=buy_price)
+            order.allocated += order.budget
+            order.debit = notional + fee
+            order.reason = "filled"
+            # Same atomic write as the cash, fill and replacement stop.
+            self._state.setdefault("installments", {})[order.arm_id] = order.finish(None)
         self._state["balances"][quote] = available - notional - fee
-        self._state["balances"][base] = self._state["balances"].get(base, Decimal(0)) + qty
+        self._state["balances"][base] = self._state["balances"].get(base, Decimal(0)) + (qty - base_fee)
 
         ts_ms = int((self._clock() if self._clock else _now_seconds()) * 1000)
         self._state["recent_fills"].append(
@@ -334,19 +388,19 @@ class PaperVenue:
                 "qty": _quantize(qty, rules.lot_decimals),
                 "price": buy_price,
                 "ts_ms": ts_ms,
-                "fee": fee,
-                "fee_asset": quote,
+                "fee": fee + base_fee,
+                "fee_asset": base if self.venue == "hollaex" else quote,
+                **terms,
             }
         )
 
-        # Rest the stop.
-        stop_q = _quantize(stop, rules.price_decimals)
+        # Rest only the marketable lot. The wallet keeps residual base dust.
         self._state["open_orders"].append(
             {
                 "coid": coid,
                 "pair": pair,
                 "side": "sell",
-                "qty": _quantize(qty, rules.lot_decimals),
+                "qty": protected,
                 "stop_price": stop_q,
                 "ts_ms": ts_ms,
             }
@@ -379,18 +433,50 @@ class PaperVenue:
             stop_price=stop_q,
         )
 
-    def place_exit(self, coid: str, qty: Decimal, *, pair: str) -> OrderRef:
+    def modeled_exit_price(self, pair: str) -> Decimal | None:
+        last_close = self._last_close_for(pair)
+        if last_close is None:
+            return None
+        return _quantize(last_close * (Decimal(1) - self._slip), self.rules(pair).price_decimals)
+
+    def place_exit(self, coid: str, qty: Decimal, *, pair: str, order: Installment | None = None) -> OrderRef:
+        if order is not None and self.venue in PUBLIC_MARKETS:
+            raise ValueError("paper: single-entry spot terms only")
         rules = self.rules(pair)
         last_close = self._last_close_for(pair)
         if last_close is None:
             raise ValueError("paper: no candle available to price exit")
-        sell_price = (last_close * (Decimal(1) - self._slip)).quantize(
-            Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
-        )
-        proceeds = qty * sell_price
-        fee = (proceeds * Decimal(self._fee_bps) / Decimal(10_000)).quantize(
-            Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
-        )
+        if isinstance(rules, PublicRules):
+            sell_price, fee = rules.sale(qty, last_close * (Decimal(1) - self._slip), self.owned_qty(pair))
+            proceeds = qty * sell_price
+        else:
+            sell_price = _quantize(last_close * (Decimal(1) - self._slip), rules.price_decimals)
+            proceeds = qty * sell_price
+            fee = (proceeds * Decimal(self._fee_bps) / Decimal(10_000)).quantize(
+                Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
+            )
+        remainder = None
+        if order is not None and order.ladder is not None and order.ladder.sell:
+            if (coid, pair, qty) != (order.coid, order.pair, order.ladder.sell) or sell_price < order.ladder.minimum:
+                order.reason = "profit_price_not_met"
+                raise ValueError("paper: profit target not reached at execution")
+            old = [o for o in self._state["open_orders"] if o["pair"] == pair and o.get("stop_price") is not None]
+            if (
+                not order.protected_by([(o.get("coid"), o.get("side"), Decimal(str(o["qty"]))) for o in old])
+                or qty > order.owned
+            ):
+                order.reason = "protection_mismatch"
+                raise ValueError("paper: scaled sale has no matching protection")
+            if qty < order.owned:
+                remainder = {**old[0], "qty": order.owned - qty}
+                if order.ladder.trailing_price is not None:
+                    remainder["stop_price"] = max(
+                        Decimal(str(remainder["stop_price"])),
+                        _quantize(order.ladder.trailing_price, rules.price_decimals),
+                    )
+            order.ladder.complete()
+            order.reason = "take_profit"
+            self._state["installments"][order.arm_id] = order.finish(None)
         base, quote = _base_quote(pair)
         self._state["balances"][base] = self._state["balances"].get(base, Decimal(0)) - qty
         self._state["balances"][quote] = self._state["balances"].get(quote, Decimal(0)) + proceeds - fee
@@ -407,6 +493,7 @@ class PaperVenue:
                 "ts_ms": ts_ms,
                 "fee": fee,
                 "fee_asset": quote,
+                **({"rules_sha256": rules.source_sha256} if isinstance(rules, PublicRules) else {}),
             }
         )
         # Remove the resting stop + entry order for this pair+coid.
@@ -415,6 +502,8 @@ class PaperVenue:
             for o in self._state["open_orders"]
             if not (o.get("pair") == pair and (o.get("coid") == coid or o.get("stop_price") is not None))
         ]
+        if remainder is not None:
+            self._state["open_orders"].append(remainder)
         self._persist()
         return OrderRef(
             id=coid,
@@ -435,11 +524,13 @@ class PaperVenue:
     def raise_stop(self, pair: str, new_stop: Decimal, *, coid: str | None = None) -> None:
         """Raise the stops resting on ``pair``; with ``coid``, only the order with that coid."""
         rules = self.rules(pair)
-        price = _quantize(new_stop, rules.price_decimals)
+        price = rules.price(new_stop) if isinstance(rules, PublicRules) else _quantize(new_stop, rules.price_decimals)
         for o in self._state["open_orders"]:
             if o["pair"] == pair and o.get("stop_price") is not None and (coid is None or o.get("coid") == coid):
                 current = Decimal(str(o["stop_price"]))
                 if price > current:
+                    if isinstance(rules, PublicRules):
+                        rules.check(Decimal(str(o["qty"])), price)
                     o["stop_price"] = format(price, "f")
         self._persist()
 
@@ -484,6 +575,11 @@ class PaperVenue:
         if rules is None:
             q = Decimal(str(qty))
             s = Decimal(str(stop))
+        elif isinstance(rules, PublicRules):
+            q, s = qty, rules.price(stop)
+            rules.check(q, s)
+            if q > self.owned_qty(pair):
+                raise ValueError("unowned stop quantity")
         else:
             q = _quantize(qty, rules.lot_decimals)
             s = _quantize(stop, rules.price_decimals)
@@ -520,14 +616,22 @@ class PaperVenue:
         so the engine can attribute the fill to the strategy that placed it.
         """
         rules = self.rules(pair)
-        q = _quantize(qty, rules.lot_decimals)
-        p = _quantize(price, rules.price_decimals)
         base, quote = _base_quote(pair)
-        # Sell qty from base, add proceeds to quote.
-        proceeds = q * p
-        fee = (proceeds * Decimal(self._fee_bps) / Decimal(10_000)).quantize(
-            Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
-        )
+        if isinstance(rules, PublicRules):
+            q = qty
+            linked_qty, linked_coid = self._resting_stop_order(pair)
+            if q != linked_qty or (order_coid is not None and order_coid != linked_coid):
+                raise ValueError("unmatched stop execution")
+            p, fee = rules.sale(q, price, self.owned_qty(pair), resting=True)
+            proceeds = q * p
+        else:
+            q = _quantize(qty, rules.lot_decimals)
+            p = _quantize(price, rules.price_decimals)
+            # Sell qty from base, add proceeds to quote.
+            proceeds = q * p
+            fee = (proceeds * Decimal(self._fee_bps) / Decimal(10_000)).quantize(
+                Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
+            )
         self._state["balances"][base] = self._state["balances"].get(base, Decimal(0)) - q
         self._state["balances"][quote] = self._state["balances"].get(quote, Decimal(0)) + proceeds - fee
         trigger = self.resting_stop(pair)  # the stop that fired, kept with its fill before it is dropped
@@ -547,6 +651,7 @@ class PaperVenue:
                 "fee": fee,
                 **({"stop_price": trigger} if trigger is not None else {}),
                 "fee_asset": quote,
+                **({"rules_sha256": rules.source_sha256} if isinstance(rules, PublicRules) else {}),
             }
         )
         # Drop the resting stop for this pair.
@@ -652,15 +757,16 @@ class PaperVenue:
                 if int(candle.ts_ms) <= last_applied:
                     continue
                 last_applied = int(candle.ts_ms)
-                self._advance_pair_cursor(pair, last_applied)
                 changed = True
                 stop = self.resting_stop(pair)
                 if stop is None or Decimal(str(candle.low)) > stop:
+                    self._advance_pair_cursor(pair, last_applied)
                     continue
                 qty, order_coid = self._resting_stop_order(pair)
                 fill = min(stop, Decimal(str(candle.open))) * (Decimal(1) - self._slip)
                 fill_id = self._unique_stop_fill_id(f"stop-{pair}-{candle.ts_ms}")
                 self.record_stop_fill(fill_id, qty, fill, pair=pair, order_coid=order_coid)
+                self._advance_pair_cursor(pair, last_applied)
             if self.resting_stop(pair) is not None and forming:
                 candle = forming[-1]
                 if int(candle.ts_ms) > last_applied:
@@ -787,6 +893,12 @@ def _decimal_default(obj: Any) -> Any:
     raise TypeError(f"not JSON serializable: {type(obj).__name__}")
 
 
+@dataclass(frozen=True, kw_only=True)
+class _PublicFill(Fill):
+    managed_qty: Decimal
+    cash_delta: Decimal
+
+
 def _to_truth(state: dict) -> Truth:
     balances = [
         Balance(asset=str(k), free=Decimal(str(v))) for k, v in state.get("balances", {}).items() if Decimal(str(v)) > 0
@@ -805,8 +917,19 @@ def _to_truth(state: dict) -> Truth:
         )
     fills: list[Fill] = []
     for f in state.get("recent_fills", []):
+        extra = {}
+        if state.get("venue") in PUBLIC_MARKETS:
+            quantity, price, fee = (Decimal(str(f[k])) for k in ("qty", "price", "fee"))
+            quote_fee = fee if f["fee_asset"] == _base_quote(f["pair"])[1] else Decimal(0)
+            gross = quantity * price
+            extra = {
+                "managed_qty": Decimal(str(f.get("managed_qty", quantity))),
+                "cash_delta": (gross if f["side"] == "sell" else -gross) - quote_fee,
+            }
+        fill_type = _PublicFill if extra else Fill
         fills.append(
-            Fill(
+            fill_type(
+                **extra,
                 id=str(f.get("id", "")),
                 coid=str(f.get("coid", "")),
                 pair=str(f.get("pair", "")),
@@ -817,7 +940,12 @@ def _to_truth(state: dict) -> Truth:
                 order_coid=(str(f["order_coid"]) if f.get("order_coid") else None),
             )
         )
-    return Truth(balances=balances, open_orders=orders, recent_fills=fills)
+    return Truth(
+        balances=balances,
+        open_orders=orders,
+        recent_fills=fills,
+        installments={key: dict(value) for key, value in state.get("installments", {}).items()},
+    )
 
 
 def _now_seconds() -> float:
