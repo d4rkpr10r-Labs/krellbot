@@ -6,6 +6,7 @@ import {
   type JSX,
   type KeyboardEvent as ReactKeyboardEvent,
 } from "react";
+import { isApplePlatform } from "./paletteShortcut";
 import type { View } from "./Navigation";
 import type { SettingsSection } from "./route";
 import "./CommandPalette.signal.css";
@@ -13,6 +14,8 @@ import "./CommandPalette.signal.css";
 type CommandPaletteProps = {
   open: boolean;
   onClose: () => void;
+  onStartStrategy?: () => void;
+  onOpenRunControls?: () => void;
   /** Navigate to a shell view (and optional settings section). */
   onNavigate?: (view: View, section?: SettingsSection) => void;
 };
@@ -85,16 +88,8 @@ const VIEW_ACTIONS: ReadonlyArray<PaletteAction> = [
     label: "Go to Research",
     group: "Views",
     kind: "view",
-    keywords: "backtest jobs",
+    keywords: "crypto backtest results jobs replay candles",
     view: "research",
-  },
-  {
-    id: "view-markets",
-    label: "Go to Markets",
-    group: "Views",
-    kind: "view",
-    keywords: "prediction markets events Kalshi Polymarket",
-    view: "markets",
   },
   {
     id: "view-studio",
@@ -109,7 +104,7 @@ const VIEW_ACTIONS: ReadonlyArray<PaletteAction> = [
     label: "Go to Operations",
     group: "Views",
     kind: "view",
-    keywords: "alerts kill switch",
+    keywords: "alerts kill switch scheduler hourly check",
     view: "operations",
   },
   {
@@ -132,8 +127,16 @@ const BEGINNER_ENTRY_ACTIONS: ReadonlyArray<PaletteAction> = [
     label: "Start free paper strategy",
     group: "Paper",
     kind: "paper-entry",
-    keywords: "starter free paper strategy chooser home begin",
+    keywords: "crypto starter free paper strategy chooser home begin",
     view: "home",
+  },
+  {
+    id: "view-markets",
+    label: "Browse prediction markets",
+    group: "Paper",
+    kind: "view",
+    keywords: "Kalshi Polymarket events binary contracts YES NO YES/NO prices forecast probability book replay",
+    view: "markets",
   },
 ];
 
@@ -180,7 +183,7 @@ function matchesQuery(action: PaletteAction, query: string): boolean {
     return true;
   }
   const haystack = `${action.label} ${action.group} ${action.keywords}`.toLowerCase();
-  return haystack.includes(q);
+  return q.split(/\s+/).every((word) => haystack.includes(word));
 }
 
 function isOwnedPlainTabKeydown(event: KeyboardEvent): boolean {
@@ -197,6 +200,8 @@ function isOwnedPlainTabKeydown(event: KeyboardEvent): boolean {
 export function CommandPalette({
   open,
   onClose,
+  onStartStrategy,
+  onOpenRunControls,
   onNavigate,
 }: CommandPaletteProps): JSX.Element | null {
   const inputRef = useRef<HTMLInputElement | null>(null);
@@ -252,8 +257,21 @@ export function CommandPalette({
     return () => window.removeEventListener("keydown", onKey);
   }, [open, onClose]);
 
+  const selectedId = filtered[activeIndex]?.id;
+  useEffect(() => {
+    if (open && selectedId) {
+      document.getElementById(`command-palette-option-${selectedId}`)
+        ?.scrollIntoView?.({ block: "nearest" });
+    }
+  }, [open, selectedId]);
+
   const runAction = (action: PaletteAction): void => {
-    if (action.settingsSection !== undefined) {
+    if (action.kind === "paper-entry" && action.view === "workstation") {
+      onOpenRunControls?.();
+    }
+    if (action.id === "start-free-paper-strategy" && onStartStrategy) {
+      onStartStrategy();
+    } else if (action.settingsSection !== undefined) {
       onNavigate?.(action.view, action.settingsSection);
     } else {
       onNavigate?.(action.view);
@@ -265,6 +283,7 @@ export function CommandPalette({
     event: ReactKeyboardEvent<HTMLInputElement>,
   ) => {
     const nativeEvent = event.nativeEvent;
+    if (nativeEvent.isComposing || nativeEvent.keyCode === 229) return;
     if (isOwnedPlainTabKeydown(nativeEvent)) {
       if (nativeEvent.defaultPrevented) {
         return;
@@ -307,10 +326,7 @@ export function CommandPalette({
     return null;
   }
 
-  const activeId =
-    filtered.length > 0
-      ? `command-palette-option-${filtered[activeIndex]?.id}`
-      : undefined;
+  const activeId = selectedId ? `command-palette-option-${selectedId}` : undefined;
 
   return (
     <div
@@ -320,6 +336,9 @@ export function CommandPalette({
       aria-label="Command palette"
       aria-keyshortcuts="Escape"
       data-testid="command-palette"
+      onClick={(event) => {
+        if (event.target === event.currentTarget) onClose();
+      }}
     >
       <div className="kbot-palette__box kbot-shell__palette-box">
         <label
@@ -375,7 +394,9 @@ export function CommandPalette({
                       "kbot-shell__palette-action" +
                       (selected ? " kbot-shell__palette-action--active" : "")
                     }
-                    onMouseEnter={() => setActiveIndex(index)}
+                    tabIndex={-1}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onMouseMove={() => setActiveIndex(index)}
                     onClick={() => runAction(action)}
                   >
                     <span className="kbot-shell__palette-action-label">
@@ -391,7 +412,7 @@ export function CommandPalette({
           )}
         </ul>
         <p className="kbot-palette__hint kbot-shell__palette-hint">
-          Press Esc to close · Ctrl+K from anywhere
+          Press Esc to close · {isApplePlatform() ? "⌘K" : "Ctrl+K"} from anywhere
         </p>
       </div>
     </div>

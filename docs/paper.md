@@ -1,9 +1,12 @@
 # Paper trading
 
-Paper mode lets a pack run end-to-end against a local fill simulator — no
-exchange API call, no live money, no license required. The engine and the
-pack see the same prices and the same stop behavior as a real venue would,
-just inside `$KRELLBOT_HOME/run/paper-<venue>.json`.
+Krellbot simulates orders and balances locally. No exchange key, deposit
+or license is needed for a free starter. Online checks read public market
+data. Recorded fills depend on the simulator’s assumptions.
+
+This guide covers spot crypto packs. For Kalshi or Polymarket, choose
+**Prediction markets** and follow the [event contract guide](prediction-markets.md).
+Each forecast uses its own simulated allocation.
 
 ## Arm a pack in paper mode
 
@@ -207,3 +210,7 @@ above the current stop — the engine never lowers a stop.
 - Does not require a license for fixture or community packs.
 - Does not lower a stop.
 - Does not sell more base than this pack's journal says it filled.
+
+### Reading the current pause state
+
+On Run, an immediately available market status takes precedence over the fleet summary. A paused run therefore opens with **Paused** even when the earlier list still says **On**. When the status read is pending, the list can provide context. The pause control remains disabled until the current run can be confirmed.
