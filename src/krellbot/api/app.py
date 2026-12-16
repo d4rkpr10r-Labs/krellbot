@@ -169,7 +169,7 @@ class _AppState:
     keys_allow_fake_backend: bool = False  # tests-only FakeKeyring opt-in
     scheduler_supervisor: object = None  # PlatformSupervisor; tests inject FakeSupervisor
     scheduler_write_root: Path | None = None  # defaults to Path.home()
-    scheduler_executable: str | None = None  # defaults to sys.executable
+    scheduler_executable: str | None = None  # override the current installation's launcher
     alert_notifier: object = None  # Notifier; tests inject FakeNotifier
     referral_transport: object = None  # referral.Transport; tests inject FakeTransport
     ai_transport: object = None  # ai.http.HttpTransport; tests inject FakeAiTransport
@@ -523,12 +523,22 @@ def _funnel_after_response(s: _AppState, events: list[tuple[str, str]]) -> Backg
     return BackgroundTask(send)
 
 
-def _scheduler_executable(s: _AppState) -> str:
-    """Executable path baked into rendered unit files."""
+def _scheduler_executable(s: _AppState) -> str | None:
+    """Use this installation for both scheduled commands, independent of PATH.
+
+    Units append ``tick`` or ``service heartbeat`` to a single executable.
+    A source install needs its console script because Python would interpret
+    the first argument as a file name.
+    """
 
     if s.scheduler_executable:
         return s.scheduler_executable
-    return sys.executable
+    if getattr(sys, "frozen", False):
+        return sys.executable
+    script = _interpreter_krellbot_script()
+    if script and os.access(script, os.X_OK):
+        return os.path.abspath(script)
+    return None
 
 
 def _mcp_launch() -> tuple[str, list[str]]:
@@ -4456,12 +4466,17 @@ def create_app(
         if denied is not None:
             return denied
 
-        body = kb_supervise.install_scheduler(
-            s.home,
-            write_root=_scheduler_write_root(s),
-            supervisor=_scheduler_supervisor(s),
-            executable=_scheduler_executable(s),
-        )
+        executable = _scheduler_executable(s)
+        root = _scheduler_write_root(s)
+        supervisor = _scheduler_supervisor(s)
+        if executable is None:
+            body = kb_supervise.scheduler_status(s.home, write_root=root, supervisor=supervisor)
+            body["last_error"] = (
+                "Krellbot's launcher is missing or cannot run. Reinstall Krellbot or run uv sync in the source folder, "
+                "then restart the workstation and try again."
+            )
+        else:
+            body = kb_supervise.install_scheduler(s.home, write_root=root, supervisor=supervisor, executable=executable)
         return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/v1/scheduler/enable")

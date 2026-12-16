@@ -24,6 +24,7 @@ from __future__ import annotations
 import os
 import secrets
 import socket
+import sys
 import threading
 import time
 from pathlib import Path
@@ -138,6 +139,8 @@ class WorkstationServer:
             host=_BIND_HOST,
             port=self.bound_port,
             log_level="warning",
+            # Uvicorn probes stdout.isatty() by default, even without a console.
+            use_colors=False if sys.stdout is None else None,
             proxy_headers=False,
         )
         server = uvicorn.Server(config)

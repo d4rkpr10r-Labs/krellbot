@@ -27,9 +27,7 @@
  *   - the form keeps its existing semantics verbatim: every field
  *     id, label text, select option key, onChange handler, problem
  *     message and footnote are untouched (see OwnedStrategyForm.tsx);
- *   - the mounted <section data-testid="owned-strategy-form"> sits on
- *     a surface panel inside the scope so the readable-rules group it
- *     lives in keeps its panel rhythm at every width;
+ *   - the form shares its host panel and uses dividers between groups;
  *   - selects/inputs keep >=44px tap targets at <=640px and the whole
  *     scope contains at 390px with no horizontal overflow;
  *   - no global palette change: nothing outside this scope is styled.
@@ -55,16 +53,10 @@
   margin: 0;
 }
 
-/* The mounted form section becomes a Signal surface panel, one step
-   deeper than the editor group it lives in (panel-tinted surface). */
 .kbot-feature__owned-strategy-form-root .kbot-owned-strategy-form {
   display: grid;
   gap: 11px;
   min-width: 0;
-  padding: 14px 15px 15px;
-  background: color-mix(in srgb, var(--panel, #18354a) 20%, var(--surface, #14222e));
-  border: 1px solid var(--line, #22465d);
-  border-radius: 10px;
   overflow-wrap: anywhere;
 }
 
@@ -120,9 +112,32 @@
 
 .kbot-feature__owned-strategy-form-root .kbot-owned-strategy-form__grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
-  gap: 10px;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
   min-width: 0;
+}
+
+.kbot-feature__owned-strategy-form-root .kbot-owned-strategy-form__section {
+  grid-column: 1 / -1;
+  margin: var(--space-2) 0 0;
+  padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
+  font-size: var(--font-size-md);
+}
+
+.kbot-feature__owned-strategy-form-root .kbot-owned-strategy-form__optional,
+.kbot-feature__owned-strategy-form-root [for="kbot-owned-strategy-recipe"] {
+  grid-column: 1 / -1;
+  min-width: 0;
+}
+
+.kbot-feature__owned-strategy-form-root summary {
+  cursor: pointer;
+  min-height: var(--control-height);
+  line-height: var(--control-height);
+  color: var(--accent);
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-label);
 }
 
 .kbot-feature__owned-strategy-form-root .kbot-owned-strategy-form__field {
@@ -133,7 +148,7 @@
 }
 
 .kbot-feature__owned-strategy-form-root .kbot-owned-strategy-form__field-label {
-  font-size: var(--font-size-xs);
+  font-size: var(--font-size-sm);
   font-weight: 700;
   color: color-mix(in srgb, var(--muted, #abc4d8) 92%, transparent);
 }
@@ -148,7 +163,7 @@
 
 .kbot-feature__owned-strategy-form-root .kbot-owned-strategy-form__input,
 .kbot-feature__owned-strategy-form-root .kbot-owned-strategy-form__select {
-  min-height: 34px;
+  min-height: var(--control-height);
   width: 100%;
   min-width: 0;
   padding: 6px 10px;
@@ -174,7 +189,7 @@
 /* Seafoam selection affordance inside the selects: the active option
    shows the seafoam selection tone wherever the platform paints it. */
 .kbot-feature__owned-strategy-form-root .kbot-owned-strategy-form__select option:checked {
-  background: color-mix(in srgb, var(--seafoam, #a8d8d1) 30%, var(--navy, #0e1c29));
+  background: color-mix(in srgb, var(--panel, #18354a) 70%, var(--surface, #14222e));
   color: var(--text, #e9f0f5);
 }
 
@@ -217,7 +232,6 @@
   }
 
   .kbot-feature__owned-strategy-form-root .kbot-owned-strategy-form {
-    padding: 12px 12px 13px;
     gap: 10px;
   }
 

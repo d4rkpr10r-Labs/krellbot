@@ -250,7 +250,7 @@ function SeriesChart({
           series={series}
           testId={testId}
           axisLabel={axisLabel}
-          ariaLabel={`${pair ? `${pair} ` : ""}${title}, ${series.length} points`}
+          ariaLabel={`${pair ? `${pair} ` : ""}${title}, ${series.length} ${series.length === 1 ? "point" : "points"}`}
         />
       )}
     </section>
@@ -348,6 +348,14 @@ function SeriesSvg({
         fill="none"
         points={points}
       />
+      {series.length === 1 ? (
+        <circle
+          cx={PAD_LEFT + plotWidth / 2}
+          cy={PAD_TOP + plotHeight / 2}
+          r={4}
+          fill="var(--seafoam)"
+        />
+      ) : null}
       <text
         className="kbot-paper-chart__axis"
         x={PAD_LEFT + plotWidth / 2}
