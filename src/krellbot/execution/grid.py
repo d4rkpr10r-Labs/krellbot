@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from decimal import ROUND_DOWN, Context, Decimal, localcontext
+from decimal import ROUND_DOWN, Decimal, localcontext
 
 from krellbot.backtest.receipt import pack_sha256 as digest
 from krellbot.data.candles import TF_MS
+from krellbot.domain.replay_arithmetic import replay_context
 from krellbot.domain.spot_fill_models import declaration
 from krellbot.pack import evaluate
 from krellbot.pack.lint import check_document
@@ -141,7 +142,7 @@ def _bids(levels, signal, close, cash, fee):
 
 
 def replay_grid(pack: dict, tape: dict) -> dict:
-    with localcontext(Context(prec=60)):
+    with localcontext(replay_context()):
         return _replay(pack, tape)
 
 

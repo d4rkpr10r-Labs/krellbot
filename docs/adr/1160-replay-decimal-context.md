@@ -12,7 +12,12 @@ settings in the model, or use the same local context as forward paper runs.
 and margin replay. Use the standard half-even rounding and traps for the
 whole run, including validation and receipt generation. Keep explicit lot
 rounding and the existing model versions. Restore the caller's context on
-return and on refusal.
+return and on refusal. Set all fields explicitly so edits to the host’s
+`decimal.DefaultContext` cannot change receipts. Use exponent limits of
+−999999 and 999999, capitals enabled, clamping disabled, clear flags and
+traps for invalid operations, division by zero and overflow. Basket allocation
+validation uses the same settings so its nested context cannot change which
+packs pass validation under a different host exponent limit.
 
 **Consequences** A replay with the ordinary defaults retains its decisions,
 cash and digests. A receipt previously generated with unusual caller settings

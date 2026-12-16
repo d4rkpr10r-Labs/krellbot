@@ -3,12 +3,13 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Context, Decimal, localcontext
+from decimal import Decimal, localcontext
 
 from krellbot.application.research_portfolio import market_identity
 from krellbot.application.venue_capabilities import coverage
 from krellbot.backtest.receipt import pack_sha256 as digest
 from krellbot.data.candles import TF_MS
+from krellbot.domain.replay_arithmetic import replay_context
 from krellbot.domain.spot_fill_models import declaration
 from krellbot.execution.grid import ZERO, _number, recording_inputs
 from krellbot.pack import evaluate
@@ -135,7 +136,7 @@ class Position:
 
 
 def replay_margin(pack, tape):
-    with localcontext(Context(prec=60)):
+    with localcontext(replay_context()):
         return _simulate(pack, tape)
 
 

@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from decimal import ROUND_DOWN, Context, Decimal, localcontext
+from decimal import ROUND_DOWN, Decimal, localcontext
 
 from krellbot.application.research_portfolio import market_identity
 from krellbot.backtest.receipt import pack_sha256 as digest
+from krellbot.domain.replay_arithmetic import replay_context
 from krellbot.domain.spot_fill_models import declaration
 from krellbot.execution.grid import LOT, ZERO, recording_inputs
 from krellbot.pack import evaluate
@@ -79,7 +80,7 @@ def _after_fees(equity, balances, goals, fee):
 
 def replay_basket(pack, tape):
     """No access to active arms, wallets or external markets."""
-    with localcontext(Context(prec=60)):
+    with localcontext(replay_context()):
         return _simulate(pack, tape)
 
 

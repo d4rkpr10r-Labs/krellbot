@@ -59,3 +59,28 @@ def test_replay_preserves_default_receipt_and_callers_arithmetic(replay_case, tr
         assert getcontext() is caller
         assert (caller.prec, caller.rounding, caller.traps[Inexact]) == (4, ROUND_DOWN, trap)
         assert not any(caller.flags.values())
+
+
+def test_replay_ignores_mutable_decimal_prototype(replay_case, monkeypatch):
+    from decimal import DefaultContext, InvalidOperation
+
+    replay, pack, tape, digests = replay_case
+    with localcontext() as caller, monkeypatch.context() as patch:
+        original = repr(caller)
+        patch.setattr(DefaultContext, "rounding", ROUND_DOWN)
+        patch.setattr(DefaultContext, "Emin", -3)
+        patch.setattr(DefaultContext, "Emax", 0)
+        patch.setattr(DefaultContext, "clamp", 1)
+        patch.setattr(DefaultContext, "capitals", 0)
+        patch.setitem(DefaultContext.flags, Inexact, True)
+        patch.setitem(DefaultContext.traps, Inexact, True)
+        patch.setitem(DefaultContext.traps, InvalidOperation, False)
+        prototype = repr(DefaultContext)
+
+        actual = replay(pack, tape)
+        assert (actual["sha256"]["decisions"], actual["sha256"]["cash"]) == digests
+        assert getcontext() is caller and repr(caller) == original
+        with pytest.raises(ValueError, match="fixed-point"):
+            replay(pack, {**tape, "cash": "-1"})
+        assert getcontext() is caller and repr(caller) == original
+        assert repr(DefaultContext) == prototype
