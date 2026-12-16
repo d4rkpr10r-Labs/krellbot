@@ -37,6 +37,12 @@ DELEGATED = {
 
 
 def delegate_note(number, sha):
+    if number == 1122:
+        return (
+            f"{DELEGATED[number]} chosen by Joe's delegate. "
+            f"Joe must confirm the full SHA of the [current PR revision]({REPO}/pull/1122). "
+            "The table records a pre-publication snapshot."
+        )
     return f"{DELEGATED[number]} chosen by Joe's delegate, awaiting Joe's confirmation on head `{sha}`."
 
 
