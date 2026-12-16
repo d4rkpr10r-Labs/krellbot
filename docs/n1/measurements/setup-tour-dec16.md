@@ -28,3 +28,21 @@ From frontend on the UI commit, 401 tests passed with
 scenarios in `e2e/workspace-setup-tour.spec.ts` passed in 25.1 seconds with
 local Chromium and a fresh guarded source server. Fresh hosted CI and Hex
 review remain required. This does not verify a packaged beta.
+
+## Scope and independent replay
+
+The owner’s instruction to repair CI failures in the affected PR is the
+basis for carrying this fix on [#1122](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122).
+Review the [two-file UI commit](https://github.com/d4rkpr10r-Labs/krellbot/commit/a6887e186aaf241fd314e2eaa7cad583080fbafd)
+separately. Its only production change moves the existing comparison
+reset before interaction. The other file adds the two first-commit cases.
+The review-order decision covers neither production behavior nor test changes.
+
+For an independent source check, apply just that commit’s binary diff to
+[main at 4d870245](https://github.com/d4rkpr10r-Labs/krellbot/commit/4d870245fbcc574eec16ff3a3da6964f5c866ed4).
+The resulting local tree was `2176e379573f3143371e613edf394fad52089360`.
+Its diff from main matched the original patch byte for byte. On this
+tree the same unit selection passed 401 tests, TypeScript passed and the
+four original tour scenarios passed in 26.0 seconds with system Chromium.
+This check used no reporting changes or beta package. It does not add the
+fix to the pinned beta candidate or establish a native result.
