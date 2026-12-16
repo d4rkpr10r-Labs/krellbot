@@ -5,8 +5,7 @@
  *
  * The card holds still (M41.13): one frame size on every step, never taller
  * or wider than the viewport. Inside it, the step's content scrolls in its
- * own body and the step's actions sit in a row pinned to the frame's
- * bottom, so the primary is always on screen without scrolling.
+ * own body and the confirmation actions stay at the frame's bottom.
  */
 
 .kbot-first-run-wizard {
@@ -45,13 +44,21 @@
   display: flex;
   gap: var(--space-2);
   align-items: center;
-  justify-content: center;
+  font-size: var(--font-size-sm);
+  color: var(--muted);
+  line-height: 1.5;
+}
+
+.kbot-first-run-wizard__progress > :first-child {
+  margin-inline-end: auto;
+  font-weight: var(--font-weight-label);
+  color: var(--text);
 }
 
 .kbot-first-run-wizard__dot {
-  width: 8px;
-  height: 8px;
-  border-radius: 50%;
+  width: var(--space-4);
+  height: var(--space-1);
+  border-radius: var(--radius-pill);
   background: color-mix(in srgb, var(--line, #22465d) 80%, transparent);
 }
 
@@ -121,6 +128,7 @@
 .kbot-first-run-wizard__content {
   margin-block: auto;
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-4);
   justify-items: center;
   width: 100%;
@@ -135,7 +143,9 @@
   align-items: center;
   justify-content: center;
   gap: var(--space-2) var(--space-3);
+  margin-top: var(--space-4);
   padding-top: var(--space-4);
+  border-top: 1px solid var(--line);
 }
 
 .kbot-first-run-wizard__actions > p {
@@ -155,10 +165,85 @@
 .kbot-first-run-wizard__sentence {
   margin: 0;
   max-width: 34ch;
-  font-size: var(--font-size-lg);
-  font-weight: 600;
-  line-height: 1.4;
+  font-size: clamp(var(--font-size-lg), 3vw, var(--font-size-xl));
+  font-weight: var(--font-weight-action);
+  line-height: 1.25;
+  letter-spacing: -.025em;
+  text-wrap: balance;
   color: var(--text, #e9f0f5);
+}
+
+/* The step heading receives programmatic focus for announcements. It never
+ * enters the Tab order. All interactive controls retain their focus ring. */
+.kbot-first-run-wizard .kbot-first-run-wizard__sentence[tabindex="-1"]:focus {
+  outline: none;
+}
+
+.kbot-first-run-wizard[data-wizard-step="welcome"]:not(.kbot-first-run-wizard--connect)
+  .kbot-first-run-wizard__visual {
+  width: min(48vw, 240px);
+  max-height: 26vh;
+}
+
+.kbot-first-run-wizard__lede,
+.kbot-first-run-wizard__paths p,
+.kbot-first-run-wizard__review p {
+  margin: 0;
+  color: var(--muted);
+  font-size: var(--font-size-md);
+  line-height: 1.5;
+  text-wrap: balance;
+}
+
+.kbot-first-run-wizard__paths {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  width: 100%;
+  margin-block-start: var(--space-3);
+}
+
+.kbot-first-run-wizard__paths section {
+  display: grid;
+  grid-template-rows: auto 1fr auto;
+  justify-items: center;
+  gap: var(--space-3);
+  padding-inline: var(--space-5);
+}
+
+.kbot-first-run-wizard__paths section + section {
+  border-inline-start: 1px solid var(--line);
+}
+
+.kbot-first-run-wizard__paths h2 {
+  margin: 0;
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-title);
+}
+
+.kbot-first-run-wizard__paths button {
+  width: min(100%, 220px);
+}
+
+.kbot-first-run-wizard .kbot-first-run-wizard__paths .kbot-first-run-wizard__secondary {
+  border-color: var(--accent);
+  color: var(--accent);
+}
+
+.kbot-first-run-wizard__review {
+  display: grid;
+  gap: var(--space-4);
+  max-width: 48ch;
+}
+
+.kbot-first-run-wizard__review p:first-child {
+  padding-bottom: var(--space-4);
+  border-bottom: 1px solid var(--line);
+  color: var(--text);
+}
+
+.kbot-first-run-wizard__review strong {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
 }
 
 /* Win: what is paper trading, read from paper status. It keeps one line
@@ -176,14 +261,14 @@
  * this primary is the filled one, and Meet Krell below is a secondary. */
 .kbot-first-run-wizard__primary {
   appearance: none;
-  min-width: 160px;
+  min-width: min(100%, 200px);
   font: inherit;
   cursor: pointer;
   transition: transform var(--motion-duration-fast, 120ms)
     var(--motion-ease-standard, cubic-bezier(0.2, 0, 0, 1));
 }
 
-.kbot-first-run-wizard__primary:active {
+.kbot-first-run-wizard__primary:active:not(:disabled) {
   transform: scale(0.98);
 }
 
@@ -192,7 +277,7 @@
   outline-offset: 2px;
 }
 
-.kbot-first-run-wizard__primary:disabled {
+.kbot-first-run-wizard button:disabled {
   cursor: default;
   opacity: 0.72;
 }
@@ -257,6 +342,10 @@
   border-radius: 4px;
 }
 
+.kbot-first-run-wizard__skip:hover:not(:disabled) {
+  color: var(--accent);
+}
+
 /*
  * Meet Krell (M38.19): the welcome step's secondary choice is the shared
  * secondary pill (a ghost pill, styles/shell.css) so the sage CTA stays the
@@ -270,8 +359,9 @@
 }
 
 /* Scoped under the wizard so it outranks the shared pill's border. */
-.kbot-first-run-wizard .kbot-first-run-wizard__secondary:hover {
+.kbot-first-run-wizard .kbot-first-run-wizard__secondary:hover:not(:disabled) {
   border-color: var(--seafoam, #a8d8d1);
+  background: color-mix(in srgb, var(--accent) 8%, transparent);
 }
 
 .kbot-first-run-wizard__secondary:focus-visible {
@@ -313,32 +403,18 @@
 }
 
 .kbot-first-run-wizard__tile {
-  display: grid;
-  gap: 10px;
-  justify-items: center;
-  padding: 14px 14px 12px;
-  border: 1px solid var(--line, #22465d);
-  border-radius: var(--radius-panel, 11px);
-  background: color-mix(
-    in srgb,
-    var(--panel, #18354a) 55%,
-    var(--surface, #14222e)
-  );
-}
-
-/* The recommended tile is ringed in the selection colour, never filled. */
-.kbot-first-run-wizard__tile--recommended {
-  border-color: color-mix(in srgb, var(--seafoam, #a8d8d1) 45%, var(--line, #22465d));
+  border-top: 1px solid var(--line);
 }
 
 .kbot-first-run-wizard__tile-copy {
   display: grid;
-  gap: 5px;
+  gap: var(--space-2);
   justify-items: start;
   min-width: 0;
 }
 
 .kbot-first-run-wizard__tile-badge {
+  order: 1;
   margin: 0 0 var(--space-1);
   display: inline-flex;
   align-items: center;
@@ -386,7 +462,7 @@
 
 .kbot-first-run-wizard--choose .kbot-first-run-wizard__tiles {
   grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 14px;
+  gap: var(--space-5);
   align-items: stretch;
 }
 
@@ -395,8 +471,8 @@
   flex-direction: column;
   justify-content: space-between;
   align-items: stretch;
-  gap: 14px;
-  padding: var(--space-4) var(--space-4) 14px;
+  gap: var(--space-4);
+  padding-block: var(--space-4);
   text-align: left;
 }
 
@@ -415,14 +491,58 @@
     gap: var(--space-3);
   }
 
+  .kbot-first-run-wizard__paths {
+    grid-template-columns: minmax(0, 1fr);
+    margin-block-start: 0;
+  }
+
+  .kbot-first-run-wizard__paths section {
+    padding: var(--space-3) 0;
+    gap: var(--space-2);
+  }
+
+  .kbot-first-run-wizard__paths section + section {
+    border-inline-start: none;
+    border-top: 1px solid var(--line);
+  }
+
+  .kbot-first-run-wizard__paths p,
+  .kbot-first-run-wizard__lede {
+    font-size: var(--font-size-sm);
+  }
+
+  .kbot-first-run-wizard[data-wizard-step="welcome"]:not(.kbot-first-run-wizard--connect)
+    .kbot-first-run-wizard__visual {
+    max-height: 16vh;
+  }
+
+  .kbot-first-run-wizard__progress {
+    gap: var(--space-1);
+    font-size: var(--font-size-xs);
+  }
+
+  .kbot-first-run-wizard__dot {
+    width: var(--space-2);
+  }
+
+  .kbot-first-run-wizard__actions {
+    margin-top: var(--space-3);
+    padding-top: var(--space-3);
+    gap: var(--space-1) var(--space-3);
+  }
+
+  .kbot-first-run-wizard__actions .kbot-first-run-wizard__primary {
+    width: 100%;
+  }
+
   .kbot-first-run-wizard--choose .kbot-first-run-wizard__visual {
-    width: min(44vw, 152px);
-    max-height: min(21vh, 172px);
+    width: min(28vw, 112px);
+    max-height: min(12vh, 96px);
   }
 
   .kbot-first-run-wizard--choose .kbot-first-run-wizard__tiles {
     grid-template-columns: minmax(0, 1fr);
-    gap: 10px;
+    gap: 0;
   }
 
   /* Copy across the tile, then its button at the trailing edge. */
@@ -431,13 +551,14 @@
     grid-template-columns: minmax(0, 1fr) auto;
     align-items: center;
     justify-items: stretch;
-    gap: 10px var(--space-3);
-    padding: var(--space-3) 14px;
+    gap: var(--space-2);
+    padding: var(--space-2) 0;
     text-align: left;
   }
 
   .kbot-first-run-wizard--choose .kbot-first-run-wizard__tile-copy {
     grid-column: 1 / -1;
+    gap: var(--space-1);
   }
 
   .kbot-first-run-wizard--choose .kbot-first-run-wizard__tile-title {
@@ -490,17 +611,19 @@
     transition: none;
   }
 
-  .kbot-first-run-wizard__primary:active {
+  .kbot-first-run-wizard__primary:active:not(:disabled) {
     transform: none;
   }
 }
 
 .kbot-first-run-wizard__market {
   display: grid;
+  max-width: 100%;
   gap: var(--space-2);
   font-weight: 600;
 }
 .kbot-first-run-wizard__market select {
+  min-width: 0;
   min-height: 44px;
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--line, #22465d);
@@ -510,15 +633,19 @@
   font: inherit;
 }
 
+.kbot-first-run-wizard__market select:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
 /*
- * Status step: what the paper run assumes (F11). A resting --surface panel
- * with a --line border; values are read from the backend, never invented.
+ * Status step: what the paper run assumes (F11). Values are read from the backend.
  * Plain words first; the exact values wait in a closed Details. The
  * portrait shrinks here so the card has the room.
  */
 .kbot-first-run-wizard[data-wizard-step="status"] .kbot-first-run-wizard__visual {
-  width: min(40vw, 150px);
-  max-height: min(16vh, 140px);
+  width: min(40vw, 120px);
+  max-height: min(14vh, 104px);
 }
 
 .kbot-first-run-wizard[data-wizard-step="status"] .kbot-first-run-wizard__content {
@@ -527,13 +654,11 @@
 
 .kbot-first-run-wizard__assumptions {
   display: grid;
-  gap: var(--space-2);
-  width: 100%;
+  gap: var(--space-3);
+  width: min(100%, 64ch);
   box-sizing: border-box;
-  padding: var(--space-3) var(--space-4);
-  border: 1px solid var(--line, #22465d);
-  border-radius: var(--radius-panel, 11px);
-  background: var(--surface, #14222e);
+  padding-block: var(--space-4);
+  border-top: 1px solid var(--line);
   text-align: left;
 }
 
@@ -547,13 +672,13 @@
 .kbot-first-run-wizard__assumptions-list {
   margin: 0;
   display: grid;
-  gap: var(--space-1);
+  gap: var(--space-2);
 }
 
 .kbot-first-run-wizard__assumption {
   display: grid;
-  grid-template-columns: minmax(0, 8.5rem) minmax(0, 1fr);
-  gap: 10px;
+  grid-template-columns: minmax(0, 9rem) minmax(0, 1fr);
+  gap: var(--space-3);
   font-size: var(--font-size-sm);
   line-height: 1.4;
 }
@@ -572,8 +697,8 @@
 .kbot-first-run-wizard__assumptions-details summary {
   display: inline-flex;
   align-items: center;
-  min-height: var(--control-height-compact, 36px);
-  color: var(--muted, #abc4d8);
+  min-height: var(--control-height);
+  color: var(--accent);
   font-size: var(--font-size-sm);
   font-weight: 600;
   text-decoration: underline;
@@ -595,11 +720,13 @@
   margin: 0;
   font-size: var(--font-size-md);
   font-weight: 600;
-  color: var(--text, #e9f0f5);
+  color: var(--muted);
 }
 
 .kbot-first-run-wizard__assumptions-next {
   margin: 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
   font-size: var(--font-size-md);
   font-weight: 650;
   color: var(--muted, #abc4d8);
@@ -622,8 +749,88 @@
   }
 }
 
-@media (max-width: 719px) {
-  .kbot-first-run-wizard__assumptions-details summary {
-    min-height: 44px;
+@media (prefers-reduced-motion: no-preference) {
+  .kbot-first-run-wizard__primary:hover:not(:active, :disabled) {
+    transform: translateY(-1px);
+  }
+
+  .kbot-first-run-wizard__assumptions-details[open] > dl {
+    animation: kbot-first-run-wizard-enter var(--motion-duration-view) var(--motion-ease-site);
+  }
+}
+
+@media (max-height: 720px) {
+  .kbot-first-run-wizard .kbot-first-run-wizard__visual {
+    max-height: 20vh;
+  }
+  .kbot-first-run-wizard[data-wizard-step="welcome"]:not(.kbot-first-run-wizard--connect)
+    .kbot-first-run-wizard__visual {
+    max-height: 12vh;
+  }
+}
+
+/* Keep both starting points above the fold on short portrait phones. */
+@media (max-width: 719px) and (max-height: 640px) {
+  .kbot-first-run-wizard {
+    padding: var(--space-2);
+  }
+
+  .kbot-first-run-wizard[data-wizard-step="welcome"] .kbot-first-run-wizard__visual {
+    display: none;
+  }
+
+  .kbot-first-run-wizard__paths section {
+    padding-block: var(--space-2);
+  }
+
+  .kbot-first-run-wizard__content,
+  .kbot-first-run-wizard__chrome {
+    gap: var(--space-2);
+  }
+}
+
+/* In landscape, use the available width to keep both paths in view. */
+@media (min-width: 500px) and (max-height: 480px) {
+  .kbot-first-run-wizard {
+    padding: var(--space-2);
+  }
+
+  .kbot-first-run-wizard[data-wizard-step="welcome"] .kbot-first-run-wizard__visual {
+    display: none;
+  }
+
+  .kbot-first-run-wizard__chrome,
+  .kbot-first-run-wizard__content {
+    gap: var(--space-1);
+  }
+
+  .kbot-first-run-wizard__actions {
+    margin-top: var(--space-2);
+    padding-top: var(--space-1);
+  }
+
+  .kbot-first-run-wizard__paths {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    margin-block-start: var(--space-1);
+  }
+
+  .kbot-first-run-wizard__paths section {
+    padding: 0 var(--space-2);
+    gap: var(--space-1);
+  }
+
+  .kbot-first-run-wizard__paths section + section {
+    border-top: 0;
+    border-inline-start: 1px solid var(--line);
+  }
+
+  .kbot-first-run-wizard__paths h2 {
+    font-size: var(--font-size-md);
+  }
+
+  .kbot-first-run-wizard__paths p,
+  .kbot-first-run-wizard__lede {
+    font-size: var(--font-size-sm);
+    line-height: 1.35;
   }
 }

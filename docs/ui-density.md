@@ -44,14 +44,15 @@ These honesty rules bind every M18 composition pass and any later density work.
 ### Workspace home (`?view=home` — `AppHome`)
 
 **One composition:** brand/product signal + **one** sage CTA into the free
-paper-starter path (or Open paper run when armed) + status honesty — not a tall
+paper-starter path (or Open paper run when armed) + a peer outlined action
+to browse prediction markets + status honesty — not a tall
 stack of sparse peer cards or a squeezed settings sidebar. Configuration,
 exchange keys, disclosures, privacy, reconnect, and About live in the dedicated
 Settings view (`?view=settings`).
 
 | Viewport | Must appear without page scroll | Moved to dedicated Settings view (`?view=settings`) |
 | --- | --- | --- |
-| 1440×900 | Sticky brand bar (including Settings tab); hero (title + purpose or running paper status + honesty); single sage CTA “Start with a free paper strategy” / “Open paper run”; quiet setup tour link | Exchange keys, Paper & safety / Live-ready wizard, Trust & billing disclosures, Privacy & telemetry, Local session / Reconnect QR / Demo fixture, About |
+| 1440×900 | Sticky brand bar (including Settings tab); hero (title + purpose or running paper status + honesty); single sage CTA “Start with a free paper strategy” / “Open paper run”; Browse prediction markets with both provider names, quiet setup tour link | Exchange keys, Paper & safety / Live-ready wizard, Trust & billing disclosures, Privacy & telemetry, Local session / Reconnect QR / Demo fixture, About |
 | ~390×844 | Same essential hero + CTA + honesty, stacked; ≥44px controls | Same Settings sections behind the Settings tab |
 
 Tighten progressive disclosure before adding card chrome. No fabricated equity
@@ -93,7 +94,8 @@ short and actionable. **No Learn nav.**
 ## First-run gate
 
 A fresh install does not density-compose the cockpit. Cold open mounts
-only the full-screen Krell wizard. `WorkstationShell`, AppHome, nav,
+only the full-screen wizard. Browse markets opens the prediction browser
+without creating a starter or allocating paper funds. `WorkstationShell`, AppHome, nav,
 Jobs, and Advanced rails stay unmounted until the wizard is completed
 or skipped, then the tables above apply unchanged: one sage home CTA,
 Advanced collapsed, no coach overlay, no activation checklist, and no
