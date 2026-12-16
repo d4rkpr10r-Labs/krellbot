@@ -5,9 +5,9 @@
  * `display_name`, read from its one registry
  * (`krellbot.application.venue_display_names`). A screen that names a venue
  * asks `venueDisplayName` (or `venueNameOrId`) instead of keeping a map of its
- * own; `formatMarket` still names venues from the build's copy (PARKING).
- * `venueDisplayName` answers from the workstation's current read of the
- * matrix (`markets/qualifiedLiveVenues`):
+ * own, and a screen that names a market asks `marketDisplayName` instead of
+ * `formatMarket`. `venueDisplayName` answers from the workstation's current
+ * read of the matrix (`markets/qualifiedLiveVenues`):
  *
  * - Read, and the matrix lists the venue with a name: the engine's name.
  * - Read, and the matrix lists the venue with no name (an engine older than
@@ -31,11 +31,12 @@
  * Display only: a name never goes into a request, a stored value, a query, a
  * test id or a storage key; those keep the venue id.
  *
- * A component that shows a venue name calls `useVenueMatrixRead()`, so it
- * renders again when the read arrives, fails or is forgotten.
+ * A component that shows a venue name calls `useVenueMatrixRead()` in its
+ * own body, so it renders again when the read arrives, fails or is
+ * forgotten.
  */
 import { useSyncExternalStore } from "react";
-import { formatVenueName } from "../components/format/marketName";
+import { formatPair, formatVenueName, type MarketName } from "../components/format/marketName";
 import {
   subscribeVenueCapabilityMatrix,
   venueCapabilityMatrixRead,
@@ -66,6 +67,15 @@ export function venueDisplayName(venue: string, read: VenueMatrixRead = venueCap
 /** The venue's name, or the venue id exactly as sent when no name is known. */
 export function venueNameOrId(venue: string, read: VenueMatrixRead = venueCapabilityMatrixRead()): string {
   return venueDisplayName(venue, read) ?? venue;
+}
+
+/**
+ * "Kraken · BTC/USD": the market's one name (M41.15), its venue named as
+ * `venueNameOrId` names it and its pair as `formatPair` does. Until the
+ * matrix is read, and when the read fails, it is exactly `formatMarket`'s.
+ */
+export function marketDisplayName(market: MarketName, read: VenueMatrixRead = venueCapabilityMatrixRead()): string {
+  return [venueNameOrId(market.venue, read), formatPair(market)].filter((part) => part !== "").join(" · ");
 }
 
 /** The workstation's current read of the matrix; the caller renders again whenever it changes. */

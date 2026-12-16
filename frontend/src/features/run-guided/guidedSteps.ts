@@ -9,7 +9,7 @@
  * M39.13: review arms the run, then the watch step shows it. Watch is not a
  * setup step, so "Step n of 4" still counts only the four decisions.
  */
-import { formatMarket } from "../../components/format/marketName";
+import { marketDisplayName, type VenueMatrixRead } from "../../api/venueNames";
 import type { PaperArmDraftSummary } from "../paper/client";
 import { isValidPaperBalance } from "../paper/StatusPanel";
 import { VENUES } from "../strategies/ownedStrategy";
@@ -84,14 +84,21 @@ export function sameMarket(a: GuidedMarket | null, b: GuidedMarket | null): bool
   return a !== null && b !== null && a.venue === b.venue && a.pair === b.pair;
 }
 
-/** The market's one name, "Kraken · BTC/USD" (M41.15); its exact venue and pair stay in Details. */
-export function marketText(market: GuidedMarket): string {
-  return formatMarket(market);
+/**
+ * The market's one name, "Kraken · BTC/USD" (M41.15), its venue named from the
+ * venue matrix as `read` (by default the current read) has it; its exact venue
+ * and pair stay in Details. A component that shows it calls
+ * `useVenueMatrixRead()` and passes the read in.
+ */
+export function marketText(market: GuidedMarket, read?: VenueMatrixRead): string {
+  return marketDisplayName(market, read);
 }
 
 /** One plain line from the data the engine sends: markets and timeframe. */
-export function strategyDescription(draft: PaperArmDraftSummary): string {
-  const markets = armableMarkets(draft).map(marketText).join(", ");
+export function strategyDescription(draft: PaperArmDraftSummary, read?: VenueMatrixRead): string {
+  const markets = armableMarkets(draft)
+    .map((market) => marketText(market, read))
+    .join(", ");
   const timeframe = draft.timeframe ?? "";
   return [markets, timeframe].filter((part) => part !== "").join(" · ");
 }

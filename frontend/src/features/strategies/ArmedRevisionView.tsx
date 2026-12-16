@@ -10,7 +10,7 @@
  * verify that the run uses a saved revision, the view names none as running.
  */
 import type { JSX } from "react";
-import { formatMarket } from "../../components/format/marketName";
+import { marketDisplayName, useVenueMatrixRead } from "../../api/venueNames";
 import { NameDetails } from "../../components/format/NameDetails";
 import { formatStrategyName } from "../../components/format/strategyName";
 import "./ArmedRevisionView.signal.css";
@@ -55,6 +55,8 @@ function readableJson(bytes: string): string {
 }
 
 export function ArmedRevisionView({ armed, onMakeCopy, onStartNew }: ArmedRevisionViewProps): JSX.Element {
+  // The market names its venue from the venue matrix; render again when its read changes.
+  const venueMatrix = useVenueMatrixRead();
   const { revision, mode, venue, pair } = armed;
   if (revision === null) {
     return <UnknownRevisionView armed={armed} onStartNew={onStartNew} />;
@@ -97,7 +99,7 @@ export function ArmedRevisionView({ armed, onMakeCopy, onStartNew }: ArmedRevisi
         <div className="kbot-armed-revision__fact">
           <dt>Market</dt>
           <dd>
-            {formatMarket({ venue, pair })}
+            {marketDisplayName({ venue, pair }, venueMatrix)}
             <NameDetails venue={venue} pair={pair} testId="strategies-armed-market-details" />
           </dd>
         </div>
@@ -134,6 +136,7 @@ function UnknownRevisionView({
   armed: ArmedRevision;
   onStartNew: () => void;
 }): JSX.Element {
+  const venueMatrix = useVenueMatrixRead();
   const { mode, venue, pair, packId, label, previouslyArmed } = armed;
   const strategy = formatStrategyName(packId, label);
   return (
@@ -171,7 +174,7 @@ function UnknownRevisionView({
         <div className="kbot-armed-revision__fact">
           <dt>Market</dt>
           <dd>
-            {formatMarket({ venue, pair })}
+            {marketDisplayName({ venue, pair }, venueMatrix)}
             <NameDetails venue={venue} pair={pair} testId="strategies-armed-market-details" />
           </dd>
         </div>

@@ -725,8 +725,11 @@ export function FirstRunWizard({
   // before any further arm.
   const [armUnknown, setArmUnknown] = useState(false);
   const [checkBusy, setCheckBusy] = useState(false);
-  const [checkResult, setCheckResult] = useState<string | null>(null);
-  const [alreadyRunning, setAlreadyRunning] = useState<string | null>(null);
+  // The venue a status check found the run not yet on, and the venue a run
+  // found already going is on. Their sentences name the market when they
+  // render, so a venue matrix read that lands later still renames them.
+  const [notRunningOn, setNotRunningOn] = useState<WizardVenue | null>(null);
+  const [alreadyRunningOn, setAlreadyRunningOn] = useState<WizardVenue | null>(null);
   const [statusPhase, setStatusPhase] = useState<WizardStatusPhase>({
     kind: "loading",
   });
@@ -1078,12 +1081,8 @@ export function FirstRunWizard({
     }
     const venue = state.marketVenue ?? "kraken";
     setArmUnknown(false);
-    setCheckResult(null);
-    setAlreadyRunning(
-      recovered
-        ? `Already running on ${marketLabel(venue)}. Nothing was started twice.`
-        : null,
-    );
+    setNotRunningOn(null);
+    setAlreadyRunningOn(recovered ? venue : null);
     persist(
       persisted(
         "active",
@@ -1100,7 +1099,7 @@ export function FirstRunWizard({
     }
     inFlight.current = true;
     setArmError(null);
-    setCheckResult(null);
+    setNotRunningOn(null);
     setCheckBusy(true);
     try {
       if (!(await requireSession("check"))) {
@@ -1127,9 +1126,7 @@ export function FirstRunWizard({
       }
       // Confirmed absent: a new Start is a safe retry, not a duplicate.
       setArmUnknown(false);
-      setCheckResult(
-        `This strategy is not running on ${marketLabel(venue)} yet. Press Start paper run to try again.`,
-      );
+      setNotRunningOn(venue);
     } finally {
       inFlight.current = false;
       setCheckBusy(false);
@@ -1142,7 +1139,7 @@ export function FirstRunWizard({
     }
     inFlight.current = true;
     setArmError(null);
-    setCheckResult(null);
+    setNotRunningOn(null);
     setArmBusy(true);
     try {
       if (!(await requireSession("arm"))) {
@@ -1439,9 +1436,9 @@ export function FirstRunWizard({
               </p>
             ) : null}
 
-            {activeStep.id === "status" && alreadyRunning !== null ? (
+            {activeStep.id === "status" && alreadyRunningOn !== null ? (
               <p data-testid="first-run-wizard-already-running" role="status">
-                {alreadyRunning}
+                {`Already running on ${marketLabel(alreadyRunningOn)}. Nothing was started twice.`}
               </p>
             ) : null}
 
@@ -1634,9 +1631,9 @@ export function FirstRunWizard({
                 {armError}
               </p>
             ) : null}
-            {activeStep.id === "start_paper" && checkResult !== null ? (
+            {activeStep.id === "start_paper" && notRunningOn !== null ? (
               <p data-testid="first-run-wizard-check-result" role="status">
-                {checkResult}
+                {`This strategy is not running on ${marketLabel(notRunningOn)} yet. Press Start paper run to try again.`}
               </p>
             ) : null}
 
@@ -1690,7 +1687,7 @@ export function FirstRunWizard({
               <button type="button" className="kbot-first-run-wizard__skip"
                 onClick={() => {
                   setArmError(null);
-                  setCheckResult(null);
+                  setNotRunningOn(null);
                   persist(persisted("active", "choose", state.selectedStarterId ?? null));
                 }}>Back to strategies</button>
             ) : null}
