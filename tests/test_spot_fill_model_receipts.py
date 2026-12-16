@@ -174,3 +174,27 @@ def test_paper_sidecar_never_copies_unrecognized_model_data(home):
     )
     assert not (home / "paper-fill-models" / path.name).exists()
     assert "fill_model" not in journal.read_records_lenient(home)[0]["detail"]
+
+
+@pytest.mark.parametrize("limit", ["bytes", "records"])
+def test_oversized_paper_evidence_preserves_receipts_and_order_state(home, limit):
+    from krellbot import journal
+
+    _eth_engine_run(home)
+    (evidence,) = (home / "paper-fill-models").glob("*.jsonl")
+    original = evidence.read_bytes()
+    if limit == "bytes":
+        padded = original + b" " * (8 * 1024 * 1024 - len(original) - 1) + b"\n"
+    else:
+        padded = original + b"\n" * (32768 - original.count(b"\n"))
+    evidence.write_bytes(padded)
+    receipts = journal.read_records_lenient(home)
+    ticks = [row for row in receipts if row["kind"] == "tick"]
+    assert len(ticks) == 24
+    for tick in ticks:
+        assert tick["detail"].pop("fill_model")["id"] == "bar_close"
+
+    evidence.write_bytes(padded + b"\n")
+    before = {p: p.read_bytes() for p in home.rglob("*") if p.is_file()}
+    assert journal.read_records_lenient(home) == receipts
+    assert {p: p.read_bytes() for p in home.rglob("*") if p.is_file()} == before

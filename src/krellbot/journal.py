@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import datetime
 import hashlib
+import io
 import json
 import os
 import sys
@@ -192,14 +193,22 @@ def _save_model(path: Path, fd: int, line: bytes, model: dict) -> None:
         return
 
 
+_MODEL_MONTH_BYTES = 8 * 1024 * 1024
+_MODEL_MONTH_RECORDS = 32_768
+
+
 def _models(path: Path) -> dict:
     """Read a month once. Ambiguous, torn and unknown declarations stay unavailable."""
     try:
-        data = _model_path(path).read_bytes()
+        with _model_path(path).open("rb") as evidence:
+            data = evidence.read(_MODEL_MONTH_BYTES + 1)
     except OSError:
         return {}
+    # Never trust a prefix. A later declaration can invalidate an earlier offset.
+    if len(data) > _MODEL_MONTH_BYTES or data.count(b"\n") > _MODEL_MONTH_RECORDS:
+        return {}
     models = {}
-    for line in data.splitlines(keepends=True):
+    for line in io.BytesIO(data):
         if not line.endswith(b"\n"):
             continue
         try:
