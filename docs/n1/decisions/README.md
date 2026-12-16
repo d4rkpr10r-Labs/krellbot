@@ -17,7 +17,7 @@ The list records choices only. Joe must confirm the actual current PR head in Gi
 - [22 · #1075](https://github.com/d4rkpr10r-Labs/krellbot/pull/1075) · B for R-04a and R-11a, comparing the shared writer’s generation under the paper freeze lock chosen by Joe's delegate, awaiting Joe's confirmation on head `bbad62589da6c63bd48d142045ae8157c236e1a2`.
 - [29 · #1120](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120) · B for D-06 and D-10, bounded private public-book access after host designation chosen by Joe's delegate, awaiting Joe's confirmation on head `e757852f8bc1f7c51de332301d2259b1473897c0`.
 - [32 · #1119](https://github.com/d4rkpr10r-Labs/krellbot/pull/1119) · One Linux host for F-02, P-02, P-04, X-07 and the separate private book trial chosen by Joe's delegate, awaiting Joe's confirmation on head `18eee2e7c4268291c6c8fb5aade34ccec5dee267`.
-- [34 · #1122](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122) · Pack execution first, then agent controls, competitive gaps and remaining work chosen by Joe's delegate, awaiting Joe's confirmation on head `ebc9b3c8b4036198b2c33866490ecb99bfd7d886`.
+- [34 · #1122](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122) · Pack execution first, then agent controls, competitive gaps and remaining work chosen by Joe's delegate, awaiting Joe's confirmation on head `88f67b515d32d705417801242d164900fcb25b66`.
 
 The reporting row identifies the commit used to generate this snapshot. Publishing it advances #1122.
 Check the publication SHA on [#1122](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122) before confirming the current head. The order decision does not clear the paper UI fix in [a6887e186a](https://github.com/d4rkpr10r-Labs/krellbot/commit/a6887e186aaf241fd314e2eaa7cad583080fbafd).

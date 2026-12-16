@@ -46,3 +46,26 @@ tree the same unit selection passed 401 tests, TypeScript passed and the
 four original tour scenarios passed in 26.0 seconds with system Chromium.
 This check used no reporting changes or beta package. It does not add the
 fix to the pinned beta candidate or establish a native result.
+
+## One implementation across batches 22 and 34
+
+[Batch 22](../reviews/22.md) owns the production change in
+[#1075 at bbad62589d](https://github.com/d4rkpr10r-Labs/krellbot/commit/bbad62589da6c63bd48d142045ae8157c236e1a2). The production hunk of
+[a6887e186a](https://github.com/d4rkpr10r-Labs/krellbot/commit/a6887e186aaf241fd314e2eaa7cad583080fbafd)
+in [batch 34](../reviews/34.md) is superseded. It remains in the independent
+branch until the dependency lands so the branch can run its own tour.
+Do not replay it on top of the landed reset.
+
+Keep the owner's complete ArmedRecordsList.tsx including the freeze import
+when resolving these two conflicts. Keep StatusPanel.arm.test.tsx from
+#1075 for the actual one-shot arm request, and ArmedRecordsList.firstCommit.test.tsx
+from #1122 for both a valid comparison and a strategy change in flight.
+Recheck any intervening edits against the actual squash before resolving.
+
+Local tree `0dc2ac50df19706bbac3bfbc548dfd090a6bc2c4` combines
+`bbad62589da6c63bd48d142045ae8157c236e1a2` with `88f67b515d32d705417801242d164900fcb25b66`.
+The hook and both test files matched their originating blobs exactly.
+419 UI tests passed across ArmedRecordsList, StatusPanel, WorkspaceSetupTour,
+PositionAgeHandoff and EntryFreeze. TypeScript passed. All four unchanged
+tour scenarios passed in local Chromium. No native package result or
+shared-writer approval follows from these checks.

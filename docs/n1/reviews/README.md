@@ -43,4 +43,4 @@ After 01 and 02, the first priority is the path from the pack store to execution
 | [31](31.md) | #1130, #1054, #1148, #1146, #1147, #1149, #1150, #1152 | 01, 19, 26, 28, 29, 30 | Handle missing prices before tightening the observation boundary. |
 | [32](32.md) | #1132, #1087, #1153, #1155, #1119 | 01, 22, 27, 28, 31 | Check closed candles before comparing replay results across machines. |
 | [33](33.md) | #1137, #1118, #1156 | 01, 32 | Isolate replay arithmetic before the final evidence review. |
-| [34](34.md) | #1139, #1122 | 01, 33 | Close the execution review by preserving unknown paper outcomes. |
+| [34](34.md) | #1139, #1122 | 01, 22, 33 | Keep unknown paper outcomes visible. [#1075 owns the Start reset](../measurements/setup-tour-dec16.md#one-implementation-across-batches-22-and-34). |

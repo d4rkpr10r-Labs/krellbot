@@ -891,7 +891,7 @@
   ],
   "R-04a": [
     "Refresh frozen accounts and read the paper ledger on each check",
-    "Stale release or stale ledger snapshot",
+    "Stale release or stale ledger snapshot. Own the Start reset for #1122",
     "42 Python, 627 UI and four Chromium at 1280 and 390"
   ],
   "D-03b": [
@@ -1125,8 +1125,8 @@
     "54 checks and zero participant records in rehearsal"
   ],
   "F-04d": [
-    "Order the reviews by actual Git and plan prerequisites",
-    "A stale tip can hide a needed review",
+    "Order the reviews and retain the paper Start regressions",
+    "Keep the reset owned by #1075 and both [first-commit checks](../measurements/setup-tour-dec16.md)",
     "34 batches, 260 unique PRs, runner restored offline"
   ],
   "X-07e": [

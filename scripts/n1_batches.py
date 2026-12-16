@@ -14,7 +14,9 @@ OUTPUT = N1 / "reviews"
 # never enter the history branch as executable code or Git ancestors.
 # The instruction supplement still needs the owner root even when
 # its Git base moves onto the GuidedWatch correction.
-EXTRA_INPUTS = {"C-11c": ("C-11b",), "F-01b": ("F-01",)}
+# The freeze stack owns the first-commit reset. The reporting stack
+# contributes separate tests and must consume that implementation once.
+EXTRA_INPUTS = {"C-11c": ("C-11b",), "F-01b": ("F-01",), "F-04d": ("R-04a",)}
 CHOICES = {
     896: "896-workflow-authority",
     933: "933-guided-run",
