@@ -114,6 +114,9 @@ exit or manual close before using profit targets.
 
 ### Grid (`kind: "grid"`)
 
+For a multi-order ladder with level P&L, see [Grid replay](grid-replay.md).
+
+
 Requires `mode.levels` (integer 2–50): how many long-only grid steps the pack
 describes. Band edges and triggers stay in `indicators` + `entry` / `exit`
 (typically `highest` / `lowest` or SMAs). This is **not** a full exchange grid
