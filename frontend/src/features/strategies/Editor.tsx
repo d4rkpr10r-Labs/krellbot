@@ -110,6 +110,13 @@ function parsePack(text: string): Pack | null {
   }
 }
 
+// Replace the bytes and both projections together. Only the current draft
+// is retained here. Form edits can remain incomplete without replacing it.
+function readDraft(rawJson: string) {
+  const currentPack = parsePack(rawJson);
+  return { rawJson, currentPack, readableForm: readOwnedStrategy(currentPack) };
+}
+
 /**
  * The shipped starter a pack comes from, by the marks every starter carries
  * and Save and Copy as new keep (`author` "krellbot", an `origin` that opens
@@ -148,25 +155,22 @@ export function Editor({
   libraryClient,
 }: EditorProps): JSX.Element {
   const initialRawJson = initial?.bytes ?? copiedDraft?.bytes ?? "";
-  const [rawJson, setRawJson] = useState<string>(initialRawJson);
+  const [{ rawJson, currentPack, readableForm }, setDraft] = useState(() => readDraft(initialRawJson));
   // Compare against the editor's bytes at save time. The server may format
   // the pack differently, and typing may continue while the request runs.
   const [savedBytes, setSavedBytes] = useState(initialRawJson);
-  const [ownedForm, setOwnedForm] = useState<OwnedStrategyFormState | null>(() =>
-    readOwnedStrategy(parsePack(initialRawJson)),
-  );
+  const [ownedForm, setOwnedForm] = useState<OwnedStrategyFormState | null>(readableForm);
   const [lastSummary, setLastSummary] = useState<DraftSummary | null>(() => {
     if (!initial) {
       // A copied draft is a NEW draft: no revision identity, no state,
       // no forged validation. Saving it goes through client.create.
       return null;
     }
-    const pack = parsePack(initial.bytes);
     return {
       revision_id: initial.revision_id,
       state: initial.state,
       runnable: initial.runnable,
-      pack: pack ?? {},
+      pack: currentPack ?? {},
       errors: [],
     };
   });
@@ -177,9 +181,7 @@ export function Editor({
   // Technical JSON; a pack with another id pasted over it, a pack file or a
   // fresh owned strategy is not. Only a draft that is not a starter gets the
   // imported-pack ownership line.
-  const [starterId, setStarterId] = useState<string | null>(() =>
-    starterIdOf(parsePack(initialRawJson)),
-  );
+  const [starterId, setStarterId] = useState<string | null>(() => starterIdOf(currentPack));
   // True after a starter example seeded the draft: the next Save must
   // create a fresh revision even when an `initial` revision was
   // previously loaded (a starter pick is never a reopen/edit).
@@ -281,12 +283,12 @@ export function Editor({
     };
     const copy = buildOwnedDraftCopy(running.bytes, origin);
     const bytes = copy?.bytes ?? running.bytes;
-    const pack = parsePack(bytes);
+    const draft = readDraft(bytes);
     invalidatePendingFileRead();
     seedFreshDraft();
-    setStarterId(starterIdOf(pack));
-    setOwnedForm(readOwnedStrategy(pack));
-    setRawJson(bytes);
+    setStarterId(starterIdOf(draft.currentPack));
+    setOwnedForm(draft.readableForm);
+    setDraft(draft);
     setTrackedLastSummary(null);
     setSeededFresh(true);
     setImportError(null);
@@ -298,15 +300,11 @@ export function Editor({
   };
   const [validateError, setValidateError] = useState<string | null>(null);
 
-  const currentPack = useMemo(() => parsePack(rawJson), [rawJson]);
   const labelValue = readLabel(currentPack);
   // The form is offered only when the current pack is exactly the supported
   // subset. Anything else (imported, nested, extra indicators) keeps its
   // bytes untouched; the user is told instead of the pack being rewritten.
-  const formSupported = useMemo(
-    () => (rawJson.trim() === "" ? true : readOwnedStrategy(currentPack) !== null),
-    [rawJson, currentPack],
-  );
+  const formSupported = rawJson.trim() === "" || readableForm !== null;
   // Unreadable JSON mid-edit leaves a starter a starter.
   const starterDraft =
     starterId !== null && (currentPack === null || currentPack.id === starterId);
@@ -341,7 +339,7 @@ export function Editor({
     setSaveOutcome(null);
     setSaveError(null);
     setValidateError(null);
-    setRawJson(JSON.stringify(pack, null, 2));
+    setDraft(readDraft(JSON.stringify(pack, null, 2)));
   };
 
   const handleOwnedApply = (pack: Pack | null): void => {
@@ -351,7 +349,7 @@ export function Editor({
       return;
     }
     invalidatePendingFileRead();
-    setRawJson(JSON.stringify(pack, null, 2));
+    setDraft(readDraft(JSON.stringify(pack, null, 2)));
   };
 
   const handleLabelChange = (nextLabel: string): void => {
@@ -361,10 +359,10 @@ export function Editor({
       if (ownedForm) {
         setOwnedForm({ ...ownedForm, name: nextLabel });
       }
-      setRawJson(JSON.stringify(merged, null, 2));
+      setDraft(readDraft(JSON.stringify(merged, null, 2)));
     } else {
       const seed: Pack = { label: nextLabel };
-      setRawJson(JSON.stringify(seed, null, 2));
+      setDraft(readDraft(JSON.stringify(seed, null, 2)));
     }
   };
 
@@ -379,8 +377,9 @@ export function Editor({
     invalidatePendingFileRead();
     seedFreshDraft();
     setStarterId(typeof example.pack.id === "string" ? example.pack.id : null);
-    setOwnedForm(readOwnedStrategy(example.pack));
-    setRawJson(JSON.stringify(example.pack, null, 2));
+    const draft = readDraft(JSON.stringify(example.pack, null, 2));
+    setOwnedForm(draft.readableForm);
+    setDraft(draft);
     setTrackedLastSummary(null);
     setSeededFresh(true);
     setImportError(null);
@@ -391,25 +390,25 @@ export function Editor({
 
   const handleRawJsonChange = (text: string): void => {
     invalidatePendingFileRead();
-    setRawJson(text);
+    const draft = readDraft(text);
+    setDraft(draft);
     // Only deliberate raw-input intent refreshes the readable form; a
     // blanket effect would erase partial/invalid form typing on rerender.
-    setOwnedForm(readOwnedStrategy(parsePack(text)));
+    setOwnedForm(draft.readableForm);
     if (importError !== null) {
       setImportError(null);
     }
   };
 
   const requireValidPack = (): Pack | null => {
-    const pack = parsePack(rawJson);
-    if (!pack) {
+    if (!currentPack) {
       setImportError({ message: "Invalid JSON", fromFile: false });
       return null;
     }
     if (importError !== null) {
       setImportError(null);
     }
-    return pack;
+    return currentPack;
   };
 
   const handleImport = (): void => {
@@ -454,9 +453,12 @@ export function Editor({
       ? null
       : lastSummary?.revision_id ?? initial?.revision_id;
     try {
+      // A client can retain or modify its request. Keep nested fields private
+      // to this Save so an edit or retry still reads exactly the displayed bytes.
+      const request = structuredClone(pack);
       const summary = parentId
-        ? await client.edit(parentId, pack)
-        : await client.create(pack);
+        ? await client.edit(parentId, request)
+        : await client.create(request);
       if (!draftOpScopeIsCurrent(scope)) {
         // A newer fresh draft, revision, client or component lifetime
         // superseded this Save: its result stays out of the current
@@ -570,8 +572,8 @@ export function Editor({
         return;
       }
       const text = typeof reader.result === "string" ? reader.result : "";
-      const pack = parsePack(text);
-      if (!pack) {
+      const draft = readDraft(text);
+      if (!draft.currentPack) {
         setImportError({ message: "Invalid JSON", fromFile: true });
         return;
       }
@@ -586,14 +588,14 @@ export function Editor({
       seedFreshDraft();
       // A pack file is imported, whatever it says about itself.
       setStarterId(null);
-      setOwnedForm(readOwnedStrategy(pack));
+      setOwnedForm(draft.readableForm);
       setTrackedLastSummary(null);
       setSeededFresh(true);
       setImportError(null);
       setSaveOutcome(null);
       setSaveError(null);
       setValidateError(null);
-      setRawJson(text);
+      setDraft(draft);
     };
     reader.onerror = () => {
       clearPicker();
