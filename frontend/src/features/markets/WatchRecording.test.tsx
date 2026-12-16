@@ -13,7 +13,8 @@ const pack:PredictionPack = {
   minimum_edge:"0.02", forecast:{as_of_ms:1, expires_at_ms:99999, probability_yes:"0.1", input_version:"manual", source:"test"},
   risk:{max_open_markets:1, per_order_contracts:"2", per_market_capital:"10", per_run_capital:"10", max_loss:"10"},
 };
-const sha256 = "f".repeat(64);
+// SHA-256 of the four reviewed bytes "1234".
+const sha256 = "03ac674216f3e15c761ee1a5e255f067953623c8b388b4459e13f978d7c846f4";
 const meta = {
   ...key, first_sequence:3, last_sequence:4, latest_sequence:4, boundary:"capture_gap",
   first_ms:1000, last_ms:16000, source:"Fixture", book_count:2, observation_count:2, gaps_over_60s:0,
@@ -102,4 +103,21 @@ it("never silently substitutes another explicit sequence range and invalidates e
   await screen.findByRole("alert");
   expect(fetcher).toHaveBeenCalledTimes(2);
   expect(screen.queryByRole("button",{name:"Download recording"})).toBeNull();
+});
+
+it.each(["Download recording", "Use in replay"])("refuses same-size altered bytes before %s", async action => {
+  const createObjectURL = vi.fn(() => "blob:unexpected");
+  vi.stubGlobal("URL", class extends URL { static createObjectURL = createObjectURL; });
+  const fetcher = vi.fn()
+    .mockResolvedValueOnce(Response.json(meta))
+    .mockResolvedValueOnce(new Response("1235", {headers:{"X-Recording-SHA256":sha256}}));
+  vi.stubGlobal("fetch",fetcher);
+  replay();
+  click("Review range");
+  await screen.findByText(meta.native_sha256);
+  click(action);
+  expect((await screen.findByRole("alert")).textContent).toContain("Could not verify this recording");
+  expect(createObjectURL).not.toHaveBeenCalled();
+  expect(screen.queryByRole("button",{name:"Replay recording"})).toBeNull();
+  expect(fetcher).toHaveBeenCalledTimes(2);
 });

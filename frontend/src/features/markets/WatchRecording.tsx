@@ -126,6 +126,9 @@ export function WatchRecording({provider,market_id,onUse}:Key & {onUse?:(file:Fi
       if(response.headers.get("X-Recording-SHA256")!==sha256) throw new Error();
       const blob=await response.blob();
       if(blob.size!==reviewed.bytes || signal.aborted) throw new Error();
+      const hash=await crypto.subtle.digest("SHA-256",await blob.arrayBuffer());
+      const received=Array.from(new Uint8Array(hash),byte=>byte.toString(16).padStart(2,"0")).join("");
+      if(signal.aborted || received!==sha256) throw new Error();
       const name=provider+"-watch.json";
       if(use) { onUse?.(new File([blob],name,{type:"application/json"}),reviewed); return; }
       const link=document.createElement("a");

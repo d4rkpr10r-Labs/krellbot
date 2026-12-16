@@ -163,6 +163,8 @@ GET the same route to see each contract’s latest sequence, capture time, gap, 
 
 Under **Watched recording**, select **Check local coverage** to see the latest attempt and due time. Use **Review range** to check recent observations or enter the first and last sequence numbers. Check the UTC times, source and book coverage. A changed contract or a gap can shorten the default range. Use **Download recording** to keep the checked JSON file.
 
+Before download or replay, the workstation hashes the received bytes and compares them with the reviewed SHA-256. If the browser cannot verify the bytes or the digest differs, neither action proceeds. Review the range again.
+
 In a prediction paper run, open **Replay this pack**. Choose **Watched recording** → **Review range** → **Use in replay**, or use **Import recording** to load a download. Check the recording digest from the review against the file preview. The forecast must have been current at the first observation. Choose **Replay recording** to run the original pack with a separate simulated balance. See [ADR 0911](adr/0911-watch-replay-controls.md).
 
 POST the provider and market_id to `/api/v1/prediction-watchlist/recording` with session CSRF. This local review checks up to 100 recent consecutive observations ending at the latest sequence. It stops at a failed read, missed interval, gap of 30 seconds or more, or changed terms. If the latest attempt failed, select an earlier range. Include both `first_sequence` and `last_sequence` for an exact inclusive range of up to 10,000 observations. A missing row or changed source inside that range prevents export.
