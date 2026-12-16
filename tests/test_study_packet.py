@@ -60,6 +60,7 @@ def test_blank_and_reconstructed_scores_follow_every_original_assignment(tmp_pat
     assert all(not a["elapsed_ms"] and not a["unaided"] and not a["part3"] for a in blank)
     with pytest.raises(SystemExit):
         study_packet.main(["prepare", kit, str(root)])
+    study_packet.main(["check", kit, str(root)])
     synthetic_files(root, module)
     args = ["report", kit, str(root)]
     with pytest.raises(SystemExit):
@@ -80,6 +81,7 @@ def test_blank_and_reconstructed_scores_follow_every_original_assignment(tmp_pat
 )
 def test_unverified_input_or_withdrawal_withholds_the_entire_trial(tmp_path, capsys, fault):
     root = packet(tmp_path, "competitive")
+    study_packet.main(["check", "competitive", str(root)])
     synthetic_files(root, competitive_trial)
     keys = read_sheet(root / "keys.csv")
     if fault == "missing":
@@ -105,6 +107,7 @@ def test_unverified_input_or_withdrawal_withholds_the_entire_trial(tmp_path, cap
 
 def test_assisted_and_boundary_failures_stay_in_results(tmp_path, capsys):
     root = packet(tmp_path, "comprehension")
+    study_packet.main(["check", "comprehension", str(root)])
     synthetic_files(root, comprehension)
     faults = [{"elapsed_ms": 300_000}, {"unaided": False}, {"parts": [True, False, True]}]
     for n, fault in enumerate(faults, 1):
@@ -160,6 +163,7 @@ def test_preflight_rejects_same_native_result_for_both_forms(tmp_path):
 
 def test_no_mutually_correct_pairs_cannot_generate_a_time_advantage(tmp_path, capsys):
     root = packet(tmp_path, "competitive")
+    study_packet.main(["check", "competitive", str(root)])
     synthetic_files(root, competitive_trial)
     for path in root.glob("*.json"):
         record = comprehension.read(path)

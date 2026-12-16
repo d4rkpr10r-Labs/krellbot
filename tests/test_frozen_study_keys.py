@@ -119,7 +119,11 @@ def test_legacy_verified_files_cannot_be_frozen_retroactively(tmp_path, capsys):
     args = ["comprehension", str(root)]
     with pytest.raises(SystemExit):
         study_packet.main(["check", *args])
-    study_packet.main(["report", *args, "--verified"])
+    with pytest.raises(SystemExit):
+        study_packet.main(["report", *args, "--verified"])
+    with pytest.raises(SystemExit):
+        study_packet.main(["report", *args, "--legacy-v1"])
+    study_packet.main(["report", *args, "--verified", "--legacy-v1"])
     assert json.loads(capsys.readouterr().out)["preflight"] == "manual-v1"
 
 
@@ -140,3 +144,36 @@ def test_partial_copy_does_not_downgrade_a_frozen_study_to_legacy(tmp_path, nati
         (root / "protocol.txt").unlink()
     with pytest.raises(SystemExit):
         study_packet.main(["report", *args, "--verified"])
+
+
+@pytest.mark.parametrize("study", ["comprehension", "competitive"])
+@pytest.mark.parametrize("native", [False, True])
+def test_missing_original_freeze_withholds_both_reports(tmp_path, capsys, monkeypatch, study, native):
+    root = packet(tmp_path, study)
+    if native:
+        prepare_inputs(root)
+    kit = study_packet.KITS[study]
+    args = [study, str(root)]
+    answers = iter(["consent", "save"] * len(comprehension.CODES))
+    monkeypatch.setattr("builtins.input", lambda _: next(answers))
+    monkeypatch.setattr(
+        kit,
+        "attempt",
+        lambda path, prompt: {"path": path, "elapsed_ms": 500, "unaided": True, "parts": [True] * 3},
+    )
+    for code in comprehension.CODES:
+        study_packet.main(["collect", *args, code])
+    capsys.readouterr()
+    report = ["report", *args, "--verified"]
+    study_packet.main(report)
+    assert json.loads(capsys.readouterr().out)["preflight"] == ("native-files" if native else "key-sheet")
+    with pytest.raises(SystemExit):
+        study_packet.main([*report, "--legacy-v1"])
+    (root / ".study-protocol").rename(tmp_path / "hidden")
+    (root / "protocol.txt").unlink()
+    if native:
+        (root / "evidence").rename(tmp_path / "original-evidence")
+    for fmt in ([], ["--sheet"]):
+        with pytest.raises(SystemExit):
+            study_packet.main([*report, *fmt])
+        assert capsys.readouterr().out == ""

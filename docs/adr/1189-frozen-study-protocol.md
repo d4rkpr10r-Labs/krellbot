@@ -16,6 +16,11 @@ files lose the marker but keep the receipt and fail the check.
 Where native files can be kept together privately, verify every result
 against its recorded hash each time. Retain manual verification where
 files cannot be copied. Never freeze a cohort retroactively.
+Withhold both report formats when both markers are gone. A stripped
+copy looks like a legacy cohort. Require an independent declaration
+via `--legacy-v1` in addition to consent verification for genuine
+pre-freeze records. Reject that declaration on any surviving marker
+or local evidence directory.
 
 **Consequences** No personal information or additional responses are
 stored with the digest. It detects accidental drift. It cannot prove

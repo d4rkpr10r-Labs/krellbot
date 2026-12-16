@@ -149,10 +149,15 @@ python -m scripts.study_packet report competitive "$trial" --verified
 ```
 
 The aggregate's `preflight` field identifies the check as `native-files`
-or `key-sheet`. Older v1 sessions without a protocol folder or local
-evidence can still be reported with explicit verification. They appear
-as `manual-v1` and cannot be frozen retroactively. If a new study appears
-as `manual-v1`, stop and restore its original marker before reporting.
+or `key-sheet`. Both outputs require the original protocol files.
+If either or both are missing, withhold the result and restore the
+original packet. Never recreate a freeze after collecting sessions.
+
+Only for sessions independently documented as predating protocol
+freezing, add `--legacy-v1` alongside `--verified`. The aggregate records
+`manual-v1`. This exception requires that neither protocol file nor
+the evidence directory is present. Missing files alone cannot establish
+that a study predates freezing. Never use this option to recover a copy.
 
 The aggregate JSON excludes individual codes and keys. Report the frozen
 builds, study conditions, interruptions and limitations alongside it.

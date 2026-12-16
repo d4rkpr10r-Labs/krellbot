@@ -72,7 +72,7 @@ def capture_digest(path):
     return digest.hexdigest()
 
 
-def preflight(root, kit, *, report):
+def preflight(root, kit, *, report, legacy=False):
     rows = check_keys(root, kit)
     directory = root / "evidence"
     if directory.is_symlink():
@@ -101,6 +101,8 @@ def preflight(root, kit, *, report):
     summary = f"{kit.VERSION}\n{mode}\nSHA-256 {identity}\n".encode()
     if frozen.is_symlink() or receipt.is_symlink():
         raise ValueError("Keep the protocol marker in the original directory.")
+    if legacy and (not report or frozen.exists() or receipt.exists() or directory.exists()):
+        raise ValueError("Legacy reporting requires an original v1 cohort without protocol or evidence files.")
     if frozen.exists() or receipt.exists():
         if (
             not single_file(marker)
@@ -110,8 +112,8 @@ def preflight(root, kit, *, report):
         ):
             raise ValueError("The protocol changed or its original check is missing. Withhold this cohort.")
     elif report:
-        if mode == "native-files":
-            raise ValueError("Missing the original check for these evidence files.")
+        if not legacy:
+            raise ValueError("Missing the original protocol check. Withhold this cohort.")
         # Existing v1 records have no pre-session digest. Never issue one retroactively.
         return "manual-v1"
     else:
@@ -243,6 +245,11 @@ def main(argv=None):
             cmd.add_argument(
                 "--verified", action="store_true", required=True, help="I verified real consented sessions"
             )
+            cmd.add_argument(
+                "--legacy-v1",
+                action="store_true",
+                help="I verified these sessions predate protocol freezing. Never use for damaged copies.",
+            )
             cmd.add_argument("--sheet", action="store_true", help="Print the private scoring CSV instead of aggregates")
     args = parser.parse_args(argv)
     try:
@@ -254,7 +261,7 @@ def main(argv=None):
             raise ValueError("Keep study files outside the checkout.")
         if args.action == "prepare":
             return prepare(root, kit)
-        mode = preflight(root, kit, report=args.action == "report")
+        mode = preflight(root, kit, report=args.action == "report", legacy=args.action == "report" and args.legacy_v1)
         if args.action == "check":
             print(f"Frozen protocol checked ({mode}). Verify the native evidence and permissions in person.")
         elif args.action == "collect":
