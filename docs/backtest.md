@@ -187,3 +187,22 @@ the CSV bytes; the backtest records that hash in the receipt.
 Series missing more than 1% of expected bars is refused unless
 `--allow-gaps` is passed. The error names the pair and the missing
 count.
+
+### Compare depth and delay on a recorded spot order
+
+In **Paper → Spot order books → Record watched pairs**, open a recorded
+pair, select **Simulate against recorded depth** and choose a snapshot.
+Set the side, quantity and optional limit. Select **Compare depth and
+delay**, enter 1 to 300,000 milliseconds and simulate. The first result is
+the original fill. The four comparison rows use one level or up to 50,
+immediately and at the first recorded book reaching your delay. Each row
+starts with fresh depth and the same order and optional FIFO settings.
+
+The actual delay can be longer. A 20-second delay on a 15-second cadence
+can use a book 30 seconds later. A missing, damaged or skipped recording
+leaves the affected comparison unknown. No order is sent and balances
+stay unchanged. The study uses at most 64 recent observations.
+
+API clients may add `"sensitivity":{"model":"recorded_latency_v1","delay_ms":20000}`
+to a depth-fill request. [ADR 0714](adr/0714-depth-delay-sensitivity.md)
+describes how the study digest binds the original receipt and each variant.

@@ -2555,6 +2555,14 @@ def create_app(
 
         return JSONResponse(result.to_dict(), status_code=200)
 
+    @app.get("/api/v1/research/capacity")
+    async def research_capacity(request: Request) -> Response:
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        return JSONResponse(s.jobs.capacity())
+
     @app.post("/api/v1/research/jobs")
     async def research_jobs(request: Request) -> Response:
         s = _state(request.app)
@@ -2769,7 +2777,7 @@ def create_app(
                 {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"},
                 status_code=404,
             )
-        result = s.jobs.result_for(job_id)
+        result = s.jobs.result_response_for(job_id, models=await _fill_models(request, s, job_id))
         if result is None:
             # The job is known and not succeeded: running, cancelling,
             # cancelled, queued, or failed. Per the contract the result
@@ -2778,9 +2786,7 @@ def create_app(
                 {"code": JOB_ERROR_RESULT_UNAVAILABLE},
                 status_code=404,
             )
-        return JSONResponse(
-            {**result, **await _fill_models(request, s, job_id)}, status_code=200, headers={"Cache-Control": "no-store"}
-        )
+        return result
 
     @app.get("/api/v1/jobs/{job_id}/fills")
     async def get_job_fills(request: Request, job_id: str) -> Response:

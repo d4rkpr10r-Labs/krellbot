@@ -7,7 +7,30 @@ type Item = {
   pair: string;
   recent: { sequence: number; observed_ms: number; gap: string | null }[];
 };
+type Variant = { levels: number; delay_ms: number } & (
+  | { status: "unavailable"; reason: "gap" | "invalid_book" | "not_recorded" }
+  | {
+      status: "filled" | "partial" | "unfilled";
+      sequence: number;
+      effective_delay_ms: number;
+      book_sha256: string;
+      ledger_delta_sha256: string;
+      ordered_fill_sha256: string;
+      filled: string;
+      remaining: string;
+      fee: string;
+      cash_delta: string;
+    }
+);
+type Study = {
+  model: string;
+  delay_ms: number;
+  baseline_sha256: string;
+  study_sha256: string;
+  variants: Variant[];
+};
 type Result = {
+  sensitivity?: Study;
   venue: string;
   pair: string;
   sequence: number;
@@ -36,6 +59,99 @@ type Result = {
   book_sha256: string;
 };
 
+function boundStudy(row: Result, delay: number) {
+  const study = row.sensitivity;
+  if (
+    !study ||
+    study.model !== "recorded_latency_v1" ||
+    study.delay_ms !== delay ||
+    study.baseline_sha256 !== row.receipt_sha256 ||
+    !/^[a-f0-9]{64}$/.test(study.study_sha256) ||
+    !Array.isArray(study.variants) ||
+    study.variants.length !== 4
+  )
+    return false;
+  return study.variants.every((v, i) => {
+    if (v.levels !== (i % 2 ? 50 : 1) || v.delay_ms !== (i < 2 ? 0 : delay)) return false;
+    if (v.status === "unavailable")
+      return i >= 2 && ["gap", "invalid_book", "not_recorded"].includes(v.reason);
+    if (
+      i < 2 &&
+      (v.sequence !== row.sequence || v.effective_delay_ms !== 0 || v.book_sha256 !== row.book_sha256)
+    )
+      return false;
+    if (
+      i === 1 &&
+      (v.status !== row.status ||
+        v.filled !== row.filled ||
+        v.remaining !== row.remaining ||
+        v.fee !== row.fee ||
+        v.cash_delta !== row.cash_delta)
+    )
+      return false;
+    return (
+      ["filled", "partial", "unfilled"].includes(v.status) &&
+      Number.isSafeInteger(v.sequence) &&
+      Number.isSafeInteger(v.effective_delay_ms) &&
+      v.effective_delay_ms >= v.delay_ms &&
+      (i < 2 || v.sequence > row.sequence) &&
+      [v.book_sha256, v.ordered_fill_sha256, v.ledger_delta_sha256].every((h) => /^[a-f0-9]{64}$/.test(h)) &&
+      [v.filled, v.remaining, v.fee, v.cash_delta].every(
+        (x) => typeof x === "string" && /^-?\d+(?:\.\d+)?$/.test(x),
+      )
+    );
+  });
+}
+
+function Comparison({ study }: { study: Study }) {
+  const reasons = {
+    gap: "Recording gap",
+    invalid_book: "Invalid book",
+    not_recorded: "Later book unavailable",
+  };
+  return (
+    <div style={{ overflowX: "auto" }}>
+      <table aria-label="Depth and delay variants">
+        <thead>
+          <tr>
+            <th>Level cap</th>
+            <th>Delay (ms)</th>
+            <th>Book</th>
+            <th>Actual delay (ms)</th>
+            <th>Filled</th>
+            <th>Unfilled</th>
+            <th>Fee</th>
+            <th>Quote change</th>
+          </tr>
+        </thead>
+        <tbody>
+          {study.variants.map((v) => (
+            <tr key={v.delay_ms + "-" + v.levels}>
+              <td>{v.levels}</td>
+              <td>{v.delay_ms}</td>
+              {v.status === "unavailable" ? (
+                <td colSpan={6}>{reasons[v.reason]}</td>
+              ) : (
+                <>
+                  <td>#{v.sequence}</td>
+                  <td>{v.effective_delay_ms}</td>
+                  <td>{v.filled}</td>
+                  <td>{v.remaining}</td>
+                  <td>{v.fee}</td>
+                  <td>{v.cash_delta}</td>
+                </>
+              )}
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p>
+        Study <code>{study.study_sha256}</code>
+      </p>
+    </div>
+  );
+}
+
 export function DepthFill({ item }: { item: Item }) {
   const [open, setOpen] = useState(false);
   return (
@@ -51,6 +167,8 @@ function Simulation({ item }: { item: Item }) {
   const [side, setSide] = useState("buy");
   const [quantity, setQuantity] = useState("");
   const [limit, setLimit] = useState("");
+  const [compare, setCompare] = useState(false);
+  const [delay, setDelay] = useState("15000");
   const [share, setShare] = useState(false);
   const [ahead, setAhead] = useState("0");
   const [repeats, setRepeats] = useState("2");
@@ -76,6 +194,7 @@ function Simulation({ item }: { item: Item }) {
       side,
       quantity,
       limit: limit || null,
+      ...(compare ? { sensitivity: { model: "recorded_latency_v1", delay_ms: Number(delay) } } : {}),
       ...(share ? { queue: { model: "fifo_takers_v1", ahead, repeats: Number(repeats) } } : {}),
     };
     try {
@@ -107,6 +226,7 @@ function Simulation({ item }: { item: Item }) {
             typeof row.queue.ahead_filled !== "string" ||
             row.queue.orders.some((o) => typeof o.filled !== "string" || typeof o.remaining !== "string")
           : row.requested !== quantity || row.queue !== undefined) ||
+        (compare ? !boundStudy(row, Number(delay)) : row.sensitivity !== undefined) ||
         row.limit !== payload.limit ||
         row.fill_model?.id !== "depth_constrained" ||
         row.fill_model.version !== 1 ||
@@ -130,7 +250,8 @@ function Simulation({ item }: { item: Item }) {
     <div>
       <p>
         Depth-constrained v1 uses only displayed quantities at the selected time. Assume enough cash or
-        inventory. No latency. Queue modeling starts off. This isolated simulation changes no balances.
+        inventory. The baseline has no latency. Queue modeling starts off. This isolated simulation changes no
+        balances.
       </p>
       <fieldset disabled={busy} onChange={clear}>
         <legend>Historical order</legend>
@@ -190,10 +311,37 @@ function Simulation({ item }: { item: Item }) {
             </label>
           </>
         )}
+        <label>
+          <input type="checkbox" checked={compare} onChange={(e) => setCompare(e.target.checked)} />
+          Compare depth and delay
+        </label>
+        {compare && (
+          <>
+            <p>
+              Compare one level and up to 50 levels, now and on the first recorded book at or after the delay.
+              Each variant starts fresh. Recording gaps leave the outcome unknown.
+            </p>
+            <label>
+              Delay in milliseconds
+              <input
+                type="number"
+                min={1}
+                max={300000}
+                value={delay}
+                onChange={(e) => setDelay(e.target.value)}
+              />
+            </label>
+          </>
+        )}
         <button
           type="button"
           className="kbot-paper-runs__action"
-          disabled={!sequence || !quantity || (share && (!ahead || !repeats))}
+          disabled={
+            !sequence ||
+            !quantity ||
+            (share && (!ahead || !repeats)) ||
+            (compare && (!Number.isInteger(Number(delay)) || Number(delay) < 1 || Number(delay) > 300000))
+          }
           onClick={simulate}
         >
           Simulate fill
@@ -208,6 +356,7 @@ function Simulation({ item }: { item: Item }) {
           <p>
             Fee {result.fee} at {result.fee_bps} bps · Quote balance change {result.cash_delta}
           </p>
+          {result.sensitivity && <Comparison study={result.sensitivity} />}
           {result.queue && (
             <>
               <p>Consumed ahead of your orders · {result.queue.ahead_filled}</p>
