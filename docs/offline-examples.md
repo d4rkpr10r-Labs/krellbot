@@ -48,3 +48,21 @@ synthetic bars that include a high-volume rise and reversal. Run
 nine results and check catalogue coverage. Use
 `python -m tests.test_pinned_starter_runs` for a deliberate refresh
 and review each changed receipt.
+
+## Replay a waiting decision on Kalshi or Polymarket
+
+Start the local workstation. Choose **Run** and expand **Prediction
+paper runs** even if you have no runs. Open **Why is the paper run
+waiting?** and choose **Example venue**. These fixtures use the local
+replay engine without a provider connection, credentials or a saved run.
+
+**Replay the repeated book** keeps the decision pending. The second
+check returned the original observation, so no money was spent.
+**Replay a later book** finds a fresh quote with enough size two seconds
+after the decision. The example fills five YES contracts at 0.50 each.
+After fees the remaining balance is 97.4125 USD on Kalshi or 97.4375
+pUSD on Polymarket. Settlement is still unknown.
+
+Choose **Restart the example** and repeat the two steps to see the same
+result. Changes in depth, price or fees can give different results on
+other recordings.

@@ -26,3 +26,10 @@
 .kbot-guided-spot__outcomes h4 { color: var(--seafoam); }
 .kbot-guided-spot summary { cursor: pointer; }
 .kbot-guided-spot details p { margin-top: var(--space-2); }
+@media (max-width: 720px) {
+  .kbot-guided-spot summary {
+    box-sizing: border-box;
+    min-height: 44px;
+    padding-block: var(--space-3);
+  }
+}

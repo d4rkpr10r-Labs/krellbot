@@ -104,3 +104,21 @@ numerator out of ten, the protocol version, build, consented sample size
 and any interruptions. A strong path cannot offset another. Automated
 tests cover the scoring rules and example data only. Imported session
 files require manual provenance checks before any external claim.
+
+## Check the frozen study build
+
+Before the first session, verify the examples in a guarded browser.
+From the checkout with the frozen development dependencies installed,
+run the following in a terminal.
+
+```sh
+cd frontend
+npm run build
+npm run test:e2e -- e2e/first-decision-examples.spec.ts
+```
+
+Each task starts with the first-run wizard and a separate empty home.
+The browser skips setup, opens the example and exercises the repeat step
+at 390 × 844. The event checks compare complete responses from the local
+replay service. Report failures before using the build. This rehearsal
+does not collect participant data or count towards the ten sessions.
