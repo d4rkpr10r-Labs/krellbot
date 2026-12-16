@@ -83,6 +83,20 @@ class ObservationStore:
         with closing(self._connect()) as conn:
             return {key: dict(row) for key in keys if (row := self._last(conn, *key))}
 
+    def last_source_sequence(self, provider, market_id):
+        """Ignore unsequenced stream snapshots when comparing native REST sequences."""
+        with closing(self._connect(read_only=True)) as conn:
+            rows = conn.execute(
+                """SELECT sample FROM observation_v1 WHERE provider=? AND market_id=?
+                   AND sample IS NOT NULL ORDER BY sequence DESC""",
+                (provider, market_id),
+            )
+            for row in rows:
+                sample = json.loads(row[0])
+                if sample["schema_version"] != "stream/1":
+                    return int(sample["source_sequence"])
+        return None
+
     def latest_samples(self, keys):
         with closing(self._connect()) as conn:
             for key in keys:
@@ -96,10 +110,19 @@ class ObservationStore:
                     payload = None
                 yield key, row[0] if row else None, payload
 
-    def history(self, provider, market_id):
+    def history(self, provider, market_id, *, limit=None, samples_only=False):
+        """Read the latest N in chronological order. Default to all observations, including gaps."""
+        if limit is not None and (type(limit) is not int or not 1 <= limit <= 100_000):
+            raise ValueError("Invalid observation window.")
+        query = "SELECT * FROM observation_v1 WHERE provider=? AND market_id=?"
+        if samples_only:
+            query += " AND sample IS NOT NULL"
         with closing(self._connect()) as conn:
             rows = conn.execute(
-                "SELECT * FROM observation_v1 WHERE provider=? AND market_id=? ORDER BY sequence",
-                (provider, market_id),
+                query + " ORDER BY sequence DESC LIMIT ?", (provider, market_id, -1 if limit is None else limit)
             )
-            return [{**row, "sample": json.loads(row["sample"]) if row["sample"] is not None else None} for row in rows]
+            parsed = [
+                {**row, "sample": json.loads(row["sample"]) if row["sample"] is not None else None} for row in rows
+            ]
+            parsed.reverse()
+            return parsed

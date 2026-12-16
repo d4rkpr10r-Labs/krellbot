@@ -1,3 +1,6 @@
+import { appendFileSync, readFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { REPO_ROOT, createSharedCommandLog, spawnGuardedPython, venvPython } from "./journey-harness/spawn-layer";
 import { test, expect, type Page, type Response } from "@playwright/test";
 import {
   startWorkstationForSpec,
@@ -79,8 +82,37 @@ function attachConsoleGuard(page: Page): ConsoleGuard {
   return guard;
 }
 
-test("100000-row inspection renders and scrolls", async ({ page }) => {
-  test.setTimeout(180_000);
+const bench = process.env.KRELLBOT_BENCH_RESULTS;
+const barLabel = (index: number) => String(1_700_000_000_000 + 3_600_000 * index);
+const middleLabel = barLabel(50_000);
+const middleClose = "69.6489";
+
+test("100000-row inspection renders and scrolls", async ({ page, browser }, info) => {
+  test.setTimeout(bench ? 420_000 : 180_000);
+  if (bench) await page.addInitScript(() => {
+    // Keep the native parser. The resource's responseEnd excludes transfer
+    // from the reported parsing interval, even if json() began before it.
+    const nativeJson = Response.prototype.json;
+    document.addEventListener("click", (event) => {
+      if ((event.target as Element).closest('[data-testid="research-run"]')) {
+        performance.mark("bench-click");
+      }
+    }, true);
+    Response.prototype.json = async function () {
+      const result = await nativeJson.call(this);
+      if (/\/api\/v1\/jobs\/[^/]+\/result$/.test(this.url)) {
+        performance.mark("bench-parsed");
+        const observer = new MutationObserver(() => {
+          const total = document.querySelector('[data-testid="research-result-total-return-pct"]');
+          if (!total?.textContent?.trim() || !total.getClientRects().length) return;
+          performance.mark("bench-visible");
+          observer.disconnect();
+        });
+        observer.observe(document, { childList:true, subtree:true });
+      }
+      return result;
+    };
+  });
   const guard = attachConsoleGuard(page);
   const baseURL = workstation!.baseURL.replace(/\/$/, "");
   await seedDismissedFirstRunWizard(page);
@@ -125,11 +157,25 @@ test("100000-row inspection renders and scrolls", async ({ page }) => {
   if (!rowsCsv) {
     throw new Error("KRELLBOT_E2E_ROWS_CSV was not set by global-setup");
   }
+  // Identity of the selected bar in the seeded CSV. Its close occurs once,
+  // so an old panel cannot stand in for the selected bar's detail.
+  const rows = readFileSync(rowsCsv, "utf8").trim().split("\n").slice(1);
+  expect(rows[50_000].split(",")[0]).toBe(middleLabel);
+  expect(rows.filter(row => row.split(",")[4] === middleClose)).toHaveLength(1);
+  expect(rows[50_000].split(",")[4]).toBe(middleClose);
   await clickNav(page, "Research");
   await page.getByLabel(/dataset path/i).fill(rowsCsv);
   await page.getByLabel(/fee basis points/i).fill("10");
   await page.getByLabel(/^from$/i).fill("0");
   await page.getByLabel(/^to$/i).fill("9999999999999");
+  await inspect(page, guard, "cold", info.repeatEachIndex, browser.version());
+  if (bench) {
+    guard.resultRouteRequests.length = 0;
+    await inspect(page, guard, "warm", info.repeatEachIndex, browser.version());
+  }
+});
+
+async function inspect(page: Page, guard: ConsoleGuard, state: string, pair: number, browser: string) {
   const runStart = Date.now();
   await page.getByTestId("research-run").click();
   const job = page.getByTestId("research-job-id");
@@ -148,10 +194,12 @@ test("100000-row inspection renders and scrolls", async ({ page }) => {
 
   const scrollContainer = page.getByTestId("research-trace-scroll");
   // The first bar's button is mounted initially.
-  const firstLabel = page
+  const firstLabel = await page
     .locator('[data-testid="research-trace-scroll"] button')
     .first()
     .innerText();
+
+  expect(firstLabel).toBe(barLabel(0));
 
   // Scroll to bottom.
   const scrollStart = Date.now();
@@ -172,6 +220,7 @@ test("100000-row inspection renders and scrolls", async ({ page }) => {
   // Last bar visible.
   const lastButton = page.locator('[data-testid="research-trace-scroll"] button').last();
   await expect(lastButton).toBeVisible({ timeout: 10_000 });
+  await expect(lastButton).toHaveText(barLabel(99_999));
   const lastLabel = (await lastButton.innerText()).trim();
   expect(lastLabel).not.toBe(firstLabel);
 
@@ -191,16 +240,19 @@ test("100000-row inspection renders and scrolls", async ({ page }) => {
     const node = el as HTMLElement;
     node.scrollTop = node.scrollHeight / 2;
   });
-  await page.waitForTimeout(200);
-  const middleButtons = await page
-    .locator('[data-testid="research-trace-scroll"] button')
-    .allInnerTexts();
-  expect(middleButtons.length).toBeGreaterThan(0);
-  console.log(`[ns20-100k-rows] middle elapsed_ms=${Date.now() - middleStart}`);
+  const middleButton = scrollContainer.getByRole("button", { name: middleLabel, exact: true });
+  await expect(middleButton).toBeVisible({ timeout: 10_000 });
+  const middleElapsed = Date.now() - middleStart;
+  console.log(`[ns20-100k-rows] middle elapsed_ms=${middleElapsed}`);
 
-  // Click the first middle button and assert the detail appears.
-  await page.locator('[data-testid="research-trace-scroll"] button').first().click();
-  await expect(page.getByTestId("research-bar-detail")).toBeVisible();
+  const detailStart = Date.now();
+  await middleButton.click();
+  await expect(middleButton).toHaveAttribute("aria-pressed", "true");
+  const detail = page.getByTestId("research-bar-detail");
+  await expect(detail).toBeVisible();
+  await expect(detail.locator(".kbot-research__bar-close")).toHaveText(`close: ${middleClose}`);
+  const detailElapsed = Date.now() - detailStart;
+  console.log(`[ns20-100k-rows] detail elapsed_ms=${detailElapsed}`);
 
   // Console guard: zero errors, zero >=400 responses, exactly one
   // result-route request per completed run.
@@ -212,12 +264,38 @@ test("100000-row inspection renders and scrolls", async ({ page }) => {
       `badResponses=${guard.badResponses.length} ` +
       `resultRouteRequests=${guard.resultRouteRequests.length}`,
   );
-});
+  if (bench) {
+    const browser_marks = await page.evaluate((path) => {
+      const latest = (name: string) => performance.getEntriesByName(name, "mark").at(-1)!.startTime;
+      const resource = performance.getEntriesByName(location.origin + path, "resource").at(-1) as PerformanceResourceTiming;
+      return {
+        click: latest("bench-click"), received: resource.responseEnd,
+        parsed: latest("bench-parsed"), visible: latest("bench-visible"),
+      };
+    }, guard.resultRouteRequests[0].path);
+    const record = {
+      browser_marks,
+      pair, state, browser, node: process.version,
+      selected_bar_ts: await middleButton.innerText(),
+      detail_close: (await detail.locator(".kbot-research__bar-close").innerText()).replace(/^close: /, ""),
+      job: guard.resultRouteRequests[0].path.split("/")[4],
+      run_ms: resultElapsed, bottom_ms: bottomElapsed, middle_ms: middleElapsed, detail_ms: detailElapsed,
+    };
+    const result = execFileSync(venvPython(), ["-m", "bench.runner", "capture", workstation!.homeDir, JSON.stringify(record)],
+      {cwd: REPO_ROOT});
+    appendFileSync(bench, result);
+  }
+}
 
 let workstation: WorkstationHandle | null = null;
 
 test.beforeAll(async () => {
-  workstation = await startWorkstationForSpec();
+  workstation = await startWorkstationForSpec(bench ? {
+    spawnProcess: (home, port, dist) => spawnGuardedPython(
+      ["-m", "bench.workstation", "workstation", "--port", String(port), "--dist", dist],
+      { home, commandLog: createSharedCommandLog(home) },
+    ),
+  } : {});
 });
 
 test.afterAll(async () => {

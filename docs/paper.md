@@ -163,6 +163,19 @@ only the last closed close); otherwise it is the latest closed close. A
 stop fill lands at `min(stop, open) * (1 - sell_slip)` before any signal
 fill on the same bar. Strategy evaluation still acts on closed bars only.
 
+### Reading a paper tick
+
+The forward paper ledger shows **Bar close v1**, the pack timeframe and
+the pricing assumptions on newly recorded ticks. The model describes a
+pricing rule even when no order filled. **Executable size unknown** means
+bars cannot tell you whether the simulated quantity was available at that
+price. The monthly model evidence is stored separately under
+`$KRELLBOT_HOME/paper-fill-models/`. The original journal and daily-loss
+cash-flow keys stay unchanged. Missing or mismatched declarations show
+an unknown model, including on older ticks.
+Compare the [backtest fill rules](backtest.md#fill-rules) before comparing
+the two sets of fills.
+
 ## State file
 
 The paper venue's state lives at
