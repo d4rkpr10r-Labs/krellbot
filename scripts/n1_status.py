@@ -42,7 +42,8 @@ def update_trace(text, pulls):
         if len(cells) == 5 and (parent in rows or parent in slices):
             items = rows.get(parent, [])
             if items:
-                cells[3] = items[-1][0]
+                # A later PR cannot undo a landing. The snapshot lists each PR's own state.
+                cells[3] = "Merged" if any(state == "Merged" for state, _ in items) else items[-1][0]
             evidence = cells[4].removesuffix(" |")
             for _, number in items:
                 link = f"[#{number}]({REPO}/pull/{number})"

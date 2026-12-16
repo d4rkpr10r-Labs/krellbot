@@ -85,3 +85,18 @@ def test_extra_slices_link_to_the_parent_without_changing_its_status():
     assert "| Draft |" in row and "[#2041]" in row and "[F-02a #2042]" in row
     assert result.count("[Acceptance]") == 107
     assert update_trace(result, inputs) == result
+
+
+def test_landed_item_survives_a_later_abandoned_pr_with_the_same_id():
+    from scripts.n1_status import update_trace
+
+    text = (ROOT / "docs/n1/TRACEABILITY.md").read_text(encoding="utf-8")
+    pulls = [pull(3002, "n1/F-02-rework", "CLOSED", False), pull(3001, "n1/F-02-original", "MERGED", False)]
+    updated = update_trace(text, pulls)
+    row = next(line for line in updated.splitlines() if line.startswith("| F-02 |"))
+    assert "| Merged |" in row
+    assert row.count("[#3001]") == row.count("[#3002]") == 1
+    assert update_trace(updated, list(reversed(pulls))) == updated
+    report = render(pulls, "2026-12-16", [], [])
+    assert "| F-02 | [#3001](https://github.com/d4rkpr10r-Labs/krellbot/pull/3001) | Merged |" in report
+    assert "| F-02 | [#3002](https://github.com/d4rkpr10r-Labs/krellbot/pull/3002) | Closed unmerged |" in report
