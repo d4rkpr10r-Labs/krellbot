@@ -23,6 +23,7 @@ from krellbot.agent.core import AgentToolCore
 from krellbot.agent.tools_change import register_change_tools
 from krellbot.agent.tools_read import register_read_tools
 from krellbot.agent.tools_research import register_research_tools
+from krellbot.agent.workstation_tools import register_workstation_tools
 
 
 def build_agent_core(
@@ -37,6 +38,7 @@ def build_agent_core(
     register_read_tools(core)
     register_research_tools(core)
     register_change_tools(core)
+    register_workstation_tools(core)
     return core
 
 

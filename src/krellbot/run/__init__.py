@@ -87,7 +87,7 @@ from krellbot.run.reconcile import (
     stop_fill_explained,
     stop_fill_history,
 )
-from krellbot.storage import live_marker
+from krellbot.storage import live_marker, paper_tick_evidence
 from krellbot.storage.database import OperationalStore, StoreError, StoreFull, tick_store_scope
 from krellbot.storage.outbox import (
     ModeError,
@@ -1054,6 +1054,7 @@ def tick(
             stop_price_unavailable = False
             ensure_stop_entry = ""
             exit_qty = Decimal(0)
+            modeled_px: str | None = None
             # Stop holds this tick's exit committed (``_commit_unlisted_stop_holds``).
             unlisted_held: list[str] = []
             # The stop cancel marker this tick's exit left (``_commit_stop_cancel``).
@@ -1184,6 +1185,7 @@ def tick(
                                 "fee_bps": _fee_bps_for_venue(venue),
                                 "kind": "exit",
                             }
+                            modeled_px = fill_context[exit_coid]["modeled_px"]
                         if exit_state in ("sent", "already_sent"):
                             sold = _executed_exit_qty(armed.mode, exit_ref, requested=owned)
                             if sold is None:
@@ -1393,6 +1395,7 @@ def tick(
                                         "fee_bps": _fee_bps_for_venue(venue),
                                         "kind": "entry",
                                     }
+                                    modeled_px = fill_context[entry_coid_for_signal]["modeled_px"]
                                 elif entry_state == "already_sent":
                                     snap_dedup = venue_obj.snapshot()
                                     dedup_fill = next(
@@ -1589,6 +1592,7 @@ def tick(
                                 "fee_bps": _fee_bps_for_venue(venue),
                                 "kind": "exit",
                             }
+                            modeled_px = fill_context[exit_coid]["modeled_px"]
                     except StoreError as exc:
                         pack_intent_refused[armed.pack_id] = exc.code
                         any_refused = True
@@ -1621,7 +1625,7 @@ def tick(
                         pass
 
             armed.owned_qty = owned
-            _record_tick(
+            recorded = _record_tick(
                 journal,
                 now=int(now),
                 venue=venue,
@@ -1663,6 +1667,10 @@ def tick(
             )
             if armed.mode == "paper":
                 live_gate.check_paper_loss(home)
+            if recorded and armed.mode == "paper" and journal is kb_journal.append:
+                paper_tick_evidence.save(
+                    home, recorded, armed.pack_sha256, blocked=reconcile_blocked, reference=modeled_px
+                )
             # Journal first, then retire: an interruption in between keeps the
             # hold instead of losing the refusal code. Nothing is resent.
             for refused_coid, code in venue_refusals:
@@ -4550,21 +4558,14 @@ def _record_tick(
     pack: str,
     bar_ts: int,
     detail: dict,
-) -> None:
+) -> dict | None:
+    record = {"ts": int(now), "kind": "tick", "venue": venue, "pack": pack, "bar_ts": int(bar_ts), "detail": detail}
     try:
-        journal(
-            {
-                "ts": int(now),
-                "kind": "tick",
-                "venue": venue,
-                "pack": pack,
-                "bar_ts": int(bar_ts),
-                "detail": detail,
-            }
-        )
+        journal(record)
     except ValueError:
-        # Test sinks may not validate required keys; that's their problem.
-        pass
+        # Test sinks may not validate required keys.
+        return None
+    return record
 
 
 def _already_journaled(home: Path, pack_id: str, bar_ts: int, *, venue: str, pair: str) -> bool:

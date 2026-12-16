@@ -33,6 +33,7 @@ from krellbot.run.lock import TickLock
 from krellbot.storage.database import OperationalStore, StoreError
 from krellbot.storage.read_only import read_sqlite_snapshot
 
+MAX_SCHEDULED_RUNS = 2
 _REQUEST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 
 
@@ -182,8 +183,10 @@ class PredictionRuns:
                 if run:
                     self._recover(db, run, _ledger(store, run), owner)
                 if action == "arm":
-                    if run is None:
-                        require_current_forecast(config, self.now())
+                    creating = run is None
+                    if creating:
+                        declared_ms = self.now()
+                        require_current_forecast(config, declared_ms)
                         run = {
                             **config,
                             "pack": pack,
@@ -195,7 +198,12 @@ class PredictionRuns:
                     # Persist identity first. Funding is idempotent on the same allocation.
                     with live_gate.entry_commit(self.home, freeze.generation):
                         (self.home / "run" / "prediction-runs.enabled").touch(exist_ok=True)
-                        self._save(db, run)
+                        from krellbot.application.forecasts import declare_arm
+
+                        with store.transaction() as tx:
+                            self._save(tx, run)
+                            if creating:
+                                declare_arm(tx, run, declared_ms)
                         _ledger(store, run).fund(owner, Decimal(run["capital"]))
                 elif run is None:
                     raise ValueError("Unknown prediction run.")
@@ -281,6 +289,10 @@ class PredictionRuns:
             self._save(tx, run)
         live_gate.check_paper_loss(self.home)
         return self._view(run, store)
+
+    def _execution_book(self, book, intent, elapsed_ms, grid):
+        """The workstation always passes the unmodified post-intent book to the ledger."""
+        return book
 
     def _decide(self, run, ledger, owner, request_id, freeze, trace=None):
         if trace is None:
@@ -381,6 +393,9 @@ class PredictionRuns:
             return {"status": "refused", "reason": live_gate.CODE_KILL_SWITCH}
         if when <= created:
             return {**choice, "status": "waiting", "reason": "awaiting_post_intent_book"}
+        fresh = self._execution_book(fresh, choice["intent"], when - created, market.price_grid)
+        if fresh is None:
+            return {**choice, "status": "waiting", "reason": "awaiting_simulated_latency"}
         provenance = OrderProvenance(owner, run["run_id"], run["pack_revision"], signal["decision_id"], request_id)
         run.pop("signal", None)
         now = self.now()
@@ -441,6 +456,6 @@ def tick_scheduled_predictions(home, *, providers=None, clock_ms=None):
         except (ValueError, sqlite3.Error, StoreError, OSError, PredictionReadError):
             rc = 1
         attempted += 1
-        if attempted == 2:
+        if attempted == MAX_SCHEDULED_RUNS:
             break
     return rc
