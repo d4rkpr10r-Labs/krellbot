@@ -206,3 +206,13 @@ The worker’s `age` section counts watched markets, unknown books and the short
 The capture adapter accepts full Kalshi order book snapshots, paired Polymarket token book events, Coinbase snapshots and Kraken v2 books. It falls back once to the existing REST read for disconnects, stale data, wrong instruments, unreadable messages and incremental updates. A failed REST read stays a failure. No old book fills a gap. Counters distinguish completed stream reads, REST attempts and fallbacks.
 
 Streams without a native book clock use local receipt time. Polymarket uses the older of its two native book times. These observations do not authorize any change to paper positions. An unknown, incomplete or tied transport comparison leaves REST selected.
+
+### Public book subscriptions
+
+The foreground observation worker accepts `--book-mode stream` for explicit, bounded full-book subscriptions. The usual spot and event budgets still apply. Each due watch gets its own subscription and closes after a complete snapshot. No delta is reused across checks. The worker reports cumulative successful stream reads, REST attempts and fallbacks under `transport`. Market identity, fees and contract metadata still come from the usual public reads. The offline setting suppresses all public subscriptions.
+
+A refusal, disconnect or invalid message falls back to REST within the remaining provider budget. If the budget is exhausted the sample stays missing. Kalshi may require authentication for the websocket handshake. This public mode sends no credentials and falls back on refusal. An observed receipt time cannot establish upstream network delay. Existing paper checks use the ordinary providers independently.
+
+An event subscription spends a public request slot before connection. A fallback read needs another available request. A spot budget counts due watches per venue, so a single watch can attempt one subscription and one REST request. It never retries a second time in the same pass.
+
+Polymarket recordings keep separate copies of the contract and order-book identifiers even before saving a file. A change to either outcome token invalidates the comparison on the same capture path used for REST, streaming and fallback. The serialized evidence stays unchanged.
