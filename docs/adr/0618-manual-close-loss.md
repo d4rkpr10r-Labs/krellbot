@@ -20,3 +20,12 @@ This also covers a stop observed during the initial snapshot. Never hold the
 entry lock across a venue request. A subsequent admission under the lock
 evaluates the current loss before allowing a buy. There is no promise of an
 immediate durable freeze while the lock is busy.
+
+## Receipt identity
+
+Keep the receipt and warning together through a same-market status refresh.
+Clear both when the confirmed market, mode or pack changes, or the strategy
+is disarmed. A new command still clears its predecessor. This is a transient
+confirmation. The status projection has no unique arm ID, so replacing the
+same pack on the same market without observing a disarm is indistinguishable
+from a refresh. A page reload does not reconstruct the receipt.
