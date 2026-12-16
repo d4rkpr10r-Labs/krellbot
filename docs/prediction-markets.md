@@ -58,3 +58,12 @@ From a Kalshi market, open its history and choose an exact ticker, an interval a
 The workstation reads the current archive cutoffs before each request. For trades, it reads the tiers on either side of the **trade creation** cutoff, overlaps their boundary and deduplicates by trade ID. A continuing cursor after four pages of 500 trades per tier, or a repeated cursor, marks that tier's interval incomplete. Request smaller intervals to retrieve additional records. For candles, **market settlement** determines the tier, regardless of how old the requested bars are. The live and historical candle endpoints use different fields for trade prices and volume. Krellbot normalizes both and preserves missing trade prices. [Kalshi historical data](https://docs.kalshi.com/getting_started/historical_data) · [Historical trades](https://docs.kalshi.com/api-reference/historical/get-historical-trades) · [Historical candles](https://docs.kalshi.com/api-reference/historical/get-historical-market-candlesticks) · [Current candles](https://docs.kalshi.com/api-reference/market/get-market-candlesticks)
 
 A completed response means the available pages were exhausted. A period with no returned prints or bars does not establish provider coverage or inactivity. The export contains neither historical book depth nor queue position. Simulated prediction fills require recorded book observations.
+
+### Entry freeze
+
+A workstation freeze blocks arming, resuming and buying on Kalshi and Polymarket.
+The local API returns HTTP 409 with code `kill_switch_engaged` for an arm or
+resume attempt. Checks can still read resolutions and settle existing positions.
+A signal saved before a freeze is invalid even after release and restart. A check
+that loses the race after reserving cash cancels the order and releases the
+reservation without filling it. Fills committed earlier stand.

@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from krellbot.application.comparison_refusals import PROTECTIONS
 from krellbot.application.paper import _wallet_decimal
 
 
@@ -34,8 +35,8 @@ def attach_markers(rows: list[dict], visible: dict[int, dict], ticks: dict[int, 
                 emit("replay", "fill", "stop", index, stamp, **replay["stop"])
             if replay["action"] == "entry_not_funded":
                 emit("replay", "refusal", "entry_not_funded", index, stamp)
-            if replay["held_by"] == "stop_bar":
-                emit("replay", "refusal", "stop_bar", index, stamp)
+            if replay["held_by"] == "stop_bar" or replay["held_by"] in PROTECTIONS:
+                emit("replay", "refusal", replay["held_by"], index, stamp)
         if not paper or len(ticks[stamp]) != 1:
             continue
         if paper["signal"] in ("entry", "exit"):
