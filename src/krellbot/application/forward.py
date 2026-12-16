@@ -226,7 +226,12 @@ def command(home, revision, body, snapshot):
             if action == "start" and not allowed:
                 raise Conflict
             if action == "advance" and (
-                not allowed or row["close_at"] is not None or not _safe_before_entries(home, reductions)
+                not allowed
+                or row["close_at"] is not None
+                or not _safe_before_entries(home, reductions)
+                # Replay and risk checks can span the next close. Recheck under
+                # the entry lock before choosing the exposure-increasing result.
+                or not 0 <= time.time_ns() // 1000000 - _close_ms(tape) < TF_MS[tape["timeframe"]]
             ):
                 row = reductions
             if action != "start" and row["result"]["fills"][: len(prior)] != prior:
