@@ -61,3 +61,14 @@ At 14:07 UTC three further Windows 3.10 jobs ended after about 35 minutes. Each 
 - [#1078](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49807224166/job/153454423361) at `cc8362ed95aba1742aee0781a4682b2c4f3b8608` reached 92% in `test_spot_stop_variants.py`.
 - [#1081](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49807242962/job/153454489362) at `9080e135a6b9df9afe139d608f36e0788e7504b8` reached 97% in `test_web_history_fetch_uses_tick_hosts_only.py`.
 - [#1106](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49807395585/job/153455035541) at `48501d99fc87e1ff0fb59c14a4992fa3d1cc2a73` reached 81% in `test_research_allow_gaps_boolean.py`.
+
+## Same-second journal regressions
+
+Both interrupted jobs reached the 35-minute limit in Test. Neither printed a failed assertion. The two added tests passed by 12% in each run. The only changes from each previous head were those 51 added lines of regression coverage.
+
+| PR and head | Interrupted job | Previous successful job | Seconds to matched test names, previous → current |
+|---|---|---|---|
+| #1130 `9f71f26bf67d18ae5c6ec09202f1ae2538c54b5d` | [Windows 3.10](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49890449980/job/153749711184), 9,927 passed, last line at 96% | [29m53s pytest](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49434124832/job/152166577455) | 266 → 370, 735 → 875, 1226 → 1448, 1734 → 2044 |
+| #1132 `5f82e37ef935e207b3dad3db37427dab27a52962` | [Windows 3.13](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49890474788/job/153749803831), 9,269 passed, last line at 89% | [30m51s pytest](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49434148584/job/152166659969) | 285 → 326, 738 → 911, 1125 → 1394, 1657 → 2059 |
+
+Times start at the first passing line. Match the test names at quarter points of the interrupted passing lines to the earlier log, ending at the last pass. The two new tests together accounted for under 0.4 seconds between consecutive passing lines on each runner. These are approximate log intervals, not isolated test timings. Delay grew across the suite. The data does not establish why. Neither interrupted revision is verified.

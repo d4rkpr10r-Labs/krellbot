@@ -4,7 +4,7 @@
 
 The [#1064 maker tests](https://github.com/d4rkpr10r-Labs/krellbot/blob/87466fcf4487f7bb2bfd6558dca16ae898aaa935/tests/test_maker_admission_clock.py#L14-L83) and [#1091 resumption tests](https://github.com/d4rkpr10r-Labs/krellbot/blob/48ccbf9ebeda6766dd750cfae16bbf0f11cac382/tests/test_forward_resumption.py#L125-L136) use the same second book and the same saved account. After valuation, the clock reads 29,999 ms or 60,000 ms for a book observed at 30,000 ms. The original tests demand two different HTTP results at each value.
 
-| Situation | #1064 advance | #1091 advance | Chosen outcome |
+| Situation | #1064 advance | #1091 advance | Outcome applied from the transcription |
 |---|---|---|---|
 | Clock regresses 1 ms | 200, cancel bids | 409, prior receipt | 409, prior receipt |
 | Age reaches 30 seconds during admission | 200, reduction only | 409, prior receipt | 200, reduction only |
@@ -12,11 +12,11 @@ The [#1064 maker tests](https://github.com/d4rkpr10r-Labs/krellbot/blob/87466fcf
 
 ## Decision
 
-**A · Chosen.** Preserve the prior receipt on clock regression or invalid time. On monotonic expiry during admission, valuation or matching, discard the buy proposal and keep only the independently priced reduction. Release bid reservations. Preserve the authorized sale. Refuse stale starts. Keep the final serialization check under the writer lock. A prior receipt can still contain a resting reservation after rollback, so allow the existing explicit close once the clock recovers.
+**A · Implemented from the transcribed reply.** Preserve the prior receipt on clock regression or invalid time. On monotonic expiry during admission, valuation or matching, discard the buy proposal and keep only the independently priced reduction. Release bid reservations. Preserve the authorized sale. Refuse stale starts. Keep the final serialization check under the writer lock. A prior receipt can still contain a resting reservation after rollback, so allow the existing explicit close once the clock recovers.
 
-Joe authorized changing only the integration expectations for the three rollback advances in `test_maker_prices_new_risk_only_with_a_current_book` and the 60,000 ms case in `test_a_bad_clock_or_expiring_book_at_commit_leaves_maker_receipt_intact`. Retain every timing input. Assert the unchanged receipt on rollback and a new reduction receipt with zero bid reservation and no buy on expiry. Retain the existing close, sale and hashing checks. The #1064 branch is unchanged.
+The [transcribed Codex reply](https://github.com/d4rkpr10r-Labs/krellbot/pull/1091#issuecomment-7783104492) was applied only to the integration expectations for the three rollback advances in `test_maker_prices_new_risk_only_with_a_current_book` and the 60,000 ms case in `test_a_bad_clock_or_expiring_book_at_commit_leaves_maker_receipt_intact`. Retain every timing input. Assert the unchanged receipt on rollback and a new reduction receipt with zero bid reservation and no buy on expiry. Retain the existing close, sale and hashing checks. The #1064 branch is unchanged.
 
-**B · Refuse every expired advance.** This retains the prior receipt and requires a fresh book even for an already authorized sale. This would change the reduction guarantee and require separate explicit direction. Joe chose A.
+**B · Refuse every expired advance.** This retains the prior receipt and requires a fresh book even for an already authorized sale. This would change the reduction guarantee and require separate explicit direction. The transcription was interpreted as A. Direct owner confirmation remains open.
 
 ## Reproduction and scope
 
