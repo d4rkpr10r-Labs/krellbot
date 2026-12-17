@@ -4,15 +4,18 @@ import example from "./pairExample.json";
 import { consistent, type Simulation } from "./pairEvidence";
 import "./PairStudy.css";
 
+const nativeScope = "native-pair/v2";
 const sources = ["kalshi", "polymarket"] as const;
 type Source = typeof sources[number];
 type Both<T> = Record<Source, T>;
-type Snapshot = { terms: {market_id:string} & Record<string,unknown>; title:string; frame: unknown };
+type Snapshot = { terms: {market_id:string} & Record<string,unknown>; title:string; frame: {
+  market?: Record<string,unknown>; instrument?: Record<string,unknown>;
+} | null };
 type Batch = Both<Snapshot[]> & { at_ms:number };
 type Quote = { ask:string; size:string; fee:string|null; cost:string|null; currency:string };
 type Candidate = Both<string> & {
   shared_words:string[]; orientation:string; review_sha256:string; review:string;
-  equivalent:boolean; opposing_asks?:boolean; blocked:string[]; quotes: Both<Record<"yes"|"no",Quote|null>|null>;
+  review_scope?:string; equivalent:boolean; opposing_asks?:boolean; blocked:string[]; quotes: Both<Record<"yes"|"no",Quote|null>|null>;
 };
 function reviewed(item:Candidate) {
   return item.review === "approve" && item.orientation === "same" && !item.blocked.length &&
@@ -32,12 +35,31 @@ function show(field:string, value:unknown) {
 }
 
 async function post<T>(route:string, raw:string):Promise<T> {
-  const response = await fetch("/api/v1/research/" + route, {
+  const response = await fetch("/api/v1/research/native-v2/" + route, {
     method:"POST", credentials:"same-origin", cache:"no-store", redirect:"error",
-    headers: {"X-Krellbot-CSRF":getCsrf(), "Content-Type":"application/json"}, body:raw,
+    headers: {"X-Krellbot-Pair-Review":nativeScope, "X-Krellbot-CSRF":getCsrf(), "Content-Type":"application/json"}, body:raw,
   });
   if (!response.ok) throw new Error();
-  return response.json();
+  const result = await response.json();
+  if ("review_scope" in result && result.review_scope!==nativeScope) throw new Error();
+  return result;
+}
+
+function NativeTerms({ frame, source }:{ frame:Snapshot["frame"]; source:Source }) {
+  const market=frame?.market;
+  const tokens=frame?.instrument;
+  return <dl>
+    <div><dt>Recorded question</dt><dd>{show("title",market?.title)}</dd></div>
+    <div><dt>Recorded YES label</dt><dd>{show("yes_label",market?.yes_label)}</dd></div>
+    <div><dt>Event</dt><dd>{show("event_ticker",market?.event_ticker)}</dd></div>
+    {source==="kalshi" && <div><dt>Series</dt><dd>{show("series_ticker",market?.series_ticker)}</dd></div>}
+    {source==="polymarket" && <>
+      <div><dt>Instrument version</dt><dd>{show("version",tokens?.version)}</dd></div>
+      <div><dt>Condition</dt><dd>{show("condition_id",tokens?.condition_id)}</dd></div>
+      <div><dt>YES asset</dt><dd>{show("yes_asset_id",tokens?.yes_asset_id)}</dd></div>
+      <div><dt>NO asset</dt><dd>{show("no_asset_id",tokens?.no_asset_id)}</dd></div>
+    </>}
+  </dl>;
 }
 
 function Offer({ quote, side }:{ quote:Quote|null; side:string }) {
@@ -94,6 +116,7 @@ export function PairStudy() {
       });
       if (!Array.isArray(response.candidates) || !sources.every(p => Array.isArray(batch[p])) ||
         !response.candidates.every(c => typeof c.equivalent==="boolean" &&
+          (!("review_scope" in c) || c.review_scope===nativeScope) &&
           (!c.equivalent || (c.review==="approve" && c.opposing_asks!==false)) &&
           Array.isArray(c.blocked) && c.blocked.every(code=>typeof code==="string") &&
           Array.isArray(c.shared_words) && c.shared_words.every(word=>typeof word==="string") &&
@@ -122,7 +145,8 @@ export function PairStudy() {
       const review = await post<{decision:string; equivalent:boolean; sha256:string; blocked:string[]}>(
         "rule-review",JSON.stringify({
           contracts:{kalshi:selected("kalshi").terms,polymarket:selected("polymarket").terms},
-          sha256:active.review_sha256,decision,
+          observations:{kalshi:selected("kalshi").frame,polymarket:selected("polymarket").frame},
+          at_ms:data.batch.at_ms,sha256:active.review_sha256,decision,
         }));
       if (review.decision!==decision || review.sha256!==active.review_sha256 ||
         !Array.isArray(review.blocked) || review.equivalent !== (decision==="approve") ||
@@ -149,7 +173,7 @@ export function PairStudy() {
       const report = await post<Simulation>("paired-simulation",JSON.stringify({
         contracts:{kalshi:selected("kalshi").terms,polymarket:selected("polymarket").terms},
         observations:{kalshi:selected("kalshi").frame,polymarket:selected("polymarket").frame},
-        at_ms:data.batch.at_ms,quantity:form.get("quantity"),kalshi_side:form.get("direction"),
+        sha256:active.review_sha256,at_ms:data.batch.at_ms,quantity:form.get("quantity"),kalshi_side:form.get("direction"),
       }));
       if (!consistent(report,form,active.review_sha256)) throw new Error();
       setResult(report);
@@ -194,6 +218,7 @@ export function PairStudy() {
           <p>{selected(p).title}</p>
           <dl>{fields.map(([field,label])=><div key={field}><dt>{label}</dt>
             <dd>{show(field,selected(p).terms[field])}</dd></div>)}</dl>
+          <NativeTerms source={p} frame={selected(p).frame}/>
           <h4>Quotes only · size availability unknown</h4>
           <Offer side="YES" quote={active.quotes[p]?.yes ?? null}/>
           <Offer side="NO" quote={active.quotes[p]?.no ?? null}/>
@@ -217,10 +242,10 @@ export function PairStudy() {
               <button disabled={busy}>Simulate pair</button>
             </form> : <div className="market-controls">
               <label><input type="checkbox" checked={consent} disabled={busy}
-                onChange={event=>setConsent(event.target.checked)} /> I checked both sets of terms against their sources.</label>
+                onChange={event=>setConsent(event.target.checked)} /> I checked both sets of terms, YES labels and outcome identifiers against their sources.</label>
               <button type="button" disabled={!consent||busy} onClick={()=>decide("approve")}>Approve exact terms</button>
             </div>}
-        <button type="button" disabled={busy} onClick={()=>decide("reject")}>Reject this pair locally</button>
+        {!active.blocked.includes("unverified_frame") && <button type="button" disabled={busy} onClick={()=>decide("reject")}>Reject this pair locally</button>}
         {result && <PairResult result={result}/>}
       </>}
     </>}

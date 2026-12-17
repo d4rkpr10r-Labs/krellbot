@@ -14,6 +14,8 @@ from krellbot.run.lock import TickLock
 
 FIELDS = ("rules", "source", "timezone", "cutoff_ms", "orientation", "void", "settlement")
 VENUES = ("kalshi", "polymarket")
+NATIVE = "native-pair/v2"
+DECLARATIONS = "declarations_only"
 
 
 def _canonical(data):
@@ -45,7 +47,34 @@ def _known(key, value):
     return True
 
 
-def comparison(contracts):
+def native_leg(provider, terms, raw):
+    """Derive stable identity from the observed market, independently of price, fee and size."""
+    from krellbot.domain.event_contract import PRODUCTION, EventContractId
+    from krellbot.predictions.replay import _check_tokens, _frame
+
+    key = terms["market_id"]
+    if provider == "polymarket":
+        _check_tokens([raw], key)
+    frame = _frame(raw, EventContractId(provider, PRODUCTION, key))
+    market = frame.market
+    if not _known("yes_label", market.yes_label):
+        raise ValueError("Missing YES label.")
+    return {
+        "event_ticker": market.event_ticker,
+        "series_ticker": market.series_ticker,
+        "yes_label": market.yes_label,
+        "currency": market.payoff.currency,
+        "instrument": raw.get("instrument"),
+    }
+
+
+def native_legs(contracts, observations):
+    if not isinstance(observations, dict) or set(observations) != set(VENUES):
+        raise ValueError("Supply both observed contracts.")
+    return {p: native_leg(p, contracts[p], observations[p]) for p in VENUES}
+
+
+def comparison(contracts, *, native=None):
     if not isinstance(contracts, dict) or set(contracts) != set(VENUES):
         raise ValueError("Specify a Kalshi and a Polymarket contract.")
     terms = {}
@@ -69,11 +98,16 @@ def comparison(contracts):
         if terms["kalshi"][key] != terms["polymarket"][key]:
             blocked.add(key)
     identity = {"format": "pair-review/v1", "terms": terms}
+    if native is not None:
+        identity.update(format=NATIVE, native=native)
+        if any(native[p] is None for p in VENUES):
+            blocked.add("native_identity")
     return {**identity, "sha256": _hash(identity), "blocked": sorted(blocked)}
 
 
 class RuleReview:
-    def __init__(self, home):
+    def __init__(self, home, *, native=None):
+        self.native = native
         self.home = Path(home)
         self.folder = self.home / "markets" / "rule-reviews"
 
@@ -104,17 +138,18 @@ class RuleReview:
             return "unverifiable", None
 
     def inspect(self, contracts):
-        preview = comparison(contracts)
+        preview = comparison(contracts, native=self.native)
         decision, at = self._load(preview["sha256"])
         return {
             **preview,
+            "review_scope": NATIVE if self.native is not None else DECLARATIONS,
             "decision": decision,
             "reviewed_ms": at,
             "equivalent": decision == "approve" and not preview["blocked"],
         }
 
     def decide(self, contracts, sha256, decision):
-        check = comparison(contracts)
+        check = comparison(contracts, native=self.native)
         if sha256 != check["sha256"] or decision not in ("approve", "reject"):
             raise ValueError("Review the exact pair first.")
         if decision == "approve" and check["blocked"]:
