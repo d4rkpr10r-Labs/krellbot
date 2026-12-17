@@ -82,11 +82,18 @@ def _leg(provider, terms, raw, side, at, quantity):
         return unfilled("crossed")
     filled = debit = notional = Decimal(0)
     levels = []
+    stopped = {}
     for row in asks:
         price, size = Decimal(row["price"]), Decimal(row["quantity"])
         if size <= 0:
             return unfilled("invalid_depth")
-        count = rule.floor(min(quantity - filled, size))
+        # Each level starts a new buy. Its request must meet the minimum,
+        # even though the available depth can give that buy a smaller fill.
+        remaining = quantity - filled
+        if remaining < rule.minimum:
+            stopped = {"next_order_minimum": _text(rule.minimum)}
+            break
+        count = rule.floor(min(remaining, size))
         if count <= 0:
             continue
         cost = estimate_buy_cost(fees, price, count)
@@ -108,6 +115,7 @@ def _leg(provider, terms, raw, side, at, quantity):
         "levels": levels,
         "currency": market.payoff.currency,
         "depth_ms": frame.book["observed_at_ms"],
+        **stopped,
     }
 
 

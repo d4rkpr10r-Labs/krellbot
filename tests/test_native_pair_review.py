@@ -115,3 +115,36 @@ def test_native_scope_never_bypasses_orientation_or_stale_frame(station):
     [row] = post("candidates", batch)["candidates"]
     assert not row["equivalent"] and row["blocked"]
     post("rule-review", {**review, "sha256": row["review_sha256"], "decision": "approve"}, expect=400)
+
+
+@pytest.mark.parametrize(
+    ("requested", "first", "second", "matched", "unmatched", "fee", "debit"),
+    [
+        ("5", "2", "3", "2", "3", "0.024", "0.824"),
+        ("6.99", "2", "5", "2", "4.99", "0.024", "0.824"),
+        ("7", "2", "5", "7", "0", "0.08448", "2.93448"),
+        ("10", "5", "5", "10", "0", "0.12048", "4.17048"),
+    ],
+)
+def test_each_new_purchase_must_meet_the_minimum_after_a_partial_fill(
+    tmp_path, station, requested, first, second, matched, unmatched, fee, debit
+):
+    batch, review, simulation, post = station
+    raw = simulation["observations"]["polymarket"]
+    assert raw["market"]["quantity_rule"]["minimum"] == "5"
+    raw["book"]["no_asks"] = [{"price": "0.40", "quantity": first}, {"price": "0.41", "quantity": second}]
+    query = {**simulation, "quantity": requested, "sha256": confirmed(batch, review, post)}
+    before = tree(tmp_path)
+    report = post("paired-simulation", query)
+    assert report["basis"] == "recorded_depth" and report["matched"] == matched
+    assert report["unmatched"] == {"kalshi": unmatched, "polymarket": "0"}
+    leg = report["legs"]["polymarket"]
+    assert (leg["filled"], leg["fee"], leg["debit"]) == (matched, fee, debit)
+    if matched == requested:
+        assert leg["status"] == "filled" and "next_order_minimum" not in leg
+        assert [row["quantity"] for row in leg["levels"]] == [first, second]
+    else:
+        assert leg["status"] == "partial" and leg["next_order_minimum"] == "5"
+        assert leg["levels"] == [{"price": "0.4", "quantity": first, "debit": debit}]
+    assert post("paired-simulation", query) == report
+    assert tree(tmp_path) == before

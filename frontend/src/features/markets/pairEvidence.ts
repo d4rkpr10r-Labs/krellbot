@@ -1,6 +1,9 @@
 type Side = "yes" | "no";
 type Both<T> = { kalshi:T; polymarket:T };
-type Leg = { side:Side; filled:string; fee:string|null; debit:string|null; status:string; currency?:string };
+type Leg = {
+  side:Side; filled:string; fee:string|null; debit:string|null; status:string; currency?:string;
+  next_order_minimum?:string;
+};
 export type Simulation = {
   review_sha256:string; result_sha256:string; basis:string; matched:string; requested?:string;
   legs: Both<Leg>; unmatched: Both<string>;
@@ -13,7 +16,7 @@ function units(text:unknown) {
   return BigInt(whole + fraction.padEnd(12,"0"));
 }
 
-export function consistent(report:Simulation, form:FormData, digest:string) {
+export function consistent(report:Simulation, form:FormData, digest:string, minimumFor:(venue:keyof Both<Leg>)=>unknown) {
   const requested = units(form.get("quantity"));
   const matched = units(report.matched);
   const { kalshi, polymarket } = report.legs;
@@ -30,6 +33,11 @@ export function consistent(report:Simulation, form:FormData, digest:string) {
     const leg = report.legs[venue];
     const filled = units(leg.filled);
     if (filled > requested || units(report.unmatched[venue]) !== filled - matched) return false;
+    if (leg.next_order_minimum !== undefined) {
+      const minimum = units(leg.next_order_minimum);
+      if (leg.status !== "partial" || minimum !== units(minimumFor(venue)) ||
+        minimum > requested || minimum <= requested - filled) return false;
+    }
     if (filled) {
       if (leg.status !== (filled === requested ? "filled" : "partial") ||
         leg.currency !== (venue === "kalshi" ? "USD" : "pUSD") ||

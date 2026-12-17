@@ -9,7 +9,7 @@ const sources = ["kalshi", "polymarket"] as const;
 type Source = typeof sources[number];
 type Both<T> = Record<Source, T>;
 type Snapshot = { terms: {market_id:string} & Record<string,unknown>; title:string; frame: {
-  market?: Record<string,unknown>; instrument?: Record<string,unknown>;
+  market?: Record<string,unknown> & {quantity_rule?:{minimum?:unknown}}; instrument?: Record<string,unknown>;
 } | null };
 type Batch = Both<Snapshot[]> & { at_ms:number };
 type Quote = { ask:string; size:string; fee:string|null; cost:string|null; currency:string };
@@ -76,6 +76,8 @@ function PairResult({ result }:{ result:Simulation }) {
       return <div key={p}>
         <h4>{p} · {leg.side.toUpperCase()} · {leg.status.replaceAll("_"," ")}</h4>
         <p>{leg.filled} contracts filled in simulation · <strong>{result.unmatched[p]} unmatched</strong></p>
+        {leg.next_order_minimum && <p>The remaining size is below the minimum of {leg.next_order_minimum}
+          {leg.next_order_minimum === "1" ? " contract" : " contracts"} for another purchase.</p>}
         <p>Fee {leg.fee ?? "Unknown"} · Debit {leg.debit ?? "Unknown"} {leg.currency}</p>
       </div>;
     })}</div>
@@ -175,7 +177,9 @@ export function PairStudy() {
         observations:{kalshi:selected("kalshi").frame,polymarket:selected("polymarket").frame},
         sha256:active.review_sha256,at_ms:data.batch.at_ms,quantity:form.get("quantity"),kalshi_side:form.get("direction"),
       }));
-      if (!consistent(report,form,active.review_sha256)) throw new Error();
+      if (!consistent(report, form, active.review_sha256, p => selected(p).frame?.market?.quantity_rule?.minimum)) {
+        throw new Error();
+      }
       setResult(report);
     } catch {
       setError(true);
