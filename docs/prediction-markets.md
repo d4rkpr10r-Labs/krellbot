@@ -110,7 +110,7 @@ Ask Krell to list public prediction markets, look up an exact market ID, or show
 
 The application reads public market data. It does not need an account, private key or funded wallet. Fees are estimates. Unknown schedules prevent entries. Depth observations support a local immediate-or-cancel model without queue position, hidden liquidity or an execution guarantee. Supported Polymarket settlement requires a resolved binary condition and a single identified winning token. An unsupported or ambiguous resolution remains visible for reconciliation.
 
-The workstation polls public REST endpoints. It supports ordinary binary markets, and its paper matcher simulates immediate-or-cancel orders. Scalar payouts, combination markets, streaming, resting orders and funded exchange execution are outside this workflow. Historical trade prices and candles cannot reconstruct historical executable depth.
+The workstation polls public REST endpoints. It supports ordinary binary markets, and its paper matcher simulates immediate-or-cancel orders. Scalar payouts, combination markets, resting orders and funded exchange execution are outside this workflow. Historical trade prices and candles cannot reconstruct historical executable depth.
 
 The versioned [Kalshi fee model](../src/krellbot/predictions/fees.py) and [Polymarket taker model](../src/krellbot/predictions/polymarket_fees.py) document the pricing inputs. The [prediction roadmap](milestones/M43.md) tracks the broader provider-account, export and owner-validation work.
 
@@ -244,6 +244,12 @@ Each pass tries two eligible runs and one due watch per provider, then waits one
 ### Check observation age and provider delays
 
 The worker’s `age` section counts watched markets, unknown books and the shortfall against the under-30-second target. Missing observations count toward the shortfall. A null p95 means that coverage is incomplete or the watchlist is empty. Age uses the older timestamp of the market and the book. After a rate limit, the worker waits for at least the provider’s retry delay. Repeated failures double the delay from one to 64 seconds. The pause survives restart. The next pass can still serve the other provider. A failed later book cannot justify a fill.
+
+### Watch-only capture sessions
+
+An authenticated POST to `/api/v1/observation-session` with `{"action":"start","mode":"rest","spot":false}` returns a temporary ticket. Choose `rest`, `stream`, `auto` or `compare`. Include spot only when you want to read watched Coinbase and Kraken pairs as well as saved Kalshi and Polymarket contracts. Each subsequent POST with `action` set to `step` and the same `ticket` runs a single bounded pass. Use `stop` to revoke it. The workstation session and CSRF checks apply to every call. Keep the ticket private.
+
+An outstanding read can finish. Closing the tab stops further requests. A lost ticket expires after 30 idle seconds. The session does not advance paper accounts or install a service. The command-line worker has separate permissions to check paper accounts.
 
 ### Read local book age
 
