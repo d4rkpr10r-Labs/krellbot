@@ -26,6 +26,11 @@ _PUBLIC_MESSAGES = (
     "Choose Kalshi or Polymarket.",
     "Choose a valid prediction market.",
     "Supply a recording and strategy.",
+    "Compare a saved strategy with its recording and scenario hashes.",
+    "Scenario changed. Replay the recording again.",
+    "Choose a decision in the recording.",
+    "Paper history unavailable.",
+    "Invalid execution scenario.",
     "Supply 2 to 100 observations.",
     "Order observations by strictly increasing capture time.",
     "Invalid recording or replay strategy.",
@@ -190,12 +195,15 @@ def register(app: FastAPI) -> None:
         body = await _payload(request, MAX_BYTES)
         if isinstance(body, JSONResponse):
             return body
-        if set(body) - {"recording_sha256"} != {"recording", "strategy"} or not isinstance(
-            body.get("recording_sha256", ""), str
+        if (
+            set(body) - {"recording_sha256", "comparison", "execution"} != {"recording", "strategy"}
+            or not isinstance(body.get("recording_sha256", ""), str)
+            or not isinstance(body.get("comparison", {}), dict)
+            or not isinstance(body.get("execution", {}), dict)
         ):
             return _error(PredictionReadError(400, "invalid_replay", "Supply a recording and strategy."))
         try:
-            result = await run_in_threadpool(replay, **body)
+            result = await run_in_threadpool(replay, home=request.app.state.krellbot.home, **body)
         except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError) as exc:
             return _error(PredictionReadError(400, "invalid_replay", str(exc)))
         return JSONResponse(result, headers=_NO_STORE)

@@ -7,7 +7,7 @@ from decimal import Decimal
 
 from krellbot.application.markets import _MARKET_IDS
 from krellbot.data.candles import TF_MS
-from krellbot.domain.event_contract import PRODUCTION, EventContractId
+from krellbot.domain.event_contract import PRODUCTION, SETTLEMENT_BOUNDS_DEFAULT, EventContractId
 from krellbot.predictions.replay import FORMAT, _check_tokens, _digest, _frame
 
 MODEL = "btc-threshold-proxy-v1"
@@ -80,6 +80,7 @@ def bind(recording, mapping, *, decision_ms, as_of_ms):
         or contract.payoff.model != "binary_unit"
         or contract.payoff.notional != 1
         or contract.is_combination
+        or contract.settlement_bounds != SETTLEMENT_BOUNDS_DEFAULT
         or not contract.rules_primary.strip()
         or not _ms(contract.close_ts_ms)
     ):

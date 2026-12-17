@@ -7,11 +7,12 @@ import math
 import random
 from collections import defaultdict
 from contextlib import closing
-from decimal import Context, Decimal, localcontext
+from decimal import Decimal, localcontext
 
 from krellbot.application.forecast_split import _identity, _read, past_inputs
 from krellbot.application.observation_store import ObservationStore
 from krellbot.domain.event_contract import PRODUCTION, EventContractId
+from krellbot.domain.replay_arithmetic import replay_context
 from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.replay import _check_tokens, _digest, _frame
 from krellbot.storage.read_only import read_sqlite_snapshot
@@ -23,7 +24,8 @@ def _text(value):
 
 def baseline(store, row):
     """The last recorded observation before the decision, with no fallback through a gap."""
-    with localcontext(Context(prec=48)):
+    with localcontext(replay_context()) as context:
+        context.prec = 48
         return _baseline(store, row)
 
 
@@ -43,7 +45,24 @@ def _baseline(store, row):
         if (data["provider"], data["market_id"]) != (provider, market):
             return None
         (raw,) = data["observations"]
-        if found[0] != raw["captured_at_ms"] or not list(past_inputs(row, [raw])):
+        if found[0] != raw["captured_at_ms"]:
+            return None
+        return frame_baseline(row, raw)
+    except (ValueError, KeyError, ArithmeticError, TypeError, RecursionError, AttributeError):
+        return None
+
+
+def frame_baseline(row, raw):
+    """Apply the frozen scoring rules directly to a selected observation."""
+    with localcontext(replay_context()) as context:
+        context.prec = 48
+        return _frame_baseline(row, raw)
+
+
+def _frame_baseline(row, raw):
+    provider, market, _ = _identity(row)
+    try:
+        if not list(past_inputs(row, [raw])):
             return None
         if provider == "polymarket":
             _check_tokens([raw], market)
@@ -100,7 +119,8 @@ def _probability(raw):
 
 
 def score(rows, *, seed=4703):
-    with localcontext(Context(prec=48)):
+    with localcontext(replay_context()) as context:
+        context.prec = 48
         return _score(rows, seed)
 
 
