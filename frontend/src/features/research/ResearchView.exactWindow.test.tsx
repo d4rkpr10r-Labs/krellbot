@@ -1,3 +1,4 @@
+import { createHttpClient } from "./client";
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ResearchView, type ResearchClient, type StoredResult } from "./ResearchView";
@@ -18,15 +19,15 @@ function fixture(stamps = [3600000, 7200000, 10800000, 14400000]): StoredResult 
   return {legacy_receipt:receipt, trace:stamps.map(bar_ts => ({bar_ts, input:{close:10}, conditions:[]}))};
 }
 
-async function load(stored = fixture(), response = receipt) {
+async function load(stored = fixture(), response = receipt, download?: ResearchClient["getResultDownload"]) {
   const wire = JSON.stringify(response, null, 2);
   const blobs: Blob[] = [];
   const client: ResearchClient = {
     submitRun:vi.fn(), getJob:vi.fn(), cancelJob:vi.fn(),
     getResult:async () => stored,
-    getResultDownload:async (_, profile) => new Response(profile === "canonical" ? wire : JSON.stringify({
+    getResultDownload:download ?? (async (_, profile) => new Response(profile === "canonical" ? wire : JSON.stringify({
       ...response, export_schema:"krellbot.research-window.v1", from_ms:3600000, to_ms:14400000,
-    }), { headers:{"Content-Type":"application/json"} }),
+    }), { headers:{"Content-Type":"application/json"} })),
   };
   class LocalUrl extends URL {
     static createObjectURL(blob: Blob) { blobs.push(blob); return "blob:fixture"; }
@@ -86,4 +87,21 @@ it("refuses a windowed export when the downloaded receipt no longer matches the 
   await screen.findByTestId("research-export-error");
   expect(blobs).toHaveLength(0);
   expect(screen.getByTestId("research-export-result-busy-status").textContent).toBe("Export failed");
+});
+
+it("requests canonical bytes when a window-v1 job has no usable boundaries", async () => {
+  const fetchDownload = vi.fn(async (_url: string, init: RequestInit) => {
+    const profile = new Headers(init.headers).get("X-Krellbot-Research-Export");
+    return profile === "canonical"
+      ? new Response(JSON.stringify(receipt, null, 2))
+      : new Response("window unavailable", { status: 409 });
+  });
+  vi.stubGlobal("fetch", fetchDownload);
+  const {button, blobs, wire} = await load(fixture([]), receipt, createHttpClient().getResultDownload);
+  fireEvent.click(button);
+  const result = screen.getByTestId("research-export-result-busy-status");
+  await waitFor(() => expect(result.textContent).toBe("Export complete"));
+  expect(fetchDownload).toHaveBeenCalledTimes(1);
+  expect(blobs).toHaveLength(1);
+  expect(await text(blobs[0]!)).toBe(wire);
 });

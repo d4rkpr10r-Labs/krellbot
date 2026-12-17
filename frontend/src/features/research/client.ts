@@ -352,6 +352,7 @@ export type ResearchClient = {
   cancelJob(jobId: string): Promise<void>;
   getResult(jobId: string): Promise<StoredResult | null>;
   getJob(jobId: string): Promise<ResearchJobSnapshot | null>;
+  /** Omitted profile downloads the canonical receipt, even for a window-v1 job. */
   getResultDownload(jobId: string, profile?: "canonical" | "window-v1"): Promise<Response>;
   /** Null when the run recorded no fills (404) or the body is malformed. */
   getFills?(jobId: string): Promise<ResearchFills | null>;
@@ -2890,7 +2891,7 @@ export function createHttpClient(): ResearchClient {
           method: "GET",
           credentials: "include",
           headers: {
-            ...(profile ? { "X-Krellbot-Research-Export":profile } : {}),
+            "X-Krellbot-Research-Export": profile ?? "canonical",
             "X-Krellbot-CSRF": getCsrf(),
           },
         },

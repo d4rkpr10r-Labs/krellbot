@@ -1507,6 +1507,7 @@ export function ResearchView({
       return;
     }
     setExportError(null);
+    setExportResultStatus("");
     exportInFlight.current = true;
     setExporting(true);
     try {
@@ -1524,6 +1525,7 @@ export function ResearchView({
       anchor.click();
       document.body.removeChild(anchor);
       URL.revokeObjectURL(url);
+      setExportResultStatus("Export complete");
     } catch (err) {
       setExportError(
         err instanceof Error ? err.message : "export failed",
@@ -1531,7 +1533,6 @@ export function ResearchView({
     } finally {
       exportInFlight.current = false;
       setExporting(false);
-      setExportResultStatus("Export complete");
     }
   };
 

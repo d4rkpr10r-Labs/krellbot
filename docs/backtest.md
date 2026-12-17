@@ -67,7 +67,9 @@ API clients can send `X-Krellbot-Research-Export: window-v1` when submitting
 a single backtest to set its default download format. The header on
 `GET /api/v1/jobs/{job_id}/result/download` can also select `window-v1`
 or `canonical` for one read. Without opt-in the default remains canonical.
-An unavailable exact window returns HTTP 409. The inline result endpoint
+An unavailable exact window returns HTTP 409. When the workstation cannot
+confirm both boundaries, it explicitly requests the canonical receipt even
+for a job submitted with a windowed default. The inline result endpoint
 and CLI continue to use the original receipt.
 
 ## Fill rules
