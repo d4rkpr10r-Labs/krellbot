@@ -20,7 +20,15 @@ _NO_STORE = {"Cache-Control": "no-store"}
 
 # Only these operator-facing strings may leave the application boundary. JSON,
 # database and provider exceptions can contain parts of the submitted data.
+_OBSERVATION_MESSAGES = (
+    "Recorded settlement unit does not match the provider.",
+    "Recorded market or depth falls outside the trading window.",
+    "Recorded depth uses an unsupported payoff.",
+    "Recorded depth belongs to a combination market.",
+    "Recorded depth uses unsupported settlement bounds.",
+)
 _PUBLIC_MESSAGES = (
+    *_OBSERVATION_MESSAGES,
     "The submitted data is too large.",
     "Expected a JSON object.",
     "Unknown or repeated query parameter.",
@@ -255,7 +263,9 @@ def register(app: FastAPI) -> None:
                     if chunk:
                         await run_in_threadpool(upload.write, chunk)
                 return await run_in_threadpool(run, upload)
-        except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError):
+        except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError) as exc:
+            if type(exc) is ValueError and str(exc) in _OBSERVATION_MESSAGES:
+                return _error(PredictionReadError(400, "invalid_replay", str(exc)))
             return _error(PredictionReadError(400, "invalid_replay", "Invalid recording or replay strategy."))
         except OSError:
             return _error(PredictionReadError(503, "storage_error", "Recording storage unavailable."))

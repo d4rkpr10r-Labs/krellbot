@@ -21,11 +21,15 @@ from krellbot.application.forecast_holdout import require_available
 from krellbot.application.markets import _MARKET_IDS, PROVIDERS, _clean, _provider, prediction_offline
 from krellbot.application.prediction_runs import MAX_AGE_MS
 from krellbot.domain.event_contract import (
+    OPEN,
     PRODUCTION,
     EventContractId,
     EventContractMarket,
+    settlement_evidence_error,
+    trading_eligibility,
 )
 from krellbot.domain.event_prices import MAX_PLACES, EventContractBook, parse_fixed_point
+from krellbot.execution.family_risk import UNITS
 from krellbot.predictions import queue
 from krellbot.predictions.comparison import compare
 from krellbot.predictions.edge import prepare_arm
@@ -358,6 +362,36 @@ def _check_tokens(rows, market_id):
         raise ValueError("Polymarket condition or outcome token mismatch.")
 
 
+def _validate_observation(frame: _RecordedObservation) -> None:
+    market = frame.market
+    if settlement_evidence_error(market):
+        raise ValueError("Recorded settlement evidence contradicts the market state or observation time.")
+    if market.payoff.currency != UNITS[market.id.provider]:
+        raise ValueError("Recorded settlement unit does not match the provider.")
+    # Preserve status-only observations and settlement outside trading hours.
+    if market.lifecycle != OPEN and frame.book is None:
+        return
+    # _frame already requires both reads to be at or before capture.
+    if (
+        not market.open_ts_ms <= frame.at_ms < market.close_ts_ms
+        or market.observed_at_ms < market.open_ts_ms
+        or (frame.book is not None and frame.book["observed_at_ms"] < market.open_ts_ms)
+    ):
+        raise ValueError("Recorded market or depth falls outside the trading window.")
+    # Without a book, the paper engine can still report the original refusal.
+    if frame.book is not None:
+        eligibility = trading_eligibility(market, now_ms=frame.at_ms)
+        if not eligibility.eligible:
+            reason = eligibility.reasons[0]
+            if reason == "unsupported_payoff":
+                raise ValueError("Recorded depth uses an unsupported payoff.")
+            if reason == "combination_market":
+                raise ValueError("Recorded depth belongs to a combination market.")
+            if reason == "settlement_bounds_unsupported":
+                raise ValueError("Recorded depth uses unsupported settlement bounds.")
+            raise ValueError("Recorded market or depth falls outside the trading window.")
+
+
 def _validated_recording(recording, recording_sha256, *, minimum):
     """Check a recording identically before preview, replay or comparison."""
     if not isinstance(recording, dict) or set(recording) != {
@@ -390,6 +424,7 @@ def _validated_recording(recording, recording_sha256, *, minimum):
     books = 0
     for index, row in enumerate(rows):
         frame = _frame(row, identity)
+        _validate_observation(frame)
         books += frame.book is not None
         if isinstance(rows, FrameStore):
             # Retain the verified identity and fee terms. Load the original depth only when used.

@@ -219,6 +219,24 @@ token supplied each ladder. Keep the original for inspection and capture
 fresh observations for new simulations. Only locally captured recordings
 can be exported from the recording panel.
 
+### When a result is unverifiable
+
+Check the public contract again if a paper position says **unresolved**. The provider may have reported a final settlement after the observation time, or a result while the contract was still open. Cash and any earlier payout stay unchanged until a later valid final. A preliminary result during a dispute can stay pending.
+
+Preview and replay reject a recording containing contradictory settlement evidence anywhere in the selected range. The market's own observation time matters even if the local capture finished later. Keep the original for review and record a fresh window.
+
+Check the settlement unit on every observation. Kalshi uses USD and
+Polymarket uses pUSD. A file that consistently assigns the wrong unit
+will fail validation even with a matching recording digest.
+
+For an open market, the market update, any order book and the capture
+must each be at or after opening and strictly before closing. Check the
+timestamps on both the original decision and the later book. A book
+from before opening cannot establish a fill after opening. Only ordinary,
+eligible binary markets can supply depth. A status update without a book
+can still report a refusal, a pending outcome or a final settlement after
+close. See [ADR 1163](adr/1163-replay-trading-window.md).
+
 Capture times must strictly increase. A forecast already expired at the
 first observation is refused. If it expires during replay, an earlier
 pending decision cannot fill. A repeated, absent or empty later book cannot

@@ -311,6 +311,8 @@ class PredictionRuns:
             return {"status": "refused", "reason": live_gate.CODE_KILL_SWITCH}
         eligible = trading_eligibility(market, now_ms=self.now())
         if not eligible.eligible:
+            if "open_with_outcome" in eligible.reasons or "future_settlement" in eligible.reasons:
+                run.pop("signal", None)
             return {"status": "refused", "reason": eligible.reasons[0]}
         if not run["as_of_ms"] <= self.now() < run["expires_at_ms"]:
             return {"status": "refused", "reason": "forecast_expired"}
