@@ -1,3 +1,4 @@
+import { SpotIntrabar } from "./SpotIntrabar";
 import { useEffect, useRef, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { readJson } from "../markets/client";
@@ -123,6 +124,7 @@ export function SpotStopVariant({ run }: { run: PaperRun }) {
           </details>
         </div>
       )}
+      {result && <SpotIntrabar key={result.scenario_sha256} replay={result} />}
     </details>
   );
 }
