@@ -86,6 +86,7 @@ import {
   roundHalfEven,
 } from "../../components/format/decimalFormat";
 import { ResearchDateWindow, utcFieldValueToMs } from "./ResearchDateWindow";
+import { exactWindow, checkedExport } from "./windowExport";
 import { TraceCsvExport } from "./TraceCsvExport";
 import { summarizeResearchJobError } from "./researchJobErrorLabel";
 import { operatorTrigger, TRIGGER_KIND_WORDS } from "../strategies/explainPack";
@@ -1548,20 +1549,25 @@ export function ResearchView({
     setCoverageLoad((prev) => (prev !== null && prev.token === token ? { token, load } : prev));
   };
 
-  const handleExport = async (): Promise<void> => {
-    if (!jobId) {
+  const exact = useMemo(() => storedResult && exactWindow(storedResult), [storedResult]);
+  const handleExport = async (canonical = false): Promise<void> => {
+    if (!jobId || !storedResult) {
       return;
     }
     setExportError(null);
     exportInFlight.current = true;
     setExporting(true);
     try {
-      const response = await client.getResultDownload(jobId);
-      const blob = await response.blob();
+      const blob = exact
+        ? await checkedExport(
+            await client.getResultDownload(jobId, canonical ? "canonical" : "window-v1"),
+            canonical ? storedResult.legacy_receipt : exact,
+          )
+        : await (await client.getResultDownload(jobId)).blob();
       const url = URL.createObjectURL(blob);
       const anchor = document.createElement("a");
       anchor.href = url;
-      anchor.download = `research-receipt-${jobId}.json`;
+      anchor.download = canonical ? `research-canonical-${jobId}.json` : `research-receipt-${jobId}.json`;
       document.body.appendChild(anchor);
       anchor.click();
       document.body.removeChild(anchor);
@@ -1577,9 +1583,6 @@ export function ResearchView({
     }
   };
 
-  // The raw disclosure must always match the immutable loaded result.
-  // A bar selection or fills response must not serialize its entire trace.
-  const rawReceipt = useMemo(() => storedResult ? JSON.stringify(storedResult) : "", [storedResult]);
   const trace: TraceBar[] = storedResult
     ? (storedResult.trace as TraceBar[])
     : [];
@@ -1593,6 +1596,11 @@ export function ResearchView({
         ? fillsRead.state
         : { status: "loading" };
 
+  // The disclosure reflects the export while the stored result remains unchanged.
+  // A bar selection or fills response must not serialize its entire trace.
+  const rawReceipt = useMemo(() => storedResult
+    ? JSON.stringify(exact ? { ...storedResult, legacy_receipt: exact } : storedResult)
+    : "", [storedResult, exact]);
   // In-use strip: a truthful echo of what the NEXT Run submits — the exact
   // current field texts, never a reformatted or inferred configuration.
   const inUseStrategy = revisionId
@@ -2325,7 +2333,15 @@ export function ResearchView({
           className="kbot-research__receipt"
           data-testid="research-receipt-detail"
         >
-          <summary>Raw stored result (JSON, exactly as stored)</summary>
+          <summary>{exact ? "Export result and trace (JSON, window v1)" : "Raw stored result (JSON, exactly as stored)"}</summary>
+          {exact ? <>
+            <p>Export result includes the first and last scored bar opens in UTC milliseconds, both inclusive.
+              The canonical receipt uses UTC dates and keeps its original fingerprint.</p>
+            <button type="button" className="kbot-research__action" disabled={exporting}
+              onClick={() => { if (!exportInFlight.current) void handleExport(true); }}>
+              Download canonical receipt
+            </button>
+          </> : <p>Exact export window unavailable. Only the original receipt can be downloaded.</p>}
           <pre
             className="kbot-research__export"
             data-testid="research-export"

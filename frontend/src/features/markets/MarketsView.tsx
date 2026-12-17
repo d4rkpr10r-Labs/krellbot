@@ -9,6 +9,8 @@ import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
 import { PredictionReplay } from "./PredictionReplay";
 import { KalshiHistory } from "./KalshiHistory";
 import { ProviderAge } from "./ProviderAge";
+import { ForecastPanel } from "./ForecastPanel";
+import { HistoricalForecastPanel } from "./HistoricalForecastPanel";
 import { useWatchlist, WatchAction, Watchlist } from "./Watchlist";
 import { DiscoveryFeed, ScanGroups, useDiscovery } from "./Discovery";
 import type { MarketSearch } from "./client";
@@ -336,6 +338,8 @@ export function MarketsView() {
     <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
     <DiscoveryFeed discovery={discovery} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
     <Watchlist watch={watch} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
+    <ForecastPanel />
+    <HistoricalForecastPanel />
     {location.invalid
       ? <section className="market-panel"><p role="alert">This link has an unknown provider or contract ID.</p>
         <MarketLink to={{ provider: location.provider, market: null }} navigate={navigate}>Browse {PROVIDERS[location.provider]} contracts</MarketLink>

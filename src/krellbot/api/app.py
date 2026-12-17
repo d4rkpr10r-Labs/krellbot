@@ -2703,8 +2703,11 @@ def create_app(
             if portfolio_refusal is not None:
                 return JSONResponse({"schema_version": SCHEMA_VERSION, **portfolio_refusal}, status_code=400)
 
+        profile = request.headers.getlist("X-Krellbot-Research-Export")
+        if profile and (profile != ["window-v1"] or kind != JOB_KIND_RESEARCH_BACKTEST):
+            return JSONResponse({"code": "invalid_export_profile"}, status_code=400)
         try:
-            job = s.jobs.submit(kind=kind, correlation_id=correlation_id, request=payload)
+            job = s.jobs.submit(kind=kind, correlation_id=correlation_id, request=payload, export_window=bool(profile))
         except QueueFull as qf:
             return JSONResponse(
                 {"code": qf.code, "message": qf.message, "schema_version": SCHEMA_VERSION},
@@ -7710,16 +7713,7 @@ def create_app(
 
     @app.get("/api/v1/jobs/{job_id}/result/download")
     async def download_job_result(request: Request, job_id: str) -> Response:
-        """Return the canonical receipt bytes for ``job_id`` as a download.
-
-        The route uses ``_gate_get`` so a session is required; no CSRF
-        since it is a read. The body is the byte-identical canonical
-        UTF-8 JSON of ``legacy_receipt`` so a workstation ``Save As``
-        yields the exact bytes the runner shipped. A missing or non-
-        succeeded job is 404 with the same closed shape the inline
-        result route uses.
-        """
-
+        """Download the job's chosen receipt format, or explicitly request canonical or window-v1."""
         s = _state(request.app)
         denied = _gate_get(request, s)
         if denied is not None:
@@ -7736,21 +7730,16 @@ def create_app(
                 {"code": JOB_ERROR_RESULT_UNAVAILABLE},
                 status_code=404,
             )
-        result = s.jobs.result_for(job_id)
-        if result is None or "legacy_receipt" not in result:
-            return JSONResponse(
-                {"code": JOB_ERROR_RESULT_UNAVAILABLE},
-                status_code=404,
-            )
-        receipt = result["legacy_receipt"]
-        if not isinstance(receipt, dict):
-            return JSONResponse(
-                {"code": JOB_ERROR_RESULT_UNAVAILABLE},
-                status_code=404,
-            )
-        # ``canonical_receipt_bytes`` is the single source of truth for
-        # the wire shape; using it keeps the inline route and the
-        # download byte-identical.
+        profile = request.headers.getlist("X-Krellbot-Research-Export")
+        if profile and profile not in (["canonical"], ["window-v1"]):
+            return JSONResponse({"code": "invalid_export_profile"}, status_code=400)
+        try:
+            receipt = s.jobs.download_for(job_id, profile[0] if profile else None)
+        except (ValueError, TypeError, KeyError, ArithmeticError):
+            return JSONResponse({"code": "export_window_unavailable"}, status_code=409)
+        if receipt is None:
+            return JSONResponse({"code": JOB_ERROR_RESULT_UNAVAILABLE}, status_code=404)
+
         from krellbot.api.jobs import canonical_receipt_bytes
 
         body = canonical_receipt_bytes(receipt)

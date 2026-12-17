@@ -353,7 +353,7 @@ export type ResearchClient = {
   cancelJob(jobId: string): Promise<void>;
   getResult(jobId: string): Promise<StoredResult | null>;
   getJob(jobId: string): Promise<ResearchJobSnapshot | null>;
-  getResultDownload(jobId: string): Promise<Response>;
+  getResultDownload(jobId: string, profile?: "canonical" | "window-v1"): Promise<Response>;
   /** Null when the run recorded no fills (404) or the body is malformed. */
   getFills?(jobId: string): Promise<ResearchFills | null>;
   /** `null` when the job has no cost side-car (404) or it is malformed. */
@@ -2565,11 +2565,12 @@ function readFills(raw: unknown): ResearchFills | null {
   return { fills: out };
 }
 
-async function postJson(url: string, body: unknown): Promise<unknown> {
+async function postJson(url: string, body: unknown, exactWindow = false): Promise<unknown> {
   const response = await fetch(url, {
     method: "POST",
     credentials: "include",
     headers: {
+      ...(exactWindow ? { "X-Krellbot-Research-Export":"window-v1" } : {}),
       "Content-Type": "application/json",
       "X-Krellbot-CSRF": getCsrf(),
     },
@@ -2687,7 +2688,7 @@ export function createHttpClient(): ResearchClient {
       if (request.confirmation === true) {
         body.confirmation = true;
       }
-      const raw = (await postJson("/api/v1/research/jobs", body)) as {
+      const raw = (await postJson("/api/v1/research/jobs", body, true)) as {
         id?: string;
         state?: string;
       };
@@ -2893,13 +2894,14 @@ export function createHttpClient(): ResearchClient {
       );
       return scoredModels(readResearchPortfolio(raw), raw);
     },
-    async getResultDownload(jobId: string): Promise<Response> {
+    async getResultDownload(jobId: string, profile?: "canonical" | "window-v1"): Promise<Response> {
       const response = await fetch(
         `/api/v1/jobs/${encodeURIComponent(jobId)}/result/download`,
         {
           method: "GET",
           credentials: "include",
           headers: {
+            ...(profile ? { "X-Krellbot-Research-Export":profile } : {}),
             "X-Krellbot-CSRF": getCsrf(),
           },
         },

@@ -832,9 +832,7 @@ _PACK_DEF_NOTES: dict[str, str] = {
 # Defs given one compact, permissive form instead of being inlined: recursive
 # ones, and ones whose inlined form would not fit the listing's byte budget.
 _PACK_COMPACT_DEFS: dict[str, str] = {
-    "all_any": (
-        'A group: {"all": [conditions]} or {"any": [conditions]}, exactly one key; groups nest at most two levels.'
-    ),
+    "all_any": 'Use {"all": [conditions]} or {"any": [conditions]} (one key). Nest at most two levels.',
     "protections": (
         "Use version=1 and one or more rule objects. Values are integers. Each rule requires lock_bars 1..1000. "
         "Except cooldown, each needs trades 1..100 plus its field. "
@@ -1073,9 +1071,9 @@ DRAFT_EXAMPLE_PACK: dict = {
 }
 
 DRAFT_DESCRIPTION = (
-    "Save and validate a draft. Returns runnable and errors. A draft never trades. "
-    "id: your own short slug, or leave it out and one is made from the label. Example pack: "
-    + json.dumps(DRAFT_EXAMPLE_PACK, separators=(",", ":"))
+    "Save and validate a pack, or save an English draft only. A draft never trades. "
+    "id: your own short slug, or leave it out and one is made from the label. "
+    "Example pack: " + json.dumps(DRAFT_EXAMPLE_PACK, separators=(",", ":"))
 )
 
 
@@ -1093,7 +1091,7 @@ def _draft_strategy_id(service: StrategyDraftService, pack: dict, parent_revisio
 
 
 def _draft(ctx: ToolContext, params: dict) -> dict:
-    """Save a draft revision and validate it in the same call.
+    """Validate an explicit pack or save a bounded English request as draft-only.
 
     A pack with no non-empty ``id`` gets one here (the service still refuses
     an empty id for direct callers; see :func:`_draft_strategy_id`). Step 3
@@ -1103,6 +1101,16 @@ def _draft(ctx: ToolContext, params: dict) -> dict:
     already carries it and keeps its state. ``effect`` is ``changed`` when a
     revision was written or validation moved its state.
     """
+    english = "english" in params
+    if english:
+        from krellbot.application.english_drafts import EXAMPLE, draft_pack
+
+        if set(params) != {"english"}:
+            return invalid_request("draft", "Supply only the English request.").to_dict()
+        try:
+            params = {"pack": draft_pack(params["english"])}
+        except ValueError:
+            return invalid_request("draft", "Try this hourly example. " + EXAMPLE).to_dict()
     if "pack" in params and "prediction_pack" in params:
         return invalid_request("draft", "Supply exactly one pack or prediction_pack.").to_dict()
     pack = params.get("prediction_pack", params.get("pack"))
@@ -1124,7 +1132,9 @@ def _draft(ctx: ToolContext, params: dict) -> dict:
             summary = service.edit(str(parent_revision_id), pack, origin=ctx.actor.label)
         else:
             summary = service.create(pack, origin=ctx.actor.label)
-        if summary.get("state") == STATE_DRAFT:
+        if english and summary.get("state") != STATE_DRAFT:
+            return invalid_request("draft", "This strategy already has a reviewed revision.").to_dict()
+        if not english and summary.get("state") == STATE_DRAFT:
             outcome = summary.get("outcome")
             summary = service.validate(str(summary["revision_id"]))
             summary["outcome"] = outcome
@@ -1537,6 +1547,10 @@ def _builtin_specs() -> tuple[ToolSpec, ...]:
                 "type": "object",
                 "properties": {
                     "pack": copy.deepcopy(DRAFT_PACK_SCHEMA),
+                    "english": {
+                        "type": "string",
+                        "description": "Mean reversion for ETH/USD on Coinbase with 8% allocation and a 4% stop",
+                    },
                     "prediction_pack": {"type": "object", "description": "See prediction_pack_schema."},
                     "parent_revision_id": {"type": "string", "description": "Revision to edit; keeps its strategy id."},
                 },
