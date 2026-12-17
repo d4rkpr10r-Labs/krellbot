@@ -12,12 +12,20 @@ from types import MappingProxyType
 
 from krellbot.data.hyperliquid_public import SpotInfoTransport, _spot_name
 from krellbot.data.spot_public import PublicCandleTransport
+from krellbot.domain.replay_arithmetic import replay_context
 from krellbot.paths import atomic_write
 from krellbot.venues.base import PairRules
 
 MARKETS = MappingProxyType({"hyperliquid": "UBTC-USDC", "hollaex": "BTC-USDT"})
 _HOLLAEX = "https://api.hollaex.com/v2/"
 _TTL = 86400
+_MAX_TERMS_BYTES = 64 * 1024
+
+
+def _terms_context() -> Context:
+    context = replay_context()
+    context.prec = 80
+    return context
 
 
 def _number(raw, *, zero=False):
@@ -38,7 +46,7 @@ def _number(raw, *, zero=False):
 def _floor(value, step):
     if not isinstance(value, Decimal) or not value.is_finite() or value < 0 or abs(value.adjusted()) > 40:
         raise ValueError("invalid amount")
-    with localcontext(Context(prec=80)):
+    with localcontext(_terms_context()):
         return (value // step) * step
 
 
@@ -64,17 +72,18 @@ class Rules(PairRules):
         return self.pair.split("-")[1]
 
     def price(self, value):
-        step = self.price_increment
-        if self.venue == "hyperliquid" and value.is_finite() and value > 0:
-            # At most five significant digits, except integers are always permissible.
-            step = max(step, Decimal(1).scaleb(min(0, value.adjusted() - 4)))
-        return _floor(value, step)
+        with localcontext(_terms_context()):
+            step = self.price_increment
+            if self.venue == "hyperliquid" and value.is_finite() and value > 0:
+                # At most five significant digits, except integers are always permissible.
+                step = max(step, Decimal(1).scaleb(min(0, value.adjusted() - 4)))
+            return _floor(value, step)
 
     def size(self, value):
         return _floor(value, self.size_increment)
 
     def spendable(self, gross):
-        with localcontext(Context(prec=80)):
+        with localcontext(_terms_context()):
             return self.size(gross * (1 - self.fee_rate) if self.venue == "hollaex" else gross)
 
     def check(self, quantity, price):
@@ -85,7 +94,7 @@ class Rules(PairRules):
             or price < self.min_price
             or (self.max_price is not None and price > self.max_price)
             or (self.max_size is not None and quantity > self.max_size)
-            or Context(prec=80).multiply(quantity, price) < self.costmin
+            or _terms_context().multiply(quantity, price) < self.costmin
         ):
             raise ValueError("outside paper instrument rules")
 
@@ -123,7 +132,7 @@ def _terms(venue):
 
 
 def _rules(doc):
-    with localcontext(Context(prec=80)):
+    with localcontext(_terms_context()):
         return _contract(doc)
 
 
@@ -195,7 +204,11 @@ def load(home, venue, pair, *, now=None):
     path = _path(home, venue, pair)
     at = int(time.time()) if now is None else now
     try:
-        doc = json.loads(path.read_bytes())
+        with path.open("rb") as source:
+            data = source.read(_MAX_TERMS_BYTES + 1)
+        if len(data) > _MAX_TERMS_BYTES:
+            raise ValueError("public terms too large")
+        doc = json.loads(data)
         if (
             doc.pop("sha256") != _digest(doc)
             or type(doc["version"]) is not int
