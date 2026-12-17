@@ -12,8 +12,8 @@ from krellbot.application.forecast_holdout import withheld_events
 from krellbot.application.markets import PROVIDERS
 from krellbot.application.observation_store import ObservationStore
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
-from krellbot.execution.family_risk import UNITS
 from krellbot.domain.replay_arithmetic import replay_context
+from krellbot.execution.family_risk import UNITS
 from krellbot.predictions import replay
 from krellbot.predictions.edge import MAX_AGE_MS
 
