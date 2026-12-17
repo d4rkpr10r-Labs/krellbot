@@ -25,6 +25,9 @@ _PUBLIC_MESSAGES = (
     "Choose Kalshi or Polymarket.",
     "Choose a valid prediction market.",
     "Supply a recording and strategy.",
+    "Choose a valid version 2 prediction pack.",
+    "The pack must match the recorded provider and market.",
+    "This run ID already has a different prediction pack.",
     "Supply 2 to 100 observations.",
     "Order observations by strictly increasing capture time.",
     "Invalid recording or replay strategy.",
@@ -214,6 +217,31 @@ def register(app: FastAPI) -> None:
         if result is None:
             return _error(PredictionReadError(404, "prediction_run_not_found", "The paper run was not found."))
         return JSONResponse(result, headers=_NO_STORE)
+
+    @app.post(_PAPER + "/validate")
+    async def validate_pack(request: Request):
+        # Validation also works offline and for expired research inputs. Only
+        # the arm command checks currency, creates a run and funds its ledger.
+        denied = _gate_state_change(request, request.app.state.krellbot)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 16384)
+        if isinstance(body, JSONResponse):
+            return body
+        from krellbot.pack.event_contract import check_event, run_from_pack
+
+        if set(body) != {"pack"}:
+            return _error(PredictionReadError(400, "invalid_pack", "Choose a valid version 2 prediction pack."))
+        errors = check_event(body["pack"])
+        if errors:
+            # check_event only returns closed schema paths and fixed messages.
+            first = errors[0]
+            message = f"{first['field']}: {first['message']}"
+            return JSONResponse(
+                {"error": {"code": "invalid_pack", "message": message}}, status_code=400, headers=_NO_STORE
+            )
+        config = run_from_pack(body["pack"])
+        return JSONResponse({"valid": True, "capital": config["capital"]}, headers=_NO_STORE)
 
     @app.post(_PAPER + "/{action}")
     async def paper_command(request: Request, action: str):

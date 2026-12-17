@@ -7,6 +7,7 @@ import { useSnapshot } from "./useSnapshot";
 import { discover, firstPage, type BrowseState } from "./discovery";
 import { DiscoveryFilters, metric, Statistics, type EventLabels } from "./DiscoveryFilters";
 import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
+import type { PredictionPack } from "./PredictionPack";
 import { PredictionReplay } from "./PredictionReplay";
 import { PriceHistory } from "./PriceHistory";
 import { CompareMarkets } from "./CompareMarkets";
@@ -208,6 +209,7 @@ function paperUnavailable(detail: MarketDetail): string | null {
 
 function Contract({ provider, market, navigate, onStarted }: { provider: Provider; market: string; navigate: Navigate; onStarted: () => void }) {
   const [revision, setRevision] = useState(0);
+  const [replayPack, setReplayPack] = useState<PredictionPack>();
   const detail = useSnapshot<MarketDetail>(marketPath(provider, market), revision);
   const book = useSnapshot<Book>(marketPath(provider, market, true), revision);
   const unavailable = "value" in detail ? paperUnavailable(detail.value) : null;
@@ -263,9 +265,9 @@ function Contract({ provider, market, navigate, onStarted }: { provider: Provide
     <CompareMarkets provider={provider} revision={revision} refresh={refresh}
       detail={"value" in detail && detail.value.provider === provider && detail.value.market_id === market ? detail.value : undefined}
       book={"value" in book && book.value.provider === provider && book.value.market_id === market ? book.value : undefined} />
-    <ArmPredictionRun provider={provider} market={market} onStarted={onStarted} refresh={detail.loading ? undefined : refresh}
+    <ArmPredictionRun onReplay={pack => setReplayPack({ ...pack })} provider={provider} market={market} onStarted={onStarted} refresh={detail.loading ? undefined : refresh}
       canArm={"value" in detail && unavailable === null} />
-    <PredictionReplay provider={provider} market_id={market} />
+    <PredictionReplay replayPack={replayPack} provider={provider} market_id={market} />
   </>;
 }
 

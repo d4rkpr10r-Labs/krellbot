@@ -51,6 +51,11 @@ def check_event(pack: object) -> list[dict[str, str]]:
 
     forecast = pack["forecast"]
     risk = pack["risk"]
+    entry = pack.get("entry", {})
+    sizing = risk.get("sizing", {})
+    for key in ("minutes", "lookback"):
+        if key in entry and type(entry[key]) is not int:
+            invalid("entry." + key, "use an integer")
     for field, value in (
         ("id", pack["id"]),
         ("market.market_id", pack["market"]["market_id"]),
@@ -66,6 +71,13 @@ def check_event(pack: object) -> list[dict[str, str]]:
         ("forecast.probability_yes", forecast["probability_yes"]),
         ("minimum_edge", pack["minimum_edge"]),
         *((f"risk.{key}", risk[key]) for key in (*_CAPS, "per_order_contracts")),
+        *(
+            (f"risk.{key}", risk[key])
+            for key in ("category_capital", "daily_loss", "take_profit", "stop_loss")
+            if key in risk
+        ),
+        *((f"risk.sizing.{key}", sizing[key]) for key in ("percent", "fraction") if key in sizing),
+        *((f"entry.{key}", entry[key]) for key in ("max_price", "drop") if key in entry),
     ):
         if not value.isprintable():
             invalid(name, "use an unsigned fixed-point decimal string")
@@ -77,10 +89,21 @@ def check_event(pack: object) -> list[dict[str, str]]:
         elif name == "minimum_edge":
             if amount >= 1:
                 invalid(name, "minimum edge must be less than one")
+        elif name in ("entry.max_price", "entry.drop", "risk.take_profit", "risk.stop_loss"):
+            if not 0 < amount < 1:
+                invalid(name, "use a price strictly between zero and one")
+        elif name == "risk.sizing.percent":
+            if not 0 < amount <= 100:
+                invalid(name, "use a positive percentage up to 100")
+        elif name == "risk.sizing.fraction":
+            if not 0 < amount <= 1:
+                invalid(name, "use a positive Kelly fraction up to one")
         elif not 0 < amount <= 1_000_000:
             invalid(name, "limit must be positive and at most 1,000,000")
         elif name == "risk.per_order_contracts" and amount % Decimal("0.01"):
             invalid(name, "order size must be a multiple of 0.01 contracts")
+    if "take_profit" in risk and "stop_loss" in risk and Decimal(risk["take_profit"]) <= Decimal(risk["stop_loss"]):
+        invalid("risk.take_profit", "take profit must exceed stop loss")
     return errors
 
 
