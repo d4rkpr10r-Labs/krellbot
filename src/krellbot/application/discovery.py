@@ -10,12 +10,19 @@ from krellbot.application import capture, watchlist
 from krellbot.application.markets import PROVIDERS
 from krellbot.application.observation_store import ObservationStore
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
+from krellbot.domain.replay_arithmetic import replay_context
 from krellbot.predictions import replay
 from krellbot.predictions.edge import MAX_AGE_MS
 
 DAY = 86_400_000
 WINDOW = 12
 _MALFORMED = (ValueError, ArithmeticError, RecursionError, TypeError, AttributeError, KeyError, IndexError)
+
+
+def _discovery_context() -> Context:
+    context = replay_context()
+    context.prec = 80
+    return context
 
 
 def _text(value):
@@ -170,7 +177,7 @@ def _archive(home):
 def feed(home, now, *, items=None):
     if items is None:
         items = watchlist.saved_markets(home)["items"]
-    with _archive(home) as db, localcontext(Context(prec=80)):
+    with _archive(home) as db, localcontext(_discovery_context()):
         if db:
             db.execute("BEGIN")
         rows = [_project(db, watchlist._identity(item), now)[0] for item in items]
@@ -187,7 +194,7 @@ def feed(home, now, *, items=None):
 
 def trial(home, now, body):
     key = watchlist._identity(body)
-    with _archive(home) as db, localcontext(Context(prec=80)):
+    with _archive(home) as db, localcontext(_discovery_context()):
         item, tape = _project(db, key, now)
         if tape is None or item["trial"] != body:
             raise ValueError("evidence_changed")
