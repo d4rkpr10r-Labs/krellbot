@@ -169,7 +169,7 @@ In a prediction paper run, open **Replay this pack**. Choose **Watched recording
 
 POST the provider and market_id to `/api/v1/prediction-watchlist/recording` with session CSRF. This local review checks up to 100 recent consecutive observations ending at the latest sequence. It stops at a failed read, missed interval, gap of 30 seconds or more, or changed terms. If the latest attempt failed, select an earlier range. Include both `first_sequence` and `last_sequence` for an exact inclusive range of up to 10,000 observations. A missing row or changed source inside that range prevents export.
 
-Add the returned sequence endpoints and `sha256` to the request to download those exact frames as a v1 recording. Keep the recording digest separately. Two frames are required to replay. Frozen test outcomes stay unavailable. Public observations can carry redistribution restrictions. See [ADR 0910](adr/0910-watch-recording.md).
+Add the returned sequence endpoints and `sha256` to the request to download those exact frames as a v1 recording. Keep the recording digest separately. Two frames are required to replay. While a forecast test is locked, both review and download withhold its contracts, sibling strikes and linked events. This includes earlier links recorded at the split and current links. A digest saved before the lock cannot bypass it. See [ADR 0912](adr/0912-watch-forecast-holdout.md). Public observations can carry redistribution restrictions. See [ADR 0910](adr/0910-watch-recording.md).
 
 ## Compare and export replay evidence
 
@@ -224,6 +224,80 @@ first observation is refused. If it expires during replay, an earlier
 pending decision cannot fill. A repeated, absent or empty later book cannot
 supply fills. Check the decision list for the reason. Local replay under an
 entry freeze remains available in its own temporary ledger.
+
+### Read forecast scores
+
+GET `/api/v1/prediction-forecasts/scores` in the workstation session. Before reveal, only training scores and the size of the test set are available. The Brier score averages squared probability errors. Lower is better. Paired scores compare the same contracts with the recorded YES midpoint. Difference is midpoint error minus forecast error. Unmatched forecasts contribute to the overall forecast score only. No profit or simulated fill enters these statistics.
+
+Ten equal-width calibration bins include probability 1 in the final bin. Spread buckets are at most two cents, over two through five cents, and over five cents for unit contracts. The 95% interval resamples event groups 1,000 times with seed 4703. With fewer than two groups uncertainty is unknown. Always check paired coverage.
+
+### Compare forecast errors in Markets
+
+Open **Forecast evaluation** to see the local declarations. For pending rows, **Check outcome** reads the named public contract. It never accepts a typed result. Check outcomes and midpoint coverage before locking. Enter the cutoff in UTC and the embargo before it in minutes. Choose **Lock forecast split** to preview the two groups. Check paired midpoints, unmatched forecasts, independent paired groups and the number purged. The preview shows counts alone. Each side needs at least one eligible settled forecast.
+
+Choose **Confirm permanent lock** only when you want to freeze this home’s sample. If either group falls below the comparison thresholds, first acknowledge that the affected sample will remain counts only. You can change the dates and preview again before confirming. A change to the evidence or a restart invalidates the preview. Revealing test scores requires its own later confirmation. [ADR 1208](adr/1208-preview-forecast-coverage.md) describes the review protocol.
+
+The UTC cutoff and pre-cutoff embargo freeze one split per local home. Overlapping event families and unresolved rows can reduce the sample. Later observations do not repair a frozen midpoint.
+
+Compare paired forecasts and paired midpoints on the same subset. Brier is the mean squared probability error. Lower is better. The all-forecast value also includes forecasts with missing midpoints. The interval resamples whole event groups. Empty calibration and spread cells are unknown. Keep the test set hidden while fitting. Revealing it is permanent. Simulated returns belong to the separate paper ledger and never enter these calculations.
+
+### When comparison is available
+
+Markets uses the assessment projection at `/api/v1/prediction-forecasts/assessment/scores`. Training and revealed test samples qualify separately. Below 100 scored forecasts, 30 paired event families or 80% midpoint coverage, only counts are available. The panel still shows how many observations are missing.
+
+A lower-error finding requires a revealed test partition, positive improvement and an interval wholly above zero. A crossing or missing interval is inconclusive. This describes the frozen sample only. The authenticated calculation route ending in `/prediction-forecasts/scores` supports manual arithmetic checks and makes no skill claim. Historical samples cannot satisfy the local assessment.
+
+### Check an archived forecast sample
+
+In **Markets → Historical forecast research**, select a **Forecast history JSON** file and choose **Score historical file**. The workstation scores it in memory only after you click. A new selection clears the previous result. **Unverified history** reports excluded rows and a digest of the parsed document. Formatting and whitespace can differ between files with the same digest.
+
+The panel shows counts alone below any of the three comparison thresholds. A larger sample can show Brier scores, calibration and spread tables, but its provenance is unknown. It cannot establish a held-out result or change local evaluation. [ADR 1207](adr/1207-history-workstation.md) describes these checks.
+
+For direct calculation checks, send a local session and CSRF protected JSON POST to `/api/v1/prediction-forecasts/history`. The limit is 2 MiB and 2,000 rows. Here is a complete synthetic example.
+
+```json
+{
+  "format": "forecast-history/v1",
+  "rows": [{
+    "provider": "kalshi", "market_id": "KX-DEMO", "family": "demo",
+    "source": "offline", "input_version": "demo-1", "horizon": "resolution",
+    "as_of_ms": 1000, "declared_ms": 1100, "expires_at_ms": 1500,
+    "probability_yes": "0.8", "close_ms": 2000, "outcome_ms": 3000,
+    "result": "yes", "quote": {"at_ms": 900, "yes_bid": "0.49", "yes_ask": "0.51"}
+  }]
+}
+```
+
+The forecast error is 0.04 and the midpoint error is 0.25. A YES or NO outcome uses lowercase `yes` or `no`. For a closed market awaiting resolution, send `pending` with a null outcome time. Use `void` for a void with a known observation time. A skipped forecast has a null probability and a short `skip_reason` code. These rows count as excluded. A null quote preserves scoring without a midpoint. Related events must share a family code. For each provider and contract, use one record per horizon and consistent outcome evidence.
+
+The response identifies the parsed input by digest. **Unverified history** remains independent of local declarations and frozen scores. It confers no qualification. Importing never submits a trade, executes a strategy or stores the document.
+
+## Estimate a probability from comparable outcomes
+
+Open **Forecast evaluation** in Markets before locking a split. Expand
+**Estimate from past outcomes** and choose the contract's venue and market
+ID. Count only comparable cases resolved before the data time. Exclude the
+target contract. Enter the sample size from 1 to 1,000,000, YES count,
+data time in UTC and a future expiry within 30 days of the data time.
+
+Enter the actual data time to the second. Pairing needs a saved observation at or before that time. The market and book must both be at most 60 seconds old at registration. An older data time still permits a valid forecast, but the midpoint will be unmatched.
+
+Preview the probability. Local Beta-Bernoulli v1 adds one YES and one NO
+to the observed counts. Eight YES results among ten cases produce 9/12,
+or 75%. Events may be related or unlike the target. This model cannot
+verify your inputs or establish an edge. No data is sent to a model service.
+
+Review the market, dates and estimate, then choose **Register forecast**.
+An edit clears the preview. Registration preserves the first declaration
+per market and horizon. It cannot arm a strategy or place an order.
+**Local declarations** shows the source, raw counts as
+`operator-counts-v1/yes/total`, probability and expiry. Counts describe
+operator-supplied evidence. A source label alone cannot attest to its origin.
+
+Expiry prevents a new registration with that estimate. An already declared
+forecast stays in the sample, even if the market settles later or there is
+no trade. Check its outcome using the regular event observation workflow.
+Locked samples, missing evidence and coverage thresholds apply as usual.
 
 ## Compare paper checks with replay
 
@@ -322,9 +396,3 @@ The authenticated, CSRF-protected endpoint is
 `application/octet-stream` without a replay options line. The same frame,
 size, depth, clock, token and duplicate-field checks apply. Preview doesn't
 call a provider, start a simulated ledger or save an import.
-
-### Read forecast scores
-
-GET `/api/v1/prediction-forecasts/scores` in the workstation session. Before reveal, only training scores and the size of the test set are available. The Brier score averages squared probability errors. Lower is better. Paired scores compare the same contracts with the recorded YES midpoint. Difference is midpoint error minus forecast error. Unmatched forecasts contribute to the overall forecast score only. No profit or simulated fill enters these statistics.
-
-Ten equal-width calibration bins include probability 1 in the final bin. Spread buckets are at most two cents, over two through five cents, and over five cents for unit contracts. The 95% interval resamples event groups 1,000 times with seed 4703. With fewer than two groups uncertainty is unknown. Always check paired coverage.

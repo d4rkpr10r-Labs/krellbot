@@ -1,3 +1,5 @@
+import { StudyPanel } from "./StudyPanel";
+import { JointPaper } from "./JointPaper";
 import { useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
@@ -7,6 +9,8 @@ import { useSnapshot } from "./useSnapshot";
 import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
 import { PredictionReplay } from "./PredictionReplay";
 import { KalshiHistory } from "./KalshiHistory";
+import { ForecastPanel } from "./ForecastPanel";
+import { HistoricalForecastPanel } from "./HistoricalForecastPanel";
 import { useWatchlist, WatchAction, Watchlist } from "./Watchlist";
 import type { MarketSearch } from "./client";
 import "./MarketsView.css";
@@ -337,6 +341,8 @@ export function MarketsView() {
     </div>
     <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
     <Watchlist watch={watch} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
+    <ForecastPanel />
+    <HistoricalForecastPanel />
     {location.invalid
       ? <section className="market-panel"><p role="alert">This link has an unknown provider or contract ID.</p>
         <MarketLink to={{ provider: location.provider, market: null }} navigate={navigate}>Browse {PROVIDERS[location.provider]} contracts</MarketLink>
@@ -347,5 +353,7 @@ export function MarketsView() {
           filters={filters[location.provider]}
           onFilter={next => setFilters(current => ({ ...current, [location.provider]: next }))} />}
     {!location.invalid && location.provider === "kalshi" && <KalshiHistory key={location.market ?? ""} market={location.market ?? ""} />}
+    <JointPaper />
+    <StudyPanel />
   </div>;
 }
