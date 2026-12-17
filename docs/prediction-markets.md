@@ -247,6 +247,15 @@ The worker’s `age` section counts watched markets, unknown books and the short
 
 ### Watch-only capture sessions
 
+1. Save contracts with **Watch**. To record spot too, add Coinbase or Kraken pairs in **Record watched pairs**.
+2. Open **Markets → Local book age · Continuous capture**. Choose a transport. REST is the default. **Compare** probes both sources and stores the REST book. **Auto** follows the measured choice below. Streaming follows the workstation’s existing optional Kalshi authentication settings.
+3. Choose whether to include watched spot pairs. Select **Start continuous capture**. Each pass checks at most one due watch per venue. Zero observations can mean no watches are due. Refresh the local readings to check age, fallback counts and missing data. Existing watch activity alerts still apply.
+4. Select **Stop capture** to change settings or finish. Closing the panel, leaving Markets or hiding the tab also stops new requests. Returning never restarts a session. Other tabs must wait until the active pass finishes and the session ends. If a stop request was lost, wait 30 idle seconds before trying again.
+
+The watch session only collects observations. It cannot start or advance a paper run. The separate foreground command above can perform paper checks.
+
+#### Session API
+
 An authenticated POST to `/api/v1/observation-session` with `{"action":"start","mode":"rest","spot":false}` returns a temporary ticket. Choose `rest`, `stream`, `auto` or `compare`. Include spot only when you want to read watched Coinbase and Kraken pairs as well as saved Kalshi and Polymarket contracts. Each subsequent POST with `action` set to `step` and the same `ticket` runs a single bounded pass. Use `stop` to revoke it. The workstation session and CSRF checks apply to every call. Keep the ticket private.
 
 An outstanding read can finish. Closing the tab stops further requests. A lost ticket expires after 30 idle seconds. The session does not advance paper accounts or install a service. The command-line worker has separate permissions to check paper accounts.
