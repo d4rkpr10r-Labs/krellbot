@@ -8,11 +8,18 @@ from krellbot.application.rule_mapping import VENUES, RuleReview
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
 from krellbot.execution.event_contracts import estimate_buy_cost
 from krellbot.predictions.edge import MAX_AGE_MS
+from krellbot.predictions.fees import FeeSchedule
 from krellbot.predictions.replay import _check_tokens, _digest, _frame, _number
 
 
 def _text(value):
     return format(value.normalize(), "f")
+
+
+def _current_fees(frame, at):
+    # A fresh book can outlive the observed waiver or next scheduled change.
+    fees = frame.fees
+    return None if isinstance(fees, FeeSchedule) and not fees.current(at) else fees
 
 
 def _leg(provider, terms, raw, side, at, quantity):
@@ -49,7 +56,8 @@ def _leg(provider, terms, raw, side, at, quantity):
         return unfilled("no_depth")
     if at - min(frame.book["observed_at_ms"], market.observed_at_ms) > MAX_AGE_MS:
         return unfilled("stale")
-    if frame.fees is None:
+    fees = _current_fees(frame, at)
+    if fees is None:
         return unfilled("fees_unknown")
     rule = market.quantity_rule
     if rule.check(quantity) is not None:
@@ -77,7 +85,7 @@ def _leg(provider, terms, raw, side, at, quantity):
         count = rule.floor(min(quantity - filled, size))
         if count <= 0:
             continue
-        cost = estimate_buy_cost(frame.fees, price, count)
+        cost = estimate_buy_cost(fees, price, count)
         levels.append({"price": _text(price), "quantity": _text(count), "debit": _text(cost)})
         filled += count
         debit += cost
