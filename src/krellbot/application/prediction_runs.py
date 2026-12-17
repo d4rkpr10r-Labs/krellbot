@@ -26,6 +26,7 @@ from krellbot.domain.event_prices import EventContractBook
 from krellbot.domain.paper_actions import transition
 from krellbot.execution.event_contracts import OutcomeBooks, PredictionPaperLedger
 from krellbot.pack.event_contract import RUN_FIELDS, pack_from_run
+from krellbot.predictions import tick_observations
 from krellbot.predictions.comparison import observe_book, observe_market
 from krellbot.predictions.edge import MAX_AGE_MS, decide, prepare_arm, require_current_forecast
 from krellbot.predictions.fees import FeeSchedule, FeeUnavailable
@@ -82,8 +83,13 @@ def _read_runs(path, run_id=None):
     return read_sqlite_snapshot(path, select, missing=[])
 
 
-def _book(provider, run, now, trace=None):
-    if run["provider"] == "polymarket" and hasattr(provider, "get_recording_book"):
+def _book(provider, run, now, trace=None, *, holding_at=None):
+    combined = holding_at is not None and hasattr(provider, "get_holding_book")
+    if combined:
+        raw, native_ids = provider.get_holding_book(run["market_id"], holding_at)
+        if raw["observed_at_ms"] != holding_at:
+            raise ValueError("holding_book_timestamp_mismatch")
+    elif run["provider"] == "polymarket" and hasattr(provider, "get_recording_book"):
         raw, native_ids = provider.get_recording_book(run["market_id"])
     else:
         raw, native_ids = provider.get_book(run["market_id"]), None
@@ -102,6 +108,8 @@ def _book(provider, run, now, trace=None):
     yes = native("yes")
     if trace is not None:
         observe_book(trace, raw, native_ids)
+        if combined:
+            trace["books"][-1]["source"] = "market-snapshot-v1"
     return (OutcomeBooks(yes, native("no")) if run["provider"] == "polymarket" else yes), stamp
 
 
@@ -130,7 +138,10 @@ class _RunBusy(ValueError):
 
 
 class PredictionRuns:
-    def __init__(self, home, providers, *, clock_ms=None, wait=time.sleep):
+    def __init__(self, home, providers, *, clock_ms=None, wait=time.sleep, comparison_storage=tick_observations.INLINE):
+        if comparison_storage not in (tick_observations.INLINE, tick_observations.SIDECAR):
+            raise ValueError("invalid_comparison_storage")
+        self.comparison_storage = comparison_storage
         self.home = Path(home)
         self.path = self.home / "ops.sqlite"
         self.wait = wait
@@ -257,7 +268,7 @@ class PredictionRuns:
             "SELECT decision FROM prediction_ticks WHERE run_id=? AND request_id=?", params
         ).fetchone()
         if existing:
-            return {**self._view(run, store), "last_decision": json.loads(existing[0])}
+            return {**self._view(run, store), "last_decision": tick_observations.read(db, *params, existing[0])}
         db.execute("INSERT INTO prediction_ticks VALUES (?,?,NULL)", params)
         trace = {}
         try:
@@ -276,13 +287,17 @@ class PredictionRuns:
         decision["forecast"]["input_version"] = run["pack"]["forecast"]["input_version"]
         decision["pack_revision"] = run["pack_revision"]
         decision["request_id"] = request_id
-        run.update(last_decision=decision, last_check_ms=self.now())
-        if trace:
-            decision["comparison"] = {**trace, "checked_ms": run["last_check_ms"]}
+        checked = self.now()
+        comparison = {**trace, "checked_ms": checked} if trace else None
+        complete = {**decision, "comparison": comparison} if trace else decision
+        run.update(last_decision=complete, last_check_ms=checked)
         with store.transaction() as tx:
-            tx.execute(
-                "UPDATE prediction_ticks SET decision=? WHERE run_id=? AND request_id=?", (_json(decision), *params)
-            )
+            if comparison and self.comparison_storage == tick_observations.SIDECAR:
+                payload = _json(decision)
+                tick_observations.attach(tx, *params, payload, _json(comparison))
+            else:
+                payload = _json(complete)
+            tx.execute("UPDATE prediction_ticks SET decision=? WHERE run_id=? AND request_id=?", (payload, *params))
             self._save(tx, run)
         live_gate.check_paper_loss(self.home)
         return self._view(run, store)
@@ -305,7 +320,7 @@ class PredictionRuns:
             status = position["status"]
             if status == "open":
                 try:
-                    current, stamp = _book(client, run, self.now, trace)
+                    current, stamp = _book(client, run, self.now, trace, holding_at=market.observed_at_ms)
                 except (PredictionReadError, ValueError, KeyError, ArithmeticError, TypeError):
                     # Missing depth is a valuation gap. The position is still open.
                     _store_bid(self.home, run, position["leg"], None, self.now())

@@ -8,6 +8,7 @@ import re
 import sqlite3
 from itertools import zip_longest
 
+from krellbot.predictions import tick_observations
 from krellbot.storage.read_only import read_sqlite_snapshot
 
 _DIMENSIONS = ("data", "timing", "gate", "fill", "cost", "settlement")
@@ -136,9 +137,9 @@ def _dimensions(decision):
     }
 
 
-def _paper(raw):
+def _paper(db, run_id, rid, raw):
     try:
-        decision = json.loads(raw)
+        decision = tick_observations.read(db, run_id, rid, raw)
         if _summary(decision) is None:
             return None
         _dimensions(decision)
@@ -155,7 +156,7 @@ def _read(home, run_id, limit):
         rows = db.execute(
             "SELECT request_id,decision FROM prediction_ticks WHERE run_id=? ORDER BY rowid LIMIT ?", (run_id, limit)
         )
-        return [(_paper(raw), rid) for rid, raw in rows], count
+        return [(_paper(db, run_id, rid, raw), rid) for rid, raw in rows], count
 
     try:
         return read_sqlite_snapshot(home / "ops.sqlite", select, missing=([], 0))
