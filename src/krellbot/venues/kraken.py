@@ -553,11 +553,14 @@ class KrakenVenue:
         """Rest a sell stop-loss for ``qty`` triggered at ``stop``, under ``cl_ord_id=coid``.
 
         See ``build_stop_form`` for the request. An order Kraken already lists
-        under the coid's ``cl_ord_id`` is returned and nothing is sent. Its
-        fills name the coid through ``_link_fills`` (the order carries
-        ``cl_ord_id``), and ``stop_outcome`` finds it again. Only ``ordermin``
-        is checked here: whether the stop's cost is acceptable is Kraken's to
-        say. The send goes through ``_place``, so a documented refusal raises
+        under the coid's ``cl_ord_id`` is returned and nothing is sent, even
+        one whose row ``_open_order`` cannot read (no readable ``vol``, or a
+        trigger price that is not a finite number): that one is returned with
+        a ``qty`` of 0 and no ``stop_price``. Its fills name the coid through
+        ``_link_fills`` (the order carries ``cl_ord_id``), and
+        ``stop_outcome`` finds it again. Only ``ordermin`` is checked here:
+        whether the stop's cost is acceptable is Kraken's to say. The send
+        goes through ``_place``, so a documented refusal raises
         ``VenueRejectedError`` and any other error ``RuntimeError``.
         """
         release_policy.ensure_live_orders_allowed()
@@ -566,7 +569,14 @@ class KrakenVenue:
         found = self._lookup_client_order(coid)
         if found is not None:
             _bucket, order_id, raw = found
-            order = _open_order(order_id, raw)
+            try:
+                order = _open_order(order_id, raw)
+            except RuntimeError:
+                # Its trigger price is not a finite number. It is still the
+                # coid's order: refusing would read as a stop that could not
+                # rest, and the tick then sells what the arm owns while this
+                # order may still rest.
+                order = None
             return OrderRef(
                 id=order_id,
                 coid=coid,
@@ -708,7 +718,8 @@ class KrakenVenue:
 
         An incomplete read is never an empty book. A reply without an
         ``open`` object, a row that is not an object, a row without a
-        readable ``vol`` or ``descr.pair``, and a stop on ``pair`` without a
+        readable ``vol`` or ``descr.pair``, a row whose trigger price is not a
+        finite number (``_trigger_price``), and a stop on ``pair`` without a
         readable trigger price could each hide the arm's stop, so each raises
         ``RuntimeError``. So does an order on ``pair`` that belongs to
         ``own`` but shows neither a readable ``descr.ordertype`` nor a
@@ -1330,8 +1341,9 @@ def _parse_open_orders(payload: Any) -> list[OpenOrder]:
     """Each OpenOrders row as an ``OpenOrder``, or ``RuntimeError`` when the reply is not a readable list.
 
     A reply without an ``open`` object is an unreadable snapshot, never an
-    empty book, and so is a row that is not an object or has no finite
-    ``vol``: leaving it out could hide the arm's own stop.
+    empty book, and so is a row that is not an object, has no finite
+    ``vol`` or gives a trigger price that is not a finite number
+    (``_trigger_price``): leaving it out could hide the arm's own stop.
     """
     book = _result(payload).get("open")
     if not isinstance(book, dict):
@@ -1346,6 +1358,12 @@ def _parse_open_orders(payload: Any) -> list[OpenOrder]:
 
 
 def _open_order(order_id: str, raw: Any) -> OpenOrder | None:
+    """``raw``, an order row Get Open Orders or Get Closed Orders lists, as an ``OpenOrder``.
+
+    None when the row is not an object or has no readable ``vol``. A row
+    whose trigger price is not a finite number raises ``RuntimeError``
+    (``_trigger_price``).
+    """
     if not isinstance(raw, dict):
         return None
     descr_raw = raw.get("descr")
@@ -1353,12 +1371,7 @@ def _open_order(order_id: str, raw: Any) -> OpenOrder | None:
     qty = _optional_decimal(raw.get("vol"))
     if qty is None:
         return None
-    ordertype = str(descr.get("ordertype", ""))
-    stop = _optional_decimal(raw.get("stopprice"))
-    if "stop" not in ordertype and (stop is None or stop <= 0):
-        stop = None
-    elif stop is None or stop <= 0:
-        stop = _optional_decimal(descr.get("price"))
+    stop = _trigger_price(raw, descr)
     return OpenOrder(
         id=order_id,
         coid=str(raw.get("cl_ord_id") or ""),
@@ -1368,6 +1381,29 @@ def _open_order(order_id: str, raw: Any) -> OpenOrder | None:
         stop_price=stop,
         filled_qty=_executed_volume(raw),
     )
+
+
+def _trigger_price(raw: dict, descr: dict) -> Decimal | None:
+    """The order's trigger price, or None when it has none; ``RuntimeError`` when it is not a finite number.
+
+    ``stopprice`` is the trigger. Absent, or not above zero, it says the
+    order has none of its own: a stop order then gives its trigger as
+    ``descr.price``, and any other order has none. A ``stopprice``, or a
+    ``descr.price`` read in its place, that is not a finite number is
+    refused before it is compared: kept, it is no price a stop triggers at,
+    and read as no trigger, it could hide a stop.
+    """
+    stop = _optional_decimal(raw.get("stopprice"))
+    if stop is not None and not stop.is_finite():
+        raise RuntimeError("kraken listed an open order it cannot read")
+    if stop is not None and stop > 0:
+        return stop
+    if "stop" not in str(descr.get("ordertype", "")):
+        return None
+    price = _optional_decimal(descr.get("price"))
+    if price is not None and not price.is_finite():
+        raise RuntimeError("kraken listed an open order it cannot read")
+    return price
 
 
 def _executed_volume(raw: dict) -> Decimal | None:
@@ -1387,7 +1423,9 @@ def _match_userref(payload: Any, bucket: str, coid: str, userref: int, *, own_on
     (an order created by another one, such as an entry's conditional close).
     Without it (the resend guard), a row ``_open_order`` cannot read is
     skipped and the scan goes on, so a readable listed order still blocks a
-    second send.
+    second send. A row whose trigger price is not a finite number is never
+    skipped: ``_open_order`` raises ``RuntimeError`` on it, so nothing is
+    sent, since passed over it could be the coid's own order.
     """
     book = _result(payload).get(bucket)
     if not isinstance(book, dict):

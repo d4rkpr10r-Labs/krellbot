@@ -74,7 +74,7 @@ from krellbot.storage.database import OperationalStore
 from krellbot.venues.base import Balance, Fill, OpenOrder, Truth
 from krellbot.venues.coinbase import BASE_URL as COINBASE_URL
 from krellbot.venues.coinbase import CoinbaseVenue
-from krellbot.venues.kraken import KrakenVenue
+from krellbot.venues.kraken import KrakenVenue, coid_userref
 
 PACK = "partial-snapshot"
 VERSION = "1.0.0"
@@ -1431,4 +1431,275 @@ def test_a_kraken_close_refuses_on_a_partial_stop_read_when_the_snapshot_did_not
     assert (book.cancels(), book.orders_added()) == ([], []), "nothing is cancelled or sold"
     assert K_ARM_STOP in book.open_rows, "the arm's stop still protects what the arm owns"
     assert book.stop_reads == 1, "the close read the arm's stops once"
+    assert (_owned(live_home, book), book.balances[K_BASE]) == (QTY, "105.00000000")
+
+
+# ---- Kraken: a trigger price that is not a finite number ---------------------------------
+
+# An order row's trigger price is its ``stopprice``; when that is absent or not above zero, a
+# stop order gives it as ``descr.price`` and any other order has none. A ``stopprice``, or a
+# ``descr.price`` read in its place, that is not a finite number makes the row one Kraken's
+# adapter cannot read, wherever it reads an order row: the snapshot, the read of the arm's
+# stops and the resend guard refuse it, and a stop send that finds its coid's order returns
+# it and sends nothing.
+K_PERSON = "OPERSN-AAAAA-BBBBBB"  # an order the person placed on the pair
+K_SENT = "OSENT1-AAAAA-BBBBBB"  # an order an earlier run sent under the coid
+NOT_FINITE = ("NaN", "sNaN", "Infinity", "-Infinity")
+DESCR_PRICE = {"stop-loss": "6.0000", "limit": "14.0000"}  # a stop's trigger, a limit's price
+
+
+def _kraken_order(ordertype: str, stopprice: str | None, price: str, **fields: object) -> dict:
+    """A resting sell on the pair as Get Open Orders documents it, with ``stopprice`` and ``descr.price`` as given.
+
+    ``stopprice=None`` leaves the field out. ``fields`` go to ``order_info``.
+    """
+    row = order_info(
+        vol="2.00000000", vol_exec="0.00000000", status="open", pair=K_PAIR, side="sell", ordertype=ordertype, **fields
+    )
+    row["descr"]["price"] = price
+    if stopprice is None:
+        del row["stopprice"]
+    else:
+        row["stopprice"] = stopprice
+    return row
+
+
+def _beside_the_book(row: dict) -> dict:
+    """Get Open Orders listing the arm's stop and the person's stop, and ``row`` for another order of the person's."""
+    reply = _kraken_open(_kraken_stop("5.00000000", "6.0000", refid=K_ENTRY_TXID))
+    reply["result"]["open"][K_PERSON] = row
+    return reply
+
+
+UNREADABLE_TRIGGERS = pytest.mark.parametrize(
+    ("ordertype", "stopprice", "price"),
+    [
+        *(
+            pytest.param(ordertype, value, DESCR_PRICE[ordertype], id=f"{ordertype}-stopprice_{value}")
+            for ordertype in ("stop-loss", "limit")
+            for value in NOT_FINITE
+        ),
+        *(
+            pytest.param("stop-loss", "0.00000000", value, id=f"stop-loss-stopprice_0-price_{value}")
+            for value in ("NaN", "Infinity")
+        ),
+    ],
+)
+
+
+@UNREADABLE_TRIGGERS
+def test_a_kraken_snapshot_refuses_an_order_whose_trigger_price_is_not_a_finite_number(
+    home, ordertype, stopprice, price
+):
+    """The row is neither kept with that trigger nor read as an order without one: the snapshot refuses it."""
+    account = _KrakenAccount()
+    account.swap("open_orders", _beside_the_book(_kraken_order(ordertype, stopprice, price)))
+
+    with pytest.raises(RuntimeError, match=re.escape(K_ORDER_ROW)):
+        account.adapter(home).snapshot()
+
+
+@UNREADABLE_TRIGGERS
+def test_a_kraken_tick_on_an_order_whose_trigger_price_is_not_a_finite_number_holds_and_sends_nothing(
+    live_home, ordertype, stopprice, price
+):
+    account = _KrakenAccount()
+    _arm_live(live_home, account)
+    adapter = account.adapter(live_home)
+    account.swap("open_orders", _beside_the_book(_kraken_order(ordertype, stopprice, price)))
+    files, records = _files(live_home), _records(live_home)
+
+    with pytest.raises(RuntimeError, match=re.escape(K_ORDER_ROW)):
+        run.tick(
+            venue="kraken",
+            venue_obj=adapter,
+            reader=lambda _venue, _pair: _bars(HOLD),
+            home=live_home,
+            clock=lambda: NOW + 60,
+        )
+
+    assert account.requests() == K_READS, "the snapshot's reads, and nothing sent"
+    assert (_records(live_home), _files(live_home), _ledger(live_home)) == (records, files, [])
+    assert _lock_is_free(live_home, "kraken")
+
+
+@UNREADABLE_TRIGGERS
+def test_a_kraken_close_on_an_order_whose_trigger_price_is_not_a_finite_number_answers_venue_unavailable(
+    live_home, ordertype, stopprice, price
+):
+    """Close's first read refuses the row, so Close answers as for a read that failed: nothing is cancelled or sold."""
+    account = _KrakenAccount()
+    _arm_live(live_home, account)
+    adapter = account.adapter(live_home)
+    account.swap("open_orders", _beside_the_book(_kraken_order(ordertype, stopprice, price)))
+    files, records = _files(live_home), _records(live_home)
+
+    result = _close(live_home, account, adapter)
+
+    assert (result.code, result.ok, result.effect) == ("venue_unavailable", False, "refused")
+    assert account.requests() == K_READS, "the snapshot's reads, and nothing cancelled or sold"
+    assert (_records(live_home), _files(live_home), _ledger(live_home)) == (records, files, [])
+    assert _owned(live_home, account) == QTY
+    assert _lock_is_free(live_home, "kraken")
+
+
+@pytest.mark.parametrize(
+    ("ordertype", "stopprice", "price", "trigger"),
+    [
+        pytest.param("stop-loss", "5.5000", "6.0000", Decimal("5.5000"), id="stop-loss-stopprice_above_0"),
+        pytest.param("stop-loss", "0.00000000", "6.0000", Decimal("6.0000"), id="stop-loss-stopprice_0-reads_price"),
+        pytest.param("stop-loss", None, "6.0000", Decimal("6.0000"), id="stop-loss-no_stopprice-reads_price"),
+        pytest.param("limit", "0.00000000", "14.0000", None, id="limit-stopprice_0-no_trigger"),
+        pytest.param("limit", None, "14.0000", None, id="limit-no_stopprice-no_trigger"),
+    ],
+)
+def test_a_kraken_snapshot_reads_a_finite_trigger_price_and_a_stopprice_of_zero_or_none_as_before(
+    home, ordertype, stopprice, price, trigger
+):
+    """A ``stopprice`` above zero is the trigger, and one of zero or none says the order has none of its own.
+
+    A stop then reads ``descr.price``, and any other order has no trigger price.
+    """
+    account = _KrakenAccount()
+    account.swap("open_orders", _beside_the_book(_kraken_order(ordertype, stopprice, price)))
+
+    truth = account.adapter(home).snapshot()
+
+    person = OpenOrder(
+        id=K_PERSON,
+        coid="",
+        pair=K_PAIR,
+        side="sell",
+        qty=Decimal("2.00000000"),
+        stop_price=trigger,
+        filled_qty=Decimal("0.00000000"),
+    )
+    healthy = _healthy("kraken")
+    assert _as_read("kraken", truth) == _as_read("kraken", replace(healthy, open_orders=[*healthy.open_orders, person]))
+
+
+K_OWN_STOP_READS = {
+    "own_stops": lambda venue: venue.own_stops(K_PAIR, {K_ENTRY}),
+    "cancel_stops": lambda venue: venue.cancel_stops(K_PAIR, own={K_ENTRY}),
+    "raise_linked_stop": lambda venue: venue.raise_linked_stop(K_PAIR, Decimal(9), order_coids={K_ENTRY}),
+}
+
+
+@UNREADABLE_TRIGGERS
+@pytest.mark.parametrize("read", sorted(K_OWN_STOP_READS))
+@pytest.mark.usefixtures("live_capable_release")
+def test_the_kraken_read_of_the_arms_stops_refuses_an_order_whose_trigger_price_is_not_a_finite_number(
+    home, read, ordertype, stopprice, price
+):
+    """An exit's or a close's cancel, and a raise, refuse the row as the snapshot does, before anything is sent."""
+    account = _KrakenAccount()
+    account.swap("open_orders", _beside_the_book(_kraken_order(ordertype, stopprice, price)))
+
+    with pytest.raises(RuntimeError, match=re.escape(K_ORDER_ROW)):
+        K_OWN_STOP_READS[read](account.adapter(home))
+
+    assert not {"CancelOrder", "AddOrder", "AmendOrder"} & set(account.requests()), "nothing sent"
+
+
+K_SENDS = {
+    "entry": lambda venue, coid: venue.place_entry_with_stop(coid, Decimal(1), Decimal(6), pair=K_PAIR),
+    "exit": lambda venue, coid: venue.place_exit(coid, Decimal(1), pair=K_PAIR),
+}
+
+
+@UNREADABLE_TRIGGERS
+@pytest.mark.parametrize("send", sorted(K_SENDS))
+@pytest.mark.usefixtures("live_capable_release")
+def test_a_kraken_send_refuses_and_sends_nothing_when_its_coid_lists_an_order_it_cannot_read_the_trigger_of(
+    home, send, ordertype, stopprice, price
+):
+    """The resend guard reads the orders Kraken lists under the coid's ``userref``, and refuses such a row.
+
+    Passed over, the coid's own order would read as never sent, and the coid would go out a second time.
+    """
+    coid = _coid("kraken", K_PAIR, send, 5 * H)
+    row = _kraken_order(ordertype, stopprice, price, cl_ord_id=coid, userref=coid_userref(coid))
+    account = _KrakenAccount()
+    account.swap("open_orders", {"error": [], "result": {"open": {K_SENT: row}}})
+
+    with pytest.raises(RuntimeError, match=re.escape(K_ORDER_ROW)):
+        K_SENDS[send](account.adapter(home), coid)
+
+    assert "AddOrder" not in account.requests(), "the coid is never sent again"
+
+
+@UNREADABLE_TRIGGERS
+@pytest.mark.usefixtures("live_capable_release")
+def test_a_kraken_stop_send_returns_its_coids_order_it_cannot_read_the_trigger_of_and_sends_nothing(
+    home, ordertype, stopprice, price
+):
+    """``place_stop`` returns the order Kraken lists under the coid's ``cl_ord_id``, as it returns any it cannot read.
+
+    It sends nothing, and returns the order without a trigger price. Refusing would tell the tick's
+    repair that no stop could rest, and the repair answers that by selling at market while this
+    order may still rest (the next test).
+    """
+    coid = _coid("kraken", K_PAIR, "stop", 5 * H)
+    account = _KrakenAccount()
+    account.swap(
+        "open_orders",
+        {"error": [], "result": {"open": {K_SENT: _kraken_order(ordertype, stopprice, price, cl_ord_id=coid)}}},
+    )
+
+    ref = account.adapter(home).place_stop(coid, Decimal(5), Decimal(6), pair=K_PAIR)
+
+    assert (ref.id, ref.coid, ref.stop_price) == (K_SENT, coid, None)
+    assert "AddOrder" not in account.requests(), "the coid is never sent again"
+
+
+class _KrakenStopSent(_KrakenBook):
+    """A Kraken account on which the tick's stop repair finds its stop's coid already listed.
+
+    Every Get Open Orders without a filter, the snapshot's among them, reads an empty book, so no
+    stop rests and the tick repairs one. Filtered by ``cl_ord_id`` it lists ``row`` under that
+    stop's coid, as when an earlier run sent it and the record of that send is gone.
+    """
+
+    def __init__(self, row: dict) -> None:
+        super().__init__({"error": [], "result": {"open": {}}})
+        self.open_rows = {K_SENT: row}
+
+    def _open_orders_reply(self, form: dict[str, str], *, snapshot: bool) -> object:
+        del snapshot  # the snapshot reads the empty book, as every unfiltered read does
+        if "cl_ord_id" in form or "userref" in form:
+            return {"error": [], "result": {"open": self._filtered(self.open_rows, form)}}
+        return {"error": [], "result": {"open": {}}}
+
+    def lookups(self) -> list[str]:
+        """The ``cl_ord_id`` of each Get Open Orders read filtered by one."""
+        return [
+            call.form["cl_ord_id"]
+            for call in self.calls
+            if call.url.endswith("/OpenOrders") and "cl_ord_id" in call.form
+        ]
+
+
+@UNREADABLE_TRIGGERS
+def test_a_kraken_stop_repair_that_finds_its_stop_with_a_trigger_it_cannot_read_sells_nothing(
+    live_home, ordertype, stopprice, price
+):
+    """The repair's ``place_stop`` returns the order it finds, so the repair never falls back to its exit.
+
+    That exit sells what the arm owns at market, while the order found under the stop's coid may
+    still rest and sell the same units again.
+    """
+    stop_coid = _coid("kraken", K_PAIR, "stop", 3 * H)
+    book = _KrakenStopSent(_kraken_order(ordertype, stopprice, price, cl_ord_id=stop_coid))
+    _arm_live(live_home, book)
+
+    run.tick(
+        venue="kraken",
+        venue_obj=book.adapter(live_home),
+        reader=lambda _venue, _pair: _bars(HOLD),
+        home=live_home,
+        clock=lambda: NOW + 60,
+    )
+
+    assert book.lookups() == [stop_coid], "the repair looked its stop's coid up once"
+    assert (book.cancels(), book.orders_added()) == ([], []), "nothing is cancelled, sold or sent again"
     assert (_owned(live_home, book), book.balances[K_BASE]) == (QTY, "105.00000000")
