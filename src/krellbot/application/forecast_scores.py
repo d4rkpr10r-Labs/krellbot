@@ -6,7 +6,7 @@ import json
 import math
 import random
 from collections import defaultdict
-from contextlib import closing
+from contextlib import closing, nullcontext
 from decimal import Context, Decimal, localcontext
 
 from krellbot.application.forecast_split import _identity, _read, past_inputs
@@ -23,19 +23,18 @@ def _text(value):
 
 def baseline(store, row):
     """The last recorded observation before the decision, with no fallback through a gap."""
-    with localcontext(Context(prec=48)):
-        return _baseline(store, row)
+    with closing(store._connect(read_only=True)) as db, localcontext(Context(prec=48)):
+        return _baseline(db, row)
 
 
-def _baseline(store, row):
+def _baseline(db, row):
     provider, market, _ = _identity(row)
     through = min(row["as_of_ms"], row["declared_ms"] - 1, row["close_ms"] - 1)
-    with closing(store._connect(read_only=True)) as db:
-        found = db.execute(
-            """SELECT observed_ms,sample,gap FROM observation_v1 WHERE provider=? AND market_id=? AND observed_ms<=?
-               ORDER BY observed_ms DESC LIMIT 1""",
-            (provider, market, through),
-        ).fetchone()
+    found = db.execute(
+        """SELECT observed_ms,sample,gap FROM observation_v1 WHERE provider=? AND market_id=? AND observed_ms<=?
+           ORDER BY observed_ms DESC LIMIT 1""",
+        (provider, market, through),
+    ).fetchone()
     if not found or not found[1] or found[2] is not None:
         return None
     try:
@@ -70,9 +69,12 @@ def _baseline(store, row):
 
 def bind_benchmarks(home, split):
     archive = ObservationStore(home, read_only=True) if ObservationStore.exists(home) else None
-    for key in ("train", "test"):
-        for row in split[key]:
-            row["baseline"] = baseline(archive, row) if archive else None
+    # Reuse the handle, not the result. Each decision still has its own cutoff.
+    reader = closing(archive._connect(read_only=True)) if archive else nullcontext()
+    with reader as db, localcontext(Context(prec=48)):
+        for key in ("train", "test"):
+            for row in split[key]:
+                row["baseline"] = _baseline(db, row) if db is not None else None
 
 
 def _mean(values):
