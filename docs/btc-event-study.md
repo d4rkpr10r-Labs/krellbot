@@ -44,6 +44,13 @@ it cannot supply the baseline or a fill. A result visible by the decision
 or a reopening after finalization invalidates the case. See
 [ADR 0820](adr/0820-study-eligibility.md).
 
+Keep the original recording format and source, including when depth is
+missing. A study can skip every simulated order and still score a forecast,
+so it checks every frame before scoring. Repeated final observations must
+agree on both the result and its payout. A conflicting payout invalidates
+the study even when the YES or NO label stays the same. Review the original
+venue observations before trying again. See [ADR 0823](adr/0823-frozen-study-source.md).
+
 Each decision has three alternatives.
 
 | Alternative | YES probability |

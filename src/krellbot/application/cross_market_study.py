@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import itertools
 from decimal import Decimal, localcontext
 
 from krellbot.application import btc_events
@@ -11,15 +10,13 @@ from krellbot.application.forecast_holdout import require_available, withheld_ev
 from krellbot.application.forecast_scores import frame_baseline, score
 from krellbot.data.candles import TF_MS
 from krellbot.domain.event_contract import (
-    PRODUCTION,
     SETTLEMENT_BOUNDS_DEFAULT,
-    EventContractId,
     SettlementPayout,
     settlement_payout,
 )
 from krellbot.domain.replay_arithmetic import replay_context
 from krellbot.pack.event_contract import check_event
-from krellbot.predictions.replay import _check_tokens, _frame
+from krellbot.predictions.replay import _validated_recording
 from krellbot.research import experiment_manifest as manifest
 from krellbot.research.holdout_locks import HoldoutLockKey, check_holdout_lock
 
@@ -29,17 +26,11 @@ _MODES = ("market", "spot", "removed")
 
 def _window(tape, anchor):
     """Use the bound pre-decision book, first later observation and any eventual final label."""
-    provider, market = anchor["provider"], anchor["market_id"]
-    instrument = EventContractId(provider, PRODUCTION, market)
-    rows = tape["observations"]
-    if any(a["captured_at_ms"] >= b["captured_at_ms"] for a, b in itertools.pairwise(rows)):
-        raise ValueError("Observations must be strictly ordered.")
-    if provider == "polymarket":
-        _check_tokens(rows, market)
+    # All alternatives can skip. Validate the source and complete identity independently of execution.
+    _, frames, _, _, _, _ = _validated_recording(tape, None, minimum=1)
     initial = later = final = target = resolution = None
     invalid_clock = False
-    for raw in rows:
-        frame = _frame(raw, instrument)
+    for raw, frame in zip(tape["observations"], frames, strict=True):
         event = frame.market
         if manifest.digest(raw) == anchor["frame_sha256"]:
             initial = raw
@@ -78,6 +69,7 @@ def _window(tape, anchor):
                 target = "1" if event.result == "yes" else "0"
             else:
                 target = None
+            # An identical label can carry contradictory per-contract economics.
             if resolution is not None and resolution != (event.result, payout):
                 raise ValueError("Conflicting final observations.")
             resolution = event.result, payout
