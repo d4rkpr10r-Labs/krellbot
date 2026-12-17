@@ -28,7 +28,7 @@ In **Strategies → Technical JSON**, start with a v1 document, change
 }
 ```
 
-This example specifies 12.50 quote units every six bars up to 100 total.
+This example splits 12.50 quote units across successive six-bar slots up to 100 total.
 The entry rule gates the installment. The plan allocates 60% to an immediate
 market order and 40% to a limit order expiring after four bars. Its targets
 sell 30% at a 5% gain and 70% at a 10% gain. The trailing stop distance is
@@ -36,19 +36,34 @@ sell 30% at a 5% gain and 70% at a 10% gain. The trailing stop distance is
 
 - `entries` is required. Each list contains 1–50 rows whose integer
   `weight_bps` total exactly 10,000. Rows keep their order.
+- For [isolated short or perpetual replay](margin-replay.md), choose
+  `execution.margin` with a single IOC market order. Recorded contract
+  economics, mark candles and carrying rates are required.
+- For [basket replay](basket-replay.md), add `execution.basket` to a
+  rebalance pack and choose the market that drives its signals.
+- For [grid replay](grid-replay.md), pair two or more GTC limit entries with
+  `grid.sell_limits` and choose `grid_cross` or `depth_constrained`. A grid
+  cannot combine with a schedule or independent profit and trailing rules.
 - Only limit orders specify a `limit_price`. Both order types can use
   immediate-or-cancel (`ioc`) or fill-or-kill (`fok`). Limit orders also
   accept good-till-cancelled (`gtc`) and good-till-date (`gtd`). Only
   `gtd` requires and permits `timeout_bars`.
+- For [scheduled limits and time exits](trading-modes.md#limits-and-time-exits),
+  choose `"limit_model": "close_confirmed_v1"` for a plan containing a limit
+  order. Optional `time_exit_bars` takes an integer from 1 to 1,000,000
+  counted from the first buy.
 - Optional take-profit gains must be strictly increasing from 1 to 1,000,000
   basis points. The optional trailing distance is 1–9,999 basis points.
 - A schedule is optional. Bar counts are integers from 1 to 1,000,000.
   Prices and amounts are positive fixed-point strings with at most 12 digits
   on each side of the decimal point. One installment must fit within the cap.
 
-**Validate** checks both the signal and order instructions. The current
-single-order simulator refuses execution plans. Saving or importing a bundle
-creates drafts only. A changed instruction changes the pack digest and
+**Validate** checks the signals and order instructions. The paper engine
+accepts [recurring market buys](trading-modes.md#recurring-paper-buys-in-11),
+including [weighted entries, profit sales and trailing protection](trading-modes.md#weighted-entries-and-profit-sales).
+For a scheduled limit, explicitly choose the limit model. The illustration
+above omits that choice and stays inspection-only. The v1 backtester refuses execution plans.
+Saving or importing a bundle creates drafts only. A changed instruction changes the pack digest and
 invalidates the previous evidence binding. The original v1 document and its
 digest stay unchanged. See the [execution schema](../src/krellbot/pack/schema-execution-v1.1.json).
 
@@ -506,6 +521,16 @@ when expanded. Its drafts retain the default pack format.
 Save and validate before selecting the revision in Run. Check the
 quote currency, budget and fee assumption before starting. Expand a
 fill in Paper runs to see its native fee amount and coin.
+
+### Public market orders and recurring plans
+
+The extra Hyperliquid and HollaEx contracts accept single-entry v1
+strategies. They use exact venue increments and fee assets. A recurring
+1.1 plan on either stays a draft. The paper wallet also rejects a direct
+installment buy or scaled sale on these two markets before changing any
+cash, protected quantity or recorded fills. A v1 entry still keeps its
+protective stop. The original markets retain recurring buys, scaled sales
+and timed exits where supported.
 
 In Guided Run, the additional Coinbase pairs keep the optional manual price
 history load alongside scheduled prices. Changing markets stops following
