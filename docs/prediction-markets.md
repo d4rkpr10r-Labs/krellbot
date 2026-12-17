@@ -209,6 +209,14 @@ Select a candidate, compare the verbatim rules, sources and cutoffs and inspect 
 
 Select the Kalshi side and enter the number of contracts per leg. **Simulate pair** computes independent recorded fills. The synthetic five-contract example has three matched and two unmatched on Polymarket. Changing size or direction clears the previous result. The study does not fund either side or imply that two prices were executable together.
 
+**No opposing asks** means neither direction has two usable prices. The
+shortlist keeps a local review of the rules separate from the missing
+quote pair. A reviewed simulation can still show one-sided exposure.
+Kalshi requires USD and Polymarket requires pUSD. A recording with a
+different or absent currency cannot supply a quote or fill for that leg.
+Both unmatched amounts must agree with the recorded fills before the
+workstation displays the result.
+
 Kalshi fee terms must cover the comparison time as well as the capture.
 A waiver can expire or a known fee change can take effect while a book
 is still fresh. At that instant the ask may remain visible, but the fee

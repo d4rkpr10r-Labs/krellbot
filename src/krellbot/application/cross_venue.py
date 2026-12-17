@@ -6,7 +6,7 @@ import re
 from decimal import Context, Decimal, localcontext
 
 from krellbot.application.markets import _MARKET_IDS
-from krellbot.application.paired_simulation import _current_fees, _text
+from krellbot.application.paired_simulation import CURRENCIES, _current_fees, _text
 from krellbot.application.rule_mapping import FIELDS, VENUES, RuleReview, _known
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
 from krellbot.execution.event_contracts import estimate_buy_cost
@@ -72,7 +72,7 @@ def _quote(frame, provider, side, at):
         "size": _text(size),
         "fee": None if cost is None else _text(cost - size * ask),
         "cost": None if cost is None else _text(cost),
-        "currency": "USD" if provider == "kalshi" else "pUSD",
+        "currency": frame.market.payoff.currency,
     }
 
 
@@ -97,6 +97,7 @@ def _quotes(provider, terms, raw, at):
         or market.settled_ts_ms is not None
         or not trading_eligibility(market, now_ms=at).eligible
         or market.payoff.notional != 1
+        or market.payoff.currency != CURRENCIES[provider]
         or at - min(market.observed_at_ms, frame.book["observed_at_ms"]) > MAX_AGE_MS
     ):
         return None
@@ -163,6 +164,9 @@ def scan(home, *, kalshi, polymarket, at_ms, exclude):
                 if all(_known("orientation", r["orientation"]) for r in (x, y)):
                     orientation = "same" if x["orientation"] == y["orientation"] else "inverted"
                 current = k_quotes is not None and p_quotes is not None
+                opposing = current and any(
+                    k_quotes[k] is not None and p_quotes[p] is not None for k, p in (("yes", "no"), ("no", "yes"))
+                )
                 output.append(
                     {
                         "kalshi": a,
@@ -172,7 +176,8 @@ def scan(home, *, kalshi, polymarket, at_ms, exclude):
                         "review": item["decision"],
                         "review_sha256": item["sha256"],
                         "blocked": item["blocked"] + ([] if current else ["unverified_frame"]),
-                        "equivalent": item["equivalent"] and current,
+                        "equivalent": item["equivalent"] and opposing,
+                        "opposing_asks": opposing,
                         "quotes": {"kalshi": k_quotes, "polymarket": p_quotes},
                         "basis": "quote_only",
                     }
