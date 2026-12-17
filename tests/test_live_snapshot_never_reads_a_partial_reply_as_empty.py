@@ -32,6 +32,13 @@ and a healthy reply reads exactly as before, with one request per list (per
 page, for List Orders). The read of the arm's own stops refuses a repeated
 ``cursor`` at the page that repeats it, as the snapshot does.
 
+On Kraken, the read of the arm's own stops that an exit's or a close's cancel
+starts with refuses a partial Get Open Orders reply on its own. It does so
+even when the snapshot did not show the arm's stop, where nothing else would
+hold the exit or the close: the exit holds and the close answers
+``stop_cancel_failed``, with nothing cancelled or sold and the stop still
+resting.
+
 The adapters run over fake transports that answer as the venues document:
 nothing reaches the network, the keys are fakes, the keyring is the fake one
 and ``KRELLBOT_HOME`` is a temporary directory. The release gate is patched
@@ -1245,3 +1252,183 @@ def test_a_close_beside_the_persons_buy_it_cannot_size_on_the_arms_product_cance
     assert [request for request in reads if not request.startswith("GET ")] == [], "nothing cancelled or sold"
     assert _owned(live_home, account) == QTY
     assert _lock_is_free(live_home, "coinbase")
+
+
+# ---- Kraken: the arm's stop read refuses a partial reply the snapshot did not see --------
+
+# Get Open Orders replies the read of the arm's stops cannot read: no ``open`` object, a
+# list in its place, or a row it cannot read.
+K_PARTIAL_STOP_READS = {
+    "no_open": {"error": [], "result": {}},
+    "open_list": {"error": [], "result": {"open": []}},
+    "unreadable_row": {"error": [], "result": {"open": {"OBROKE-AAAAA-BBBBBB": {"descr": {"pair": K_PAIR}}}}},
+}
+EXIT = (*HOLD, "10")  # bar 4 closes below sma2: the pack exits
+EXIT_BAR = 4 * H
+
+
+class _KrakenBook(FakeKrakenTransport):
+    """A Kraken account whose book moves, and whose snapshot does not show the arm's stop.
+
+    The arm's stop (``K_ARM_STOP``, the entry's conditional close) and the
+    person's stop (``K_HAND``) rest on the pair, and the account holds QTY of
+    the base beside 100 that are the person's. A snapshot's Get Open Orders
+    (the one that follows a Get Account Balance) shows only the person's
+    stop, as when the arm's stop comes onto the book after the snapshot. Any
+    other Get Open Orders without a filter, which is how the read of the
+    arm's stops asks, answers ``stop_read`` instead of the book; one filtered
+    by ``cl_ord_id`` or ``userref`` answers the book. Query Orders Info shows
+    any order by txid, Cancel Order moves a resting order to the closed book,
+    a market order executes in full and moves the balance, and any other
+    order rests. Every other call answers as ``FakeKrakenTransport`` does.
+    All are recorded.
+    """
+
+    venue, pair, entry = "kraken", K_PAIR, K_ENTRY
+
+    def __init__(self, stop_read: dict) -> None:
+        super().__init__(
+            asset_pairs={K_PAIR: {"ordermin": "0.01", "costmin": "0.5", "lot_decimals": 5, "pair_decimals": 4}},
+            ticker_last="13",
+            balances={"ZUSD": "1000.0000", K_BASE: "105.00000000"},
+        )
+        self.stop_read = stop_read
+        self.stop_reads = 0  # how often ``stop_read`` was answered
+        self.open_rows = {
+            K_ARM_STOP: _kraken_stop("5.00000000", "6.0000", refid=K_ENTRY_TXID),
+            K_HAND: _kraken_stop("40.00000000", "5.0000", refid=None),
+        }
+        self.closed_rows = {
+            K_ENTRY_TXID: order_info(
+                vol="5.00000000", vol_exec="5.00000000", status="closed", pair=K_PAIR, side="buy", cl_ord_id=K_ENTRY
+            )
+        }
+        self._after_balance = False
+
+    def post(self, url: str, form: dict[str, str], headers: dict[str, str]) -> object:
+        endpoint = url.rsplit("/", 1)[-1]
+        after_balance, self._after_balance = self._after_balance, endpoint == "Balance"
+        if endpoint not in {"OpenOrders", "ClosedOrders", "QueryOrders", "CancelOrder", "AddOrder"}:
+            return super().post(url, form, headers)
+        self.calls.append(KrakenCall(url=url, form=dict(form), headers=dict(headers)))
+        if endpoint == "OpenOrders":
+            return self._open_orders_reply(form, snapshot=after_balance)
+        if endpoint == "ClosedOrders":
+            rows = self._filtered(self.closed_rows, form)
+            return {"error": [], "result": {"closed": rows, "count": len(rows)}}
+        if endpoint == "QueryOrders":
+            known = {**self.open_rows, **self.closed_rows}
+            asked = [txid for txid in str(form.get("txid", "")).split(",") if txid]
+            return {"error": [], "result": {txid: copy.deepcopy(known[txid]) for txid in asked if txid in known}}
+        if endpoint == "CancelOrder":
+            row = self.open_rows.pop(form["txid"])
+            self.closed_rows[form["txid"]] = {**row, "status": "canceled"}
+            return {"error": [], "result": {"count": 1}}
+        return self._add_order(form)
+
+    def _open_orders_reply(self, form: dict[str, str], *, snapshot: bool) -> object:
+        if "cl_ord_id" in form or "userref" in form:
+            return {"error": [], "result": {"open": self._filtered(self.open_rows, form)}}
+        if snapshot:
+            shown = {txid: row for txid, row in self.open_rows.items() if txid != K_ARM_STOP}
+            return {"error": [], "result": {"open": copy.deepcopy(shown)}}
+        self.stop_reads += 1
+        return copy.deepcopy(self.stop_read)
+
+    @staticmethod
+    def _filtered(rows: dict[str, dict], form: dict[str, str]) -> dict[str, dict]:
+        if "cl_ord_id" in form:
+            rows = {txid: row for txid, row in rows.items() if row.get("cl_ord_id") == form["cl_ord_id"]}
+        elif "userref" in form:
+            rows = {txid: row for txid, row in rows.items() if int(row.get("userref") or 0) == int(form["userref"])}
+        return copy.deepcopy(rows)
+
+    def _add_order(self, form: dict[str, str]) -> dict:
+        txid = f"OADD{len(self.orders_added()):02d}-AAAAA-BBBBBB"
+        volume, market = form["volume"], form.get("ordertype") == "market"
+        row = order_info(
+            vol=volume,
+            vol_exec=volume if market else "0.00000000",
+            status="closed" if market else "open",
+            pair=form["pair"],
+            side=form["type"],
+            ordertype=form.get("ordertype", ""),
+            cl_ord_id=form.get("cl_ord_id"),
+            userref=int(form.get("userref") or 0),
+            stopprice="0.00000000" if market else form.get("price", "0.00000000"),
+        )
+        if market:
+            self.closed_rows[txid] = row
+            moved = Decimal(volume) if form["type"] == "buy" else -Decimal(volume)
+            self.balances[K_BASE] = str(Decimal(self.balances[K_BASE]) + moved)
+        else:
+            self.open_rows[txid] = row
+        return {"error": [], "result": {"descr": {"order": f"{form['type']} {volume}"}, "txid": [txid]}}
+
+    def adapter(self, home: Path) -> KrakenVenue:
+        clock = _KrakenClock()
+        return KrakenVenue(KRAKEN_KEY, KRAKEN_SECRET, self, now_ms=clock.now, home=home, sleep=clock.sleep)
+
+    def cancels(self) -> list[str]:
+        """The txid of each Cancel Order sent."""
+        return [call.form["txid"] for call in self.calls if call.url.endswith("/CancelOrder")]
+
+    def orders_added(self) -> list[str]:
+        """Each Add Order sent, as ``<type> <ordertype> <volume>``."""
+        return [
+            f"{call.form['type']} {call.form.get('ordertype')} {call.form['volume']}"
+            for call in self.calls
+            if call.url.endswith("/AddOrder")
+        ]
+
+
+def _exit_detail(home: Path) -> dict:
+    """The detail of the tick record the arm journaled for the exit bar."""
+    [record] = [
+        record
+        for record in _records(home)
+        if (record.get("kind"), record.get("pack"), record.get("bar_ts")) == ("tick", PACK, EXIT_BAR)
+    ]
+    return record["detail"]
+
+
+@pytest.mark.parametrize("shape", sorted(K_PARTIAL_STOP_READS))
+def test_a_kraken_exit_holds_on_a_partial_stop_read_when_the_snapshot_did_not_show_the_stop(live_home, shape):
+    """The snapshot does not list the arm's stop, so only the exit's own read of the arm's stops can find it.
+
+    That read is partial and refuses on its own: with no stop the snapshot
+    showed, no record of one can hold the exit instead. Nothing is cancelled
+    or sold, the stop still rests, and the exit is held.
+    """
+    book = _KrakenBook(K_PARTIAL_STOP_READS[shape])
+    _arm_live(live_home, book)
+
+    run.tick(
+        venue="kraken",
+        venue_obj=book.adapter(live_home),
+        reader=lambda _venue, _pair: _bars(EXIT),
+        home=live_home,
+        clock=lambda: NOW + 60,
+    )
+
+    assert (book.cancels(), book.orders_added()) == ([], []), "nothing is cancelled or sold"
+    assert K_ARM_STOP in book.open_rows, "the arm's stop still protects what the arm owns"
+    assert book.stop_reads == 1, "the exit read the arm's stops once"
+    detail = _exit_detail(live_home)
+    assert (detail["reason"], detail["intent_refused"], detail["exit_qty"]) == ("exit", run.STOP_CANCEL_FAILED, "0")
+    assert (_owned(live_home, book), book.balances[K_BASE]) == (QTY, "105.00000000")
+
+
+@pytest.mark.parametrize("shape", sorted(K_PARTIAL_STOP_READS))
+def test_a_kraken_close_refuses_on_a_partial_stop_read_when_the_snapshot_did_not_show_the_stop(live_home, shape):
+    """As for the exit: the close's own read of the arm's stops is partial, and the close refuses on it."""
+    book = _KrakenBook(K_PARTIAL_STOP_READS[shape])
+    _arm_live(live_home, book)
+
+    result = _close(live_home, book, book.adapter(live_home))
+
+    assert (result.code, result.ok) == (run.STOP_CANCEL_FAILED, False)
+    assert (book.cancels(), book.orders_added()) == ([], []), "nothing is cancelled or sold"
+    assert K_ARM_STOP in book.open_rows, "the arm's stop still protects what the arm owns"
+    assert book.stop_reads == 1, "the close read the arm's stops once"
+    assert (_owned(live_home, book), book.balances[K_BASE]) == (QTY, "105.00000000")
