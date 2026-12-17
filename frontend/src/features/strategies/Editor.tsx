@@ -1022,11 +1022,11 @@ export function Editor({
                   : isEvent
                   ? "Event v2 pack. Open Markets to review prediction market paper execution."
                   : replayKind === "margin"
-                  ? "Margin replay only. Review isolated margin, carrying costs and liquidation using recorded marks."
+                  ? "Margin replay only uses recorded observations. Choose forward paper to carry a position across updates."
                   : replayKind === "basket"
-                  ? "Basket replay only. Compare the target weights to the allocation in a shared simulated wallet."
+                  ? "Basket replay only uses recorded observations. Choose forward paper to keep a shared simulated wallet."
                   : replayKind === "grid"
-                  ? "Grid replay only. Replay this saved grid against closed bars or a recorded book."
+                  ? "Grid replay only uses recorded observations. Choose forward paper to keep orders across updates."
                   : planOnly && lastSummary?.state === "validated" && !editedSinceSave
                   ? "Spot plan 1.1. Inspection only. This combination cannot start scheduled paper orders or run a replay."
                   : planOnly
