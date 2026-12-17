@@ -158,3 +158,78 @@ def test_slow_book_lookup_can_expire_the_market_observation(workstation, provide
     monkeypatch.setattr(fixture, "get_json", slow)
     assert tick("slow")["last_decision"]["status"] == "holding"
     assert delayed and _unpriced(workstation, unit)
+
+
+def test_competing_hours_and_an_older_quote_cannot_keep_the_previous_deadline(workstation):
+    app, headers, fixture = workstation
+    tick, _ = _begin(workstation, "polymarket", "pUSD")
+    previous = pool(app, headers)["positions"][0]["valuation"]["observed_ms"]
+    close = fixture.ms + 30000
+    _clock(fixture, "polymarket", "close", close)
+    fixture.pinned_token_times[fixture.poly.no["asset_id"]] = previous - 1
+    held = tick("competing-hours")
+    assert held["last_decision"]["status"] == "holding"
+    assert _unpriced(workstation, "pUSD")
+    fixture.ms = close
+    assert _unpriced(workstation, "pUSD")
+
+
+def test_replayed_market_terms_cannot_extend_a_newer_close(workstation, monkeypatch):
+    from krellbot.predictions.kalshi import KalshiPublic
+
+    _, _, fixture = workstation
+    _clock(fixture, "kalshi", "close", fixture.ms + 30000)
+    tick, _ = _begin(workstation, "kalshi", "USD")
+    read = KalshiPublic.get_paper_market
+
+    def delayed(*args):
+        return replace(read(*args), observed_at_ms=pm.NOW, close_ts_ms=pm.NOW + 100000)
+
+    monkeypatch.setattr(KalshiPublic, "get_paper_market", delayed)
+    assert tick("earlier-market")["last_decision"]["status"] == "holding"
+    assert _unpriced(workstation, "USD")
+
+
+@pytest.mark.parametrize("market_at", [99, 100])
+def test_newer_quote_cannot_extend_session_with_older_or_same_time_terms(tmp_path, market_at):
+    key = ("polymarket", "123", "no")
+    global_loss.record_mark(tmp_path, *key, Decimal("0.31"), 110, window=(0, 150, 100))
+    assert global_loss.read_mark(tmp_path, *key, now_ms=149, age=300)[0] == "fresh"
+    for stamp in (120, 130):
+        global_loss.record_mark(tmp_path, *key, Decimal("0.35"), stamp, window=(0, 200, market_at))
+        assert global_loss.read_mark(tmp_path, *key, now_ms=151, age=300) == ("unknown", None, None)
+    global_loss.record_mark(tmp_path, *key, Decimal("0.34"), 155, window=(0, 200, 152))
+    assert global_loss.read_mark(tmp_path, *key, now_ms=156, age=300) == ("fresh", Decimal("0.34"), 155)
+
+
+def test_identical_replayed_hours_cannot_roll_back_the_market_clock(tmp_path):
+    key = ("kalshi", "123", "yes")
+    global_loss.record_mark(tmp_path, *key, Decimal("0.31"), 110, window=(0, 150, 100))
+    global_loss.record_mark(tmp_path, *key, Decimal("0.32"), 111, window=(0, 150, 90))
+    global_loss.record_mark(tmp_path, *key, Decimal("0.35"), 120, window=(0, 200, 99))
+    assert global_loss.read_mark(tmp_path, *key, now_ms=151, age=300) == ("unknown", None, None)
+
+
+@pytest.mark.parametrize("failed_read", [True, False])
+def test_missing_or_delayed_depth_cannot_erase_verified_terms(tmp_path, failed_read):
+    key = ("kalshi", "123", "yes")
+    global_loss.record_mark(tmp_path, *key, Decimal("0.31"), 110, window=(0, 150, 100))
+    if failed_read:
+        global_loss.record_mark(tmp_path, *key, None, 120)
+        assert global_loss.read_mark(tmp_path, *key, now_ms=121, age=300)[0] == "unknown"
+    else:
+        global_loss.record_mark(tmp_path, *key, Decimal("0.38"), 109, window=(0, 150, 120))
+        assert global_loss.read_mark(tmp_path, *key, now_ms=121, age=300) == ("fresh", Decimal("0.31"), 110)
+    observed_at = 99 if failed_read else 115
+    global_loss.record_mark(tmp_path, *key, Decimal("0.35"), 130, window=(0, 200, observed_at))
+    assert global_loss.read_mark(tmp_path, *key, now_ms=151, age=300) == ("unknown", None, None)
+
+
+def test_a_failed_read_requires_new_market_evidence_even_if_hours_match(tmp_path):
+    key = ("kalshi", "123", "yes")
+    global_loss.record_mark(tmp_path, *key, Decimal("0.31"), 110, window=(0, 150, 100))
+    global_loss.record_mark(tmp_path, *key, None, 120)
+    global_loss.record_mark(tmp_path, *key, Decimal("0.35"), 130, window=(0, 150, 115))
+    assert global_loss.read_mark(tmp_path, *key, now_ms=133, age=300) == ("unknown", None, None)
+    global_loss.record_mark(tmp_path, *key, Decimal("0.34"), 136, window=(0, 150, 135))
+    assert global_loss.read_mark(tmp_path, *key, now_ms=140, age=300) == ("fresh", Decimal("0.34"), 136)

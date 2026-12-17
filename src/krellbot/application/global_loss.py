@@ -70,28 +70,77 @@ def _mark_path(home, key):
     return home / "run" / "observed-marks-v1" / (digest + ".json")
 
 
-def record_mark(home, venue, market, side, price, stamp):
+def _merge_mark(old, row):
+    """Keep depth and market clocks monotone independently across runs."""
+    if old["key"] != row["key"] or old["at_ms"] > time.time_ns() // 1_000_000:
+        return row
+    delayed = row["at_ms"] < old["at_ms"]
+    window, prior = row.get("trading_window_ms"), old.get("trading_window_ms")
+    if window is not None:
+        # A failed lookup may itself have seen a revised cutoff. Require a new market read.
+        if old["price"] is None and window[2] <= old["at_ms"]:
+            return None
+        if isinstance(prior, list) and len(prior) == 3:
+            if prior[:2] != list(window[:2]):
+                if delayed or window[2] <= prior[2]:
+                    # Conflicting hours require both a newer market and non-regressing depth.
+                    return {
+                        "key": row["key"],
+                        "price": None,
+                        "at_ms": max(row["at_ms"], old["at_ms"], window[2], prior[2]),
+                    }
+            elif delayed and window[2] > prior[2]:
+                return {**old, "trading_window_ms": window}
+            elif window[2] <= prior[2]:
+                row["trading_window_ms"] = prior
+    return None if delayed else row
+
+
+def record_mark(home, venue, market, side, price, stamp, *, window=None):
     """Only validated book bids or closed spot candles enter this cache."""
     key = [venue, market, side]
     path = _mark_path(home, key)
+    row = {"key": key, "price": None if price is None else format(price, "f"), "at_ms": stamp}
+    if window is not None:
+        row["trading_window_ms"] = window
     with home_file_lock(home, ".observed-marks.lock") as acquired:
         if not acquired:
             raise ValueError("mark_lock_busy")
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
             old = json.loads(path.read_bytes())
-            if old["key"] == key and stamp < old["at_ms"] <= time.time_ns() // 1_000_000:
-                return
+            row = _merge_mark(old, row)
         except (FileNotFoundError, KeyError, ValueError, TypeError, RecursionError):
             pass
-        row = {"key": key, "price": None if price is None else format(price, "f"), "at_ms": stamp}
-        atomic_write(path, json.dumps(row, sort_keys=True).encode(), mode=0o600)
+        if row is not None:
+            atomic_write(path, json.dumps(row, sort_keys=True).encode(), mode=0o600)
 
 
 def read_mark(home, venue, market, side, *, now_ms, age):
+    return _mark_with_close(home, venue, market, side, now_ms=now_ms, age=age)[0]
+
+
+def _mark_with_close(home, venue, market, side, *, now_ms, age):
+    """Read price and trading cutoff from the same snapshot, including on an idle workstation."""
     key = [venue, market, side]
     try:
         row = json.loads(_mark_path(home, key).read_bytes())
+        close = None
+        if side != "spot":
+            opened, close, observed = row["trading_window_ms"]
+            if (
+                any(type(t) is not int for t in (opened, close, observed))
+                or not 0 <= opened <= observed <= now_ms < close
+                or row["at_ms"] < opened
+            ):
+                raise ValueError
+        return _mark_value(row, key, side, now_ms, age), close
+    except (KeyError, ValueError, TypeError, OSError, RecursionError):
+        return ("unknown", None, None), None
+
+
+def _mark_value(row, key, side, now_ms, age):
+    try:
         if not isinstance(row["price"], str) or len(row["price"]) > 64:
             raise ValueError
         price = parse_fixed_point("observation", row["price"], max_places=32)
@@ -125,18 +174,19 @@ def _valuation(home, pool, now_ms, age):
     state = "fresh" if complete else "unknown"
     total = Decimal(0)
     for position in pool["positions"]:
-        price = stamp = None
+        price = stamp = close = None
         mark = "unknown"
         if complete and position["quantity"] is not None and position["status"] == "open":
-            mark, price, stamp = read_mark(
+            (mark, price, stamp), close = _mark_with_close(
                 home, pool["venue"], position["market"], "spot" if spot else position["side"], now_ms=now_ms, age=age
             )
+        lifetime = stamp + age * 1000 - now_ms if price is not None else 0
         position["valuation"] = {
             "source": "closed_candle" if spot else "held_bid",
             "state": mark,
             "observed_ms": stamp,
             "price": format(price, "f") if price is not None else None,
-            "fresh_for_ms": stamp + age * 1000 - now_ms if price is not None else 0,
+            "fresh_for_ms": min(lifetime, close - now_ms) if close is not None else lifetime,
         }
         if price is None:
             if state != "unknown":
