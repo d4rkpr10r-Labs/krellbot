@@ -1703,3 +1703,41 @@ def test_a_kraken_stop_repair_that_finds_its_stop_with_a_trigger_it_cannot_read_
     assert book.lookups() == [stop_coid], "the repair looked its stop's coid up once"
     assert (book.cancels(), book.orders_added()) == ([], []), "nothing is cancelled, sold or sent again"
     assert (_owned(live_home, book), book.balances[K_BASE]) == (QTY, "105.00000000")
+
+
+@pytest.mark.usefixtures("live_capable_release")
+@pytest.mark.parametrize("send", sorted(K_SENDS))
+@pytest.mark.parametrize("bucket", ["open", "closed"])
+@pytest.mark.parametrize("damage", ["missing_bucket", "unreadable_volume"])
+def test_kraken_resend_refuses_incomplete_lookup_without_a_readable_match(home, send, bucket, damage):
+    coid = _coid("kraken", K_PAIR, send, 5 * H)
+    account = _KrakenAccount()
+    account.replies["OpenOrders"] = {"error": [], "result": {"open": {}}}
+    account.replies["ClosedOrders"] = {"error": [], "result": {"closed": {}}}
+    result = {}
+    if damage == "unreadable_volume":
+        row = _kraken_order("limit", "0", "10", cl_ord_id=coid, userref=coid_userref(coid))
+        row["vol"] = "unreadable"
+        row["status"] = bucket
+        result[bucket] = {K_SENT: row}
+    account.replies[bucket.title() + "Orders"] = {"error": [], "result": result}
+
+    with pytest.raises(RuntimeError, match="incomplete Kraken resend lookup"):
+        K_SENDS[send](account.adapter(home), coid)
+
+    assert account.requests() == ["OpenOrders", "ClosedOrders"]
+
+
+@pytest.mark.usefixtures("live_capable_release")
+@pytest.mark.parametrize("send", sorted(K_SENDS))
+def test_kraken_resend_sends_once_when_both_order_lists_are_complete_and_empty(home, send):
+    coid = _coid("kraken", K_PAIR, send, 5 * H)
+    account = _KrakenAccount()
+    account.replies["OpenOrders"] = {"error": [], "result": {"open": {}}}
+    account.replies["ClosedOrders"] = {"error": [], "result": {"closed": {}}}
+    account.replies["AddOrder"] = {"error": [], "result": {"txid": [K_SENT]}}
+
+    ref = K_SENDS[send](account.adapter(home), coid)
+
+    assert (ref.id, ref.coid) == (K_SENT, coid)
+    assert account.requests() == ["OpenOrders", "ClosedOrders", "AddOrder"]

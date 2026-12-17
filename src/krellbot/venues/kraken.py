@@ -982,12 +982,17 @@ class KrakenVenue:
         Returns ``(bucket, order_id, row)``. Queries by the coid's userref;
         ``own_only`` is as in ``_match_userref``.
         """
+        incomplete = False
         userref = coid_userref(coid)
         for endpoint, bucket in (("OpenOrders", "open"), ("ClosedOrders", "closed")):
             payload = self._private(endpoint, {"userref": str(userref)})
-            found = _match_userref(payload, bucket, coid, userref, own_only=own_only)
+            found, partial = _match_userref(payload, bucket, coid, userref, own_only=own_only)
             if found is not None:
                 return bucket, found[0], found[1]
+            # A later readable match still suppresses a resend and supplies its fill.
+            incomplete |= partial
+        if incomplete:
+            raise RuntimeError("incomplete Kraken resend lookup")
         return None
 
     def _lookup_client_order(self, coid: str) -> tuple[str, str, dict] | None:
@@ -1414,31 +1419,35 @@ def _executed_volume(raw: dict) -> Decimal | None:
     return qty
 
 
-def _match_userref(payload: Any, bucket: str, coid: str, userref: int, *, own_only: bool) -> tuple[str, dict] | None:
-    """Return ``(order_id, row)`` of the listed order for ``coid``, if any.
+def _match_userref(
+    payload: Any, bucket: str, coid: str, userref: int, *, own_only: bool
+) -> tuple[tuple[str, dict] | None, bool]:
+    """Return the match and whether missing data prevents proving absence.
 
     A row whose ``cl_ord_id`` is ``coid`` wins; otherwise the first row with
     the coid's ``userref``. With ``own_only``, a userref row counts only when
     nothing says it is another order: no other ``cl_ord_id`` and no ``refid``
     (an order created by another one, such as an entry's conditional close).
     Without it (the resend guard), a row ``_open_order`` cannot read is
-    skipped and the scan goes on, so a readable listed order still blocks a
+    remembered as incomplete while scanning for a readable order to block a
     second send. A row whose trigger price is not a finite number is never
     skipped: ``_open_order`` raises ``RuntimeError`` on it, so nothing is
     sent, since passed over it could be the coid's own order.
     """
     book = _result(payload).get(bucket)
     if not isinstance(book, dict):
-        return None
+        return None, not own_only
+    incomplete = False
     by_userref: tuple[str, dict] | None = None
     for order_id, raw in book.items():
-        if not isinstance(raw, dict):
-            continue
         if not own_only and _open_order(str(order_id), raw) is None:
+            incomplete = True
+            continue
+        if not isinstance(raw, dict):
             continue
         stored = str(raw.get("cl_ord_id") or "")
         if stored == coid:
-            return str(order_id), raw
+            return (str(order_id), raw), False
         try:
             stored_ref = int(raw.get("userref") or 0)
         except (TypeError, ValueError):
@@ -1448,7 +1457,7 @@ def _match_userref(payload: Any, bucket: str, coid: str, userref: int, *, own_on
         if own_only and (stored or raw.get("refid")):
             continue
         by_userref = (str(order_id), raw)
-    return by_userref
+    return by_userref, incomplete
 
 
 def _text(raw: Any) -> str | None:
