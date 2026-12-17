@@ -3,7 +3,7 @@
 Krellbot is a free, open-source workstation for testing spot crypto strategies and binary prediction markets on your computer. The public release is paper-only. Both paths use simulated capital and need no exchange account or API key.
 
 - **[Crypto strategies](docs/getting-started.md#your-first-run)** — Start with a free strategy, replay candles to inspect its decisions, or arm it with a paper balance.
-- **[Prediction markets](docs/prediction-markets.md)** — Browse Kalshi or Polymarket, inspect YES/NO quotes and test your own forecast against available size and estimated fees.
+- **[Prediction markets](docs/prediction-markets.md)** — Compare Kalshi and Polymarket contracts, build a strategy from a starter and replay it against recorded order books. Follow simulated fills, fees and settlement in a paper run.
 
 Site: https://krellbot.dev
 Docs: https://krellbot.dev/docs/
@@ -114,7 +114,7 @@ fixtures; demonstration fixture results are not market performance.
 
 ## Try an event contract
 
-Choose **Browse markets** on the welcome screen or **Prediction markets** in the header. The **More → Markets** route also works in earlier builds. Select a provider and contract, read the resolution rules, then choose **Paper trade this market** on an eligible contract. Follow the [prediction markets walkthrough](docs/prediction-markets.md) to review decisions, simulated fills and settlement.
+Choose **Browse markets** on the welcome screen or **Prediction markets** in the header. Start with **Try an offline replay** to see how two price limits change the outcome of a synthetic rain forecast. Then select a provider and contract, read the resolution rules and choose **Paper trade this market** on an eligible contract. The [prediction markets walkthrough](docs/prediction-markets.md) covers strategy packs, risk limits and local alerts. Open **Run → Paper portfolio** to review crypto and contract positions together.
 
 ## Private access from your Tailscale devices
 

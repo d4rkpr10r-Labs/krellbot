@@ -1,0 +1,53 @@
+/* Run and Markets share the paper panel styles. KRELL-SIGNAL-20261010 */
+.paper-overview {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--space-3);
+}
+
+@media (min-width: 960px) {
+  .paper-overview:not(:has(h2 > button[aria-expanded="true"])) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+
+.portfolio-positions {
+  list-style: none;
+  padding: 0;
+}
+
+.portfolio-positions li {
+  display: grid;
+  gap: var(--space-2);
+  border-top: 1px solid var(--line);
+  padding-block: var(--space-3);
+}
+
+.portfolio-positions a {
+  display: inline-flex;
+  align-items: center;
+  min-height: var(--control-height);
+  font-weight: var(--font-weight-title);
+  max-width: 100%;
+}
+
+.paper-portfolio .portfolio-figures {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: var(--space-2);
+}
+
+.paper-portfolio .market-paper-body > .portfolio-figures dd {
+  font-size: var(--font-size-lg);
+  font-weight: var(--font-weight-title);
+}
+
+@media (max-width: 560px) {
+  .paper-portfolio .portfolio-figures { grid-template-columns: minmax(0, 1fr); }
+  .portfolio-figures > div {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: var(--space-3);
+  }
+  .paper-portfolio .portfolio-figures dd { margin: 0; }
+}
