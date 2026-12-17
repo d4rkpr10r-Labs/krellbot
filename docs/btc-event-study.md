@@ -52,9 +52,17 @@ Prepare a UTF-8 JSON array of the original cases described above in
 recordings. Use the same application version, Python major and minor
 versions and dependency lock on the checking machine.
 
-The study transfer service accepts four explicit operations. Export takes
-the bytes of the cases. Inspect takes a draft alone. Verify and rerun
-each take both files. Rerun also takes a zero-based case index.
+Open **Markets → Frozen BTC studies**.
+
+1. To share a study, select **Local study cases JSON**, choose
+   **Create study draft**, then **Download study**.
+2. To read a received draft, select **Study evidence JSON** and choose
+   **Inspect study draft**. This step leaves the study unverified.
+3. Attach the original cases to **Local study cases JSON** and choose
+   **Verify full study**. Keep the original order.
+4. To investigate a disputed result, choose the indicated **Study
+   decision** and **Replay selected decision**. Review the draft and
+   local replay for each alternative, including skips and fees.
 
 Export computes the study and returns a new draft. The draft contains input hashes, effect labels,
 timestamps, simulated prices, fills, fees, positions, balances, payouts
@@ -69,8 +77,65 @@ means all three alternatives reproduced each decision and the full study
 digest, including its aggregate scores. This cannot establish authenticity,
 forecast quality or permission to trade.
 
-A mismatch names the zero-based case, alternative and step where available.
-Use that case index in a rerun to replay just the disputed
-decision. Compare the draft and actual local evidence side by side.
-`decision_reproduced` applies only to that case. Missing inputs, mismatches
+The workstation numbers decisions and steps from one. A mismatch
+identifies the first affected case, alternative and step where available.
+A reproduced decision applies only to that case. Missing inputs, mismatches
 and unavailable holdouts prevent verification.
+
+For integrations, POST to `/api/v1/prediction-study/` followed by
+`export`, `inspect`, `verify` or `rerun` with the workstation session and
+CSRF header. Send one UTF-8 JSON header line up to 1,024 bytes with
+`draft_size` and, only for rerun, zero-based `index`. After a newline send
+that many draft bytes followed by the cases file. Export uses no draft.
+Inspection uses no cases. Verification and rerun require both files.
+
+## Joint v3 paper pack
+
+Open **Markets → Joint BTC paper experiment** in the workstation. Use the
+two synthetic files linked below to try the full flow.
+
+1. Choose the joint pack JSON, up to 64 KiB. **Inspect joint pack** checks
+   the declarative fields locally without saving or running anything.
+2. Review the provider, ID, UTC clocks, threshold, source, probability,
+   risk limit and hashes. **Save as draft** stores that exact revision. An identical
+   previously validated revision keeps its state and stays unarmed.
+3. Choose the matching spot and event inputs JSON, up to 64 MiB.
+   **Replay joint decision** runs an isolated simulation and reports
+   skips or individual decisions, fills, fees, cash and payout. Open
+   **Evidence hashes** for the recorded inputs and simulation digests.
+
+A draft grants no execution authority. A missing or changed saved pack,
+withheld outcome or protected window prevents a result. Selecting another
+file clears the previous evidence.
+
+For diagnostics in a source checkout, use the same pair of files.
+
+```shell
+krellbot lint docs/examples/joint/pack.json
+krellbot joint docs/examples/joint/pack.json docs/examples/joint/inputs.json
+```
+
+The [pack](examples/joint/pack.json) names the BTC threshold blend, one
+published prior in a v2 event strategy, an explicit BTC/USD proxy and two
+UTC clocks. The [recorded inputs](examples/joint/inputs.json) travel
+separately. Use only recordings you have permission to distribute.
+The fixture blends 0.50 and 0.60 to 0.55. Look under `paper.sequence`
+for the wait, two-contract fill with a 0.035 fee and recorded payout of 2.
+The prior, probability model and data are synthetic. The blend is uncalibrated.
+
+For your own study, check the event's written settlement source, comparison,
+strike, cutoff and contract ID yourself. Set `rules_sha256` to the SHA-256
+of the JSON array of primary and secondary rules, encoded with Python's
+`json.dumps([primary, secondary], separators=(",", ":")).encode()`.
+The reference is a public label. Keep paths, account details and credentials
+out of the pack. Use a matching spot feed and include publication times for
+closed bars. A receipt with `paper.skip` records a refusal.
+Missing spot data never selects the prior-only alternative.
+
+The outer hash binds the joint document. The inner paper pack hash
+identifies the derived v2 decision. Event recording, spot history, recorded
+contract, ordered decision sequence, final paper ledger and whole receipt
+each have their own digest. Reattach inputs locally and call
+`joint_paper.verify(home, pack, inputs, receipt)` to rerun with local
+holdouts and compare the complete output. Imports arrive as drafts. This
+format has no arm, account or live-order action.

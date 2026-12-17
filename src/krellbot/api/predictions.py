@@ -445,3 +445,8 @@ def register(app: FastAPI) -> None:
             return JSONResponse(frozen_scores(state.home), headers=_NO_STORE)
         except (ValueError, ArithmeticError):
             return _error(PredictionReadError(409, "unverified_holdout", "Unverified holdout."))
+
+    from krellbot.api import joint, studies
+
+    joint.register(app)
+    studies.register(app)

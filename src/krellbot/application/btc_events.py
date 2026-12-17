@@ -2,47 +2,13 @@
 
 from __future__ import annotations
 
-import re
-from decimal import Decimal
-
 from krellbot.application.markets import _MARKET_IDS
 from krellbot.data.candles import TF_MS
 from krellbot.domain.event_contract import PRODUCTION, SETTLEMENT_BOUNDS_DEFAULT, EventContractId
+from krellbot.pack.joint import _MAPPING, _ms, _price, _settings
 from krellbot.predictions.replay import FORMAT, _check_tokens, _digest, _frame
 
 MODEL = "btc-threshold-proxy-v1"
-_MAPPING = {"reference", "timezone", "cutoff_ms", "strike_usd", "comparison", "venue", "pair", "timeframe"}
-_FEEDS = {"kraken": {"BTCUSD", "XBTUSD"}, "coinbase": {"BTC-USD"}}
-_PRICE = re.compile(r"(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,12})?")
-
-
-def _price(value):
-    if not isinstance(value, str) or not _PRICE.fullmatch(value) or Decimal(value) <= 0:
-        raise ValueError("Specify a positive BTC/USD price.")
-    return Decimal(value)
-
-
-def _ms(n):
-    if type(n) is not int or not 0 <= n < 253402300800000:
-        raise ValueError("Expected UTC milliseconds.")
-    return n
-
-
-def _settings(terms):
-    reference = terms["reference"]
-    if (
-        not isinstance(reference, str)
-        or not 1 <= len(reference) <= 160
-        or not reference.isprintable()
-        or reference.strip().casefold() in ("", "unknown", "none", "unverified", "?", "n/a")
-        or terms["timezone"] != "UTC"
-        or not _ms(terms["cutoff_ms"])
-        or terms["comparison"] not in ("above", "below")
-        or terms["timeframe"] not in TF_MS
-        or terms["pair"] not in _FEEDS.get(terms["venue"], set())
-    ):
-        raise ValueError("Choose an explicit BTC/USD reference, UTC cutoff and supported spot proxy.")
-    _price(terms["strike_usd"])
 
 
 def bind(recording, mapping, *, decision_ms, as_of_ms):
