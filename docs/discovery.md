@@ -14,6 +14,14 @@ named public contracts without changing the watchlist. Pass one provider and
 a list of distinct `market_ids`. The scan shares the local capture lock and
 15-second interval. Repeating it inside that interval reads existing evidence.
 
+Every price in the comparison must come from an open contract with no
+result yet. Kalshi prices use USD and Polymarket prices use pUSD. Check
+the time of the market update, the quote and the capture. Each must fall
+at or after opening and strictly before closing. A pre-opening book cannot
+supply a midpoint even if you view it after opening. If an earlier price
+fails these checks, the comparison stops there. A valid current price can
+still appear on its own.
+
 The latest book and market must be no older than 60 seconds. A missing,
 crossed, repeated or off-grid book, changed rules or fee model, an invalid native token
 mapping or a gap breaks the comparison. The feed uses up to twelve
