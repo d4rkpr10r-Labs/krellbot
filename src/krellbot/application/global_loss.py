@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import time
+from contextlib import ExitStack
 from decimal import Decimal, Inexact, localcontext
 
 from krellbot.config import home_file_lock
@@ -70,28 +71,148 @@ def _mark_path(home, key):
     return home / "run" / "observed-marks-v1" / (digest + ".json")
 
 
-def record_mark(home, venue, market, side, price, stamp):
+def _proof(path, data, window):
+    # A changed cutoff can accompany a byte-identical mark. Bind this local replacement too.
+    stat = path.stat()
+    terms = json.dumps([stat.st_ino, stat.st_mtime_ns, window]).encode()
+    digest = hashlib.sha256(data + b"\0" + terms).hexdigest()
+    return json.dumps({"window": window, "sha256": digest}, sort_keys=True).encode()
+
+
+def _load_mark(path, key):
+    side = key[-1]
+    if side != "spot":
+        try:
+            data = path.with_suffix(".pending-v1").read_bytes()
+        except FileNotFoundError:
+            pass
+        else:
+            # Even a first write may have stopped before the quote existed.
+            if not data.isdigit() or len(data) > 20:
+                raise OSError("invalid_pending_mark_clock")
+            floor = int(data)
+            # An interrupted fallback may have replaced the quote with
+            # a newer failed check but left an earlier pending file.
+            try:
+                failed = json.loads(path.read_bytes())
+            except FileNotFoundError:
+                pass
+            except (ValueError, RecursionError) as exc:
+                raise OSError("invalid_pending_mark") from exc
+            else:
+                if isinstance(failed, dict) and failed.get("price") is None and type(failed.get("at_ms")) is int:
+                    floor = max(floor, failed["at_ms"])
+            return {"key": key, "price": None, "at_ms": floor}
+    data = path.read_bytes()
+    row = json.loads(data)
+    if side != "spot":
+        try:
+            proof = path.with_suffix(".window-v1").read_bytes()
+            window = json.loads(proof)["window"]
+            if proof != _proof(path, data, window):
+                raise ValueError
+            row["trading_window_ms"] = window
+        except (KeyError, TypeError, ValueError, OSError, RecursionError):
+            # Retain the clock floor even if publication stopped between replacements.
+            return {"key": row["key"], "price": None, "at_ms": row["at_ms"]}
+    return row
+
+
+def _merge_mark(old, row):
+    """Keep depth and market clocks monotone independently across runs."""
+    if old["key"] != row["key"] or old["at_ms"] > time.time_ns() // 1_000_000:
+        return row
+    delayed = row["at_ms"] < old["at_ms"]
+    window, prior = row.get("trading_window_ms"), old.get("trading_window_ms")
+    if window is not None:
+        # A failed lookup may itself have seen a revised cutoff. Require a new market read.
+        if old["price"] is None and window[2] <= old["at_ms"]:
+            return None
+        if isinstance(prior, list) and len(prior) == 3:
+            if prior[:2] != list(window[:2]):
+                if delayed or window[2] <= prior[2]:
+                    # Conflicting hours require both a newer market and non-regressing depth.
+                    return {
+                        "key": row["key"],
+                        "price": None,
+                        "at_ms": max(row["at_ms"], old["at_ms"], window[2], prior[2]),
+                    }
+            elif delayed and window[2] > prior[2]:
+                return {**old, "trading_window_ms": window}
+            elif window[2] <= prior[2]:
+                row["trading_window_ms"] = prior
+    return None if delayed else row
+
+
+def record_mark(home, venue, market, side, price, stamp, *, window=None):
     """Only validated book bids or closed spot candles enter this cache."""
     key = [venue, market, side]
     path = _mark_path(home, key)
+    row = {"key": key, "price": None if price is None else format(price, "f"), "at_ms": stamp}
+    if window is not None:
+        row["trading_window_ms"] = window
     with home_file_lock(home, ".observed-marks.lock") as acquired:
         if not acquired:
             raise ValueError("mark_lock_busy")
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            old = json.loads(path.read_bytes())
-            if old["key"] == key and stamp < old["at_ms"] <= time.time_ns() // 1_000_000:
-                return
+            old = _load_mark(path, key)
+            row = _merge_mark(old, row)
         except (FileNotFoundError, KeyError, ValueError, TypeError, RecursionError):
             pass
-        row = {"key": key, "price": None if price is None else format(price, "f"), "at_ms": stamp}
-        atomic_write(path, json.dumps(row, sort_keys=True).encode(), mode=0o600)
+        if row is not None:
+            window = row.pop("trading_window_ms", None)
+            data = json.dumps(row, sort_keys=True).encode()
+            if side != "spot":
+                # A revised cutoff can be newer than the depth timestamp.
+                # Keep both clocks covered until the pair is fully published.
+                pending = path.with_suffix(".pending-v1")
+                floor = row["at_ms"] if window is None else max(row["at_ms"], window[2])
+                # Publishing the floor *is* the invalidation: readers consult
+                # it before the quote. Never retire the old proof first.
+                try:
+                    atomic_write(pending, str(floor).encode(), mode=0o600)
+                except OSError:
+                    # If the sidecar cannot be staged, atomically publish a
+                    # failed check instead. Do not expose a price or silently
+                    # continue the interrupted write.
+                    failed = {"key": key, "price": None, "at_ms": floor}
+                    atomic_write(path, json.dumps(failed, sort_keys=True).encode(), mode=0o600)
+                    pending.unlink(missing_ok=True)
+                    raise
+                path.with_suffix(".window-v1").unlink(missing_ok=True)
+            atomic_write(path, data, mode=0o600)
+            if side != "spot" and window is not None and row["price"] is not None:
+                atomic_write(path.with_suffix(".window-v1"), _proof(path, data, window), mode=0o600)
+            if side != "spot":
+                pending.unlink()
 
 
 def read_mark(home, venue, market, side, *, now_ms, age):
+    return _mark_with_close(home, venue, market, side, now_ms=now_ms, age=age)[0]
+
+
+def _mark_with_close(home, venue, market, side, *, now_ms, age):
+    """Read price and trading cutoff from the same snapshot, including on an idle workstation."""
     key = [venue, market, side]
     try:
-        row = json.loads(_mark_path(home, key).read_bytes())
+        row = _load_mark(_mark_path(home, key), key)
+        close = None
+        if side != "spot":
+            opened, close, observed = row["trading_window_ms"]
+            if (
+                any(type(t) is not int for t in (opened, close, observed))
+                or not 0 <= opened <= observed <= now_ms < close
+                or row["at_ms"] < opened
+            ):
+                raise ValueError
+        return _mark_value(row, key, side, now_ms, age), close
+    except (KeyError, ValueError, TypeError, OSError, RecursionError):
+        return ("unknown", None, None), None
+
+
+def _mark_value(row, key, side, now_ms, age):
+    try:
         if not isinstance(row["price"], str) or len(row["price"]) > 64:
             raise ValueError
         price = parse_fixed_point("observation", row["price"], max_places=32)
@@ -125,18 +246,19 @@ def _valuation(home, pool, now_ms, age):
     state = "fresh" if complete else "unknown"
     total = Decimal(0)
     for position in pool["positions"]:
-        price = stamp = None
+        price = stamp = close = None
         mark = "unknown"
         if complete and position["quantity"] is not None and position["status"] == "open":
-            mark, price, stamp = read_mark(
+            (mark, price, stamp), close = _mark_with_close(
                 home, pool["venue"], position["market"], "spot" if spot else position["side"], now_ms=now_ms, age=age
             )
+        lifetime = stamp + age * 1000 - now_ms if price is not None else 0
         position["valuation"] = {
             "source": "closed_candle" if spot else "held_bid",
             "state": mark,
             "observed_ms": stamp,
             "price": format(price, "f") if price is not None else None,
-            "fresh_for_ms": stamp + age * 1000 - now_ms if price is not None else 0,
+            "fresh_for_ms": min(lifetime, close - now_ms) if close is not None else lifetime,
         }
         if price is None:
             if state != "unknown":
@@ -185,16 +307,26 @@ def _usage(home, pools, unit, limit, now_ms, age):
     return {"state": "breach" if loss >= Decimal(limit) else "clear", "loss": format(loss, "f")}
 
 
-def report(home):
+def report(home, *, admission=False):
     from krellbot.application.exposure import paper_exposure
 
     policy = _policy(home)
     usage = {}
     if policy["limits"]:
-        with localcontext() as ctx:
+        with localcontext() as ctx, ExitStack() as locks:
             ctx.prec = 128
             ctx.traps[Inexact] = True
             snapshot = paper_exposure(home, observed=False)
+            # Wait for publication before sampling the admission clock. Never lock a status read.
+            if (
+                admission
+                and any(
+                    p["currency"] in policy["limits"] and p["pool_id"].startswith("event:") and p["positions"]
+                    for p in snapshot["pools"]
+                )
+                and not locks.enter_context(home_file_lock(home, ".observed-marks.lock"))
+            ):
+                raise ValueError("mark_lock_busy")
             now_ms = time.time_ns() // 1_000_000
             for unit, limit in policy["limits"].items():
                 if "unavailable" in snapshot["sources"].values():
@@ -205,7 +337,7 @@ def report(home):
 
 
 def refusal(home):
-    reasons = {r["state"] for r in report(home)["usage"].values()}
+    reasons = {r["state"] for r in report(home, admission=True)["usage"].values()}
     for state in ("breach", "unknown", "stale"):
         if state in reasons:
             return "paper_loss_" + state

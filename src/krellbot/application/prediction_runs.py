@@ -25,6 +25,7 @@ from krellbot.domain.event_contract import (
 from krellbot.domain.event_prices import EventContractBook
 from krellbot.domain.paper_actions import transition
 from krellbot.execution.event_contracts import OutcomeBooks, PredictionPaperLedger
+from krellbot.execution.family_risk import UNITS
 from krellbot.pack.event_contract import RUN_FIELDS, pack_from_run
 from krellbot.predictions import tick_observations
 from krellbot.predictions.comparison import observe_book, observe_market
@@ -116,7 +117,19 @@ def _book(provider, run, now, trace=None, *, holding_at=None):
     return (OutcomeBooks(yes, native("no")) if run["provider"] == "polymarket" else yes), stamp
 
 
-def _record_bid(home, run, market, book, stamp, side, trace=None):
+def _record_bid(home, run, market, book, stamp, side, trace=None, *, now_ms):
+    # Reading depth may cross a boundary or outlast the market observation.
+    window = (market.open_ts_ms, market.close_ts_ms, market.observed_at_ms)
+    if (
+        not trading_eligibility(market, now_ms=now_ms).eligible
+        or market.payoff.currency != UNITS[run["provider"]]
+        or market.result
+        or market.settlement_value is not None
+        or market.settled_ts_ms is not None
+        or any(at < market.open_ts_ms or not 0 <= now_ms - at <= MAX_AGE_MS for at in (market.observed_at_ms, stamp))
+    ):
+        _store_bid(home, run, side, None, now_ms)
+        return
     levels = book.executable("sell_" + side)
     native = getattr(book, side) if isinstance(book, OutcomeBooks) else book
     price = levels[0].price if levels and not native.crossed else None
@@ -126,12 +139,13 @@ def _record_bid(home, run, market, book, stamp, side, trace=None):
         coordinate = native.payout - price if run["provider"] == "kalshi" and side == "no" else price
         if not market.price_grid.check(coordinate).ok:
             price = None
-    _store_bid(home, run, side, price, stamp)
+    # A failed check invalidates even a previously cached bid newer than this book.
+    _store_bid(home, run, side, price, stamp if price is not None else now_ms, window)
 
 
-def _store_bid(home, run, side, price, stamp):
+def _store_bid(home, run, side, price, stamp, window=None):
     try:
-        global_loss.record_mark(home, run["provider"], run["market_id"], side, price, stamp)
+        global_loss.record_mark(home, run["provider"], run["market_id"], side, price, stamp, window=window)
     except OSError as exc:
         raise ValueError("paper_mark_unavailable") from exc
 
@@ -308,37 +322,41 @@ class PredictionRuns:
     def _decide(self, run, ledger, owner, request_id, freeze, trace=None):
         if trace is None:
             trace = {}
-        client = self.providers[run["provider"]]
-        if run["provider"] == "polymarket" and hasattr(client, "get_recording_market"):
-            market, native_ids = client.get_recording_market(run["market_id"])
-        else:
-            market, native_ids = client.get_paper_market(run["market_id"]), None
-        if market.id != EventContractId(run["provider"], PRODUCTION, run["market_id"]):
-            raise ValueError("market_identity_mismatch")
-        if not 0 <= self.now() - market.observed_at_ms <= MAX_AGE_MS:
-            raise ValueError("stale_market")
-        observe_market(trace, market, native_ids)
-        if run["provider"] == "polymarket" and not prediction_identity.bind(
-            ledger, run, trace["native_sha256"], self._save
-        ):
-            # Never settle a different condition, reuse its price, or let it
-            # complete a retained decision. Only invalidate this owner's mark.
-            run.pop("signal", None)
+        try:
+            client = self.providers[run["provider"]]
+            if run["provider"] == "polymarket" and hasattr(client, "get_recording_market"):
+                market, native_ids = client.get_recording_market(run["market_id"])
+            else:
+                market, native_ids = client.get_paper_market(run["market_id"]), None
+            if market.id != EventContractId(run["provider"], PRODUCTION, run["market_id"]):
+                raise ValueError("market_identity_mismatch")
+            if not 0 <= self.now() - market.observed_at_ms <= MAX_AGE_MS:
+                raise ValueError("stale_market")
+            observe_market(trace, market, native_ids)
+            if run["provider"] == "polymarket" and not prediction_identity.bind(
+                ledger, run, trace["native_sha256"], self._save
+            ):
+                run.pop("signal", None)
+                raise ValueError("market_identity_mismatch")
+        except (PredictionReadError, ValueError, KeyError, ArithmeticError, TypeError, OverflowError):
+            # A failed market read cannot renew the prior quote. Only retire the holder's mark.
             for held in ledger.snapshot(owner)["positions"]:
                 if Decimal(held["quantity"]):
                     _store_bid(self.home, run, held["leg"], None, self.now())
-            raise ValueError("market_identity_mismatch")
+            raise
         position = ledger.observe(market, owner=owner)
         if position["status"] != "no_position":
             status = position["status"]
             if status == "open":
                 try:
+                    if market.observed_at_ms < position["observed_ms"]:
+                        raise ValueError("stale_market")
                     current, stamp = _book(client, run, self.now, trace, holding_at=market.observed_at_ms)
                 except (PredictionReadError, ValueError, KeyError, ArithmeticError, TypeError):
                     # Missing depth is a valuation gap. The position is still open.
                     _store_bid(self.home, run, position["leg"], None, self.now())
                 else:
-                    _record_bid(self.home, run, market, current, stamp, position["leg"], trace)
+                    _record_bid(self.home, run, market, current, stamp, position["leg"], trace, now_ms=self.now())
             return {
                 "status": "holding" if status == "open" else status,
                 "reason": "observe_position",
@@ -419,7 +437,7 @@ class PredictionRuns:
         now = self.now()
         if now >= run["expires_at_ms"]:
             return {"status": "refused", "reason": "forecast_expired"}
-        _record_bid(self.home, run, market, fresh, when, choice["intent"].removeprefix("buy_"), trace)
+        _record_bid(self.home, run, market, fresh, when, choice["intent"].removeprefix("buy_"), trace, now_ms=now)
         order = ledger.execute(
             market=market,
             book=fresh,
