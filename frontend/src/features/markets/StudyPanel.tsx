@@ -1,3 +1,4 @@
+import { firstDifference, type Decision, type Difference } from "./studyDispute";
 import { useRef, useState } from "react";
 import { getCsrf } from "../../session";
 import { StudySummary, validSummary, type Summary } from "./StudySummary";
@@ -5,12 +6,6 @@ import { StudySummary, validSummary, type Summary } from "./StudySummary";
 type JointInput = { inputs:File; revision_id:string; receipt_sha256:string; study_sha256:string };
 type Draft = { status:"draft"; study_sha256:string; inputs:string[]; count:number; document?:string };
 type Action = "compare" | "export" | "inspect" | "verify" | "rerun";
-type Fill = { side:string; quantity:string; price:string; fee:string };
-type Step = { status:string; cash:string; fees:string; payout:string; fills:Fill[] };
-type Decision = {
-  input_sha256:string; decision_sha256:string; effect:string;
-  executions:Record<string,{ skip:string|null; sequence:Step[]; ledger_sha256?:string }>;
-};
 type Outcome = {
   status:string; study_sha256?:string; fills:number; skips:number; reason:string;
   index:number|null; alternative:string|null; step:number|null; actual?:Decision; draft?:Decision;
@@ -19,9 +14,7 @@ const modes = ["market","spot","removed"];
 const discrepancies = new Set(["engine","count","input","skip","fill","step","costs","effect","pack_sha256",
   "ledger_sha256","sequence_sha256","decision_sha256","study_sha256"]);
 const hash = (v:unknown)=>typeof v==="string" && /^[0-9a-f]{64}$/.test(v);
-const amount = (v:unknown)=>typeof v==="string" && /^\d+(\.\d+)?$/.test(v);
 const integer = (v:number)=>Number.isSafeInteger(v) && v>=0;
-const code = (v:unknown)=>typeof v==="string" && /^[a-z_]+$/.test(v);
 const count = (v:number,s:string)=>v+" "+s+(v===1?"":"s");
 const label = (v:string)=>v.replaceAll("_"," ");
 
@@ -33,18 +26,6 @@ function checkDraft(item:Draft,created:boolean) {
     if (doc.format!=="krellbot.btc-study-transfer.v1" || doc.study_sha256!==item.study_sha256
       || doc.decisions.length!==item.count || !hash(doc.transfer_sha256)) throw new Error();
   } else if (item.document!==undefined) throw new Error();
-}
-
-function valid(row:Decision,input:string) {
-  return row.input_sha256===input && hash(row.decision_sha256) && code(row.effect) && modes.every(mode=>{
-    const path=row.executions[mode];
-    if (!Array.isArray(path.sequence)) return false;
-    if (path.skip!==null) return code(path.skip) && !path.sequence.length;
-    return hash(path.ledger_sha256) && path.sequence.length>=2 && path.sequence.length<=3
-      && path.sequence.every(step=>code(step.status) && [step.cash,step.fees,step.payout].every(amount)
-        && Array.isArray(step.fills) && step.fills.every(fill=>["buy_yes","buy_no"].includes(fill.side)
-          && [fill.quantity,fill.price,fill.fee].every(amount)));
-  });
 }
 
 function explain(result:Outcome,draft:Draft,index?:number) {
@@ -107,7 +88,7 @@ export function StudyPanel({joint}:{joint?:JointInput}={}) {
   const [draft,setDraft]=useState<Draft>();
   const [summary,setSummary]=useState<Summary>();
   const [index,setIndex]=useState(0);
-  const [report,setReport]=useState<{note:string;pair?:[Decision,Decision]}>();
+  const [report,setReport]=useState<{note:string;pair?:[Decision,Decision];difference?:Difference}>();
   const [error,setError]=useState(false);
   const [busy,setBusy]=useState(false);
   const pending=useRef(false);
@@ -141,11 +122,10 @@ export function StudyPanel({joint}:{joint?:JointInput}={}) {
           throw new Error();
         const note=explain(result,draft,selected);
         if(selected!==undefined && (result.actual || result.draft || result.status==="decision_reproduced")){
-          if(!result.actual || !result.draft || result.index!==selected ||
-            !valid(result.actual,draft.inputs[selected]) || !valid(result.draft,draft.inputs[selected])) throw new Error();
-          if(result.status==="decision_reproduced" && result.actual.decision_sha256!==result.draft.decision_sha256)
-            throw new Error();
-          setReport({note,pair:[result.draft,result.actual]});
+          if(!result.actual || !result.draft || result.index!==selected) throw new Error();
+          const difference=firstDifference(result.draft,result.actual,draft.inputs[selected]);
+          if((result.status==="mismatch")!==Boolean(difference)) throw new Error();
+          setReport({note,pair:[result.draft,result.actual],difference});
         }else setReport({note});
         if(result.index!==null && integer(Number(result.index))) setIndex(Number(result.index));
       }
@@ -194,6 +174,12 @@ export function StudyPanel({joint}:{joint?:JointInput}={}) {
       {busy && <p role="status">Checking local evidence…</p>}
       {error && <p role="alert">Study unavailable. Check the files, their size and local holdout protections.</p>}
       {report && <p role="status">{report.note}</p>}
+      {report?.difference && <section aria-label="First changed field" className="market-result">
+        <h3>First changed field</h3>
+        <strong>{report.difference.name}</strong>
+        <p>Draft · {report.difference.draft}</p>
+        <p>Local replay · {report.difference.local}</p>
+      </section>}
       {report?.pair && <div className="market-summary">
         <Trace name="Draft" row={report.pair[0]} /><Trace name="Local replay" row={report.pair[1]} />
       </div>}
