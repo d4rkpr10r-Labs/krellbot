@@ -3,12 +3,18 @@
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
+import secrets
 from contextlib import closing
 from pathlib import Path
 
+from krellbot.application.forecast_assessment import sparse
 from krellbot.execution.family_risk import policy
 from krellbot.storage.database import OperationalStore
+from krellbot.storage.read_only import read_sqlite_snapshot
+
+_PREVIEW_KEY = secrets.token_bytes(32)
 
 
 def _identity(row):
@@ -130,37 +136,94 @@ class FrozenSplit:
     def __init__(self, home):
         self.path = Path(home) / "ops.sqlite"
 
+    def _candidate(self, db, cutoff_ms, embargo_ms):
+        from krellbot.application.forecast_scores import bind_benchmarks
+
+        revision, limits = policy(db)
+        split = grouped_split(
+            _snapshot(db), cutoff_ms=cutoff_ms, embargo_ms=embargo_ms, links=[g["events"] for g in limits]
+        )
+        bind_benchmarks(self.path.parent, split)
+        return {
+            "version": 1,
+            "cutoff_ms": cutoff_ms,
+            "embargo_ms": embargo_ms,
+            "family_revision": revision,
+            **split,
+        }
+
+    @staticmethod
+    def _coverage(data, session):
+        def counts(rows):
+            paired = [row for row in rows if row.get("baseline") and row.get("group")]
+            n, pairs = len(rows), len(paired)
+            groups = len({row["group"] for row in paired})
+            return {
+                "n": n,
+                "paired": pairs,
+                "unmatched": n - pairs,
+                "clusters": groups,
+                "sparse": sparse(n, pairs, groups),
+            }
+
+        # A raw digest would let a reader try candidate outcomes against it.
+        # Never score or disclose either side of an unfrozen cohort.
+        payload = json.dumps([session, data], sort_keys=True, separators=(",", ":"), allow_nan=False).encode()
+        return {
+            "preview_token": hmac.digest(_PREVIEW_KEY, payload, "sha256").hex(),
+            "cutoff_ms": data["cutoff_ms"],
+            "embargo_ms": data["embargo_ms"],
+            "train": counts(data["train"]),
+            "test": counts(data["test"]),
+            "purged": len(data["purged"]),
+        }
+
+    def preview(self, cutoff_ms, *, embargo_ms, session=""):
+        def read(db):
+            if _read(db) is not None:
+                raise ValueError("Forecast sample already frozen.")
+            return self._coverage(self._candidate(db, cutoff_ms, embargo_ms), session)
+
+        result = read_sqlite_snapshot(self.path, read, missing=None)
+        if result is None:
+            raise ValueError("Missing forecast registry.")
+        return result
+
+    def confirm(self, cutoff_ms, *, embargo_ms, session, preview_token, acknowledge_sparse):
+        if not isinstance(preview_token, str) or not preview_token.isascii() or type(acknowledge_sparse) is not bool:
+            raise ValueError("Invalid forecast confirmation.")
+        return self._lock(cutoff_ms, embargo_ms, (session, preview_token, acknowledge_sparse))
+
     def lock(self, cutoff_ms, *, embargo_ms):
+        return self._lock(cutoff_ms, embargo_ms, None)
+
+    def _lock(self, cutoff_ms, embargo_ms, review):
         store = OperationalStore(self.path)
         with closing(store.connect()), store.transaction() as db:
             existing = _read(db)
             if existing:
                 data, digest, revealed = existing
-                if revealed or (data["cutoff_ms"], data["embargo_ms"]) != (cutoff_ms, embargo_ms):
+                if review or revealed or (data["cutoff_ms"], data["embargo_ms"]) != (cutoff_ms, embargo_ms):
                     raise ValueError("Forecast holdout already locked.")
             else:
-                revision, limits = policy(db)
-                split = grouped_split(
-                    _snapshot(db), cutoff_ms=cutoff_ms, embargo_ms=embargo_ms, links=[g["events"] for g in limits]
-                )
-                if not split["test"] or not split["train"]:
+                data = self._candidate(db, cutoff_ms, embargo_ms)
+                if not data["test"] or not data["train"]:
                     raise ValueError("Need eligible independent training and test events.")
-                from krellbot.application.forecast_scores import bind_benchmarks
-
-                bind_benchmarks(self.path.parent, split)
-                data = {
-                    "version": 1,
-                    "cutoff_ms": cutoff_ms,
-                    "embargo_ms": embargo_ms,
-                    "family_revision": revision,
-                    **split,
-                }
+                if review:
+                    session, token, acknowledged = review
+                    current = self._coverage(data, session)
+                    if not hmac.compare_digest(token, current["preview_token"]):
+                        raise ValueError("Evidence changed since preview.")
+                    if not acknowledged and (current["train"]["sparse"] or current["test"]["sparse"]):
+                        raise ValueError("Sparse coverage needs confirmation.")
                 payload = json.dumps(data, sort_keys=True, separators=(",", ":"), allow_nan=False)
                 digest = hashlib.sha256(payload.encode()).hexdigest()
                 db.execute(
                     "CREATE TABLE forecast_holdout_v1(singleton INTEGER PRIMARY KEY CHECK(singleton=1), payload TEXT, digest TEXT, revealed INTEGER)"
                 )
                 db.execute("INSERT INTO forecast_holdout_v1 VALUES(1,?,?,0)", (payload, digest))
+            if review:
+                return {"state": "locked", "sha256": digest}
             return {
                 "train": data["train"],
                 "sha256": digest,

@@ -44,12 +44,12 @@ def register(app):
         denied = _gate_state_change(request, state)
         if denied is not None:
             return denied
-        if request.query_params or action not in {"export", "inspect", "verify", "rerun"}:
+        if request.query_params or action not in {"compare", "export", "inspect", "verify", "rerun"}:
             return _reply({"status": "unverifiable"}, 400)
         if not busy.acquire(blocking=False):
             return _reply({"status": "busy"}, 409)
         try:
-            limit = 1025 + MAX_BYTES * (1 if action in {"inspect", "export"} else 2)
+            limit = 1025 + MAX_BYTES * (1 if action in {"inspect", "compare", "export"} else 2)
             body = bytearray()
             async for chunk in request.stream():
                 if len(body) + len(chunk) > limit:

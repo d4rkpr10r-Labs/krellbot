@@ -87,12 +87,17 @@ class ForecastRegistry:
         self.path = Path(home) / "ops.sqlite"
         self.clock = clock_ms or (lambda: time.time_ns() // 1_000_000)
 
-    def declare(self, item):
+    def declare(self, item, *, require_unlocked=False):
         now = self.clock()
         if not _valid(item, now):
             raise ValueError("Invalid forecast declaration.")
         store = OperationalStore(self.path)
         with closing(store.connect()), store.transaction() as db:
+            if require_unlocked:
+                from krellbot.application.forecast_split import _read
+
+                if _read(db) is not None:
+                    raise ValueError("The forecast sample is frozen.")
             return _insert(db, item, now)
 
     def rows(self):

@@ -299,6 +299,24 @@ def register(app: FastAPI) -> None:
         except ValueError:
             return _error(PredictionReadError(400, "invalid_forecast", "Invalid forecast declaration."))
 
+    @app.post("/api/v1/prediction-forecasts/local-model")
+    async def local_forecast(request: Request):
+        from krellbot.application.forecasts import ForecastRegistry
+        from krellbot.application.local_model import evaluate
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 8192)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            result = await run_in_threadpool(evaluate, ForecastRegistry(state.home), body)
+            return JSONResponse(result, headers=_NO_STORE)
+        except ValueError:
+            return _error(PredictionReadError(400, "invalid_model", "Invalid local forecast."))
+
     @app.post("/api/v1/prediction-forecasts/observe")
     async def observe_forecast(request: Request):
         from krellbot.application.forecasts import ForecastRegistry
@@ -321,6 +339,7 @@ def register(app: FastAPI) -> None:
 
     @app.post("/api/v1/prediction-forecasts/split")
     async def forecast_split(request: Request):
+        from krellbot.api.app import SESSION_COOKIE
         from krellbot.application.forecast_split import FrozenSplit
 
         state = request.app.state.krellbot
@@ -332,9 +351,19 @@ def register(app: FastAPI) -> None:
             return body
         try:
             holdout = FrozenSplit(state.home)
-            if set(body) == {"reveal"}:
+            actions = request.headers.getlist("X-Krellbot-Split-Action")
+            boundary = {"cutoff_ms", "embargo_ms"}
+            if actions == ["preview"] and set(body) == boundary:
+                data = await run_in_threadpool(holdout.preview, session=request.cookies[SESSION_COOKIE], **body)
+            elif actions == ["confirm"] and set(body) == boundary | {"preview_token", "acknowledge_sparse"}:
+                data = await run_in_threadpool(holdout.confirm, session=request.cookies[SESSION_COOKIE], **body)
+            elif actions:
+                return _error(PredictionReadError(400, "invalid_split", "Invalid holdout request."))
+            elif set(body) == {"reveal"}:
                 data = await run_in_threadpool(holdout.reveal, body["reveal"])
-            elif set(body) == {"cutoff_ms", "embargo_ms"}:
+            elif set(body) == boundary and "sec-fetch-site" not in request.headers:
+                # Preserve the direct API contract. A dropped browser action
+                # header must not silently turn a preview into a permanent lock.
                 data = await run_in_threadpool(holdout.lock, **body)
             else:
                 return _error(PredictionReadError(400, "invalid_split", "Invalid holdout request."))
@@ -433,6 +462,22 @@ def register(app: FastAPI) -> None:
         except (OSError, sqlite3.Error):
             return _error(PredictionReadError(503, "capture_unavailable", "Capture unavailable."))
 
+    @app.post("/api/v1/prediction-forecasts/history")
+    async def historical_forecasts(request: Request):
+        from krellbot.application.historical_forecasts import historical_scores
+
+        denied = _gate_state_change(request, request.app.state.krellbot)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 2 * 1024 * 1024)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            report = await run_in_threadpool(historical_scores, body)
+            return JSONResponse(report, headers=_NO_STORE)
+        except ValueError:
+            return _error(PredictionReadError(400, "invalid_history", "Invalid historical forecasts."))
+
     @app.get("/api/v1/prediction-forecasts/scores")
     def forecast_scores(request: Request):
         from krellbot.application.forecast_scores import frozen_scores
@@ -443,6 +488,20 @@ def register(app: FastAPI) -> None:
             return denied
         try:
             return JSONResponse(frozen_scores(state.home), headers=_NO_STORE)
+        except (ValueError, ArithmeticError):
+            return _error(PredictionReadError(409, "unverified_holdout", "Unverified holdout."))
+
+    @app.get("/api/v1/prediction-forecasts/assessment/scores")
+    def forecast_assessment(request: Request):
+        from krellbot.application.forecast_assessment import assess
+        from krellbot.application.forecast_scores import frozen_scores
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        try:
+            return JSONResponse(assess(frozen_scores(state.home)), headers=_NO_STORE)
         except (ValueError, ArithmeticError):
             return _error(PredictionReadError(409, "unverified_holdout", "Unverified holdout."))
 
