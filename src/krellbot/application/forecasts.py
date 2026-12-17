@@ -8,7 +8,7 @@ import time
 from contextlib import closing
 from pathlib import Path
 
-from krellbot.application.markets import _MARKET_IDS
+from krellbot.application.markets import _MARKET_IDS, STALE_AFTER_MS
 from krellbot.domain.event_contract import PRODUCTION, SettlementPayout, settlement_payout
 from krellbot.storage.database import OperationalStore
 from krellbot.storage.read_only import read_sqlite_snapshot
@@ -59,7 +59,7 @@ def _create(db):
     ) WITHOUT ROWID""")
 
 
-def _insert(db, item, now, *, run_id=None, revision=None):
+def _insert(db, item, now, *, run_id=None, revision=None, model_review_sha256=None):
     _create(db)
     known = db.execute(
         "SELECT outcome FROM forecast_v1 WHERE provider=? AND market=?", (item["provider"], item["market_id"])
@@ -67,6 +67,8 @@ def _insert(db, item, now, *, run_id=None, revision=None):
     if any(json.loads(row[0])["outcome"] != "pending" for row in known):
         return False
     data = {**item, "declared_ms": now, "run_id": run_id, "pack_revision": revision}
+    if model_review_sha256 is not None:
+        data["model_review_sha256"] = model_review_sha256
     result = {"outcome": "pending", "outcome_ms": None, "target_yes": None}
     cursor = db.execute(
         """INSERT INTO forecast_v1 VALUES (?,?,?,?,?)
@@ -87,7 +89,7 @@ class ForecastRegistry:
         self.path = Path(home) / "ops.sqlite"
         self.clock = clock_ms or (lambda: time.time_ns() // 1_000_000)
 
-    def declare(self, item, *, require_unlocked=False):
+    def declare(self, item, *, require_unlocked=False, model_review_sha256=None):
         now = self.clock()
         if not _valid(item, now):
             raise ValueError("Invalid forecast declaration.")
@@ -98,7 +100,11 @@ class ForecastRegistry:
 
                 if _read(db) is not None:
                     raise ValueError("The forecast sample is frozen.")
-            return _insert(db, item, now)
+            # Admission time is measured after waiting for the SQLite writer.
+            admitted = self.clock()
+            if admitted < now or not _valid(item, admitted):
+                raise ValueError("Invalid forecast declaration.")
+            return _insert(db, item, admitted, model_review_sha256=model_review_sha256)
 
     def rows(self):
         from krellbot.application.forecast_split import _snapshot, mask
@@ -117,6 +123,8 @@ class ForecastRegistry:
         current = providers[provider].get_paper_market(market)
         if (current.id.provider, current.id.market_ticker) != (provider, market):
             raise ValueError("Wrong contract.")
+        if self.clock() - current.observed_at_ms > STALE_AFTER_MS:
+            raise ValueError("Stale public observation.")
         self.observe(current)
 
     def observe(self, market):
@@ -129,6 +137,8 @@ class ForecastRegistry:
         target = None
         status = "pending"
         if market.lifecycle == "finalized":
+            if market.settled_ts_ms is not None and market.settled_ts_ms > market.observed_at_ms:
+                raise ValueError("Settlement follows observation.")
             if market.result in ("void", "cancelled", "canceled"):
                 status = "void"
             elif isinstance(payout, SettlementPayout) and market.result in ("yes", "no"):
@@ -150,7 +160,9 @@ class ForecastRegistry:
                 declared = entry["declared_ms"]
                 if market.observed_at_ms < declared:
                     raise ValueError("Outcome precedes forecast.")
-                if status == "pending":
+                if old["outcome_ms"] is not None and market.observed_at_ms < old["outcome_ms"]:
+                    raise ValueError("Observation predates recorded outcome.")
+                if status == "pending" and old["outcome"] == "pending":
                     continue
                 new = {
                     "outcome": status,
@@ -159,11 +171,13 @@ class ForecastRegistry:
                     "close_ms": market.close_ts_ms,
                     "event_ticker": market.event_ticker,
                 }
-                cutoff = min(market.observed_at_ms, market.close_ts_ms, market.settled_ts_ms or market.close_ts_ms)
+                cutoff = min(market.observed_at_ms, market.close_ts_ms)
+                if market.settled_ts_ms is not None:
+                    cutoff = min(cutoff, market.settled_ts_ms)
                 if declared >= cutoff or declared + HORIZONS[horizon] > cutoff:
                     new.update(outcome="late", target_yes=None)
                 if old["outcome"] != "pending":
-                    if (old["outcome"], old["target_yes"]) == (new["outcome"], new["target_yes"]):
+                    if all(old.get(k) == new[k] for k in ("outcome", "target_yes", "close_ms", "event_ticker")):
                         continue
                     new.update(outcome="disputed", target_yes=None)
                 db.execute(

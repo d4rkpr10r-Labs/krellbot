@@ -270,7 +270,19 @@ An edit clears the preview. Registration preserves the first declaration
 per market and horizon. It cannot arm a strategy or place an order.
 **Local declarations** shows the source, raw counts as
 `operator-counts-v1/yes/total`, probability and expiry. Counts describe
-operator-supplied evidence. A source label alone cannot attest to its origin.
+operator-supplied evidence. **Reviewed local calculation** means the
+workstation saved the reviewed estimate and its digest. Other declarations
+with the same source name, including older records without a review
+digest, show **Model origin unverified**. Neither label verifies the
+examples you supplied.
+
+Use **Recheck outcome** on settled rows before locking to catch corrections.
+Both checks need a public observation no more than 60 seconds old.
+The settlement itself may have occurred earlier. An observation that
+predates the recorded outcome or claims a future settlement is refused.
+A conflicting answer, close, event group or reopening makes a resolved
+record disputed and ineligible for a new split. An existing frozen sample
+keeps its original evidence. See [ADR 0819](adr/0819-forecast-evidence.md).
 
 Expiry prevents a new registration with that estimate. An already declared
 forecast stays in the sample, even if the market settles later or there is

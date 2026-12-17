@@ -41,4 +41,4 @@ def evaluate(registry: ForecastRegistry, body: dict) -> dict:
         return {"forecast": forecast, "sha256": digest}
     if body["confirm"] != digest:
         raise ValueError("Review the revised forecast.")
-    return {"registered": registry.declare(forecast, require_unlocked=True)}
+    return {"registered": registry.declare(forecast, require_unlocked=True, model_review_sha256=digest)}

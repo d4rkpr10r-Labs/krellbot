@@ -129,15 +129,23 @@ export function ForecastPanel() {
   const [consent, setConsent] = useState(false);
 
   const [registered, setRegistered] = useState(false);
+  const [checkFailed, setCheckFailed] = useState(false);
 
   async function read(path?: string, body?: object, afterRegistration = false) {
+    setCheckFailed(false);
     setRegistered(afterRegistration);
     setBusy(true);
     setOpen(true);
     setConsent(false);
     setData(undefined);
     try {
-      if (path) await request(path, body);
+      if (path === "/observe") {
+        try {
+          await request(path, body);
+        } catch {
+          setCheckFailed(true);
+        }
+      } else if (path) await request(path, body);
       const split: Split = await request("/assessment/scores");
       if (!validSplit(split)) throw new Error();
       const rows: Forecast[] = (await request("")).forecasts;
@@ -162,6 +170,8 @@ export function ForecastPanel() {
     {open && (busy ? <p role="status">Checking local evidence…</p> : !data || !split
       ? <p role="alert">Forecast evidence unavailable. Check event coverage and refresh before trying again.</p>
       : <>
+        {checkFailed && <p role="alert">Could not verify a fresh public outcome.
+          Check the contract and try again. Current declarations are shown below.</p>}
         <p>Compare forecasts with the recorded YES midpoint. Simulated returns are separate in Paper runs.</p>
         <details>
           <summary>Local declarations ({data.rows.length})</summary>
@@ -171,9 +181,9 @@ export function ForecastPanel() {
                 <div>{provider} · {market_id} · {horizon} · {outcome}</div>
                 <ModelEvidence row={rest} />
               </div>
-              {split.state === "unlocked" && outcome === "pending" &&
+              {split.state === "unlocked" && (outcome === "pending" || outcome === "settled") &&
                 <button type="button" onClick={() => read("/observe", {provider, market_id})}>
-                  Check outcome for {market_id}</button>}
+                  {outcome === "pending" ? "Check" : "Recheck"} outcome for {market_id}</button>}
             </li>)}</ul>
         </details>
         {split.state === "unlocked" ? <>
