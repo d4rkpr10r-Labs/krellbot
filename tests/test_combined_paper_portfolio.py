@@ -4,12 +4,14 @@ from decimal import Decimal, localcontext
 
 from krellbot.application.paper_portfolio import project_paper_portfolio
 from krellbot.pack.event_contract import pack_from_run
+from tests import test_prediction_market_workflow as prediction
 from tests.test_markets_read_api import HOST, call, session
 from tests.test_ns06_api import _build_app
 from tests.test_portfolio_asset_exposure import _arm, _armed, _fill, _journal, _tick, _tree, _two_venues, _wallet
-from tests.test_prediction_market_workflow import command, config
 
-pytest_plugins = ["tests.test_prediction_market_workflow"]
+# Register only in this module. The crypto tests also expose a workstation
+# fixture through their plugin, with a different return type.
+portfolio_workstation = prediction.workstation
 
 PATH = "/api/v1/portfolio/positions"
 
@@ -26,8 +28,10 @@ def test_only_local_authenticated_reads_and_no_synthetic_balances(home):
     assert _tree(home) == before
 
 
-def test_combines_stopped_and_paused_positions_by_currency_without_funding_or_external_inventory(home, workstation):
-    app, headers, venues = workstation
+def test_combines_stopped_and_paused_positions_by_currency_without_funding_or_external_inventory(
+    home, portfolio_workstation
+):
+    app, headers, venues = portfolio_workstation
     arm = _armed("strategy", "kraken", "SUIUSD", "1000")
     arm.entries_paused = True
     _arm(home, arm)
@@ -39,11 +43,11 @@ def test_combines_stopped_and_paused_positions_by_currency_without_funding_or_ex
     )
     _journal(home, _tick(1, venue="kraken", pack="strategy", pair="SUIUSD", entry_qty="3", entry_coid="mine"))
     for provider in ("kalshi", "polymarket"):
-        run = config(provider)
-        command(app, headers, "arm", **run)
-        order = command(app, headers, "tick", run_id=run["run_id"], request_id="open")
+        run = prediction.config(provider)
+        prediction.command(app, headers, "arm", **run)
+        order = prediction.command(app, headers, "tick", run_id=run["run_id"], request_id="open")
         assert order["last_decision"]["status"] == "filled"
-        command(app, headers, "stop", run_id=run["run_id"])
+        prediction.command(app, headers, "stop", run_id=run["run_id"])
 
     requests = len(venues.calls)
     before = _tree(home)
@@ -64,7 +68,7 @@ def test_combines_stopped_and_paused_positions_by_currency_without_funding_or_ex
         {"quote": "pUSD", "cost_basis": "2", "fees": "0.06", "realized_pnl": "0"},
     ]
     venues.kalshi.update(status="finalized", result="yes", settlement_value_dollars="1.0000")
-    command(app, headers, "tick", run_id="weather-kalshi", request_id="settle")
+    prediction.command(app, headers, "tick", run_id="weather-kalshi", request_id="settle")
     after = call(app, PATH, headers)[2]
     assert after["positions"][1]["status"] == "settled"
     assert after["totals"][0] == {"quote": "USD", "cost_basis": "6", "fees": "0.1115", "realized_pnl": "2.5"}
@@ -89,14 +93,14 @@ def test_unreadable_wallet_and_database_never_look_like_no_positions_or_disclose
     assert str(home) not in str(result)
 
 
-def test_sell_releases_exposure_but_keeps_realized_amount_and_both_fees(workstation):
-    app, headers, venues = workstation
-    pack = pack_from_run(config("polymarket"))
+def test_sell_releases_exposure_but_keeps_realized_amount_and_both_fees(portfolio_workstation):
+    app, headers, venues = portfolio_workstation
+    pack = pack_from_run(prediction.config("polymarket"))
     pack["risk"]["take_profit"] = "0.65"
-    command(app, headers, "arm", pack=pack)
-    command(app, headers, "tick", run_id=pack["id"], request_id="buy")
+    prediction.command(app, headers, "arm", pack=pack)
+    prediction.command(app, headers, "tick", run_id=pack["id"], request_id="buy")
     venues.poly.no.update(bids=[{"price": "0.70", "size": "10"}], asks=[{"price": "0.75", "size": "10"}])
-    command(app, headers, "tick", run_id=pack["id"], request_id="exit")
+    prediction.command(app, headers, "tick", run_id=pack["id"], request_id="exit")
     body = call(app, PATH, headers)[2]
     (position,) = body["positions"]
     assert (position["status"], position["state"], position["quantity"]) == ("closed", "exited", "0")
