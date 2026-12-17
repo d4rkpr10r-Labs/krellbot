@@ -92,6 +92,7 @@ def _project(db, key, now):
         "change_points": None,
         "trial": None,
         "at_ms": None,
+        "market_observed_ms": None,
         "book_ms": None,
         "from_ms": None,
         "open_ms": None,
@@ -110,6 +111,7 @@ def _project(db, key, now):
     item.update(
         title=market.title[:512] if market.title else key[1],
         at_ms=frame.at_ms,
+        market_observed_ms=market.observed_at_ms,
         open_ms=market.open_ts_ms,
         close_ms=market.close_ts_ms,
         source=current["source"],

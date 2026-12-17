@@ -20,6 +20,17 @@ mapping or a gap breaks the comparison. The feed uses up to twelve
 consecutive captures and records the actual start and end. Check the
 timestamps before comparing two different windows.
 
+The feed reports when the market terms were observed (`market_observed_ms`)
+separately from the capture (`at_ms`) and book (`book_ms`). A fresh book
+can accompany older terms. The workstation marks the snapshot expired
+when either observation exceeds 60 seconds or the contract closes.
+It also ages matches without depth. An expired match stays visible for
+inspection with **Try on paper** disabled. Read the feed again to check
+the latest evidence. The timer includes the wait for the response, so a
+slow scan can show an early expiry. The workstation checks again when
+you click. See [ADR 1161](adr/1161-discovery-evidence-age.md) and
+[ADR 1169](adr/1169-discovery-clock.md).
+
 ## Try the selected evidence
 
 POST the item's exact `trial` object to `/api/v1/prediction-discovery/trial`
