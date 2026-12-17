@@ -49,3 +49,11 @@ bid cannot be funded it stays absent.
 The receipt includes events, fills and ledger balances at every sequence.
 Separate SHA-256 digests bind the input books, event order, fills, balances
 and complete receipt. No public data is fetched during replay.
+
+Before offering Download replay, the workstation hashes the ordered events,
+fills and ledger, then the receipt without its own digest. It uses the same
+compact, sorted JSON encoding as the replay engine. If a digest differs or
+the browser cannot compute SHA-256, the preview is marked unverified and
+download stays unavailable. Matching hashes check internal consistency.
+They cannot authenticate the source or verify the original books without
+the separate recording.
