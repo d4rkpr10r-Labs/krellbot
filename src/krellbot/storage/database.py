@@ -11,6 +11,7 @@ typed error; nothing else.
 from __future__ import annotations
 
 import errno
+import json
 import sqlite3
 import threading
 from contextlib import closing
@@ -65,6 +66,27 @@ def _classify_operational_error(exc: sqlite3.OperationalError) -> StoreError:
     return StoreCorrupt(f"store corrupt: {exc}")
 
 
+# Shared verbatim by the expression index and its point lookups. Unattributable
+# evidence always participates. Never trust a missing body as a different pair.
+_ORDER_SCOPE = """
+CASE
+  WHEN NOT json_valid(payload) THEN '?'
+  WHEN kind = 'intent_resolved' THEN
+    CASE WHEN json_type(payload,'$.coid') = 'text' AND trim(json_extract(payload,'$.coid')) != ''
+         THEN 'resolved:' || json_extract(payload,'$.coid') ELSE '?' END
+  WHEN json_extract(payload,'$.mode') = 'live' THEN 'live'
+  ELSE json_array(
+    CASE WHEN json_type(payload,'$.venue') = 'text' AND trim(json_extract(payload,'$.venue')) != ''
+         THEN json_extract(payload,'$.venue') END,
+    CASE WHEN json_type(payload,'$.body') = 'text' AND json_valid(json_extract(payload,'$.body'))
+         THEN CASE WHEN json_type(json_extract(payload,'$.body'),'$.pair') = 'text'
+                        AND trim(json_extract(json_extract(payload,'$.body'),'$.pair')) != ''
+                   THEN json_extract(json_extract(payload,'$.body'),'$.pair') END END)
+END
+"""
+_ORDER_KINDS = "kind IN ('outbox', 'intent_resolved')"
+
+
 class OperationalStore:
     """One writer. Migrations are idempotent. A failed transaction rolls back.
 
@@ -74,7 +96,7 @@ class OperationalStore:
     ``_held``/``_write`` so a following ``transaction()`` succeeds.
     """
 
-    def __init__(self, path: Path, *, order_history_limits: tuple[int, int, int] | None = None) -> None:
+    def __init__(self, path: Path, *, order_history_limits: tuple[str, str, int, int, int] | None = None) -> None:
         self._order_history_limits = order_history_limits
         self.path = Path(path)
         self._write = threading.Lock()
@@ -133,30 +155,52 @@ class OperationalStore:
             "CREATE INDEX IF NOT EXISTS ledger_order_history ON ledger(id) WHERE kind IN ('outbox', 'intent_resolved')"
         )
 
+        conn.execute(f"CREATE INDEX IF NOT EXISTS ledger_order_scope ON ledger(({_ORDER_SCOPE})) WHERE {_ORDER_KINDS}")
+
     def transaction(self):
         return _Write(self)
 
-    def _read_order_history(self, max_rows: int, max_record: int, remaining: int) -> list[tuple[int, str, str]]:
-        rows = []
+    def _read_order_history(
+        self, venue: str, pair: str, max_rows: int, max_record: int, remaining: int
+    ) -> list[tuple[int, str, str]]:
+        rows: list[tuple[int, str, str]] = []
+        # Probe the exact market and both kinds of missing attribution. A
+        # resolution matters only for a pending intent in this snapshot.
         with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.05)) as db:
-            cursor = db.execute(
-                """
-                SELECT id, kind, CASE WHEN length(CAST(payload AS BLOB)) <= ? THEN payload END
-                FROM ledger INDEXED BY ledger_order_history
-                WHERE kind IN ('outbox', 'intent_resolved')
-                ORDER BY id DESC LIMIT ?
-                """,
-                (max_record, max_rows + 1),
-            )
-            for index, (row_id, kind, payload) in enumerate(cursor):
-                if index == max_rows or not isinstance(payload, str):
-                    raise StoreError("order history unavailable or over budget")
-                remaining -= len(payload.encode("utf-8"))
-                if remaining < 0:
-                    raise StoreError("order history exceeds byte budget")
-                rows.append((row_id, kind, payload))
-        rows.reverse()
-        return rows
+            db.execute("BEGIN")
+
+            def read_scope(key: str) -> None:
+                nonlocal remaining
+                cursor = db.execute(
+                    f"""
+                    SELECT id, kind, CASE WHEN length(CAST(payload AS BLOB)) <= ? THEN payload END
+                    FROM ledger INDEXED BY ledger_order_scope
+                    WHERE {_ORDER_KINDS} AND ({_ORDER_SCOPE}) = ? LIMIT ?
+                    """,
+                    (max_record, key, max_rows - len(rows) + 1),
+                )
+                for row_id, kind, payload in cursor:
+                    if len(rows) >= max_rows or not isinstance(payload, str):
+                        raise StoreError("order history unavailable or over budget")
+                    remaining -= len(payload.encode("utf-8"))
+                    if remaining < 0:
+                        raise StoreError("order history exceeds byte budget")
+                    rows.append((row_id, kind, payload))
+
+            read_scope("?")
+            for market in (venue, None):
+                for symbol in (pair, None):
+                    key = db.execute("SELECT json_array(?,?)", (market, symbol)).fetchone()[0]
+                    read_scope(key)
+            pending = set()
+            for _, kind, payload in rows:
+                if kind == "outbox":
+                    record = json.loads(payload)
+                    if isinstance(record, dict) and record.get("sent") is False and isinstance(record.get("coid"), str):
+                        pending.add(record["coid"])
+            for coid in pending:
+                read_scope("resolved:" + coid)
+        return sorted(rows)
 
     def read_ledger(self) -> list[tuple[int, str, str]]:
         if self._order_history_limits is not None:

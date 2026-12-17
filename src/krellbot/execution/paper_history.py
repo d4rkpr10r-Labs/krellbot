@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
 
-from krellbot.storage.database import OperationalStore, StoreError
+from krellbot.storage.database import OperationalStore
 
 MAX_ROWS = 32768
 MAX_RECORD_BYTES = 65536
@@ -35,9 +35,9 @@ def entry_history(home: Path, *, pack_id: str, pair: str, venue: str) -> Strateg
     except OSError:
         return None
     try:
-        limits = (MAX_ROWS, MAX_RECORD_BYTES, MAX_HISTORY_BYTES)
+        limits = (venue, pair, MAX_ROWS, MAX_RECORD_BYTES, MAX_HISTORY_BYTES)
         rows = OperationalStore(path, order_history_limits=limits).read_ledger()
-    except (StoreError, sqlite3.Error, OSError, UnicodeError, RuntimeError):
+    except (sqlite3.Error, OSError, ValueError, RuntimeError):
         return None
     return collect_intents(rows, pack_id=pack_id, pair=pair, venue=venue)
 

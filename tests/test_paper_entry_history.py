@@ -165,3 +165,84 @@ def test_old_damaged_order_is_not_hidden_by_audit_traffic_or_index_upgrade(home)
         )
     t._resumed(home)
     _assert_held(home, bought, "obligations_unavailable")
+
+
+def _add_orders(home, count, *, venue, pair, mode="paper"):
+    from krellbot.storage.database import OperationalStore
+
+    def payloads():
+        for i in range(count):
+            body = {
+                "kind": "entry",
+                "pack_id": "another",
+                "pack_version": "1.0.0",
+                "pair": pair,
+                "bar_ts": i + 1,
+                "qty": "1",
+            }
+            yield (
+                json.dumps(
+                    {
+                        "mode": mode,
+                        "venue": venue,
+                        "coid": f"{mode}-{venue}-{i}",
+                        "sent": True,
+                        "body": json.dumps(body),
+                    }
+                ),
+            )
+
+    with OperationalStore(home / "ops.sqlite").transaction() as db:
+        db.executemany("INSERT INTO ledger(kind,payload) VALUES('outbox',?)", payloads())
+
+
+def test_unrelated_order_volume_allows_first_buy_from_pre_index_home(home):
+    from krellbot.execution import paper_history
+
+    current = t._save(home, t._pack(cap=40))
+    t._arm(home, current)
+    _add_orders(home, paper_history.MAX_ROWS + 1, venue=t.VENUE, pair=t.OTHER_PAIR)
+    _drop_history_indexes(home)
+    t._paper_tick(home, t.ENTRY)
+    assert len(t._buys(home)) == 1
+
+
+def _drop_history_indexes(home):
+    with sqlite3.connect(home / "ops.sqlite") as db:
+        for (name,) in db.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND name LIKE 'ledger_order_%'"
+        ).fetchall():
+            db.execute(f'DROP INDEX "{name}"')
+
+
+def test_apply_upgrades_pre_index_home_without_counting_other_venues_or_live_orders(home, monkeypatch):
+    from krellbot.execution import paper_history
+
+    current = t._save(home, t._pack(cap=40))
+    newer = t._save(home, t._pack(cap=40, stop_pct=40, version="1.1.0"), parent=current)
+    t._arm(home, current)
+    _add_orders(home, 3, venue="coinbase", pair=t.PAIR)
+    _add_orders(home, 3, venue=t.VENUE, pair=t.PAIR, mode="live")
+    _drop_history_indexes(home)
+    monkeypatch.setattr(paper_history, "MAX_ROWS", 2)
+    assert t._apply(home, newer).ok
+
+
+def test_other_markets_cannot_hide_an_unknown_order_or_exhaust_recovery(home, monkeypatch):
+    from krellbot.execution import paper_history
+
+    current = t._save(home, t._pack(cap=40))
+    newer = t._save(home, t._pack(cap=40, stop_pct=40), parent=current)
+    t._arm(home, current)
+    t._lose_the_entry_record(home)
+    [bought] = t._buys(home)
+    t._closed_by_the_person(home, t.ENTRY)
+    _add_orders(home, 12, venue=t.VENUE, pair=t.OTHER_PAIR)
+    monkeypatch.setattr(paper_history, "MAX_ROWS", 8)
+    assert t._apply(home, newer).ok
+    t._resumed(home)
+    t._paper_tick(home, t.ENTRY)
+    assert t._buys(home) == [bought]
+    with sqlite3.connect(home / "ops.sqlite") as db:
+        db.execute("INSERT INTO ledger(kind,payload) VALUES('outbox','{')")
+    assert paper_history.entry_history(home, pack_id="rearm-timing", pair=t.PAIR, venue=t.VENUE) is None

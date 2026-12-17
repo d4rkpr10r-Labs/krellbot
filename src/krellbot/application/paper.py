@@ -3953,9 +3953,8 @@ def _strategy_intents(home: Path, *, pack_id: str, pair: str, venue: str) -> Str
     ``bars`` (as candles name them, ``ts_ms``): the tick's own candles name
     no other bar such an order could have. ``last_entry_bar`` is the latest
     bar an entry of the strategy on the pair was decided on, on ``venue`` or
-    on no named venue. ``coids`` holds the client order id of every Outbox
-    record it can read, of any strategy: the Outbox sends no order under an
-    id it holds (``storage.outbox.Outbox.dispatch``).
+    on no named venue. ``coids`` covers paper orders on this market and
+    orders whose scope cannot be ruled out, across strategies.
     """
     return entry_history(home, pack_id=pack_id, pair=pair, venue=venue)
 
