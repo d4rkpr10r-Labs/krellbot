@@ -358,7 +358,8 @@ class PredictionPaperLedger:
         limit_price: Decimal,
         fees: FeeSchedule | PaperFeeRate,
         freeze_generation: int | None = None,
-        entry_guard: Callable[[sqlite3.Connection, Decimal, str], str | None] | None = None,
+        entry_guard: Callable[[sqlite3.Connection, Decimal, str, int], str | None] | None = None,
+        entry_clock: Callable[[], int] | None = None,
     ) -> dict:
         home = self.store.path.parent
         buy = intent_is_buy(intent)
@@ -480,9 +481,12 @@ class PredictionPaperLedger:
             available = state.cash[owner] - sum((Decimal(o["reservation"]) for o in state.pending(owner)), ZERO)
             if reserve > available:
                 raise ValueError("insufficient_available_cash")
+            reserved_ms = now_ms
             if buy and entry_guard:
                 # Shared limits and this reservation must see the same ledger.
-                refusal = entry_guard(conn, reserve, coid)
+                if entry_clock:
+                    reserved_ms = entry_clock()
+                refusal = entry_guard(conn, reserve, coid, reserved_ms)
                 if refusal:
                     raise ValueError(refusal)
             order = {
@@ -550,10 +554,15 @@ class PredictionPaperLedger:
                 if blocked or (cash_change < 0 and state.cash[owner] - other_reserves + cash_change < 0):
                     self._cancel(conn, order)
                     return
+                posted_ms = now_ms
                 if buy and entry_guard:
                     # Another worker can change limits before dispatch. The
                     # guard excludes this order's own durable reservation.
-                    refusal = entry_guard(conn, reserve, coid)
+                    if entry_clock:
+                        posted_ms = entry_clock()
+                    refusal = entry_guard(conn, reserve, coid, posted_ms)
+                    if posted_ms < reserved_ms:
+                        refusal = "entry_clock_regressed"
                     if refusal:
                         self._cancel(conn, {**order, "cancel_reason": refusal})
                         return
@@ -561,7 +570,7 @@ class PredictionPaperLedger:
                     price = fill["native_price"]
                     consumed[price] = consumed.get(price, ZERO) + Decimal(fill["quantity"])
                 order["depth_after"] = {price: _text(q) for price, q in consumed.items() if q}
-                self._post_fill(conn, p, order, market, fills, cost, total_fee, filled, cash_change, now_ms)
+                self._post_fill(conn, p, order, market, fills, cost, total_fee, filled, cash_change, posted_ms)
 
         Outbox(self.store).dispatch(coid, _json(order), simulate, mode=LOCAL_PAPER, venue=self.account.provider)
         return self._receipt(self._read(self.store.connect()).orders[coid])
