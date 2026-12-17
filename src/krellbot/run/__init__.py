@@ -1315,16 +1315,23 @@ def tick(
                 and rules is not None
             )
             if entry_ready and loss_refusal is None and armed.mode == "paper":
-                from krellbot.execution.paper_history import entry_history
+                from krellbot.data.candles import TF_MS
+                from krellbot.execution.paper_history import bar_decided_again, entry_history, unexplained_buys
 
                 prior = entry_history(home, pack_id=armed.pack_id, pair=armed.pair, venue=venue)
-                # Older paper buys may predate the Outbox. Require the exact
-                # order id for this pack, venue, pair and mode, even across rearming.
-                buys = {fill.coid for fill in arm_fills if fill.pair == armed.pair and fill.side == "buy"}
-                unmatched = buys - prior.coids if prior is not None else buys
+                # A paper buy made since this bar opened may be a buy of this bar.
+                # One the Outbox does not place on a strategy and a bar (its row
+                # is lost or damaged, or a build before v0.9.9 wrote it) needs
+                # its exact order id in the journal for this pack, venue, pair
+                # and mode, even across rearming. Older buys are no buy of it.
+                unmatched = (
+                    unexplained_buys(prior, arm_fills, pair=armed.pair, since_ms=bar_ts) if prior is not None else set()
+                )
+                timeframe = pack.get("timeframe") if isinstance(pack, dict) else None
+                bar_ms = TF_MS.get(timeframe) if isinstance(timeframe, str) else None
                 if prior is None or (unmatched and not unmatched.issubset(stop_fill_history(home, identity)[0])):
                     loss_refusal = "obligations_unavailable"
-                elif prior.last_entry_bar is not None and bar_ts <= prior.last_entry_bar:
+                elif bar_decided_again(prior.last_entry_bar, bar_ts, bar_ms):
                     # The exact original id still goes through Outbox recovery.
                     # A changed pack version must not mint a second id here.
                     prior_id = coid_for(

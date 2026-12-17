@@ -78,15 +78,39 @@ The tick engine:
 
 ### When a paper entry is held
 
-Applying a revision does not make an old candle a new buying opportunity.
-If the feed goes backwards, the tick records `entry_bar_already_seen` when
-a different order ID would buy again on or before the last entry bar.
-The original ID can still go through normal Outbox recovery.
+A paper tick holds a new entry, and records why, when the strategy's order
+history in the Outbox cannot rule out buying a bar it bought already. Exits
+and stop repair are never held this way.
 
-An incomplete order history holds new buys with `obligations_unavailable`.
-For a wallet buy missing from the Outbox, the tick requires its exact order
-ID in the journal for the same strategy, venue, pair and paper mode.
-That match can span rearming. It does not prove a particular arm generation.
+- `entry_bar_already_seen`: the strategy's last entry on this venue and
+  pair was decided on this bar, or on a later bar that opened once this one
+  had closed, and this entry would get a different order ID: another version
+  decides that bar again (after an apply, say), or the feed went backwards.
+  The original order ID still goes through normal Outbox recovery, which
+  never sends it twice. A bar of a coarser timeframe that opened before the
+  last entry's bar and closes after it, as after a stop and a start from 1h
+  to 4h, is a new decision; one that opens with that entry's bar is held.
+- `obligations_unavailable`: the history cannot be read whole (below), or
+  it holds a record this build could not have written: unreadable JSON, a
+  repeated key, a blank venue or pair, or an entry without its strategy,
+  version or bar. An order resolved in Operations or by a later check stays
+  in the history with its bar. The tick also holds the entry while the
+  paper wallet shows a buy on the pair, made since the bar being decided
+  opened, that the history does not attribute to a strategy and a bar, and
+  whose exact order ID the journal does not name for the same strategy,
+  venue, pair and paper mode. That match can span rearming. It does not
+  prove a particular arm generation.
+
+Builds before v0.9.9 committed orders without their strategy, version and
+bar (an order from v0.9.7 names only its kind, quantity, stop and pair;
+one from v0.9.5 names no mode or venue either), and builds before the
+Outbox left paper buys that no order names. That history holds nothing by
+itself: a run started since applies revisions and buys next to it. A buy
+it made is checked as above, so it holds an entry only while it may be a
+buy of the bar being decided. Apply refuses with `obligations_unavailable`
+while the paper wallet holds a buy the run made since it started, through
+earlier applies, that neither the history nor the journal shows. A stop
+and a start begins a new run.
 
 Apply and the tick check at most 32,768 Outbox and resolution records plus
 one overflow check, with a 64 KiB limit per payload and an 8 MiB total
@@ -95,12 +119,23 @@ including other packs there, plus resolutions for pending orders and
 records of uncertain scope. Audit traffic, live orders and orders known
 to belong to another venue or pair do not consume the budget.
 Conflicting order scope keys hold entries, even if one value names
-a different market. The order index uses SQLite JSON functions. An older
-runtime without those functions may fail to write to an upgraded home.
-Keep a backup before upgrading and use a separate copy for rollback. If order history itself exceeds the limits,
-both checks refuse to rely on a partial history. Preserve the home for
-investigation. Deleting receipts can erase evidence needed for recovery.
-The entry guard leaves exits and stop repair available.
+a different market. If order history exceeds the limits, both checks
+refuse to rely on a partial history. A round trip adds a record for its
+entry and one for an exit sell (a filled stop adds none), so a venue and
+pair reach the limit after roughly 16,000 round trips across all
+strategies there. From then on, new paper entries there, and Apply for
+runs there, stay held with `obligations_unavailable`. Krellbot deletes no
+order records, and deleting them by hand can erase evidence needed for
+recovery. To go on paper trading past the limit, run the strategy on
+another venue or pair, or start paper runs in a new, empty data home
+(`KRELLBOT_HOME`) and keep this one as it is.
+
+The order indexes in `ops.sqlite` use SQLite's JSON functions, and every
+build that writes there keeps them up, an earlier build after a rollback
+included ([Upgrades](getting-started.md#upgrades)). Such writes were
+verified with SQLite 3.45.1, 3.46.1 and 3.53.1. A runtime without the JSON
+functions is untested and may fail to write. Keep a backup of the home
+before upgrading.
 
 ## Stop, pause, Stop paper run and the kill switch
 

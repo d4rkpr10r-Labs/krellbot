@@ -169,6 +169,9 @@ class OperationalStore:
         conn.execute(
             f"CREATE INDEX IF NOT EXISTS ledger_order_scope_v2 ON ledger(({_ORDER_SCOPE})) WHERE {_ORDER_KINDS}"
         )
+        # An unreleased build of this change indexed an earlier scope under
+        # this name. Nothing reads it, and every write would keep it up.
+        conn.execute("DROP INDEX IF EXISTS ledger_order_scope")
 
     def transaction(self):
         return _Write(self)

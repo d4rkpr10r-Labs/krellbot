@@ -104,8 +104,9 @@ from krellbot.data.instruments import (
     pairrules_from_instrument,
 )
 from krellbot.execution import reservations
-from krellbot.execution.paper_history import StrategyIntents, entry_history
+from krellbot.execution.paper_history import StrategyIntents, entry_history, unexplained_buys
 from krellbot.pack import lint as kb_pack_lint
+from krellbot.venues.base import Truth
 
 SCHEMA_VERSION = "1"
 
@@ -3954,7 +3955,10 @@ def _strategy_intents(home: Path, *, pack_id: str, pair: str, venue: str) -> Str
     no other bar such an order could have. ``last_entry_bar`` is the latest
     bar an entry of the strategy on the pair was decided on, on ``venue`` or
     on no named venue. ``coids`` covers paper orders on this market and
-    orders whose scope cannot be ruled out, across strategies.
+    orders whose scope cannot be ruled out, across strategies;
+    ``attributed``, the entries among them whose bodies name a strategy and
+    a bar. Bodies written before v0.9.9 name neither
+    (``_apply_finds_a_buy_its_history_misses``).
     """
     return entry_history(home, pack_id=pack_id, pair=pair, venue=venue)
 
@@ -3981,6 +3985,112 @@ def _finite_amounts(items: list) -> bool:
     return True
 
 
+def _paper_wallet_truth(home: Path, venue: str) -> Truth | tuple[str, str] | None:
+    """The paper wallet of ``venue`` as the venue loads it; ``None`` when there is none; else a refusal.
+
+    ``paper_wallet_unreadable`` when the wallet is not a regular file of at
+    most ``_MAX_PAPER_WALLET_BYTES``, holds what the tick cannot read, or
+    holds an amount that is not a finite number. A wallet that is not JSON is
+    an empty one, as the venue loads it.
+    """
+    from krellbot.venues import paper as kb_paper_venue
+
+    unreadable = (CODE_PAPER_WALLET_UNREADABLE, "the paper wallet cannot be read to check what the run holds")
+    path = kb_paper_venue._state_path(home, venue)
+    if not path.exists():
+        return None
+    raw = _read_regular_file(path, _MAX_PAPER_WALLET_BYTES)
+    if raw is None:
+        return unreadable
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return unreadable
+    try:
+        state = json.loads(text)
+    except json.JSONDecodeError:
+        state = {}
+    except RecursionError:
+        return unreadable
+    try:
+        truth = kb_paper_venue._to_truth(state if isinstance(state, dict) else {})
+    except (AttributeError, TypeError, ValueError, ArithmeticError, KeyError):
+        return unreadable
+    if not _finite_amounts([*truth.balances, *truth.open_orders, *truth.recent_fills]):
+        return unreadable
+    return truth
+
+
+def _run_started_at(home: Path, armed: kb_config.ArmedPack, *, venue: str) -> int:
+    """When the run ``armed`` started, in seconds: its arm time, or that of the arm an applied revision replaced.
+
+    An apply gives the run a new arm time, and its receipt names the arm time
+    it replaced (``armed_at_ts``) and the new one (``to_armed_at_ts``), so the
+    run's first arm time is found back through its apply receipts. A stop and
+    a start begins another run.
+    """
+    from krellbot import journal as kb_journal
+
+    replaced: dict[int, int] = {}
+    for record in kb_journal.read_records_lenient(home):
+        detail = record.get("detail") if isinstance(record, dict) else None
+        if record.get("kind") != PAPER_COMMAND_KIND or not isinstance(detail, dict):
+            continue
+        if (detail.get("command"), detail.get("outcome"), detail.get("mode")) != (
+            COMMAND_APPLY_REVISION,
+            OUTCOME_APPLIED,
+            "paper",
+        ):
+            continue
+        if (record.get("venue"), detail.get("pack_id"), detail.get("pair")) != (venue, armed.pack_id, armed.pair):
+            continue
+        before, after = detail.get("armed_at_ts"), detail.get("to_armed_at_ts")
+        if type(before) is int and type(after) is int:
+            replaced[after] = min(before, replaced.get(after, before))
+    started = int(armed.armed_at_ts)
+    while started in replaced and replaced[started] < started:
+        started = replaced[started]
+    return started
+
+
+def _apply_finds_a_buy_its_history_misses(
+    home: Path, armed: kb_config.ArmedPack, *, venue: str, intents: StrategyIntents
+) -> tuple[str, str] | None:
+    """A refusal while the paper wallet holds a buy of the run that neither its Outbox nor its journal names.
+
+    Every buy the run made is in the paper wallet, made after the run started
+    (``_run_started_at``), and this build commits each one to the Outbox
+    with the strategy and the bar it was decided on before the send. A buy
+    on the pair made since then that the Outbox does not attribute so
+    (``paper_history.unexplained_buys``: its row was lost or damaged, or a
+    build before v0.9.9 wrote it) and whose order id the run's journal does
+    not name (``run.reconcile.stop_fill_history``) is a buy whose bar no
+    record shows, so the next tick could decide that bar again under the new
+    version's ids. It is refused with ``obligations_unavailable``, as the
+    tick holds the entry. Buys made before the run started, and orders a
+    build before v0.9.9 committed for them, are not this run's. Errors as
+    ``_paper_wallet_truth``; ``journal_unreadable`` when the journal holds
+    what the tick cannot read either.
+    """
+    from krellbot import run as kb_run
+    from krellbot.run.reconcile import stop_fill_history
+
+    truth = _paper_wallet_truth(home, venue)
+    if truth is None or isinstance(truth, tuple):
+        return truth
+    try:
+        started = _run_started_at(home, armed, venue=venue)
+        missing = unexplained_buys(intents, truth.recent_fills, pair=armed.pair, since_ms=started * 1000)
+        if not missing or missing <= stop_fill_history(home, kb_run._ownership_identity(armed, venue))[0]:
+            return None
+    except _JOURNAL_READ_ERRORS:
+        return _JOURNAL_UNREADABLE
+    return (
+        CODE_OBLIGATIONS_UNAVAILABLE,
+        "the paper wallet holds a buy of this run that neither its order history nor its journal shows",
+    )
+
+
 def _apply_would_lose_a_position(
     home: Path, armed: kb_config.ArmedPack, record: kb_config.ArmedPack, *, venue: str, bars: list[SimpleNamespace]
 ) -> tuple[str, str] | None:
@@ -4005,42 +4115,18 @@ def _apply_would_lose_a_position(
     bars that have left its candles: once the bar of such an entry has left
     them, the tick finds its stop under neither version, and this still
     refuses until the stop no longer rests or the wallet no longer holds the
-    position. ``paper_wallet_unreadable`` when the wallet is
-    not a regular file of at most ``_MAX_PAPER_WALLET_BYTES``, holds what the
-    tick cannot read, or holds an amount that is not a finite number;
-    ``journal_unreadable`` when the journal holds what the tick cannot read
-    either. A wallet that is missing, or not JSON, is an empty one, as the
-    venue loads it.
+    position. Errors as ``_paper_wallet_truth``; ``journal_unreadable`` when
+    the journal holds what the tick cannot read either. A wallet that is
+    missing is an empty one, as the venue loads it.
     """
     from krellbot import run as kb_run
     from krellbot.run.reconcile import project_ownership
-    from krellbot.venues import paper as kb_paper_venue
 
     if not bars:
         return None  # nothing was ever placed for the strategy on the pair: no order id to find
-    unreadable = (CODE_PAPER_WALLET_UNREADABLE, "the paper wallet cannot be read to check what the run holds")
-    path = kb_paper_venue._state_path(home, venue)
-    if not path.exists():
-        return None
-    raw = _read_regular_file(path, _MAX_PAPER_WALLET_BYTES)
-    if raw is None:
-        return unreadable
-    try:
-        text = raw.decode("utf-8")
-    except UnicodeDecodeError:
-        return unreadable
-    try:
-        state = json.loads(text)
-    except json.JSONDecodeError:
-        state = {}
-    except RecursionError:
-        return unreadable
-    try:
-        truth = kb_paper_venue._to_truth(state if isinstance(state, dict) else {})
-    except (AttributeError, TypeError, ValueError, ArithmeticError, KeyError):
-        return unreadable
-    if not _finite_amounts([*truth.balances, *truth.open_orders, *truth.recent_fills]):
-        return unreadable
+    truth = _paper_wallet_truth(home, venue)
+    if truth is None or isinstance(truth, tuple):
+        return truth
 
     orders = kb_run._snapshot_orders(truth)
     base, _quote = kb_run._base_quote(armed.pair)
@@ -4701,6 +4787,10 @@ class PaperService:
         intents = _strategy_intents(self._home, pack_id=armed.pack_id, pair=armed.pair, venue=venue)
         if intents is None:
             return refuse(CODE_OBLIGATIONS_UNAVAILABLE, "unresolved orders cannot be read right now")
+        # A buy of the run whose bar no record shows could be bought again under the new version's ids.
+        missing = _apply_finds_a_buy_its_history_misses(self._home, armed, venue=venue, intents=intents)
+        if missing is not None:
+            return refuse(*missing)
         # A position only the running version's order ids find stays with that version.
         lost = _apply_would_lose_a_position(self._home, armed, record, venue=venue, bars=intents.bars)
         if lost is not None:
