@@ -75,9 +75,9 @@ body:
       description: |
         Open **Settings → This computer**, find **Diagnostic report** and press **Prepare report**. Read the preview, then press **Download report** and attach `krellbot-diagnostic-report.json` here, or paste its contents.
 
-        The report holds your build, your operating system, the scheduler's status and your recent paper checks (time, exchange, pair and outcome). It holds no keys, no balances and no file paths. It also holds, word for word, whatever you typed under **What happened?**, so read that part before you share it.
+        The report holds your build, your operating system, the scheduler's status and your recent paper checks (time, exchange, pair and outcome). It holds no keys, no balances and no file paths. It also holds, word for word, whatever you typed under **What happened?**, so read that part before you share it. You may delete events that have nothing to do with the problem.
 
-        If the workstation will not open at all, run `krellbot doctor` in a terminal and paste what it prints.
+        If the workstation will not open at all, run `krellbot doctor` in a terminal and paste only the lines about the problem. Remove any file paths, user names, ids, amounts or account details first.
       placeholder: Attach the file or paste the report here.
     validations:
       required: false
