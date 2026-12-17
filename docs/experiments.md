@@ -91,3 +91,12 @@ Open **Research** and expand **Portable experiments**. The default source is a s
 5. For spot, **Check for future reads** verifies the experiment before running the default suffix, correction and warm-up checks.
 
 These local commands require a workstation session and CSRF token. One experiment command can run at a time. File limits are 256 KiB for a pack and 64 MiB each for market data and a transfer, with a 144 MiB total request bound. Larger recorded books can use the separate streaming replay view.
+
+### Refusals in a prediction experiment
+
+The draft preserves the exact decision when a recorded observation lacks
+a book or a resting limit is invalid under a later price grid. A missing
+book may occur before or after the first decision. The receiving workstation
+needs the original pack and recording to verify the sequence. A reader
+that predates these refusal codes can reject the draft. Keep the original
+inputs and use a reader that recognizes the codes.
