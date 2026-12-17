@@ -1055,6 +1055,7 @@ function reducer(state: PanelState, action: PanelAction): PanelState {
         unknownOutcome: null,
         status: nextStatus,
         // A command response is not a new status snapshot.
+        statusStale: true,
         checkedAt: nextStatus?.armed && marketIdentity(state.status) === marketIdentity(nextStatus) &&
           state.status?.pack_id === nextStatus.pack_id ? state.checkedAt : null,
         sentence: action.sentence ?? state.sentence,

@@ -29,7 +29,8 @@ The history fetch flag refers to the Research download form.
 
 **Status checked** shows when this workstation last read the running pack's
 status, in local time. The price and resting stop have their own observations.
-If a refresh fails, the earlier status stays marked stale. Use **Refresh status**
+After a confirmed command, the earlier time stays marked stale until the
+next status read succeeds. If a refresh fails, the earlier status stays marked stale. Use **Refresh status**
 to check again before repeating an action. An unavailable first read has no
 confirmed time.
 

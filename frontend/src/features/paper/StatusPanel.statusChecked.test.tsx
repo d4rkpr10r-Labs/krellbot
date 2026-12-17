@@ -55,3 +55,26 @@ it("never invents a successful check when the initial status is unavailable", as
   await screen.findByTestId("paper-status-unavailable");
   expect(screen.queryByTestId("paper-status-checked")).toBeNull();
 });
+
+it.each([false, true])("keeps the old check stale until reconciliation when entries_paused starts as %s", async (paused) => {
+  const now = vi.spyOn(Date, "now").mockReturnValue(Date.parse(confirmed));
+  let finish!: (value: typeof status) => void;
+  const held = new Promise<typeof status>((resolve) => { finish = resolve; });
+  const getStatus = vi.fn().mockResolvedValueOnce({...status, entries_paused:paused}).mockReturnValueOnce(held);
+  const code = paused ? "entries_resumed" : "entries_paused";
+  const command = vi.fn().mockResolvedValue({schema_version:"1", ok:true, code, message:code});
+  render(<StatusPanel client={{getStatus, pauseEntries:command, resumeEntries:command} as unknown as PaperClient} />);
+  const clock = await screen.findByTestId("paper-status-checked");
+  expect(clock.textContent).not.toMatch(/stale/i);
+  fireEvent.click(screen.getByRole("button", {name:paused ? /^Resume new buys$/ : /^Pause new buys/}));
+  await waitFor(() => expect(getStatus).toHaveBeenCalledTimes(2));
+  expect(screen.getByRole("button", {name:paused ? /^Pause new buys/ : /^Resume new buys$/})).toBeTruthy();
+  expect(clock.querySelector("time")?.dateTime).toBe(confirmed);
+  expect(clock.textContent).toMatch(/stale/i);
+  now.mockReturnValue(Date.parse(retry));
+  await act(async () => { finish({...status, entries_paused:!paused}); });
+  expect(clock.querySelector("time")?.dateTime).toBe(retry);
+  expect(clock.textContent).not.toMatch(/stale/i);
+  expect(command).toHaveBeenCalledTimes(1);
+  expect(getStatus).toHaveBeenCalledTimes(2);
+});
