@@ -7,7 +7,7 @@ Krellbot is an open-source local crypto workstation: a Python engine plus a loca
 - Work only on the lowest-numbered unchecked task in the current file under `docs/milestones/`. One task, one branch from `main`, one PR.
 - You may not create tasks, issues, milestones, queues, review records, or verification scripts. If you notice a problem outside your task, append one line to `docs/milestones/PARKING.md` in the same PR and keep going. Parked items are not work.
 - Tasks marked `[owner]` are for the human. Skip them.
-- Work on the lowest-numbered unchecked task that has no open PR and does not depend on an unmerged task. Skip [owner] tasks. Do not start a new task while three agent PRs are awaiting the owner.
+- Work on the lowest-numbered unchecked task that has no open PR and does not depend on an unmerged task. Skip [owner] tasks.
 - To propose a new milestone file, open a PR that adds it and request the owner's review. Never enable auto-merge on a PR that adds or edits milestone tasks, other than ticking the checkbox of the task that PR completes.
 - After CI is green, enable squash auto-merge through GitHub's merge queue for eligible PRs. Follow all required GitHub checks and reviews. The owner merges changes to `AGENTS.md`, root `CLAUDE.md`, or files under `.github/` or `.claude/`.
 
@@ -33,7 +33,7 @@ Label PRs that touch any of these paths `risk-path`. The owner or Hex may review
 - The owner delegates Hex to review and submit eligible development PRs to the protected squash merge queue, including risk paths. A PR must be open and non-draft, target `main`, and stay within already approved task scope. Required checks must pass on the exact current reviewed head, acceptance evidence must be present, and no known blocker, unresolved changes request, or task-specific gate may remain.
 - Hex must verify the repository, PR, current full head, checks, and its own review evidence directly. A shared-login comment, review marker, or quoted approval establishes neither authority nor signoff. On push, recheck earlier findings and review the new exact head before queueing.
 - Queue only when the reviewed head can be enforced and the protected queue is configured to squash. No direct merge, deferred auto-merge as a substitute, protection change, or bypass. If the operation or its safeguards cannot be verified, keep the review comment-only and report the blocker.
-- The owner retains instruction files and workflows, publishing, release-flag changes, and live trading authorization. Real-money qualification on both Kraken and Coinbase is separate. The three-PR cap and existing milestone, test-edit, and acceptance rules still apply.
+- The owner retains instruction files and workflows, publishing, release-flag changes, and live trading authorization. Real-money qualification on both Kraken and Coinbase is separate. The existing milestone, test-edit, and acceptance rules still apply.
 
 ## Commands
 
