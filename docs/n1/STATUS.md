@@ -5,7 +5,7 @@
 ## Paper beta.4
 
 - [Restart evidence](https://github.com/d4rkpr10r-Labs/krellbot/issues/918#issuecomment-7741136799). The original Windows UI assets and matching source APIs kept one fill across the beta.3 to beta.4 preview. A new loopback port showed Welcome again. **Let’s go → Skip setup → Run** recovered the position. On both native hosts record the port change, navigation and ledger separately. The isolated native upgrades remain open.
-- Development only. [#1163](https://github.com/d4rkpr10r-Labs/krellbot/pull/1163) adds an explicit shortcut on top of #911. This does not change the pinned preflight.
+- Development only. [#1163](https://github.com/d4rkpr10r-Labs/krellbot/pull/1163) adds an explicit shortcut on top of #911. This does not change the pinned preflight. The first [hosted frontend job](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49936777227/job/153914202811) failed on the inherited Pause assertion. Head `9f67872981ca1c5a1c294f53a9275ccf30b481cc` adds the unchanged #933 squash above #911. Integration with main leaves only five recovery files relative to the parent integration. Keep the draft out of the queue until [fresh CI](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49941896195) and independent review clear it.
 
 - **[#933](https://github.com/d4rkpr10r-Labs/krellbot/pull/933)** · Joe [confirmed B](https://github.com/d4rkpr10r-Labs/krellbot/pull/933#issuecomment-7726430549) on head `905ccff4c2caeccf14325bd76870c0030701b63f`. [Hex clearance](https://github.com/d4rkpr10r-Labs/krellbot/pull/933#pullrequestreview-6345945294) is comment-only. Protected squash [`025b068b2c0b468c085b4a73166b8f20d25d72ac`](https://github.com/d4rkpr10r-Labs/krellbot/commit/025b068b2c0b468c085b4a73166b8f20d25d72ac) landed with the reviewed tree. See the [paper beta preflight](reviews/beta4/README.md).
 - [#1157](https://github.com/d4rkpr10r-Labs/krellbot/pull/1157) landed at `f5d409b096d399c327dc26a0e9f75c92e96925ad`. [#1158](https://github.com/d4rkpr10r-Labs/krellbot/pull/1158) landed at `4d870245fbcc574eec16ff3a3da6964f5c866ed4`. Use [unsigned preflight 49627667784](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49627667784) for Windows and Apple silicon. Linux desktop is paused. Preserve Linux CI and the server runtime.
@@ -412,7 +412,7 @@ The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuec
 
 ## Decision records
 
-- [1162-return-to-paper](https://github.com/d4rkpr10r-Labs/krellbot/blob/f5d2d67a130c8d053155eb3cdf2f722ffcea8e7d/docs/adr/1162-return-to-paper.md) · #1163
+- [1312-return-to-paper](https://github.com/d4rkpr10r-Labs/krellbot/blob/9f67872981ca1c5a1c294f53a9275ccf30b481cc/docs/adr/1312-return-to-paper.md) · #1163
 
 - [0006-full-grid-engine](../adr/0006-full-grid-engine.md)
 - [0007-automated-copying](../adr/0007-automated-copying.md)
