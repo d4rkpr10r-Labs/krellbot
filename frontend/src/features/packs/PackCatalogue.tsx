@@ -13,6 +13,7 @@ import type {
   PacksClient,
 } from "./client";
 import { PackLibraryHttpError } from "./client";
+import { plainTime, type PlainTime, type TimeOptions } from "../../components/format/timeFormat";
 import {
   isLaunchPackFamilySku,
   LAUNCH_PACK_FAMILY_HONESTY,
@@ -59,6 +60,45 @@ function checkoutFailureMessage(err: unknown): string {
     return `Checkout failed (HTTP ${err.status})`;
   }
   return "Checkout failed";
+}
+
+/*
+ * When the latest list can't be used (the store can't be reached, or what it
+ * sent is refused), the engine serves the list Krellbot saved the last time
+ * it verified one (`stale`). Packs says so above that list, in plain words,
+ * with the time in the person's own zone. The note names no cause, so it is
+ * true whatever happened. A list from the store has no note.
+ */
+const SAVED_LIST_LEAD =
+  "The latest list of Krellbot packs is unavailable right now, so this is the list Krellbot saved";
+const INSTALLED_PACKS_KEEP_WORKING = "Your installed packs keep working.";
+
+/**
+ * When the saved list was verified, if the engine sent a time that reads as a
+ * date and is not later than now. A later one (a clock that was set ahead) is
+ * not shown as a date: the note says "earlier" instead.
+ */
+function savedListTime(
+  verifiedAt: string | null | undefined,
+  options: TimeOptions = {},
+): PlainTime | null {
+  if (typeof verifiedAt !== "string") return null;
+  const ms = Date.parse(verifiedAt);
+  const now =
+    typeof options.now === "number" && Number.isFinite(options.now) ? options.now : Date.now();
+  if (!(ms <= now)) return null; // not a date, or later than now
+  const time = plainTime(ms, options);
+  return time.iso === null ? null : time;
+}
+
+/** The saved-list note as a person reads it. */
+export function savedListSentence(
+  verifiedAt: string | null | undefined,
+  options: TimeOptions = {},
+): string {
+  const time = savedListTime(verifiedAt, options);
+  const when = time === null ? "earlier" : `on ${time.text}`;
+  return `${SAVED_LIST_LEAD} ${when}. ${INSTALLED_PACKS_KEEP_WORKING}`;
 }
 
 export function PackCatalogue({
@@ -201,6 +241,8 @@ export function PackCatalogue({
   const packs = document?.packs ?? [];
   const hasLaunchFamily = packs.some((pack) => isLaunchPackFamilySku(pack.id));
   const hasPaidRow = packs.some((pack) => pack.tier === "paid");
+  const isSavedList = document?.stale === true;
+  const savedAt = isSavedList ? savedListTime(document.verified_at) : null;
 
   return (
     <section
@@ -266,6 +308,26 @@ export function PackCatalogue({
         <p className="kbot-pack-catalogue__meta" data-testid="pack-catalogue-version">
           catalogue {document.catalogue_version}
           {document.updated ? ` · updated ${document.updated}` : ""}
+        </p>
+      ) : null}
+      {isSavedList ? (
+        <p
+          className="kbot-pack-catalogue__status"
+          role="status"
+          data-testid="pack-catalogue-saved-list-note"
+        >
+          {`${SAVED_LIST_LEAD} `}
+          {savedAt === null ? (
+            "earlier"
+          ) : (
+            <>
+              {"on "}
+              <time dateTime={savedAt.iso ?? undefined} title={savedAt.iso ?? undefined}>
+                {savedAt.text}
+              </time>
+            </>
+          )}
+          {`. ${INSTALLED_PACKS_KEEP_WORKING}`}
         </p>
       ) : null}
 
