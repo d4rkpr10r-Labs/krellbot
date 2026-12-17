@@ -4,11 +4,13 @@ from __future__ import annotations
 
 import json
 import re
-from decimal import Context, Decimal, localcontext
+from decimal import Decimal, localcontext
 from functools import lru_cache
 from importlib import resources
 
 from jsonschema import Draft202012Validator
+
+from krellbot.domain.replay_arithmetic import replay_context
 
 # Free-text metadata must be portable. Never repeat a rejected value in the message.
 _PRIVATE = re.compile(
@@ -147,7 +149,7 @@ def check_basket_allocation(pack: dict) -> list[dict]:
         quote = currency
 
     # Match basket._prepare exactly, including the precision of existing accounts.
-    with localcontext(Context(prec=60)):
+    with localcontext(replay_context()):
         goals = {row["symbol"]: Decimal(str(row["weight_pct"])) / 100 for row in pack["mode"]["targets"]}
         if sum(goals.values()) != 1:
             return [{"field": "mode.targets", "message": "basket weights must total exactly 100%"}]

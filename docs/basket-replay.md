@@ -73,6 +73,9 @@ Inspect `weights` for actual and target percentages at the last close.
 stops, a freeze, rounding or a price move since the open. The ordered
 `fills` include the remaining cash after each debit or credit. The receipt
 includes separate pack, recording, decision and ledger hashes.
+Replay computes drift and final weights with 60 significant decimal digits
+and half-even rounding. Changing the caller's decimal settings leaves those
+values and their hashes unchanged.
 
 ## Replay a saved basket
 

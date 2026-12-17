@@ -59,6 +59,9 @@ Inspect `levels` for inventory, remaining orders and realized P&L after fees.
 Unrealized P&L marks units at the last close before exit costs. Each
 `fills` row names the zero-based bar, one-based level and remaining cash.
 `sha256` separates the plan, recording, ordered decisions and cash ledger.
+Replay calculates the cost of partial sales with 60 significant decimal
+digits and half-even rounding. The caller's decimal settings cannot change
+the level balances. Order quantities still round down to eight decimals.
 
 ## Replay in the workstation
 

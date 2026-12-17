@@ -75,3 +75,7 @@ required maintenance and the next positive liquidation mark if any. Equity
 includes isolated collateral and marked profit or loss. Any excess deficit
 appears as `uncovered` and cannot draw on free cash. After liquidation the
 run stays flat. Prices and liquidity are modeled. Executable size is unknown.
+
+Replay calculates liquidation thresholds with 60 significant decimal digits
+and half-even rounding. Even when a threshold has a repeating decimal, the
+caller's rounding and precision settings cannot change the decision digest.
