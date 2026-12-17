@@ -105,7 +105,7 @@ The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuec
 - **#1056** now rechecks time under the paper entry lock after replay and risk checks. Four new cases failed before the fix. On [#1056](https://github.com/d4rkpr10r-Labs/krellbot/commit/8af163645e2f573bb73f2a8d76c24f8c38d0fdfa) all 220 selected Python and 121 UI tests passed. Expiry prevents buys while preserving protective sells. The later resumption branch adds stricter clock rejection. Its local rehearsal is separate from the published heads.
 - **#1124** rejects a non-private POSIX study root and unexpected empty directories. Both cases failed before the fix. On [#1124](https://github.com/d4rkpr10r-Labs/krellbot/commit/e70cd947b10819ef6a64ad73d276e8478f39f839) all 49 selected tests passed and six synthetic cases passed preparation and verification. Windows ACL inspection is manual. No participant evidence was added.
 - **#1010** limits each local proposal store to 256 records and 256 MiB. A forced exit immediately before or after atomic replacement used to block the next save. Both cases now admit a distinct draft and preserve reviewed bytes. Unexpected directories in the store still block new writes. Review the [retention and recovery rules](https://github.com/d4rkpr10r-Labs/krellbot/blob/0527e0e6b2f2c5c22a418aa62b7eb6ce999af1ec/docs/adr/0611-local-workstation-proposals.md).
-- **#1042** invalidates a pending watch alert on removal and rechecks the exact marker and saved timestamp before each send. Removing a watch during the first fake send prevented the second. A message already in flight cannot be recalled. [Capture checks](https://github.com/d4rkpr10r-Labs/krellbot/blob/d5cc9d18e28b76fd082e75453a06ad74ab1e7163/tests/test_collected_watch_identity.py) verify the scheduler and Operations alert formats. A bare dictionary passed directly or a hand-written null-generation marker without a watchlist remains outside that guarantee.
+- **#1042** invalidates a pending watch alert on removal and rechecks the exact marker and saved timestamp before each send. Removing a watch during the first fake send prevented the second. A message already in flight cannot be recalled. [Capture checks](https://github.com/d4rkpr10r-Labs/krellbot/blob/8031543c1630300e027b2b513889aae8f8ab18b2/tests/test_collected_watch_identity.py) verify the scheduler and Operations alert formats. A bare dictionary passed directly or a hand-written null-generation marker without a watchlist remains outside that guarantee.
 - **#1005** uses the first non-control frame. A delta or wrong market followed by a valid snapshot triggered one fake REST fallback and left the later frame unread. No provider trial ran.
 - **#1084** returned 581,794 bytes for a 25-row detail page with 10,000 synthetic indexed rows. The full index remains a scaling limit. See [the measurements](https://github.com/d4rkpr10r-Labs/krellbot/blob/3b8eaf83278343da1b549b3ac42656e02eda54c7/docs/adr/0821-scheduled-decision-evidence.md#index-cost-on-a-long-arm).
 - **#1113 local rehearsal** first failed both new #1084 cases because the later projection requires history and wallet inputs. With empty history, an empty wallet and zero holdings, all 969 Python and 127 UI cases passed on local tree revision `5bb0acf297d9459d005865108d389b343efd3b26`. Both history lengths retain the original assertions. This revision is local only.
@@ -521,7 +521,7 @@ The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuec
 - [0608-operations-stream](https://github.com/d4rkpr10r-Labs/krellbot/blob/12a1e1f7c66f6a274872e0f764ef726d42036950/docs/adr/0608-operations-stream.md) · #990
 - [0808-research-visuals](https://github.com/d4rkpr10r-Labs/krellbot/blob/4e9a62063999e95dc698c7a04c235c43160615cb/docs/adr/0808-research-visuals.md) · #991
 - [1303-contract-review](https://github.com/d4rkpr10r-Labs/krellbot/blob/e84a0a2efc73bb05b9ac30545b35e2d310f082cd/docs/adr/1303-contract-review.md) · #993
-- [0712-bayesian-development-search](https://github.com/d4rkpr10r-Labs/krellbot/blob/c8f6a4f151fc16b29b08e572108b437c95cd2a25/docs/adr/0712-bayesian-development-search.md) · #994
+- [0712-bayesian-development-search](https://github.com/d4rkpr10r-Labs/krellbot/blob/8564494f658ddc1ea468cf8db742cece2b078dd9/docs/adr/0712-bayesian-development-search.md) · #994
 - [0609-signed-operations-webhook](https://github.com/d4rkpr10r-Labs/krellbot/blob/7b50582cba8d7f0620644fa49a1afb0021a10dad/docs/adr/0609-signed-operations-webhook.md) · #995
 - [1008-maker-quotes](https://github.com/d4rkpr10r-Labs/krellbot/blob/84a1710dbdf3d4ed34b34157b15655cab5b42a90/docs/adr/1008-maker-quotes.md) · #996
 - [0809-revision-comparison](https://github.com/d4rkpr10r-Labs/krellbot/blob/ff3a2910ed0d1e8b708fed9f949fde8b41736f00/docs/adr/0809-revision-comparison.md) · #997
@@ -535,38 +535,38 @@ The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuec
 - [0810-refusal-inspector](https://github.com/d4rkpr10r-Labs/krellbot/blob/c8e18dc05967ab569bd598d1c9a135a2f640161c/docs/adr/0810-refusal-inspector.md) · #1006
 - [0714-depth-delay-sensitivity](https://github.com/d4rkpr10r-Labs/krellbot/blob/08275552c25d03582a14dbfc7cc54431116d137d/docs/adr/0714-depth-delay-sensitivity.md) · #1007
 - [0407-read-only-book-handshake](https://github.com/d4rkpr10r-Labs/krellbot/blob/1ac8e0c0d460d47b40c91758c8cfca12d901ba2a/docs/adr/0407-read-only-book-handshake.md) · #1008
-- [1009-expanded-spot](https://github.com/d4rkpr10r-Labs/krellbot/blob/897c54f57aa1f74585966c026992631c9e5a0356/docs/adr/1009-expanded-spot.md) · #1009
+- [1009-expanded-spot](https://github.com/d4rkpr10r-Labs/krellbot/blob/2e2f80613d697c52fa999b4df6be8bd550f4077c/docs/adr/1009-expanded-spot.md) · #1009
 - [0611-local-workstation-proposals](https://github.com/d4rkpr10r-Labs/krellbot/blob/91255a33f54c8042b070654a5f1988f33975841f/docs/adr/0611-local-workstation-proposals.md) · #1010
-- [1302-three-way-btc-study](https://github.com/d4rkpr10r-Labs/krellbot/blob/d45aee4806b3f1ab7f81f4be5bf34823a562a120/docs/adr/1302-three-way-btc-study.md) · #1011
+- [1302-three-way-btc-study](https://github.com/d4rkpr10r-Labs/krellbot/blob/ca3c59c3e7743e3ad108102f5056ce5b78443c63/docs/adr/1302-three-way-btc-study.md) · #1011
 - [0815-price-window](https://github.com/d4rkpr10r-Labs/krellbot/blob/e9c425dc68dca0b29dcc816ce9b6c5adab9d5918/docs/adr/0815-price-window.md) · #1012
-- [1305-joint-paper](https://github.com/d4rkpr10r-Labs/krellbot/blob/ff67ebd87e66b3fe14d9c24b3fa690d8b5e1f6a0/docs/adr/1305-joint-paper.md) · #1013
+- [1305-joint-paper](https://github.com/d4rkpr10r-Labs/krellbot/blob/5496b8f84a1640d71e4df162ae2a016d54d4d682/docs/adr/1305-joint-paper.md) · #1013
 - [1111-matched-explanation-trials](https://github.com/d4rkpr10r-Labs/krellbot/blob/4e736bb9e584af8d5e01a3de96b785baadd2ac8b/docs/adr/1111-matched-explanation-trials.md) · #1014
 - [1147-bounded-store-headers](https://github.com/d4rkpr10r-Labs/krellbot/blob/4e736bb9e584af8d5e01a3de96b785baadd2ac8b/docs/adr/1147-bounded-store-headers.md) · #1014
 - [1148-unchanged-paper-config](https://github.com/d4rkpr10r-Labs/krellbot/blob/4e736bb9e584af8d5e01a3de96b785baadd2ac8b/docs/adr/1148-unchanged-paper-config.md) · #1014
 - [0410-local-observation-age](https://github.com/d4rkpr10r-Labs/krellbot/blob/a2d856b44002d6dc3d66e42dc20160dd2bafe24c/docs/adr/0410-local-observation-age.md) · #1015
 - [1304-paired-depth](https://github.com/d4rkpr10r-Labs/krellbot/blob/ce80ce4f07e41fdb8a9b9321af6cd3be0154f167/docs/adr/1304-paired-depth.md) · #1016
-- [0612-discovery-trial](https://github.com/d4rkpr10r-Labs/krellbot/blob/f4aeabad6bf7292bf52083bca2101e3e1786390b/docs/adr/0612-discovery-trial.md) · #1017
+- [0612-discovery-trial](https://github.com/d4rkpr10r-Labs/krellbot/blob/5db1b2d11e307dd0cb992f0cfa0d41e095b24813/docs/adr/0612-discovery-trial.md) · #1017
 - [0718-exact-research-window](https://github.com/d4rkpr10r-Labs/krellbot/blob/cce7f4971e372f7a33a4feff4f95a0fdde834f4a/docs/adr/0718-exact-research-window.md) · #1018
 - [1207-history-workstation](https://github.com/d4rkpr10r-Labs/krellbot/blob/cce7f4971e372f7a33a4feff4f95a0fdde834f4a/docs/adr/1207-history-workstation.md) · #1018
 - [1112-local-frequency-model](https://github.com/d4rkpr10r-Labs/krellbot/blob/6e58c594ee93c1e0f8136cb43bb319ac204c4f9e/docs/adr/1112-local-frequency-model.md) · #1019
 - [1307-candidate-shortlist](https://github.com/d4rkpr10r-Labs/krellbot/blob/335079be8730099c6e28276fd58bb9b5f0678f8b/docs/adr/1307-candidate-shortlist.md) · #1020
-- [1306-portable-btc-study](https://github.com/d4rkpr10r-Labs/krellbot/blob/986dc722132756e321c83d314463485c194379f8/docs/adr/1306-portable-btc-study.md) · #1021
+- [1306-portable-btc-study](https://github.com/d4rkpr10r-Labs/krellbot/blob/d96b382ec62b34ec499449dacbce4128fd8c6876/docs/adr/1306-portable-btc-study.md) · #1021
 - [0908-private-replay-checkpoint](https://github.com/d4rkpr10r-Labs/krellbot/blob/da085d42bb513b7656a7a972ab6303d798f5201d/docs/adr/0908-private-replay-checkpoint.md) · #1025
-- [0613-public-wallet-reader](https://github.com/d4rkpr10r-Labs/krellbot/blob/88454ecb0c6b5e35642f89353c2bdbad474c29e8/docs/adr/0613-public-wallet-reader.md) · #1028
+- [0613-public-wallet-reader](https://github.com/d4rkpr10r-Labs/krellbot/blob/32c746efb9d64c8110a6fda3451615534c391266/docs/adr/0613-public-wallet-reader.md) · #1028
 - [1208-preview-forecast-coverage](https://github.com/d4rkpr10r-Labs/krellbot/blob/e242df616cb9fc4eb2620a922c9d9c480b3d2690/docs/adr/1208-preview-forecast-coverage.md) · #1031
-- [0614-wallet-copy-time](https://github.com/d4rkpr10r-Labs/krellbot/blob/6f6ceacfb82559516d5d03773e2d54f6ed1922e7/docs/adr/0614-wallet-copy-time.md) · #1033
+- [0614-wallet-copy-time](https://github.com/d4rkpr10r-Labs/krellbot/blob/9d4b98dca8bf11efdd7cc8dfb68a29a0287b4757/docs/adr/0614-wallet-copy-time.md) · #1033
 - [0816-protection-inspection](https://github.com/d4rkpr10r-Labs/krellbot/blob/fab1bacb689a22424bedd399e157104b6ec7214c/docs/adr/0816-protection-inspection.md) · #1041
 - [0511-watch-capture-bridge](https://github.com/d4rkpr10r-Labs/krellbot/blob/c4bac26e06ba2a460948a037f598b2e1f270cd9f/docs/adr/0511-watch-capture-bridge.md) · #1042
 - [0615-combined-order-guards](https://github.com/d4rkpr10r-Labs/krellbot/blob/f6094b2478a14abf04091f933d1bb2dee614c36e/docs/adr/0615-combined-order-guards.md) · #1043
 - [0629-paper-stop-snapshots](https://github.com/d4rkpr10r-Labs/krellbot/blob/f6094b2478a14abf04091f933d1bb2dee614c36e/docs/adr/0629-paper-stop-snapshots.md) · #1043
-- [1308-btc-study-coverage](https://github.com/d4rkpr10r-Labs/krellbot/blob/78e535445ffbb0534893d47d011206668261825c/docs/adr/1308-btc-study-coverage.md) · #1046
+- [1308-btc-study-coverage](https://github.com/d4rkpr10r-Labs/krellbot/blob/89e8669f7a9821147f2f326a8ea18a50ac242f65/docs/adr/1308-btc-study-coverage.md) · #1046
 - [1010-pack-export-and-routing](https://github.com/d4rkpr10r-Labs/krellbot/blob/7d798114040bebd81423d34bff736f554fde3355/docs/adr/1010-pack-export-and-routing.md) · #1047
 - [0616-public-wallet-risk](https://github.com/d4rkpr10r-Labs/krellbot/blob/817d7763c555f19546e13bc5e24347a9776b3245/docs/adr/0616-public-wallet-risk.md) · #1048
 - [0617-foreground-pass-health](https://github.com/d4rkpr10r-Labs/krellbot/blob/259750375f7b2d197b91776cb9f59ffd8140e214/docs/adr/0617-foreground-pass-health.md) · #1049
 - [0909-recording-preview](https://github.com/d4rkpr10r-Labs/krellbot/blob/9697c69e0a8c1dcc7ca3995b61dfc40909e8bfd8/docs/adr/0909-recording-preview.md) · #1050
 - [0817-mcp-inventory-and-draft-budget](https://github.com/d4rkpr10r-Labs/krellbot/blob/27178a03cf7830d35496b32d6540d3e0989d3ca1/docs/adr/0817-mcp-inventory-and-draft-budget.md) · #1051
 - [1113-prediction-comparison-storage](https://github.com/d4rkpr10r-Labs/krellbot/blob/d7af35838723248f817eb3e507c42482c81a2066/docs/adr/1113-prediction-comparison-storage.md) · #1052
-- [1309-joint-study](https://github.com/d4rkpr10r-Labs/krellbot/blob/15464fb641551cdd4de485836ecd412e57ea3209/docs/adr/1309-joint-study.md) · #1053
+- [1309-joint-study](https://github.com/d4rkpr10r-Labs/krellbot/blob/aa5bed9cdd796c1b05bd58382dc5b97141b192d8/docs/adr/1309-joint-study.md) · #1053
 - [0715-recorded-research-depth](https://github.com/d4rkpr10r-Labs/krellbot/blob/08b3165d55ff2150a4de1bc5788c977bbf52d81b/docs/adr/0715-recorded-research-depth.md) · #1055
 - [1011-forward-paper](https://github.com/d4rkpr10r-Labs/krellbot/blob/770665e37be3de44169adc63b810504a6ebf1b82/docs/adr/1011-forward-paper.md) · #1056
 - [0618-manual-close-loss](https://github.com/d4rkpr10r-Labs/krellbot/blob/d806bc7b65263f46c59774b551d0087c8ab7a4a7/docs/adr/0618-manual-close-loss.md) · #1058
@@ -574,7 +574,7 @@ The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuec
 - [0716-research-csv-experiments](https://github.com/d4rkpr10r-Labs/krellbot/blob/b7381da6b974bca98afe026c10ad4c104c1d55c2/docs/adr/0716-research-csv-experiments.md) · #1063
 - [1012-forward-maker](https://github.com/d4rkpr10r-Labs/krellbot/blob/3b01ad210fa6da5dfc9890d419a6c0d3fe9910a1/docs/adr/1012-forward-maker.md) · #1064
 - [0619-prediction-condition-binding](https://github.com/d4rkpr10r-Labs/krellbot/blob/3d7c7a69d1e5b3f2c7da44a32e9a82bd1b9cdf5c/docs/adr/0619-prediction-condition-binding.md) · #1065
-- [0411-markets-first-viewport](https://github.com/d4rkpr10r-Labs/krellbot/blob/c3f1f217e703ca16be7a6d9cbe23ea60fdaa3d48/docs/adr/0411-markets-first-viewport.md) · #1068
+- [0411-markets-first-viewport](https://github.com/d4rkpr10r-Labs/krellbot/blob/f4d9c03902d4bc0f018f2659ff37478493c76b37/docs/adr/0411-markets-first-viewport.md) · #1068
 - [0910-watch-recording](https://github.com/d4rkpr10r-Labs/krellbot/blob/fcadee449d31b50261b63c092ceda51285a939f4/docs/adr/0910-watch-recording.md) · #1069
 - [0819-forecast-evidence](https://github.com/d4rkpr10r-Labs/krellbot/blob/4f72249c85f57c5054e32a2d4e5cbc34d966b7e7/docs/adr/0819-forecast-evidence.md) · #1071
 - [0717-opening-fill-depth-variants](https://github.com/d4rkpr10r-Labs/krellbot/blob/be0660c68d48a943622ea17c6180fcbadf3d463b/docs/adr/0717-opening-fill-depth-variants.md) · #1072
@@ -707,6 +707,8 @@ No entries awaiting Joe.
 - #1111 recovered all 2,858 bytes of the smoke evidence. #1112 linked its navigation output to the exact 30-click evidence file. The CLI tests used synthetic latencies. Both use the existing thresholds. The integrated report tests passed 54 cases.
 
 ## Blockers and parallel work
+
+- 17 December · #1017 and six descendants preserve discovery trials across Decimal defaults. #1009 bounds spot terms reads and pins venue arithmetic. #1011 and six descendants check contradictory finals after invalid timestamps and pin study calculations. #994 reproduces ordered development proposals and trial receipts without a holdout reveal. #996 preserves maker partial fills and reservations under altered caller settings. Local regressions passed. Each changed head requires fresh hosted checks and review.
 
 - 17 December · #1019 reproduced a changed review digest for two thirds under ROUND_DOWN. The shared context now preserves the 40-digit calculation and 12-place output even with the Inexact trap enabled. All 23 affected heads passed local forecast checks, including locked-sample refusal. Keep [#1092’s prior Windows 3.10 timeout](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49906569762/job/153807885703) as incomplete evidence. Each new head requires fresh CI and review.
 
