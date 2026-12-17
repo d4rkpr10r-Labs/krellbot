@@ -180,3 +180,34 @@ writes over a newer policy.
 Install, loopback auth, allowed verbs, and non-goals for the Cursor
 agent client: [agent-cursor.md](agent-cursor.md). Project skill path:
 `.cursor/skills/krellbot-mcp/SKILL.md`.
+
+## Draft a spot strategy in English
+
+Both Krell and MCP accept one `english` field on the existing `draft`
+tool. This route creates an **unvalidated draft**. It never starts paper
+or live trading. Review the stored pack before separately validating it.
+Use only the strategy sentence. Keep credentials out of requests.
+
+```json
+{"english":"Mean reversion for ETH/USD on Coinbase with 8% allocation and a 4% stop"}
+```
+
+The hourly templates are **mean reversion**, **range breakout** and
+**dual moving average**. Specify the market, venue, whole-number
+allocation from 1 to 100% and stop from 1 to 99%. A supplied percentage
+stop replaces the template stop, including the breakout's original ATR
+rule. The allocation caps order size. The stop cannot guarantee the sale
+price or bound account losses.
+
+For custom hourly moving-average lengths, try this sentence.
+
+```json
+{"english":"Buy BTC/USD on Coinbase when the 9-hour SMA crosses above the 23-hour SMA and sell on the reverse. Use 5% allocation and a 3% stop."}
+```
+
+Use a USD or USDT pair in the workstation's hourly paper coverage.
+A different sentence, an ambiguous market, a mixed command or a request
+to run the draft is refused. English input is limited to 240 ASCII
+characters. The audit record retains the outcome and omits the request
+sentence. The normal pack and prediction pack inputs keep their existing
+validation behavior.

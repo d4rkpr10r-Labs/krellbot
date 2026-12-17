@@ -291,6 +291,24 @@ def register(app: FastAPI) -> None:
         except ValueError:
             return _error(PredictionReadError(400, "invalid_forecast", "Invalid forecast declaration."))
 
+    @app.post("/api/v1/prediction-forecasts/local-model")
+    async def local_forecast(request: Request):
+        from krellbot.application.forecasts import ForecastRegistry
+        from krellbot.application.local_model import evaluate
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 8192)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            result = await run_in_threadpool(evaluate, ForecastRegistry(state.home), body)
+            return JSONResponse(result, headers=_NO_STORE)
+        except ValueError:
+            return _error(PredictionReadError(400, "invalid_model", "Invalid local forecast."))
+
     @app.post("/api/v1/prediction-forecasts/observe")
     async def observe_forecast(request: Request):
         from krellbot.application.forecasts import ForecastRegistry

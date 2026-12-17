@@ -1,4 +1,5 @@
 import { useState } from "react";
+import { LocalForecast, ModelEvidence } from "./LocalForecast";
 import { getCsrf } from "../../session";
 
 type Value = string | null;
@@ -17,7 +18,7 @@ type Split = { state: "unlocked" } | ({
   sha256: string; test_count: number; purged: number; cutoff_ms: number; embargo_ms: number;
   train: Scores;
 } & ({ state: "revealed"; test: Scores } | { state: "locked" }));
-type Forecast = { provider: string; market_id: string; horizon: string; outcome: string };
+type Forecast = { source?: string; provider: string; market_id: string; horizon: string; outcome: string };
 type Data = { split: Split; rows: Forecast[] };
 
 function count(n: number) {
@@ -126,7 +127,10 @@ export function ForecastPanel() {
   const [data, setData] = useState<Data>();
   const [consent, setConsent] = useState(false);
 
-  async function read(path?: string, body?: object) {
+  const [registered, setRegistered] = useState(false);
+
+  async function read(path?: string, body?: object, afterRegistration = false) {
+    setRegistered(afterRegistration);
     setBusy(true);
     setOpen(true);
     setConsent(false);
@@ -153,21 +157,26 @@ export function ForecastPanel() {
         onClick={() => open ? setOpen(false) : read()}>Forecast evaluation</button>
       {open && <button type="button" disabled={busy} onClick={() => read()}>Refresh forecasts</button>}
     </div>
+    {open && registered && <p role="status">Forecast registered. Check Local declarations for its source and expiry.</p>}
     {open && (busy ? <p role="status">Checking local evidence…</p> : !data || !split
       ? <p role="alert">Forecast evidence unavailable. Check event coverage and refresh before trying again.</p>
       : <>
         <p>Compare forecasts with the recorded YES midpoint. Simulated returns are separate in Paper runs.</p>
         <details>
           <summary>Local declarations ({data.rows.length})</summary>
-          <ul className="market-list">{data.rows.map(({provider, market_id, horizon, outcome}) =>
+          <ul className="market-list">{data.rows.map(({provider, market_id, horizon, outcome, ...rest}) =>
             <li key={JSON.stringify([provider, market_id, horizon])} className="market-watch-row">
-              <div>{provider} · {market_id} · {horizon} · {outcome}</div>
+              <div>
+                <div>{provider} · {market_id} · {horizon} · {outcome}</div>
+                <ModelEvidence row={rest} />
+              </div>
               {split.state === "unlocked" && outcome === "pending" &&
                 <button type="button" onClick={() => read("/observe", {provider, market_id})}>
                   Check outcome for {market_id}</button>}
             </li>)}</ul>
         </details>
         {split.state === "unlocked" ? <>
+          <LocalForecast request={request} refresh={() => void read(undefined, undefined, true)} />
           <p>Check pending outcomes first. You need independent settled events before and after the cutoff.
             Locking freezes this home’s training and test samples permanently, including any missing quotes.</p>
           <form className="market-controls" onSubmit={event => {
