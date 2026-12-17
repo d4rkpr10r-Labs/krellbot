@@ -85,7 +85,11 @@ have a known quote currency. A market has one account starting with zero units.
 A close permanently retires that account. Use `read` to recover its latest receipt.
 
 Use `advance` with that receipt to check the newest fresh local snapshot. Books must
-be less than 30 seconds old. Only a later, distinct book can support a fill. A skipped
+be less than 30 seconds old. A book with an identical payload to any earlier check
+cannot supply size again. Coinbase stream snapshots have no native sequence number.
+When REST resumes, its number must exceed every earlier REST number in this account,
+including before a restart or a close request. A refused book leaves the receipt
+unchanged. Check again after the recorder receives a new book. A skipped
 sequence, a recording gap or a 30-second interval cancels both quotes before the next
 match. A freeze cancels bids on the next check. A frozen offer may still sell inventory.
 If the book reaches 30 seconds before the check is saved, the account stays unchanged.
@@ -101,6 +105,9 @@ Use `close` with the last receipt to cancel quotes immediately. Supply another c
 to sell existing inventory against observed bids. Keep advancing until the response
 shows closed. Each advance returns only that check's transitions and the current
 balance. The local maker-v1 ledger retains earlier steps and book fingerprints.
+If an older account contains an out-of-range Coinbase REST sequence number,
+the account cannot open new orders or use REST depth. After requesting closure,
+check a fresh, distinct stream snapshot to sell the remaining inventory.
 
 In Run's advanced view, open **Spot order books**, select the venue and pair,
 then expand **Record watched pairs**. Watch and record the pair. Expand **Forward

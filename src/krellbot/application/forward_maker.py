@@ -72,17 +72,19 @@ def maker_pools(home):
     )
 
 
-def _latest(home, market, prior, now):
+def _latest(home, market, steps, now):
     rows = ObservationStore(home, read_only=True).history("spot-" + market["venue"], market["pair"], limit=1)
     if not rows or not rows[0]["sample"]:
         raise forward.Conflict
     row = rows[0]
     book = recorded_book(row)
+    source = market_maker.native_sequence(book["source_sequence"])
     stamp = row["observed_ms"]
     if not 0 < stamp <= now or now - stamp >= 2 * INTERVAL_MS:
         raise forward.Conflict
     gap = bool(row["gap"])
-    if prior:
+    if steps:
+        prior = steps[-1]
         checked = prior["committed_ms"]
         if type(checked) is not int or type(prior["observed_ms"]) is not int:
             raise forward.Conflict
@@ -90,15 +92,22 @@ def _latest(home, market, prior, now):
         # Only this reduction may continue, using a book later than both.
         if prior["status"] == "closing":
             checked = max(checked, prior["observed_ms"])
-        if (
-            checked < prior["observed_ms"]
-            or row["sequence"] <= prior["sequence"]
-            or stamp <= checked
-            or book["payload_sha256"] == prior["book_sha256"]
-            or book["source_sequence"] is not None
-            and int(book["source_sequence"]) <= int(prior["source_sequence"])
-        ):
+        if checked < prior["observed_ms"] or row["sequence"] <= prior["sequence"] or stamp <= checked:
             raise forward.Conflict
+        # The last step can be an unnumbered stream book or a manual close.
+        # Recover the comparable REST history without rewriting older receipts.
+        legacy_close = (
+            prior["status"] == "closing"
+            and market["venue"] == "coinbase"
+            and book["schema_version"] == "stream/1"
+            and source is None
+        )
+        for step in steps:
+            previous = market_maker.native_sequence(step["source_sequence"], legacy_close=legacy_close)
+            if book["payload_sha256"] == step["book_sha256"] or (
+                source is not None and previous is not None and source <= previous
+            ):
+                raise forward.Conflict
         gap = gap or row["sequence"] != prior["sequence"] + 1 or stamp - prior["observed_ms"] >= 2 * INTERVAL_MS
     walk(book, side="sell", quantity=Decimal(1), limit=None, fee_bps=0)
     return row, gap
@@ -225,7 +234,7 @@ def command(home, body, snapshot):
                 raise forward.Conflict
             candidate = _stop(prior)
         else:
-            row, gap = _latest(home, market, prior, now)
+            row, gap = _latest(home, market, steps, now)
             if prior and (not forward.same_generation(prior["generation"], generation) or prior["status"] == "closing"):
                 generation = None
             candidate = _step(market, settings, prior, row, gap, True)

@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal, localcontext
+from decimal import Context, Decimal, localcontext
 
 from krellbot.application.observation_store import ObservationStore
 from krellbot.application.spot_capture import INTERVAL_MS
@@ -38,6 +38,22 @@ def validate(plan):
         raise ValueError("invalid maker scenario")
 
 
+def native_sequence(source, *, legacy_close=False):
+    """Only Coinbase REST supplies a positive uint64. A stream has no native number."""
+    if source is None:
+        return None
+    if not isinstance(source, str) or not 1 <= len(source) <= 20 or not source.isascii() or not source.isdecimal():
+        raise ValueError("invalid book sequence")
+    number = int(source)
+    if not 0 < number < 2**64:
+        if legacy_close:
+            # The old book check admitted digit strings outside the native range.
+            # They cannot establish order, even on a reduction.
+            return None
+        raise ValueError("invalid book sequence")
+    return number
+
+
 def _window(home, plan):
     rows = ObservationStore(home, read_only=True).history("spot-" + plan["venue"], plan["pair"], limit=64)
     rows = [r for r in rows if plan["first"] <= r["sequence"] <= plan["last"]]
@@ -48,20 +64,21 @@ def _window(home, plan):
     seen = set()
     for row in rows:
         book = recorded_book(row)
-        source = book["source_sequence"]
+        source = native_sequence(book["source_sequence"])
         observed = row["observed_ms"]
         if (
             row["gap"]
             or book["payload_sha256"] in seen
             or (previous_ms is not None and not 0 < observed - previous_ms < 2 * INTERVAL_MS)
-            or (source is not None and int(source) <= previous_source)
+            or (source is not None and source <= previous_source)
         ):
             raise ValueError("missing or repeated depth")
         # Validate *every* level on each book, including the initial opening quote.
         walk(book, side="buy", quantity=Decimal(plan["quantity"]), limit=None, fee_bps=0)
         seen.add(book["payload_sha256"])
         previous_ms = observed
-        previous_source = int(source or "0")
+        if source is not None:
+            previous_source = source
     return rows
 
 
@@ -86,9 +103,8 @@ class Quote:
 
 
 def simulate(home, plan):
-    validate(plan)
-    with localcontext() as context:
-        context.prec = 80
+    with localcontext(Context(prec=80)):
+        validate(plan)
         return _execute(plan, _window(home, plan), _fee_bps_for(plan["venue"]))
 
 
