@@ -1,3 +1,4 @@
+import { SplitPreview } from "./SplitPreview";
 import { useState } from "react";
 import { LocalForecast, ModelEvidence } from "./LocalForecast";
 import { getCsrf } from "../../session";
@@ -6,7 +7,7 @@ type Value = string | null;
 type Coverage = {
   n: number; paired: number; unmatched: number; clusters: number;
 };
-type Scores = Coverage & ({coverage_only: true} | {
+export type Scores = Coverage & ({coverage_only: true} | {
   coverage_only?: false;
   comparison?: "inconclusive" | "lower_error";
   brier: Value; paired_brier: Value; midpoint_brier: Value; difference: Value;
@@ -29,7 +30,7 @@ function decimal(x: Value, min = 0) {
   return typeof x === "string" && /^-?\d+(\.\d+)?$/.test(x) && Number(x) >= min && Number(x) <= 1;
 }
 
-function validScores(s: Scores, test = false) {
+export function validScores(s: Scores, test = false) {
   const metric = (x: Value, n: number, min = 0) => n ? decimal(x, min) : x === null;
   const coverage = s && [s.n, s.paired, s.clusters, s.unmatched].every(count) &&
     s.paired + s.unmatched === s.n && s.clusters <= s.paired &&
@@ -67,7 +68,7 @@ function format(x: Value, percent = false) {
     (percent ? "%" : "");
 }
 
-function Report({ scores: s, label, test = false }: { scores: Scores; label: string; test?: boolean }) {
+export function Report({ scores: s, label, test = false }: { scores: Scores; label: string; test?: boolean }) {
   if (s.coverage_only) return <section aria-label={label} className="forecast-report">
     <h3>{label}</h3>
     <p>Coverage only · {s.paired} of {s.n} scored forecasts matched a midpoint
@@ -177,19 +178,7 @@ export function ForecastPanel() {
         </details>
         {split.state === "unlocked" ? <>
           <LocalForecast request={request} refresh={() => void read(undefined, undefined, true)} />
-          <p>Check pending outcomes first. You need independent settled events before and after the cutoff.
-            Locking freezes this home’s training and test samples permanently, including any missing quotes.</p>
-          <form className="market-controls" onSubmit={event => {
-            event.preventDefault();
-            const values = new FormData(event.currentTarget);
-            return void read("/split", {cutoff_ms: Date.parse(String(values.get("cutoff"))+"Z"),
-              embargo_ms: Number(values.get("minutes")) * 60000});
-          }}>
-            <label className="market-field">Cutoff (UTC)<input name="cutoff" type="datetime-local" required /></label>
-            <label className="market-field">Embargo before cutoff (minutes)
-              <input name="minutes" type="number" min="0" step="1" defaultValue="0" required /></label>
-            <button disabled={data.rows.length < 2}>Lock forecast split</button>
-          </form>
+          <SplitPreview rows={data.rows.length} refresh={() => void read()} />
         </> : <>
           <p>Cutoff {new Date(split.cutoff_ms).toISOString()} · {split.embargo_ms/60000} min embargo
             {" "}· {split.purged} purged · {split.test_count} held out</p>
