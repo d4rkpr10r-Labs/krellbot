@@ -32,7 +32,7 @@ from pathlib import Path
 from typing import Any, Protocol
 
 from krellbot import paths as kb_paths
-from krellbot.data.candles import TF_MS, drop_forming, is_forming, pricing_close
+from krellbot.data.candles import TF_MS, drop_forming, pricing_close
 from krellbot.data.expanded_spot import Rules as PublicRules
 from krellbot.data.instruments import InstrumentMetadataError
 from krellbot.execution.recurring import Installment
@@ -406,7 +406,7 @@ class PaperVenue:
             }
         )
 
-        self._advance_pair_cursor(pair, self._latest_bar_ts(pair))
+        self._advance_pair_cursor(pair, self._latest_bar_ts(pair, active_ms=ts_ms))
         self._persist()
 
         # Kraken paper shape check: validate=true POST, no fill.
@@ -596,7 +596,7 @@ class PaperVenue:
                 "ts_ms": ts_ms,
             }
         )
-        self._advance_pair_cursor(pair, self._latest_bar_ts(pair))
+        self._advance_pair_cursor(pair, self._latest_bar_ts(pair, active_ms=ts_ms))
         self._persist()
 
     # ---- paper-specific helpers (used by the engine) ----------------------
@@ -710,18 +710,33 @@ class PaperVenue:
         tf = self._timeframe_for_pair(pair)
         return tf if tf in TF_MS else None
 
-    def _latest_bar_ts(self, pair: str) -> int:
+    def _stop_observation(self, pair: str, *, active_ms: int | None = None) -> tuple[list, list]:
+        """Separate cursor-safe closes from lows seen during this request."""
+        requested = self._now_ms() if self._timeframe_for_pair is not None else None
+        candles = sorted(self._reader(self.venue, pair) or [], key=lambda candle: int(candle.ts_ms))
+        tf = self._timeframe(pair)
+        if tf is None or requested is None:
+            return candles, []
+        received = self._now_ms()
+        cutoff = min(requested, received)
+        # A stop can become active just before a close even if the first
+        # request to seed its cursor does not start until after that close.
+        if active_ms is not None:
+            cutoff = min(cutoff, active_ms)
+        # The request can span a close or even return the next forming bar.
+        # Both lows are actionable, but neither exhausts the right to check
+        # the final low on the next observation. Never inspect future bars.
+        provisional = [c for c in candles if c.ts_ms <= received and cutoff < c.ts_ms + TF_MS[tf]]
+        return drop_forming(candles, tf, cutoff), provisional
+
+    def _latest_bar_ts(self, pair: str, *, active_ms: int | None = None) -> int:
         """Latest closed bar timestamp when timeframe is known; else max ts.
 
         Entry placement advances the stop cursor to this value so a still-
         forming bar remains eligible for an intrabar stop check.
         """
-        candles = self._reader(self.venue, pair) or []
-        tf = self._timeframe(pair)
-        if tf is not None:
-            closed = drop_forming(candles, tf, self._now_ms())
-            return max((int(candle.ts_ms) for candle in closed), default=-1)
-        return max((int(candle.ts_ms) for candle in candles), default=-1)
+        closed, _ = self._stop_observation(pair, active_ms=active_ms)
+        return max((int(candle.ts_ms) for candle in closed), default=-1)
 
     def _advance_pair_cursor(self, pair: str, ts: int) -> None:
         cursors = self._state["last_applied_ts_by_pair"]
@@ -743,15 +758,7 @@ class PaperVenue:
             return
         changed = self._cursor_migration_pending
         for pair in sorted(pairs):
-            candles = sorted(self._reader(self.venue, pair) or [], key=lambda candle: int(candle.ts_ms))
-            tf = self._timeframe(pair)
-            now_ms = self._now_ms()
-            if tf is not None:
-                closed = drop_forming(candles, tf, now_ms)
-                forming = [c for c in candles if is_forming(c, tf, now_ms)]
-            else:
-                closed = candles
-                forming = []
+            closed, provisional = self._stop_observation(pair)
             last_applied = int(self._state["last_applied_ts_by_pair"][pair])
             for candle in closed:
                 if int(candle.ts_ms) <= last_applied:
@@ -767,8 +774,9 @@ class PaperVenue:
                 fill_id = self._unique_stop_fill_id(f"stop-{pair}-{candle.ts_ms}")
                 self.record_stop_fill(fill_id, qty, fill, pair=pair, order_coid=order_coid)
                 self._advance_pair_cursor(pair, last_applied)
-            if self.resting_stop(pair) is not None and forming:
-                candle = forming[-1]
+            if self.resting_stop(pair) is None:
+                continue
+            for candle in provisional:
                 if int(candle.ts_ms) > last_applied:
                     stop = self.resting_stop(pair)
                     if stop is not None and Decimal(str(candle.low)) <= stop:
@@ -776,7 +784,10 @@ class PaperVenue:
                         fill = min(stop, Decimal(str(candle.open))) * (Decimal(1) - self._slip)
                         fill_id = self._unique_stop_fill_id(f"stop-{pair}-{candle.ts_ms}")
                         self.record_stop_fill(fill_id, qty, fill, pair=pair, order_coid=order_coid)
-                        changed = True
+                        # record_stop_fill persisted the whole wallet, including
+                        # earlier cursor changes. This bar stays provisional.
+                        changed = False
+                        break
         if changed:
             self._persist()
 
