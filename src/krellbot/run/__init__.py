@@ -74,6 +74,7 @@ from krellbot import secrets as kb_secrets
 from krellbot.application import entitlements as kb_entitlements
 from krellbot.application import live_gate
 from krellbot.data.instruments import InstrumentMetadataError
+from krellbot.domain import paper_actions
 from krellbot.domain import trace as kb_trace
 from krellbot.domain.spot_fill_models import declaration as fill_model
 from krellbot.execution import obligations as kb_obligations
@@ -90,7 +91,7 @@ from krellbot.run.reconcile import (
     stop_fill_history,
 )
 from krellbot.storage import live_marker
-from krellbot.storage.database import OperationalStore, StoreError, StoreFull
+from krellbot.storage.database import OperationalStore, StoreError, StoreFull, tick_store_scope
 from krellbot.storage.outbox import (
     ModeError,
     Outbox,
@@ -455,6 +456,12 @@ def disarm_pack(
         if guard.blocked:
             print(f"live refused: {guard.message(venue)}", flush=True)
             return 1
+    from krellbot.run import transient
+
+    if found.mode == "paper":
+        config.holding_entries = True
+        if not transient.bound(home, found):
+            config.retiring = found
     config.armed = [a for a in config.armed if not (a.venue == venue and a.pair == pair)]
     try:
         kb_config.save_config(home, config)
@@ -544,6 +551,10 @@ def _paper_dispatch_place(
     )
 
 
+class _RunHeld(Exception):
+    """A local pause, stop or replacement preceded this buy."""
+
+
 def _dispatch_place(
     *,
     home: Path,
@@ -556,6 +567,7 @@ def _dispatch_place(
     track: bool = False,
     scheduled: Installment | None = None,
     entry_generation: int | None = None,
+    entry_arm: kb_config.ArmedPack | None = None,
 ) -> tuple[str, OrderRef | None]:
     """Commit-before-send dispatch for every ``place_*`` call.
 
@@ -631,6 +643,16 @@ def _dispatch_place(
         guard = live_gate.entry_commit(home, entry_generation)
     try:
         with guard:
+            if mode == "paper" and entry_arm is not None:
+                # The generation lock also orders a local pause or stop.
+                current = kb_config.find_armed(kb_config.load_config(home), entry_arm.venue, entry_arm.pair)
+                if (
+                    current is None
+                    or not _same_run(current, entry_arm)
+                    or current.hold_generation != entry_arm.hold_generation
+                    or not paper_actions.transition(paper_actions.spot_state(current), "buy")
+                ):
+                    raise _RunHeld
             state = Outbox(store).dispatch(coid, body, _send, mode=mode, venue=venue)
     except ProtectiveStopRejectedError:
         audit_needs_reconcile(store, coid=coid)
@@ -676,6 +698,7 @@ def _audit_paper_fault_fills(*, home: Path, venue_obj: Any) -> None:
 # ---- tick ----------------------------------------------------------------
 
 
+@tick_store_scope()
 def tick(
     *,
     venue: str,
@@ -720,8 +743,10 @@ def tick(
 
     try:
         kb_paths.ensure_layout()
-        config = kb_config.load_config(home)
-        armed_for_venue = [a for a in config.armed if a.venue == venue]
+        from krellbot.run import transient
+
+        armed_for_venue = [a for a in kb_config.tick_records(home) if a.venue == venue]
+        armed_for_venue = transient.for_engine(home, venue, venue_obj, armed_for_venue)
         if not armed_for_venue:
             print(f"no armed packs for {venue}", flush=True)
             return 0
@@ -1261,7 +1286,11 @@ def tick(
             # An operator close (``close_position``) holds entries with its own
             # marker, never with ``entries_paused``: on live that flag is the
             # restore fence's mark, which would halt the whole venue's tick.
-            entries_suppressed = armed.entries_paused or kill_engaged or armed.closed_by_operator_at is not None
+            entries_suppressed = (
+                not paper_actions.transition(paper_actions.spot_state(armed), "buy", frozen=kill_engaged)
+                if armed.mode == "paper"
+                else armed.entries_paused or kill_engaged or armed.closed_by_operator_at is not None
+            )
             # The daily-loss gate holds new entries only: it is checked last,
             # below, and the exit and stop paths never read it.
             loss_refusal = _daily_loss_refusal(
@@ -1278,6 +1307,23 @@ def tick(
                 venue=venue,
                 now=now,
             )
+            if armed.mode == "paper" and pack.get("risk", {}).get("protections"):
+                from .protections import paper_status
+
+                protections = paper_status(
+                    home,
+                    identity,
+                    pack,
+                    state=loss_updates.get(kb_daily_loss.arm_key(identity)) if loss_states is not None else None,
+                    starting_cash=armed.starting_cash,
+                    bar_ms=bar_ts,
+                    stop_qty=stop_fill_qty,
+                    fills=snap.recent_fills or [],
+                    fee_bps=_fee_bps_for_venue(venue),
+                )
+                trace_extra["protections"] = protections
+                # As in backtesting, a stopped bar cannot also open a new position.
+                loss_refusal = loss_refusal or protections["reason"] or ("same_bar_stop" if stop_fill_qty else None)
             # Unresolved intents on this venue and mode (or of unknown scope),
             # or an unreadable store, hold new entries. Exits and protection
             # are not gated here.
@@ -1430,6 +1476,7 @@ def tick(
                                     coid=entry_coid_for_signal,
                                     body=entry_body,
                                     entry_generation=initial_freeze.generation,
+                                    entry_arm=armed,
                                     venue_obj=venue_obj,
                                     scheduled=order,
                                 )
@@ -1488,6 +1535,11 @@ def tick(
                                         if entry_state == "already_sent"
                                         else rules.spendable(entry_qty)
                                     )
+                            except _RunHeld:
+                                if order is not None:
+                                    order.reason = "paused"
+                                entries_suppressed = True
+                                entry_coid_for_signal = ""
                             except live_gate.EntryFrozen:
                                 if order is not None:
                                     order.reason = "frozen"
@@ -1715,6 +1767,7 @@ def tick(
                 refusal = pack_intent_refused.get(armed.pack_id) or entry_skipped.get(ENTRY_SKIPPED_KEY)
                 trace_extra["installment"] = order.finish(refusal)
             armed.owned_qty = owned
+            transient.remember(home, venue_obj, armed)
             _record_tick(
                 journal,
                 now=int(now),
@@ -2642,9 +2695,17 @@ def _default_close_venue(home: Path) -> Callable[[list[kb_config.ArmedPack]], An
 
     def open_venue(armed_list: list[kb_config.ArmedPack]) -> Any:
         from krellbot import cli as kb_cli
+        from krellbot.pack.venue_registry import PUBLIC_MARKETS
 
+        # A public-only paper venue must use its native quote transport.
+        # The default execution transport cannot read Hyperliquid spot candles.
+        arm = armed_list[0]
+        public = arm.mode == "paper" and arm.venue in PUBLIC_MARKETS
         return kb_cli.venue_for_tick(
-            home, armed_list, transport=kb_cli._default_transport(), fetch=kb_cli._default_fetch
+            home,
+            armed_list,
+            transport=kb_cli._default_transport(),
+            fetch=kb_cli._public_tick_fetch if public else kb_cli._default_fetch,
         )
 
     return open_venue

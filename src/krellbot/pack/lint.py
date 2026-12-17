@@ -145,6 +145,9 @@ def _format_path(path) -> str:
 
 def _semantic_checks(pack: dict) -> list[dict]:
     errors: list[dict] = []
+    guard = pack["risk"].get("protections", {}).get("stoploss_guard")
+    if guard and guard["stops"] > guard["trades"]:
+        errors.append({"field": "risk.protections.stoploss_guard.stops", "message": "must fit the trade window"})
     errors.extend(_check_indicators(pack))
     errors.extend(_check_operands(pack))
     for kind in ("entry", "exit"):

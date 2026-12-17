@@ -1698,10 +1698,12 @@ def create_app(
 
     from krellbot.api import grid as _grid
     from krellbot.api import predictions as _predictions
+    from krellbot.api import spot_variants as _spot_variants
     from krellbot.api import static as _static
 
     _grid.register(app)
     _predictions.register(app)
+    _spot_variants.register(app)
 
     _static.register(
         app,
@@ -2773,7 +2775,7 @@ def create_app(
                 {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"},
                 status_code=404,
             )
-        result = s.jobs.result_for(job_id)
+        result = s.jobs.result_response_for(job_id, models=await _fill_models(request, s, job_id))
         if result is None:
             # The job is known and not succeeded: running, cancelling,
             # cancelled, queued, or failed. Per the contract the result
@@ -2782,9 +2784,7 @@ def create_app(
                 {"code": JOB_ERROR_RESULT_UNAVAILABLE},
                 status_code=404,
             )
-        return JSONResponse(
-            {**result, **await _fill_models(request, s, job_id)}, status_code=200, headers={"Cache-Control": "no-store"}
-        )
+        return result
 
     @app.get("/api/v1/jobs/{job_id}/fills")
     async def get_job_fills(request: Request, job_id: str) -> Response:
@@ -5012,7 +5012,7 @@ def create_app(
         holds a strategy-owned position: its ``venue``, ``pair`` and
         ``pack_id`` (as Paper runs keys a run) and ``left_in_place`` with
         the ``asset``, ``qty`` and resting ``stop`` (null when none rests)
-        as exact Decimal strings. Stop paper run leaves these unmanaged.
+        as exact Decimal strings. New stops keep exits managed on paper ticks.
         Its own route, so ``/api/v1/paper/history`` keeps quantities and
         stops off its closed shape. A live run is never read. Read-only:
         never constructs a venue, writes, or reaches the network.
