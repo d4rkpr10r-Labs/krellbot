@@ -17,7 +17,7 @@ def _text(value):
     return format(value, "f")
 
 
-def _prepare(pack, tape):
+def _prepare(pack, tape, *, reductions=False):
     if not isinstance(pack, dict) or check_document(pack) or "basket" not in pack.get("execution", {}):
         raise ValueError("expected a validated basket")
     if not isinstance(tape, dict) or set(tape) - {"frozen_ms"} != {"venue", "timeframe", "cash", "fee_bps", "series"}:
@@ -37,7 +37,9 @@ def _prepare(pack, tape):
             raise ValueError("use distinct assets from one quote pool")
         quote = currency
         one = {key: tape[key] for key in ("venue", "timeframe", "cash", "fee_bps")}
-        cash, fee, bars = recording_inputs(pack, {**one, "pair": pair, "frames": raw[pair]}, False)
+        cash, fee, bars = recording_inputs(
+            pack, {**one, "pair": pair, "frames": raw[pair]}, False, reductions=reductions
+        )
         times = [bar.ts_ms for bar in bars]
         if stamps is not None and times != stamps:
             raise ValueError("unaligned timestamps")
@@ -82,8 +84,8 @@ def replay_basket(pack, tape):
         return _simulate(pack, tape)
 
 
-def _simulate(pack, tape):
-    cash, fee, series, quote, goals, signals, frozen = _prepare(pack, tape)
+def _simulate(pack, tape, *, blocked=(), close_at=None):
+    cash, fee, series, quote, goals, signals, frozen = _prepare(pack, tape, reductions=close_at is not None)
     threshold = Decimal(str(pack["mode"]["threshold_pct"]))
     protection = 1 - Decimal(str(pack["risk"]["stop"]["pct"])) / 100
     assets = sorted(series)
@@ -137,20 +139,24 @@ def _simulate(pack, tape):
         equity, balances, drift = weights(prices)
         gap = [asset for asset in assets if holdings[asset] and prices[asset] <= stops[asset]]
         reason = signal
-        if signal == "exit" or gap:
+        if close_at is not None and i >= close_at:
+            reason = "manual_exit"
+            for asset in assets:
+                trade(asset, "sell", holdings[asset], prices[asset], reason)
+        elif signal == "exit" or gap:
             reason = "exit" if signal == "exit" else "stop"
             for asset in assets if signal == "exit" else gap:
                 trade(asset, "sell", holdings[asset], prices[asset], reason)
         elif signal == "entry" and equity:
             reason = "within_band"
             if drift > threshold:
-                reason = "frozen" if ts in frozen else "rebalance"
+                reason = "frozen" if ts in frozen or i in blocked else "rebalance"
                 net = _after_fees(equity, balances, goals, fee)
                 for asset in assets:
                     excess = balances[asset] - net * goals[asset]
                     if excess > 0:
                         trade(asset, "sell", excess / prices[asset], prices[asset], "rebalance")
-                if ts not in frozen:
+                if ts not in frozen and i not in blocked:
                     for asset in assets:
                         deficit = net * goals[asset] - balances[asset]
                         if deficit > 0:

@@ -25,3 +25,14 @@ any realized loss after close. Submitted marks expire according to the paper los
 A stale position under a configured loss limit holds new entries. Positive returns never
 offset losses on other accounts. At 100,000 bars including warm-up, an account automatically starts closing.
 Keep submitting observations until the last reduction fills.
+
+## Basket accounts
+
+Start with a basket recording ending at the latest close. Omit frozen_ms. Forward freeze
+decisions always come from the workstation. On each advance, send venue, timeframe and
+series with the exact same pairs and one new closed candle per pair. The entire observation
+must align or the account stays unchanged. All purchases draw from one settlement balance
+after sales and fees. The risk dashboard reports the separate asset holdings in this pool.
+
+Close requests liquidate all assets at the first opening prices after the request, even during a
+freeze. A freeze by itself keeps stops and overweight sales while blocking new purchases.
