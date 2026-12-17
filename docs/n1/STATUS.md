@@ -615,14 +615,14 @@ The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuec
 - [1116-forward-plan-review](https://github.com/d4rkpr10r-Labs/krellbot/blob/130bff310edc78dd8c8861225755786deb09879a/docs/adr/1116-forward-plan-review.md) · #1106
 - [0625-active-paper-exits](https://github.com/d4rkpr10r-Labs/krellbot/blob/0bd4caec7e9cf8827f1793fa92e237fd8015b32c/docs/adr/0625-active-paper-exits.md) · #1107
 - [1117-ambiguous-review](https://github.com/d4rkpr10r-Labs/krellbot/blob/066d44fc3d92209521e9c56f0d1cebd4ec59e1ce/docs/adr/1117-ambiguous-review.md) · #1108
-- [1310-pair-coverage](https://github.com/d4rkpr10r-Labs/krellbot/blob/6b3599ad839dce857ecf0b4cefd6c0a0524969ac/docs/adr/1310-pair-coverage.md) · #1109
+- [1310-pair-coverage](https://github.com/d4rkpr10r-Labs/krellbot/blob/b91ee7c7f12819f410c062c21e1ae6833603fd75/docs/adr/1310-pair-coverage.md) · #1109
 - [0626-managed-schedule](https://github.com/d4rkpr10r-Labs/krellbot/blob/61f91bd9d0fe1422f2c5cdea94b6b256f085fbb7/docs/adr/0626-managed-schedule.md) · #1110
 - [1118-benchmark-output](https://github.com/d4rkpr10r-Labs/krellbot/blob/0e86453cdf2aedec11a628d791b9900088a2784c/docs/adr/1118-benchmark-output.md) · #1111
 - [1151-stable-trace-rows](https://github.com/d4rkpr10r-Labs/krellbot/blob/691edafd4d6922e66b16a974955f1ea624fff578/docs/adr/1151-stable-trace-rows.md) · #1112
 - [1155-visible-trace-selection](https://github.com/d4rkpr10r-Labs/krellbot/blob/691edafd4d6922e66b16a974955f1ea624fff578/docs/adr/1155-visible-trace-selection.md) · #1112
 - [0826-inspecting-carried-refusals](https://github.com/d4rkpr10r-Labs/krellbot/blob/5da770fa48e2f2cf5b27dd78b73b7b7aef68064a/docs/adr/0826-inspecting-carried-refusals.md) · #1113
 - [1119-reviewing-an-open-schedule](https://github.com/d4rkpr10r-Labs/krellbot/blob/60c6425d9574d95658fb4a9267a691a127e9925b/docs/adr/1119-reviewing-an-open-schedule.md) · #1114
-- [1311-native-pair-review](https://github.com/d4rkpr10r-Labs/krellbot/blob/0a446987a5ad39284cf7936f77060ee98f78d222/docs/adr/1311-native-pair-review.md) · #1115
+- [1311-native-pair-review](https://github.com/d4rkpr10r-Labs/krellbot/blob/6ab55085107f2b9d2b4cbc55a90514d76642a869/docs/adr/1311-native-pair-review.md) · #1115
 - [0917-paper-command-stores](https://github.com/d4rkpr10r-Labs/krellbot/blob/f196b49e8e4cc50b36c424bc00a6e0d4d1b1a4c5/docs/adr/0917-paper-command-stores.md) · #1116
 - [0627-paper-close-identity](https://github.com/d4rkpr10r-Labs/krellbot/blob/daae1a45a7f5e3261ee83b7aea8ce347b4dbdb1d/docs/adr/0627-paper-close-identity.md) · #1117
 - [1121-fixed-host-handoff](https://github.com/d4rkpr10r-Labs/krellbot/blob/18eee2e7c4268291c6c8fb5aade34ccec5dee267/docs/adr/1121-fixed-host-handoff.md) · #1119
@@ -632,7 +632,7 @@ The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuec
 - [1120-study-handoff](https://github.com/d4rkpr10r-Labs/krellbot/blob/f2544770491a76a50d1f702279cc2f0638568699/docs/adr/1120-study-handoff.md) · #1121
 - [1122-walk-forward-reference](https://github.com/d4rkpr10r-Labs/krellbot/blob/a5c58d1b1821be1d9ff7425a47848f04c8f82d81/docs/adr/1122-walk-forward-reference.md) · #1123
 - [1123-synthetic-comparison-cases](https://github.com/d4rkpr10r-Labs/krellbot/blob/4c8991a787f4beffbea9d43f59db35d2e019e339/docs/adr/1123-synthetic-comparison-cases.md) · #1124
-- [1124-paired-order-minimum](https://github.com/d4rkpr10r-Labs/krellbot/blob/03a73b1f6e5c5e4140ac23cfb702d89b71e2bd10/docs/adr/1124-paired-order-minimum.md) · #1125
+- [1124-paired-order-minimum](https://github.com/d4rkpr10r-Labs/krellbot/blob/82bfaa97c397dc59e44660f00d59697bbec591cf/docs/adr/1124-paired-order-minimum.md) · #1125
 - [1125-local-event-replay-history](https://github.com/d4rkpr10r-Labs/krellbot/blob/8978408f66b5430f6045524e0b247826924e5ab8/docs/adr/1125-local-event-replay-history.md) · #1126
 - [1127-paper-comparison-identity](https://github.com/d4rkpr10r-Labs/krellbot/blob/f3a33ec789da17113e9116006d32fcb50769312f/docs/adr/1127-paper-comparison-identity.md) · #1128
 - [1126-private-history-preflight](https://github.com/d4rkpr10r-Labs/krellbot/blob/823da6a57d52395a42ef9a109f649a85c655f76d/docs/adr/1126-private-history-preflight.md) · #1129
@@ -647,7 +647,7 @@ The [stop comparison](https://github.com/d4rkpr10r-Labs/krellbot/pull/920#issuec
 - [1161-discovery-evidence-age](https://github.com/d4rkpr10r-Labs/krellbot/blob/0aefb1d95c925462c64d433e8775656194ee403a/docs/adr/1161-discovery-evidence-age.md) · #1138
 - [1169-discovery-clock](https://github.com/d4rkpr10r-Labs/krellbot/blob/0aefb1d95c925462c64d433e8775656194ee403a/docs/adr/1169-discovery-clock.md) · #1138
 - [1162-unverified-paper-evidence](https://github.com/d4rkpr10r-Labs/krellbot/blob/deaf3a4b0e0a22ecb4ee73f8dea9db094a1b51f0/docs/adr/1162-unverified-paper-evidence.md) · #1139
-- [1164-paired-trading-windows](https://github.com/d4rkpr10r-Labs/krellbot/blob/9308caa268e39a793de59196ea24966c6261237a/docs/adr/1164-paired-trading-windows.md) · #1140
+- [1164-paired-trading-windows](https://github.com/d4rkpr10r-Labs/krellbot/blob/3a7720db0766ab8ba26f3bfc201ba3672759896a/docs/adr/1164-paired-trading-windows.md) · #1140
 - [1163-replay-trading-window](https://github.com/d4rkpr10r-Labs/krellbot/blob/ba4ce85fb1684907aa686ee609f87163f09e001a/docs/adr/1163-replay-trading-window.md) · #1141
 - [1165-experiment-decimal-context](https://github.com/d4rkpr10r-Labs/krellbot/blob/b97299753ebabd5a03d1a0085b5051db2add3bad/docs/adr/1165-experiment-decimal-context.md) · #1142
 - [1166-resampling-evidence](https://github.com/d4rkpr10r-Labs/krellbot/blob/abdf24dc5262a2b1312ebb87e19cdfcc19f442cb/docs/adr/1166-resampling-evidence.md) · #1143
@@ -708,7 +708,9 @@ No entries awaiting Joe.
 
 ## Blockers and parallel work
 
-- 17 December · [#1028](https://github.com/d4rkpr10r-Labs/krellbot/pull/1028) now owns wallet history normalization before replay. [#1027](https://github.com/d4rkpr10r-Labs/krellbot/pull/1027) rejects same-side pair responses. #1109 retains its stronger validator. All eleven refreshed heads need fresh hosted checks and review. The local results in the batch pages use synthetic inputs.
+- 17 December · [#1027 frontend failure](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/49987678982/job/154083531845) left focus on the body as the comparison opened. The isolated first-paint test reproduced it. The same layout effect and regression now travel with all six pair heads. The original focus assertion remains unchanged.
+
+- 17 December · [#1028](https://github.com/d4rkpr10r-Labs/krellbot/pull/1028) now owns wallet history normalization before replay. [#1027](https://github.com/d4rkpr10r-Labs/krellbot/pull/1027) rejects same-side pair responses. #1109 retains its stronger validator. The pair heads changed again after the focus correction. Check the current linked CI before clearance. The local results in the batch pages use synthetic inputs.
 
 - 17 December · [Wallet copy](https://github.com/d4rkpr10r-Labs/krellbot/pull/1033) returned HTTP 503 on a frozen partial fill after a change to Python Decimal defaults. The local regression now reproduces the full receipt and digest. Batches 24, 25, 29 and 30 list the refreshed heads. Each requires fresh hosted checks and review. Historical end-of-second timing is a simulation assumption.
 
