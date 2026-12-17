@@ -32,6 +32,29 @@ def _error(status, message):
 def register(app: FastAPI):
     from krellbot.api.app import _draft_service, _gate_state_change
 
+    @app.post("/api/v1/strategies/drafts/{revision_id}/forward-paper")
+    async def forward_paper(request: Request, revision_id: str):
+        from krellbot.application import forward, live_gate
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        snapshot = live_gate.freeze_state(state.home)
+        try:
+            raw = bytearray()
+            async for chunk in request.stream():
+                if len(raw) + len(chunk) > _LIMIT:
+                    return _error(413, "Choose an observation up to 1 MiB.")
+                raw.extend(chunk)
+            body = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+            result = await run_in_threadpool(forward.command, state.home, revision_id, body, snapshot)
+            return JSONResponse(result, headers=_HEADERS)
+        except forward.Conflict:
+            return _error(409, "Check validation, account status, freeze and current receipt.")
+        except (OSError, KeyError, TypeError, IndexError, ValueError, ArithmeticError, RecursionError, AttributeError):
+            return _error(400, "Check markets and supply exactly the next closed observation.")
+
     @app.post("/api/v1/strategies/drafts/{revision_id}/grid-replay")
     async def grid_replay(request: Request, revision_id: str):
         return await run(request, revision_id, "grid", replay_grid)

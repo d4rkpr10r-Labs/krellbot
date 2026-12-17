@@ -1,0 +1,246 @@
+"""Revision-bound paper accounts advanced by individual closed observations."""
+
+from __future__ import annotations
+
+import json
+import re
+import time
+from decimal import Context, Decimal, localcontext
+
+from krellbot.application import global_loss, live_gate
+from krellbot.application.research_portfolio import market_identity
+from krellbot.application.strategy import StrategyDraftService
+from krellbot.backtest.receipt import pack_sha256 as digest
+from krellbot.config import home_file_lock
+from krellbot.data.candles import TF_MS
+from krellbot.execution.grid import _replay
+from krellbot.paths import atomic_write
+
+MAX_BARS = 100000
+
+
+class Conflict(ValueError):
+    """This command has lost its right to change an account."""
+
+
+def _root(home):
+    return home / "run" / "forward-v1"
+
+
+def _load(path):
+    row = json.loads(path.read_bytes())
+    receipt = row.pop("receipt")
+    if digest(row) != receipt or digest(row["pack"]) != path.stem:
+        raise ValueError("damaged forward ledger")
+    return row, receipt
+
+
+def _frames(tape):
+    return tape["frames"]
+
+
+def _close_ms(tape):
+    return _frames(tape)[-1]["ts_ms"] + TF_MS[tape["timeframe"]]
+
+
+def _append(tape, obs):
+    if not isinstance(obs, dict) or set(obs) != set(tape) - {"cash", "fee_bps"}:
+        raise ValueError("one new observation required")
+    for key in ("venue", "timeframe", "pair"):
+        if tape[key] != obs[key]:
+            raise ValueError("market changed")
+    if not isinstance(obs["frames"], list) or len(obs["frames"]) != 1:
+        raise ValueError("single bar required")
+    tape["frames"].extend(obs["frames"])
+
+
+def _run(row):
+    tape = row["tape"]
+    with localcontext(Context(prec=60)):
+        result = _replay(row["pack"], tape, blocked=set(row["blocked"]), close_at=row["close_at"])
+    result["mode"] = "forward_paper"
+    return result
+
+
+def _account(row):
+    tape, result = row["tape"], row["result"]
+    base, quote = market_identity(tape["venue"], tape["pair"])
+    qty = sum(Decimal(level["held"]) for level in result["levels"])
+    realized = sum(Decimal(level["realized"]) for level in result["levels"])
+    cost = Decimal(tape["cash"]) + realized - Decimal(result["cash"])
+    price = _frames(tape)[-1]["close"]
+    positions = [{"market": tape["pair"], "side": base, "quantity": format(qty, "f"), "price": price}] if qty else []
+    return quote, positions, cost, realized, qty * Decimal(price)
+
+
+def _pool(row):
+    tape = row["tape"]
+    revision = digest(row["pack"])
+    with localcontext(Context(prec=128)):
+        quote, positions, cost, realized, value = _account(row)
+        for position in positions:
+            position.update(owner=row["pack"]["id"], status="open", cost_basis=None)
+        cash = row["result"]["cash"]
+        return {
+            "pool_id": "forward:grid:" + revision,
+            "venue": tape["venue"],
+            "currency": quote,
+            "cash": cash,
+            "available": cash,
+            "reserved": None,
+            "positions": positions,
+            "open_cost": format(cost, "f"),
+            "realized_after_fees": format(realized, "f"),
+            "status": "recorded",
+            "observed_ms": _close_ms(tape),
+            "observed_value": format(value, "f"),
+        }
+
+
+def pools(home):
+    root = _root(home)
+    if not root.exists():
+        return []
+    return [_pool(_load(path)[0]) for path in sorted(root.iterdir()) if path.suffix == ".json"]
+
+
+def valuation(pool, now_ms, age):
+    stamp = pool["observed_ms"]
+    fresh = 0 if age is None else stamp + age * 1000 - now_ms
+    state = (
+        "unknown"
+        if age is None or not 0 < stamp <= now_ms
+        else "stale"
+        if pool["positions"] and fresh <= 0
+        else "fresh"
+    )
+    for position in pool["positions"]:
+        position["valuation"] = {
+            "source": "submitted_close",
+            "state": state,
+            "observed_ms": stamp,
+            "price": position["price"] if state == "fresh" else None,
+            "fresh_for_ms": max(0, fresh),
+        }
+    if state != "fresh":
+        return {"state": state, "open_value": None, "net_after_fees": None}
+    value = pool["observed_value"]
+    pnl = Decimal(pool["realized_after_fees"]) + Decimal(value) - Decimal(pool["open_cost"])
+    return {"state": state, "open_value": value, "net_after_fees": format(pnl, "f")}
+
+
+def _view(row, receipt):
+    tape = row["tape"]
+    closing = row["close_at"] is not None
+    status = "closing" if closing and _pool(row)["positions"] else "closed" if closing else "active"
+    return {
+        "revision_id": digest(row["pack"]),
+        "status": status,
+        "receipt": receipt,
+        "next_close_ms": _close_ms(tape) + TF_MS[tape["timeframe"]],
+        "result": row["result"],
+        "blocked": len(_frames(tape)) - 1 in row["blocked"],
+    }
+
+
+def _safe_before_entries(home, candidate):
+    if not global_loss.enabled(home):
+        return True
+    try:
+        pool = _pool(candidate)
+        report = global_loss.report(home, candidate=pool)
+        age_ms = time.time_ns() // 1000000 - pool["observed_ms"]
+        if pool["currency"] in report["limits"] and not 0 <= age_ms < report["max_age_seconds"] * 1000:
+            return False
+        return all(item["state"] == "clear" for item in report["usage"].values())
+    except (OSError, ValueError, ArithmeticError, TypeError):
+        return False
+
+
+def command(home, revision, body, snapshot):
+    if not re.fullmatch("[a-f0-9]{64}", revision) or not isinstance(body, dict):
+        raise ValueError
+    path = _root(home) / (revision + ".json")
+    action = body["action"]
+    fields = {"start": {"observation"}, "read": set(), "advance": {"receipt", "observation"}, "close": {"receipt"}}
+    if set(body) != fields[action] | {"action"}:
+        raise ValueError
+    with home_file_lock(home, ".forward.lock") as locked:
+        if not locked:
+            raise Conflict
+        now = time.time_ns() // 1000000
+        generation = snapshot.generation if not snapshot.engaged else None
+        if action == "start":
+            draft = StrategyDraftService(home).get(revision)
+            if path.exists() or not draft or draft["state"] != "validated" or digest(draft["pack"]) != revision:
+                raise Conflict
+            tape = body["observation"]
+            if (
+                not isinstance(tape, dict)
+                or len(_frames(tape)) > 2048
+                or not _close_ms(tape) <= now < _close_ms(tape) + TF_MS[tape["timeframe"]]
+            ):
+                raise ValueError
+            row = {
+                "pack": draft["pack"],
+                "started_ms": now,
+                "tape": tape,
+                "blocked": list(range(len(_frames(tape)))),
+                "close_at": None,
+            }
+        else:
+            if not path.exists():
+                raise Conflict
+            row, receipt = _load(path)
+            prior = row["result"]["fills"]
+            if action == "read":
+                return _view(row, receipt)
+            if receipt != body["receipt"] or _view(row, receipt)["status"] == "closed":
+                raise Conflict
+            tape = row["tape"]
+            if action == "close":
+                if row["close_at"] is not None:
+                    raise Conflict
+                interval = TF_MS[tape["timeframe"]]
+                # A close request cannot trade at an opening price already in the past.
+                row["close_at"] = len(_frames(tape)) + max(0, (now - _close_ms(tape) + interval - 1) // interval)
+            else:
+                _append(tape, body["observation"])
+                if len(_frames(tape)) >= MAX_BARS and row["close_at"] is None:
+                    row["close_at"] = len(_frames(tape)) - 1
+                if _close_ms(tape) > now:
+                    raise ValueError
+                if (
+                    generation != row["generation"]
+                    or _frames(tape)[-1]["ts_ms"] < row["started_ms"]
+                    or now - _close_ms(tape) >= TF_MS[tape["timeframe"]]
+                ):
+                    generation = None
+        # Price the frame with and without new exposure before the short commit lock.
+        if action == "advance":
+            reductions = {**row, "blocked": [*row["blocked"], len(_frames(tape)) - 1]}
+            reductions["result"] = _run(reductions)
+        if action != "advance" or (generation is not None and row["close_at"] is None):
+            row["result"] = _run(row)
+        with live_gate.entry_decision(home, generation) as allowed:
+            if action == "start" and not allowed:
+                raise Conflict
+            if action == "advance" and (
+                not allowed
+                or row["close_at"] is not None
+                or not _safe_before_entries(home, reductions)
+                # Replay and risk checks can span the next close. Recheck under
+                # the entry lock before choosing the exposure-increasing result.
+                or not 0 <= time.time_ns() // 1000000 - _close_ms(tape) < TF_MS[tape["timeframe"]]
+            ):
+                row = reductions
+            if action != "start" and row["result"]["fills"][: len(prior)] != prior:
+                raise Conflict
+            row["generation"] = snapshot.generation
+            receipt = digest(row)
+            view = _view(row, receipt)
+            _pool(row)
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write(path, json.dumps({**row, "receipt": receipt}, allow_nan=False).encode(), mode=0o600)
+            live_gate.check_paper_loss(home)
+            return view

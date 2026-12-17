@@ -1,0 +1,27 @@
+# Forward paper
+
+The local workstation accepts authenticated, same-origin POST requests with CSRF to
+`/api/v1/strategies/drafts/{revision_id}/forward-paper`. Choose a validated grid revision.
+This paper account has independent quote cash. A single operator step processes one new
+closed observation. No timer, remote venue, keys, or real funds are involved.
+
+1. Submit `{"action":"start","observation":...}` using the grid recording shape with
+   2–2048 consecutive bars ending at the latest close and at most 1 MiB per request.
+   Cash and fee assumptions are locked. Warm-up bars and any bar already open at start
+   cannot fill. One revision has one account. Fork a distinct revision for another.
+2. Read with `{"action":"read"}`. Keep the returned receipt. Check next_close_ms and
+   submit `{"action":"advance","receipt":"...","observation":...}` once that bar closes.
+   Supply venue, pair, timeframe and frames with just that candle and its aligned book for
+   depth mode. Omit cash and fee_bps. Timestamps are opening milliseconds. Keep the exact
+   interval, even when catching up. Catch-up bars a full interval late allow reductions
+   only. Verify the observations yourself. Other positions never use these marks.
+3. Submit `{"action":"close","receipt":"..."}` to stop future buys and request a sale on
+   the first bar opening at or after the request. Keep advancing until closed. Missing bids can delay a depth sale.
+   A freeze blocks new exposure and preserves exits. A freeze followed by release invalidates
+   the preceding bar's instruction. Reload after a conflict before submitting another step.
+
+Paper risk reports the account separately with observed value, cash and fees, including
+any realized loss after close. Submitted marks expire according to the paper loss policy.
+A stale position under a configured loss limit holds new entries. Positive returns never
+offset losses on other accounts. At 100,000 bars including warm-up, an account automatically starts closing.
+Keep submitting observations until the last reduction fills.
