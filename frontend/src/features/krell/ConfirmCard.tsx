@@ -31,6 +31,7 @@
  * and sends one only in the confirm request body.
  */
 import { Fragment, useEffect, useId, useReducer, useState, type JSX, type ReactNode } from "react";
+import { useVenueMatrixRead } from "../../api/venueNames";
 import type { KrellItem } from "./KrellConversationProvider";
 import {
   STRATEGY_RISK_HEADING,
@@ -243,6 +244,8 @@ export function ConfirmCard({
   onConfirm,
   onDecline,
 }: ConfirmCardProps): JSX.Element {
+  // The question may name a venue; render again when the venue matrix's read changes.
+  useVenueMatrixRead();
   const titleId = useId();
   const riskId = useId();
   // Pressed here and not yet answered. Cleared when the stream the press

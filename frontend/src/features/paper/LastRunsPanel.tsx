@@ -7,7 +7,8 @@ import {
   formatQuantity,
 } from "../../components/format/decimalFormat";
 import { plainTime } from "../../components/format/timeFormat";
-import { formatMarket, formatPair } from "../../components/format/marketName";
+import { marketDisplayName, useVenueMatrixRead } from "../../api/venueNames";
+import { formatPair } from "../../components/format/marketName";
 import { formatStrategyName } from "../../components/format/strategyName";
 import type { PaperClient, PaperRun, PaperRunFillAmounts, PaperRunFills, PaperRunsClient } from "./client";
 import {
@@ -388,6 +389,8 @@ function PaperFillsCsvExport({ exportFills }: { exportFills: () => Promise<Paper
 }
 
 export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsPanelProps): JSX.Element {
+  // Market and venue names come from the engine's venue matrix; render again when its read changes.
+  useVenueMatrixRead();
   const detailId = useId();
   const trigger = useRef<HTMLTableRowElement>(null);
   const detail = useRef<HTMLElement>(null);
@@ -794,7 +797,7 @@ export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsP
           >
             <div className="kbot-paper-runs__detail-head">
               <h3 className="kbot-paper-runs__panel-title">
-                {formatMarket(selected)} · {formatStrategyName(selected.pack_id) || "Run detail"}
+                {marketDisplayName(selected)} · {formatStrategyName(selected.pack_id) || "Run detail"}
               </h3>
               <button
                 type="button"

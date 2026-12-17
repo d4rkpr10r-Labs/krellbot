@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type JSX } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
-import { formatMarket, formatVenueName } from "../../components/format/marketName";
+import { marketDisplayName, useVenueMatrixRead, venueNameOrId } from "../../api/venueNames";
 import { formatStrategyName } from "../../components/format/strategyName";
 import {
   exactTitle,
@@ -1559,6 +1559,8 @@ function ArmForm({
    */
   onReplaceNotStarted?: (notice: ArmDiffNotice) => void;
 }): JSX.Element | null {
+  // Market and venue names come from the engine's venue matrix; render again when its read changes.
+  useVenueMatrixRead();
   const canArm =
     typeof client === "object" &&
     client !== null &&
@@ -1918,7 +1920,7 @@ function ArmForm({
                   const market = selectedDraft?.markets?.find((entry) => entry.venue === name);
                   return (
                     <option key={name} value={name} disabled={selectedDraft?.markets !== undefined && !market?.pair}>
-                      {market?.pair ? formatMarket(market) : formatVenueName(name)}
+                      {market?.pair ? marketDisplayName(market) : venueNameOrId(name)}
                     </option>
                   );
                 })}
@@ -2036,6 +2038,8 @@ export function StatusPanel({
   armRevisionReader,
   armCapitalReader,
 }: StatusPanelProps): JSX.Element {
+  // Market and venue names come from the engine's venue matrix; render again when its read changes.
+  useVenueMatrixRead();
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE);
   // A direct handoff only affects this visit. The saved disclosure choice
   // for ordinary Advanced visits stays intact, even when it was closed.
@@ -2770,7 +2774,7 @@ export function StatusPanel({
               <details>
                 <summary title="Show the strategy ID and exchange symbol">
                   {formatStrategyName(state.status?.pack_id) || "Paper strategy"}
-                  {chartMarket ? ` · ${formatMarket(chartMarket)}` : null}
+                  {chartMarket ? ` · ${marketDisplayName(chartMarket)}` : null}
                 </summary>
                 <p className="kbot-paper-status__pack" data-testid="paper-status-pack">
                   {state.status?.pack_id} on {state.status?.venue} {state.status?.pair}

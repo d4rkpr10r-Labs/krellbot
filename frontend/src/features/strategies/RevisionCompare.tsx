@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useId, useRef, useState, type JSX } from "react";
-import { formatMarket } from "../../components/format/marketName";
+import { marketDisplayName, useVenueMatrixRead } from "../../api/venueNames";
 import type { LibraryClient, OwnedDraftSummary, RunningRevision } from "./libraryClient";
 import "./RevisionCompare.signal.css";
 
@@ -611,9 +611,9 @@ export function RevisionCompare({
   );
 }
 
-/** "Kraken · SUI/USD", the market's one name. */
+/** "Kraken · SUI/USD", the market's one name, its venue named from the venue matrix (`api/venueNames`). */
 function runMarket(run: RunningRevision): string {
-  return formatMarket({ venue: run.venue, pair: run.pair });
+  return marketDisplayName({ venue: run.venue, pair: run.pair });
 }
 
 function runKey(run: RunningRevision): string {
@@ -679,6 +679,8 @@ function RunningCompare({
   client: LibraryClient;
   row: OwnedDraftSummary;
 }): JSX.Element {
+  // Market and venue names come from the engine's venue matrix; render again when its read changes.
+  useVenueMatrixRead();
   const packId = row.id || row.strategy_id;
   const [list, setList] = useState<RunningListState>({ phase: "loading" });
   const [pickedKey, setPickedKey] = useState<string | null>(null);
@@ -879,6 +881,8 @@ function RunningChanges({
   run: RunningRevision;
   changes: ReadonlyArray<RevisionCompareChange>;
 }): JSX.Element {
+  // Market and venue names come from the engine's venue matrix; render again when its read changes.
+  useVenueMatrixRead();
   if (changes.length === 0) {
     return (
       <p className="kbot-shell__revision-empty" data-testid="revision-compare-running-identical">

@@ -54,6 +54,7 @@ import {
   type PaperClient,
   type PaperDailyLossLimitClient,
 } from "../paper/client";
+import { useVenueMatrixRead } from "../../api/venueNames";
 import { formatWholeOrCents, groupThousands, isUnderText } from "../../components/format/decimalFormat";
 import { NameDetails } from "../../components/format/NameDetails";
 import { formatStrategyName } from "../../components/format/strategyName";
@@ -372,6 +373,8 @@ export function GuidedRun({
   onStatusMutated,
 }: GuidedRunProps): JSX.Element {
   const ids = useId();
+  // Markets name their venue from the venue matrix; render again when its read changes.
+  const venueMatrix = useVenueMatrixRead();
   const canListRuns = typeof paperClient.listFleet === "function";
   const canArm = typeof paperClient.arm === "function";
   /** The paper runs going, from the last fleet read that answered; null before one has. */
@@ -878,7 +881,7 @@ export function GuidedRun({
           <fieldset className="kbot-guided-run__choices" data-testid="run-guided-strategy-list">
             <legend className="kbot-guided-run__legend">Ready to run</legend>
             {strategies.map((row) => {
-              const description = strategyDescription(row);
+              const description = strategyDescription(row, venueMatrix);
               return (
                 <label
                   key={row.revision_id}
@@ -983,7 +986,7 @@ export function GuidedRun({
                     onChange={() => setChoices((current) => ({ ...current, market }))}
                   />
                   <span className="kbot-guided-run__choice-text">
-                    <span className="kbot-guided-run__choice-title">{marketText(market)}</span>
+                    <span className="kbot-guided-run__choice-title">{marketText(market, venueMatrix)}</span>
                   </span>
                 </label>
               );
@@ -1194,7 +1197,7 @@ export function GuidedRun({
           <div className="kbot-guided-run__review-row">
             <dt>Market</dt>
             <dd>
-              {choices.market !== null ? marketText(choices.market) : "none"}
+              {choices.market !== null ? marketText(choices.market, venueMatrix) : "none"}
               {choices.market !== null ? (
                 <NameDetails
                   venue={choices.market.venue}
@@ -1265,7 +1268,7 @@ export function GuidedRun({
           <>
             <div className="kbot-guided-run__problem" role="alert" data-testid="run-guided-arm-unknown">
               <p className="kbot-guided-run__caution">
-                Krellbot couldn&apos;t tell whether the run on {marketText(armState.sent.market)} started:{" "}
+                Krellbot couldn&apos;t tell whether the run on {marketText(armState.sent.market, venueMatrix)} started:{" "}
                 {trimEnd(armState.message)}.{" "}
                 {paperClient.getStatus
                   ? "Check the run before you arm again, so it never starts twice."
@@ -1282,7 +1285,7 @@ export function GuidedRun({
         ) : armState.kind === "not-started" ? (
           <>
             <p className="kbot-guided-run__hint" role="status" data-testid="run-guided-arm-not-started">
-              No run started on {marketText(armState.sent.market)}. You can arm again.
+              No run started on {marketText(armState.sent.market, venueMatrix)}. You can arm again.
             </p>
             <SentMarketDetails market={armState.sent.market} />
           </>

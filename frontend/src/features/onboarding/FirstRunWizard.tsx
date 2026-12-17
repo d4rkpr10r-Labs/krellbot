@@ -63,6 +63,7 @@ import {
   useState,
   type JSX,
 } from "react";
+import { useVenueMatrixRead, venueNameOrId } from "../../api/venueNames";
 import { releaseCopy } from "../../release/releaseCopy";
 import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import { getCsrf } from "../../session";
@@ -602,16 +603,12 @@ function armRefusal(result: PaperCommandResult | null | undefined): string {
 
 type WizardVenue = keyof typeof WIZARD_MARKETS;
 
-const WIZARD_VENUE_LABELS: Record<WizardVenue, string> = {
-  kraken: "Kraken",
-  coinbase: "Coinbase",
-};
-
 /** Both wizard markets are BTC/USD; each venue has its own symbol for it. */
 const WIZARD_PAIR_LABEL = "BTC/USD";
 
+/** "Kraken · BTC/USD": the venue's name comes from the engine's venue matrix (`api/venueNames`). */
 function marketLabel(venue: WizardVenue): string {
-  return `${WIZARD_VENUE_LABELS[venue]} · ${WIZARD_PAIR_LABEL}`;
+  return `${venueNameOrId(venue)} · ${WIZARD_PAIR_LABEL}`;
 }
 
 /** The starter the choose step recommends for a first run. */
@@ -665,7 +662,7 @@ function winRecapRun(status: PaperStatus, venue: WizardVenue): WinRecapRun | nul
  * check and no trade. Never a figure.
  */
 function winRecapSentence(run: WinRecapRun, health: PaperHealth | null): string {
-  const armed = `${run.title} is armed on paper for ${WIZARD_PAIR_LABEL} on ${WIZARD_VENUE_LABELS[run.venue]}`;
+  const armed = `${run.title} is armed on paper for ${WIZARD_PAIR_LABEL} on ${venueNameOrId(run.venue)}`;
   const checks = nothingChecksRun(health)
     ? "not checking automatically"
     : health?.armed === true &&
@@ -743,6 +740,8 @@ export function FirstRunWizard({
   loadPaperAssumptions,
 }: FirstRunWizardProps): JSX.Element | null {
   const { paperOnly, unverified } = useReleasePolicy();
+  // Venue names come from the engine's venue matrix; render again when its read changes.
+  useVenueMatrixRead();
   const releaseText = releaseCopy(paperOnly, unverified);
   const [state, setState] = useState<FirstRunWizardPersisted>(() =>
     readFirstRunWizardState(storageKey),
@@ -756,8 +755,11 @@ export function FirstRunWizard({
   // before any further arm.
   const [armUnknown, setArmUnknown] = useState(false);
   const [checkBusy, setCheckBusy] = useState(false);
-  const [checkResult, setCheckResult] = useState<string | null>(null);
-  const [alreadyRunning, setAlreadyRunning] = useState<string | null>(null);
+  // The venue a status check found the run not yet on, and the venue a run
+  // found already going is on. Their sentences name the market when they
+  // render, so a venue matrix read that lands later still renames them.
+  const [notRunningOn, setNotRunningOn] = useState<WizardVenue | null>(null);
+  const [alreadyRunningOn, setAlreadyRunningOn] = useState<WizardVenue | null>(null);
   const [statusPhase, setStatusPhase] = useState<WizardStatusPhase>({
     kind: "loading",
   });
@@ -1127,12 +1129,8 @@ export function FirstRunWizard({
     }
     const venue = state.marketVenue ?? "kraken";
     setArmUnknown(false);
-    setCheckResult(null);
-    setAlreadyRunning(
-      recovered
-        ? `Already running on ${marketLabel(venue)}. Nothing was started twice.`
-        : null,
-    );
+    setNotRunningOn(null);
+    setAlreadyRunningOn(recovered ? venue : null);
     persist(
       persisted(
         "active",
@@ -1149,7 +1147,7 @@ export function FirstRunWizard({
     }
     inFlight.current = true;
     setArmError(null);
-    setCheckResult(null);
+    setNotRunningOn(null);
     setCheckBusy(true);
     try {
       if (!(await requireSession("check"))) {
@@ -1176,9 +1174,7 @@ export function FirstRunWizard({
       }
       // Confirmed absent: a new Start is a safe retry, not a duplicate.
       setArmUnknown(false);
-      setCheckResult(
-        `This strategy is not running on ${marketLabel(venue)} yet. Press Start paper run to try again.`,
-      );
+      setNotRunningOn(venue);
     } finally {
       inFlight.current = false;
       setCheckBusy(false);
@@ -1191,7 +1187,7 @@ export function FirstRunWizard({
     }
     inFlight.current = true;
     setArmError(null);
-    setCheckResult(null);
+    setNotRunningOn(null);
     setArmBusy(true);
     try {
       if (!(await requireSession("arm"))) {
@@ -1531,9 +1527,9 @@ export function FirstRunWizard({
               </p>
             ) : null}
 
-            {activeStep.id === "status" && alreadyRunning !== null ? (
+            {activeStep.id === "status" && alreadyRunningOn !== null ? (
               <p data-testid="first-run-wizard-already-running" role="status">
-                {alreadyRunning}
+                {`Already running on ${marketLabel(alreadyRunningOn)}. Nothing was started twice.`}
               </p>
             ) : null}
 
@@ -1607,8 +1603,8 @@ export function FirstRunWizard({
                       writeFirstRunWizardState(next, storageKey);
                       setState(next);
                     }}>
-                    <option value="kraken">Kraken · BTC/USD</option>
-                    <option value="coinbase">Coinbase · BTC/USD</option>
+                    <option value="kraken">{marketLabel("kraken")}</option>
+                    <option value="coinbase">{marketLabel("coinbase")}</option>
                   </select>
                 </label>
                 <ul
@@ -1711,9 +1707,9 @@ export function FirstRunWizard({
                 {armError}
               </p>
             ) : null}
-            {activeStep.id === "start_paper" && checkResult !== null ? (
+            {activeStep.id === "start_paper" && notRunningOn !== null ? (
               <p data-testid="first-run-wizard-check-result" role="status">
-                {checkResult}
+                {`This strategy is not running on ${marketLabel(notRunningOn)} yet. Press Start paper run to try again.`}
               </p>
             ) : null}
 
@@ -1767,7 +1763,7 @@ export function FirstRunWizard({
               <button type="button" className="kbot-first-run-wizard__skip"
                 onClick={() => {
                   setArmError(null);
-                  setCheckResult(null);
+                  setNotRunningOn(null);
                   persist(persisted("active", "choose", state.selectedStarterId ?? null));
                 }}>Back to strategies</button>
             ) : null}

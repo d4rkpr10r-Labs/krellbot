@@ -60,6 +60,7 @@ import type {
 import { lossLimitHold, marketKey, useDailyLossLimitRead, useLossLimitHolds } from "../paper/entriesHold";
 import { summarizePaperCommandRefusal } from "../paper/paperCommandRefusalSummary";
 import { NothingChecksRunNote, paperHealthSentence, usePaperHealth } from "../paper/paperHealth";
+import { useVenueMatrixRead } from "../../api/venueNames";
 import { NameDetails } from "../../components/format/NameDetails";
 import { formatStrategyName } from "../../components/format/strategyName";
 import { PAUSE_NEW_BUYS_DISCLOSURE } from "../paper/stopRunDisclosure";
@@ -417,6 +418,8 @@ export function WatchRunFacts({
   onStatusMutated,
   pauses: keptPauses,
 }: WatchRunFactsProps): JSX.Element {
+  // The market names its venue from the venue matrix; render again when its read changes.
+  const venueMatrix = useVenueMatrixRead();
   const { venue, pair } = market;
   const select = useMemo<PaperStatusSelect>(() => ({ venue, pair }), [venue, pair]);
   const [readEpoch, setReadEpoch] = useState(0);
@@ -618,7 +621,7 @@ export function WatchRunFacts({
           )}
         </Fact>
         <Fact id="market" term="Market">
-          {marketText(market)}
+          {marketText(market, venueMatrix)}
           <NameDetails venue={market.venue} pair={market.pair} testId="run-guided-watch-market-details" />
         </Fact>
         <Fact id="timeframe" term="Timeframe">
@@ -730,6 +733,7 @@ export type RunsListProps = {
 /** Several runs going, one line each, from `GET /api/v1/paper/fleet`. */
 export function RunsList({ runs, client, strategies, onOpenRunInAdvanced }: RunsListProps): JSX.Element {
   const ids = useId();
+  const venueMatrix = useVenueMatrixRead();
   // One hold read per run, again with each runs read.
   const holds = useLossLimitHolds(client, runs, runs);
   return (
@@ -755,7 +759,7 @@ export function RunsList({ runs, client, strategies, onOpenRunInAdvanced }: Runs
               <span className="kbot-guided-run__choice-text" id={describedBy}>
                 <span className="kbot-guided-run__choice-title">{name}</span>
                 <span className="kbot-guided-run__choice-detail">
-                  {marketText(run)} · {runEntriesText(run.entries_paused, holds.get(marketKey(run)) ?? null)} ·{" "}
+                  {marketText(run, venueMatrix)} · {runEntriesText(run.entries_paused, holds.get(marketKey(run)) ?? null)} ·{" "}
                   {run.last_tick_ts_ms !== null
                     ? `Last check ${checkTimeText(run.last_tick_ts_ms)}`
                     : "No market check yet"}

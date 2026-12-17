@@ -1,5 +1,6 @@
 import { formatPrice } from "../../components/format/decimalFormat";
-import { formatVenueName, humanPair, plainPair } from "../../components/format/marketName";
+import { venueNameOrId } from "../../api/venueNames";
+import { humanPair, plainPair } from "../../components/format/marketName";
 import type { JournalRecordRow } from "./client";
 
 /**
@@ -73,13 +74,14 @@ function capitalised(line: string): string {
 export { plainPair };
 
 /**
- * "BTC/USD on Kraken", or as much of it as the receipt names. The pair and
- * the venue go by the names every other screen uses (M41.15): Kraken's
- * `XXBTZUSD` reads "BTC/USD" and `SUIUSD` reads "SUI/USD" here as on Run.
+ * "BTC/USD on Kraken", or as much of it as the receipt names. The pair goes
+ * by the name every other screen uses (M41.15): Kraken's `XXBTZUSD` reads
+ * "BTC/USD" and `SUIUSD` reads "SUI/USD" here as on Run. The venue's name
+ * comes from the engine's venue matrix (`api/venueNames`).
  */
 function market(venue: string, pair: string): string {
   const shownPair = humanPair({ venue, pair }) ?? plainPair(pair);
-  const shownVenue = formatVenueName(venue);
+  const shownVenue = venueNameOrId(venue);
   if (shownPair && shownVenue) {
     return `${shownPair} on ${shownVenue}`;
   }

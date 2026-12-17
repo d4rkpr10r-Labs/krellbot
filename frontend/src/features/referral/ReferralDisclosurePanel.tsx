@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
+import { useVenueMatrixRead, venueNameOrId } from "../../api/venueNames";
 import {
   REFERRAL_DISCLOSURE_BODY,
   REFERRAL_DISCLOSURE_HEADLINE,
@@ -24,6 +25,8 @@ export function ReferralDisclosurePanel({
   client,
   enabled = true,
 }: ReferralDisclosurePanelProps): JSX.Element {
+  // Venue names come from the engine's venue matrix; render again when its read changes.
+  const venueMatrix = useVenueMatrixRead();
   const rootRef = useRef<HTMLElement | null>(null);
   // Start closed; open after we see no disclosure parent (standalone) or
   // the Settings body is un-hidden — avoids bootstrap fetches while collapsed.
@@ -148,8 +151,8 @@ export function ReferralDisclosurePanel({
           }
         }}
       >
-        <option value="kraken">Kraken</option>
-        <option value="coinbase">Coinbase</option>
+        <option value="kraken">{venueNameOrId("kraken", venueMatrix)}</option>
+        <option value="coinbase">{venueNameOrId("coinbase", venueMatrix)}</option>
       </select>
 
       <button

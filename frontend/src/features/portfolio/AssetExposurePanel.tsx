@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type JSX, type RefObject } from "react";
 import "./AssetExposurePanel.signal.css";
+import { useVenueMatrixRead, venueNameOrId } from "../../api/venueNames";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import {
   exactTitle,
@@ -279,33 +280,6 @@ function valueUnknown(row: ExposureAsset, missing: string[]): string {
   }
 }
 
-const VENUE_NAMES: Readonly<Record<string, string>> = {
-  kraken: "Kraken",
-  coinbase: "Coinbase",
-  binance: "Binance",
-  gate: "Gate",
-  pionex: "Pionex",
-  okx: "OKX",
-  bybit: "Bybit",
-  kucoin: "KuCoin",
-  ourbit: "Ourbit",
-  toobit: "Toobit",
-  xt: "XT",
-  mexc: "MEXC",
-  deepcoin: "Deepcoin",
-  lbank: "LBank",
-  bitget: "Bitget",
-  htx: "HTX",
-  btcc: "BTCC",
-  cryptocom: "Crypto.com",
-  binanceus: "Binance.US",
-  phemex: "Phemex",
-  bingx: "BingX",
-  coinex: "CoinEx",
-  bitmart: "BitMart",
-  weex: "WEEX",
-};
-
 /** Why a row's figures may be off, in plain words. */
 const REASON_WORDS: Readonly<Record<string, string>> = {
   owned_exceeds_wallet:
@@ -354,10 +328,6 @@ function shareUnknown(reason: string | null, quote: string): string {
       return `${why[0].toUpperCase()}${why.slice(1)}.`;
     }
   }
-}
-
-function venueName(venue: string): string {
-  return Object.hasOwn(VENUE_NAMES, venue) ? VENUE_NAMES[venue] : venue;
 }
 
 /** A Decimal ratio as a percent with two places, shifted on the digits ("0.1439…" → "14.40%"). */
@@ -574,6 +544,8 @@ function AssetRow({ row }: { row: ExposureAsset }): JSX.Element {
 }
 
 function Venue({ venue, exposure }: { venue: string; exposure: AssetExposure }): JSX.Element {
+  // The venue's name comes from the engine's venue matrix; render again when its read changes.
+  const venueName = venueNameOrId(venue, useVenueMatrixRead());
   const rows = exposure.assets.filter((row) => row.venue === venue);
   const wallets = exposure.wallets.filter((wallet) => wallet.venue === venue);
   const quotesByAsset = new Map<string, string[]>();
@@ -583,7 +555,7 @@ function Venue({ venue, exposure }: { venue: string; exposure: AssetExposure }):
   const split = [...quotesByAsset.entries()].filter(([, quotes]) => quotes.length > 1);
   return (
     <div className="kbot-asset-exposure__venue" data-testid="asset-exposure-venue">
-      <h3 className="kbot-asset-exposure__venue-title">{venueName(venue)} paper wallet</h3>
+      <h3 className="kbot-asset-exposure__venue-title">{venueName} paper wallet</h3>
       {wallets.map((wallet) => (
         <WalletLine key={wallet.quote} wallet={wallet} />
       ))}
@@ -593,7 +565,7 @@ function Venue({ venue, exposure }: { venue: string; exposure: AssetExposure }):
           currencies are never added.
         </p>
       ))}
-      <ul className="kbot-asset-exposure__rows" aria-label={`${venueName(venue)} coins held by armed paper runs`}>
+      <ul className="kbot-asset-exposure__rows" aria-label={`${venueName} coins held by armed paper runs`}>
         {rows.map((row) => (
           <AssetRow key={`${row.asset}-${row.quote}`} row={row} />
         ))}

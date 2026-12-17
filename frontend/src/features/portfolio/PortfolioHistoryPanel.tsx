@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import "./PortfolioHistoryPanel.signal.css";
 import { formatQuoteCents } from "../../components/format/decimalFormat";
-import { formatMarket } from "../../components/format/marketName";
+import { marketDisplayName, useVenueMatrixRead } from "../../api/venueNames";
 import { NameDetails } from "../../components/format/NameDetails";
 import { formatStrategyName } from "../../components/format/strategyName";
 import { LEFT_IN_PLACE_LABEL, leftInPlaceSentence } from "../paper/leftInPlace";
@@ -487,6 +487,8 @@ function DeploymentCard({
 }: {
   deployment: PortfolioDeployment;
 }): JSX.Element {
+  // Market and venue names come from the engine's venue matrix; render again when its read changes.
+  useVenueMatrixRead();
   // A stopped run that left its position in the wallet is not "closed": say
   // what is still there. A running deployment manages its own position.
   const left =
@@ -514,7 +516,7 @@ function DeploymentCard({
       >
         {left !== null ? LEFT_IN_PLACE_LABEL : deployment.status}
       </span>
-      <p className="kbot-portfolio__card-pair">{formatMarket(deployment)}</p>
+      <p className="kbot-portfolio__card-pair">{marketDisplayName(deployment)}</p>
       <p className="kbot-portfolio__card-meta">
         {formatStrategyName(deployment.pack_id)} · {deployment.fills_total}{" "}
         {deployment.fills_total === 1 ? "fill" : "fills"}

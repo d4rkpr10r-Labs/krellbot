@@ -6,8 +6,8 @@ import {
   useState,
   type JSX,
 } from "react";
+import { marketDisplayName, useVenueMatrixRead } from "../../api/venueNames";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
-import { formatMarket } from "../../components/format/marketName";
 import { NameDetails } from "../../components/format/NameDetails";
 import { formatStrategyName } from "../../components/format/strategyName";
 import { releaseCopy, type ReleaseCopy } from "../../release/releaseCopy";
@@ -366,6 +366,8 @@ export function OperationsView({
   );
   const agentActivity = agentActivityClient ?? defaultAgentActivityClient;
   const outerRelease = useReleasePolicy();
+  // A deployment's market names its venue from the venue matrix; render again when its read changes.
+  const venueMatrix = useVenueMatrixRead();
   const alertsHeading = useRef<HTMLHeadingElement>(null);
   const [killReason, setKillReason] = useState<string>("");
   const killInFlight = useRef(false);
@@ -873,7 +875,7 @@ export function OperationsView({
                         </div>
                         <div className="kbot-ops__deployment-fact">
                           <span className="kbot-ops__fact-label">{MARKET_LABEL}</span>
-                          <span className="kbot-ops__deployment-market">{formatMarket(deployment)}</span>
+                          <span className="kbot-ops__deployment-market">{marketDisplayName(deployment, venueMatrix)}</span>
                         </div>
                         <NameDetails
                           strategyId={slugOnly ? null : deployment.pack_id}
