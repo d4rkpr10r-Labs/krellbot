@@ -28,7 +28,9 @@ for settlement. Check the run again to replace an older cached quote
 that lacks trading hours. The quote and its trading hours are stored
 separately. If the files are incomplete or disagree, check the run
 again to obtain a verified pair. Status reads never write or lock the
-files. An entry check waits for a publication in progress.
+files. An entry check waits for a publication in progress. A pending
+clock file means that publication did not finish. The bid stays unknown
+until a newer market update and a current book replace the pair.
 See [ADR 1173](adr/1173-held-bid-clock.md) and
 [ADR 1182](adr/1182-observed-mark-window-binding.md).
 

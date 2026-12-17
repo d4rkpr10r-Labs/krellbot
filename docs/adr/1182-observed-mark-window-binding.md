@@ -21,6 +21,14 @@ lock, retire any old companion, replace the mark, then publish the
 matching proof. Readers verify the binding before using the hours.
 An incomplete publication or unmatched pair has no usable price.
 
+The quote time can predate a corrected cutoff. After retiring the old
+proof, stage the later of the depth and market observation times in a
+temporary per-mark clock file. Remove it only after publication finishes.
+If interrupted, treat this clock as a failed check, including on the first
+write. A delayed book with older or equal market evidence cannot restore
+the superseded hours. If staging itself fails the previous proof is gone,
+but the new clock could not be persisted. Spot marks remain single-file.
+
 ## Consequences
 
 The rotation digests and spot format remain stable. Copying or

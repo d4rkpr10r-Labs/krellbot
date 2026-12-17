@@ -132,3 +132,42 @@ def test_unbudgeted_event_does_not_wait_on_an_unrelated_writer(tmp_path, monkeyp
     global_loss.save(tmp_path, {"revision": 0, "limits": {"pUSD": "1"}, "max_age_seconds": 60})
     monkeypatch.setattr(global_loss, "home_file_lock", lambda *a: pytest.fail("no budget for this event"))
     assert global_loss.refusal(tmp_path) is None
+
+
+@pytest.mark.parametrize("failure", [".json", ".window-v1"])
+@pytest.mark.parametrize("delayed", [112, 115])
+def test_interrupted_shorter_session_cannot_be_extended_by_delayed_terms(tmp_path, monkeypatch, failure, delayed):
+    _write(tmp_path)
+    original = global_loss.atomic_write
+
+    def interrupt(target, data, **kwargs):
+        if target.suffix == failure:
+            raise OSError("interrupted cutoff")
+        original(target, data, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(global_loss, "atomic_write", interrupt)
+        with pytest.raises(OSError, match="interrupted cutoff"):
+            _write(tmp_path, observed=115, close=150)
+
+    # Depth advanced, but the longer session was sampled before (or at)
+    # the interrupted correction. It cannot authorize a price beyond 150.
+    global_loss.record_mark(tmp_path, *KEY, PRICE, 120, window=(0, 180, delayed))
+    assert _read(tmp_path, 151) == UNKNOWN
+    global_loss.record_mark(tmp_path, *KEY, PRICE, 155, window=(0, 180, 152))
+    assert _read(tmp_path, 156) == ("fresh", PRICE, 155)
+
+
+def test_clock_staging_failure_withdraws_the_previous_cutoff(tmp_path, monkeypatch):
+    _write(tmp_path)
+    original = global_loss.atomic_write
+
+    def full(target, data, **kwargs):
+        if target.suffix == ".pending-v1":
+            raise OSError("clock storage unavailable")
+        original(target, data, **kwargs)
+
+    monkeypatch.setattr(global_loss, "atomic_write", full)
+    with pytest.raises(OSError, match="clock storage unavailable"):
+        _write(tmp_path, observed=115, close=150)
+    assert _read(tmp_path, 151) == UNKNOWN

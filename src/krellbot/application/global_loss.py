@@ -79,7 +79,18 @@ def _proof(path, data, window):
     return json.dumps({"window": window, "sha256": digest}, sort_keys=True).encode()
 
 
-def _load_mark(path, side):
+def _load_mark(path, key):
+    side = key[-1]
+    if side != "spot":
+        try:
+            data = path.with_suffix(".pending-v1").read_bytes()
+        except FileNotFoundError:
+            pass
+        else:
+            # Even a first write may have stopped before the quote existed.
+            if not data.isdigit() or len(data) > 20:
+                raise OSError("invalid_pending_mark_clock")
+            return {"key": key, "price": None, "at_ms": int(data)}
     data = path.read_bytes()
     row = json.loads(data)
     if side != "spot":
@@ -133,7 +144,7 @@ def record_mark(home, venue, market, side, price, stamp, *, window=None):
             raise ValueError("mark_lock_busy")
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            old = _load_mark(path, side)
+            old = _load_mark(path, key)
             row = _merge_mark(old, row)
         except (FileNotFoundError, KeyError, ValueError, TypeError, RecursionError):
             pass
@@ -141,11 +152,17 @@ def record_mark(home, venue, market, side, price, stamp, *, window=None):
             window = row.pop("trading_window_ms", None)
             data = json.dumps(row, sort_keys=True).encode()
             if side != "spot":
-                # Invalidate first so even repeating a price and timestamp cannot reuse old terms.
+                # A revised cutoff can be newer than the depth timestamp.
+                # Keep both clocks covered until the pair is fully published.
                 path.with_suffix(".window-v1").unlink(missing_ok=True)
+                pending = path.with_suffix(".pending-v1")
+                floor = row["at_ms"] if window is None else max(row["at_ms"], window[2])
+                atomic_write(pending, str(floor).encode(), mode=0o600)
             atomic_write(path, data, mode=0o600)
             if side != "spot" and window is not None and row["price"] is not None:
                 atomic_write(path.with_suffix(".window-v1"), _proof(path, data, window), mode=0o600)
+            if side != "spot":
+                pending.unlink()
 
 
 def read_mark(home, venue, market, side, *, now_ms, age):
@@ -156,7 +173,7 @@ def _mark_with_close(home, venue, market, side, *, now_ms, age):
     """Read price and trading cutoff from the same snapshot, including on an idle workstation."""
     key = [venue, market, side]
     try:
-        row = _load_mark(_mark_path(home, key), side)
+        row = _load_mark(_mark_path(home, key), key)
         close = None
         if side != "spot":
             opened, close, observed = row["trading_window_ms"]
