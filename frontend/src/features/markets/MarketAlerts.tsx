@@ -102,14 +102,14 @@ export function MarketAlerts({ children, tools }: { children: ReactNode; tools?:
               New contracts matching current filters</label>
             <label><input type="checkbox" checked={!!settings.runsSince}
               onChange={event => change({ runsSince: event.target.checked ? Date.now() : 0 })} />
-              Paper strategy signals, fills and settlements</label>
+              Paper strategy watch · latest decision only</label>
             <label><input type="checkbox" checked={settings.auto} disabled={!enabled}
               onChange={event => change({ auto: event.target.checked })} />
               Refresh every minute while Markets is visible</label>
           </div>
           <p className="market-note">Checks the current results or open contract and the latest paper decisions on refresh.
             Price moves start at the first fresh ask and reset after each alert. New matches need a listing or opening time after you enable alerts.</p>
-          <p className="market-note">The latest 30 alerts stay in this browser. Automatic refresh only reads data. It never runs a strategy.</p>
+          <p className="market-note">Use one Markets tab. Other tabs can overwrite settings or restore cleared alerts. The latest 30 alerts stay in this browser. Automatic refresh only reads data. It never runs a strategy.</p>
           {!saved && <p className="market-caution">Browser storage is unavailable. Changes may be lost when you leave Markets.</p>}
           {items.length ? <ul className="market-alert-inbox" aria-label="Recent alerts">
             {items.map(item => {

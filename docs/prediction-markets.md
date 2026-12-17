@@ -65,7 +65,7 @@ The normal unfiltered scheduler tick checks up to two prediction runs per invoca
 
 ## Watch for changes
 
-Open **Market alerts** to opt in. Choose a YES ask move in cents, new contracts matching your current filters, or paper strategy signals, fills and settlements. A price move counts from the first fresh ask or the last alert for that contract. New matches need a listing or opening timestamp after you enabled the alert.
+Open **Market alerts** to opt in. Choose a YES ask move in cents, new contracts matching your current filters, or the latest paper strategy decision. The watch checks for waiting, filled, partially filled, cancelled and settled states. It can miss intermediate events between refreshes. Without a receipt ID, repeated summaries with the same status and intent count once. Use one Markets tab because another tab can overwrite settings or restore cleared alerts. A price move counts from the first fresh ask or the last alert for that contract. New matches need a listing or opening timestamp after you enabled the alert.
 
 Refresh the current results, open contract or **Prediction paper runs**, or enable **Refresh every minute while Markets is visible**. Refreshing reads the latest data and never advances a strategy. The watch covers the displayed page or selected book and the latest paper decisions. It can miss changes between checks. Stale quotes, busy-provider fallbacks and fixtures cannot trigger price alerts.
 
