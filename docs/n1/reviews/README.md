@@ -1,6 +1,6 @@
 # Review order
 
-260 PRs in 34 batches. Start at the first linked page. Each row lists batches containing direct prerequisites. Independent rows may be reviewed in parallel.
+261 PRs in 34 batches. Start at the first linked page. Each row lists batches containing direct prerequisites. Independent rows may be reviewed in parallel.
 
 These pages grant no merge approval. Rebase descendants on changed parents, rerun checks and renew exact-head review. Only main-targeting PRs can enter the protected queue. Joe retains the instruction and workflow decisions. Hex verifies scope and the current revision.
 
@@ -13,7 +13,7 @@ After 01 and 02, the first priority is the path from the pack store to execution
 | [01](01.md) | #896, #933, #899, #901, #908, #898, #902, #905 | None | Set the review rules and correct GuidedWatch before dependent work. |
 | [02](02.md) | #1154, #897, #909, #912, #916, #904, #930, #900, #993, #903 | 01 | Review the instruction change alongside the freeze gate and pack schema. |
 | [03](03.md) | #907, #925, #919, #1009, #920, #906, #911, #943 | 01, 02 | Check recurring buys against the pack contract before more complex orders. |
-| [04](04.md) | #917, #910, #935, #956, #1024, #926, #927, #913 | 01, 02, 03 | Build scaled orders on recurring execution and establish the spot freeze. |
+| [04](04.md) | #917, #910, #935, #956, #1024, #926, #927, #913, #1163 | 01, 02, 03 | Build scaled orders on recurring execution and establish the spot freeze. |
 | [05](05.md) | #922, #921, #945, #1034, #915, #932, #990, #923 | 01, 02, 03, 04 | Check grid sizing and managed stops before the workstation exposes them. |
 | [06](06.md) | #924, #939, #949, #957, #941, #950, #1035, #958 | 01, 02, 04, 05 | Pair grid controls with the limits and loss checks users will encounter. |
 | [07](07.md) | #934, #929, #961, #936, #1030, #931, #914, #998 | 01, 02, 03, 04, 05, 06 | Reach basket rebalancing once order controls and exposure checks exist. |
