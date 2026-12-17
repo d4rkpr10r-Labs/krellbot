@@ -6,10 +6,11 @@ import hashlib
 import http.client
 import json
 import re
-from decimal import Context, Decimal, localcontext
+from decimal import Decimal, localcontext
 
 from krellbot import paths
 from krellbot.application.markets import prediction_offline
+from krellbot.domain.replay_arithmetic import replay_context
 from krellbot.run.lock import TickLock
 from krellbot.tls import ssl_context
 
@@ -73,7 +74,9 @@ def _amount(raw, upper):
         raise ValueError
     if isinstance(raw, str) and not re.fullmatch(r"[0-9]+(?:\.[0-9]+)?", raw):
         raise ValueError
-    with localcontext(Context(prec=48)):
+    arithmetic = replay_context()
+    arithmetic.prec = 48  # Keep the canonical wallet history representation.
+    with localcontext(arithmetic):
         n = Decimal(raw)
         if not n.is_finite() or not 0 < n < upper or n.as_tuple().exponent < -18:
             raise ValueError
