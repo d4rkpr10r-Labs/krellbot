@@ -3,7 +3,7 @@
 from bisect import bisect_right
 from collections import Counter
 from contextlib import closing
-from decimal import Context, Decimal, localcontext
+from decimal import Decimal, localcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -12,6 +12,7 @@ from krellbot.application.markets import _MARKET_IDS
 from krellbot.application.wallet_research import Conflict, address, digest, snapshot
 from krellbot.domain.event_contract import LOCAL_PAPER, AccountRef, OrderProvenance, strategy_owner, trading_eligibility
 from krellbot.domain.event_prices import EventContractBook
+from krellbot.domain.replay_arithmetic import replay_context
 from krellbot.execution.event_contracts import OutcomeBooks, PredictionPaperLedger, estimate_buy_reserve
 from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.storage.database import OperationalStore
@@ -227,7 +228,9 @@ def _attempt(trade, query, records, times, account, revision, ambiguous, accepte
 
 
 def experiment(home, query, now):
-    with localcontext(Context(prec=80)), TemporaryDirectory() as folder:
+    arithmetic = replay_context()
+    arithmetic.prec = 80  # Preserve the paper_copy_v1 precision.
+    with localcontext(arithmetic), TemporaryDirectory() as folder:
         trades = _inputs(home, query, now)
         records = _records(home, query["market_id"], now)
         times = [row["observed_ms"] for row in records]
