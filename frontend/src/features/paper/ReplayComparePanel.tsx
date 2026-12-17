@@ -21,6 +21,7 @@ type Bar = {
   bar_ts: number;
   class: string;
   reason: string;
+  side: "paper" | "replay" | null;
   gate: { text: string; code: string } | null;
   paper: null | Side & {
     stops: Array<Fill & { trigger: string | null; trigger_bar_ts: number | null }>;
@@ -77,17 +78,31 @@ function fillText(fill: Fill | null | undefined) {
     fill.bar_ts ? "on " + when(fill.bar_ts) : ""].join(" ");
 }
 
-function Evidence({ bar, anchor, rules }: { bar: Bar; anchor: string; rules: Answer["comparison"]["rules"] }) {
+function displayEvidence(bar: Bar) {
+  // Duplicate or unreadable ticks can retain the first signal even though no action is verified.
+  const paper = bar.paper?.action == null ? null : bar.paper;
+  return {
+    ...bar,
+    journal: bar.paper && { stamp: bar.paper.journal_ms },
+    paper,
+    markers: paper ? bar.markers : bar.markers?.filter(marker => marker.source !== "paper"),
+    gate: paper || bar.side === "replay" ? bar.gate : null,
+  };
+}
+
+function Evidence({ bar, anchor, rules }: {
+  bar: ReturnType<typeof displayEvidence>; anchor: string; rules: Answer["comparison"]["rules"];
+}) {
   const { paper, replay, gate } = bar;
   const explain = explainPack(JSON.stringify(rules), null);
   return <>
     <nav aria-label="Inspect evidence">{sections.map(part => <a key={part} href={"#" + anchor + part}>{part}</a>)}</nav>
     <section id={anchor + "Journal"} tabIndex={-1}>
       <h5>Journal</h5>
-      {paper ? <>
-        <p>Paper tick · {when(paper.journal_ms)} · Signal {paper.signal} · Position {paper.position ?? "unknown"}
-          {" "}· Action {paper.action ?? "unknown"}</p>
-        <p>Reconciliation hold · {paper.reconcile_blocked == null ? "unknown" : paper.reconcile_blocked ? "yes" : "no"}</p>
+      {bar.journal ? <>
+        <p>Paper tick · {when(bar.journal.stamp)} · Signal {paper?.signal ?? "unknown"} · Position {paper?.position ?? "unknown"}
+          {" "}· Action {paper?.action ?? "unknown"}</p>
+        <p>Reconciliation hold · {paper?.reconcile_blocked == null ? "unknown" : paper.reconcile_blocked ? "yes" : "no"}</p>
       </> : <p>Journal tick unavailable.</p>}
       {gate && <p>{gate.code.replaceAll("_", " ")} · {gate.text}</p>}
     </section>
@@ -160,13 +175,15 @@ function Window({ market, request, open, prefix }: {
   const { page, first_divergence: first, first_unknown: unknown } = info;
   const focus = request.start === "first" ? first?.index ?? unknown?.index : undefined;
   const index = selected ?? link?.index ?? focus ?? page.start;
-  const bar = data.bars[index - page.start];
+  const current = data.bars[index - page.start];
   const fingerprint = data.replay.pack_sha256 + "-" + data.replay.data_manifest_sha256 +
     (info.run_sha256 ? "-" + info.run_sha256 : "");
-  if ((request.identity && identity !== request.identity) || !bar ||
-      (link && selected === null && (link.stamp !== bar.bar_ts || link.fingerprint !== fingerprint))) {
+  if ((request.identity && identity !== request.identity) || !current || data.bars.some(row => !row) ||
+      (link && selected === null && (link.stamp !== current.bar_ts || link.fingerprint !== fingerprint))) {
     return <p role="alert">The evidence changed. Close and reopen the comparison.</p>;
   }
+  const bars = data.bars.map(displayEvidence);
+  const bar = bars[index - page.start];
   const coverage = info.attribution.coverage;
   const blockers = bar.markers?.filter(m =>
     m.kind === "refusal" && m.at_ms === bar.bar_ts && m.input_index === index);
@@ -194,9 +211,9 @@ function Window({ market, request, open, prefix }: {
       if (input < page.start || input >= page.start + data.bars.length) move(input);
       else { clearLink(prefix); select(input); }
     }} />}
-    <SynchronizedModes bars={data.bars} start={page.start} active={index}
+    <SynchronizedModes bars={bars} start={page.start} active={index}
       open={input => { clearLink(prefix); select(input); }} />
-    <DecisionMarkers bars={data.bars} start={page.start} active={index} open={input => {
+    <DecisionMarkers bars={bars} start={page.start} active={index} open={input => {
       if (input < page.start || input >= page.start + data.bars.length) move(input);
       else { clearLink(prefix); select(input); }
     }} />

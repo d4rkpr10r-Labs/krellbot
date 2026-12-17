@@ -101,6 +101,16 @@ or page through the interval to investigate another decision.
 - **Trigger** shows the replay candle and any recorded paper stop trigger.
 - **Fill** keeps the paper reference, wallet price and replay fill apart.
 
+If two ticks cover the same bar or a quantity is unreadable, the paper
+signal, position, action and fill read **unknown**. The timeline omits
+unverified paper markers. You can still inspect the replay, the reason
+for uncertainty and any unambiguous journal time.
+
+**No recorded market order fill** on the paper side means the tick was
+readable and recorded no such fill. A stop can still appear separately.
+If the tick recorded a fill without its price, the quantity stays visible
+beside **unknown price**.
+
 These links open local evidence. Reopening a link checks the bar timestamp,
 pack and dataset digests. A changed comparison asks you to reopen it.
 **All counts and model differences** includes the research run ID if one
