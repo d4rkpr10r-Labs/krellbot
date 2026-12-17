@@ -497,3 +497,16 @@ Inspect the complete selected JSON Schema by calling
 `original` read from `krellbot.pack/schema.json`. This preserves the
 previous schema and its generated tool contract. This stage adds syntax
 and accounting. See the capability registry for scheduled availability.
+
+In **Strategies**, enable **Additional public paper markets** for a
+single-market strategy. Choosing Hyperliquid or HollaEx inserts its
+verified pair and registry version. Choose an original venue to leave
+that registry. Coinbase also offers SOL-USD and LINK-USD suggestions
+when expanded. Its drafts retain the default pack format.
+Save and validate before selecting the revision in Run. Check the
+quote currency, budget and fee assumption before starting. Expand a
+fill in Paper runs to see its native fee amount and coin.
+
+In Guided Run, the additional Coinbase pairs keep the optional manual price
+history load alongside scheduled prices. Changing markets stops following
+that request. Return to the original market to check the same pending job.

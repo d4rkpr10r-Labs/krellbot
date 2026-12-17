@@ -898,7 +898,7 @@ export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsP
                                 ) : priced.fee === null ? (
                                   "Unavailable"
                                 ) : (
-                                  <Amount value={priced.fee} asset={quote} kind="money" />
+                                  <Amount value={priced.fee} asset={priced.fee_asset ?? quote} kind={priced.fee_asset === base ? "quantity" : "money"} />
                                 )}
                               </td>
                               <td className="kbot-paper-runs__num">
