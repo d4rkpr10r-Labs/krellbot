@@ -108,7 +108,7 @@ def check_execution(pack: dict) -> list[dict]:
         mode = pack.get("mode")
         if isinstance(pack.get("risk"), dict) and set(pack["risk"]) - {"stop", "max_account_pct"}:
             reject(
-                "execution.grid", "grid replay requires the account cap and stop without additional protection rules"
+                "execution.grid", "grid execution requires the account cap and stop without additional protection rules"
             )
         if mode is not None and mode != {"kind": "grid", "levels": len(entries)}:
             reject("mode", "grid levels must match the entry count")

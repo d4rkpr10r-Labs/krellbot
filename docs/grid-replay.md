@@ -1,5 +1,10 @@
 # Replay a spot grid
 
+For a continuing ladder, choose [Forward paper account](forward-paper.md) on the validated revision.
+Submit each next closed bar, with its book for depth mode. Check the levels after each observation.
+
+## Replay a recording
+
 Use a copy of a spot pack for a single-market paper simulation. Change
 `schema_version` to `1.1`. Keep your entry, exit, market and risk rules.
 Add the following top-level field.

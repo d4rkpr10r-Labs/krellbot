@@ -1,5 +1,11 @@
 # Replay a short or perpetual position
 
+For a continuing position, choose [Forward paper account](forward-paper.md#margin-accounts) on the
+validated revision. Each step requires a trade candle, an independent mark and the applicable public
+rate. Liquidation closes the account.
+
+## Replay a recording
+
 Use `krellbot margin pack.json recording.json` to run a local paper experiment.
 It never arms an order or changes an existing account. For a runnable example,
 write the objects returned by `pack()` and `tape()` in

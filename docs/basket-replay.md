@@ -1,5 +1,11 @@
 # Rebalance a shared paper basket
 
+For a continuing wallet, choose [Forward paper account](forward-paper.md#basket-accounts) on the
+validated revision. Supply one aligned candle per asset on each step. A missing leg leaves the
+wallet unchanged.
+
+## Replay a recording
+
 Use `krellbot basket basket.json prices.json` to simulate an allocation in
 one isolated paper wallet. The command cannot arm a pack or change a
 connected account.
