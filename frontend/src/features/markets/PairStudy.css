@@ -1,0 +1,11 @@
+.pair-study { overflow-wrap: anywhere; }
+.pair-study input { max-width: 100%; }
+.pair-study-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr));
+  gap: 1.25rem;
+}
+.pair-study-grid section { min-width: 0; }
+.pair-study-grid dt { font-weight: var(--font-weight-title); }
+.pair-study-grid dd { margin: 0 0 .65rem; white-space: pre-wrap; }
+.pair-study-grid p { font-variant-numeric: tabular-nums; }
