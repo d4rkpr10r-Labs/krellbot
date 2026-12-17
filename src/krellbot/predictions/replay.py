@@ -17,6 +17,7 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
 
+from krellbot.application.forecast_holdout import require_available
 from krellbot.application.markets import _MARKET_IDS, PROVIDERS, _clean, _provider, prediction_offline
 from krellbot.application.prediction_runs import MAX_AGE_MS
 from krellbot.domain.event_contract import (
@@ -438,6 +439,18 @@ def replay(
         recording, recording_sha256, minimum=2
     )
     provider = identity.provider
+    # The validator binds every frame to one market and one event.
+    anchor = {
+        "provider": provider,
+        "market_id": identity.market_ticker,
+        "event_ticker": frames[0].market.event_ticker,
+    }
+
+    def check_holdout():
+        if home is not None:
+            require_available(home, (anchor,))
+
+    check_holdout()
     config, revision, changes = _strategy(strategy, identity)
     model = {"fill_model": "prediction-paper-ioc-v1", **fee_identity}
     if execution is not None:
@@ -489,6 +502,7 @@ def replay(
                 order = decision["order"]
                 event["order"] = {key: order[key] for key in ("intent", "requested", "filled", "fee", "cash_change")}
             if index == selected:
+                check_holdout()
                 return {
                     "index": index,
                     "event": event,
@@ -499,7 +513,9 @@ def replay(
                 decisions.append(decision)
             events.append(event)
     if comparison is not None:
-        return compare(home, armed["run_id"], decisions)
+        comparison_report = compare(home, armed["run_id"], decisions)
+        check_holdout()
+        return comparison_report
     report = {
         "label": "Replay of recorded data",
         "source": recording["source"],
@@ -521,4 +537,5 @@ def replay(
         "account": result["account"],
     }
     report["evidence"] = _evidence(report, strategy.get("pack_revision"), changes)
+    check_holdout()
     return report

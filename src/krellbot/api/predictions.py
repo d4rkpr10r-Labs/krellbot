@@ -27,6 +27,7 @@ _PUBLIC_MESSAGES = (
     "Choose Kalshi or Polymarket.",
     "Choose a valid prediction market.",
     "Supply a recording and strategy.",
+    "The local forecast holdout blocks this replay.",
     "Compare a saved strategy with its recording and scenario hashes.",
     "Scenario changed. Replay the recording again.",
     "Choose a decision in the recording.",
@@ -203,6 +204,7 @@ def register(app: FastAPI) -> None:
         return await run_in_threadpool(replay_response, request.app.state.krellbot.home, body)
 
     def replay_response(home, body):
+        from krellbot.application.forecast_holdout import ForecastHoldoutRefusal
         from krellbot.predictions.replay import replay
 
         if (
@@ -214,6 +216,8 @@ def register(app: FastAPI) -> None:
             return _error(PredictionReadError(400, "invalid_replay", "Supply a recording and strategy."))
         try:
             result = replay(home=home, **body)
+        except ForecastHoldoutRefusal as exc:
+            return _error(PredictionReadError(409, "holdout_refused", str(exc)))
         except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError) as exc:
             return _error(PredictionReadError(400, "invalid_replay", str(exc)))
         return JSONResponse(result, headers=_NO_STORE)

@@ -7,7 +7,7 @@ from decimal import Decimal, localcontext
 
 from krellbot.application import btc_events
 from krellbot.application.experiment_verifier import record
-from krellbot.application.forecast_holdout import withheld_events
+from krellbot.application.forecast_holdout import require_available, withheld_events
 from krellbot.application.forecast_scores import frame_baseline, score
 from krellbot.data.candles import TF_MS
 from krellbot.domain.event_contract import (
@@ -223,4 +223,7 @@ def study(home, cases):
             "scores": _scores(rows),
             "common_scores": _scores(common),
         }
-    return {**result, "study_sha256": manifest.digest(result)}
+    result["study_sha256"] = manifest.digest(result)
+    # A skipped alternative still has outcome evidence. Recheck all cases before release.
+    require_available(home, rows)
+    return result
