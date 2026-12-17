@@ -118,3 +118,50 @@ def test_missing_outbox_after_apply_cannot_rebuy_a_wallet_fill(home):
     with sqlite3.connect(home / "ops.sqlite") as db:
         assert db.execute("DELETE FROM ledger WHERE kind='outbox'").rowcount
     _assert_held(home, bought, "obligations_unavailable")
+
+
+def _add_audit_traffic(home):
+    from krellbot.execution import paper_history
+    from krellbot.storage.database import OperationalStore
+
+    with OperationalStore(home / "ops.sqlite").transaction() as db:
+        db.executemany("INSERT INTO ledger(kind,payload) VALUES('audit',?)", [("{}",)] * (paper_history.MAX_ROWS + 1))
+
+
+def test_full_unrelated_ledger_allows_apply_and_a_fresh_buy(home):
+    current = t._save(home, t._pack(cap=40))
+    newer = t._save(home, t._pack(cap=40, stop_pct=40, version="1.1.0"), parent=current)
+    t._arm(home, current)
+    _add_audit_traffic(home)
+    assert t._apply(home, newer).ok
+    t._paper_tick(home, t.ENTRY)
+    assert len(t._buys(home)) == 1
+
+
+def test_apply_refuses_over_budget_order_history(home, monkeypatch):
+    from krellbot.execution import paper_history
+
+    newer, bought = _closed(home)
+    t._paper_tick(home, t.HOLD)
+    monkeypatch.setattr(paper_history, "MAX_ROWS", 1)
+    assert t._apply(home, newer).code == "obligations_unavailable"
+    assert t._buys(home) == [bought]
+
+
+def test_old_damaged_order_is_not_hidden_by_audit_traffic_or_index_upgrade(home):
+    newer, bought = _closed(home)
+    t._paper_tick(home, t.HOLD)
+    _change_entry(home, bought, "malformed")
+    _add_audit_traffic(home)
+    with sqlite3.connect(home / "ops.sqlite") as db:
+        db.execute("DROP INDEX ledger_order_history")
+    assert t._apply(home, newer).code == "obligations_unavailable"
+    with sqlite3.connect(home / "ops.sqlite") as db:
+        assert (
+            db.execute(
+                "SELECT COUNT(*) FROM ledger INDEXED BY ledger_order_history WHERE kind IN ('outbox','intent_resolved')"
+            ).fetchone()[0]
+            > 0
+        )
+    t._resumed(home)
+    _assert_held(home, bought, "obligations_unavailable")

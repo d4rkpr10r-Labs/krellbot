@@ -1319,7 +1319,7 @@ def tick(
 
                 prior = entry_history(home, pack_id=armed.pack_id, pair=armed.pair, venue=venue)
                 # Older paper buys may predate the Outbox. Require the exact
-                # order id in this arm's journal before trusting such a fill.
+                # order id for this pack, venue, pair and mode, even across rearming.
                 buys = {fill.coid for fill in arm_fills if fill.pair == armed.pair and fill.side == "buy"}
                 unmatched = buys - prior.coids if prior is not None else buys
                 if prior is None or (unmatched and not unmatched.issubset(stop_fill_history(home, identity)[0])):

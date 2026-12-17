@@ -83,14 +83,18 @@ If the feed goes backwards, the tick records `entry_bar_already_seen` when
 a different order ID would buy again on or before the last entry bar.
 The original ID can still go through normal Outbox recovery.
 
-An incomplete order history or a wallet buy missing from both the
-Outbox and the run’s journal holds new buys with `obligations_unavailable`. The tick reads at most
-32,768 ledger rows plus one overflow check, with a 64 KiB limit per payload
-and an 8 MiB total payload budget. It refuses to use a partial history.
-These limits apply to the shared operational ledger. Preserve the paper
-home for investigation if this persists. Deleting receipts can erase the
-evidence needed for recovery. The entry guard leaves exits and stop repair
-available.
+An incomplete order history holds new buys with `obligations_unavailable`.
+For a wallet buy missing from the Outbox, the tick requires its exact order
+ID in the journal for the same strategy, venue, pair and paper mode.
+That match can span rearming. It does not prove a particular arm generation.
+
+Apply and the tick check at most 32,768 Outbox and resolution records plus
+one overflow check, with a 64 KiB limit per payload and an 8 MiB total
+payload budget. The store indexes these records across the home so unrelated
+audit rows do not use the budget. If order history itself exceeds the limits,
+both checks refuse to rely on a partial history. Preserve the home for
+investigation. Deleting receipts can erase evidence needed for recovery.
+The entry guard leaves exits and stop repair available.
 
 ## Stop, pause, Stop paper run and the kill switch
 

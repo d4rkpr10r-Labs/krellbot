@@ -13,6 +13,7 @@ from __future__ import annotations
 import errno
 import sqlite3
 import threading
+from contextlib import closing
 from pathlib import Path
 
 
@@ -73,7 +74,8 @@ class OperationalStore:
     ``_held``/``_write`` so a following ``transaction()`` succeeds.
     """
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, *, order_history_limits: tuple[int, int, int] | None = None) -> None:
+        self._order_history_limits = order_history_limits
         self.path = Path(path)
         self._write = threading.Lock()
         self._held = False
@@ -125,10 +127,40 @@ class OperationalStore:
             )
             conn.execute("INSERT INTO schema_migrations (version) VALUES (1)")
 
+        # Existing homes acquire this partial index at the normal store open.
+        # Audit traffic must never crowd order evidence out of a bounded read.
+        conn.execute(
+            "CREATE INDEX IF NOT EXISTS ledger_order_history ON ledger(id) WHERE kind IN ('outbox', 'intent_resolved')"
+        )
+
     def transaction(self):
         return _Write(self)
 
+    def _read_order_history(self, max_rows: int, max_record: int, remaining: int) -> list[tuple[int, str, str]]:
+        rows = []
+        with closing(sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.05)) as db:
+            cursor = db.execute(
+                """
+                SELECT id, kind, CASE WHEN length(CAST(payload AS BLOB)) <= ? THEN payload END
+                FROM ledger INDEXED BY ledger_order_history
+                WHERE kind IN ('outbox', 'intent_resolved')
+                ORDER BY id DESC LIMIT ?
+                """,
+                (max_record, max_rows + 1),
+            )
+            for index, (row_id, kind, payload) in enumerate(cursor):
+                if index == max_rows or not isinstance(payload, str):
+                    raise StoreError("order history unavailable or over budget")
+                remaining -= len(payload.encode("utf-8"))
+                if remaining < 0:
+                    raise StoreError("order history exceeds byte budget")
+                rows.append((row_id, kind, payload))
+        rows.reverse()
+        return rows
+
     def read_ledger(self) -> list[tuple[int, str, str]]:
+        if self._order_history_limits is not None:
+            return self._read_order_history(*self._order_history_limits)
         conn = self.connect()
         rows = conn.execute("SELECT id, kind, payload FROM ledger ORDER BY id").fetchall()
         return [(int(row["id"]), str(row["kind"]), str(row["payload"])) for row in rows]

@@ -104,7 +104,7 @@ from krellbot.data.instruments import (
     pairrules_from_instrument,
 )
 from krellbot.execution import reservations
-from krellbot.execution.paper_history import StrategyIntents, collect_intents
+from krellbot.execution.paper_history import StrategyIntents, entry_history
 from krellbot.pack import lint as kb_pack_lint
 
 SCHEMA_VERSION = "1"
@@ -2916,7 +2916,6 @@ def _pnl_exit_coids(home: Path, venue: str) -> dict[tuple[str, str], set[str]] |
     is never migrated or created. No store file: no exit intents. ``None``
     when no attempt can read it.
     """
-    import sqlite3
     from urllib.parse import quote
 
     path = Path(home) / "ops.sqlite"
@@ -3958,16 +3957,7 @@ def _strategy_intents(home: Path, *, pack_id: str, pair: str, venue: str) -> Str
     record it can read, of any strategy: the Outbox sends no order under an
     id it holds (``storage.outbox.Outbox.dispatch``).
     """
-    path = Path(home) / "ops.sqlite"
-    if not path.exists():
-        return StrategyIntents(bars=[], last_entry_bar=None, coids=frozenset())
-    from krellbot.storage.database import OperationalStore, StoreError
-
-    try:
-        rows = OperationalStore(path).read_ledger()
-    except (StoreError, sqlite3.Error, OSError):
-        return None
-    return collect_intents(rows, pack_id=pack_id, pair=pair, venue=venue)
+    return entry_history(home, pack_id=pack_id, pair=pair, venue=venue)
 
 
 # What reading the journal raises on lines the tick cannot read either

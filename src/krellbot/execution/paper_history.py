@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from contextlib import closing
 from dataclasses import dataclass
 from pathlib import Path
 from types import SimpleNamespace
+
+from krellbot.storage.database import OperationalStore, StoreError
 
 MAX_ROWS = 32768
 MAX_RECORD_BYTES = 65536
@@ -33,28 +34,10 @@ def entry_history(home: Path, *, pack_id: str, pair: str, venue: str) -> Strateg
         return StrategyIntents([], None, frozenset())
     except OSError:
         return None
-    rows = []
-    remaining = MAX_HISTORY_BYTES
     try:
-        with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=0.05)) as db:
-            # Bound visited rows too. Filtering by kind before LIMIT would
-            # scan an arbitrarily long ledger without a kind index.
-            cursor = db.execute(
-                """
-                SELECT id, CASE WHEN length(CAST(kind AS BLOB)) <= 128 THEN kind END, CASE WHEN length(CAST(payload AS BLOB)) <= ? THEN payload END
-                FROM ledger ORDER BY id DESC LIMIT ?
-            """,
-                (MAX_RECORD_BYTES, MAX_ROWS + 1),
-            )
-            for index, (row_id, kind, payload) in enumerate(cursor):
-                if index == MAX_ROWS or not isinstance(kind, str) or not isinstance(payload, str):
-                    return None
-                remaining -= len(payload.encode("utf-8"))
-                if remaining < 0:
-                    return None
-                if kind in ("outbox", "intent_resolved"):
-                    rows.append((row_id, kind, payload))
-    except (sqlite3.Error, OSError, UnicodeError, RuntimeError):
+        limits = (MAX_ROWS, MAX_RECORD_BYTES, MAX_HISTORY_BYTES)
+        rows = OperationalStore(path, order_history_limits=limits).read_ledger()
+    except (StoreError, sqlite3.Error, OSError, UnicodeError, RuntimeError):
         return None
     return collect_intents(rows, pack_id=pack_id, pair=pair, venue=venue)
 
