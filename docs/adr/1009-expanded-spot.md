@@ -37,3 +37,22 @@ operator URL or private key. T-09 first verifies these contracts against
 HTTP fixtures. Order accounting, admission and workstation coverage must
 succeed before scheduled qualification. To withdraw coverage, disable
 the separate registry selection. Preserve recorded terms for old receipts.
+
+## Paper accounting
+
+Registry v2 uses the original single-entry pack vocabulary with an explicit
+integer selector. Refuse v1.1 execution plans until each operation models
+these terms. A Hyperliquid buy pays quote fees in USDC. HollaEx buys debit
+the gross quote amount, credit BTC after its base fee and place a protective
+stop for the net amount rounded down to the nearest lot. Any smaller
+remainder stays in the wallet as dust. Both sell in the quote coin. Restarts
+read the protected amount recorded with the fill. Daily loss uses the full
+cash paid and received for that lot, valuing no dust as managed exposure.
+HollaEx fills are excluded from the integer-bps telemetry because the
+hosted rate may be fractional. Public rules and fee units are preserved
+with the wallet entry.
+
+A resting stop meets placement limits when accepted. A later gap or
+slippage can reduce proceeds below the original minimum. The paper
+wallet honors the linked stop at the lower execution price and advances
+the bar cursor after settlement. A mismatched order cannot consume it.
