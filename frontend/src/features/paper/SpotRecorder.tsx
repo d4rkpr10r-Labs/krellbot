@@ -1,3 +1,4 @@
+import { ForwardQuotes } from "./ForwardQuotes";
 import { MakerReplay } from "./MakerReplay";
 import { DepthFill } from "./DepthFill";
 import { useEffect, useRef, useState } from "react";
@@ -92,6 +93,7 @@ function Recording({ venue, pair }: Market) {
         Refresh recordings
       </button>
       {error && <p role="alert">{error}</p>}
+      {pair && <ForwardQuotes key={venue+":"+pair} venue={venue} pair={pair}/>}
       {view && (
         <>
           <button
