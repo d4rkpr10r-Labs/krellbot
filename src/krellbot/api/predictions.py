@@ -234,7 +234,42 @@ def register(app: FastAPI) -> None:
     async def prediction_preview(request: Request):
         return await recording_upload(request, preview=True)
 
-    async def recording_upload(request: Request, *, preview: bool):
+    history_path = "/api/v1/prediction-replay/history"
+
+    @app.post(history_path)
+    async def remember(request: Request):
+        return await recording_upload(request, preview=False, save=True)
+
+    @app.get(history_path)
+    def list_history(request: Request):
+        from krellbot.predictions.replay_history import history
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        try:
+            return JSONResponse(history(state.home), headers=_NO_STORE)
+        except (OSError, ValueError):
+            return _error(PredictionReadError(503, "history_error", "Paper history unavailable."))
+
+    @app.post(history_path + "/{reference}")
+    def reopen(request: Request, reference: str):
+        from krellbot.application.forecast_holdout import ForecastHoldoutRefusal
+        from krellbot.predictions.replay_history import reopen_replay
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        try:
+            return JSONResponse(reopen_replay(state.home, reference), headers=_NO_STORE)
+        except ForecastHoldoutRefusal as exc:
+            return _error(PredictionReadError(409, "holdout_refused", str(exc)))
+        except (OSError, KeyError, TypeError, ValueError, ArithmeticError, RecursionError, AttributeError):
+            return _error(PredictionReadError(409, "unverified_history", "Paper history unavailable."))
+
+    async def recording_upload(request: Request, *, preview: bool, save: bool = False):
         state = request.app.state.krellbot
         denied = _gate_state_change(request, state)
         if denied is not None:
@@ -247,6 +282,14 @@ def register(app: FastAPI) -> None:
                     from krellbot.predictions.replay import recording_preview
 
                     return JSONResponse({"bytes": size, **recording_preview(body["recording"])}, headers=_NO_STORE)
+                if save:
+                    from krellbot.application.forecast_holdout import ForecastHoldoutRefusal
+                    from krellbot.predictions.replay_history import save_replay
+
+                    try:
+                        return JSONResponse(save_replay(state.home, **body), headers=_NO_STORE)
+                    except ForecastHoldoutRefusal as exc:
+                        return _error(PredictionReadError(409, "holdout_refused", str(exc)))
                 return replay_response(state.home, body)
 
         try:

@@ -1,7 +1,7 @@
 """Home backup and restore for `$KRELLBOT_HOME`.
 
 A `.tar.gz` archive that captures every regular file under the data home
-except secrets that never travel. The schema is small:
+except secrets and private event replay inputs. The schema is small:
 
 - ``ARCHIVE_SCHEMA = "1"``
 - ``EXCLUDE`` — operator authorization never travels. The literal lives
@@ -157,7 +157,8 @@ def _iter_capture_files(home: Path) -> list[Path]:
             if full.is_symlink():
                 continue
             rel = posixpath.join(rel_dir, d) if rel_dir != "." else d
-            if d in EXCLUDE_DIRS:
+            # Private forecasts and raw recording text stay on the original workstation.
+            if rel == "event-replays" or d in EXCLUDE_DIRS:
                 continue
             keep_dirs.append(d)
         dirs[:] = keep_dirs
