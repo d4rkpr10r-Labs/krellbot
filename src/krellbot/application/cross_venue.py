@@ -6,11 +6,10 @@ import re
 from decimal import Context, Decimal, localcontext
 
 from krellbot.application.markets import _MARKET_IDS
-from krellbot.application.paired_simulation import CURRENCIES, _current_fees, _text
+from krellbot.application.paired_simulation import CURRENCIES, _current_fees, _observation_issue, _text
 from krellbot.application.rule_mapping import FIELDS, VENUES, RuleReview, _known, native_leg, native_legs
-from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
+from krellbot.domain.event_contract import PRODUCTION, EventContractId
 from krellbot.execution.event_contracts import estimate_buy_cost
-from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.replay import _check_tokens, _frame
 
 _IGNORE = frozenset(
@@ -88,17 +87,10 @@ def _quotes(provider, terms, raw, at):
     elif market.rules_secondary != terms["source"]:
         return None
     if (
-        not frame.book
-        or rules != terms["rules"]
+        rules != terms["rules"]
         or market.close_ts_ms != terms["cutoff_ms"]
-        or frame.at_ms > at
-        or market.result
-        or market.settlement_value is not None
-        or market.settled_ts_ms is not None
-        or not trading_eligibility(market, now_ms=at).eligible
-        or market.payoff.notional != 1
         or market.payoff.currency != CURRENCIES[provider]
-        or at - min(market.observed_at_ms, frame.book["observed_at_ms"]) > MAX_AGE_MS
+        or _observation_issue(frame, at) is not None
     ):
         return None
     return {side: _quote(frame, provider, side, at) for side in ("yes", "no")}

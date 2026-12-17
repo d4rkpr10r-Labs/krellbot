@@ -232,6 +232,14 @@ different or absent currency cannot supply a quote or fill for that leg.
 Both unmatched amounts must agree with the recorded fills before the
 workstation displays the result.
 
+Each venue's market update, book timestamp, capture and comparison time
+must all fall within its trading hours. Opening counts and closing does
+not. A book from before opening can still be recent. In that case the
+shortlist withholds the quote and shows `unverified_frame`. Supply a
+snapshot from the open session before approving the pair. A study using
+an earlier approval reports the affected leg as `ineligible` and keeps
+the other venue's simulated fill unmatched.
+
 Kalshi fee terms must cover the comparison time as well as the capture.
 A waiver can expire or a known fee change can take effect while a book
 is still fresh. At that instant the ask may remain visible, but the fee
