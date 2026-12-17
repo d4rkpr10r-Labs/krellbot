@@ -1,6 +1,7 @@
 import { useRef, useState } from "react";
 import { getCsrf } from "../../session";
 import { PROVIDERS, type Provider } from "./client";
+import { StudyPanel } from "./StudyPanel";
 
 type Preview = {
   status: "inspected"; revision_id: string; id: string; provider: Provider; market_id: string;
@@ -154,7 +155,12 @@ export function JointPaper() {
         </>}
       {busy && <p role="status">Checking local evidence…</p>}
       {error && <p role="alert">{error}</p>}
-      {receipt && <Result receipt={receipt} />}
+      {receipt && inputs && <>
+        <Result receipt={receipt} />
+        <StudyPanel key={receipt.receipt_sha256} joint={{
+          inputs,revision_id:receipt.pack_sha256,receipt_sha256:receipt.receipt_sha256,study_sha256:receipt.study_sha256,
+        }} />
+      </>}
     </div>
   </details>;
 }

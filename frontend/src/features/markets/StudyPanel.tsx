@@ -2,6 +2,7 @@ import { useRef, useState } from "react";
 import { getCsrf } from "../../session";
 import { StudySummary, validSummary, type Summary } from "./StudySummary";
 
+type JointInput = { inputs:File; revision_id:string; receipt_sha256:string; study_sha256:string };
 type Draft = { status:"draft"; study_sha256:string; inputs:string[]; count:number; document?:string };
 type Action = "compare" | "export" | "inspect" | "verify" | "rerun";
 type Fill = { side:string; quantity:string; price:string; fee:string };
@@ -85,9 +86,10 @@ function download(raw:string) {
   setTimeout(()=>URL.revokeObjectURL(href),1000);
 }
 
-async function request(action:Action,draft?:Blob,cases?:File,index?:number) {
+async function request(action:Action,draft?:Blob,cases?:File,index?:number,source?:JointInput) {
   if ([draft,cases].some(file=>file && (!file.size || file.size>64*1024*1024))) throw new Error();
-  const header=JSON.stringify({draft_size:draft?.size??0,index})+"\n";
+  const joint=source && {revision_id:source.revision_id,receipt_sha256:source.receipt_sha256};
+  const header=JSON.stringify({draft_size:draft?.size??0,index,joint})+"\n";
   const response=await fetch("/api/v1/prediction-study/"+action,{
     method:"POST",credentials:"same-origin",cache:"no-store",redirect:"error",
     headers:{"X-Krellbot-CSRF":getCsrf()},
@@ -97,8 +99,9 @@ async function request(action:Action,draft?:Blob,cases?:File,index?:number) {
   return response.json();
 }
 
-export function StudyPanel() {
-  const [cases,setCases]=useState<File>();
+export function StudyPanel({joint}:{joint?:JointInput}={}) {
+  const [selectedCases,setCases]=useState<File>();
+  const cases=joint?.inputs??selectedCases;
   const [file,setFile]=useState<File>();
   const [selection,resetFile]=useState(0);
   const [draft,setDraft]=useState<Draft>();
@@ -119,18 +122,23 @@ export function StudyPanel() {
     clear(create || action==="inspect");
     try{
       if(action==="compare"){
-        const result:Summary=await request("compare",undefined,cases);
-        if(!validSummary(result)) throw new Error();
+        const result:Summary=await request("compare",undefined,cases,undefined,joint);
+        if(!validSummary(result) || (joint && (result.study_sha256!==joint.study_sha256 || result.decisions.length!==1))) throw new Error();
         setSummary(result);
       }else if(create || action==="inspect"){
-        const info=await request(action,create?undefined:file,create?cases:undefined);
+        const info=await request(action,create?undefined:file,create?cases:undefined,undefined,create?joint:undefined);
         checkDraft(info,create);
-        if(create){setFile(undefined);resetFile(n=>n+1);}
+        if(create){
+          if(joint && (info.study_sha256!==joint.study_sha256 || info.count!==1)) throw new Error();
+          setFile(undefined);resetFile(n=>n+1);
+        }
         setDraft(info);
       }else if(draft){
         const selected=action==="rerun"?index:undefined;
         const raw=draft.document?new Blob([draft.document]):file;
-        const result:Outcome=await request(action,raw,cases,selected);
+        const result:Outcome=await request(action,raw,cases,selected,joint);
+        if(joint && result.status==="verified" && (result.study_sha256!==joint.study_sha256 || draft.count!==1))
+          throw new Error();
         const note=explain(result,draft,selected);
         if(selected!==undefined && (result.actual || result.draft || result.status==="decision_reproduced")){
           if(!result.actual || !result.draft || result.index!==selected ||
@@ -145,15 +153,19 @@ export function StudyPanel() {
     finally{pending.current=false;setBusy(false);}
   }
 
-  return <details className="market-panel" data-testid="btc-study">
-    <summary>Frozen BTC studies</summary>
+  return <details className="market-panel" data-testid={joint?"joint-study":"btc-study"}>
+    <summary>{joint?"Study this joint decision":"Frozen BTC studies"}</summary>
     <div className="market-arm" aria-busy={busy}>
-      <p>Compare the market midpoint, an uncalibrated BTC spot blend and the original forecast.
-        Choose a local array of cases to create a study, or inspect a detached draft first.
-        Each file can use up to 64 MiB.</p>
-      <label>Local study cases JSON<input type="file" accept=".json" disabled={busy} onChange={e=>{
-        clear(Boolean(draft?.document));setCases(e.currentTarget.files?.[0]);
-      }} /></label>
+      {joint ? <p>Use the saved joint revision and selected spot and event inputs.
+        Compare the midpoint, spot blend and prior. You can also verify a received one-decision study
+        against this replay. Each check requires the same local receipt.</p> : <>
+        <p>Compare the market midpoint, an uncalibrated BTC spot blend and the original forecast.
+          Choose a local array of cases to create a study, or inspect a detached draft first.
+          Each file can use up to 64 MiB.</p>
+        <label>Local study cases JSON<input type="file" accept=".json" disabled={busy} onChange={e=>{
+          clear(Boolean(draft?.document));setCases(e.currentTarget.files?.[0]);
+        }} /></label>
+      </>}
       <div className="market-controls">
         <button type="button" disabled={busy||!cases} onClick={()=>void run("compare")}>Compare local cases</button>
         <button type="button" disabled={busy||!cases} onClick={()=>void run("export")}>Create study draft</button>
@@ -170,7 +182,7 @@ export function StudyPanel() {
           <p className="market-caution">The file contains timestamps and simulated amounts. Keep original cases private.</p>
           <button type="button" onClick={()=>download(draft.document!)}>Download study</button>
         </>}
-        <p>Use the original cases in their recorded order. A single decision cannot verify aggregate scores.</p>
+        {!joint && <p>Use the original cases in their recorded order. A single decision cannot verify aggregate scores.</p>}
         <button type="button" disabled={busy||!cases} onClick={()=>void run("verify")}>Verify full study</button>
         <label>Study decision<select disabled={busy} value={index} onChange={e=>{
           clear(false);setIndex(Number(e.currentTarget.value));

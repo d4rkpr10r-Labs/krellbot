@@ -43,26 +43,42 @@ def _inspection(pack):
     }
 
 
+def require_digest(value):
+    if not isinstance(value, str) or not re.fullmatch("[0-9a-f]{64}", value):
+        raise ValueError
+    return value
+
+
 def _operate(home, action, body):
     if set(body) != _KEYS[action]:
         raise ValueError
     if action == "inspect":
         return _response(_inspection(body["pack"]))
     revision = body["revision_id"]
-    if not isinstance(revision, str) or not re.fullmatch("[0-9a-f]{64}", revision):
-        raise ValueError
-    drafts = StrategyDraftService(home)
     if action == "import":
         pack = body["pack"]
+        require_digest(revision)
         if _inspection(pack)["revision_id"] != revision:
             return _response({"code": "revision_changed"}, 409)
-        drafts.create(pack)
+        StrategyDraftService(home).create(pack)
+    owned = owned_revision(home, revision)
+    if owned is None:
+        return _response({"code": "revision_changed"}, 409)
+    if action == "import":
+        return _response({"revision_id": revision, "status": "saved", "state": owned["state"]})
+    return _response(joint_paper.replay(home, owned["pack"], body["inputs"]))
+
+
+def owned_revision(home, revision):
+    """Read one exact, unarmed joint revision for the local replay and study routes."""
+    require_digest(revision)
+    drafts = StrategyDraftService(home)
     raw = _read_regular_file(drafts.revision_path(revision), _MAX_PACK)
     if not raw or hashlib.sha256(raw).hexdigest() != revision:
-        return _response({"code": "revision_changed"}, 409)
+        return None
     pack = json.loads(raw)
     if canonical(pack) != raw or check_joint(pack):
-        return _response({"code": "revision_changed"}, 409)
+        return None
     owned = drafts.get(revision)
     if (
         not owned
@@ -72,10 +88,8 @@ def _operate(home, action, body):
         or canonical(owned["pack"]) != raw
         or owned["runnable"]
     ):
-        return _response({"code": "revision_changed"}, 409)
-    if action == "import":
-        return _response({"revision_id": revision, "status": "saved", "state": owned["state"]})
-    return _response(joint_paper.replay(home, pack, body["inputs"]))
+        return None
+    return owned
 
 
 def register(app):

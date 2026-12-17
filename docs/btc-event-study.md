@@ -171,3 +171,33 @@ each have their own digest. Reattach inputs locally and call
 `joint_paper.verify(home, pack, inputs, receipt)` to rerun with local
 holdouts and compare the complete output. Imports arrive as drafts. This
 format has no arm, account or live-order action.
+
+### Share one decision directly from a joint replay
+
+After **Replay joint decision**, open **Study this joint decision** in
+the joint panel. This uses the saved v3 draft and the same local inputs.
+There is no need to create a separate array of cases.
+
+1. Choose **Compare local cases** to see the market midpoint, spot blend
+   and original forecast for that decision. A single observation cannot
+   establish skill. The aggregate view stays at coverage only.
+2. Choose **Create study draft**, then **Download study**. The detached
+   study contains the simulated numbers and timestamps described above.
+   Keep the original pack and inputs separate and private.
+3. In the second workstation, inspect and save the same pack. Select the
+   original inputs and replay the joint decision. Expand **Study this joint
+   decision** and choose the downloaded file under **Study evidence JSON**.
+4. Choose **Inspect study draft**, then **Verify full study**. Use
+   **Replay selected decision** to compare any disputed fill or skip with
+   the local result.
+
+The workstation reads the saved revision afresh, checks the local
+holdouts and recomputes the joint receipt for each comparison, export,
+verification or rerun. Selecting different files clears this study.
+Inspection alone neither runs a study nor verifies the file. A missing
+draft, changed recording or newly protected window can prevent verification.
+
+For this one-case workflow the existing study request header also carries
+`joint` with `revision_id` and `receipt_sha256` from the local replay.
+After the draft bytes, send the original joint inputs file. Omit `joint`
+and all local data during inspection. The transfer format stays at v1.
