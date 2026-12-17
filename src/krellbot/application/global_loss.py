@@ -6,6 +6,7 @@ import hashlib
 import json
 import re
 import time
+from contextlib import ExitStack
 from decimal import Decimal, Inexact, localcontext
 
 from krellbot.config import home_file_lock
@@ -70,6 +71,30 @@ def _mark_path(home, key):
     return home / "run" / "observed-marks-v1" / (digest + ".json")
 
 
+def _proof(path, data, window):
+    # A changed cutoff can accompany a byte-identical mark. Bind this local replacement too.
+    stat = path.stat()
+    terms = json.dumps([stat.st_ino, stat.st_mtime_ns, window]).encode()
+    digest = hashlib.sha256(data + b"\0" + terms).hexdigest()
+    return json.dumps({"window": window, "sha256": digest}, sort_keys=True).encode()
+
+
+def _load_mark(path, side):
+    data = path.read_bytes()
+    row = json.loads(data)
+    if side != "spot":
+        try:
+            proof = path.with_suffix(".window-v1").read_bytes()
+            window = json.loads(proof)["window"]
+            if proof != _proof(path, data, window):
+                raise ValueError
+            row["trading_window_ms"] = window
+        except (KeyError, TypeError, ValueError, OSError, RecursionError):
+            # Retain the clock floor even if publication stopped between replacements.
+            return {"key": row["key"], "price": None, "at_ms": row["at_ms"]}
+    return row
+
+
 def _merge_mark(old, row):
     """Keep depth and market clocks monotone independently across runs."""
     if old["key"] != row["key"] or old["at_ms"] > time.time_ns() // 1_000_000:
@@ -108,12 +133,19 @@ def record_mark(home, venue, market, side, price, stamp, *, window=None):
             raise ValueError("mark_lock_busy")
         path.parent.mkdir(parents=True, exist_ok=True)
         try:
-            old = json.loads(path.read_bytes())
+            old = _load_mark(path, side)
             row = _merge_mark(old, row)
         except (FileNotFoundError, KeyError, ValueError, TypeError, RecursionError):
             pass
         if row is not None:
-            atomic_write(path, json.dumps(row, sort_keys=True).encode(), mode=0o600)
+            window = row.pop("trading_window_ms", None)
+            data = json.dumps(row, sort_keys=True).encode()
+            if side != "spot":
+                # Invalidate first so even repeating a price and timestamp cannot reuse old terms.
+                path.with_suffix(".window-v1").unlink(missing_ok=True)
+            atomic_write(path, data, mode=0o600)
+            if side != "spot" and window is not None and row["price"] is not None:
+                atomic_write(path.with_suffix(".window-v1"), _proof(path, data, window), mode=0o600)
 
 
 def read_mark(home, venue, market, side, *, now_ms, age):
@@ -124,7 +156,7 @@ def _mark_with_close(home, venue, market, side, *, now_ms, age):
     """Read price and trading cutoff from the same snapshot, including on an idle workstation."""
     key = [venue, market, side]
     try:
-        row = json.loads(_mark_path(home, key).read_bytes())
+        row = _load_mark(_mark_path(home, key), side)
         close = None
         if side != "spot":
             opened, close, observed = row["trading_window_ms"]
@@ -235,16 +267,26 @@ def _usage(home, pools, unit, limit, now_ms, age):
     return {"state": "breach" if loss >= Decimal(limit) else "clear", "loss": format(loss, "f")}
 
 
-def report(home):
+def report(home, *, admission=False):
     from krellbot.application.exposure import paper_exposure
 
     policy = _policy(home)
     usage = {}
     if policy["limits"]:
-        with localcontext() as ctx:
+        with localcontext() as ctx, ExitStack() as locks:
             ctx.prec = 128
             ctx.traps[Inexact] = True
             snapshot = paper_exposure(home, observed=False)
+            # Wait for publication before sampling the admission clock. Never lock a status read.
+            if (
+                admission
+                and any(
+                    p["currency"] in policy["limits"] and p["pool_id"].startswith("event:") and p["positions"]
+                    for p in snapshot["pools"]
+                )
+                and not locks.enter_context(home_file_lock(home, ".observed-marks.lock"))
+            ):
+                raise ValueError("mark_lock_busy")
             now_ms = time.time_ns() // 1_000_000
             for unit, limit in policy["limits"].items():
                 if "unavailable" in snapshot["sources"].values():
@@ -255,7 +297,7 @@ def report(home):
 
 
 def refusal(home):
-    reasons = {r["state"] for r in report(home)["usage"].values()}
+    reasons = {r["state"] for r in report(home, admission=True)["usage"].values()}
     for state in ("breach", "unknown", "stale"):
         if state in reasons:
             return "paper_loss_" + state

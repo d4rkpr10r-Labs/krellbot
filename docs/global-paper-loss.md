@@ -25,7 +25,11 @@ needs newer market terms and a bid at least as recent as the previous
 one. After a failed check, a new book alone cannot restore the price.
 The market update must also be newer than that failure. The position stays open
 for settlement. Check the run again to replace an older cached quote
-that lacks trading hours.
-See [ADR 1173](adr/1173-held-bid-clock.md).
+that lacks trading hours. The quote and its trading hours are stored
+separately. If the files are incomplete or disagree, check the run
+again to obtain a verified pair. Status reads never write or lock the
+files. An entry check waits for a publication in progress.
+See [ADR 1173](adr/1173-held-bid-clock.md) and
+[ADR 1182](adr/1182-observed-mark-window-binding.md).
 
 The status read returns loss and state per unit. Stale and unknown states have no numeric loss. Reads have no side effects. Settings changes, ticks and entry attempts enforce the policy. When idle, a stale clock takes effect at the next check. Recheck the affected paper runs for new observations. Protective exits, manual closes and settlement continue. To clear all limits, save an empty `limits` object. Changing a limit or recovering a price never releases an existing freeze. Use **Operations → Release entry freeze** once the issue is resolved.
