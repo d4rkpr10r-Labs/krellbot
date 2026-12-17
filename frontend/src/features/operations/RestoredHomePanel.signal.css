@@ -1,0 +1,177 @@
+/*
+ * Restored home panel — Signal (KRELL-SIGNAL-20261010, 2026-11-30 amendment).
+ * Namespaced under `.kbot-ops__restored-home`. One panel surface; inside it,
+ * groups are spacing and hairline dividers, and callouts are a coloured
+ * rule on the left. Confirming resumes live buys, so nothing here is
+ * success-coloured. Both actions are ghost pills: the view keeps its one
+ * filled action elsewhere.
+ */
+
+.kbot-ops .kbot-ops__panel.kbot-ops__restored-home {
+  gap: var(--space-3);
+  color: var(--text);
+}
+
+.kbot-ops .kbot-ops__restored-home .kbot-ops__panel-title {
+  font-size: var(--font-size-xs);
+}
+
+.kbot-ops .kbot-ops__restored-home p,
+.kbot-ops .kbot-ops__restored-home h4,
+.kbot-ops .kbot-ops__restored-home ul,
+.kbot-ops .kbot-ops__restored-home dl,
+.kbot-ops .kbot-ops__restored-home dd {
+  margin: 0;
+}
+
+.kbot-ops .kbot-ops__restored-home-venue {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+
+.kbot-ops .kbot-ops__restored-home-venue + .kbot-ops__restored-home-venue {
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+
+.kbot-ops .kbot-ops__restored-home-venue-title {
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-title);
+  color: var(--text);
+}
+
+.kbot-ops .kbot-ops__restored-home-callout,
+.kbot-ops .kbot-ops__restored-home-arm-message {
+  padding-left: var(--space-3);
+  border-left: 3px solid var(--seafoam);
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+  max-width: 72ch;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.kbot-ops .kbot-ops__restored-home-callout--caution,
+.kbot-ops .kbot-ops__restored-home-arm-message--caution {
+  border-left-color: var(--coral);
+}
+
+.kbot-ops .kbot-ops__restored-home-account,
+.kbot-ops .kbot-ops__restored-home-side {
+  display: grid;
+  gap: var(--space-1);
+  align-content: start;
+  min-width: 0;
+}
+
+.kbot-ops .kbot-ops__restored-home-side-title {
+  font-size: var(--font-size-xs);
+  font-weight: var(--font-weight-label);
+  color: var(--muted);
+}
+
+.kbot-ops .kbot-ops__restored-home-account-text,
+.kbot-ops .kbot-ops__restored-home-lines {
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.kbot-ops .kbot-ops__restored-home-lines {
+  display: grid;
+  gap: var(--space-1);
+  padding: 0;
+  list-style: none;
+}
+
+.kbot-ops .kbot-ops__restored-home-balances {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+
+.kbot-ops .kbot-ops__restored-home-balance {
+  display: flex;
+  gap: var(--space-2);
+  align-items: baseline;
+  font-size: var(--font-size-sm);
+}
+
+.kbot-ops .kbot-ops__restored-home-balance dt {
+  font-weight: var(--font-weight-label);
+  color: var(--muted);
+}
+
+.kbot-ops .kbot-ops__restored-home-balance dd {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  color: var(--text);
+}
+
+.kbot-ops .kbot-ops__restored-home-arm {
+  display: grid;
+  gap: var(--space-2);
+  min-width: 0;
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+
+.kbot-ops .kbot-ops__restored-home-arm-title {
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-title);
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+
+.kbot-ops .kbot-ops__restored-home-sides {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: var(--space-4);
+  min-width: 0;
+}
+
+.kbot-ops .kbot-ops__restored-home-result {
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+  max-width: 72ch;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+
+.kbot-ops .kbot-ops__restored-home-result--refused {
+  color: var(--coral);
+}
+
+.kbot-ops .kbot-ops__restored-home-confirm,
+.kbot-ops .kbot-ops__restored-home-read {
+  justify-self: start;
+  min-height: var(--control-height);
+  padding: 0 var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text);
+  font-size: var(--control-font-size);
+  font-weight: var(--font-weight-label);
+  cursor: pointer;
+}
+
+.kbot-ops .kbot-ops__restored-home-confirm:disabled,
+.kbot-ops .kbot-ops__restored-home-read:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (max-width: 640px) {
+  .kbot-ops .kbot-ops__restored-home-sides {
+    grid-template-columns: minmax(0, 1fr);
+    gap: var(--space-3);
+  }
+
+  .kbot-ops .kbot-ops__restored-home-confirm,
+  .kbot-ops .kbot-ops__restored-home-read {
+    justify-self: stretch;
+  }
+}
