@@ -76,3 +76,12 @@ def paper_status(home, identity, pack, *, state, starting_cash, bar_ms, stop_qty
             )
         except (ArithmeticError, KeyError, TypeError, ValueError, OSError):
             return unknown()
+
+
+def protection_ref(arm, rules):
+    """Bind the recorded decision to one arm and the rules it actually checked."""
+    import hashlib
+    import json
+
+    fields = [arm.venue, arm.pair, arm.pack_id, arm.arm_id, arm.armed_at_ts, arm.pack_version, rules]
+    return hashlib.sha256(json.dumps(fields, sort_keys=True, separators=(",", ":")).encode()).hexdigest()

@@ -20,6 +20,27 @@ Check the timestamp alongside the source. A stale snapshot or an empty side offe
 
 The normal unfiltered scheduler tick checks up to two prediction runs per invocation, starting with the least recently checked. You can also check a run from the workstation. An expired forecast must be replaced by a new run before opening new exposure.
 
+## Read the timing estimate
+
+A quote’s age starts at its book observation. A run’s last check is when
+the workstation finished checking, even if that check failed. When a
+decision has no book timestamp, its age stays unknown.
+
+**Prediction paper runs** estimates each run’s next turn from the current
+schedule and queue. For example, six eligible runs across both providers
+share two checks per hour. The first two get the next slot, the next two
+get the following hour, and a full rotation takes three hours. Paused or
+stopped runs with a position or reservation still use slots. The order can
+change after a manual check, a new run or a busy provider. Refresh the runs
+after a slot passes to see what actually happened.
+
+One check can request two books. An entry requires a fresh observation
+later than the decision and before the forecast expires. If a retained
+signal ages past its limit, the simulator requires a new decision. Even
+when time remains, the contract may close first or lack executable depth.
+An open setup with a known close rechecks the local schedule when the
+earliest slot passes. It does not order or fetch new quotes.
+
 ## Reuse a paper strategy
 
 The workstation preserves each run's [version 2 strategy pack](pack-format.md#prediction-market-paper-packs).
@@ -32,6 +53,24 @@ An authenticated client can post `{"pack": <pack object>}` to `/api/v1/predictio
 with the workstation CSRF token. The simple strategy form still accepts its existing fields.
 To export, read `pack` and `pack_revision` from `GET /api/v1/prediction-paper/runs/{run_id}`.
 This local read also works offline. An expired pack remains available for inspection.
+
+### Replay this pack
+
+In **Prediction paper runs**, expand **Replay this pack** on an armed, paused or
+stopped run. Check its saved revision, forecast input version, dates, order size,
+market and run limits, and maximum loss. Import observations for the same
+contract or capture them there, then select **Replay recording**. The first
+observation must fall inside the forecast window. A forecast that expired
+yesterday can still replay observations from when it was current. Each replay
+starts with the tightest saved cap and no positions. It never resumes or
+changes the saved run.
+
+An authenticated client can post the recording and
+`"strategy": {"pack": <saved pack>, "pack_revision": "<saved SHA-256>"}` to
+`/api/v1/prediction-replay` with the workstation CSRF token. The handler
+recomputes the canonical revision and checks the instrument before simulation.
+Each event identifies its pack revision. A matching digest checks consistency
+only. It does not authenticate the sender.
 
 ## Share a strategy or replay observations
 
@@ -51,6 +90,23 @@ The workstation polls public REST endpoints. It supports ordinary binary markets
 
 The versioned [Kalshi fee model](../src/krellbot/predictions/fees.py) and [Polymarket taker model](../src/krellbot/predictions/polymarket_fees.py) document the pricing inputs. The [prediction roadmap](milestones/M43.md) tracks the broader provider-account, export and owner-validation work.
 
+## Kalshi fee estimates
+
+For each open market, the workstation checks the series, event overrides
+and any market waiver. During a waiver the paper order receipt shows when
+it ends. Cash rounding still applies. At $0.50 for five contracts with a
+standard multiplier, the estimated taker fee is $0.0875, or $0 during
+a waiver. The paper account starts a fresh decision when fee terms change.
+An expired quote or an unknown schedule prevents the entry. Open positions
+can still settle.
+
+New recordings identify the model and the deadlines used. Older Kalshi
+recordings lack waiver information and keep their original assumption of
+no waiver. Replay shows the recorded model when available. For older
+recordings it labels the November 2026 model as an assumption. Unknown
+versions and mixed fee models cannot be replayed.
+[Dated schedule and assumptions](adr/0505-kalshi-waivers.md)
+
 ## Kalshi trade and candle history
 
 From a Kalshi market, open its history and choose an exact ticker, an interval and trades or candles. The downloadable JSON includes the requested interval, the first and last returned records, any gaps, the provider cutoffs and the tiers queried. Dates are UTC. A request covers up to seven days and 1,500 candle periods.
@@ -67,3 +123,80 @@ resume attempt. Checks can still read resolutions and settle existing positions.
 A signal saved before a freeze is invalid even after release and restart. A check
 that loses the race after reserving cash cancels the order and releases the
 reservation without filling it. Fills committed earlier stand.
+
+## Compare and export replay evidence
+
+Under **Replay this pack**, load a recording and select **Try a variant** to
+change the YES probability, minimum edge, contracts per order or any of the
+three capital and loss limits. **Replay variant** runs an isolated copy.
+Changing decimal precision changes the effective revision. Clearing the
+checkbox restores the saved pack. The manual replay form has its own label.
+
+**Export replay evidence** downloads a local JSON manifest. Its seven SHA-256
+values cover canonical JSON, using the same encoding as pack revisions.
+
+| Name | What the digest covers |
+| --- | --- |
+| Pack | Original saved pack, or generated manual pack |
+| Effective pack | Full v2 pack used by the simulator after edits |
+| Recording | Entire recording, including observation order |
+| Scenario | Both pack digests, recording digest, input mode, model versions and validated changes |
+| Ordered decisions | Replay response's events array in recorded order |
+| Cash ledger | Final isolated account, including positions, orders, fees and funding |
+| Metadata | Provider, contract, declared data source, first and last timestamps, count and gap count |
+
+The replay API returns this manifest under `evidence`. For a variant, include
+`changes` beside the saved pack and its revision in the strategy, for example
+`{"risk.max_loss":"2.00","minimum_edge":"0.03"}`. The response's top-level
+`pack_sha256` always names the effective pack. Legacy `strategy_sha256` on
+manual requests still names the original form configuration.
+
+The manifest excludes raw recordings, forecast source text and account data.
+It identifies inputs for a separate reproduction. Compare the saved pack,
+effective pack, recording and scenario first. Compare decisions and cash
+only after matching those inputs. A matching final balance alone says
+nothing about the order of decisions.
+
+## Check a recording before relying on a replay
+
+If you have earlier evidence, paste its **Recording SHA-256** into
+**Expected recording SHA-256** before replay. The authenticated API accepts
+the same optional value as `recording_sha256` beside `recording` and
+`strategy`. A mismatch refuses the replay. With no independent digest,
+structural checks cannot prove that the observations are original.
+
+Polymarket captures keep the condition ID and both outcome token IDs with
+each market and book. A changed token, mixed event or inconsistent market
+stops replay. Older files missing those IDs cannot establish which
+token supplied each ladder. Keep the original for inspection and capture
+fresh observations for new simulations. Only locally captured recordings
+can be exported from the recording panel.
+
+Capture times must strictly increase. A forecast already expired at the
+first observation is refused. If it expires during replay, an earlier
+pending decision cannot fill. A repeated, absent or empty later book cannot
+supply fills. Check the decision list for the reason. Local replay under an
+entry freeze remains available in its own temporary ledger.
+
+## Compare paper checks with replay
+
+Send the saved pack and recording to the authenticated replay endpoint again
+with the replay's `recording_sha256` and
+`"comparison":{"scenario_sha256":"<scenario digest>"}`. The workstation
+reads local paper checks for this pack ID in insertion order. It compares
+each with the replay check at the same zero-based index. Timestamps are
+compared exactly, including the end of each check and every book read.
+A paper check can consume two books while a replay checks one recorded
+observation. Differences describe evidence and cannot establish cause.
+
+The first difference includes both sides where available. Divide each
+category count by `total`, the longer sequence length. Data, timing, gate
+or decision, fill, cost and settlement can overlap. Unmatched includes a
+different pack revision, provider, event, market or native token mapping,
+extra checks and incomplete evidence, including older paper checks. An
+unchanged ending balance cannot hide a reordered decision.
+
+Add `"rerun_index":1` inside `comparison` to rebuild the first two checks
+in an isolated temporary account and return only index 1 and its balance.
+The entire recording and scenario are validated before simulation. The
+engine sees only one observation at a time and stops at that index.
