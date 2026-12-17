@@ -9,6 +9,8 @@ import { DiscoveryFilters, metric, Statistics, type EventLabels } from "./Discov
 import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
 import type { PredictionPack } from "./PredictionPack";
 import { PredictionReplay } from "./PredictionReplay";
+import { MarketAlerts, useMarketWatch, useMarketPageAlerts, useMarketBookAlerts } from "./MarketAlerts";
+import { PredictionPractice } from "./PredictionPractice";
 import { PriceHistory } from "./PriceHistory";
 import { CompareMarkets } from "./CompareMarkets";
 import { KalshiHistory } from "./KalshiHistory";
@@ -102,11 +104,13 @@ function Browse({ provider, navigate, filters, onFilter, labels, onLabels }: {
   };
   const [revision, setRevision] = useState(0);
   // While the server serves the last list a busy provider left, the list is read again on a timer.
-  const page = useSnapshot<MarketPage>(marketPath(provider, undefined, false, pages[pages.length - 1]), revision, true);
+  const watch = useMarketWatch("list");
+  const page = useSnapshot<MarketPage>(marketPath(provider, undefined, false, pages[pages.length - 1]), revision, true, watch);
   const loaded = "value" in page ? page.value.markets.map(m =>
     m.provider === "kalshi" && m.event_ticker && labels.has(m.event_ticker)
       ? { ...m, ...labels.get(m.event_ticker) } : m) : [];
   const matches = discover(loaded, filters, "value" in page ? page.value.observed_at_ms : 0);
+  useMarketPageAlerts(provider, page, matches);
   const filtered = Boolean(filters.search || filters.group || filters.volume || filters.liquidity || filters.spread ||
     filters.opened || filters.closing);
   return <section className="market-panel" aria-label="Market browser">
@@ -210,8 +214,10 @@ function paperUnavailable(detail: MarketDetail): string | null {
 function Contract({ provider, market, navigate, onStarted }: { provider: Provider; market: string; navigate: Navigate; onStarted: () => void }) {
   const [revision, setRevision] = useState(0);
   const [replayPack, setReplayPack] = useState<PredictionPack>();
-  const detail = useSnapshot<MarketDetail>(marketPath(provider, market), revision);
-  const book = useSnapshot<Book>(marketPath(provider, market, true), revision);
+  const watch = useMarketWatch("book");
+  const detail = useSnapshot<MarketDetail>(marketPath(provider, market), revision, false, watch);
+  const book = useSnapshot<Book>(marketPath(provider, market, true), revision, false, watch);
+  useMarketBookAlerts(provider, market, book);
   const unavailable = "value" in detail ? paperUnavailable(detail.value) : null;
   const refresh = () => setRevision(n => n + 1);
   return <>
@@ -306,17 +312,21 @@ export function MarketsView() {
         </select>
       </label>
     </div>
-    <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
-    {location.invalid
-      ? <section className="market-panel"><p role="alert">This link has an unknown provider or contract ID.</p>
-        <MarketLink to={{ provider: location.provider, market: null }} navigate={navigate}>Browse {PROVIDERS[location.provider]} contracts</MarketLink>
-      </section>
-      : location.market
-      ? <Contract key={location.provider + ":" + location.market} {...location} market={location.market} navigate={navigate} onStarted={() => setStarted(n => n + 1)} />
-      : <Browse key={location.provider} provider={location.provider} navigate={navigate}
-          labels={labels} onLabels={next => setLabels(current => new Map([...current, ...next].slice(-100)))}
-          filters={filters[location.provider]}
-          onFilter={next => setFilters(current => ({ ...current, [location.provider]: next }))} />}
-    {!location.invalid && location.provider === "kalshi" && <KalshiHistory key={location.market ?? ""} market={location.market ?? ""} />}
+    <MarketAlerts tools={<>
+      <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
+      {!location.invalid && !location.market && <PredictionPractice />}
+    </>}>
+      {location.invalid
+        ? <section className="market-panel"><p role="alert">This link has an unknown provider or contract ID.</p>
+          <MarketLink to={{ provider: location.provider, market: null }} navigate={navigate}>Browse {PROVIDERS[location.provider]} contracts</MarketLink>
+        </section>
+        : location.market
+        ? <Contract key={location.provider + ":" + location.market} {...location} market={location.market} navigate={navigate} onStarted={() => setStarted(n => n + 1)} />
+        : <Browse key={location.provider} provider={location.provider} navigate={navigate}
+            labels={labels} onLabels={next => setLabels(current => new Map([...current, ...next].slice(-100)))}
+            filters={filters[location.provider]}
+            onFilter={next => setFilters(current => ({ ...current, [location.provider]: next }))} />}
+      {!location.invalid && location.provider === "kalshi" && <KalshiHistory key={location.market ?? ""} market={location.market ?? ""} />}
+    </MarketAlerts>
   </div>;
 }

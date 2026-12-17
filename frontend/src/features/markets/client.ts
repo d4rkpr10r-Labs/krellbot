@@ -65,7 +65,8 @@ export function marketPath(provider: Provider, market?: string, book = false, cu
 }
 
 /** The provider answered with a rate limit (429). */
-export class ProviderBusy extends Error {}
+export class TemporaryReadError extends Error {}
+export class ProviderBusy extends TemporaryReadError {}
 
 export async function readJson<T>(path: string, signal: AbortSignal): Promise<T> {
   const response = await fetch(path, { credentials: "same-origin", cache: "no-store", signal });
@@ -73,6 +74,7 @@ export async function readJson<T>(path: string, signal: AbortSignal): Promise<T>
     if (response.status === 429) throw new ProviderBusy("The provider is receiving too many requests. Try again shortly.");
     if (response.status === 404) throw new Error("This market or data source is unavailable.");
     if (response.status === 401 || response.status === 403) throw new Error("Reconnect to the workstation and try again.");
+    if (response.status >= 500) throw new TemporaryReadError("The data source is unavailable. Try again shortly.");
     throw new Error("The data source is unavailable. Try again shortly.");
   }
   return response.json() as Promise<T>;

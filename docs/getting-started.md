@@ -126,17 +126,24 @@ Guided uses the same paper engine as Advanced. Your choice is remembered.
 1. Choose **Browse markets** on first launch or **Prediction markets** in
    the workstation header. **More → Markets** also works. In older builds,
    use **Let’s go → Skip setup** to reach the workstation first.
-2. Choose **Kalshi** or **Polymarket**. Open a contract and read its
+2. For a first look without a market feed, choose **Try an offline replay →
+   Compare example strategies**. Move the slider to see why only one
+   strategy buys and how the final outcome affects its balance.
+3. Choose **Kalshi** or **Polymarket**. Open a contract and read its
    resolution rules. Compare the YES and NO quotes, available size and
    time of the last update.
-3. On an eligible open contract choose **Paper trade this market → Enter a
-   forecast**. Enter your probability of YES as a decimal, its source and
-   timing. Set the paper balance, order limit and minimum edge.
-4. Choose **Start paper run**. Expand **Prediction paper runs** here or
-   under **Run** to check the decision, simulated fills and settlement.
+4. On an eligible open contract choose **Paper trade this market**. Start
+   with **Probability edge**. Enter your probability of YES as a decimal,
+   its source and timing. Set the paper balance, sizing and minimum edge.
+   Choose **Validate pack** to review the rules. You can save the pack
+   or try it on a recording before starting a run.
+5. Choose **Start paper run**. In **Prediction paper runs**, choose **Check
+   market now**. A later check with a fresh book can fill a pending order.
+   Review fees and settlement here, or open **Run → Paper portfolio** for
+   a combined view of crypto and prediction positions.
 
-See the [prediction markets walkthrough](prediction-markets.md) for
-examples of when a run waits for more data and how to replay a recording.
+The [prediction markets walkthrough](prediction-markets.md) explains
+how to set risk limits, enable local alerts and compare replays.
 
 ## Arm a paper strategy
 

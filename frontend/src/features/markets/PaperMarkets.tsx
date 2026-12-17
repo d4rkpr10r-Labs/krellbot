@@ -3,6 +3,7 @@ import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 import { PROVIDERS, type Provider } from "./client";
+import { useMarketWatch, usePaperRunAlerts } from "./MarketAlerts";
 import { useSnapshot } from "./useSnapshot";
 import { ImportPredictionPack, ExportPredictionPack, PackRules, type PredictionPack } from "./PredictionPack";
 import { PredictionEditor, type Setup } from "./PredictionEditor";
@@ -251,9 +252,10 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
   </article>;
 }
 
-function Runs({ onRunsChanged }: { onRunsChanged?: () => void }) {
+function Runs({ onRunsChanged, watch }: { onRunsChanged?: () => void; watch: boolean }) {
   const [revision, setRevision] = useState(0);
-  const runs = useSnapshot<{ runs: Run[] }>(BASE + "/runs", revision);
+  const runs = useSnapshot<{ runs: Run[] }>(BASE + "/runs", revision, false, watch);
+  usePaperRunAlerts(runs);
   const refresh = () => { setRevision(n => n + 1); onRunsChanged?.(); };
   return <>
     <button type="button" onClick={refresh} disabled={runs.loading}>Refresh runs</button>
@@ -271,6 +273,7 @@ export function PredictionRunsPanel({ initiallyOpen = false, onBrowseMarkets, on
   onRunsChanged?: () => void;
   onBrowseMarkets?: () => void;
 }) {
+  const watch = useMarketWatch("runs");
   const [open, setOpen] = useState(initiallyOpen);
   const region = useRef<HTMLElement>(null);
   const bodyId = useId();
@@ -280,6 +283,6 @@ export function PredictionRunsPanel({ initiallyOpen = false, onBrowseMarkets, on
       <h2><button type="button" aria-controls={bodyId} aria-expanded={open} onClick={() => setOpen(!open)}>Prediction paper runs</button></h2>
       {onBrowseMarkets && <button type="button" onClick={onBrowseMarkets}>Browse markets</button>}
     </div>
-    <div id={bodyId} className="market-paper-body" hidden={!open}>{open && <Runs onRunsChanged={onRunsChanged} />}</div>
+    <div id={bodyId} className="market-paper-body" hidden={!open}>{(open || watch) && <Runs watch={watch} onRunsChanged={onRunsChanged} />}</div>
   </section>;
 }

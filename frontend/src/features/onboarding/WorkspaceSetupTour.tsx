@@ -379,26 +379,38 @@ export function WorkspaceSetupTour({
         // Room for the sticky header plus the heading that sits above the
         // control (for example "Start your paper run" over the empty line).
         const clearance = Math.ceil(headerBottom + 72);
-        const scrollKey = `${stepId}:${anchor.id}`;
         const rect = anchor.element.getBoundingClientRect();
         // The empty strategy prompt and its action are separate siblings.
         // Keep both above the sheet even when the prompt alone would fit.
         const action = anchor.id === "paper-arm-empty" ? anchor.element.nextElementSibling : null;
-        const bottom = action?.matches("button")
-          ? Math.max(rect.bottom, action.getBoundingClientRect().bottom)
+        const button = action instanceof HTMLButtonElement ? action : null;
+        const bottom = button
+          ? Math.max(rect.bottom, button.getBoundingClientRect().bottom)
           : rect.bottom;
+        // Run's overview and the saved strategy list can finish loading in
+        // either order. On a docked tour, end the first view at the starter
+        // action so the next disclosure isn't cut in half by the sheet.
+        const actionBottom = viewport.height - Math.ceil(sheetRoom) - 16;
+        const dockAction =
+          sheetRoom > 0 && button !== null && actionBottom - (bottom - rect.top) >= headerBottom;
+        const scrollKey = `${stepId}:${anchor.id}${dockAction ? ":" + actionBottom : ""}`;
+        const verticallyAligned = dockAction
+          ? Math.abs(bottom - actionBottom) <= 1
+          : rect.top >= clearance - 4 && bottom <= actionBottom;
         const inBand =
-          rect.top >= clearance - 4 &&
-          bottom <= viewport.height - sheetRoom - 16 &&
+          verticallyAligned &&
           rect.left >= -1 &&
           rect.right <= viewport.width + 1;
         anchor.element.style.scrollMarginTop = `${clearance}px`;
         anchor.element.style.scrollMarginBottom = "24px";
         const retryKey = `${scrollKey}:retried`;
+        // Once the action is aligned, let the user scroll to other panels.
+        if (dockAction && inBand) scrolledFor.current = retryKey;
         const attempts = scrolledFor.current;
         if (!inBand && attempts !== retryKey) {
-          anchor.element.scrollIntoView({
-            block: "start",
+          if (dockAction) button.style.scrollMarginBottom = "16px";
+          (dockAction ? button : anchor.element).scrollIntoView({
+            block: dockAction ? "end" : "start",
             inline: "nearest",
             behavior: "auto",
           });

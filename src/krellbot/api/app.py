@@ -5373,6 +5373,25 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/api/v1/portfolio/positions")
+    async def paper_portfolio_positions(request: Request) -> Response:
+        """Local crypto and prediction holdings by strategy, with totals per currency."""
+        from krellbot.application.paper_portfolio import project_paper_portfolio
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        try:
+            body = await asyncio.to_thread(project_paper_portfolio, s.home)
+        except Exception:  # noqa: BLE001 — no local paths or raw payloads in errors.
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "code": "portfolio_unavailable", "detail": "Cannot read positions."},
+                status_code=500,
+                headers={"Cache-Control": "no-store"},
+            )
+        return JSONResponse(body, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/v1/portfolio/history")
     async def portfolio_history(request: Request) -> Response:
         """Return cross-deployment portfolio history (equity + deployments).
