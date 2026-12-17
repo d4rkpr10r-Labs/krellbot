@@ -104,6 +104,7 @@ from krellbot.data.instruments import (
     pairrules_from_instrument,
 )
 from krellbot.execution import reservations
+from krellbot.execution.paper_history import StrategyIntents, collect_intents
 from krellbot.pack import lint as kb_pack_lint
 
 SCHEMA_VERSION = "1"
@@ -3944,16 +3945,7 @@ def _running_pack(armed: kb_config.ArmedPack) -> dict | None:
 _MAX_PAPER_WALLET_BYTES = 64 * 1024 * 1024
 
 
-@dataclass(frozen=True)
-class _StrategyIntents:
-    """What the Outbox holds for one strategy on one pair (``_strategy_intents``)."""
-
-    bars: list[SimpleNamespace]
-    last_entry_bar: int | None
-    coids: frozenset[str]
-
-
-def _strategy_intents(home: Path, *, pack_id: str, pair: str, venue: str) -> _StrategyIntents | None:
+def _strategy_intents(home: Path, *, pack_id: str, pair: str, venue: str) -> StrategyIntents | None:
     """The Outbox's intents of ``pack_id`` on ``pair``, or ``None`` when the Outbox cannot be read.
 
     The engine commits every order it places to the Outbox before the send,
@@ -3968,41 +3960,14 @@ def _strategy_intents(home: Path, *, pack_id: str, pair: str, venue: str) -> _St
     """
     path = Path(home) / "ops.sqlite"
     if not path.exists():
-        return _StrategyIntents(bars=[], last_entry_bar=None, coids=frozenset())
+        return StrategyIntents(bars=[], last_entry_bar=None, coids=frozenset())
     from krellbot.storage.database import OperationalStore, StoreError
 
     try:
         rows = OperationalStore(path).read_ledger()
     except (StoreError, sqlite3.Error, OSError):
         return None
-    bars: set[int] = set()
-    entry_bars: set[int] = set()
-    coids: set[str] = set()
-    for _row_id, kind, payload in rows:
-        if kind != "outbox":
-            continue
-        try:
-            record = json.loads(payload)
-            coid = record.get("coid")
-            if isinstance(coid, str) and coid:
-                coids.add(coid)
-            body = json.loads(record["body"])
-        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
-            continue
-        if not isinstance(body, dict) or body.get("pack_id") != pack_id or body.get("pair") != pair:
-            continue
-        bar_ts = body.get("bar_ts")
-        if not isinstance(bar_ts, int) or isinstance(bar_ts, bool):
-            continue
-        bars.add(bar_ts)
-        recorded_venue = record.get("venue")
-        if body.get("kind") == "entry" and (not isinstance(recorded_venue, str) or recorded_venue == venue):
-            entry_bars.add(bar_ts)
-    return _StrategyIntents(
-        bars=[SimpleNamespace(ts_ms=ts) for ts in sorted(bars)],
-        last_entry_bar=max(entry_bars, default=None),
-        coids=frozenset(coids),
-    )
+    return collect_intents(rows, pack_id=pack_id, pair=pair, venue=venue)
 
 
 # What reading the journal raises on lines the tick cannot read either
@@ -4112,7 +4077,7 @@ def _apply_would_lose_a_position(
 
 
 def _apply_would_buy_again(
-    home: Path, armed: kb_config.ArmedPack, record: kb_config.ArmedPack, *, venue: str, intents: _StrategyIntents
+    home: Path, armed: kb_config.ArmedPack, record: kb_config.ArmedPack, *, venue: str, intents: StrategyIntents
 ) -> tuple[str, str] | None:
     """A refusal when the next tick could decide the bar of the run's last entry again under ``record``; else ``None``.
 

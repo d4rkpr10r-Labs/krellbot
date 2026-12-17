@@ -76,6 +76,22 @@ The tick engine:
 10. If entries are blocked by the license gate, prints
     `License lapsed or unreachable: entries off, exits on`.
 
+### When a paper entry is held
+
+Applying a revision does not make an old candle a new buying opportunity.
+If the feed goes backwards, the tick records `entry_bar_already_seen` when
+a different order ID would buy again on or before the last entry bar.
+The original ID can still go through normal Outbox recovery.
+
+An incomplete order history or a wallet buy missing from both the
+Outbox and the run’s journal holds new buys with `obligations_unavailable`. The tick reads at most
+32,768 ledger rows plus one overflow check, with a 64 KiB limit per payload
+and an 8 MiB total payload budget. It refuses to use a partial history.
+These limits apply to the shared operational ledger. Preserve the paper
+home for investigation if this persists. Deleting receipts can erase the
+evidence needed for recovery. The entry guard leaves exits and stop repair
+available.
+
 ## Stop, pause, Stop paper run and the kill switch
 
 This is what the engine does today.

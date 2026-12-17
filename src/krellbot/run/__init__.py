@@ -1314,6 +1314,29 @@ def tick(
                 and target.stop_price is not None
                 and rules is not None
             )
+            if entry_ready and loss_refusal is None and armed.mode == "paper":
+                from krellbot.execution.paper_history import entry_history
+
+                prior = entry_history(home, pack_id=armed.pack_id, pair=armed.pair, venue=venue)
+                # Older paper buys may predate the Outbox. Require the exact
+                # order id in this arm's journal before trusting such a fill.
+                buys = {fill.coid for fill in arm_fills if fill.pair == armed.pair and fill.side == "buy"}
+                unmatched = buys - prior.coids if prior is not None else buys
+                if prior is None or (unmatched and not unmatched.issubset(stop_fill_history(home, identity)[0])):
+                    loss_refusal = "obligations_unavailable"
+                elif prior.last_entry_bar is not None and bar_ts <= prior.last_entry_bar:
+                    # The exact original id still goes through Outbox recovery.
+                    # A changed pack version must not mint a second id here.
+                    prior_id = coid_for(
+                        pack_id=armed.pack_id,
+                        pack_version=armed.pack_version,
+                        venue=venue,
+                        pair=armed.pair,
+                        bar_ts=bar_ts,
+                        intent="entry",
+                    )
+                    if prior_id not in prior.coids:
+                        loss_refusal = "entry_bar_already_seen"
             if entry_ready and loss_refusal is not None:
                 # Recorded only for an entry that would otherwise be placed.
                 # Nothing below is sent for it: an entry needs owned == 0, and
