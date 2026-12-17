@@ -1,7 +1,7 @@
 """Bounded Gaussian process optimization on the pack's declared parameter lattice."""
 
 from dataclasses import replace
-from decimal import Context, Decimal, localcontext
+from decimal import Decimal, localcontext
 
 from krellbot.application.research_sweep import (
     SELECTION_HIGHER,
@@ -9,6 +9,7 @@ from krellbot.application.research_sweep import (
     metric_value,
     run_sweep,
 )
+from krellbot.domain.replay_arithmetic import replay_context
 
 
 def _kernel(a, b):
@@ -26,7 +27,8 @@ def _solve(triangle, rhs):
 
 def propose(candidates, seen, *, higher):
     """Maximize normalized posterior mean + 1.5 standard deviations. Stable ties."""
-    with localcontext(Context(prec=36)):
+    with localcontext(replay_context()) as context:
+        context.prec = 36
         points = [x for x, y in seen.items() if y is not None]
         outcomes = [Decimal(str(seen[p])) for p in points]
         if outcomes:
