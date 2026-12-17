@@ -245,6 +245,8 @@ Each pass tries two eligible runs and one due watch per provider, then waits one
 
 The worker’s `age` section counts watched markets, unknown books and the shortfall against the under-30-second target. Missing observations count toward the shortfall. A null p95 means that coverage is incomplete or the watchlist is empty. Age uses the older timestamp of the market and the book. After a rate limit, the worker waits for at least the provider’s retry delay. Repeated failures double the delay from one to 64 seconds. The pause survives restart. The next pass can still serve the other provider. A failed later book cannot justify a fill.
 
+Each watch checks the latest recording’s format, source and market identity. Polymarket also requires a valid condition and two distinct outcome tokens that match the book. A failed check during capture records a `read_failed` gap. If the latest saved observation fails these checks or has no book, its age stays unknown and p95 stays null until every watch has usable evidence. Older books stay in history. The worker never substitutes them for a failed check.
+
 ### Watch-only capture sessions
 
 1. Save contracts with **Watch**. To record spot too, add Coinbase or Kraken pairs in **Record watched pairs**.

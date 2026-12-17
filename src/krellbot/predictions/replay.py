@@ -359,7 +359,8 @@ def _check_tokens(rows, market_id):
         raise ValueError("Polymarket condition or outcome token mismatch.")
 
 
-def replay(recording: dict, strategy: dict, *, recording_sha256: str | None = None, comparison=None, home=None) -> dict:
+def _recording_identity(recording: dict) -> EventContractId:
+    """Validate the common envelope for a single capture or a replay sequence."""
     if not isinstance(recording, dict) or set(recording) != {
         "format",
         "provider",
@@ -378,6 +379,12 @@ def replay(recording: dict, strategy: dict, *, recording_sha256: str | None = No
     identity = EventContractId(provider, PRODUCTION, recording["market_id"])
     if not _MARKET_IDS[provider].fullmatch(identity.market_ticker):
         raise ValueError("Invalid recording market ID.")
+    return identity
+
+
+def replay(recording: dict, strategy: dict, *, recording_sha256: str | None = None, comparison=None, home=None) -> dict:
+    identity = _recording_identity(recording)
+    provider = identity.provider
     rows = recording["observations"]
     if not isinstance(rows, list) or not 2 <= len(rows) <= MAX_FRAMES:
         raise ValueError(f"Supply 2 to {MAX_FRAMES} observations.")
