@@ -290,6 +290,10 @@ The worker uses the existing opt-in notification settings. Each destination rece
 
 Polymarket recordings keep separate copies of the contract and order-book identifiers even before saving a file. A change to either outcome token invalidates the comparison on the same capture path used for REST, streaming and fallback. The serialized evidence stays unchanged.
 
+### A Polymarket contract changed
+
+If Krellbot reports a market identity mismatch, compare the original condition and both outcome token IDs with the current public listing. The original pairing controls pending orders, observed prices and settlement for that paper run. A different contract cannot complete the order or pay the holding. A missing bid leaves the valuation unknown and can freeze new entries under your loss policy. Recheck after the provider restores the original pairing. A run created before comparison recording, or one missing its original comparison, cannot use a new listing to identify an old holding. Restore the original records from a known-good backup if available. Otherwise the holding remains unpriced and cannot settle automatically. Krellbot discards any waiting order it cannot verify.
+
 ### Read foreground worker health
 
 Open **Operations → Paper run health** while the optional observation command is running. The hourly scheduler has its own capacity, last checks and estimates. A separate line identifies the last single pass or continuous worker pass, its configured read budgets and any offline or failed result. A completed pass counts runs checked, captures, gaps and due work still waiting. The watched book age and under-30-second shortfall describe the evidence at that pass. Incomplete coverage leaves p95 unknown. If every watched book has an observation, the report checks the nearest-rank p95 against the number outside the target.
