@@ -4,6 +4,10 @@ Choose **Browse markets** on the welcome screen, **Browse prediction markets** i
 
 Choose **Kalshi** or **Polymarket**, open a contract, and inspect its question, resolution rules, close time and YES/NO quotes. Search filters the page you have loaded. Use the page controls to fetch more markets. The URL identifies both the provider and market, so a saved link reopens that contract.
 
+## Try an example without a feed
+
+Choose **Try an offline replay → Compare example strategies** on the browse screen. Each strategy starts with $10 of simulated cash and the same 62% chance of rain. At observation 3, the strategy willing to pay up to 50¢ buys YES at 48¢. The 45¢ strategy stays out. At observation 5 the synthetic market settles NO, so the purchased contracts pay zero. Check the cash and estimated fees to see how much the entry cost. The example uses a temporary ledger and leaves your paper accounts unchanged.
+
 ## Narrow the list
 
 Use **Sort by** and **Activity and timing filters** to find a recent listing, a tight YES spread or a contract near close. Filters and sorting apply to the displayed page. Krellbot remembers each provider's search and page while you inspect a contract. Times use the snapshot clock. Closing time can precede resolution. Missing values sort last and fail numeric filters.
@@ -40,7 +44,7 @@ Every starter requires a positive after-fee edge at least as large as your minim
 
 For example, suppose a synthetic YES estimate is `0.65`, the ask is `0.50`, and the estimated fee for one contract is `0.02`. The estimated edge is `0.13`. A threshold of `0.49` still blocks the entry. A threshold of `0.50` and minimum edge of `0.03` allow a decision if size and risk checks also pass. A later book determines whether anything fills.
 
-Choose **Validate pack** to review the allocation and rules. **Download pack** saves the strategy before starting a run. **Use in replay** sends that revision to the recording panel. To revise a saved strategy, choose **Import a strategy pack**, review it, edit a copy and give the changed pack a new run ID.
+Choose **Validate pack** to review the allocation and rules. **Download pack** saves the strategy before starting a run. **Use in replay** sends that revision to the recording panel. To revise a saved strategy, choose **Import a strategy pack**, review it, select **Edit pack** and give the changed pack a new run ID.
 
 ## Size positions and limit losses
 
@@ -58,6 +62,20 @@ Choose **Validate pack** to review the allocation and rules. **Download pack** s
 4. Unfilled exits and positions with no exit rules can still settle. Even a stopped run can check for a finalized outcome. Close time, news and the last trade do not establish a winner. Missing or conflicting evidence leaves the position pending or unresolved. Rechecking the same result cannot pay it twice.
 
 The normal unfiltered scheduler tick checks up to two prediction runs per invocation, least recently checked first. Choose a new run ID and a current forecast to replace an expired strategy. A scheduler check does not guarantee a fill.
+
+## Watch for changes
+
+Open **Market alerts** to opt in. Choose a YES ask move in cents, new contracts matching your current filters, or paper strategy signals, fills and settlements. A price move counts from the first fresh ask or the last alert for that contract. New matches need a listing or opening timestamp after you enabled the alert.
+
+Refresh the current results, open contract or **Prediction paper runs**, or enable **Refresh every minute while Markets is visible**. Refreshing reads the latest data and never advances a strategy. The watch covers the displayed page or selected book and the latest paper decisions. It can miss changes between checks. Stale quotes, busy-provider fallbacks and fixtures cannot trigger price alerts.
+
+The unread count and the latest 30 alerts stay in local browser storage for this workstation address. A different browser or loopback port gets separate settings. **Mark all read** keeps the history. **Reset alerts** clears the history and turns off the watch.
+
+## Check exposure across strategies
+
+Open **Run → Paper portfolio**. Review open and pending positions, including holdings from stopped runs. Select a prediction contract to revisit its rules and order book. Expand **Closed and settled** to see earlier results. Choose **Refresh portfolio** after a check or settlement.
+
+Each currency has its own totals. Kalshi and USD-quoted crypto positions contribute to USD, while Polymarket contributes to pUSD. Open cost measures the purchase cost of strategy-owned inventory still held. Realized P&L measures completed sales and settlements. Both exclude fees, shown separately. No prices are fetched to estimate what you could sell for now. Incomplete records are flagged and unconfirmed holdings stay out of totals.
 
 ## Reuse a paper strategy
 

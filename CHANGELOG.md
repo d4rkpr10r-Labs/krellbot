@@ -26,6 +26,11 @@ Your first session
 - Finish a first run without exchange keys: pick a free starter, start it with pretend money, and see its status.
 - Choose "Meet Krell (connect your AI)" on the first screen if you want Krell from the start.
 
+Prediction markets
+- Filter public Kalshi and Polymarket contracts, inspect YES price history and compare two contracts side by side. Check their settlement rules before interpreting any price gap.
+- Edit a starter, set sizing and loss limits, and compare two strategies on the same recorded books. **Try an offline replay** works with a synthetic example.
+- Track simulated orders and settlement, opt into alerts in Markets and review strategy holdings together under **Run → Paper portfolio**. See the [walkthrough](docs/prediction-markets.md).
+
 Run
 - Switch between Guided and Advanced on Run. Guided walks you through four steps: pick a strategy, pick a market and timeframe, set your paper balance and limits, and review. Then it shows how the run is doing in plain words. Advanced is the full panel.
 - Start several paper runs and keep them all in view. Stopping one leaves the others on screen.
@@ -40,6 +45,7 @@ Look and feel
 
 ### If you go back to an older version
 
+- Older builds cannot read prediction packs that use the new entry rules, sizing, shared limits or exit prices. Keep a backup of your workstation data before switching versions.
 - Saving Settings → Agents & limits now writes only what you changed, so it never writes "live allowed" into your policy file on its own. A policy file saved that way uses a new format (`schema_version` "3") that older versions of Krellbot cannot read.
 - An older version treats that file as invalid. Until you press Reset under Settings → Agents & limits, it refuses to start paper runs or export keys, and locks Krell and MCP clients out.
 - Reset in an older version puts your agent limits back to their defaults and sets live trading to off. Write your limits down before you go back, and set them again after the reset.

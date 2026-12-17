@@ -1,11 +1,10 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { getCsrf } from "../../session";
+import { MAX_FILE_BYTES, requestReplay } from "./replayClient";
 import { PROVIDERS, readJson, type Provider } from "./client";
 import { PackRules, readPredictionPack, type PredictionPack } from "./PredictionPack";
 import { ReplayReport, replayName, type ReplayResult } from "./ReplayReport";
 
 const FORMAT = "krellbot.prediction-recording.v1";
-const MAX_FILE_BYTES = 2 * 1024 * 1024;
 type Observation = { captured_at_ms: number };
 type Recording = {
   format: string;
@@ -134,23 +133,7 @@ export function PredictionReplay({ provider, market_id, replayPack }: {
     }
     void act(async signal => {
       setResult(null);
-      const payload = JSON.stringify({recording, strategy: usePack ? {pack} : strategy});
-      if (new Blob([payload]).size > MAX_FILE_BYTES) {
-        throw new Error("Use a smaller recording. The recording and strategy together must fit within 2 MiB.");
-      }
-      const response = await fetch("/api/v1/prediction-replay", {
-        method: "POST", signal, credentials: "same-origin", redirect: "error",
-        headers: {"Content-Type":"application/json","X-Krellbot-CSRF":getCsrf()},
-        body: payload,
-      });
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
-        throw new Error(body?.error?.message ?? "Replay could not run. Check the recording and forecast.");
-      }
-      const body: ReplayResult = await response.json();
-      if (baseline && (body.sha256 !== baseline.sha256 || body.events.length !== baseline.events.length)) {
-        throw new Error("The recording changed. Clear the baseline before comparing.");
-      }
+      const body = await requestReplay(recording, usePack ? {pack} : strategy, signal, baseline);
       if (!signal.aborted) setResult(body);
     });
   }
