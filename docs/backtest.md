@@ -25,6 +25,21 @@ the simulated fill price on the execution bar. Outlined squares mark stop
 sales. Missing fill data stays unavailable. The chart never infers a fill
 from an entry signal or uses an array index as an execution timestamp.
 
+### Inspect one bar
+
+In **Jobs**, open a saved Research backtest. Select any timestamp under
+**Trace**. Press Enter or tap **Inspect bar and fills**. The panel shows
+the bar start in UTC and the recorded open and close. Each simulated fill
+has its own side, quantity, execution price and fee, including digits that
+the summary rounds. The price and fee use the saved pair's quote currency.
+The panel also shows the full stop when the summary rounds it.
+
+Compare the candle open with each execution price independently. No price
+is inferred from another. An unreadable value or ambiguous unit stays
+unknown. Missing fills remain distinct from a bar with no fills.
+The panel formats these exact values when you first open it. You can
+select and copy the text. Selecting a different bar closes the panel.
+
 ## CLI
 
 ```
