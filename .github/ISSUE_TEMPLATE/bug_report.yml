@@ -73,12 +73,12 @@ body:
     attributes:
       label: Diagnostic report
       description: |
-        Open **Settings → This computer**, find **Diagnostic report** and press **Prepare report**. Read the preview, then press **Download report** and attach `krellbot-diagnostic-report.json` here, or paste its contents.
+        Open **Settings → This computer**, find **Diagnostic report** and press **Prepare report**. Read the preview, then press **Download report**, open `krellbot-diagnostic-report.json` and paste only the parts about the problem: the `build`, `os` and `scheduler` sections, and the events around the time it happened.
 
-        The report holds your build, your operating system, the scheduler's status and your recent paper checks (time, exchange, pair and outcome). It holds no keys, no balances and no file paths. It also holds, word for word, whatever you typed under **What happened?**, so read that part before you share it. You may delete events that have nothing to do with the problem.
+        The report holds your build, your operating system, the scheduler's status and your recent paper checks (time, exchange, pair and outcome). It holds no keys, no balances and no file paths. It also holds, word for word, whatever you typed under **What happened?**. Krellbot does not clean that text, so leave it out or remove anything private before you paste. A maintainer may ask for more if it is needed.
 
         If the workstation will not open at all, run `krellbot doctor` in a terminal and paste only the lines about the problem. Remove any file paths, user names, ids, amounts or account details first.
-      placeholder: Attach the file or paste the report here.
+      placeholder: Paste the parts of the report about the problem here.
     validations:
       required: false
 
