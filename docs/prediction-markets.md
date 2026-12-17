@@ -235,6 +235,13 @@ can be exported from the recording panel.
 
 Check the public contract again if a paper position says **unresolved**. The provider may have reported a final settlement after the observation time, or a result while the contract was still open. Cash and any earlier payout stay unchanged until a later valid final. A preliminary result during a dispute can stay pending.
 
+A final result in the wrong settlement unit leaves the paper position
+**unresolved** with `settlement_unit_mismatch`. Check for USD on Kalshi
+and pUSD on Polymarket. The account keeps its cash and any prior payout.
+A result at the same timestamp cannot resolve the conflict. A newer
+valid final applies the payout once, adjusting only the difference from
+any prior payment. See [ADR 1174](adr/1174-paper-settlement-unit.md).
+
 Preview and replay reject a recording containing contradictory settlement evidence anywhere in the selected range. The market's own observation time matters even if the local capture finished later. Keep the original for review and record a fresh window.
 
 Check the settlement unit on every observation. Kalshi uses USD and

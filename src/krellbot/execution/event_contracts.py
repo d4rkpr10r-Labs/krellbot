@@ -194,6 +194,12 @@ class _State:
         return [o for o in self.orders.values() if o["owner"] == owner and o["status"] == "reserved"]
 
 
+def _settlement_unit_error(market: EventContractMarket) -> str | None:
+    if market.payoff.currency != family_risk.UNITS[market.id.provider]:
+        return "settlement_unit_mismatch"
+    return None
+
+
 def _position(market: str, leg: str) -> dict:
     return {
         "market": market,
@@ -316,9 +322,7 @@ class PredictionPaperLedger:
             return "before_open_time"
         if max(times) >= market.close_ts_ms:
             return "past_close_time"
-        if market.payoff.currency != family_risk.UNITS[market.id.provider]:
-            return "settlement_unit_mismatch"
-        return None
+        return _settlement_unit_error(market)
 
     @exact
     def execute(
@@ -678,6 +682,8 @@ class PredictionPaperLedger:
             # at which a local reservation was written.
             stamp = market.observed_at_ms
             problem = settlement_evidence_error(market)
+            if not problem and market.lifecycle == FINALIZED:
+                problem = _settlement_unit_error(market)
             # A contradictory open report supersedes older reservations across owners.
             # Preserve its original status on the position for later review.
             gate = UNKNOWN if problem and market.lifecycle == OPEN else market.lifecycle
@@ -718,7 +724,7 @@ class PredictionPaperLedger:
                 "observed_ms": stamp,
             }
             if problem:
-                # Do not treat an inconsistent clock as a repeat of a valid payout.
+                # An inconsistent clock or unit must not look like a repeat of a valid payout.
                 evidence.update(problem=problem, settled_ts_ms=market.settled_ts_ms)
             previous = p.get("evidence")
             if stamp < p["observed_ms"] or previous == evidence:
