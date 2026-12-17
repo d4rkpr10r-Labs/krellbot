@@ -1,3 +1,4 @@
+import { EXTRA_VENUES, publicVenue } from "./marketAvailability";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type JSX } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { formatMarket, formatVenueName } from "../../components/format/marketName";
@@ -1522,6 +1523,18 @@ function formatRevisionOptionLabel(row: PaperArmDraftSummary): string {
   return `${shortId}${pairSuffix}`;
 }
 
+type InitialDrafts = {
+  request: Promise<PaperArmDraftSummary[]>;
+  status: PaperStatus;
+  rows?: PaperArmDraftSummary[];
+};
+
+function firstChoice(rows: PaperArmDraftSummary[], preferred: string | null) {
+  const draft = rows.find(row => row.revision_id === preferred) ?? rows[0];
+  const venue = draft?.markets?.[0]?.venue;
+  return { revisionId: draft?.revision_id ?? "", venue: venue && (ARM_VENUES.includes(venue) || publicVenue(venue)) ? venue : undefined };
+}
+
 /**
  * The paper arm form: pick an existing owned, runnable revision, enter a
  * paper balance and arm it through the authenticated ``paper.arm``
@@ -1530,6 +1543,7 @@ function formatRevisionOptionLabel(row: PaperArmDraftSummary): string {
  */
 function ArmForm({
   client,
+  initialDrafts,
   onOpenStrategies,
   onArmConfirmed,
   onPendingChange,
@@ -1539,6 +1553,7 @@ function ArmForm({
   onReplaceNotStarted,
 }: {
   client: PaperClient;
+  initialDrafts?: InitialDrafts;
   onOpenStrategies?: () => void;
   /**
    * Fired exactly once per backend-confirmed arm (never on a refusal or an
@@ -1567,11 +1582,12 @@ function ArmForm({
     typeof client.arm === "function" &&
     typeof client.listOwnedDrafts === "function";
 
-  const [drafts, setDrafts] = useState<PaperArmDraftSummary[] | null>(null);
+  const initial = useRef(initialDrafts && { ...initialDrafts, preferredRevisionId });
+  const [drafts, setDrafts] = useState<PaperArmDraftSummary[] | null>(() => initialDrafts?.rows ?? null);
   const [draftRetry, setDraftRetry] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [revisionId, setRevisionId] = useState("");
-  const [venue, setVenue] = useState(ARM_VENUES[0]);
+  const [revisionId, setRevisionId] = useState(() => firstChoice(initialDrafts?.rows ?? [], preferredRevisionId).revisionId);
+  const [venue, setVenue] = useState(() => firstChoice(initialDrafts?.rows ?? [], preferredRevisionId).venue ?? ARM_VENUES[0]);
   const [balance, setBalance] = useState(initialArmBalance);
   const [pending, setPending] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -1598,8 +1614,11 @@ function ArmForm({
     if (list === undefined) {
       return;
     }
-    list
-      .call(client)
+    if (initial.current?.preferredRevisionId !== preferredRevisionId || draftRetry) {
+      initial.current = undefined;
+    }
+    if (initial.current?.rows) return;
+    (initial.current?.request ?? list.call(client))
       .then((rows) => {
         if (cancelled) {
           return;
@@ -1609,11 +1628,8 @@ function ArmForm({
         const armable = rows.filter((row) => row.runnable === true);
         setDrafts(armable);
         setLoadError(null);
-        const initialDraft = armable.find((row) => row.revision_id === preferredRevisionId) ?? armable[0];
-        const firstVenue = initialDraft?.markets?.[0]?.venue;
-        if (firstVenue && ARM_VENUES.includes(firstVenue)) {
-          setVenue(firstVenue);
-        }
+        const first = firstChoice(armable, preferredRevisionId);
+        if (first.venue) setVenue(first.venue);
         setRevisionId((current) => {
           if (
             preferredRevisionId &&
@@ -1881,7 +1897,7 @@ function ArmForm({
                 const nextRevision = event.target.value;
                 setRevisionId(nextRevision);
                 const firstMarket = drafts.find((row) => row.revision_id === nextRevision)?.markets?.[0];
-                if (firstMarket && ARM_VENUES.includes(firstMarket.venue)) {
+                if (firstMarket && (ARM_VENUES.includes(firstMarket.venue) || publicVenue(firstMarket.venue))) {
                   setVenue(firstMarket.venue);
                 }
               }}
@@ -1916,7 +1932,7 @@ function ArmForm({
                 }}
                 disabled={pending}
               >
-                {ARM_VENUES.map((name) => {
+                {[...ARM_VENUES, ...EXTRA_VENUES.filter(v => selectedDraft?.markets?.some(m => m.venue === v))].map((name) => {
                   const market = selectedDraft?.markets?.find((entry) => entry.venue === name);
                   return (
                     <option key={name} value={name} disabled={selectedDraft?.markets !== undefined && !market?.pair}>
@@ -2022,7 +2038,17 @@ function ArmForm({
   );
 }
 
-export function StatusPanel({
+export function StatusPanel(props: StatusPanelProps): JSX.Element {
+  // Client replacement starts a new session. Drop the old status, selection
+  // and outstanding reads together, even when a refresh accompanies the switch.
+  const [session, setSession] = useState({ client: props.client, visit: 0 });
+  if (session.client !== props.client) {
+    setSession({ client: props.client, visit: session.visit + 1 });
+  }
+  return <ClientStatusPanel key={session.visit} {...props} />;
+}
+
+function ClientStatusPanel({
   client,
   openRehearsal = false,
   onOpenStrategies,
@@ -2039,6 +2065,7 @@ export function StatusPanel({
   armCapitalReader,
 }: StatusPanelProps): JSX.Element {
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE);
+  const [initialDrafts, setInitialDrafts] = useState<InitialDrafts>();
   // A direct handoff only affects this visit. The saved disclosure choice
   // for ordinary Advanced visits stays intact, even when it was closed.
   const [rehearsalFirst] = useState(openRehearsal);
@@ -2120,6 +2147,21 @@ export function StatusPanel({
       .then((next) => {
         if (epoch !== epochRef.current) {
           return;
+        }
+        // Start the initial revision read as soon as status confirms no run.
+        // A ready list can join the same paint. A slower one stays visible as
+        // pending and the form adopts that request instead of issuing another.
+        if (state.status === null && next.armed === false && client.arm && client.listOwnedDrafts) {
+          const list = client.listOwnedDrafts;
+          const request = Promise.resolve().then(() => list.call(client));
+          const first = { status: next, request };
+          setInitialDrafts(first);
+          void request.then((rows) => {
+            if (epoch === epochRef.current) {
+              const ready = rows.filter(row => row.runnable === true);
+              setInitialDrafts(prior => prior === first ? { ...first, rows: ready } : prior);
+            }
+          }).catch(() => { /* The form reports a failed listing and offers retry. */ });
         }
         dispatch({ type: "status", status: next });
       })
@@ -3184,6 +3226,7 @@ export function StatusPanel({
             </p>
             <ArmForm
               client={client}
+              initialDrafts={initialDrafts?.status === state.status ? initialDrafts : undefined}
               onOpenStrategies={onOpenStrategies}
               onArmConfirmed={handleArmConfirmed}
               onPendingChange={handleArmPending}

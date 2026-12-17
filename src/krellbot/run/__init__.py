@@ -90,7 +90,7 @@ from krellbot.run.reconcile import (
     stop_fill_history,
 )
 from krellbot.storage import live_marker
-from krellbot.storage.database import OperationalStore, StoreError, StoreFull
+from krellbot.storage.database import OperationalStore, StoreError, StoreFull, tick_store_scope
 from krellbot.storage.outbox import (
     ModeError,
     Outbox,
@@ -259,7 +259,10 @@ def arm_pack(
             print(f"{err['field']}: {err['message']}", flush=True)
         return 2
 
-    if venue not in kb_secrets.VENUES:
+    from krellbot.pack.venue_registry import paper_venues
+
+    admitted = paper_venues(pack_data.get("venue_registry_version", 1)) if mode == "paper" else kb_secrets.VENUES
+    if venue not in admitted:
         print(f"unknown venue: {venue}", flush=True)
         return 2
     if mode not in {"paper", "live"}:
@@ -673,6 +676,7 @@ def _audit_paper_fault_fills(*, home: Path, venue_obj: Any) -> None:
 # ---- tick ----------------------------------------------------------------
 
 
+@tick_store_scope()
 def tick(
     *,
     venue: str,
@@ -1478,6 +1482,13 @@ def tick(
                                     if dedup_fill is not None:
                                         owned = Decimal(str(dedup_fill.qty))
                                         entry_qty = Decimal(str(dedup_fill.qty))
+                                if entry_qty and venue == "hollaex" and armed.mode == "paper":
+                                    # Keep the fee and any dust outside the sellable lot.
+                                    entry_qty = owned = (
+                                        dedup_fill.managed_qty
+                                        if entry_state == "already_sent"
+                                        else rules.spendable(entry_qty)
+                                    )
                             except live_gate.EntryFrozen:
                                 if order is not None:
                                     order.reason = "frozen"
@@ -4414,6 +4425,8 @@ def _recorded_entry_stop(home: Path, identity: OwnershipIdentity) -> Decimal | N
 
 def _fee_bps_for_venue(venue: str) -> int:
     """Taker fee in bps per venue. Matches PaperVenue constants."""
+    if venue == "hyperliquid":
+        return 7
     if venue == "kraken":
         return 40
     if venue == "coinbase":
@@ -4461,9 +4474,13 @@ def _fundable_entry_qty(
     Uses the same buy slippage and fee quantization as ``PaperVenue`` so a
     full-cap order does not request more quote cash than the venue will debit.
     """
+    from krellbot.data.expanded_spot import Rules
+
     if budget <= 0 or close_price <= 0:
         return Decimal(0)
     slip = Decimal(SLIPPAGE_BPS) / Decimal(10_000)
+    if isinstance(rules, Rules):
+        return rules.fundable(budget, close_price, slip)
     buy_price = (close_price * (Decimal(1) + slip)).quantize(
         Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
     )
@@ -4531,6 +4548,9 @@ def _emit_telemetry(
     """
     from krellbot import telemetry as kb_telemetry
 
+    if venue == "hollaex":
+        # The fixed integer-bps payload cannot represent hosted, fractional base fees.
+        return
     transport = kb_telemetry.resolve_transport(home, transport)
     if transport is None:
         return

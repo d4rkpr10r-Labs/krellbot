@@ -83,6 +83,7 @@ from krellbot.data.instruments import (
 )
 from krellbot.execution import reservations
 from krellbot.pack import lint as kb_pack_lint
+from krellbot.pack.venue_registry import PUBLIC_MARKETS, paper_venues
 
 SCHEMA_VERSION = "1"
 
@@ -518,8 +519,8 @@ def _pnl_and_mark_series(
         fee = fill["fee"] if fill.get("fee") is not None else _paper_fee(notional, fee_bps, price_decimals)
         # Same order of operations as the venue's balance update.
         if fill["side"] == "buy":
-            cash = cash - notional - fee
-            qty += fill["qty"]
+            cash = cash - notional - (0 if venue == "hollaex" else fee)
+            qty += fill["qty"] - (fee if venue == "hollaex" else 0)
         else:
             cash = cash + notional - fee
             qty -= fill["qty"]
@@ -664,13 +665,19 @@ def project_paper_assumptions(home: Path, *, venue: str, pair: str | None = None
     """
     from krellbot.application.research import FEE_MODEL
 
-    known = venue in _PAPER_TAKER_BPS
+    known = venue in _PAPER_TAKER_BPS or venue in PUBLIC_MARKETS
+    rate = _PAPER_TAKER_BPS.get(venue)
+    if venue == "hyperliquid":
+        rate = 7
+    if venue == "hollaex":
+        rules, _ = _pair_rules(Path(home), venue, pair or PUBLIC_MARKETS[venue])
+        rate = float(rules.fee_rate * 10000) if rules else None
     body: dict = {
         "schema_version": SCHEMA_VERSION,
         "venue": venue,
         "pair": pair or None,
         "fee_model": FEE_MODEL if known else None,
-        "fee_bps": _PAPER_TAKER_BPS[venue] if known else None,
+        "fee_bps": rate,
         "slippage_bps": _PAPER_SLIPPAGE_BPS if known else None,
         "timeframe": None,
         "stop": None,
@@ -1275,7 +1282,14 @@ def _append_paper_command_receipt(
 
 def _names_a_market(venue: object) -> bool:
     """True when a command's venue is one Krellbot knows, as a plain name: only then does it leave a receipt."""
-    return isinstance(venue, str) and venue in kb_secrets.VENUES and _PAPER_WALLET_VENUE.fullmatch(venue) is not None
+    # A known runtime venue still needs a plain wallet name and an
+    # independently qualified market. Public additions use no credentials.
+    return (
+        isinstance(venue, str)
+        and (venue in kb_secrets.VENUES or venue in PUBLIC_MARKETS)
+        and _PAPER_WALLET_VENUE.fullmatch(venue) is not None
+        and venue in paper_venues(2)
+    )
 
 
 def _percent_text(pct: Decimal | None) -> str | None:
@@ -1366,6 +1380,16 @@ def _paper_rules_provider(home: Path, venue: str, *, clock: Callable[[], float])
     snapshot = InstrumentRulesSnapshot(home, clock=clock)
 
     def provider(pair: str):
+        if venue in PUBLIC_MARKETS:
+            from krellbot.data.expanded_spot import load
+            from krellbot.data.instruments import METADATA_UNAVAILABLE
+
+            try:
+                return load(home, venue, pair)
+            except ValueError as exc:
+                raise InstrumentMetadataError(
+                    METADATA_UNAVAILABLE, venue, pair, "Refresh public paper market terms."
+                ) from exc
         try:
             return pairrules_from_instrument(snapshot.read_pair(venue, pair, offline=True))
         except InstrumentMetadataError as exc:
@@ -1477,8 +1501,8 @@ def _account_equity_points(
         )
         held = qty_by_pair.get(pair, Decimal(0))
         if fill["side"] == "buy":
-            cash = cash - notional - fee
-            held += fill["qty"]
+            cash = cash - notional - (0 if venue == "hollaex" else fee)
+            held += fill["qty"] - (fee if venue == "hollaex" else 0)
         else:
             cash = cash + notional - fee
             held -= fill["qty"]
@@ -2161,7 +2185,7 @@ def project_asset_exposure(home: Path, *, venue: str | None = None) -> dict | No
     venues: list[str] = []
     for armed in config.armed:
         # Only a known venue names a paper wallet file under <home>/run.
-        if armed.mode == "paper" and armed.venue in kb_secrets.VENUES and armed.venue not in venues:
+        if armed.mode == "paper" and _names_a_market(armed.venue) and armed.venue not in venues:
             venues.append(armed.venue)
     if venue is not None:
         if venue not in venues:
@@ -2477,6 +2501,7 @@ def project_paper_run_fills(home: Path, *, venue: str, pair: str, limit: int) ->
                 "qty": _exact(qty),
                 "price": _exact(price),
                 "fee": _exact(fee),
+                **({"fee_asset": item.get("fee_asset")} if venue in PUBLIC_MARKETS else {}),
                 "trigger": _exact(_fill_decimal(item.get("stop_price"))) if stop else None,
                 "ts_ms": ts_ms,
             }
@@ -2545,6 +2570,8 @@ class _PnlFill:
     fee: Decimal | None
     fee_source: str
     fee_asset: str
+    dust: Decimal = Decimal(0)
+    base_fee: Decimal | None = None
 
 
 def pnl_fill_fee(
@@ -2633,7 +2660,18 @@ def _pnl_fills(home: Path, venue: str, state: dict) -> tuple[list[_PnlFill], int
             source = "derived_unrounded"
         base, quote = base_quote(pair)
         fee_asset = pnl_fill_fee_asset(item, quote=quote)
-        if fee_asset != quote:
+        dust, base_fee = Decimal(0), None
+        if venue == "hollaex" and side == "buy" and fee_asset == base and fee is not None:
+            # Chart and ledger report quote value. Keep native units for exports.
+            managed = _fill_decimal(item.get("managed_qty"))
+            if fee < 0 or managed is None or not 0 < managed <= qty - fee:
+                skipped += 1
+                continue
+            qty -= fee
+            base_fee = fee
+            fee *= price
+            dust = qty - managed
+        elif fee_asset != quote:
             # Every figure here is in the pair's quote: a fee taken in another asset can't be counted in it.
             fee, source = None, "unknown"
         fill_id, coid, order_coid = item.get("id"), item.get("coid"), item.get("order_coid")
@@ -2654,6 +2692,8 @@ def _pnl_fills(home: Path, venue: str, state: dict) -> tuple[list[_PnlFill], int
                 fee=fee,
                 fee_source=source,
                 fee_asset=fee_asset,
+                dust=dust,
+                base_fee=base_fee,
             )
         )
     return fills, skipped
@@ -2751,6 +2791,7 @@ class _PnlRun:
         self.book = _PnlBook()
         # Its own stop fills that its journal has not recorded yet.
         self.unrecorded_stop_qty = Decimal(0)
+        self.unmanaged_dust = Decimal(0)
         # Wallet positions of the fills it took, so a later fill nobody links can be told apart.
         self.fill_indexes: set[int] = set()
         # Why its figures may leave a sale out (``partial``); filled in by the projector.
@@ -2768,6 +2809,7 @@ class _PnlRun:
 
     def take(self, fill: _PnlFill) -> None:
         self.book.apply(fill)
+        self.unmanaged_dust += fill.dust
         self.fill_indexes.add(fill.index)
         if fill.side == "sell" and fill.order_coid in self.order_coids and fill.fill_id not in self.accounted:
             self.unrecorded_stop_qty += fill.qty
@@ -2781,17 +2823,19 @@ class _PnlRun:
         when the wallet, and so its fills, cannot be read.
         """
         journal = max(self.ownership.attributable_qty - self.unrecorded_stop_qty, Decimal(0))
+        managed = self.book.qty - self.unmanaged_dust
         if self.ownership.ambiguous:
             status = "ambiguous"
         elif not wallet_readable:
             status = "unchecked"
         else:
-            status = "matches" if journal == self.book.qty else "mismatch"
+            status = "matches" if journal == managed else "mismatch"
         return {
             "status": status,
             "journal_qty": _pnl_text(journal),
-            "fills_qty": _pnl_text(self.book.qty),
-            "difference": _pnl_text(self.book.qty - journal),
+            "fills_qty": _pnl_text(managed),
+            "difference": _pnl_text(managed - journal),
+            **({"wallet_dust": _pnl_text(self.unmanaged_dust)} if self.unmanaged_dust else {}),
         }
 
 
@@ -3533,7 +3577,9 @@ def _export_venue_rows(
             item = raw[fill.index] if isinstance(raw, list) else None
             fee_asset, fee_asset_source = _export_fee_asset(fill, item)
             fee, fee_source = fill.fee, fill.fee_source
-            if fee_asset != fill.quote:
+            if fill.base_fee is not None:
+                fee = fill.base_fee
+            elif fee_asset != fill.quote:
                 # As the ledger (M30.2): its figures are in the quote, so a fee taken in another asset is unknown.
                 fee, fee_source = None, "unknown"
             source = _EXPORT_FEE_SOURCES.get(fee_source, "")
@@ -3548,7 +3594,7 @@ def _export_venue_rows(
                 quote_asset=fill.quote,
                 side=fill.side,
                 kind="stop" if fill.stop else "market",
-                qty=_export_number(fill.qty),
+                qty=_export_number(fill.qty + (fill.base_fee or Decimal(0))),
                 price=_export_number(fill.price),
                 fee=_export_number(fee),
                 fee_source=source,
@@ -3614,7 +3660,7 @@ def project_paper_fills_export(home: Path) -> dict:
     notices: list[list[str]] = []
     keyed: list[tuple[tuple[int, str, str, int], list[str]]] = []
     skipped = 0
-    for venue in sorted(kb_secrets.VENUES):
+    for venue in sorted(paper_venues(2)):
         if not _names_a_market(venue) or not (home / "run" / f"paper-{venue}.json").is_file():
             continue
         seed_row, venue_notices, venue_rows, venue_skipped = _export_venue_rows(home, venue, config, records)
@@ -4000,7 +4046,7 @@ class PaperService:
                 rev_before,
             )
 
-        if venue not in kb_secrets.VENUES:
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -4239,7 +4285,7 @@ class PaperService:
     def disarm(self, *, venue: str, pair: str, correlation_id: str = "") -> CommandResultV1:
         rev_before = _revision(self._home)
 
-        if venue not in kb_secrets.VENUES:
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -4362,7 +4408,7 @@ class PaperService:
         rev_before = _revision(self._home)
         command = COMMAND_PAUSE_ENTRIES if paused else COMMAND_RESUME_ENTRIES
 
-        if venue not in kb_secrets.VENUES:
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -4489,7 +4535,7 @@ class PaperService:
         """
         rev_before = _revision(self._home)
 
-        if venue not in kb_secrets.VENUES:
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -4763,7 +4809,7 @@ class PaperService:
 
         rev = _revision(self._home)
 
-        if venue not in kb_secrets.VENUES:
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -4877,6 +4923,16 @@ def build_paper_rules_provider(home, venue: str):
     snap = InstrumentRulesSnapshot(home=home)
 
     def provider(pair: str):
+        if venue in PUBLIC_MARKETS:
+            from krellbot.data.expanded_spot import load
+            from krellbot.data.instruments import METADATA_UNAVAILABLE
+
+            try:
+                return load(home, venue, pair)
+            except ValueError as exc:
+                raise InstrumentMetadataError(
+                    METADATA_UNAVAILABLE, venue, pair, "Refresh public paper market terms."
+                ) from exc
         try:
             record = snap.read_pair(venue, pair, offline=True)
         except InstrumentMetadataError as exc:
@@ -5116,6 +5172,14 @@ def _wallet_entry_debit(venue: str, qty: Decimal, fill_close: Decimal, rules, ca
     """
     from krellbot.venues.paper import SLIPPAGE_BPS, _fee_bps_for
 
+    if venue in PUBLIC_MARKETS:
+        price = rules.price(fill_close * (1 + Decimal(SLIPPAGE_BPS) / 10000))
+        try:
+            rules.check(qty, price)
+        except ValueError:
+            return Decimal(0)
+        cost = price * qty * (1 if venue == "hollaex" else 1 + rules.fee_rate)
+        return cost if 0 < cost <= cash else Decimal(0)
     step = Decimal(1).scaleb(-rules.price_decimals)
     buy_price = (fill_close * (Decimal(1) + Decimal(SLIPPAGE_BPS) / Decimal(10_000))).quantize(
         step, rounding=ROUND_DOWN
