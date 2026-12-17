@@ -110,7 +110,7 @@ Ask Krell to list public prediction markets, look up an exact market ID, or show
 
 The application reads public market data. It does not need an account, private key or funded wallet. Fees are estimates. Unknown schedules prevent entries. Depth observations support a local immediate-or-cancel model without queue position, hidden liquidity or an execution guarantee. Supported Polymarket settlement requires a resolved binary condition and a single identified winning token. An unsupported or ambiguous resolution remains visible for reconciliation.
 
-The workstation polls public REST endpoints. It supports ordinary binary markets, and its paper matcher simulates immediate-or-cancel orders. Scalar payouts, combination markets, streaming, resting orders and funded exchange execution are outside this workflow. Historical trade prices and candles cannot reconstruct historical executable depth.
+The workstation polls public REST endpoints. It supports ordinary binary markets, and its paper matcher simulates immediate-or-cancel orders. Scalar payouts, combination markets, resting orders and funded exchange execution are outside this workflow. Historical trade prices and candles cannot reconstruct historical executable depth.
 
 The versioned [Kalshi fee model](../src/krellbot/predictions/fees.py) and [Polymarket taker model](../src/krellbot/predictions/polymarket_fees.py) document the pricing inputs. The [prediction roadmap](milestones/M43.md) tracks the broader provider-account, export and owner-validation work.
 
@@ -286,3 +286,73 @@ to reproduce the default immediate-or-cancel simulation.
 Start `python -m krellbot.application.observation_scheduler --kalshi-reads 10 --polymarket-reads 10` in the intended workstation home. Use `--once` for one pass or press Ctrl+C to stop the foreground worker. No automatic installation occurs. Running the worker checks existing armed paper runs, including simulated entries if permitted. Freeze new entries to keep observing without new purchases. It also checks paused or stopped positions awaiting settlement. Offline mode makes no public reads.
 
 Each pass tries two eligible runs and one due watch per provider, then waits one second. Limits apply independently to each provider’s public requests in a rolling second. Failures spend a slot. Repeated checks within a minute reuse the same trading key. The output lists checked runs, captures, gaps and due work still waiting. A zero count does not certify a current book. Manual reads and other processes can also consume provider capacity.
+
+### Check observation age and provider delays
+
+The worker’s `age` section counts watched markets, unknown books and the shortfall against the under-30-second target. Missing observations count toward the shortfall. A null p95 means that coverage is incomplete or the watchlist is empty. Age uses the older timestamp of the market and the book. After a rate limit, the worker waits for at least the provider’s retry delay. Repeated failures double the delay from one to 64 seconds. The pause survives restart. The next pass can still serve the other provider. A failed later book cannot justify a fill.
+
+### Watch-only capture sessions
+
+1. Save contracts with **Watch**. To record spot too, add Coinbase or Kraken pairs in **Record watched pairs**.
+2. Open **Markets → Local book age · Continuous capture**. Choose a transport. REST is the default. **Compare** probes both sources and stores the REST book. **Auto** follows the measured choice below. Streaming follows the workstation’s existing optional Kalshi authentication settings.
+3. Choose whether to include watched spot pairs. Select **Start continuous capture**. Each pass checks at most one due watch per venue. Zero observations can mean no watches are due. Refresh the local readings to check age, fallback counts and missing data. Existing watch activity alerts still apply.
+4. Select **Stop capture** to change settings or finish. Closing the panel, leaving Markets or hiding the tab also stops new requests. Returning never restarts a session. Other tabs must wait until the active pass finishes and the session ends. If a stop request was lost, wait 30 idle seconds before trying again.
+
+The watch session only collects observations. It cannot start or advance a paper run. The separate foreground command above can perform paper checks.
+
+#### Session API
+
+An authenticated POST to `/api/v1/observation-session` with `{"action":"start","mode":"rest","spot":false}` returns a temporary ticket. Choose `rest`, `stream`, `auto` or `compare`. Include spot only when you want to read watched Coinbase and Kraken pairs as well as saved Kalshi and Polymarket contracts. Each subsequent POST with `action` set to `step` and the same `ticket` runs a single bounded pass. Use `stop` to revoke it. The workstation session and CSRF checks apply to every call. Keep the ticket private.
+
+An outstanding read can finish. Closing the tab stops further requests. A lost ticket expires after 30 idle seconds. The session does not advance paper accounts or install a service. The command-line worker has separate permissions to check paper accounts.
+
+### Read local book age
+
+Open **Markets → Local book age** and refresh after the observation worker
+runs. The last 2,048 public book requests are grouped by provider, market
+and native identity. Timestamps show the last request. Transport p95 stays
+unknown when delivery is missing. This measures age at delivery, excluding
+time until the next poll. Local receipt age omits upstream latency. Closed
+contracts and failures before book lookup are outside this report.
+
+REST remains the default. With `--book-mode compare` each due book also
+probes streaming under the configured budgets and archives only the REST
+result. A spot probe adds one subscription per budgeted watch. Missing readings count as unknown.
+Use `--book-mode auto` to follow the displayed choice. Stream qualification
+requires 30 fresh paired readings within one day and lower streaming p95.
+The paired p95 columns use only the qualifying sample. A fallback resets
+eligibility. [ADR 0410](adr/0410-local-observation-age.md) documents the scope.
+
+### Stream and REST book evidence
+
+The capture adapter accepts full Kalshi order book snapshots, paired Polymarket token book events, Coinbase snapshots and Kraken v2 books. It falls back once to the existing REST read for disconnects, stale data, wrong instruments, unreadable messages and incremental updates. A failed REST read stays a failure. No old book fills a gap. Counters distinguish completed stream reads, REST attempts and fallbacks.
+
+Streams without a native book clock use local receipt time. Polymarket uses the older of its two native book times. These observations do not authorize any change to paper positions. An unknown, incomplete or tied transport comparison leaves REST selected.
+
+### Public book subscriptions
+
+The foreground observation worker accepts `--book-mode stream` for explicit, bounded full-book subscriptions. The usual spot and event budgets still apply. Each due watch gets its own subscription and closes after a complete snapshot. No delta is reused across checks. The worker reports cumulative successful stream reads, REST attempts and fallbacks under `transport`. Market identity, fees and contract metadata still come from the usual public reads. The offline setting suppresses all public subscriptions.
+
+A refusal, disconnect or invalid message falls back to REST within the remaining provider budget. If the budget is exhausted the sample stays missing. Kalshi may require authentication for the websocket handshake. This public mode sends no credentials and falls back on refusal. An observed receipt time cannot establish upstream network delay. Existing paper checks use the ordinary providers independently.
+
+An event subscription spends a public request slot before connection. A fallback read needs another available request. A spot budget counts due watches per venue, so a single watch can attempt one subscription and one REST request. It never retries a second time in the same pass.
+
+#### Optional Kalshi stream authentication
+
+The observation worker can use a separately provisioned market-data-only identity when the provider requires handshake authentication. Leave `KRELLBOT_KALSHI_BOOK_AUTH` unset for keyless operation. To opt in for streaming, the worker process must have the value `keyring` and access to the dedicated OS keyring service `krellbot:kalshi-book-read` with entries `id` (UUID) and `pem` (the RSA private key). Keep secret material out of pack files, shell arguments and environment values. Restrict the identity at the provider before enabling it. The application cannot infer or change account permissions.
+
+The subscription uses the fixed Kalshi market data socket only. Authentication is never sent to another venue, REST, an order endpoint or a proxy. A failed attempt uses the public fallback when budget remains. Disable the opt-in to return to keyless subscriptions. The ordinary public REST mode has no keyring requirement.
+
+### Alerts for watched markets
+
+Save the contract, then select **Watchlist unusual activity** for the desired chat destination in Operations. The foreground observation worker compares the latest two consecutive public YES midpoints. An absolute change of at least ten percentage points can raise an alert. A longer move in Discovery need not qualify. A manual scan of an unsaved market, an offline example, missing depth, a gap or changed terms cannot establish the comparison. After saving a watch again, collect two fresh books.
+
+The worker uses the existing opt-in notification settings. Each destination receives the occurrence at most once after successful delivery. Delivery attempts use the existing retry schedule. A busy sender leaves the alert available for the next pass. The local alert is visible for 24 hours. No additional market request or simulated order is needed.
+
+Polymarket recordings keep separate copies of the contract and order-book identifiers even before saving a file. A change to either outcome token invalidates the comparison on the same capture path used for REST, streaming and fallback. The serialized evidence stays unchanged.
+
+### Read foreground worker health
+
+Open **Operations → Paper run health** while the optional observation command is running. The hourly scheduler has its own capacity, last checks and estimates. A separate line identifies the last single pass or continuous worker pass, its configured read budgets and any offline or failed result. A completed pass counts runs checked, captures, gaps and due work still waiting. The watched book age and under-30-second shortfall describe the evidence at that pass. Incomplete coverage leaves p95 unknown. If every watched book has an observation, the report checks the nearest-rank p95 against the number outside the target.
+
+This report cannot establish whether the process is still running. It becomes stale after 30 seconds. Missing or invalid reports, including a time ahead of the workstation clock, show unknown. Opening Operations neither launches the worker nor refreshes its report.

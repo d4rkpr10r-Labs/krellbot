@@ -170,6 +170,10 @@ This is what the engine does today.
   exit signals and manual close remain available.
 - **Close position** (`positions.close`, the pair typed back) runs the
   tick's exit now, under the venue's tick lock, without waiting for a bar.
+  If the run changes while the command is checking the position, the
+  workstation reports `paper_run_changed`. Inspect the current position and
+  confirm the close again. A pause or entry freeze still permits closing
+  the same paper run.
   It cancels the pair's stop, sells exactly the quantity the strategy owns
   (never other holdings of the same coin) and journals what the paper venue
   executed (reason `close`). It then holds new entries with
@@ -219,6 +223,11 @@ Compare the [backtest fill rules](backtest.md#fill-rules) before comparing
 the two sets of fills.
 
 ## State file
+
+Explicit paper closes and local paper reconciliation release their temporary
+SQLite connections before another command can acquire the venue lock.
+Other active readers or writers can keep the log open. Leave the log and
+shared-memory files in place.
 
 The paper venue's state lives at
 `$KRELLBOT_HOME/run/paper-<venue>.json` and is written via
@@ -358,6 +367,12 @@ When switching markets, the position chart starts the new read as soon as it dis
 A pause or stop accepted before the next paper purchase commits holds that purchase. Look for a skipped installment marked paused. Its budget remains unspent. The existing protective sale can still run. This applies to both locally armed and signed alert strategies.
 
 Hyperliquid and HollaEx paper positions support the same choice between keeping managed exits and closing with a typed pair. Close uses the public candle source of the selected venue and the strategy's managed quantity. Residual base dust remains in the local wallet.
+
+### A paper close rechecks loss
+
+A typed **Close now** attempts the paper loss check after settlement. If another writer holds the entry lock or a required freeze cannot be confirmed, the receipt says **Paper loss check pending**. The sale stands. Check the freeze before resuming buys. Entry admission refuses a busy lock and checks the loss again when it acquires the lock. Exit fees can trigger the freeze even if there will be no more scheduled checks. When a managed sale leaves base dust, the last closed bar observed by the command can value that balance. A missing or expired observation still leaves its value unavailable. The freeze never prevents a protective sale.
+
+A resting stop can execute during the first wallet check. When that leaves nothing for the operator to sell, the stop still counts toward the loss limit.
 
 ### Public wallets in the risk dashboard
 

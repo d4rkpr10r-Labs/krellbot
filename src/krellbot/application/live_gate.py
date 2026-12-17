@@ -498,21 +498,22 @@ def _paper_loss_hold(home: Path) -> bool:
     return True
 
 
-def check_paper_loss(home: Path, *, update: dict | None = None) -> None:
-    """Run after a paper observation or settlement, even if nobody tries to enter."""
+def check_paper_loss(home: Path, *, update: dict | None = None) -> bool:
+    """Return False if the paper evaluation or necessary freeze is still pending."""
     from krellbot.application import global_loss
 
     if update is None and not global_loss.enabled(home):
-        return
+        return True
     with _entry_lock(home) as acquired:
         if not acquired:
             if update is not None:
                 raise EntryFrozen("freeze_lock_busy")
-            return
+            return False
         if update is not None:
             global_loss.save(home, update)
-        if not freeze_state(home).engaged:
-            _paper_loss_hold(home)
+        if freeze_state(home).engaged or not _paper_loss_hold(home):
+            return True
+        return freeze_state(home).engaged
 
 
 def _advance(home: Path, *, engaged: bool) -> None:

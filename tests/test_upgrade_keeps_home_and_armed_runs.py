@@ -29,9 +29,11 @@ from __future__ import annotations
 import gc
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import zipfile
+from contextlib import closing
 from dataclasses import replace
 from decimal import Decimal
 from pathlib import Path
@@ -183,12 +185,12 @@ def _commit_lost_live_entry(home: Path) -> None:
     """A live entry whose reply was lost: unresolved, so it is reconciled and never resent."""
     body = json.dumps({"kind": "entry", "qty": "5", "stop": "6", "pair": LIVE_PAIR}, sort_keys=True)
     store = OperationalStore(home / "ops.sqlite")
-    store.connect()
 
     def reply_lost(_coid: str, _body: str) -> None:
         raise OSError("connection reset before the reply")
 
-    with pytest.raises(OSError):
+    # Finish the fixture's writer before prediction status can open its read-only snapshot.
+    with closing(store.connect()), pytest.raises(OSError):
         Outbox(store).dispatch(LOST_COID, body, reply_lost, mode="live", venue=VENUE)
 
 
@@ -244,6 +246,36 @@ def _settled(home: Path) -> dict[str, bytes]:
     gc.collect()
     assert not [p.name for p in home.rglob("*-wal")], "a store is still open"
     return _tree(home)
+
+
+def test_upgrade_home_can_be_collected_during_prediction_status(tmp_path, monkeypatch):
+    """The lost-reply fixture must release its writer before a read-only snapshot starts."""
+    enabled = gc.isenabled()
+    gc.disable()
+    try:
+        _commit_lost_live_entry(tmp_path)
+        _arm_prediction(tmp_path)
+        connect = sqlite3.connect
+        collected = []
+
+        def collect_during_select(statement):
+            if statement.startswith("SELECT payload") and not collected:
+                collected.append(gc.collect())
+
+        def reader(*args, **kwargs):
+            connection = connect(*args, **kwargs)
+            connection.set_trace_callback(collect_during_select)
+            return connection
+
+        monkeypatch.setattr(sqlite3, "connect", reader)
+        assert _runs(tmp_path) == [(RUN_ID, "BINARY")]
+        assert collected
+        before = _settled(tmp_path)
+        assert [o.coid for o in read_obligations(tmp_path).unresolved] == [LOST_COID]
+        assert _settled(tmp_path) == before
+    finally:
+        if enabled:
+            gc.enable()
 
 
 # ---- the install --------------------------------------------------------------------------

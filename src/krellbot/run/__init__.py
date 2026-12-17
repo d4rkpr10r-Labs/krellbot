@@ -58,9 +58,10 @@ import errno
 import hashlib
 import json
 import os
+import sqlite3
 import time
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import ExitStack, contextmanager, nullcontext
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from pathlib import Path
@@ -102,6 +103,7 @@ from krellbot.storage.outbox import (
     audited_coids,
     dispatched_coids,
 )
+from krellbot.storage.paper_reader import PaperTickReader
 from krellbot.venues.base import OrderOutcome, OrderRef, PairRules, ProtectiveStopRejectedError, VenueRejectedError
 from krellbot.venues.paper import SLIPPAGE_BPS
 
@@ -667,7 +669,7 @@ def _dispatch_place(
     return state, captured[0]
 
 
-def _audit_paper_fault_fills(*, home: Path, venue_obj: Any) -> None:
+def _audit_paper_fault_fills(*, home: Path, venue_obj: Any, paper_reader: PaperTickReader | None = None) -> None:
     """Classify venue fills for paper mode and write late_fill / unknown_ack audits.
 
     A fill whose coid is in the Outbox's dispatched set but matches no
@@ -683,8 +685,9 @@ def _audit_paper_fault_fills(*, home: Path, venue_obj: Any) -> None:
         # tick; the audit is best-effort and the next tick can re-run it.
         return
     store = OperationalStore(home / "ops.sqlite")
-    dispatched = dispatched_coids(store)
-    already = audited_coids(store, kinds=("late_fill", "unknown_ack"))
+    source = paper_reader.for_path(store.path) if paper_reader is not None else store
+    dispatched = dispatched_coids(source)
+    already = audited_coids(source, kinds=("late_fill", "unknown_ack"))
     fills = list(getattr(snap, "recent_fills", []) or [])
     open_coids = {getattr(o, "coid", None) for o in (getattr(snap, "open_orders", []) or [])}
     for fill in fills:
@@ -819,8 +822,12 @@ def tick(
             return 0
 
         # C3: store open BEFORE any venue call.
+        paper_reader = None
         try:
-            OperationalStore(home / "ops.sqlite").connect()
+            if guard.paper_only and not guard.blocked and all(arm.mode == "paper" for arm in armed_for_venue):
+                paper_reader = PaperTickReader(home / "ops.sqlite")
+            else:
+                OperationalStore(home / "ops.sqlite").connect()
         except StoreError as exc:
             print(f"store refused: {exc.code}", flush=True)
             for live_armed in armed_for_venue:
@@ -854,9 +861,10 @@ def tick(
             journal=journal,
             now=now,
             paper_intents_only=guard.blocked,
+            paper_reader=paper_reader,
         )
         snap = venue_obj.snapshot()
-        obligations_view = kb_obligations.read_obligations(home)
+        obligations_view = kb_obligations.read_obligations(home, paper_reader=paper_reader)
         snap_balances = _snapshot_balances(snap)
         snap_orders = _snapshot_orders(snap)
         fills_before = {f.coid for f in (snap.recent_fills or [])}
@@ -1884,7 +1892,14 @@ def tick(
                 raise
 
         if any(a.mode == "paper" for a in armed_for_venue):
-            _audit_paper_fault_fills(home=home, venue_obj=venue_obj)
+            try:
+                _audit_paper_fault_fills(home=home, venue_obj=venue_obj, paper_reader=paper_reader)
+            except (StoreError, sqlite3.Error, OSError) as exc:
+                if paper_reader is None:
+                    raise
+                any_refused = True
+                code = exc.code if isinstance(exc, StoreError) else StoreError.code
+                print(f"store refused: {code}", flush=True)
 
         _emit_telemetry(
             venue=venue,
@@ -1976,15 +1991,19 @@ def reconcile_intents(*, venue: str, venue_obj: Any, home: Path | None = None, c
         return "busy"
     try:
         now = clock() if clock is not None else _now_seconds()
-        _resolve_obligations(
-            home,
-            venue=venue,
-            venue_obj=venue_obj,
-            snap=venue_obj.snapshot(),
-            journal=kb_journal.append,
-            now=now,
-            paper_intents_only=guard.blocked,
-        )
+        from krellbot.venues.paper import PaperVenue
+
+        # Explicit reconciliation has no outer tick to release its temporary writer.
+        with tick_store_scope() if isinstance(venue_obj, PaperVenue) else nullcontext():
+            _resolve_obligations(
+                home,
+                venue=venue,
+                venue_obj=venue_obj,
+                snap=venue_obj.snapshot(),
+                journal=kb_journal.append,
+                now=now,
+                paper_intents_only=guard.blocked,
+            )
         return "done"
     finally:
         lock.release()
@@ -2278,6 +2297,7 @@ _CLOSE_MESSAGES = {
     "bad_input": "The close request is not well formed.",
     "confirmation_required": "Type the pair to confirm the close.",
     "confirmation_mismatch": "The typed pair does not match this run's pair.",
+    "paper_run_changed": "The paper run changed during the close. Check the new run and confirm again.",
     "not_armed": "No strategy is armed on this venue and pair.",
     "restore_fence": (
         "This home was restored, and live runs on this venue send nothing until the kill switch is released. "
@@ -2326,10 +2346,14 @@ class ClosePositionResult:
     requested_qty: Decimal | None = None
     sold_qty: Decimal | None = None
     gate_message: str | None = None
+    loss_check_pending: bool = False
 
     @property
     def message(self) -> str:
-        return _CLOSE_MESSAGES.get(self.code) or self.gate_message or self.code
+        message = _CLOSE_MESSAGES.get(self.code) or self.gate_message or self.code
+        if self.loss_check_pending:
+            return message + " Paper loss check pending. Check the workstation freeze before resuming buys."
+        return message
 
 
 def close_position(
@@ -2405,7 +2429,26 @@ def close_position(
         return ClosePositionResult(code="tick_running", mode=armed.mode)
     try:
         now = clock() if clock is not None else _now_seconds()
-        return _close_locked(home, venue, pair, open_venue=open_venue, now=now)
+        with ExitStack() as cleanup:
+            pending = False
+
+            def check_settlement() -> None:
+                nonlocal pending
+                pending = not live_gate.check_paper_loss(home)
+
+            result = _close_locked(
+                home,
+                venue,
+                pair,
+                open_venue=open_venue,
+                now=now,
+                cleanup=cleanup,
+                confirmed=armed,
+                check_settlement=check_settlement,
+            )
+            if result.mode == "paper" and result.effect == "changed":
+                check_settlement()
+            return dataclasses.replace(result, loss_check_pending=True) if pending else result
     finally:
         lock.release()
 
@@ -2436,6 +2479,16 @@ def _close_gate(
     return None
 
 
+def _paper_close_changed(confirmed: kb_config.ArmedPack, current: kb_config.ArmedPack | None) -> bool:
+    """A close can cross a pause, but cannot transfer to a replacement paper run."""
+    return confirmed.mode == "paper" and (
+        current is None
+        or not _same_run(confirmed, current)
+        or confirmed.pack_sha256 != current.pack_sha256
+        or confirmed.pack_version != current.pack_version
+    )
+
+
 def _close_locked(
     home: Path,
     venue: str,
@@ -2443,13 +2496,20 @@ def _close_locked(
     *,
     open_venue: Callable[[list[kb_config.ArmedPack]], Any] | None,
     now: float,
+    cleanup: ExitStack,
+    confirmed: kb_config.ArmedPack,
+    check_settlement: Callable[[], None],
 ) -> ClosePositionResult:
     """Everything after the tick lock; see ``close_position``."""
     config = kb_config.load_config(home)
     armed = kb_config.find_armed(config, venue, pair)
     if armed is None:
         return ClosePositionResult(code="not_armed")
+    if _paper_close_changed(confirmed, armed):
+        return ClosePositionResult(code="paper_run_changed", mode="paper")
     mode = armed.mode
+    if mode == "paper":
+        cleanup.enter_context(tick_store_scope())
     identity = _ownership_identity(armed, venue)
     view = kb_obligations.read_obligations(home)
     if not view.available:
@@ -2479,12 +2539,42 @@ def _close_locked(
     # A missing or unreadable pack must never block a protective close.
     close_pack = {}
     if mode == "paper":
+        # The candle read can outlive a stop and a same-pair rearm. Even
+        # taking the paper snapshot can execute the current resting stop.
+        if _paper_close_changed(armed, kb_config.find_armed(kb_config.load_config(home), venue, pair)):
+            return ClosePositionResult(code="paper_run_changed", mode=mode)
         try:
             close_pack = armed_pack_dict(home, armed)
         except (OSError, ValueError, TypeError, RecursionError):
             pass
+
+    from krellbot.venues.paper import PaperVenue, paper_close_guard
+
+    class SnapshotRefused(Exception):
+        pass
+
+    @contextmanager
+    def guard_paper_snapshot():
+        # TickLock precedes the arm writer. Release the latter before
+        # recording a triggered stop or entering loss settlement.
+        with kb_config._paper_command_transaction(home) as acquired:
+            if not acquired:
+                raise SnapshotRefused("config_busy")
+            current = kb_config.find_armed(kb_config.load_config(home), venue, pair)
+            if _paper_close_changed(armed, current):
+                raise SnapshotRefused("paper_run_changed")
+            yield
+
+    protection = (
+        paper_close_guard(venue_obj, guard_paper_snapshot)
+        if mode == "paper" and isinstance(venue_obj, PaperVenue)
+        else nullcontext()
+    )
     try:
-        snap = venue_obj.snapshot()
+        with protection:
+            snap = venue_obj.snapshot()
+    except SnapshotRefused as refusal:
+        return ClosePositionResult(code=str(refusal), mode=mode)
     except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
         return ClosePositionResult(code="venue_unavailable", mode=mode)
 
@@ -2516,6 +2606,13 @@ def _close_locked(
     fills, unresolved_sells = _fills_named_as(venue_obj, snap.recent_fills or [], pair)
     debited_rows = _stop_fill_rows(home, identity, fills)
     stop_fill_qty = sum((Decimal(row["qty"]) for row in debited_rows), Decimal(0))
+    if mode == "paper" and stop_fill_qty > 0:
+        # The snapshot itself can fill the resting stop. A subsequent
+        # nothing_to_close result must not hide that change to the wallet.
+        from krellbot.application import global_loss
+
+        global_loss.record_close(home, venue, pair, close_pack, candles[-1])
+        check_settlement()
     journal_qty = max(ownership.attributable_qty - stop_fill_qty, Decimal(0))
     if journal_qty > 0 and unresolved_sells:
         # The venue could not say which pair a sell was on, so it may be this
@@ -2536,8 +2633,8 @@ def _close_locked(
     with kb_config._paper_command_transaction(home) as acquired:
         if not acquired:
             return ClosePositionResult(code="config_busy", mode=mode)
-        if not _set_closed_marker(home, armed, int(now)):
-            return ClosePositionResult(code="config_busy", mode=mode)
+        if refusal := _set_closed_marker(home, armed, int(now)):
+            return ClosePositionResult(code=refusal, mode=mode)
         own = _own_order_coids(home, armed, venue, identity, candles, view)
         baseline = _stops_on(_snapshot_orders(snap), pair)
         # The stops the snapshot shows, and those the cancel's own complete
@@ -2702,6 +2799,12 @@ def _close_locked(
             "intent_refused": intent_refused,
         },
     )
+    if mode == "paper" and sold > 0:
+        # A managed lot may leave base dust behind. Price the residual
+        # from the close command's last closed candle, never the sale.
+        from krellbot.application import global_loss
+
+        global_loss.record_close(home, venue, pair, close_pack, candles[-1])
     # Journal first, then retire the refused intent, as the tick does.
     for refused_coid, refused_code in venue_refusals:
         try:
@@ -3051,21 +3154,23 @@ def _own_order_coids(
     return coids
 
 
-def _set_closed_marker(home: Path, armed: kb_config.ArmedPack, at: int) -> bool:
-    """Save ``closed_by_operator_at`` on the arm; False when the arm changed or config cannot be written.
+def _set_closed_marker(home: Path, armed: kb_config.ArmedPack, at: int) -> str | None:
+    """Save the marker or return a refusal code before cancelling a stop.
 
     The caller holds the config lock and the venue's tick lock.
     """
     config = kb_config.load_config(home)
     target = kb_config.find_armed(config, armed.venue, armed.pair)
+    if _paper_close_changed(armed, target):
+        return "paper_run_changed"
     if target is None or (target.pack_id, target.mode) != (armed.pack_id, armed.mode):
-        return False
+        return "config_busy"
     target.closed_by_operator_at = at
     try:
         kb_config.save_config(home, config)
     except OSError:
-        return False
-    return True
+        return "config_busy"
+    return None
 
 
 def _clear_closed_marker(home: Path, armed: kb_config.ArmedPack, at: int) -> None:
@@ -3108,7 +3213,15 @@ def _unrecorded_unlinked_sell(home: Path, identity: OwnershipIdentity, fills: li
 
 
 def _resolve_obligations(
-    home: Path, *, venue: str, venue_obj: Any, snap: Any, journal, now: float, paper_intents_only: bool = False
+    home: Path,
+    *,
+    venue: str,
+    venue_obj: Any,
+    snap: Any,
+    journal,
+    now: float,
+    paper_intents_only: bool = False,
+    paper_reader: PaperTickReader | None = None,
 ) -> dict[str, OrderOutcome]:
     """Record evidence for each unresolved intent on ``venue`` and retire what it settles.
 
@@ -3135,7 +3248,7 @@ def _resolve_obligations(
     looked up in this pass, by coid.
     """
     seen: dict[str, OrderOutcome] = {}
-    view = kb_obligations.read_obligations(home)
+    view = kb_obligations.read_obligations(home, paper_reader=paper_reader)
     if not view.available:
         return seen
     lookup = getattr(venue_obj, "order_outcome", None)

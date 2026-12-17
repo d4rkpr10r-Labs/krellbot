@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from contextlib import AbstractContextManager, contextmanager, nullcontext
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
@@ -279,9 +280,12 @@ class PaperVenue:
             raise ValueError("unverified paper market identity")
         return rules
 
+    _snapshot_guard: Callable[[], AbstractContextManager] = nullcontext
+
     def snapshot(self) -> Truth:
-        self._apply_triggered_stops()
-        return _to_truth(self._state)
+        with self._snapshot_guard():
+            self._apply_triggered_stops()
+            return _to_truth(self._state)
 
     def place_entry_with_stop(
         self,
@@ -856,6 +860,17 @@ class PaperVenue:
 
 
 # ---- helpers --------------------------------------------------------------
+
+
+@contextmanager
+def paper_close_guard(venue: PaperVenue, guard: Callable[[], AbstractContextManager]):
+    """Scope the arm check to one tick-locked paper snapshot, including on refusal."""
+    previous = venue._snapshot_guard
+    venue._snapshot_guard = guard
+    try:
+        yield
+    finally:
+        venue._snapshot_guard = previous
 
 
 def _base_quote(pair: str) -> tuple[str, str]:
