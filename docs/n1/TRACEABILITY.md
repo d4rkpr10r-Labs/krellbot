@@ -2,6 +2,8 @@
 
 [The binding plan](PLAN.md) defines every acceptance test. All parent items stay open until the full gate passes. Foundations supports all rows. A child PR alone never closes a parent. See [status](STATUS.md) and the [deferred ledger](DEFERRED.md).
 
+17 December 2026 · [main](https://github.com/d4rkpr10r-Labs/krellbot/commit/b43be3cd02d609eed26d6b73939f49c2f1c55b8f) · 261 PRs including one verified squash. All 107 parent gates remain in flight. The four [delivery checks](STATUS.md#pull-requests) account for 20, 23, 27 and 37 items respectively. [Checked revisions](PAPER_BOUNDARY.md) cover the paper boundary. The remaining 12 Appendix A rows are in progress.
+
 ## Appendix A · Delta
 
 | Dimension | Lanes | Status |
@@ -39,7 +41,7 @@
 | ID | Title | Depends | Status | Evidence |
 | --- | --- | --- | --- | --- |
 | F-01 | n+1 control files | none | In review | [Acceptance](PLAN.md#L197) · [#896](https://github.com/d4rkpr10r-Labs/krellbot/pull/896) · [F-01a #1118](https://github.com/d4rkpr10r-Labs/krellbot/pull/1118) · [F-01b #1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154) |
-| F-02 | Benchmark harness | none | In review | [Acceptance](PLAN.md#L198) · [#900](https://github.com/d4rkpr10r-Labs/krellbot/pull/900) · [F-02a #933](https://github.com/d4rkpr10r-Labs/krellbot/pull/933) · [F-02b #1119](https://github.com/d4rkpr10r-Labs/krellbot/pull/1119) |
+| F-02 | Benchmark harness | none | In review | [Acceptance](PLAN.md#L198) · [#900](https://github.com/d4rkpr10r-Labs/krellbot/pull/900) · [F-02a #933](https://github.com/d4rkpr10r-Labs/krellbot/pull/933) ([landed](https://github.com/d4rkpr10r-Labs/krellbot/commit/025b068b2c0b468c085b4a73166b8f20d25d72ac)) · [F-02b #1119](https://github.com/d4rkpr10r-Labs/krellbot/pull/1119) |
 | F-03 | Runs-sheet regression fixtures | none | In review | [Acceptance](PLAN.md#L199) · [#899](https://github.com/d4rkpr10r-Labs/krellbot/pull/899) |
 | F-04 | PR template and status script | F-01 | In review | [Acceptance](PLAN.md#L200) · [#903](https://github.com/d4rkpr10r-Labs/krellbot/pull/903) · [F-04a #1040](https://github.com/d4rkpr10r-Labs/krellbot/pull/1040) · [F-04b #1054](https://github.com/d4rkpr10r-Labs/krellbot/pull/1054) · [F-04c #1087](https://github.com/d4rkpr10r-Labs/krellbot/pull/1087) · [F-04d #1122](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122) |
 | R-01 | Authoritative freeze gate | F-01 | In review | [Acceptance](PLAN.md#L201) · [#897](https://github.com/d4rkpr10r-Labs/krellbot/pull/897) |
