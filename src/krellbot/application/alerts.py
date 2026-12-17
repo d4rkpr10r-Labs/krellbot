@@ -43,6 +43,16 @@ Sources (all read-only):
      ``rate_limited`` alert per venue: a count of every stop, ``last_ts``,
      and a ``first_ts`` from the first stop after the venue's latest ack
      (the first stop when none follows it).
+ 11. Skipped files (M46.A6): a ``research-jobs/*.json`` file the
+     workstation's last start could not restore as a job
+     (``api.jobs.skipped_job_files``) ⇒ ``job_file_skipped``; a ``*.json``
+     file in ``packs/``, ``packs/community`` or ``packs/catalog`` the Packs
+     list cannot read (``packs.skipped_pack_files``) ⇒ ``pack_file_skipped``.
+     One warning per file, for at most ``MAX_SKIPPED_FILE_ALERTS`` files of
+     each kind; its code is the file's path under the home in printable
+     ASCII (``_file_words``), and it is dated by the file's last change.
+     Only regular files are opened, and a source
+     that cannot be read names nothing: it never costs another alert.
 
 Alerts are deduped, severity-sorted (critical first), and ordered by
 ``last_ts`` descending inside each severity band. Acknowledgements
@@ -98,6 +108,17 @@ STOP_PRICE_UNAVAILABLE_KEY = "stop_price_unavailable"
 RATE_LIMIT_RECORD_KIND = "rate_limit"
 KIND_RATE_LIMITED = "rate_limited"
 RATE_LIMITED_CODE = "rate_limit_stop"
+# A file skipped because it is not what the workstation wrote there: a stored
+# job file a start could not restore, or a pack folder file the Packs list
+# cannot read. The alert's code is the file's path under the home, in
+# printable ASCII (``_file_words``).
+KIND_JOB_FILE_SKIPPED = "job_file_skipped"
+KIND_PACK_FILE_SKIPPED = "pack_file_skipped"
+# At most this many skipped files of each kind are named, the first in the
+# order they are read, so a folder of stray files can neither flood
+# Operations nor make the scheduled tick send a notification per file; the
+# next ones are named as these are fixed or removed.
+MAX_SKIPPED_FILE_ALERTS = 10
 # ``run.RECONCILED_REASON``: a record that accounts a reconciled intent's
 # outcome, not a tick that maintained a stop.
 _RECONCILED_REASON = "reconciled"
@@ -118,6 +139,12 @@ STALE_CANDLE_TIMEFRAMES = 2
 _ONGOING_KINDS = frozenset(
     {KIND_SCHEDULER_STALE, KIND_UNRESOLVED_ORDER_AGING, KIND_FEED_STALE, KIND_STOP_PRICE_UNAVAILABLE}
 )
+# Alerts dated by a file's last change, which can lie ahead of the clock (a
+# file unpacked from an archive made on a fast clock). Their ack records the
+# change it acknowledged, not when it was made, and holds while the file
+# keeps that change, whatever the clock reads; any other change is a new
+# occurrence. Every other kind's ack records when it was made.
+_FILE_CHANGE_KINDS = frozenset({KIND_JOB_FILE_SKIPPED, KIND_PACK_FILE_SKIPPED})
 
 RESTORE_FENCE_REASON_PREFIX = "home restored"
 
@@ -539,7 +566,8 @@ def _apply_acks(alerts: list[Alert], acks: _Mapping[str, int]) -> list[Alert]:
     A new occurrence (greater ``last_ts``, or a greater ``first_ts`` for an
     ongoing condition) un-acknowledges the alert, so the comparison uses
     ``>=`` so the alert stays acknowledged until a strictly later event
-    arrives.
+    arrives. A file's alert (``_FILE_CHANGE_KINDS``) is acknowledged while
+    its ``last_ts`` is the change its ack recorded.
     """
 
     if not acks:
@@ -547,7 +575,12 @@ def _apply_acks(alerts: list[Alert], acks: _Mapping[str, int]) -> list[Alert]:
     out: list[Alert] = []
     for alert in alerts:
         ack_ts = acks.get(alert.id)
-        acknowledged = ack_ts is not None and ack_ts >= _occurrence_ts(alert)
+        if ack_ts is None:
+            acknowledged = False
+        elif alert.kind in _FILE_CHANGE_KINDS:
+            acknowledged = ack_ts == alert.last_ts
+        else:
+            acknowledged = ack_ts >= _occurrence_ts(alert)
         out.append(
             Alert(
                 id=alert.id,
@@ -956,6 +989,88 @@ def _collect_stop_price_unavailable(home: Path) -> list[Alert]:
     ]
 
 
+def _file_words(relative: str) -> str:
+    """``relative`` as printable ASCII, as the other alerts' fixed codes are.
+
+    Each byte of the name's UTF-8 form that is not printable ASCII reads
+    ``\\xNN`` (``é`` reads ``\\xc3\\xa9``; a stray byte that is not UTF-8,
+    ``\\xe9``), and a backslash reads ``\\\\``. Two names read alike only
+    on Windows, whose names may hold lone UTF-16 surrogates: ``\\ud800``
+    and ``\\udced\\udca0\\udc80`` both read ``\\xed\\xa0\\x80``, and the
+    alert then names one of them. Every response and every notification
+    channel carries the code as it is: no line break, control character or
+    character a channel's own quoting could reject reaches an email or a
+    desktop notification.
+    """
+
+    try:
+        raw = relative.encode("utf-8", "surrogateescape")
+    except UnicodeEncodeError:
+        raw = relative.encode("utf-8", "surrogatepass")
+    return "".join("\\\\" if byte == 0x5C else chr(byte) if 0x20 <= byte < 0x7F else f"\\x{byte:02x}" for byte in raw)
+
+
+def _skipped_files(kind: str, home: Path) -> list[tuple[str, int]]:
+    """The skipped files of ``kind``, as ``(path under the home, last change)``; none when they cannot be read.
+
+    These warnings only inform. Reading them never costs another alert,
+    here or in the scheduled tick's pass, whose notifications include the
+    critical ones, so any failure names no file of that kind.
+    """
+
+    try:
+        if kind == KIND_JOB_FILE_SKIPPED:
+            from krellbot.api.jobs import skipped_job_files
+
+            return skipped_job_files(home)
+        from krellbot.application.packs import skipped_pack_files
+
+        return skipped_pack_files(home)
+    except Exception:  # noqa: BLE001 — an informational source never removes the other alerts
+        return []
+
+
+def _collect_skipped_files(home: Path) -> list[Alert]:
+    """Warn once for each skipped job or pack file, named by its path under the home.
+
+    Job files are the ones the workstation's last start skipped, as that
+    start recorded them: a start reads ``research-jobs/`` once, and a
+    skipped job stays out of the job list until a later start reads its
+    file. Pack files are read now, as the Packs list reads its folders on
+    every request. Each alert is dated by the file's last change, so an ack
+    holds until the file changes again, even when that change is dated ahead
+    of the clock (``_FILE_CHANGE_KINDS``). At most ``MAX_SKIPPED_FILE_ALERTS``
+    files of each kind are named, the first in the order they are read. No
+    job file is read here, only regular files are opened, and no file is
+    written, moved or deleted.
+    """
+
+    found: dict[str, Alert] = {}
+    for kind in (KIND_JOB_FILE_SKIPPED, KIND_PACK_FILE_SKIPPED):
+        named = 0
+        for relative, changed_at in _skipped_files(kind, home):
+            if named == MAX_SKIPPED_FILE_ALERTS:
+                break
+            code = _file_words(relative)
+            alert_id = _alert_id(kind, code, None, None)
+            if alert_id in found:
+                continue
+            found[alert_id] = Alert(
+                id=alert_id,
+                kind=kind,
+                severity=SEVERITY_WARNING,
+                code=code,
+                venue=None,
+                pair=None,
+                count=1,
+                first_ts=changed_at,
+                last_ts=changed_at,
+                acknowledged=False,
+            )
+            named += 1
+    return list(found.values())
+
+
 def collect(home: Path, *, now: int) -> list[Alert]:
     """Collect alerts from every read-only source and return them in a
     stable order.
@@ -978,6 +1093,8 @@ def collect(home: Path, *, now: int) -> list[Alert]:
         (``stop_price_unavailable``)
       * venue rate-limit stops, journaled as ``rate_limit`` records
         (``rate_limited``)
+      * job files the last start skipped (``job_file_skipped``) and pack
+        folder files the Packs list skips (``pack_file_skipped``)
 
     The function never creates any file. An empty home yields ``[]``
     and leaves the filesystem untouched.
@@ -995,6 +1112,7 @@ def collect(home: Path, *, now: int) -> list[Alert]:
     alerts.extend(_collect_scheduler_stale(Path(home), now=now))
     alerts.extend(_collect_unresolved_order_aging(Path(home), now=now))
     alerts.extend(_collect_feed_stale(Path(home)))
+    alerts.extend(_collect_skipped_files(Path(home)))
     alerts = _apply_acks(alerts, acks)
     return _order(alerts)
 
@@ -1021,6 +1139,8 @@ def collect_scheduler(home: Path, *, now: int) -> list[Alert]:
 def acknowledge(home: Path, alert_id: str, *, now: int) -> Alert:
     """Record an ack for ``alert_id`` at ``now`` and return the alert.
 
+    A file's alert (``_FILE_CHANGE_KINDS``) records the file's change it
+    acknowledges (its ``last_ts``) instead of ``now``.
     A :class:`KeyError` is raised when ``alert_id`` is not in the
     current ``collect(...)`` output — callers cannot ack a phantom id.
     The ack file is written atomically with mode ``0o600``; a corrupt
@@ -1032,7 +1152,7 @@ def acknowledge(home: Path, alert_id: str, *, now: int) -> Alert:
     for alert in alerts:
         if alert.id == alert_id:
             acks = _load_acks(home)
-            acks[alert_id] = now
+            acks[alert_id] = alert.last_ts if alert.kind in _FILE_CHANGE_KINDS else now
             _save_acks(home, acks)
             return Alert(
                 id=alert.id,
@@ -1054,12 +1174,15 @@ __all__ = [
     "ENTRY_SKIPPED_KEY",
     "FEED_STALE_CODE",
     "KIND_FEED_STALE",
+    "KIND_JOB_FILE_SKIPPED",
+    "KIND_PACK_FILE_SKIPPED",
     "KIND_RATE_LIMITED",
     "KIND_RESTORE_FENCE",
     "KIND_SCHEDULER_STALE",
     "KIND_STOP_PRICE_UNAVAILABLE",
     "KIND_TICK_FAILURE",
     "KIND_UNRESOLVED_ORDER_AGING",
+    "MAX_SKIPPED_FILE_ALERTS",
     "RATE_LIMITED_CODE",
     "SCHEDULER_KINDS",
     "SEVERITY_CRITICAL",
