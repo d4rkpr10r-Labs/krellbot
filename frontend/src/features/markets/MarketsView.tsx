@@ -9,6 +9,7 @@ import { PredictionReplay } from "./PredictionReplay";
 import { KalshiHistory } from "./KalshiHistory";
 import { useWatchlist, WatchAction, Watchlist } from "./Watchlist";
 import { DiscoveryFeed, ScanGroups, useDiscovery } from "./Discovery";
+import { WalletResearch } from "./WalletResearch";
 import type { MarketSearch } from "./client";
 import "./MarketsView.css";
 
@@ -340,6 +341,7 @@ export function MarketsView() {
       </label>
     </div>
     <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
+    <WalletResearch market={location.provider==="polymarket" ? location.market ?? "" : ""} />
     <DiscoveryFeed discovery={discovery} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
     <Watchlist watch={watch} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
     {location.invalid
