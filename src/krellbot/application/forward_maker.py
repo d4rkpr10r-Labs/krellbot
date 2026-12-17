@@ -233,11 +233,11 @@ def command(home, body, snapshot):
             deadline = None
             # Keep the independently priced reduction until the entry passes both clock checks.
             proposal = None
-            sampled = now
+            sampled = forward.clock_ms(now)
             if action != "close":
                 book_until = row["observed_ms"] + 2 * INTERVAL_MS
                 entry_until = forward.safe_pool(home, _pool(candidate), book_until) if allowed else None
-                sampled = forward.clock_ms(now)
+                sampled = forward.clock_ms(sampled)
                 if entry_until is not None and sampled < entry_until:
                     proposal = _step(market, settings, prior, row, gap, False)
             checked = forward.clock_ms(sampled)
