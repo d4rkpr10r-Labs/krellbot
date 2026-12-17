@@ -26,7 +26,6 @@ provider is a fake.
 
 from __future__ import annotations
 
-import gc
 import json
 import os
 import subprocess
@@ -50,7 +49,7 @@ from krellbot.config import ArmedPack, Config, load_config, save_config
 from krellbot.execution.obligations import read_obligations
 from krellbot.service.supervise import resolve_owner
 from krellbot.storage import live_marker
-from krellbot.storage.database import OperationalStore
+from krellbot.storage.database import OperationalStore, tick_store_scope
 from krellbot.storage.outbox import Outbox
 from tests.test_ci_smoke_frozen_paper import _fake_bundle, _load_helper
 from tests.test_downgrade_never_strands_a_live_position import _install, _linux_host, _payload, _tree
@@ -179,6 +178,7 @@ def _arm_prediction(home: Path) -> None:
     )
 
 
+@tick_store_scope()
 def _commit_lost_live_entry(home: Path) -> None:
     """A live entry whose reply was lost: unresolved, so it is reconciled and never resent."""
     body = json.dumps({"kind": "entry", "qty": "5", "stop": "6", "pair": LIVE_PAIR}, sort_keys=True)
@@ -237,11 +237,10 @@ def _runs(home: Path) -> list[tuple[str, str]]:
 def _settled(home: Path) -> dict[str, bytes]:
     """Every file in the home, once every SQLite connection the test opened is closed.
 
-    A store closes its connection when it is collected, and closing the last
-    one folds the write-ahead log into ``ops.sqlite``. Collecting first keeps
-    that fold from landing between two snapshots of the home.
+    The seed closes its owned store before returning. Closing the final
+    connection folds the write-ahead log into ``ops.sqlite`` before the
+    installer comparison.
     """
-    gc.collect()
     assert not [p.name for p in home.rglob("*-wal")], "a store is still open"
     return _tree(home)
 

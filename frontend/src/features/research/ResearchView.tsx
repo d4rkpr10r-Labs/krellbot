@@ -617,9 +617,14 @@ function barLookup(trace: TraceBar[]) {
   const ordered = trace.every((bar, i) =>
     typeof bar.bar_ts === "number" && Number.isFinite(bar.bar_ts) &&
     (!i || bar.bar_ts > Number(trace[i - 1].bar_ts)));
-  return (label: string, requireTimestamp = false): number => {
-    if (!ordered) return trace.findIndex((row, i) =>
-      (requireTimestamp ? String(row.bar_ts) : readBarTs(row, i)) === label);
+  return (label: string, match: "label" | "timestamp" | "unique timestamp" = "label"): number => {
+    if (!ordered) {
+      const matches = (row: TraceBar, i: number) =>
+        (match === "label" ? readBarTs(row, i) : String(row.bar_ts)) === label;
+      const index = trace.findIndex(matches);
+      if (match === "unique timestamp" && trace.some((row, i) => i !== index && matches(row, i))) return -1;
+      return index;
+    }
     const index = asOf(trace.length, i => Number(trace[i].bar_ts), Number(label));
     return index >= 0 && String(trace[index].bar_ts) === label ? index : -1;
   };
@@ -628,6 +633,7 @@ function barLookup(trace: TraceBar[]) {
 type BarDecision = {
   decision: "enter" | "exit" | "hold" | "stay flat" | "unavailable" | "loading…";
   note: string;
+  nextFill?: string;
   stop: string;
   /** The bar's fill legs, or null when they are not known yet. */
   legs: FillLeg[] | null;
@@ -700,11 +706,45 @@ function describeBarDecision(
   // The engine sets the stop from the bar before the buy filled.
   const stopOfBuy = (): string => {
     if (lastBuyAt === null) return "unavailable";
-    const buyIndex = findBar(lastBuyAt, true);
+    const buyIndex = findBar(lastBuyAt, "timestamp");
     return (buyIndex > 0 ? readStopPrice(trace[buyIndex - 1], exact) : null) ?? "unavailable";
   };
   const hasNextBar = index + 1 < trace.length;
   const signalStop = reason === "entry" ? readStopPrice(bar, exact) : null;
+
+  // The fills file is keyed by execution time. Repeated timestamps cannot
+  // distinguish two bars, and a stop sale can replace a scheduled sell.
+  function nextFill(side: FillLeg["side"]): string {
+    const title = side === "buy" ? "Buy" : "Sell";
+    const unknown = title + " fill unknown.";
+    if (fills.status === "loading") return "Checking " + side + " fill…";
+    if (fills.status !== "ready") return unknown;
+    const next = trace[index + 1];
+    const identified = (row: TraceBar, i: number) =>
+      Number.isSafeInteger(row.bar_ts) && (row.input?.ts_ms === undefined || row.input.ts_ms === row.bar_ts) &&
+      findBar(String(row.bar_ts), "unique timestamp") === i;
+    if (!identified(bar, index) || !identified(next, index + 1) || Number(next.bar_ts) <= Number(bar.bar_ts)) {
+      return unknown;
+    }
+    const recorded = fills.byBar[String(next.bar_ts)] ?? [];
+    // fills_to_json emits fixed-point strings. A zero quantity bought
+    // nothing, even if a stored leg includes it.
+    const decimal = /^\d+(?:\.\d+)?$/;
+    if (recorded.some(leg =>
+      !decimal.test(leg.qty) || !decimal.test(leg.fee) ||
+      !decimal.test(leg.price) || !/[1-9]/.test(leg.price) ||
+      (leg.side === "buy" && leg.is_stop)
+    )) return unknown;
+    const [first, second] = recorded;
+    // record_legs only emits a pair for an entry and its same-bar stop.
+    // Both share the exact quantity from the same ledger record.
+    if (second && (
+      recorded.length !== 2 || side !== "buy" || first.side !== "buy" ||
+      second.side !== "sell" || !second.is_stop || first.qty !== second.qty
+    )) return unknown;
+    if (!first || first.side !== side || !/[1-9]/.test(first.qty)) return "No " + side + " fill recorded.";
+    return first.is_stop ? "Stop filled instead." : title + " fill confirmed.";
+  }
 
   if (legs.some((leg) => leg.side === "sell" && leg.is_stop)) {
     return {
@@ -718,7 +758,8 @@ function describeBarDecision(
     if (reason === "entry" && bar.target?.long === true && hasNextBar) {
       return {
         decision: "enter",
-        note: "The entry rule fired while flat. The buy fills at the next bar's open.",
+        note: "The entry rule fired while flat. Buy scheduled for the next bar's open.",
+        nextFill: nextFill("buy"),
         stop: `Stop price: ${signalStop ?? "unavailable"} (set from this bar's close)`,
         legs,
       };
@@ -737,7 +778,8 @@ function describeBarDecision(
   if (reason === "exit" && hasNextBar) {
     return {
       decision: "exit",
-      note: "The exit rule fired while long. The sell fills at the next bar's open.",
+      note: "The exit rule fired while long. Sell scheduled for the next bar's open.",
+      nextFill: nextFill("sell"),
       stop: resting,
       legs,
     };
@@ -2879,6 +2921,7 @@ function SelectedBarDetail({
       </p>
       <p className="kbot-research__bar-note" data-testid="research-bar-decision-note">
         {decision.note}
+        {decision.nextFill && <> <br /><span role="status">{decision.nextFill}</span></>}
       </p>
       <p
         className="kbot-research__bar-stop"
@@ -2930,7 +2973,9 @@ function SelectedBarDetail({
                 : "Fills unavailable for this run."}
           </p>
         ) : legs.length === 0 ? (
-          <p className="kbot-research__bar-note">No fill on this bar.</p>
+          <p className="kbot-research__bar-note">
+            No fill recorded for this bar. An incomplete archive can omit fills.
+          </p>
         ) : (
           <ul className="kbot-research__bar-fill-list">
             {legs.map((leg, index) => (
@@ -3641,6 +3686,37 @@ type TraceListProps = {
   onSelectBar: (barTs: string) => void;
 };
 
+type TraceRowProps = {
+  label: string;
+  index: number;
+  active: boolean;
+  height: number;
+  register: (index: number, node: HTMLButtonElement | null) => void;
+  navigate: (event: React.KeyboardEvent<HTMLButtonElement>, index: number) => void;
+  select: (stamp: string) => void;
+};
+
+// A selection changes at most two rows. Keep the mounted focus targets
+// registered while the selection changes or a pending fill read settles.
+const TraceRow = memo(function TraceRow({
+  label, index, active, height, register, navigate, select,
+}: TraceRowProps) {
+  const attach = useCallback((node: HTMLButtonElement | null) => register(index, node), [index, register]);
+  return (
+    <button
+      type="button"
+      className={"kbot-research__trace-button" + (active ? " kbot-research__trace-button--active" : "")}
+      aria-pressed={active}
+      ref={attach}
+      onKeyDown={event => navigate(event, index)}
+      onClick={() => select(label)}
+      style={{ height }}
+    >
+      {label}
+    </button>
+  );
+});
+
 /**
  * Windowed trace list: a fixed-height scroll container with a tall
  * spacer behind a small slice of visible rows. The scroll handler
@@ -3662,16 +3738,32 @@ function TraceList({
   const [viewportHeight, setViewportHeight] = useState(TRACE_VIEWPORT_HEIGHT);
   const [rowHeight, setRowHeight] = useState(TRACE_ROW_HEIGHT);
 
-  useEffect(() => {
+  // Only the resized spacer allows the browser to reach the new offset.
+  useLayoutEffect(() => {
+    if (scrollRef.current) scrollRef.current.scrollTop = scrollTop;
+  }, [rowHeight, viewportHeight]);
+
+  // Measure and observe before the first paint, including narrow touch layouts.
+  useLayoutEffect(() => {
     const node = scrollRef.current;
     if (!node) {
       return;
     }
     const update = (): void => {
-      setViewportHeight(node.clientHeight || TRACE_VIEWPORT_HEIGHT);
-      // Touch rows must use the same height in the windowing and keyboard
-      // calculations as the rendered button, including after a resize.
-      setRowHeight(node.clientWidth > 0 && node.clientWidth <= 640 ? 44 : TRACE_ROW_HEIGHT);
+      const height = node.clientHeight || TRACE_VIEWPORT_HEIGHT;
+      const size = node.clientWidth > 0 && node.clientWidth <= 640 ? 44 : TRACE_ROW_HEIGHT;
+      // Keep the focused button mounted while changing row heights.
+      let top = node.scrollTop;
+      if (size !== rowHeight || height !== viewportHeight) {
+        for (const [index, row] of rowRefs.current) {
+          if (row !== document.activeElement) continue;
+          top = Math.max((index + 1) * size - height, Math.min(index * size, top));
+          break;
+        }
+      }
+      setScrollTop(Math.max(0, Math.min(top, total * size - height)));
+      setViewportHeight(height);
+      setRowHeight(size);
     };
     update();
     if (typeof ResizeObserver !== "undefined") {
@@ -3682,11 +3774,18 @@ function TraceList({
       };
     }
     return undefined;
-  }, []);
+  }, [total, rowHeight, viewportHeight]);
 
+  const lastSelection = useRef(-1);
   useLayoutEffect(() => {
+    const changed = lastSelection.current !== selectedIndex;
+    lastSelection.current = selectedIndex;
     const node = scrollRef.current;
     if (!node || selectedIndex < 0) return;
+    // On resize the focused row can differ from the last selected bar.
+    // Resize already preserved that keyboard target. A new selection
+    // still scrolls into view, including one made from a chart.
+    if (!changed && node.contains(document.activeElement)) return;
     const top = selectedIndex * rowHeight;
     if (top < node.scrollTop || top + rowHeight > node.scrollTop + viewportHeight) {
       node.scrollTop = Math.max(0, top - Math.floor(viewportHeight / 2));
@@ -3711,8 +3810,14 @@ function TraceList({
     [trace, startIndex, endIndex],
   );
 
+  // The DOM scrolls at full precision. Move the rendered window only
+  // when the viewport reaches the edge of its existing overscan.
+  const followScroll = useCallback((top: number): void => {
+    setScrollTop(anchor => Math.abs(top - anchor) >= rowHeight * TRACE_OVERSCAN_ROWS ? top : anchor);
+  }, [rowHeight]);
+
   const handleScroll = (event: React.UIEvent<HTMLDivElement>): void => {
-    setScrollTop(event.currentTarget.scrollTop);
+    followScroll(event.currentTarget.scrollTop);
   };
 
   useLayoutEffect(() => {
@@ -3725,7 +3830,12 @@ function TraceList({
     }
   });
 
-  const handleRowKeyDown = (
+  const register = useCallback((index: number, node: HTMLButtonElement | null) => {
+    if (node) rowRefs.current.set(index, node);
+    else rowRefs.current.delete(index);
+  }, []);
+
+  const handleRowKeyDown = useCallback((
     event: React.KeyboardEvent<HTMLButtonElement>,
     index: number,
   ): void => {
@@ -3758,14 +3868,14 @@ function TraceList({
       : bottom > node.scrollTop + height ? bottom - height : node.scrollTop;
     node.scrollTop = Math.max(0, Math.min(alignedTop, total * rowHeight - height));
     pendingFocus.current = target;
-    setScrollTop(node.scrollTop);
+    followScroll(node.scrollTop);
     // Already-mounted targets need no render; other targets focus after commit.
     const row = rowRefs.current.get(target);
     if (row) {
       row.focus({ preventScroll: true });
       pendingFocus.current = null;
     }
-  };
+  }, [total, viewportHeight, rowHeight, followScroll]);
 
   const totalHeight = total * rowHeight;
 
@@ -3808,28 +3918,16 @@ function TraceList({
             const index = startIndex + offset;
             const active = label === selectedBarTs;
             return (
-              <button
+              <TraceRow
                 key={`bar-${label}-${index}`}
-                type="button"
-                className={
-                  "kbot-research__trace-button" +
-                  (active ? " kbot-research__trace-button--active" : "")
-                }
-                aria-pressed={active}
-                ref={(node) => {
-                  if (node) rowRefs.current.set(index, node);
-                  else rowRefs.current.delete(index);
-                }}
-                onKeyDown={(event) => handleRowKeyDown(event, index)}
-                onClick={() => onSelectBar(label)}
-                /* Inline height stays the geometry source of truth; it must
-                   equal rowHeight and the CSS row rule. */
-                style={{
-                  height: rowHeight,
-                }}
-              >
-                {label}
-              </button>
+                label={label}
+                index={index}
+                active={active}
+                height={rowHeight}
+                register={register}
+                navigate={handleRowKeyDown}
+                select={onSelectBar}
+              />
             );
           })}
         </div>
