@@ -42,6 +42,13 @@ def entry_history(home: Path, *, pack_id: str, pair: str, venue: str) -> Strateg
     return collect_intents(rows, pack_id=pack_id, pair=pair, venue=venue)
 
 
+def _unique_fields(fields: list[tuple[str, object]]) -> dict:
+    result = dict(fields)
+    if len(result) != len(fields):
+        raise ValueError("duplicate order field")
+    return result
+
+
 def collect_intents(rows: list[tuple[int, str, str]], *, pack_id: str, pair: str, venue: str) -> StrategyIntents | None:
     bars: set[int] = set()
     entry_bars: set[int] = set()
@@ -50,7 +57,7 @@ def collect_intents(rows: list[tuple[int, str, str]], *, pack_id: str, pair: str
     for row_id, kind, payload in rows:
         if kind == "intent_resolved":
             try:
-                key = json.loads(payload)["coid"]
+                key = json.loads(payload, object_pairs_hook=_unique_fields)["coid"]
                 if not isinstance(key, str) or not key.strip():
                     return None
                 resolved[key] = max(row_id, resolved.get(key, -1))
@@ -60,7 +67,7 @@ def collect_intents(rows: list[tuple[int, str, str]], *, pack_id: str, pair: str
         if kind != "outbox":
             continue
         try:
-            record = json.loads(payload)
+            record = json.loads(payload, object_pairs_hook=_unique_fields)
             coid = record.get("coid")
             if not isinstance(coid, str) or not coid.strip():
                 return None
@@ -76,7 +83,7 @@ def collect_intents(rows: list[tuple[int, str, str]], *, pack_id: str, pair: str
                 return None
             if record.get("sent") is not True:
                 return None
-            body = json.loads(record["body"])
+            body = json.loads(record["body"], object_pairs_hook=_unique_fields)
         except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             return None
         if not isinstance(body, dict):

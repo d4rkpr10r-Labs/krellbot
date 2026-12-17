@@ -93,7 +93,11 @@ one overflow check, with a 64 KiB limit per payload and an 8 MiB total
 payload budget. The budget covers paper orders on the same venue and pair,
 including other packs there, plus resolutions for pending orders and
 records of uncertain scope. Audit traffic, live orders and orders known
-to belong to another venue or pair do not consume the budget. If order history itself exceeds the limits,
+to belong to another venue or pair do not consume the budget.
+Conflicting order scope keys hold entries, even if one value names
+a different market. The order index uses SQLite JSON functions. An older
+runtime without those functions may fail to write to an upgraded home.
+Keep a backup before upgrading and use a separate copy for rollback. If order history itself exceeds the limits,
 both checks refuse to rely on a partial history. Preserve the home for
 investigation. Deleting receipts can erase evidence needed for recovery.
 The entry guard leaves exits and stop repair available.

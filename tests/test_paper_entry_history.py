@@ -246,3 +246,30 @@ def test_other_markets_cannot_hide_an_unknown_order_or_exhaust_recovery(home, mo
     with sqlite3.connect(home / "ops.sqlite") as db:
         db.execute("INSERT INTO ledger(kind,payload) VALUES('outbox','{')")
     assert paper_history.entry_history(home, pack_id="rearm-timing", pair=t.PAIR, venue=t.VENUE) is None
+
+
+@pytest.mark.parametrize("key,first", [("venue", "coinbase"), ("mode", "live"), ("pair", "BTCUSD"), ("body", "{}")])
+def test_conflicting_scope_must_not_hide_order_from_index(tmp_path, key, first):
+    from krellbot.execution.paper_history import entry_history
+    from krellbot.storage.database import OperationalStore
+
+    def conflict(data):
+        return json.dumps({key: first})[:-1] + "," + json.dumps(data)[1:]
+
+    body = {"kind": "entry", "pair": t.PAIR, "pack_id": "p", "pack_version": "1", "bar_ts": 1}
+    row = {
+        "mode": "paper",
+        "venue": t.VENUE,
+        "coid": "order",
+        "sent": True,
+        "body": conflict(body) if key == "pair" else json.dumps(body),
+    }
+    payload = json.dumps(row) if key == "pair" else conflict(row)
+    with OperationalStore(tmp_path / "ops.sqlite").transaction() as db:
+        db.execute("INSERT INTO ledger(kind,payload) VALUES('outbox',?)", (payload,))
+    # Reopen with the old index name present and no v2 index.
+    with sqlite3.connect(tmp_path / "ops.sqlite") as db:
+        db.execute("DROP INDEX ledger_order_scope_v2")
+        db.execute("CREATE INDEX ledger_order_scope ON ledger(id) WHERE kind = 'outbox'")
+    OperationalStore(tmp_path / "ops.sqlite").connect().close()
+    assert entry_history(tmp_path, pack_id="p", pair=t.PAIR, venue=t.VENUE) is None

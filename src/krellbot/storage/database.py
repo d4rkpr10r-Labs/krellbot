@@ -68,9 +68,20 @@ def _classify_operational_error(exc: sqlite3.OperationalError) -> StoreError:
 
 # Shared verbatim by the expression index and its point lookups. Unattributable
 # evidence always participates. Never trust a missing body as a different pair.
-_ORDER_SCOPE = """
+# SQLite chooses the first duplicate key, whereas json.loads chooses the
+# last. Remove one occurrence before trusting a key for exclusion. Escaped
+# keys are not uniformly decoded by older SQLite versions.
+_ORDER_SCOPE = r"""
 CASE
   WHEN NOT json_valid(payload) THEN '?'
+  WHEN instr(payload, '\u') > 0 THEN '?'
+  WHEN json_type(json_remove(payload,'$.mode'),'$.mode') IS NOT NULL
+    OR json_type(json_remove(payload,'$.venue'),'$.venue') IS NOT NULL
+    OR json_type(json_remove(payload,'$.body'),'$.body') IS NOT NULL
+    OR json_type(json_remove(payload,'$.coid'),'$.coid') IS NOT NULL THEN 'ambiguous'
+  WHEN CASE WHEN json_type(payload,'$.body')='text' AND json_valid(json_extract(payload,'$.body'))
+       THEN json_type(json_remove(json_extract(payload,'$.body'),'$.pair'),'$.pair') IS NOT NULL
+       ELSE 0 END THEN 'ambiguous'
   WHEN kind = 'intent_resolved' THEN
     CASE WHEN json_type(payload,'$.coid') = 'text' AND trim(json_extract(payload,'$.coid')) != ''
          THEN 'resolved:' || json_extract(payload,'$.coid') ELSE '?' END
@@ -155,7 +166,9 @@ class OperationalStore:
             "CREATE INDEX IF NOT EXISTS ledger_order_history ON ledger(id) WHERE kind IN ('outbox', 'intent_resolved')"
         )
 
-        conn.execute(f"CREATE INDEX IF NOT EXISTS ledger_order_scope ON ledger(({_ORDER_SCOPE})) WHERE {_ORDER_KINDS}")
+        conn.execute(
+            f"CREATE INDEX IF NOT EXISTS ledger_order_scope_v2 ON ledger(({_ORDER_SCOPE})) WHERE {_ORDER_KINDS}"
+        )
 
     def transaction(self):
         return _Write(self)
@@ -174,7 +187,7 @@ class OperationalStore:
                 cursor = db.execute(
                     f"""
                     SELECT id, kind, CASE WHEN length(CAST(payload AS BLOB)) <= ? THEN payload END
-                    FROM ledger INDEXED BY ledger_order_scope
+                    FROM ledger INDEXED BY ledger_order_scope_v2
                     WHERE {_ORDER_KINDS} AND ({_ORDER_SCOPE}) = ? LIMIT ?
                     """,
                     (max_record, key, max_rows - len(rows) + 1),
@@ -187,6 +200,9 @@ class OperationalStore:
                         raise StoreError("order history exceeds byte budget")
                     rows.append((row_id, kind, payload))
 
+            read_scope("ambiguous")
+            if rows:
+                raise StoreError("ambiguous order scope")
             read_scope("?")
             for market in (venue, None):
                 for symbol in (pair, None):
