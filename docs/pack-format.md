@@ -425,7 +425,7 @@ The forecast dates are UTC Unix milliseconds. The forecast must be current
 when starting a run and may span at most 30 days. Static lint also accepts
 expired forecasts for inspection. The source identifies who or what produced
 the estimate. The input version identifies its revision. The workstation
-form uses `manual-v1` and applies the entered capital to all three caps.
+form defaults to `manual-v1` and uses the entered capital for any blank market or loss cap.
 
 Monetary amounts, quantities, probabilities and edge use unsigned decimal
 strings. The supported leg policy chooses the better qualifying buy of YES
@@ -436,3 +436,34 @@ contract. Risk caps and order size must be positive and at most 1,000,000.
 
 Use `krellbot lint <file>` to validate this format. `krellbot list` labels
 these packs as prediction strategies. Start prediction paper runs in Markets.
+
+### Optional event entry and risk fields
+
+All fields below are optional additions to version 2. Existing packs retain their original hash and probability-edge behavior. Older builds with a closed schema reject packs that use new fields. The spot schema is unchanged.
+
+Omit `entry` for the best qualifying after-fee edge. Otherwise set exactly one of the following objects at the top level. The declared forecast and minimum edge still apply.
+
+| Example value of `entry` | Additional requirement |
+| --- | --- |
+| `{"kind":"threshold","leg":"yes","max_price":"0.45"}` | The selected leg's ask must be at most the limit. |
+| `{"kind":"closing_window","minutes":60}` | The contract must be open and within 1–43,200 minutes of close, using the selected integer window. |
+| `{"kind":"mean_reversion","leg":"no","lookback":3,"drop":"0.03"}` | The ask must be at least the specified drop below the mean of the previous 2–50 distinct asks in time order. |
+
+Use `yes` or `no` for a selected leg. Prices and drops are decimal strings strictly between zero and one. Decimal input fields allow up to six fractional digits. The engine preserves a rolling window of prior ask observations across restarts.
+
+Add these fields inside `risk` as needed.
+
+| Field | Example | Meaning |
+| --- | --- | --- |
+| `sizing` | `{"kind":"percent","percent":"10"}` | Spend at most this percentage of available cash, greater than zero and at most 100. |
+| `sizing` | `{"kind":"kelly","fraction":"0.25"}` | Use a fraction greater than zero and at most one of the binary Kelly stake. |
+| `category_capital` | `"40"` | Shared cap on open cost and reservations per category. |
+| `daily_loss` | `"15"` | Shared daily gross losses and fees plus remaining open cost and reservations. Resets at midnight UTC. |
+| `take_profit` | `"0.70"` | Consider selling the owned leg at a bid at or above this price. |
+| `stop_loss` | `"0.25"` | Consider selling the owned leg at a bid at or below this price. |
+
+Omit `sizing` for fixed contracts. With leg probability `q` and estimated cost of one contract including fees `c`, the Kelly budget is available cash times `fraction × (q − c) / (1 − c)` when `q > c`, otherwise zero. All sizes round down to a supported lot and respect the fee-inclusive reserve, quantity and exposure caps. If both exit prices are present, take profit must exceed stop loss.
+
+The strictest shared caps across armed and paused prediction runs apply even to a run with neither field. See [sizing and exits](prediction-markets.md#size-positions-and-limit-losses) for currency and lifecycle details.
+
+Use the same authenticated loopback session and CSRF header as arming. Send `{"pack": <pack>}` to `POST /api/v1/prediction-paper/validate` for offline validation, or `{"recording": <recording>, "strategy": {"pack": <pack>}}` to `POST /api/v1/prediction-replay`. Neither command arms a strategy.

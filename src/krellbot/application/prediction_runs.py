@@ -12,6 +12,7 @@ from dataclasses import asdict
 from decimal import Decimal
 from pathlib import Path
 
+from krellbot.application.prediction_risk import entry_budget
 from krellbot.domain.event_contract import (
     LOCAL_PAPER,
     PRODUCTION,
@@ -21,10 +22,10 @@ from krellbot.domain.event_contract import (
     strategy_owner,
     trading_eligibility,
 )
-from krellbot.domain.event_prices import EventContractBook
+from krellbot.domain.event_prices import EventContractBook, intent_is_buy
 from krellbot.execution.event_contracts import OutcomeBooks, PredictionPaperLedger
 from krellbot.pack.event_contract import RUN_FIELDS, pack_from_run
-from krellbot.predictions.edge import MAX_AGE_MS, decide, prepare_arm, require_current_forecast
+from krellbot.predictions.edge import MAX_AGE_MS, decide, decide_exit, prepare_arm, require_current_forecast
 from krellbot.predictions.fees import FeeUnavailable
 from krellbot.predictions.public_http import PredictionReadError
 from krellbot.run.lock import TickLock
@@ -94,6 +95,40 @@ def _book(provider, run, now):
 
     yes = native("yes")
     return (OutcomeBooks(yes, native("no")) if run["provider"] == "polymarket" else yes), stamp
+
+
+def _budget(db, run, now, *, exclude_order=None):
+    runs = [_restore_run(row[0]) for row in db.execute("SELECT payload FROM prediction_runs")]
+    return entry_budget(db, runs, run.get("category"), now, exclude_order=exclude_order)
+
+
+def _entry(run, ledger, market, book, stamp, fees, now, account):
+    budget = _budget(ledger.store.connect(), run, now)
+    history = run.get("ask_history", [])
+    choice = decide(
+        run["pack"],
+        market,
+        book,
+        fees,
+        now,
+        book_observed_ms=stamp,
+        available=Decimal(account["available"]),
+        history=history,
+        shared_budget=budget.remaining,
+    )
+    rule = run["pack"].get("entry", {})
+    if rule.get("kind") == "mean_reversion" and choice["status"] != "refused":
+        # The observation under test enters the window only after the decision.
+        if not history or stamp > history[-1]["at_ms"]:
+            ask = book.executable("buy_" + rule["leg"])[0].price
+            history = [*history, {"at_ms": stamp, "ask": format(ask, "f")}][-rule["lookback"] :]
+            run["ask_history"] = history
+        choice["observations"] = len(history)
+    if budget.remaining is not None:
+        choice.update(shared_remaining=format(budget.remaining, "f"), limiting_rule=budget.reason)
+        if not budget.remaining:
+            choice.update(status="refused", reason=budget.reason)
+    return choice
 
 
 class _RunBusy(ValueError):
@@ -253,45 +288,66 @@ class PredictionRuns:
             raise ValueError("market_identity_mismatch")
         if not 0 <= self.now() - market.observed_at_ms <= MAX_AGE_MS:
             raise ValueError("stale_market")
-        position = ledger.observe(market, owner=owner)
-        if position["status"] != "no_position":
+        position = ledger.observe(market, owner=owner, now_ms=self.now())
+        risk = run["pack"]["risk"]
+        exiting = (
+            position["status"] == "open"
+            and run["state"] != "stopped"
+            and ("take_profit" in risk or "stop_loss" in risk)
+        )
+        if not exiting and position["status"] != "no_position":
+            run.pop("signal", None)
             status = position["status"]
+            if status == "exited":
+                run["exited"] = True
             return {
                 "status": "holding" if status == "open" else status,
                 "reason": "observe_position",
                 "position": position,
             }
-        if run["state"] != "armed":
+        account = ledger.snapshot(owner)
+        if any(p["status"] == "exited" for p in account["positions"]):
+            run["exited"] = True
+            run.pop("signal", None)
+            return {"status": "exited", "reason": "position_already_exited"}
+        if not exiting and run["state"] != "armed":
             return {"status": "no_trade", "reason": "entries_" + run["state"]}
         eligible = trading_eligibility(market, now_ms=self.now())
         if not eligible.eligible:
+            run.pop("signal", None)
             return {"status": "refused", "reason": eligible.reasons[0]}
-        if not run["as_of_ms"] <= self.now() < run["expires_at_ms"]:
+        if not exiting and not run["as_of_ms"] <= self.now() < run["expires_at_ms"]:
+            run.pop("signal", None)
             return {"status": "refused", "reason": "forecast_expired"}
         fees = client.get_paper_fees(run["market_id"])
         if isinstance(fees, FeeUnavailable):
             return {"status": "refused", "reason": "fee_schedule_unavailable"}
+        if not exiting:
+            category = client.get_paper_category(market) if hasattr(client, "get_paper_category") else market.category
+            if category != run.get("category"):
+                # Publish the category before any reservation or fill. Even a
+                # crash before the tick receipt must leave exposure classified.
+                run["category"] = category
+                self._save(ledger.store.connect(), run)
         # A venue can return the same book again. Retain the first decision
         # briefly so the next tick can execute only on genuinely newer depth.
         signal = run.get("signal")
         fee_key = {k: str(v) for k, v in asdict(fees).items()}
-        if signal and (signal["fee_schedule"] != fee_key or self.now() - signal["created_ms"] > MAX_AGE_MS):
+        if signal and (
+            signal["fee_schedule"] != fee_key
+            or not 0 <= self.now() - signal["created_ms"] <= MAX_AGE_MS
+            or intent_is_buy(signal["choice"]["intent"]) == exiting
+        ):
             run.pop("signal")
             signal = None
         book, stamp = _book(client, run, self.now)
-        account = ledger.snapshot(owner)
         if account["orders"] and any(o["status"] in ("reserved", "needs_reconcile") for o in account["orders"]):
             return {"status": "refused", "reason": "previous_order_needs_reconciliation"}
         if signal is None:
-            choice = decide(
-                run["pack"],
-                market,
-                book,
-                fees,
-                self.now(),
-                book_observed_ms=stamp,
-                available=Decimal(account["available"]),
-            )
+            if exiting:
+                choice = decide_exit(risk, position, book, market.quantity_rule)
+            else:
+                choice = _entry(run, ledger, market, book, stamp, fees, self.now(), account)
             choice.update(decision_book_ms=stamp, market_observed_ms=market.observed_at_ms, fee_schedule=fee_key)
             if choice["status"] != "trade":
                 return choice
@@ -311,8 +367,32 @@ class PredictionRuns:
         provenance = OrderProvenance(owner, run["run_id"], run["pack_revision"], signal["decision_id"], request_id)
         run.pop("signal", None)
         now = self.now()
-        if now >= run["expires_at_ms"]:
+        if now - created > MAX_AGE_MS:
+            return {"status": "refused", "reason": "stale_decision"}
+        if not exiting and not run["as_of_ms"] <= now < run["expires_at_ms"]:
             return {"status": "refused", "reason": "forecast_expired"}
+        rule = run["pack"].get("entry", {})
+        if not exiting and rule.get("kind") == "closing_window" and market.close_ts_ms - now > rule["minutes"] * 60_000:
+            return {"status": "refused", "reason": "outside_closing_window"}
+
+        def guard(db, reserve, coid, checked_ms):
+            # Admission is valid only for this UTC budget day and clock epoch.
+            if checked_ms < now:
+                return "entry_clock_regressed"
+            if checked_ms // 86_400_000 != now // 86_400_000:
+                return "entry_day_changed"
+            if checked_ms - min(created, when, market.observed_at_ms) > MAX_AGE_MS:
+                return "stale_decision"
+            if checked_ms >= run["expires_at_ms"]:
+                return "forecast_expired"
+            if market.close_ts_ms is None or checked_ms >= market.close_ts_ms:
+                return "market_closed"
+            # A later book may require a larger fee reserve, and another run
+            # may have used the shared allowance since this decision.
+            if reserve > Decimal(choice.get("spend_limit", run["capital"])):
+                return "spending_limit"
+            return _budget(db, run, checked_ms, exclude_order=coid).refusal(reserve)
+
         order = ledger.execute(
             market=market,
             book=fresh,
@@ -325,8 +405,12 @@ class PredictionRuns:
             quantity=Decimal(choice["quantity"]),
             limit_price=Decimal(choice["limit_price"]),
             fees=fees,
+            entry_guard=guard,
+            entry_clock=self.now,
         )
-        return {**choice, "status": order["status"], "order": order}
+        if exiting and Decimal(order["filled"]) == Decimal(position["quantity"]):
+            run["exited"] = True
+        return {**choice, "status": order["status"], "reason": order.get("reason", choice["reason"]), "order": order}
 
 
 def tick_scheduled_predictions(home, *, providers=None, clock_ms=None):
@@ -339,6 +423,8 @@ def tick_scheduled_predictions(home, *, providers=None, clock_ms=None):
     try:
         runs = []
         for run in _read_runs(store.path):
+            if run.get("exited"):
+                continue
             if run["state"] != "armed":
                 snapshot = _ledger(store, run).snapshot(strategy_owner(run["run_id"]))
                 if not snapshot["positions"] and not Decimal(snapshot["reserved"]):

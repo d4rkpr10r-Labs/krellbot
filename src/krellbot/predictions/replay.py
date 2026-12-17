@@ -12,7 +12,8 @@ import itertools
 import json
 import tempfile
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from decimal import Decimal
 from pathlib import Path
 
 from krellbot.application.markets import _MARKET_IDS, PROVIDERS, _clean, _provider, prediction_offline
@@ -22,7 +23,8 @@ from krellbot.domain.event_contract import (
     EventContractId,
     EventContractMarket,
 )
-from krellbot.domain.event_prices import MAX_PLACES, EventContractBook, parse_fixed_point
+from krellbot.domain.event_prices import MAX_PLACES, EventContractBook, exact, parse_fixed_point
+from krellbot.pack.event_contract import check_event
 from krellbot.predictions.fees import FEE_MODEL_VERSION, FeeSchedule, FeeUnavailable
 from krellbot.predictions.polymarket_fees import PaperFeeRate
 from krellbot.predictions.public_http import FixtureTransport, PredictionReadError, PublicPredictionTransport
@@ -53,6 +55,8 @@ def capture(home, provider, market_id, transport=None):
         if market.lifecycle == "open":
             schedule = client.get_paper_fees(market_id)
             if isinstance(schedule, FeeSchedule):
+                if provider == "kalshi" and not market.category:
+                    market = replace(market, category=client.get_paper_category(market))
                 fees = {"fee_type": schedule.fee_type, "multiplier": format(schedule.multiplier, "f")}
             elif isinstance(schedule, PaperFeeRate):
                 fees = {"rate": format(schedule.rate, "f")}
@@ -160,6 +164,40 @@ class _RecordedObservation:
         self.get_paper_market(market_id)
         return self.fees or FeeUnavailable("no_recorded_fee_schedule")
 
+    def quotes(self):
+        """Chart only the observed top of each native ladder, never inferred mids."""
+        if self.book is None or self.at_ms - self.book["observed_at_ms"] > MAX_AGE_MS:
+            return {}
+        quotes = {}
+        for side in SIDES:
+            levels = self.book[side]
+            if levels:
+                best = min if side.endswith("asks") else max
+                quotes[side] = best((row["price"] for row in levels), key=Decimal)
+        return quotes
+
+
+def _arm_inputs(strategy, identity):
+    if not isinstance(strategy, dict) or set(strategy) & {"provider", "market_id", "run_id"}:
+        raise ValueError("The recording supplies the provider and market.")
+    target = {"provider": identity.provider, "market_id": identity.market_ticker}
+    if "pack" not in strategy:
+        return {**strategy, **target, "run_id": "offline-replay"}
+    if set(strategy) != {"pack"} or check_event(strategy["pack"]):
+        raise ValueError("Choose a valid version 2 prediction pack.")
+    if strategy["pack"]["market"] != target:
+        raise ValueError("The pack must match the recorded provider and market.")
+    return strategy
+
+
+@exact
+def _net_result(account):
+    # Ending cash excludes the value of outstanding contracts. Wait for
+    # settlement or an exit instead of marking these at a hypothetical price.
+    if any(Decimal(p["quantity"]) or p["status"] == "unresolved" for p in account["positions"]):
+        return None
+    return format(Decimal(account["cash"]) - Decimal(account["funding"]), "f")
+
 
 def replay(recording: dict, strategy: dict) -> dict:
     if not isinstance(recording, dict) or set(recording) != {
@@ -187,33 +225,45 @@ def replay(recording: dict, strategy: dict) -> dict:
     stamps = [f.at_ms for f in frames]
     if any(b <= a for a, b in itertools.pairwise(stamps)):
         raise ValueError("Order observations by strictly increasing capture time.")
-    if not isinstance(strategy, dict) or set(strategy) & {"provider", "market_id", "run_id"}:
-        raise ValueError("The recording supplies the provider and market.")
-    config = {**strategy, "provider": provider, "market_id": identity.market_ticker, "run_id": "offline-replay"}
+    config = _arm_inputs(strategy, identity)
     with tempfile.TemporaryDirectory(prefix="krellbot-prediction-replay-") as folder:
         # The live run engine retains an unfilled decision until a later book.
         # A replay tick can see only its own frame, including on repeated reads.
         current = frames[0]
         providers = {provider: current}
         service = PredictionRuns(Path(folder), providers, clock_ms=lambda: current.at_ms, wait=lambda _: None)
-        service.command("arm", config)
+        armed = service.command("arm", config)
         events = []
         for index, current in enumerate(frames):
             providers[provider] = current
-            result = service.command("tick", {"run_id": "offline-replay", "request_id": f"observation-{index}"})
+            result = service.command("tick", {"run_id": armed["run_id"], "request_id": f"observation-{index}"})
             decision = result["last_decision"]
-            event = {"at_ms": current.at_ms, "status": decision["status"], "reason": decision["reason"]}
+            event = {
+                "at_ms": current.at_ms,
+                "quotes": current.quotes(),
+                "cash": result["account"]["cash"],
+                "status": decision["status"],
+                "reason": decision["reason"],
+            }
+            for field in ("intent", "quantity", "limit_price", "edge_per_contract"):
+                if field in decision:
+                    event[field] = decision[field]
             if decision.get("order"):
                 order = decision["order"]
-                event["order"] = {key: order[key] for key in ("intent", "requested", "filled", "fee", "cash_change")}
+                event["order"] = {
+                    key: order[key] for key in ("intent", "requested", "filled", "fee", "cash_change", "fills")
+                }
             events.append(event)
-    revision = _digest(config)
+    # Preserve earlier form digests. File replays identify the exact pack
+    # revision used for the order receipts, just like an armed paper run.
+    revision = armed["pack_revision"] if "pack" in config else _digest(config)
     return {
         "label": "Replay of recorded data",
         "source": recording["source"],
         "provider": provider,
         "market_id": identity.market_ticker,
         "sha256": _digest(recording),
+        "pack_id": armed["run_id"] if "pack" in config else None,
         "strategy_sha256": revision,
         "fee_model": FEE_MODEL_VERSION if provider == "kalshi" else "polymarket-usdc-taker-v1",
         "fill_model": "prediction-paper-ioc-v1",
@@ -222,6 +272,7 @@ def replay(recording: dict, strategy: dict) -> dict:
         "last_ms": stamps[-1],
         "gaps_over_60s": sum(b - a > MAX_AGE_MS for a, b in itertools.pairwise(stamps)),
         "pending_at_end": bool(result.get("signal")),
+        "net_pnl": _net_result(result["account"]),
         "events": events,
         "account": result["account"],
     }

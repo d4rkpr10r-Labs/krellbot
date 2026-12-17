@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getCsrf } from "../../session";
 import { PROVIDERS, readJson, type Provider } from "./client";
+import { PackRules, readPredictionPack, type PredictionPack } from "./PredictionPack";
+import { ReplayReport, replayName, type ReplayResult } from "./ReplayReport";
 
 const FORMAT = "krellbot.prediction-recording.v1";
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -11,12 +13,6 @@ type Recording = {
   market_id: string;
   source: string;
   observations: Observation[];
-};
-type ReplayResult = {
-  label: string; observation_count: number; first_ms: number; last_ms: number;
-  sha256: string; strategy_sha256: string; fill_model: string; fee_model: string; gaps_over_60s: number; pending_at_end: boolean;
-  account: { cash: string; fees: string; realized_pnl: string };
-  events: { at_ms: number; status: string; reason: string; order?: { filled: string } }[];
 };
 
 function recordingFrom(value: unknown): Recording {
@@ -34,14 +30,46 @@ function timeLabel(at: number) {
   return new Date(at).toLocaleString();
 }
 
-export function PredictionReplay({ provider, market_id }: { provider: Provider; market_id: string }) {
+function packMismatch(pack: PredictionPack, recording: Recording) {
+  if (pack.market.provider !== recording.provider || pack.market.market_id !== recording.market_id) {
+    return "The pack must match the recorded provider and market.";
+  }
+  const start = recording.observations[0].captured_at_ms;
+  if (pack.forecast.as_of_ms > start || pack.forecast.expires_at_ms <= start) {
+    return "Choose a forecast that was available and unexpired at the first observation.";
+  }
+  return "";
+}
+
+export function PredictionReplay({ provider, market_id, replayPack }: {
+  provider: Provider; market_id: string; replayPack?: PredictionPack;
+}) {
   const [recording, setRecording] = useState<Recording | null>(null);
   const [imported, setImported] = useState(false);
   const [result, setResult] = useState<ReplayResult | null>(null);
+  const [baseline, setBaseline] = useState<ReplayResult | null>(null);
+  const [usePack, setUsePack] = useState(false);
+  const [pack, setPack] = useState<PredictionPack | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
+  const panel = useRef<HTMLDetailsElement>(null);
   useEffect(() => () => { request.current?.abort(); }, []);
+  useEffect(() => {
+    if (!replayPack || !panel.current) return;
+    request.current?.abort();
+    request.current = null;
+    setBusy(false);
+    setUsePack(true);
+    setPack(replayPack);
+    setResult(null);
+    setError("");
+    panel.current.open = true;
+    panel.current.querySelector("summary")?.focus();
+  }, [replayPack]);
+  function changeRecording(next: Recording | null, fromFile: boolean) {
+    setRecording(next); setImported(fromFile); setResult(null); setBaseline(null); setError("");
+  }
   async function act(work: (signal: AbortSignal) => Promise<void>) {
     if (request.current) return;
     const ctl = new AbortController();
@@ -50,7 +78,7 @@ export function PredictionReplay({ provider, market_id }: { provider: Provider; 
     setError("");
     try { await work(ctl.signal); }
     catch (e) { if (!ctl.signal.aborted) setError(e instanceof Error ? e.message : "The recording could not be used."); }
-    finally { request.current = null; if (!ctl.signal.aborted) setBusy(false); }
+    finally { if (!ctl.signal.aborted) { request.current = null; setBusy(false); } }
   }
   function capture() {
     void act(async signal => {
@@ -64,7 +92,7 @@ export function PredictionReplay({ provider, market_id }: { provider: Provider; 
         throw new Error("This recording is full. Export it before collecting more observations.");
       if (recording && next.observations[0].captured_at_ms <= recording.observations[recording.observations.length - 1].captured_at_ms)
         throw new Error("Wait for a newer observation.");
-      if (!signal.aborted) { setRecording({...next, observations}); setResult(null); }
+      if (!signal.aborted) changeRecording({...next, observations}, false);
     });
   }
   function load(file: File) {
@@ -75,7 +103,16 @@ export function PredictionReplay({ provider, market_id }: { provider: Provider; 
       try { parsed = JSON.parse(contents); }
       catch { throw new Error("Choose a valid Krellbot JSON recording."); }
       const data = recordingFrom(parsed);
-      if (!signal.aborted) { setRecording(data); setImported(true); setResult(null); }
+      if (!signal.aborted) changeRecording(data, true);
+    });
+  }
+  function loadPack(file: File) {
+    void act(async signal => {
+      setPack(null);
+      let next: PredictionPack;
+      try { next = await readPredictionPack(file); }
+      catch (e) { if (e instanceof SyntaxError) throw new Error("Choose a valid JSON strategy pack."); throw e; }
+      if (!signal.aborted) setPack(next);
     });
   }
   function download() {
@@ -89,6 +126,7 @@ export function PredictionReplay({ provider, market_id }: { provider: Provider; 
   }
   function run(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (!recording || (usePack && (!pack || packMismatch(pack, recording)))) return;
     const fields = new FormData(event.currentTarget);
     const strategy: Record<string, string | number> = {};
     for (const [key, value] of fields) {
@@ -96,35 +134,62 @@ export function PredictionReplay({ provider, market_id }: { provider: Provider; 
     }
     void act(async signal => {
       setResult(null);
+      const payload = JSON.stringify({recording, strategy: usePack ? {pack} : strategy});
+      if (new Blob([payload]).size > MAX_FILE_BYTES) {
+        throw new Error("Use a smaller recording. The recording and strategy together must fit within 2 MiB.");
+      }
       const response = await fetch("/api/v1/prediction-replay", {
         method: "POST", signal, credentials: "same-origin", redirect: "error",
         headers: {"Content-Type":"application/json","X-Krellbot-CSRF":getCsrf()},
-        body: JSON.stringify({recording, strategy}),
+        body: payload,
       });
       if (!response.ok) {
         const body = await response.json().catch(() => ({}));
         throw new Error(body?.error?.message ?? "Replay could not run. Check the recording and forecast.");
       }
       const body: ReplayResult = await response.json();
+      if (baseline && (body.sha256 !== baseline.sha256 || body.events.length !== baseline.events.length)) {
+        throw new Error("The recording changed. Clear the baseline before comparing.");
+      }
       if (!signal.aborted) setResult(body);
     });
   }
   const count = recording?.observations.length ?? 0;
-  return <details className="market-panel"><summary>Record and replay observations</summary>
+  const mismatch = usePack && pack && recording ? packMismatch(pack, recording) : "";
+  return <details className="market-panel" ref={panel}><summary>Record and replay observations</summary>
     <p className="market-note">Capture at least two observations at different times, or import a recording up to 2 MiB. Replay uses a separate simulated balance.</p>
+    {usePack && pack && count < 2 && <p role="status">Ready to replay {pack.id} · {PROVIDERS[pack.market.provider]} · {pack.market.market_id}</p>}
     <div className="market-controls market-recording">
       <button type="button" disabled={busy || imported || count >= 100} onClick={capture}>Capture observation</button>
       <label className="market-field">Import recording <input type="file" accept=".json,application/json" disabled={busy}
         onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (file) load(file); }} /></label>
       {recording && <><button type="button" onClick={download} disabled={busy}>Export recording</button>
-        <button type="button" disabled={busy} onClick={() => { setRecording(null); setResult(null); setImported(false); setError(""); }}>Clear recording</button></>}
+        <button type="button" disabled={busy} onClick={() => changeRecording(null, false)}>Clear recording</button></>}
     </div>
     {busy && <p role="status">Processing observations…</p>}
     {error && <p role="alert">{error}</p>}
     {recording && <p role="status">{imported ? "Imported file · declared source " : "Captured source "}{recording.source} · {PROVIDERS[recording.provider]} · {recording.market_id} · {count} observation{count===1?"":"s"} · {timeLabel(recording.observations[0].captured_at_ms)} – {timeLabel(recording.observations[count-1].captured_at_ms)}</p>}
     {count === 1 && <p className="market-note">{imported ? "Import a recording with at least two observations to run a replay." : "Capture a newer observation to unlock the replay form."}</p>}
-    {count >= 2 && <form className="market-arm" onChange={() => setResult(null)} onSubmit={run}>
-      <fieldset disabled={busy}><legend>Forecast for replay</legend>
+    {baseline && <div className="market-heading">
+      <p role="status">Baseline · {replayName(baseline)}. Replay another strategy on this recording to compare.</p>
+      <button type="button" disabled={busy} onClick={() => setBaseline(null)}>Clear baseline</button>
+    </div>}
+    {count >= 2 && <form className="market-arm" onChange={() => { setResult(null); setError(""); }} onSubmit={run}>
+      <label>Replay strategy
+        <select value={usePack ? "pack" : "manual"} disabled={busy} onChange={e => setUsePack(e.target.value === "pack")}>
+          <option value="manual">Enter a forecast</option>
+          <option value="pack">Version 2 strategy pack</option>
+        </select>
+      </label>
+      {usePack ? <>
+        <label>Replay pack file<input type="file" accept=".json,application/json" disabled={busy}
+          onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (file) loadPack(file); }} /></label>
+        {pack && <>
+          <p>{pack.id} · {PROVIDERS[pack.market.provider]} · {pack.market.market_id} · YES estimate {pack.forecast.probability_yes} · Minimum edge {pack.minimum_edge}</p>
+          <PackRules pack={pack} />
+          {mismatch && <p role="alert">{mismatch}</p>}
+        </>}
+      </> : <><fieldset disabled={busy}><legend>Forecast for replay</legend>
         <p className="market-note">Use a forecast available by the first observation. Enter its observation and expiry in local time.</p>
         <label>YES probability <input name="probability_yes" type="number" min="0" max="1" step="0.000001" required /></label>
         <label>Forecast source <input name="source" maxLength={200} required /></label>
@@ -135,20 +200,10 @@ export function PredictionReplay({ provider, market_id }: { provider: Provider; 
         <label>Paper capital <input name="capital" defaultValue="100" type="number" min="0.000001" max="1000000" step="0.000001" required /></label>
         <label>Maximum contracts <input name="quantity" defaultValue="1" type="number" min="0.01" max="1000000" step="0.01" required /></label>
         <label>Minimum edge per contract <input name="minimum_edge" defaultValue="0.02" type="number" min="0" max="0.999999" step="0.000001" required /></label>
-      </fieldset>
-      <button disabled={busy} type="submit">Replay recording</button>
+      </fieldset></>}
+      <button disabled={busy || (usePack && (!pack || !!mismatch))} type="submit">Replay recording</button>
     </form>}
-    {result && <section className="market-result" aria-label="Replay result"><h3>{result.label}</h3>
-      <p>{result.observation_count} observations · {result.gaps_over_60s} gaps over 60 seconds. Fills use up to 20 recorded levels per side. Queue position and depth between observations are unknown.</p>
-      <dl className="market-facts market-balance">
-        <div><dt>Ending cash</dt><dd>{result.account.cash}</dd></div>
-        <div><dt>Estimated fees</dt><dd>{result.account.fees}</dd></div>
-        <div><dt>Realized P&amp;L</dt><dd>{result.account.realized_pnl}</dd></div>
-      </dl>
-      {result.pending_at_end && <p>An entry was waiting for a newer book when the recording ended.</p>}
-      <ol className="market-events">{result.events.map(e => <li key={e.at_ms}>{timeLabel(e.at_ms)} · {e.status.replaceAll("_", " ")} · {e.reason.replaceAll("_"," ")}{e.order && " · filled " + e.order.filled}</li>)}</ol>
-      <details><summary>Model and recording details</summary><p>{result.fill_model} · {result.fee_model}</p><p>Recording SHA-256 <code>{result.sha256}</code></p>
-        <p>Strategy SHA-256 <code>{result.strategy_sha256}</code></p></details>
-    </section>}
+    {result && <ReplayReport result={result} baseline={baseline}
+      pin={() => { setBaseline(result); setResult(null); panel.current?.querySelector("select")?.focus(); }} />}
   </details>;
 }

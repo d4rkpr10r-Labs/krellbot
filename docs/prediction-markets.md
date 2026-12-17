@@ -25,15 +25,39 @@ Each quote has a price per contract and a quantity. Buying consumes asks. Sellin
 
 Check the timestamp alongside the source. A stale snapshot or an empty side offers no current executable price. The rules and resolution source describe how the provider will determine the payout. Only ordinary binary markets with supported payoff, quantity, price and fee rules can generate paper fills.
 
+## Build and test a strategy
+
+On an open, eligible contract, choose **Paper trade this market**. If the market is unavailable, **Build a replay pack** still lets you work with recorded data. Choose a starter in **Strategy setup**.
+
+| Starter | When it considers an entry |
+| --- | --- |
+| Probability edge | Compare both available asks and choose the strongest qualifying edge after estimated fees. |
+| Price threshold | Check just YES or NO when that side's ask is at or below the specified price. |
+| Closing window | Compare both asks during the last specified number of minutes before close. |
+| Mean reversion | Wait for the selected ask to drop by at least the chosen amount below the mean of 2–50 earlier, distinct book observations. |
+
+Every starter requires a positive after-fee edge at least as large as your minimum. Enter an independent probability of YES, its source, input version and observation and expiry times. Enter `0.65` for a 65% chance. The corresponding NO estimate is `0.35`. Times are local in the form. An estimate can span at most 30 days.
+
+For example, suppose a synthetic YES estimate is `0.65`, the ask is `0.50`, and the estimated fee for one contract is `0.02`. The estimated edge is `0.13`. A threshold of `0.49` still blocks the entry. A threshold of `0.50` and minimum edge of `0.03` allow a decision if size and risk checks also pass. A later book determines whether anything fills.
+
+Choose **Validate pack** to review the allocation and rules. **Download pack** saves the strategy before starting a run. **Use in replay** sends that revision to the recording panel. To revise a saved strategy, choose **Import a strategy pack**, review it, edit a copy and give the changed pack a new run ID.
+
+## Size positions and limit losses
+
+- Each run receives an isolated simulated balance equal to the smallest of paper capital, capital per market and maximum loss per run. No other strategy can spend it. Only one strategy can hold the same market in a paper account at a time.
+- Choose fixed contracts, a percentage of available cash or a fraction of the Kelly stake. Maximum contracts, venue minimum, available size, fees and the cash budget still apply. Kelly depends on the quality of the estimate. The [pack format](pack-format.md#prediction-market-paper-packs) describes the calculation.
+- Under **Exposure and daily loss limits**, optional shared caps apply to all prediction entries. The strictest armed or paused limit wins, including when a different run has no cap. Category limits count open cost and reservations within the provider category label across both venues. Unknown categories count toward every category. Labels can differ between providers.
+- Daily risk counts gross realized losses and fees since midnight UTC plus the open cost and reservations that could still be lost. Gains do not replenish the daily allowance. These limits count a simulated USD and a simulated pUSD as one unit each, without moving or converting funds. A stopped run's positions and losses still count toward other active limits.
+- **Take profit and stop loss** use absolute bid prices for the held leg. A check at or above the take-profit bid or at or below the stop-loss bid can request a simulated sale. Another fresh book must support the limit. A price can move through a trigger between checks. Partial and missed exits are possible.
+
 ## Start and follow a run
 
-1. On an eligible open contract, choose **Paper trade this market → Enter a forecast**. Enter an independent estimate of the probability of YES, its source, observation time and expiry. For example, enter `0.65` for a 65% chance. Use local time and set an expiry within 30 days of observation.
-2. Set simulated capital, maximum order quantity and minimum edge per contract. Each run funds its strategy once. Its capital is also its maximum exposure to loss. A different run cannot spend that allocation.
-3. Choose **Start paper run**. Expand **Prediction paper runs** under **Prediction markets** or **Run** to check it. A tick compares the estimate for each leg with the cost of buying at the displayed executable size, including estimated taker fees. A favorable comparison can create a limit intent. The local matcher needs fresh depth observed after the decision to simulate a fill. An empty, stale or insufficient book can leave the strategy waiting or produce a smaller fill.
-4. Inspect the decision and the order receipt. They show which leg was chosen, the filled quantity, fees and cash movement. A run with an open position holds it for the result. Pausing or stopping entries leaves the position visible. A stopped run can still reconcile a result.
-5. After the provider finalizes the outcome, check the position for its payout and realized P&L. Close time, news and the last trade do not establish a winner. Missing or conflicting evidence leaves the position pending or unresolved. A repeated observation cannot pay the same result twice.
+1. Choose **Start paper run** with a current forecast. Open **Prediction paper runs** here or in **Run**, then **Check market now**.
+2. Inspect the decision, order receipts, fees, available and reserved cash, and **Positions**. A pending limit intent needs newer executable depth. The local matcher can fill less than requested or cancel the remainder. Market metadata, price history and midpoints alone cannot create a fill.
+3. **Pause entries** leaves optional exit checks active even if the forecast expires. **Stop run** permanently disables entries and exits and releases that strategy's shared caps. A fully sold position cannot re-enter. Its caps remain active until you stop the run.
+4. Unfilled exits and positions with no exit rules can still settle. Even a stopped run can check for a finalized outcome. Close time, news and the last trade do not establish a winner. Missing or conflicting evidence leaves the position pending or unresolved. Rechecking the same result cannot pay it twice.
 
-The normal unfiltered scheduler tick checks up to two prediction runs per invocation, starting with the least recently checked. You can also check a run from the workstation. An expired forecast must be replaced by a new run before opening new exposure.
+The normal unfiltered scheduler tick checks up to two prediction runs per invocation, least recently checked first. Choose a new run ID and a current forecast to replace an expired strategy. A scheduler check does not guarantee a fill.
 
 ## Reuse a paper strategy
 
@@ -43,16 +67,19 @@ and no optional whitespace. This includes the forecast input version and each in
 The revision appears in decision and order receipts. Repeating an arm for the same revision preserves
 its state, holdings and funding. Use a new pack ID for a changed strategy.
 
-An authenticated client can post `{"pack": <pack object>}` to `/api/v1/prediction-paper/arm`
+An external model can supply a dated forecast by generating a pack with a source and input version. Review the file locally. The engine executes no code from a pack and needs no model service.
+
+An authenticated client can validate without funding via `POST /api/v1/prediction-paper/validate` or post `{"pack": <pack object>}` to `/api/v1/prediction-paper/arm`
 with the workstation CSRF token. The simple strategy form still accepts its existing fields.
 To export, read `pack` and `pack_revision` from `GET /api/v1/prediction-paper/runs/{run_id}`.
 This local read also works offline. An expired pack remains available for inspection.
 
-## Share a strategy or replay observations
+## Compare strategies on recorded books
 
-A version 2 event-contract pack pins one provider and one immutable market ID. It carries the forecast, input version, timestamps, minimum edge, quantity limit and separate capital and loss limits. The tightest capital or loss limit caps the simulated account. Import the pack on its contract page, review it and explicitly arm it. The Run view exports the strategy that actually funded a run. Its SHA-256 identifies the version recorded on decisions and orders. [Prediction pack format](pack-format.md)
-
-On the contract page, capture successive observations and download the recording. Import the recording to replay it locally. Use at least two observations with increasing timestamps. A fill requires sufficient executable depth in a later observation. A later final result can settle the simulated position. The report identifies the source, model versions, recording and strategy hashes, and gaps over 60 seconds. The replay uses a separate temporary ledger. It cannot change the cash in an armed run.
+1. Open **Record and replay observations**. Capture 2–100 observations at increasing times, or import a recording. Use **Export recording** to save it before leaving the page. The recording and strategy together must fit within 2 MiB.
+2. Use a forecast known and unexpired at the first observation. Choose a manual forecast, send a validated pack from the editor, or import a matching version 2 pack. **Replay recording** runs the same strategy and fill logic in a temporary ledger. Each replay is independent of other armed strategies and their caps.
+3. Move the observation slider across the YES or NO path to inspect each decision, the bid and ask, and cash. A later observation can fill a decision or settle a position. The report flags gaps over 60 seconds and identifies the data source, model versions and hashes. Net P&L stays pending while a position is open or unresolved.
+4. Choose **Pin as baseline**, change one rule, validate and send the new pack, and replay the same recording. Compare fills, fees, outcomes and individual decisions. Changing the recording clears the comparison. A replay cannot fund a workstation run or alter its cash.
 
 ## Work with Krell or MCP
 
