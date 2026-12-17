@@ -171,3 +171,54 @@ def test_clock_staging_failure_withdraws_the_previous_cutoff(tmp_path, monkeypat
     with pytest.raises(OSError, match="clock storage unavailable"):
         _write(tmp_path, observed=115, close=150)
     assert _read(tmp_path, 151) == UNKNOWN
+    monkeypatch.setattr(global_loss, "atomic_write", original)
+    for observed in (112, 115):
+        global_loss.record_mark(tmp_path, *KEY, PRICE, 120, window=(0, 180, observed))
+        assert _read(tmp_path, 151) == UNKNOWN
+    global_loss.record_mark(tmp_path, *KEY, PRICE, 155, window=(0, 180, 152))
+    assert _read(tmp_path, 156) == ("fresh", PRICE, 155)
+
+
+def test_interruption_at_proof_retirement_already_blocks_delayed_terms(tmp_path, monkeypatch):
+    path = _write(tmp_path)
+    original = type(path).unlink
+
+    def retire(target, *args, **kwargs):
+        original(target, *args, **kwargs)
+        if target == path.with_suffix(".window-v1"):
+            raise InterruptedError("proof retired")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(path), "unlink", retire)
+        with pytest.raises(InterruptedError, match="proof retired"):
+            _write(tmp_path, observed=115, close=150)
+    global_loss.record_mark(tmp_path, *KEY, PRICE, 120, window=(0, 180, 112))
+    assert _read(tmp_path, 151) == UNKNOWN
+    global_loss.record_mark(tmp_path, *KEY, PRICE, 155, window=(0, 180, 152))
+    assert _read(tmp_path, 156) == ("fresh", PRICE, 155)
+
+
+def test_interrupted_fallback_respects_the_newer_of_two_failed_clocks(tmp_path, monkeypatch):
+    path = _write(tmp_path)
+    pending = path.with_suffix(".pending-v1")
+    pending.write_bytes(b"110")
+    write = global_loss.atomic_write
+    unlink = type(path).unlink
+
+    def full(target, data, **kwargs):
+        if target == pending:
+            raise OSError("clock storage unavailable")
+        write(target, data, **kwargs)
+
+    def stop(target, *args, **kwargs):
+        if target == pending:
+            raise InterruptedError("before removal")
+        unlink(target, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(global_loss, "atomic_write", full)
+        patch.setattr(type(path), "unlink", stop)
+        with pytest.raises(InterruptedError, match="before removal"):
+            _write(tmp_path, observed=115, close=150)
+    global_loss.record_mark(tmp_path, *KEY, PRICE, 120, window=(0, 180, 112))
+    assert _read(tmp_path, 151) == UNKNOWN

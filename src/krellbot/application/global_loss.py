@@ -90,7 +90,19 @@ def _load_mark(path, key):
             # Even a first write may have stopped before the quote existed.
             if not data.isdigit() or len(data) > 20:
                 raise OSError("invalid_pending_mark_clock")
-            return {"key": key, "price": None, "at_ms": int(data)}
+            floor = int(data)
+            # An interrupted fallback may have replaced the quote with
+            # a newer failed check but left an earlier pending file.
+            try:
+                failed = json.loads(path.read_bytes())
+            except FileNotFoundError:
+                pass
+            except (ValueError, RecursionError) as exc:
+                raise OSError("invalid_pending_mark") from exc
+            else:
+                if isinstance(failed, dict) and failed.get("price") is None and type(failed.get("at_ms")) is int:
+                    floor = max(floor, failed["at_ms"])
+            return {"key": key, "price": None, "at_ms": floor}
     data = path.read_bytes()
     row = json.loads(data)
     if side != "spot":
@@ -154,10 +166,21 @@ def record_mark(home, venue, market, side, price, stamp, *, window=None):
             if side != "spot":
                 # A revised cutoff can be newer than the depth timestamp.
                 # Keep both clocks covered until the pair is fully published.
-                path.with_suffix(".window-v1").unlink(missing_ok=True)
                 pending = path.with_suffix(".pending-v1")
                 floor = row["at_ms"] if window is None else max(row["at_ms"], window[2])
-                atomic_write(pending, str(floor).encode(), mode=0o600)
+                # Publishing the floor *is* the invalidation: readers consult
+                # it before the quote. Never retire the old proof first.
+                try:
+                    atomic_write(pending, str(floor).encode(), mode=0o600)
+                except OSError:
+                    # If the sidecar cannot be staged, atomically publish a
+                    # failed check instead. Do not expose a price or silently
+                    # continue the interrupted write.
+                    failed = {"key": key, "price": None, "at_ms": floor}
+                    atomic_write(path, json.dumps(failed, sort_keys=True).encode(), mode=0o600)
+                    pending.unlink(missing_ok=True)
+                    raise
+                path.with_suffix(".window-v1").unlink(missing_ok=True)
             atomic_write(path, data, mode=0o600)
             if side != "spot" and window is not None and row["price"] is not None:
                 atomic_write(path.with_suffix(".window-v1"), _proof(path, data, window), mode=0o600)

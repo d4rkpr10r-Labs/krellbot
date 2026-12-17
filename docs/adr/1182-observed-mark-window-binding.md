@@ -17,17 +17,16 @@ new quote, even when two observations have identical prices and times.
 Keep the v1 mark bytes unchanged. For event bids only, store one
 versioned companion per mark. Bind the trading hours to the exact
 mark bytes and local file identity with a digest. Under the mark writer
-lock, retire any old companion, replace the mark, then publish the
-matching proof. Readers verify the binding before using the hours.
-An incomplete publication or unmatched pair has no usable price.
+lock, atomically stage the later of the depth and market clocks before
+retiring the previous proof. Readers consult this pending clock first,
+so publishing it both invalidates the quote and records the time a
+replacement must beat. Replace the quote and proof, then remove the clock.
 
-The quote time can predate a corrected cutoff. After retiring the old
-proof, stage the later of the depth and market observation times in a
-temporary per-mark clock file. Remove it only after publication finishes.
-If interrupted, treat this clock as a failed check, including on the first
-write. A delayed book with older or equal market evidence cannot restore
-the superseded hours. If staging itself fails the previous proof is gone,
-but the new clock could not be persisted. Spot marks remain single-file.
+If staging fails, atomically replace the quote with a failed check at
+the same floor and propagate the error. If an older pending file survives
+that fallback, the later failed clock wins. A delayed book alone cannot
+restore the old hours. Loss of all writable storage can prevent both
+writes and requires operator recovery. Spot marks remain single-file.
 
 ## Consequences
 
