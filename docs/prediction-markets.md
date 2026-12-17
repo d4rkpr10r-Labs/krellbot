@@ -221,4 +221,10 @@ The observation worker can use a separately provisioned market-data-only identit
 
 The subscription uses the fixed Kalshi market data socket only. Authentication is never sent to another venue, REST, an order endpoint or a proxy. A failed attempt uses the public fallback when budget remains. Disable the opt-in to return to keyless subscriptions. The ordinary public REST mode has no keyring requirement.
 
+### Alerts for watched markets
+
+Save the contract, then select **Watchlist unusual activity** for the desired chat destination in Operations. The foreground observation worker compares the latest two consecutive public YES midpoints. An absolute change of at least ten percentage points can raise an alert. A longer move in Discovery need not qualify. A manual scan of an unsaved market, an offline example, missing depth, a gap or changed terms cannot establish the comparison. After saving a watch again, collect two fresh books.
+
+The worker uses the existing opt-in notification settings. Each destination receives the occurrence at most once after successful delivery. Delivery attempts use the existing retry schedule. A busy sender leaves the alert available for the next pass. The local alert is visible for 24 hours. No additional market request or simulated order is needed.
+
 Polymarket recordings keep separate copies of the contract and order-book identifiers even before saving a file. A change to either outcome token invalidates the comparison on the same capture path used for REST, streaming and fallback. The serialized evidence stays unchanged.
