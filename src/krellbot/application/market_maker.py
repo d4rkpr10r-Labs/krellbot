@@ -10,6 +10,7 @@ from krellbot.application.spot_capture import INTERVAL_MS
 from krellbot.application.spot_depth import recorded_book
 from krellbot.application.spot_variants import _digest
 from krellbot.data.spot_books import _AMOUNT, supported
+from krellbot.domain.replay_arithmetic import replay_context
 from krellbot.domain.spot_fill_models import declaration
 from krellbot.execution.spot_depth import walk
 from krellbot.venues.paper import _fee_bps_for
@@ -87,7 +88,7 @@ class Quote:
 
 def simulate(home, plan):
     validate(plan)
-    with localcontext() as context:
+    with localcontext(replay_context()) as context:
         context.prec = 80
         return _execute(plan, _window(home, plan), _fee_bps_for(plan["venue"]))
 
