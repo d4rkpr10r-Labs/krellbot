@@ -234,6 +234,22 @@ match while both refusal markers remain visible. A same-bar stop or
 unavailable protection history has its own explanation. See
 [ADR 0816](adr/0816-protection-inspection.md).
 
+### When the candles are missing
+
+An ordinary Kraken or Coinbase paper run can have recorded decisions
+before a local dataset covers its full interval. In **Run → Why different?**,
+look for **Paper journal only** below the missing dataset notice. Expand
+**Rejected decisions** to filter by direction and code. Check each UTC bar
+time and rule. Unverified bars are counted separately and an unexplained
+missing fill stays outside the list.
+
+Import candles covering the full interval to compare with replay. The
+journal list cannot establish a replay decision or a matching result.
+A windowed request with `no_covering_dataset` includes
+`journal_refusals` version 1. Its indexes order recorded paper bars only.
+A locked comparison remains locked. See
+[ADR 1128](adr/1128-journal-only-refusals.md).
+
 ## Inspect scheduled buys and exits
 
 For a recurring v1.1 paper plan, open **Run → Why different?**. The
