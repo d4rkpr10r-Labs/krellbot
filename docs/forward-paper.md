@@ -20,6 +20,19 @@ closed observation. No timer, remote venue, keys, or real funds are involved.
    A freeze blocks new exposure and preserves exits. A freeze followed by release invalidates
    the preceding bar's instruction. Reload after a conflict before submitting another step.
 
+After release, the first account check establishes when entries may resume. Keep
+submitting all missing observations in order. Only a bar opening at or after that check
+can add exposure. For example, if hourly trading resumes at 14:30 UTC, the first eligible
+bar opens at 15:00 and closes at 16:00. Bars covering the pause can still process sales,
+covers, funding and protective exits. Restarting the workstation preserves this boundary.
+Older accounts with a prior freeze but no saved resumption time also need that first check.
+
+Freshness is checked again before saving. A bar reaching its age limit during planning
+can still reduce exposure. If your clock moves backward or an entry expires while its
+receipt is being prepared, the command reports a conflict. Check the clock, read the
+account and retry the same observation if it is still due. Restoring an older freeze
+file cannot lower the generation already seen by an account.
+
 Paper risk reports the account separately with observed value, cash and fees, including
 any realized loss after close. Submitted marks expire according to the paper loss policy.
 A stale position under a configured loss limit holds new entries. Positive returns never
@@ -75,6 +88,11 @@ Use `advance` with that receipt to check the newest fresh local snapshot. Books 
 be less than 30 seconds old. Only a later, distinct book can support a fill. A skipped
 sequence, a recording gap or a 30-second interval cancels both quotes before the next
 match. A freeze cancels bids on the next check. A frozen offer may still sell inventory.
+If the book reaches 30 seconds before the check is saved, the account stays unchanged.
+Use the next fresh book. You can still request closure without a book.
+If the clock is earlier than the previous check, correct it and retry closure.
+An older account already closing can sell only on a fresh book later than both
+the last observation and the recorded close request.
 Risk shows cash, reserves and holdings valued at the last processed bid. Fee assumptions
 use the initial paper venue rate. Global loss checks run during admission and after each
 commit. Positive results cannot offset losses in other pools.

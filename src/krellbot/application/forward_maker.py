@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import time
 from decimal import Context, Decimal, localcontext
 
 from krellbot.application import forward, live_gate, market_maker
@@ -84,9 +83,17 @@ def _latest(home, market, prior, now):
         raise forward.Conflict
     gap = bool(row["gap"])
     if prior:
+        checked = prior["committed_ms"]
+        if type(checked) is not int or type(prior["observed_ms"]) is not int:
+            raise forward.Conflict
+        # A legacy close could predate its own book after a clock rollback.
+        # Only this reduction may continue, using a book later than both.
+        if prior["status"] == "closing":
+            checked = max(checked, prior["observed_ms"])
         if (
-            row["sequence"] <= prior["sequence"]
-            or stamp <= prior["committed_ms"]
+            checked < prior["observed_ms"]
+            or row["sequence"] <= prior["sequence"]
+            or stamp <= checked
             or book["payload_sha256"] == prior["book_sha256"]
             or book["source_sequence"] is not None
             and int(book["source_sequence"]) <= int(prior["source_sequence"])
@@ -189,7 +196,7 @@ def command(home, body, snapshot):
     with home_file_lock(home, ".maker-v1.lock") as acquired, localcontext(Context(prec=80)):
         if not acquired:
             raise forward.Conflict
-        now = time.time_ns() // 1000000
+        now = forward.clock_ms() if action != "read" else None
         history = _load(path) if path.exists() else {"steps": []}
         steps = history["steps"]
         prior = steps[-1] if steps else None
@@ -210,24 +217,48 @@ def command(home, body, snapshot):
             settings = prior["settings"]
         generation = snapshot.generation if not snapshot.engaged else None
         if action == "close":
-            if prior["status"] != "active":
+            if (
+                prior["status"] != "active"
+                or now < prior["observed_ms"]
+                or (type(prior["committed_ms"]) is int and now < prior["committed_ms"])
+            ):
                 raise forward.Conflict
             candidate = _stop(prior)
         else:
             row, gap = _latest(home, market, prior, now)
-            if prior and (generation != prior["generation"] or prior["status"] == "closing"):
+            if prior and (not forward.same_generation(prior["generation"], generation) or prior["status"] == "closing"):
                 generation = None
             candidate = _step(market, settings, prior, row, gap, True)
         with live_gate.entry_decision(home, generation) as allowed:
+            deadline = None
+            # Keep the independently priced reduction until the entry passes both clock checks.
+            proposal = None
+            sampled = forward.clock_ms(now)
             if action != "close":
-                if allowed and forward.safe_pool(home, _pool(candidate)):
-                    candidate = _step(market, settings, prior, row, gap, False)
+                book_until = row["observed_ms"] + 2 * INTERVAL_MS
+                entry_until = forward.safe_pool(home, _pool(candidate), book_until) if allowed else None
+                sampled = forward.clock_ms(sampled)
+                if entry_until is not None and sampled < entry_until:
+                    proposal = _step(market, settings, prior, row, gap, False)
+            checked = forward.clock_ms(sampled)
+            if action != "close":
+                if proposal is not None and checked < entry_until:
+                    candidate = proposal
+                    deadline = entry_until
                 elif action == "start":
                     raise forward.Conflict
-            candidate.update(generation=snapshot.generation, committed_ms=time.time_ns() // 1000000)
+                elif checked < book_until:
+                    # A fresh reduction must still survive serialization.
+                    deadline = book_until
+            candidate.update(
+                generation=forward.latest_generation(prior and prior["generation"], snapshot.generation),
+                committed_ms=checked,
+            )
             steps.append(candidate)
             receipt = digest(steps)
             path.parent.mkdir(parents=True, exist_ok=True)
-            atomic_write(path, json.dumps({"steps": steps, "receipt": receipt}).encode(), mode=0o600)
+            data = json.dumps({"steps": steps, "receipt": receipt}).encode()
+            forward.clock_ms(checked, deadline)
+            atomic_write(path, data, mode=0o600)
             live_gate.check_paper_loss(home)
             return {**candidate, "receipt": receipt}
