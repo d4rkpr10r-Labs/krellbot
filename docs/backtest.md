@@ -145,6 +145,9 @@ The check assumes enough starting cash or inventory. It cannot establish
 actual executions and never changes the paper wallet. The model charges
 the paper venue's taker rate without additional candle slippage.
 
+For a sequence of passive bids and offers, see [Replay two-sided
+quotes](maker-replay.md). That model requires consecutive recorded books.
+
 ### Share depth in arrival order
 
 In **Simulate against recorded depth**, turn on **Share depth in arrival
