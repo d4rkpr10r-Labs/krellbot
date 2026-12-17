@@ -97,7 +97,9 @@ export function observeMarkets(state: Alerts, rows: Listing[], time: number): Al
 
 export type RunSummary = {
   provider: Provider; market_id: string; run_id: string; last_check_ms: number;
-  last_decision: { status: string; intent?: string } | null;
+  last_decision: {
+    status: string; intent?: string; request_id?: string; order?: { coid?: string } | null;
+  } | null;
 };
 
 export function observeRuns(state: Alerts, runs: RunSummary[]): Alerts {
@@ -109,7 +111,11 @@ export function observeRuns(state: Alerts, runs: RunSummary[]): Alerts {
     const { status, intent } = last_decision;
     if (!["waiting", "filled", "partial", "settled", "cancelled"].includes(status)) continue;
     const description = status === "waiting" ? "awaiting fresh depth" : status === "partial" ? "partially filled" : status;
-    const event = ["settled", "waiting"].includes(status) ? status : status + ":" + last_check_ms;
+    // A later poll can return the same receipt. Prefer its durable order ID.
+    // Legacy summaries without IDs can only distinguish status and intent.
+    const receipt = last_decision.order?.coid || last_decision.request_id;
+    const identity = receipt ? ["receipt", receipt] : ["summary", intent ?? ""];
+    const event = ["settled", "waiting"].includes(status) ? status : JSON.stringify([status, ...identity]);
     state = notify(state, "run:" + run_id + ":" + event, last_check_ms,
       PROVIDERS[run.provider] + " · " + run.market_id + " · Paper run " + run_id + " · " +
       (intent ? intent.replaceAll("_", " ") + " " : "") + description);
