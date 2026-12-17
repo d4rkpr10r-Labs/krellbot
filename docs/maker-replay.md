@@ -5,6 +5,15 @@ starts from your scenario's cash and units. It cannot arm orders, borrow
 assets or alter a wallet. An account freeze leaves isolated analysis
 available. You can model a freeze inside a replay.
 
+In **Paper runs → Spot order books → Record watched pairs**, watch a
+market and record at least two distinct books. Open **Replay two-sided
+quotes** under the pair. The initial range covers the recent list. Adjust
+the sequence bounds, balances, quote lifetime and optional frozen
+sequence numbers. Select **Replay quotes** to follow each order number
+from opening through its fills or cancellation. Review reserved funds
+alongside each balance. **Download replay** saves the complete receipt.
+Changing a parameter clears the prior result.
+
 Use two through 64 consecutive observations from the latest 64 for the
 market. An authenticated local session sends the following shape as JSON
 to `POST /api/v1/paper/maker-replay` with the usual CSRF and Origin checks.
@@ -40,3 +49,11 @@ bid cannot be funded it stays absent.
 The receipt includes events, fills and ledger balances at every sequence.
 Separate SHA-256 digests bind the input books, event order, fills, balances
 and complete receipt. No public data is fetched during replay.
+
+Before offering Download replay, the workstation hashes the ordered events,
+fills and ledger, then the receipt without its own digest. It uses the same
+compact, sorted JSON encoding as the replay engine. If a digest differs or
+the browser cannot compute SHA-256, the preview is marked unverified and
+download stays unavailable. Matching hashes check internal consistency.
+They cannot authenticate the source or verify the original books without
+the separate recording.
