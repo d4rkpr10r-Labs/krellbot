@@ -51,7 +51,7 @@ def save(
         if stop_change:
             body["stop_change"] = stop_change
         path = home / "evidence" / _DIR / (key + ".json")
-        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        paths.ensure_directory(path.parent, mode=0o700)
         version = 1 if arm_id is None else 2
         paths.atomic_write(path, _encode({"version": version, "body": body, "sha256": _digest(body)}))
     except (OSError, TypeError, ValueError, RecursionError):
