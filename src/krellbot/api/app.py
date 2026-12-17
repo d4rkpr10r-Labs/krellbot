@@ -4641,7 +4641,12 @@ def create_app(
             },
             armed_count,
         )
-        return JSONResponse(body, status_code=200)
+        # Keep the v1 JSON shape closed. A repeated venue, pair and pack
+        # can belong to a different arm between two status reads.
+        headers = {"Cache-Control": "no-store"}
+        if armed.mode == "paper" and armed.arm_id and re.fullmatch(r"[1-9][0-9]{0,63}", armed.arm_id):
+            headers["X-Krellbot-Paper-Arm"] = armed.arm_id
+        return JSONResponse(body, status_code=200, headers=headers)
 
     @app.get("/api/v1/paper/health")
     async def paper_health(request: Request) -> Response:

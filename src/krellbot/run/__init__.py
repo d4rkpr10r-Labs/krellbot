@@ -58,9 +58,10 @@ import errno
 import hashlib
 import json
 import os
+import sqlite3
 import time
 from collections.abc import Callable
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from pathlib import Path
@@ -102,6 +103,7 @@ from krellbot.storage.outbox import (
     audited_coids,
     dispatched_coids,
 )
+from krellbot.storage.paper_reader import PaperTickReader
 from krellbot.venues.base import OrderOutcome, OrderRef, PairRules, ProtectiveStopRejectedError, VenueRejectedError
 from krellbot.venues.paper import SLIPPAGE_BPS
 
@@ -662,7 +664,7 @@ def _dispatch_place(
     return state, captured[0]
 
 
-def _audit_paper_fault_fills(*, home: Path, venue_obj: Any) -> None:
+def _audit_paper_fault_fills(*, home: Path, venue_obj: Any, paper_reader: PaperTickReader | None = None) -> None:
     """Classify venue fills for paper mode and write late_fill / unknown_ack audits.
 
     A fill whose coid is in the Outbox's dispatched set but matches no
@@ -678,8 +680,9 @@ def _audit_paper_fault_fills(*, home: Path, venue_obj: Any) -> None:
         # tick; the audit is best-effort and the next tick can re-run it.
         return
     store = OperationalStore(home / "ops.sqlite")
-    dispatched = dispatched_coids(store)
-    already = audited_coids(store, kinds=("late_fill", "unknown_ack"))
+    source = paper_reader.for_path(store.path) if paper_reader is not None else store
+    dispatched = dispatched_coids(source)
+    already = audited_coids(source, kinds=("late_fill", "unknown_ack"))
     fills = list(getattr(snap, "recent_fills", []) or [])
     open_coids = {getattr(o, "coid", None) for o in (getattr(snap, "open_orders", []) or [])}
     for fill in fills:
@@ -814,8 +817,12 @@ def tick(
             return 0
 
         # C3: store open BEFORE any venue call.
+        paper_reader = None
         try:
-            OperationalStore(home / "ops.sqlite").connect()
+            if guard.paper_only and not guard.blocked and all(arm.mode == "paper" for arm in armed_for_venue):
+                paper_reader = PaperTickReader(home / "ops.sqlite")
+            else:
+                OperationalStore(home / "ops.sqlite").connect()
         except StoreError as exc:
             print(f"store refused: {exc.code}", flush=True)
             for live_armed in armed_for_venue:
@@ -849,9 +856,10 @@ def tick(
             journal=journal,
             now=now,
             paper_intents_only=guard.blocked,
+            paper_reader=paper_reader,
         )
         snap = venue_obj.snapshot()
-        obligations_view = kb_obligations.read_obligations(home)
+        obligations_view = kb_obligations.read_obligations(home, paper_reader=paper_reader)
         snap_balances = _snapshot_balances(snap)
         snap_orders = _snapshot_orders(snap)
         fills_before = {f.coid for f in (snap.recent_fills or [])}
@@ -1865,7 +1873,14 @@ def tick(
                 raise
 
         if any(a.mode == "paper" for a in armed_for_venue):
-            _audit_paper_fault_fills(home=home, venue_obj=venue_obj)
+            try:
+                _audit_paper_fault_fills(home=home, venue_obj=venue_obj, paper_reader=paper_reader)
+            except (StoreError, sqlite3.Error, OSError) as exc:
+                if paper_reader is None:
+                    raise
+                any_refused = True
+                code = exc.code if isinstance(exc, StoreError) else StoreError.code
+                print(f"store refused: {code}", flush=True)
 
         _emit_telemetry(
             venue=venue,
@@ -1957,15 +1972,19 @@ def reconcile_intents(*, venue: str, venue_obj: Any, home: Path | None = None, c
         return "busy"
     try:
         now = clock() if clock is not None else _now_seconds()
-        _resolve_obligations(
-            home,
-            venue=venue,
-            venue_obj=venue_obj,
-            snap=venue_obj.snapshot(),
-            journal=kb_journal.append,
-            now=now,
-            paper_intents_only=guard.blocked,
-        )
+        from krellbot.venues.paper import PaperVenue
+
+        # Explicit reconciliation has no outer tick to release its temporary writer.
+        with tick_store_scope() if isinstance(venue_obj, PaperVenue) else nullcontext():
+            _resolve_obligations(
+                home,
+                venue=venue,
+                venue_obj=venue_obj,
+                snap=venue_obj.snapshot(),
+                journal=kb_journal.append,
+                now=now,
+                paper_intents_only=guard.blocked,
+            )
         return "done"
     finally:
         lock.release()
@@ -2307,10 +2326,14 @@ class ClosePositionResult:
     requested_qty: Decimal | None = None
     sold_qty: Decimal | None = None
     gate_message: str | None = None
+    loss_check_pending: bool = False
 
     @property
     def message(self) -> str:
-        return _CLOSE_MESSAGES.get(self.code) or self.gate_message or self.code
+        message = _CLOSE_MESSAGES.get(self.code) or self.gate_message or self.code
+        if self.loss_check_pending:
+            return message + " Paper loss check pending. Check the workstation freeze before resuming buys."
+        return message
 
 
 def close_position(
@@ -2386,7 +2409,19 @@ def close_position(
         return ClosePositionResult(code="tick_running", mode=armed.mode)
     try:
         now = clock() if clock is not None else _now_seconds()
-        return _close_locked(home, venue, pair, open_venue=open_venue, now=now)
+        with ExitStack() as cleanup:
+            pending = False
+
+            def check_settlement() -> None:
+                nonlocal pending
+                pending = not live_gate.check_paper_loss(home)
+
+            result = _close_locked(
+                home, venue, pair, open_venue=open_venue, now=now, cleanup=cleanup, check_settlement=check_settlement
+            )
+            if result.mode == "paper" and result.effect == "changed":
+                check_settlement()
+            return dataclasses.replace(result, loss_check_pending=True) if pending else result
     finally:
         lock.release()
 
@@ -2424,6 +2459,8 @@ def _close_locked(
     *,
     open_venue: Callable[[list[kb_config.ArmedPack]], Any] | None,
     now: float,
+    cleanup: ExitStack,
+    check_settlement: Callable[[], None],
 ) -> ClosePositionResult:
     """Everything after the tick lock; see ``close_position``."""
     config = kb_config.load_config(home)
@@ -2431,6 +2468,8 @@ def _close_locked(
     if armed is None:
         return ClosePositionResult(code="not_armed")
     mode = armed.mode
+    if mode == "paper":
+        cleanup.enter_context(tick_store_scope())
     identity = _ownership_identity(armed, venue)
     view = kb_obligations.read_obligations(home)
     if not view.available:
@@ -2497,6 +2536,13 @@ def _close_locked(
     fills, unresolved_sells = _fills_named_as(venue_obj, snap.recent_fills or [], pair)
     debited_rows = _stop_fill_rows(home, identity, fills)
     stop_fill_qty = sum((Decimal(row["qty"]) for row in debited_rows), Decimal(0))
+    if mode == "paper" and stop_fill_qty > 0:
+        # The snapshot itself can fill the resting stop. A subsequent
+        # nothing_to_close result must not hide that change to the wallet.
+        from krellbot.application import global_loss
+
+        global_loss.record_close(home, venue, pair, close_pack, candles[-1])
+        check_settlement()
     journal_qty = max(ownership.attributable_qty - stop_fill_qty, Decimal(0))
     if journal_qty > 0 and unresolved_sells:
         # The venue could not say which pair a sell was on, so it may be this
@@ -2683,6 +2729,12 @@ def _close_locked(
             "intent_refused": intent_refused,
         },
     )
+    if mode == "paper" and sold > 0:
+        # A managed lot may leave base dust behind. Price the residual
+        # from the close command's last closed candle, never the sale.
+        from krellbot.application import global_loss
+
+        global_loss.record_close(home, venue, pair, close_pack, candles[-1])
     # Journal first, then retire the refused intent, as the tick does.
     for refused_coid, refused_code in venue_refusals:
         try:
@@ -3089,7 +3141,15 @@ def _unrecorded_unlinked_sell(home: Path, identity: OwnershipIdentity, fills: li
 
 
 def _resolve_obligations(
-    home: Path, *, venue: str, venue_obj: Any, snap: Any, journal, now: float, paper_intents_only: bool = False
+    home: Path,
+    *,
+    venue: str,
+    venue_obj: Any,
+    snap: Any,
+    journal,
+    now: float,
+    paper_intents_only: bool = False,
+    paper_reader: PaperTickReader | None = None,
 ) -> dict[str, OrderOutcome]:
     """Record evidence for each unresolved intent on ``venue`` and retire what it settles.
 
@@ -3116,7 +3176,7 @@ def _resolve_obligations(
     looked up in this pass, by coid.
     """
     seen: dict[str, OrderOutcome] = {}
-    view = kb_obligations.read_obligations(home)
+    view = kb_obligations.read_obligations(home, paper_reader=paper_reader)
     if not view.available:
         return seen
     lookup = getattr(venue_obj, "order_outcome", None)
