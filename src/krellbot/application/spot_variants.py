@@ -27,6 +27,30 @@ def stop_variant(replay: ReplayInputs, stop_model: str) -> dict:
     return _simulate(replay, stop_model, "next_open", replay.fee_bps, SLIPPAGE_BPS)
 
 
+def variant_settings(replay: ReplayInputs, stop_model: str, timing: str, fee: int, slip: int) -> dict:
+    scenario = {
+        "engine_version": __version__,
+        "venue": replay.venue,
+        "pair": replay.pair,
+        "pack_id": replay.pack["id"],
+        "pack_sha256": replay.pack_sha256,
+        "data_manifest_sha256": replay.data_manifest_sha256,
+        "stop_model": {"id": stop_model, "assumptions": STOP_MODELS[stop_model]},
+        "fill_model": declaration(timing, replay.pack["timeframe"]),
+        "fee_bps": fee,
+        "slippage_bps": slip,
+        "starting_cash": str(replay.starting_cash),
+        "history_bars": replay.start,
+        "trade_from_ms": replay.candles[replay.start].ts_ms,
+        "to_ms": replay.candles[-1].ts_ms,
+    }
+    if timing == "bar_close":
+        scenario["pricing_note"] = "Only closed bars. Signals fill at their own close. Protection begins next bar."
+        scenario["fill_model"]["assumptions"] = scenario["pricing_note"]
+        scenario["fill_model"]["execution_variant"] = "closed_bar_next_bar_protection_v1"
+    return scenario
+
+
 def _simulate(
     replay: ReplayInputs, stop_model: str, timing: str, fee: int, slip: int, decisions: list[tuple] | None = None
 ) -> dict:
@@ -80,26 +104,7 @@ def _simulate(
             decisions.append((actions, ledger.qty > 0))
         ordered.update(_encode([candle.ts_ms, targets[t].reason, state.stop_price, legs, ledger.qty]) + b"\n")
     equity = ledger.equity(replay.candles[-1].close)
-    scenario = {
-        "engine_version": __version__,
-        "venue": replay.venue,
-        "pair": replay.pair,
-        "pack_id": replay.pack["id"],
-        "pack_sha256": replay.pack_sha256,
-        "data_manifest_sha256": replay.data_manifest_sha256,
-        "stop_model": {"id": stop_model, "assumptions": STOP_MODELS[stop_model]},
-        "fill_model": declaration(timing, replay.pack["timeframe"]),
-        "fee_bps": fee,
-        "slippage_bps": slip,
-        "starting_cash": str(replay.starting_cash),
-        "history_bars": replay.start,
-        "trade_from_ms": replay.candles[replay.start].ts_ms,
-        "to_ms": replay.candles[-1].ts_ms,
-    }
-    if timing == "bar_close":
-        scenario["pricing_note"] = "Only closed bars. Signals fill at their own close. Protection begins next bar."
-        scenario["fill_model"]["assumptions"] = scenario["pricing_note"]
-        scenario["fill_model"]["execution_variant"] = "closed_bar_next_bar_protection_v1"
+    scenario = variant_settings(replay, stop_model, timing, fee, slip)
     return {
         "schema_version": "1",
         "status": "simulated",
