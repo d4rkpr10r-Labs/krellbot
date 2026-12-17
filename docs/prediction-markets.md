@@ -227,6 +227,14 @@ entry freeze remains available in its own temporary ledger.
 
 ### Read forecast scores
 
+An unmatched forecast may have a recent quote. The latest observation
+must describe an eligible binary contract in USD on Kalshi or pUSD on
+Polymarket. The market and book timestamps and the capture must all fall
+within trading hours. The market must still be open at declaration time.
+If a check fails, the workstation leaves the midpoint unknown and keeps
+the forecast. It never substitutes an earlier quote. See
+[ADR 1158](adr/1158-event-observation-eligibility.md).
+
 GET `/api/v1/prediction-forecasts/scores` in the workstation session. Before reveal, only training scores and the size of the test set are available. The Brier score averages squared probability errors. Lower is better. Paired scores compare the same contracts with the recorded YES midpoint. Difference is midpoint error minus forecast error. Unmatched forecasts contribute to the overall forecast score only. No profit or simulated fill enters these statistics.
 
 Ten equal-width calibration bins include probability 1 in the final bin. Spread buckets are at most two cents, over two through five cents, and over five cents for unit contracts. The 95% interval resamples event groups 1,000 times with seed 4703. With fewer than two groups uncertainty is unknown. Always check paired coverage.

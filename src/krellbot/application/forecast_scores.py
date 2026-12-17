@@ -11,8 +11,9 @@ from decimal import Decimal, localcontext
 
 from krellbot.application.forecast_split import _identity, _read, past_inputs
 from krellbot.application.observation_store import ObservationStore
-from krellbot.domain.event_contract import PRODUCTION, EventContractId
+from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
 from krellbot.domain.replay_arithmetic import replay_context
+from krellbot.execution.family_risk import UNITS
 from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.replay import _check_tokens, _digest, _frame
 from krellbot.storage.read_only import read_sqlite_snapshot
@@ -52,6 +53,17 @@ def _baseline(store, row):
         return None
 
 
+def eligible_observation(frame):
+    """The recording parser already requires market and book times at or before capture."""
+    market = frame.market
+    return (
+        market.payoff.currency == UNITS[market.id.provider]
+        and trading_eligibility(market, now_ms=frame.at_ms).eligible
+        and market.observed_at_ms >= market.open_ts_ms
+        and (frame.book is None or frame.book["observed_at_ms"] >= market.open_ts_ms)
+    )
+
+
 def frame_baseline(row, raw):
     """Apply the frozen scoring rules directly to a selected observation."""
     with localcontext(replay_context()) as context:
@@ -70,6 +82,8 @@ def _frame_baseline(row, raw):
         if frame.market.event_ticker != row.get("event_ticker") or frame.market.payoff.notional != 1:
             return None
         if row["declared_ms"] - min(frame.market.observed_at_ms, frame.book["observed_at_ms"]) > MAX_AGE_MS:
+            return None
+        if not eligible_observation(frame) or row["declared_ms"] >= frame.market.close_ts_ms:
             return None
         bid = max(Decimal(r["price"]) for r in frame.book["yes_bids"])
         ask = min(Decimal(r["price"]) for r in frame.book["yes_asks"])

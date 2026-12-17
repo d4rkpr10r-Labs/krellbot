@@ -7,7 +7,7 @@ from decimal import Decimal, localcontext
 from krellbot.application import btc_events
 from krellbot.application.experiment_verifier import record
 from krellbot.application.forecast_holdout import require_available, withheld_events
-from krellbot.application.forecast_scores import frame_baseline, score
+from krellbot.application.forecast_scores import eligible_observation, frame_baseline, score
 from krellbot.data.candles import TF_MS
 from krellbot.domain.event_contract import (
     SETTLEMENT_BOUNDS_DEFAULT,
@@ -53,11 +53,11 @@ def _window(tape, anchor):
         ):
             raise ValueError("The recorded contract changed.")
         if frame.at_ms <= anchor["decision_ms"]:
-            if event.lifecycle != "open":
+            if not eligible_observation(frame):
                 raise ValueError("The contract was not open through the decision.")
             continue
         if later is None:
-            later = raw
+            later = raw, frame
         if event.lifecycle == "finalized":
             payout = settlement_payout(event.payoff, event.settlement_observation())
             earliest = max(anchor["close_ms"], anchor["cutoff_ms"])
@@ -76,7 +76,7 @@ def _window(tape, anchor):
             final = raw
     if invalid_clock:
         # Keep a disputed final out of both the target and the simulated ledger.
-        if later["market"]["lifecycle"] == "finalized":
+        if later[1].market.lifecycle == "finalized":
             later = None
         return initial, later, None, None
     return initial, later, final, target
@@ -89,10 +89,11 @@ def _skip(reason):
 def _execute(home, item, frames, probability, reason):
     if probability is None:
         return _skip(reason)
-    first, later, final = frames
+    first, candidate, final = frames
     at = item["decision_ms"]
     if not first.get("book"):
         return _skip("missing_decision_depth")
+    later, frame = candidate or (None, None)
     if (
         not later
         or not later.get("book")
@@ -104,6 +105,8 @@ def _execute(home, item, frames, probability, reason):
     deadline = min(first["market"]["close_ts_ms"], item["mapping"]["cutoff_ms"], pack["forecast"]["expires_at_ms"])
     if later["captured_at_ms"] >= deadline:
         return _skip("too_late")
+    if frame.market.lifecycle == "open" and not eligible_observation(frame):
+        raise ValueError("The fill observation falls outside the contract's trading window.")
     # Set the replay clock to the decision without changing either native observation time.
     rows = [{**first, "captured_at_ms": at}, later]
     if final is not None and final is not later:
