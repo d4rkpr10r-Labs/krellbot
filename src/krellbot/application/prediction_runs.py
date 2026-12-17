@@ -298,6 +298,8 @@ class PredictionRuns:
         if not exiting and position["status"] != "no_position":
             run.pop("signal", None)
             status = position["status"]
+            if status == "exited":
+                run["exited"] = True
             return {
                 "status": "holding" if status == "open" else status,
                 "reason": "observe_position",
@@ -373,12 +375,23 @@ class PredictionRuns:
         if not exiting and rule.get("kind") == "closing_window" and market.close_ts_ms - now > rule["minutes"] * 60_000:
             return {"status": "refused", "reason": "outside_closing_window"}
 
-        def guard(db, reserve, coid):
+        def guard(db, reserve, coid, checked_ms):
+            # Admission is valid only for this UTC budget day and clock epoch.
+            if checked_ms < now:
+                return "entry_clock_regressed"
+            if checked_ms // 86_400_000 != now // 86_400_000:
+                return "entry_day_changed"
+            if checked_ms - min(created, when, market.observed_at_ms) > MAX_AGE_MS:
+                return "stale_decision"
+            if checked_ms >= run["expires_at_ms"]:
+                return "forecast_expired"
+            if market.close_ts_ms is None or checked_ms >= market.close_ts_ms:
+                return "market_closed"
             # A later book may require a larger fee reserve, and another run
             # may have used the shared allowance since this decision.
             if reserve > Decimal(choice.get("spend_limit", run["capital"])):
                 return "spending_limit"
-            return _budget(db, run, now, exclude_order=coid).refusal(reserve)
+            return _budget(db, run, checked_ms, exclude_order=coid).refusal(reserve)
 
         order = ledger.execute(
             market=market,
@@ -393,6 +406,7 @@ class PredictionRuns:
             limit_price=Decimal(choice["limit_price"]),
             fees=fees,
             entry_guard=guard,
+            entry_clock=self.now,
         )
         if exiting and Decimal(order["filled"]) == Decimal(position["quantity"]):
             run["exited"] = True
