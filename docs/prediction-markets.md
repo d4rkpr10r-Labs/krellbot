@@ -17,7 +17,7 @@ Open **YES price history and recent activity** to inspect the last 6 hours, 24 h
 
 Use **Compare with Kalshi** or **Compare with Polymarket**. Enter a ticker or numeric market ID, or choose **Find a contract** to browse the other venue. Questions with shared words are suggestions only. Check each YES definition, threshold, source, close time and settlement rule. Two similar questions can pay out differently.
 
-The comparison shows both best asks and available sizes. On fresh open markets it can highlight a YES price difference or opposing asks totaling less than one unit. This assumes equal nominal USD and pUSD values and ignores fees, timing and slippage. A gap does not guarantee a profit. Comparison cannot create orders.
+The comparison shows both best asks and available sizes. On fresh open markets it can highlight a YES price difference and add opposing asks. Comparing the sum with 1 assumes USD and pUSD parity and excludes fees and slippage. The two contracts can settle independently and both positions can lose. Comparison cannot create orders.
 
 ## Read the book
 

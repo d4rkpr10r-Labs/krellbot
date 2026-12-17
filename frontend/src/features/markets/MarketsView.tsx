@@ -261,7 +261,8 @@ function Contract({ provider, market, navigate, onStarted }: { provider: Provide
     </div>
     <PriceHistory provider={provider} market={market} />
     <CompareMarkets provider={provider} revision={revision} refresh={refresh}
-      detail={"value" in detail ? detail.value : undefined} book={"value" in book ? book.value : undefined} />
+      detail={"value" in detail && detail.value.provider === provider && detail.value.market_id === market ? detail.value : undefined}
+      book={"value" in book && book.value.provider === provider && book.value.market_id === market ? book.value : undefined} />
     <ArmPredictionRun provider={provider} market={market} onStarted={onStarted} refresh={detail.loading ? undefined : refresh}
       canArm={"value" in detail && unavailable === null} />
     <PredictionReplay provider={provider} market_id={market} />

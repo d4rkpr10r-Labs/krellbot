@@ -43,6 +43,8 @@ export type MarketDetail = Market & Snapshot & {
 };
 export type Level = { price: string; quantity: string };
 export type Book = Snapshot & {
+  provider?: Provider;
+  market_id?: string;
   yes_bids: Level[];
   yes_asks: Level[];
   no_bids: Level[];

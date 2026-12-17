@@ -56,10 +56,11 @@ function Gap({ a, b }: { a: Contract; b: Contract }) {
   const pairs = [[a, b], [b, a]].flatMap(([yes, no]) => {
     const price = units(yes.book.yes_asks[0]?.price);
     const other = units(no.book.no_asks[0]?.price);
-    if (!price || !other || price + other >= scale) return [];
+    if (!price || !other) return [];
+    const sum = price + other;
     return [<p key={yes.detail.provider} className="market-caution">
-      {PROVIDERS[yes.detail.provider]} YES + {PROVIDERS[no.detail.provider]} NO cost {amount(price + other)}.
-      {" "}That is {amount(scale - price - other)} below a single unit payout before fees.
+      {PROVIDERS[yes.detail.provider]} YES + {PROVIDERS[no.detail.provider]} NO asks total {sum >= scale ? "1" + amount(sum - scale).slice(1) : amount(sum)}.
+      {sum !== scale && <> If the currencies are at parity, that is {amount(sum < scale ? scale - sum : sum - scale)} {sum < scale ? "below" : "above"} 1 before fees.</>}
     </p>];
   });
   return <>
@@ -78,7 +79,8 @@ function Comparison({ current, other, id, revision }: {
   const book = useSnapshot<Book>(marketPath(other, id, true), revision);
   if ("error" in detail || "error" in book) return <p role="alert">Could not read the other contract. Check the ID or refresh.</p>;
   if (detail.loading || book.loading) return <p role="status">Loading the other contract…</p>;
-  if (detail.value.provider !== other || detail.value.market_id !== id) return <p role="alert">Contract identity mismatch.</p>;
+  if (detail.value.provider !== other || detail.value.market_id !== id ||
+      book.value.provider !== other || book.value.market_id !== id) return <p role="alert">Contract identity mismatch.</p>;
   if (!current) return <p role="status">Both contracts and order books are required.</p>;
   const candidate = { detail: detail.value, book: book.value };
   return <>
@@ -86,8 +88,8 @@ function Comparison({ current, other, id, revision }: {
     {Date.parse(current.detail.close_time ?? "") !== Date.parse(candidate.detail.close_time ?? "") &&
       <p className="market-caution">Closing times differ or are missing. The events may settle differently.</p>}
     <Gap a={current} b={candidate} />
-    <p className="market-note">Indicative only. This assumes identical YES outcomes and USD/pUSD parity. Fees, timing,
-      available size and different resolution rules can erase a gap. Krellbot does not trade pairs.</p>
+    <p className="market-note">These are independent quotes. The number 1 is a price reference only. Both positions can lose.
+      Check rules, currencies, fees and available size. Krellbot does not trade pairs.</p>
   </>;
 }
 
