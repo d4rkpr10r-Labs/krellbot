@@ -168,6 +168,8 @@ const NOT_ON_A_CARD = new Map<string, string>([
   ],
   ["running_pack_unreadable", "apply revision only"],
   ["position_not_journaled", "apply revision only"],
+  ["entry_not_journaled", "apply revision only"],
+  ["journal_unreadable", "apply revision only"],
   ["paper_wallet_unreadable", "apply revision only"],
   // user_policy.py: the policy store's own answers to the workstation.
   ["ok", "the policy check's allow, never a refusal"],
