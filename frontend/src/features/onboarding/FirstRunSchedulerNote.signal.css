@@ -6,7 +6,7 @@
 
 .kbot-first-run-scheduler-note {
   margin: 0;
-  max-width: 40ch;
+  max-width: 58ch;
   color: var(--caution-text, #e2c193);
   font-size: var(--font-size-md);
   line-height: 1.45;
@@ -14,6 +14,8 @@
 }
 
 .kbot-first-run-scheduler-note__action {
+  display: inline-block;
+  max-width: 100%;
   color: var(--seafoam, #a8d8d1);
   font-weight: 650;
   text-decoration: underline;

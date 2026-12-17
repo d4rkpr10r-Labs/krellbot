@@ -13,7 +13,7 @@ import { formatStrategyName } from "../../components/format/strategyName";
 import { releaseCopy, type ReleaseCopy } from "../../release/releaseCopy";
 import { ReleasePolicyScope, useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import "./OperationsView.signal.css";
-import { ALERTS_FILTER_STORAGE_KEY, AlertsFilter } from "./AlertsFilter";
+import { ALERTS_FILTER_STORAGE_KEY, AlertsFilter, unreadAlertCount } from "./AlertsFilter";
 import { DeploymentHistory } from "./DeploymentHistory";
 import { summarizeOperationMode } from "./operationModeLabel";
 import { summarizeDeploymentRefused } from "./deploymentRefusedSummary";
@@ -110,6 +110,8 @@ export type OperationsViewProps = {
   agentActivityClient?: AgentActivityClient;
   /** Optional navigation hook to open the Deploy view (preflight, guardrails, live arm). */
   onOpenDeploy?: () => void;
+  /** Opens Run for setup without arming a strategy. */
+  onOpenRun?: () => void;
 };
 
 function rowId(venue: string, pair: string): string {
@@ -347,6 +349,7 @@ export function OperationsView({
   homeRestoreClient,
   agentActivityClient,
   onOpenDeploy,
+  onOpenRun,
 }: OperationsViewProps): JSX.Element {
   const defaultNotificationsClient = useMemo(
     () => createNotificationsHttpClient(),
@@ -365,6 +368,7 @@ export function OperationsView({
   const outerRelease = useReleasePolicy();
   // A deployment's market names its venue from the venue matrix; render again when its read changes.
   const venueMatrix = useVenueMatrixRead();
+  const alertsHeading = useRef<HTMLHeadingElement>(null);
   const [killReason, setKillReason] = useState<string>("");
   const killInFlight = useRef(false);
   const [killPending, setKillPending] = useState(false);
@@ -570,7 +574,8 @@ export function OperationsView({
   if (view === null && fetchError === null) {
     return (
       <section className="kbot-ops" data-testid="operations-view">
-        <p className="kbot-ops__empty">{LOADING_TEXT}</p>
+        <h1 className="kbot-shell__heading">Operations</h1>
+        <p className="kbot-ops__empty" role="status">{LOADING_TEXT}</p>
       </section>
     );
   }
@@ -578,10 +583,20 @@ export function OperationsView({
   if (view === null) {
     return (
       <section className="kbot-ops" data-testid="operations-view">
+        <h1 className="kbot-shell__heading">Operations</h1>
         <p className="kbot-ops__empty" role="alert">
           {LOAD_FAILURE_PREFIX}
           {fetchError}
         </p>
+        <button
+          type="button"
+          className="kbot-ops__refresh"
+          disabled={refreshing}
+          aria-busy={refreshing || undefined}
+          onClick={() => void refresh()}
+        >
+          {refreshing ? MANUAL_REFRESH_BUSY_LABEL : "Try again"}
+        </button>
       </section>
     );
   }
@@ -678,10 +693,10 @@ export function OperationsView({
 
   return (
     <section className="kbot-ops" data-testid="operations-view">
-      <header className="kbot-ops__head">
-        <div className="kbot-ops__head-titles">
-          <h2 className="kbot-ops__title">Operations</h2>
-          <p className="kbot-ops__pagesub">
+      <header className="kbot-shell__pagehead kbot-ops__head">
+        <div className="kbot-shell__pagehead-copy kbot-ops__head-titles">
+          <h1 className="kbot-shell__heading">Operations</h1>
+          <p className="kbot-shell__pagesub kbot-ops__pagesub">
             {liveInPlace ? PAGE_SUB_LIVE_IN_PLACE : PAGE_SUB_LIVE_GROUPED}
           </p>
           <p className="kbot-ops__read-age" data-testid="ops-last-read-age">
@@ -690,18 +705,30 @@ export function OperationsView({
               : `${LAST_READ_PREFIX} ${formatReadAge(lastSuccessAgeMs)} (${LAST_READ_QUALIFIER})`}
           </p>
         </div>
-        <button
-          type="button"
-          className="kbot-ops__refresh"
-          data-testid="ops-refresh"
-          disabled={refreshing}
-          aria-busy={refreshing || undefined}
-          onClick={() => {
-            void refresh();
-          }}
-        >
-          {refreshing ? MANUAL_REFRESH_BUSY_LABEL : MANUAL_REFRESH_LABEL}
-        </button>
+        <div className="kbot-ops__head-actions">
+          <button
+            type="button"
+            className="kbot-ops__refresh"
+            data-testid="ops-refresh"
+            disabled={refreshing}
+            aria-busy={refreshing || undefined}
+            onClick={() => {
+              void refresh();
+            }}
+          >
+            {refreshing ? MANUAL_REFRESH_BUSY_LABEL : MANUAL_REFRESH_LABEL}
+          </button>
+          <button
+            type="button"
+            className="kbot-ops__alerts-jump"
+            onClick={() => {
+              alertsHeading.current?.focus({ preventScroll: true });
+              alertsHeading.current?.scrollIntoView?.({ block: "start" });
+            }}
+          >
+            {fetchError === null ? `Alerts · ${unreadAlertCount(view.alerts)} unread` : "View alerts"}
+          </button>
+        </div>
       </header>
       {fetchError !== null ? (
         <p className="kbot-ops__stale" role="alert" data-testid="ops-stale-warning">
@@ -718,7 +745,7 @@ export function OperationsView({
             className="kbot-ops__panel kbot-ops__panel--status"
             aria-label="Live status"
           >
-            <h3 className="kbot-ops__panel-title">Live status</h3>
+            <h2 className="kbot-ops__panel-title">Live status</h2>
             {renderLiveBanner(view.live, releaseText, livePosture, readBeforeReconnect)}
             {liveInPlace ? deployHandoff : null}
           </section>
@@ -728,7 +755,7 @@ export function OperationsView({
             aria-label="Kill switch"
             data-testid="ops-kill"
           >
-            <h3 className="kbot-ops__panel-title">Kill switch</h3>
+            <h2 className="kbot-ops__panel-title">Kill switch</h2>
             <p className="kbot-ops__kill-state" data-testid="ops-kill-state">
               {killStateText(view.live.kill_switch.engaged, view.live.kill_switch.reason)}
             </p>
@@ -754,6 +781,7 @@ export function OperationsView({
               <button
                 type="button"
                 data-testid="ops-kill-engage"
+                className="kbot-ops__danger"
                 disabled={killPending || killReason.trim() === ""}
                 aria-busy={killPending || undefined}
                 onClick={() => {
@@ -791,7 +819,7 @@ export function OperationsView({
           data-testid="ops-deployments-panel"
         >
           <div className="kbot-ops__panel-head">
-            <h3 className="kbot-ops__panel-title">Deployments</h3>
+            <h2 className="kbot-ops__panel-title">Deployments</h2>
             <div className="kbot-ops__mode-header" data-testid="ops-mode-header">
               {modes.map((mode: string) => (
                 <span key={mode} className="kbot-ops__mode-chip">
@@ -804,7 +832,16 @@ export function OperationsView({
           <div className="kbot-ops__scroll" data-testid="ops-deployments-scroll">
             <ul className="kbot-ops__deployments" data-testid="ops-deployments">
               {view.deployments.length === 0 ? (
-                <li className="kbot-ops__empty">{NO_DEPLOYMENTS_TEXT}</li>
+                <li className="kbot-ops__empty">
+                  {onOpenRun ? (
+                    <>
+                      No deployments.{" "}
+                      <button type="button" className="kbot-ops__deploy-link" onClick={onOpenRun}>
+                        Start a paper run
+                      </button>
+                    </>
+                  ) : NO_DEPLOYMENTS_TEXT}
+                </li>
               ) : (
                 view.deployments.map((deployment: OperationsViewModel["deployments"][number]) => {
                   const key = `${deployment.venue}-${deployment.pair}`;
@@ -940,7 +977,9 @@ export function OperationsView({
           aria-label="Alerts"
           data-testid="ops-alerts-panel"
         >
-          <h3 className="kbot-ops__panel-title">Alerts</h3>
+          <h2 className="kbot-ops__panel-title" ref={alertsHeading} tabIndex={-1}>
+            Alerts
+          </h2>
           <AlertsFilter alerts={view.alerts} storageKey={ALERTS_FILTER_STORAGE_KEY}>
             {(visible: OperationsViewModel["alerts"]) => (
               <div className="kbot-ops__alert-groups" data-testid="ops-alert-groups">
@@ -1031,6 +1070,36 @@ export function OperationsView({
         </section>
         </div>
 
+        <h2 className="kbot-ops__group-heading">Advanced</h2>
+        <DisclosureSection
+          title="Scheduler"
+          summary={
+            paperArmed ? releaseText.opsSchedulerSummaryPaperArmed : releaseText.opsSchedulerSummary
+          }
+          defaultOpen={false}
+          forceOpen={schedulerFocus}
+          storageKey="krellbot.disclosure.ops.scheduler"
+          data-testid="ops-scheduler-panel"
+        >
+          <ReleasePolicyScope paperOnly={paperOnly} unverified={releaseUnverified}>
+            <SchedulerPanel
+              client={client}
+              focusSetup={schedulerFocus}
+              onSetupFocused={handleSchedulerFocused}
+            />
+          </ReleasePolicyScope>
+        </DisclosureSection>
+
+        <DisclosureSection
+          title="Notifications"
+          summary="Choose which alerts reach your desktop or email. Off by default."
+          defaultOpen={false}
+          storageKey="krellbot.disclosure.ops.notifications"
+          data-testid="ops-notifications-panel"
+        >
+          <NotificationsPanel client={notifications} />
+        </DisclosureSection>
+
         {liveInPlace ? null : (
           <LiveSection
             posture={livePosture}
@@ -1087,9 +1156,7 @@ export function OperationsView({
 
         <DisclosureSection
           title="Unresolved orders"
-          summary="Orders awaiting reconcile — never blindly resubmitted."
-          badge="Advanced"
-          badgeTone="advanced"
+          summary="Review orders with an unknown outcome. Krellbot checks their status before taking further action."
           defaultOpen={false}
           storageKey="krellbot.disclosure.ops.unresolved"
           data-testid="ops-unresolved-orders-panel"
@@ -1097,44 +1164,22 @@ export function OperationsView({
           <UnresolvedOrdersList client={client} />
         </DisclosureSection>
 
-        <DisclosureSection
-          title="Scheduler"
-          summary={
-            paperArmed ? releaseText.opsSchedulerSummaryPaperArmed : releaseText.opsSchedulerSummary
-          }
-          badge="Advanced"
-          badgeTone="advanced"
-          defaultOpen={false}
-          forceOpen={schedulerFocus}
-          storageKey="krellbot.disclosure.ops.scheduler"
-          data-testid="ops-scheduler-panel"
-        >
-          <ReleasePolicyScope paperOnly={paperOnly} unverified={releaseUnverified}>
-            <SchedulerPanel
-              client={client}
-              focusSetup={schedulerFocus}
-              onSetupFocused={handleSchedulerFocused}
-            />
-          </ReleasePolicyScope>
-        </DisclosureSection>
+        {liveInPlace ? (
+          <DisclosureSection
+            title="Live authorization"
+            summary={releaseText.opsLiveAuthSummary}
+            defaultOpen={false}
+            storageKey="krellbot.disclosure.ops.live-auth"
+            data-testid="ops-live-authorization-panel"
+          >
+            {liveAuthorization}
+          </DisclosureSection>
+        ) : null}
 
-        <DisclosureSection
-          title="Notifications"
-          summary="Opt-in desktop or email alerts. Off until you save settings."
-          badge="Advanced"
-          badgeTone="advanced"
-          defaultOpen={false}
-          storageKey="krellbot.disclosure.ops.notifications"
-          data-testid="ops-notifications-panel"
-        >
-          <NotificationsPanel client={notifications} />
-        </DisclosureSection>
-
+        <h3 className="kbot-ops__group-heading">Workstation backups</h3>
         <DisclosureSection
           title="Home export"
-          summary="Download a local home backup archive. Store downtime does not block export."
-          badge="Advanced"
-          badgeTone="advanced"
+          summary="Download a backup of your local workstation data."
           defaultOpen={false}
           storageKey="krellbot.disclosure.ops.home-export"
           data-testid="ops-home-export-panel"
@@ -1145,8 +1190,6 @@ export function OperationsView({
         <DisclosureSection
           title="Home restore"
           summary={releaseText.opsHomeRestoreSummary}
-          badge="Advanced"
-          badgeTone="advanced"
           defaultOpen={false}
           storageKey="krellbot.disclosure.ops.home-restore"
           data-testid="ops-home-restore-panel"
@@ -1156,23 +1199,10 @@ export function OperationsView({
           </ReleasePolicyScope>
         </DisclosureSection>
 
-        {liveInPlace ? (
-          <DisclosureSection
-            title="Live authorization"
-            summary={releaseText.opsLiveAuthSummary}
-            badge="Advanced"
-            badgeTone="advanced"
-            defaultOpen={false}
-            storageKey="krellbot.disclosure.ops.live-auth"
-            data-testid="ops-live-authorization-panel"
-          >
-            {liveAuthorization}
-          </DisclosureSection>
-        ) : null}
-
+        <h3 className="kbot-ops__group-heading">Activity and history</h3>
         <DisclosureSection
           title="Agent activity"
-          summary="Who did what: Krell and MCP tool calls, including refusals."
+          summary="Review Krell and MCP requests, including refusals."
           defaultOpen={false}
           storageKey="krellbot.disclosure.ops.agent-activity"
           data-testid="ops-agent-activity-panel"
@@ -1183,8 +1213,6 @@ export function OperationsView({
         <DisclosureSection
           title="Journal"
           summary="Browse local journal records for diagnostics and export."
-          badge="Advanced"
-          badgeTone="advanced"
           defaultOpen={false}
           storageKey="krellbot.disclosure.ops.journal"
           data-testid="ops-journal-panel"
@@ -1194,9 +1222,7 @@ export function OperationsView({
 
         <DisclosureSection
           title="Deployment history"
-          summary="Past deployment records for this workstation home."
-          badge="Advanced"
-          badgeTone="advanced"
+          summary="Inspect past deployments on this computer."
           defaultOpen={false}
           storageKey="krellbot.disclosure.ops.history"
           data-testid="ops-deployment-history"
@@ -1210,9 +1236,7 @@ export function OperationsView({
 
         <DisclosureSection
           title="Acknowledged alerts"
-          summary="Previously acknowledged alert rows for review."
-          badge="Advanced"
-          badgeTone="advanced"
+          summary="Revisit alerts you’ve already acknowledged."
           defaultOpen={false}
           storageKey="krellbot.disclosure.ops.ack-alerts"
           data-testid="ops-ack-alerts-disclosure"

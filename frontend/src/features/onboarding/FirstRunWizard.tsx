@@ -1,7 +1,8 @@
 /**
  * Full-screen Krell first-run wizard (KRELL-SIGNAL-20261010).
  *
- * ≤5 steps; one visual; ≤1 short sentence; one big sage CTA; quiet Skip
+ * Welcome offers a direct path to prediction markets alongside a guided
+ * crypto paper run. Up to five steps, one primary action, quiet Skip
  * setup after welcome until the paper run starts; persist complete/skip so
  * users are never re-trapped. Once the paper run has started (status) and
  * on the win screen, only the way forward is offered, with no Skip setup.
@@ -31,8 +32,8 @@
  *
  * Holds still (M41.13): the card keeps one size on every step and fits the
  * viewport. The step's content scrolls inside it (`WizardScrollBody`, with
- * a fade at an edge while more is out of sight) and its actions stay in a
- * row at the card's foot, so the primary is on screen without scrolling.
+ * a fade at an edge while more is out of sight). Choices stay with their
+ * descriptions, and confirmation actions stay at the card's foot.
  * The status step's honesty line leads its assumptions card, so it is on
  * screen before any figure. Tab stays inside the wizard
  * (`wizardFocusTrap`). The choose step's tiles
@@ -156,6 +157,14 @@ export const WIZARD_LIVE_TRADING_UNAVAILABLE = releaseCopy(true).wizardLiveChip;
 const MEET_KRELL_LABEL = "Meet Krell (connect your AI)";
 const MEET_KRELL_SENTENCE = "Connect your own AI model to meet Krell.";
 
+const STEP_LABELS: Record<FirstRunWizardStepId, string> = {
+  welcome: "Get started",
+  choose: "Crypto strategy",
+  start_paper: "Review setup",
+  status: "Paper run status",
+  win: "Workspace",
+};
+
 /** A stop rule as `GET /api/v1/paper/assumptions` serves it. */
 export type PaperAssumptionsStop =
   | { type: "pct"; pct: string }
@@ -262,9 +271,8 @@ export const WIZARD_PAPER_HONESTY =
 
 /** Where to go next. Each names a real workspace view or control. */
 export const WIZARD_NEXT_ACTIONS: ReadonlyArray<string> = [
-  "Open Run to see each market check and any simulated fill.",
-  "Use Pause new buys in Run to stop new entries. Exits and the stop keep running.",
-  "Try the strategy on past candles in Research.",
+  "Open Run to see market checks and simulated fills.",
+  "Use Pause new buys in Run to pause entries while exits stay active.",
 ];
 
 /** How often decisions are made, and the price bars they wait for. */
@@ -299,13 +307,32 @@ function groupedDecimal(text: string): string {
 
 type AssumptionRow = { id: string; label: string; value: string };
 
+function AssumptionList({ rows }: { rows: AssumptionRow[] }): JSX.Element {
+  return (
+    <dl className="kbot-first-run-wizard__assumptions-list">
+      {rows.map((row) => (
+        <div
+          key={row.id}
+          className="kbot-first-run-wizard__assumption"
+          data-testid={`first-run-wizard-assumption-${row.id}`}
+        >
+          <dt>{row.label}</dt>
+          <dd data-testid={`first-run-wizard-assumption-${row.id}-value`}>
+            {row.value}
+          </dd>
+        </div>
+      ))}
+    </dl>
+  );
+}
+
 function assumptionRows(phase: WizardAssumptionsPhase): AssumptionRow[] {
   const labels: Array<[string, string]> = [
+    ["balance", "Simulated balance"],
+    ["decisions", "Decisions"],
     ["fee", "Fee"],
     ["slippage", "Slippage"],
-    ["decisions", "Decisions"],
     ["stop", "Stop"],
-    ["balance", "Pretend balance"],
   ];
   if (phase.kind !== "ready") {
     const value = phase.kind === "loading" ? "Checking…" : ASSUMPTION_UNAVAILABLE;
@@ -353,8 +380,8 @@ function assumptionRows(phase: WizardAssumptionsPhase): AssumptionRow[] {
  */
 function assumptionDetailRows(phase: WizardAssumptionsPhase): AssumptionRow[] {
   const labels: Array<[string, string]> = [
-    ["fee", "Fee"],
-    ["timeframe", "Timeframe"],
+    ["detail-fee", "Fee model"],
+    ["detail-timeframe", "Timeframe"],
   ];
   if (phase.kind !== "ready") {
     const value = phase.kind === "loading" ? "Checking…" : ASSUMPTION_UNAVAILABLE;
@@ -362,13 +389,13 @@ function assumptionDetailRows(phase: WizardAssumptionsPhase): AssumptionRow[] {
   }
   const a = phase.assumptions;
   const values: Record<string, string> = {
-    fee:
+    "detail-fee":
       a.fee_bps === null
         ? ASSUMPTION_UNAVAILABLE
         : a.fee_model === null
           ? `${a.fee_bps} bps`
           : `${a.fee_bps} bps · ${a.fee_model}`,
-    timeframe: a.timeframe ?? ASSUMPTION_UNAVAILABLE,
+    "detail-timeframe": a.timeframe ?? ASSUMPTION_UNAVAILABLE,
   };
   return labels.map(([id, label]) => ({
     id,
@@ -411,6 +438,8 @@ export type FirstRunWizardProps = {
    * was marked complete. The App gate opens the Krell tab.
    */
   onMeetKrell?: () => void;
+  /** Open the prediction browser directly, without a crypto starter. */
+  onBrowseMarkets?: () => void;
   /**
    * Fired when the step primary is pressed. Return false to keep the step.
    */
@@ -699,6 +728,7 @@ export function FirstRunWizard({
   onComplete,
   onShowMeAround,
   onMeetKrell,
+  onBrowseMarkets,
   onPrimaryAction,
   onSelectStarter,
   syncKey = 0,
@@ -748,7 +778,7 @@ export function FirstRunWizard({
   const meetKrellOpenGen = useRef(0);
   const inFlight = useRef(false);
   const dialog = useRef<HTMLDivElement>(null);
-  const stepPrompt = useRef<HTMLParagraphElement>(null);
+  const stepPrompt = useRef<HTMLHeadingElement>(null);
   const session = useRef(sessionReady);
   const assumptionsLoader = useRef(loadPaperAssumptions ?? fetchPaperAssumptions);
 
@@ -785,12 +815,22 @@ export function FirstRunWizard({
   // Paper health on the status step, and on the win step for the market the
   // wizard armed, so the recap says only what that run's read shows. Only
   // while the wizard is up: a completed wizard rests on the win step.
-  const health = usePaperHealth(
+  const reportedHealth = usePaperHealth(
     visible && (activeStep.id === "status" || activeStep.id === "win") ? paperClient : undefined,
     activeStep.id === "win"
       ? { venue: assumptionsVenue, pair: WIZARD_MARKETS[assumptionsVenue] }
       : undefined,
   );
+  // A returning user's default health read can belong to another market.
+  const otherMarket = reportedHealth?.armed && (
+    (reportedHealth.venue && reportedHealth.venue !== assumptionsVenue) ||
+    (reportedHealth.pair && reportedHealth.pair !== WIZARD_MARKETS[assumptionsVenue])
+  );
+  const selectedHealth = usePaperHealth(
+    visible && otherMarket ? paperClient : undefined,
+    { venue: assumptionsVenue, pair: WIZARD_MARKETS[assumptionsVenue] },
+  );
+  const health = otherMarket ? selectedHealth : reportedHealth;
 
   useEffect(() => {
     if (visible) stepPrompt.current?.focus({ preventScroll: true });
@@ -828,7 +868,7 @@ export function FirstRunWizard({
     let cancelled = false;
     setStatusPhase({ kind: "loading" });
     paperClient
-      .getStatus()
+      .getStatus({ venue: assumptionsVenue, pair: WIZARD_MARKETS[assumptionsVenue] })
       .then((status) => {
         if (!cancelled) {
           setStatusPhase({ kind: "ready", status });
@@ -842,7 +882,7 @@ export function FirstRunWizard({
     return () => {
       cancelled = true;
     };
-  }, [activeStep.id, paperClient, visible]);
+  }, [activeStep.id, assumptionsVenue, paperClient, visible]);
 
   useEffect(() => {
     if (!visible || activeStep.id !== "status" || !paperClient) {
@@ -925,14 +965,22 @@ export function FirstRunWizard({
   const visual = WIZARD_STEP_VISUALS[activeStep.id];
   const stepNumber = stepIndexOf(steps, activeStep.id) + 1;
   const isWin = activeStep.id === "win";
+  const showPaths = activeStep.id === "welcome" && !connecting && onBrowseMarkets !== undefined;
   const statusWired = activeStep.id === "status" && paperClient !== undefined;
-  const sentence = connecting
-    ? MEET_KRELL_SENTENCE
-    : statusWired
-      ? paperClient?.getHealth
-        ? paperHealthSentence(health)
-        : honestWizardStatusSentence(statusPhase, paperOnly)
-      : activeStep.sentence;
+  const assumptions = statusWired ? assumptionRows(assumptionsPhase) : [];
+  const inDetails = (row: AssumptionRow) => row.id === "stop" || row.id === "slippage";
+  const selectedTitle = starterTitle(state.selectedStarterId ?? undefined);
+  let sentence = activeStep.sentence;
+  if (showPaths) sentence = "Welcome to Krellbot";
+  if (connecting) sentence = MEET_KRELL_SENTENCE;
+  if (activeStep.id === "start_paper" && state.marketVenue && selectedTitle) {
+    sentence = selectedTitle;
+  }
+  if (statusWired) {
+    sentence = paperClient.getHealth
+      ? paperHealthSentence(health)
+      : honestWizardStatusSentence(statusPhase, paperOnly);
+  }
   const statusLoading = statusWired && statusPhase.kind === "loading";
   const catalogueLoader = loadStarters ?? fetchStarters;
 
@@ -1351,6 +1399,7 @@ export function FirstRunWizard({
       type="button"
       className="kbot-first-run-wizard__primary"
       data-testid="first-run-wizard-primary"
+      aria-describedby={showPaths ? "wizard-crypto-title wizard-crypto-intro" : undefined}
       disabled={armBusy || checkBusy || statusLoading}
       onClick={handlePrimary}
     >
@@ -1373,10 +1422,16 @@ export function FirstRunWizard({
         <div
           className="kbot-first-run-wizard__progress"
           data-testid="first-run-wizard-progress"
-          aria-hidden="true"
         >
-          {steps.map((step, index) => (
+          <span aria-live="polite">
+            {connecting ? "Meet Krell" : STEP_LABELS[activeStep.id]}
+          </span>
+          {!connecting && !showPaths ? (
+            <span>Step {stepNumber} of {steps.length}</span>
+          ) : null}
+          {!connecting && !showPaths ? steps.map((step, index) => (
             <span
+              aria-hidden="true"
               key={step.id}
               className={
                 index < stepNumber
@@ -1385,7 +1440,7 @@ export function FirstRunWizard({
               }
               data-testid={`first-run-wizard-dot-${step.id}`}
             />
-          ))}
+          )) : null}
         </div>
 
         <div
@@ -1402,15 +1457,51 @@ export function FirstRunWizard({
               alt=""
             />
 
-            <p
+            <h1
               id="kbot-first-run-wizard-sentence"
               ref={stepPrompt}
               tabIndex={-1}
               className="kbot-first-run-wizard__sentence"
               data-testid="first-run-wizard-sentence"
+              aria-live={statusWired ? "polite" : undefined}
             >
               {sentence}
-            </p>
+            </h1>
+
+            {showPaths ? (
+              <>
+                <p className="kbot-first-run-wizard__lede">
+                  Practice locally with simulated money. No exchange account needed.
+                </p>
+                <div className="kbot-first-run-wizard__paths">
+                  <section aria-labelledby="wizard-crypto-title">
+                    <h2 id="wizard-crypto-title">Crypto strategies</h2>
+                    <p id="wizard-crypto-intro">
+                      Try a BTC/USD strategy on Kraken or Coinbase with {groupedDecimal(WIZARD_PAPER_BALANCE)} simulated USD.
+                    </p>
+                    {primaryButton}
+                  </section>
+                  <section aria-labelledby="wizard-markets-title">
+                    <h2 id="wizard-markets-title">Prediction markets</h2>
+                    <p id="wizard-markets-intro">
+                      Compare YES/NO prices on Kalshi or Polymarket and test your own forecast.
+                    </p>
+                    <button
+                      type="button"
+                      className="kbot-first-run-wizard__secondary"
+                      data-testid="first-run-wizard-browse-markets"
+                      aria-describedby="wizard-markets-title wizard-markets-intro"
+                      onClick={() => {
+                        persist(persisted("completed", "welcome", null));
+                        onBrowseMarkets();
+                      }}
+                    >
+                      Browse markets
+                    </button>
+                  </section>
+                </div>
+              </>
+            ) : null}
 
             {isWin && paperClient ? (
               <p
@@ -1465,39 +1556,18 @@ export function FirstRunWizard({
                 >
                   {WIZARD_PAPER_HONESTY}
                 </p>
-                <dl className="kbot-first-run-wizard__assumptions-list">
-                  {assumptionRows(assumptionsPhase).map((row) => (
-                    <div
-                      key={row.id}
-                      className="kbot-first-run-wizard__assumption"
-                      data-testid={`first-run-wizard-assumption-${row.id}`}
-                    >
-                      <dt>{row.label}</dt>
-                      <dd data-testid={`first-run-wizard-assumption-${row.id}-value`}>
-                        {row.value}
-                      </dd>
-                    </div>
-                  ))}
-                </dl>
+                <AssumptionList rows={assumptions.filter((row) => !inDetails(row))} />
                 <details
                   className="kbot-first-run-wizard__assumptions-details"
                   data-testid="first-run-wizard-assumptions-details"
                 >
-                  <summary>Details</summary>
-                  <dl className="kbot-first-run-wizard__assumptions-list">
-                    {assumptionDetailRows(assumptionsPhase).map((row) => (
-                      <div
-                        key={row.id}
-                        className="kbot-first-run-wizard__assumption"
-                        data-testid={`first-run-wizard-assumption-detail-${row.id}`}
-                      >
-                        <dt>{row.label}</dt>
-                        <dd data-testid={`first-run-wizard-assumption-detail-${row.id}-value`}>
-                          {row.value}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
+                  <summary aria-label="Details about slippage, stop, fee and timeframe">Details</summary>
+                  <AssumptionList
+                    rows={[
+                      ...assumptions.filter(inDetails),
+                      ...assumptionDetailRows(assumptionsPhase),
+                    ]}
+                  />
                 </details>
                 <h3 className="kbot-first-run-wizard__assumptions-next">Next</h3>
                 <ul
@@ -1605,10 +1675,16 @@ export function FirstRunWizard({
             ) : null}
 
             {activeStep.id === "start_paper" && state.marketVenue ? (
-              <p data-testid="first-run-wizard-market-summary">
-                {marketLabel(state.marketVenue)} · 1 hour · 1,000 USD paper balance.
-                {" "}{paperMarketAvailability(state.marketVenue, WIZARD_MARKETS[state.marketVenue], "1h")}
-              </p>
+              <div className="kbot-first-run-wizard__review">
+                <p data-testid="first-run-wizard-market-summary">
+                  {marketLabel(state.marketVenue)} · 1 hour ·{" "}
+                  <strong>{groupedDecimal(WIZARD_PAPER_BALANCE)} USD</strong> simulated balance
+                </p>
+                <p>
+                  {paperMarketAvailability(state.marketVenue, WIZARD_MARKETS[state.marketVenue], "1h")}
+                  {" "}The next step shows whether automatic checks are on.
+                </p>
+              </div>
             ) : null}
           </WizardScrollBody>
 
@@ -1646,7 +1722,7 @@ export function FirstRunWizard({
               >
                 Back to welcome
               </button>
-            ) : isChoose ? null : (
+            ) : isChoose || showPaths ? null : (
               primaryButton
             )}
 
@@ -1664,7 +1740,7 @@ export function FirstRunWizard({
             {activeStep.id === "welcome" && !connecting ? (
               <button
                 type="button"
-                className="kbot-first-run-wizard__secondary"
+                className={showPaths ? "kbot-first-run-wizard__skip" : "kbot-first-run-wizard__secondary"}
                 data-testid="first-run-wizard-meet-krell"
                 onClick={() => void openMeetKrell()}
               >
@@ -1690,6 +1766,20 @@ export function FirstRunWizard({
                   setNotRunningOn(null);
                   persist(persisted("active", "choose", state.selectedStarterId ?? null));
                 }}>Back to strategies</button>
+            ) : null}
+
+            {isChoose && onBrowseMarkets ? (
+              <button
+                type="button"
+                className="kbot-first-run-wizard__skip"
+                disabled={chooseBusyId !== null}
+                onClick={() => {
+                  setChooseError(null);
+                  persist(persisted("idle", "welcome", null));
+                }}
+              >
+                Back to welcome
+              </button>
             ) : null}
 
             {showSkip ? (

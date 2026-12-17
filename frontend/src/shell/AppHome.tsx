@@ -1,4 +1,4 @@
-import { useRef, useState, type JSX } from "react";
+import { useEffect, useRef, useState, type JSX } from "react";
 import { BrandMark } from "../components/brand/BrandMark";
 import type { DeploymentRow } from "../features/operations/client";
 import { PaperStarterChooser } from "../features/onboarding/PaperStarterChooser";
@@ -25,13 +25,16 @@ import "./AppHome.signal.css";
 /**
  * Application Home — Signal workspace composition (KRELL-SIGNAL-20261010).
  *
- * Single focused job: start or open a paper run. Settings, exchange keys,
+ * Two local starting points for crypto strategies and event contracts. Settings, exchange keys,
  * disclosures, local reconnect, and demo fixtures live in the dedicated
  * Settings destination (`?view=settings`).
  */
 
 type AppHomeProps = {
   onNavigate: (view: View) => void;
+  /** The palette can request a starter directly, including from Workspace. */
+  startWithChooser?: boolean;
+  onStarterShown?: () => void;
   /** True while the local session bootstrap has not settled yet. */
   sessionPending?: boolean;
   /**
@@ -81,6 +84,8 @@ const HOME_PAPER_TITLE: Record<HomePaperState, string> = {
 
 export function AppHome({
   onNavigate,
+  startWithChooser = false,
+  onStarterShown,
   sessionPending = false,
   sessionFailed = false,
   onRecoverSession,
@@ -93,7 +98,13 @@ export function AppHome({
   onReplaySetupTour,
 }: AppHomeProps): JSX.Element {
   const releaseText = useReleaseCopy();
-  const [chooserOpen, setChooserOpen] = useState(false);
+  const [chooserOpen, setChooserOpen] = useState(startWithChooser);
+  useEffect(() => {
+    if (startWithChooser) {
+      setChooserOpen(true);
+      onStarterShown?.();
+    }
+  }, [startWithChooser, onStarterShown]);
   const [recoverError, setRecoverError] = useState<string | null>(null);
   const recoveryAttempt = useRef(0);
   const [pasteToken, setPasteToken] = useState("");
@@ -180,6 +191,48 @@ export function AppHome({
   const extraPaperRunCount =
     armedPaperRuns.length > 1 ? armedPaperRuns.length - 1 : 0;
 
+  const runSummary = (
+    <div
+      className="app-home__active-paper"
+      data-testid="app-home-active-paper"
+      data-paper-state={paperState}
+      role="status"
+    >
+      <span
+        className={
+          paperState !== "running"
+            ? "app-home__active-paper-dot app-home__active-paper-dot--waiting"
+            : "app-home__active-paper-dot"
+        }
+        aria-hidden="true"
+      />
+      <div className="app-home__active-paper-copy">
+        <p className="app-home__active-paper-title">
+          {HOME_PAPER_TITLE[paperState]}:{" "}
+          {primaryPaperTitle}
+          {extraPaperRunCount > 0
+            ? ` (+${extraPaperRunCount} more)`
+            : ""}
+        </p>
+        <p className="app-home__active-paper-note">
+          {paperClient?.getHealth ? paperHealthSentence(health) : "Paper only on this computer — pretend money, no real orders."}
+        </p>
+        {notChecking ? (
+          <NothingChecksRunNote
+            health={health}
+            className="app-home__active-paper-note app-home__active-paper-note--caution"
+            linkClassName="app-home__active-paper-action"
+          />
+        ) : null}
+        {hold !== null ? (
+          <p className="app-home__active-paper-note" data-testid="app-home-active-paper-hold">
+            {lossLimitHoldText(hold)}.
+          </p>
+        ) : null}
+      </div>
+    </div>
+  );
+
   return (
     <section
       className={chooserOpen ? "app-home app-home--chooser-open" : "app-home"}
@@ -196,49 +249,8 @@ export function AppHome({
             <h1 className="app-home__title" id="app-home-title">
               Paper trading on this computer
             </h1>
-            {hasPaperRun ? (
-              <div
-                className="app-home__active-paper"
-                data-testid="app-home-active-paper"
-                data-paper-state={paperState}
-                role="status"
-              >
-                <span
-                  className={
-                    paperState !== "running"
-                      ? "app-home__active-paper-dot app-home__active-paper-dot--waiting"
-                      : "app-home__active-paper-dot"
-                  }
-                  aria-hidden="true"
-                />
-                <div className="app-home__active-paper-copy">
-                  <p className="app-home__active-paper-title">
-                    {HOME_PAPER_TITLE[paperState]}:{" "}
-                    {primaryPaperTitle}
-                    {extraPaperRunCount > 0
-                      ? ` (+${extraPaperRunCount} more)`
-                      : ""}
-                  </p>
-                  <p className="app-home__active-paper-note">
-                    {paperClient?.getHealth ? paperHealthSentence(health) : "Paper only on this computer — pretend money, no real orders."}
-                  </p>
-                  {notChecking ? (
-                    <NothingChecksRunNote
-                      health={health}
-                      className="app-home__active-paper-note app-home__active-paper-note--caution"
-                      linkClassName="app-home__active-paper-action"
-                    />
-                  ) : null}
-                  {hold !== null ? (
-                    <p className="app-home__active-paper-note" data-testid="app-home-active-paper-hold">
-                      {lossLimitHoldText(hold)}.
-                    </p>
-                  ) : null}
-                </div>
-              </div>
-            ) : (
-              <p className="app-home__purpose">{releaseText.homePurpose}</p>
-            )}
+            {!hasPaperRun && <p className="app-home__purpose">{releaseText.homePurpose}</p>}
+            {hasPaperRun && chooserOpen && runSummary}
             {sessionPending && !sessionFailed ? (
               <p
                 className="app-home__session"
@@ -331,30 +343,48 @@ export function AppHome({
           </div>
         </div>
         {chooserOpen ? null : (
-          <div className="app-home__cta-group">
-            {hasPaperRun ? (
-              <button
-                type="button"
-                className="app-home__cta"
-                data-testid="app-home-cta-paper"
-                onClick={() => {
-                  onNavigate("workstation");
-                }}
-              >
-                Open paper run
-              </button>
-            ) : (
-              <button
-                type="button"
-                className="app-home__cta"
-                data-testid="app-home-cta-paper"
-                onClick={() => {
-                  setChooserOpen(true);
-                }}
-              >
-                Start with a free paper strategy
-              </button>
-            )}
+          <>
+            <div className="app-home__paths" data-testid="app-home-paths">
+              <div className="app-home__path">
+                <h2>
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M5 3v4m0 9v5m7-16v6m0 6v2m7-16v2m0 8v4" />
+                    <rect x="3" y="7" width="4" height="9" rx="1" />
+                    <rect x="10" y="11" width="4" height="6" rx="1" />
+                    <rect x="17" y="5" width="4" height="8" rx="1" />
+                  </svg>
+                  Crypto strategies
+                </h2>
+                {hasPaperRun ? runSummary : (
+                  <p>Pick a starter, set your simulated funds and see when the rules would trade.</p>
+                )}
+                <button
+                  type="button"
+                  className="app-home__cta"
+                  data-testid="app-home-cta-paper"
+                  onClick={() => hasPaperRun ? onNavigate("workstation") : setChooserOpen(true)}
+                >
+                  {hasPaperRun ? "Open paper run" : "Start with a free paper strategy"}
+                </button>
+              </div>
+              <div className="app-home__path">
+                <h2>
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <path d="M3 12h4c6 0 4-7 10-7h4m-4-3 4 3-4 3M7 12c6 0 4 7 10 7h4m-4-3 4 3-4 3" />
+                  </svg>
+                  Prediction markets
+                </h2>
+                <p>Check YES/NO prices on Kalshi or Polymarket and test a forecast with simulated capital.</p>
+                <button
+                  type="button"
+                  className="app-home__markets"
+                  data-testid="app-home-cta-markets"
+                  onClick={() => onNavigate("markets")}
+                >
+                  Browse prediction markets
+                </button>
+              </div>
+            </div>
             <div className="app-home__cta-links">
               {hasPaperRun ? (
                 <button
@@ -389,7 +419,7 @@ export function AppHome({
                 </button>
               ) : null}
             </div>
-          </div>
+          </>
         )}
       </header>
 

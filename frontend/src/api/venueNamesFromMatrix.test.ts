@@ -26,7 +26,7 @@
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { act, cleanup, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { createElement, type JSX } from "react";
 import { parseSync } from "vite";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -38,7 +38,8 @@ import { LivePreflight } from "../features/deployments/LivePreflight";
 import type { OperationsClient, OperationsViewModel } from "../features/operations/client";
 import { OperationsView } from "../features/operations/OperationsView";
 import { paperCommandLine } from "../features/operations/paperCommandLine";
-import type { FleetArmedDeployment, PaperArmDraftSummary } from "../features/paper/client";
+import type { FleetArmedDeployment, PaperArmDraftSummary, PaperClient } from "../features/paper/client";
+import { StatusPanel } from "../features/paper/StatusPanel";
 import { RunsList, WatchRunFacts, type WatchRunFactsProps } from "../features/run-guided/GuidedWatch";
 import { marketText, strategyDescription } from "../features/run-guided/guidedSteps";
 import { ArmedRevisionView } from "../features/strategies/ArmedRevisionView";
@@ -349,6 +350,21 @@ describe("a screen that names a venue renders again when the read changes", () =
     expect(nameOf("okx")).toBe("OKX");
   });
 
+  it("Deploy's venue filter matches the name each row shows", async () => {
+    render(createElement(LivePreflight));
+    const filter = (value: string) =>
+      fireEvent.change(screen.getByRole("searchbox", { name: /filter crypto venues/i }), { target: { value } });
+    const row = () => screen.queryByTestId("live-preflight-venue-cryptocom");
+
+    filter("crypto.com");
+    expect(row()?.querySelector("th")?.textContent).toBe("Crypto.com");
+
+    await engineServes(engineMatrix({ cryptocom: "Venue C (engine)" }));
+    expect(row()).toBeNull();
+    filter("venue c");
+    expect(row()?.querySelector("th")?.textContent).toBe("Venue C (engine)");
+  });
+
   it("the owned strategy form names each venue from the matrix, paper-only venues marked paper", async () => {
     render(
       createElement(OwnedStrategyForm, {
@@ -368,6 +384,38 @@ describe("a screen that names a venue renders again when the read changes", () =
     expect(options()).toContain("Kraken (engine)");
     expect(options()).toContain("Gate (engine) (paper)");
     expect(options()).toHaveLength(VENUES.length);
+  });
+
+  it("the paper arm picker names each venue and market from the matrix, each option's value still the venue id", async () => {
+    const draft: PaperArmDraftSummary = {
+      revision_id: "rev-1",
+      strategy_id: "s-1",
+      state: "validated",
+      runnable: true,
+      label: "Mine",
+      pair: "XXBTZUSD",
+      markets: [{ venue: "kraken", pair: "XXBTZUSD" }],
+      timeframe: "1h",
+    };
+    const unanswered = () => new Promise<never>(() => undefined);
+    const client: PaperClient = {
+      getStatus: vi.fn(async () => ({ schema_version: "1", armed: false })),
+      pauseEntries: unanswered,
+      resumeEntries: unanswered,
+      disarm: unanswered,
+      listOwnedDrafts: vi.fn(async () => [draft]),
+      arm: unanswered,
+    };
+    render(createElement(StatusPanel, { client }));
+    fireEvent.change(await screen.findByTestId("paper-arm-revision"), { target: { value: "rev-1" } });
+    const option = (venue: string) =>
+      (screen.getByTestId("paper-arm-venue") as HTMLSelectElement).querySelector(`option[value="${venue}"]`)?.textContent;
+    expect(option("kraken")).toBe("Kraken · BTC/USD");
+    expect(option("gate")).toBe("Gate");
+
+    await engineServes(engineMatrix({ kraken: "Kraken (engine)", gate: "Gate (engine)" }));
+    expect(option("kraken")).toBe("Kraken (engine) · BTC/USD");
+    expect(option("gate")).toBe("Gate (engine)");
   });
 
   const LOAD = { venue: "gate", pair: "BTC_USDT", timeframe: "1h", bars: 500 };
@@ -961,7 +1009,7 @@ describe("every component that names a venue renders again when the read changes
       // The screens this task routed through the reader are all found...
       expect(renderers.map((renderer) => renderer.at)).toEqual(
         expect.arrayContaining([
-          "features/deployments/LivePreflight.tsx: LivePreflightPanel",
+          "features/deployments/LivePreflight.tsx: VenueDirectory",
           "features/krell/ConfirmCard.tsx: ConfirmCard",
           "features/krell/ToolResultCard.tsx: StepGroup",
           "features/krell/ToolResultCard.tsx: ToolResultCard",
@@ -969,7 +1017,11 @@ describe("every component that names a venue renders again when the read changes
           "features/operations/JournalBrowsePanel.tsx: JournalBrowsePanel",
           "features/operations/OperationsView.tsx: OperationsView",
           "features/paper/CapitalCommitmentsPanel.tsx: Wallet",
+          "features/paper/LastRunsPanel.tsx: LastRunsPanel",
+          "features/paper/StatusPanel.tsx: ArmForm",
+          "features/paper/StatusPanel.tsx: StatusPanel",
           "features/portfolio/AssetExposurePanel.tsx: Venue",
+          "features/portfolio/PortfolioHistoryPanel.tsx: DeploymentCard",
           "features/referral/ReferralDisclosurePanel.tsx: ReferralDisclosurePanel",
           "features/research/ResearchView.tsx: HistoryFetchPanel",
           "features/run-guided/GuidedRun.tsx: GuidedRun",
@@ -979,6 +1031,8 @@ describe("every component that names a venue renders again when the read changes
           "features/strategies/ArmedRevisionView.tsx: ArmedRevisionView",
           "features/strategies/ArmedRevisionView.tsx: UnknownRevisionView",
           "features/strategies/OwnedStrategyForm.tsx: OwnedStrategyForm",
+          "features/strategies/RevisionCompare.tsx: RunningChanges",
+          "features/strategies/RevisionCompare.tsx: RunningCompare",
         ]),
       );
       // ...and none, these or any other, misses the hook.
@@ -1046,6 +1100,10 @@ describe("no screen names a venue from the build's copy", () => {
     "features/operations/OperationsView.tsx",
     "features/strategies/ArmedRevisionView.tsx",
     "features/run-guided/guidedSteps.ts",
+    "features/strategies/RevisionCompare.tsx",
+    "features/paper/StatusPanel.tsx",
+    "features/paper/LastRunsPanel.tsx",
+    "features/portfolio/PortfolioHistoryPanel.tsx",
   ])("%s names venues through the reader", (file) => {
     const module = workstationModules().get(file);
     expect(module).toBeDefined();

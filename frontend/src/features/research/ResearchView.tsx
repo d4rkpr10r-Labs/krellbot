@@ -102,6 +102,8 @@ export type ResearchViewProps = {
   client: ResearchClient;
   revisionId?: string | null;
   openedJob?: { id: string } | null;
+  onOpenStrategies?: () => void;
+  onOpenMarkets?: () => void;
 };
 
 type TraceOperands = {
@@ -220,10 +222,11 @@ function buildMetricCells(receipt: Record<string, unknown>): MetricCell[] {
   const manifest = formatMetric(receipt.data_manifest_sha256);
   return [
     {
-      label: "Equity",
-      testId: "research-result-equity",
-      value: equity,
-      source: "receipt.equity · currency, absent in production receipts",
+      label: "Total return (%)",
+      testId: "research-result-total-return-pct",
+      value: totalReturn,
+      title: totalReturnExact !== "unavailable" ? totalReturnExact : undefined,
+      source: "metrics.total_return_pct · percent",
     },
     {
       label: "Max drawdown",
@@ -233,11 +236,10 @@ function buildMetricCells(receipt: Record<string, unknown>): MetricCell[] {
       source: "metrics.max_drawdown_pct · percent",
     },
     {
-      label: "Total return (%)",
-      testId: "research-result-total-return-pct",
-      value: totalReturn,
-      title: totalReturnExact !== "unavailable" ? totalReturnExact : undefined,
-      source: "metrics.total_return_pct · percent",
+      label: "Trade count",
+      testId: "research-result-trade-count",
+      value: tradeCount,
+      source: "metrics.trade_count / trades · count",
     },
     {
       label: "CAGR (%)",
@@ -272,10 +274,10 @@ function buildMetricCells(receipt: Record<string, unknown>): MetricCell[] {
       source: "receipt.fee_bps · basis points",
     },
     {
-      label: "Trade count",
-      testId: "research-result-trade-count",
-      value: tradeCount,
-      source: "metrics.trade_count / trades · count",
+      label: "Equity",
+      testId: "research-result-equity",
+      value: equity,
+      source: "receipt.equity · currency, absent in production receipts",
     },
     {
       label: "Data manifest sha256",
@@ -743,7 +745,10 @@ export function ResearchView({
   client,
   revisionId,
   openedJob,
+  onOpenStrategies,
+  onOpenMarkets,
 }: ResearchViewProps): JSX.Element {
+  const resultsHeading = useRef<HTMLHeadingElement>(null);
   const [datasetPath, setDatasetPath] = useState("");
   const [packPath, setPackPath] = useState("");
   // The saved revision's markets, read from the engine. The person picks one
@@ -1631,18 +1636,34 @@ export function ResearchView({
       role="region"
       aria-label="Research"
     >
-      <div className="kbot-shell__heading-row">
-        <h1 className="kbot-shell__heading">Research</h1>
-        <PreviewChip view="research" />
-      </div>
-      <div className="kbot-research__intro">
-        <p>
-          Configure a backtest over a dataset you provide, run it on this
-          machine, then read the stored receipt and export its trace. Backtest
-          and fixture results are not market performance, and nothing here is a
-          live trading result.
-        </p>
-      </div>
+      <header className="kbot-shell__pagehead">
+        <div className="kbot-shell__pagehead-copy">
+          <div className="kbot-shell__heading-row">
+            <h1 className="kbot-shell__heading">Research</h1>
+            <PreviewChip view="research" />
+          </div>
+          <p className="kbot-shell__pagesub">
+            Backtest a crypto strategy on historical candles. Simulations and
+            fixtures are not market performance or live trading results.
+          </p>
+        </div>
+        <div className="kbot-research__runbar">
+          {storedResult ? (
+            <button type="button" onClick={() => resultsHeading.current?.focus()}>
+              View results
+            </button>
+          ) : null}
+          {onOpenMarkets ? (
+            <button
+              type="button"
+              onClick={onOpenMarkets}
+              title="Open a Kalshi or Polymarket contract to replay recorded observations"
+            >
+              Replay prediction markets
+            </button>
+          ) : null}
+        </div>
+      </header>
 
       <div className="kbot-research__setup">
         <section
@@ -1657,8 +1678,9 @@ export function ResearchView({
             Strategy source
           </h2>
           <p className="kbot-research__panel-note">
-            Use the saved revision shown here, or enter a local pack path when
-              no revision is selected.
+            {revisionId
+              ? "This backtest uses the saved version from Strategies."
+              : "Enter the path to a local JSON pack or open a saved strategy."}
           </p>
           <label className="kbot-research__field" htmlFor="kbot-research-pack">
             <span className="kbot-research__field-label">Pack path</span>
@@ -1667,6 +1689,7 @@ export function ResearchView({
               className="kbot-research__input"
               type="text"
               value={packPath}
+              placeholder={revisionId ? "Using saved strategy" : "Path to strategy.json"}
               onChange={(event: ChangeEvent<HTMLInputElement>) =>
                 setPackPath(event.target.value)
               }
@@ -1703,17 +1726,14 @@ export function ResearchView({
             </p>
           ) : null}
           {revisionId ? (
-            <p
-              className="kbot-research__hint"
-              data-testid="research-pack-hint"
-            >
-              Using revision {revisionId}
+            <p className="kbot-research__revision" data-testid="research-revision">
+              Saved revision: {revisionId}
             </p>
           ) : null}
-          {revisionId ? (
-            <p className="kbot-research__revision" data-testid="research-revision">
-              revision: {revisionId}
-            </p>
+          {onOpenStrategies ? (
+            <button type="button" className="kbot-research__source-action" onClick={onOpenStrategies}>
+              {revisionId ? "Review in Strategies" : "Open Strategies"}
+            </button>
           ) : null}
         </section>
 
@@ -1729,8 +1749,7 @@ export function ResearchView({
             Data source
           </h2>
           <p className="kbot-research__panel-note">
-            Enter the path to a candle CSV on the workstation computer. Use data
-              for the same market and interval as your strategy.
+            Use a local CSV or fetch public candles for the same market and interval.
           </p>
           <label className="kbot-research__field" htmlFor="kbot-research-dataset">
             <span className="kbot-research__field-label">Dataset path</span>
@@ -1739,6 +1758,7 @@ export function ResearchView({
               className="kbot-research__input"
               type="text"
               value={datasetPath}
+              placeholder="Path to candles.csv"
               onChange={(event: ChangeEvent<HTMLInputElement>) =>
                 setDatasetPath(event.target.value)
               }
@@ -1746,10 +1766,63 @@ export function ResearchView({
               spellCheck={false}
             />
           </label>
+          <HistoryFetchPanel onUseDataset={setDatasetPath} />
         </section>
 
         <section
-          className="kbot-research__panel"
+          className="kbot-research__panel kbot-research__costs"
+          data-testid="research-setup-panel-costs"
+          aria-labelledby="kbot-research-panel-costs-title"
+        >
+          <h2
+            className="kbot-research__panel-title"
+            id="kbot-research-panel-costs-title"
+          >
+            Costs
+          </h2>
+          <p className="kbot-research__panel-note">
+            Enter fees per side and slippage per fill. 40 basis points equals 0.40%.
+          </p>
+          <label className="kbot-research__field" htmlFor="kbot-research-fee-bps">
+            <span className="kbot-research__field-label">Fee basis points</span>
+            <input
+              id="kbot-research-fee-bps"
+              className="kbot-research__input"
+              type="text"
+              value={feeBps}
+              inputMode="numeric"
+              placeholder="Required"
+              onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                setFeeBps(event.target.value)
+              }
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
+          <label
+            className="kbot-research__field"
+            htmlFor="kbot-research-slippage-bps"
+          >
+            <span className="kbot-research__field-label">
+              Slippage basis points
+            </span>
+            <input
+              id="kbot-research-slippage-bps"
+              className="kbot-research__input"
+              type="text"
+              inputMode="numeric"
+              value={slippageBps}
+              placeholder={String(RESEARCH_DEFAULT_SLIPPAGE_BPS)}
+              onChange={(event: ChangeEvent<HTMLInputElement>) =>
+                setSlippageBps(event.target.value)
+              }
+              autoComplete="off"
+              spellCheck={false}
+            />
+          </label>
+        </section>
+        <section
+          className="kbot-research__panel kbot-research__window"
           data-testid="research-setup-panel-window"
           aria-labelledby="kbot-research-panel-window-title"
         >
@@ -1759,80 +1832,10 @@ export function ResearchView({
           >
             Scored window &amp; holdout
           </h2>
-          <p className="kbot-research__panel-note">
-            Exact epoch-millisecond bounds submitted to the engine. Holdout
-            bounds are optional but must be set as a pair. The first run that
-            succeeds with them locks them for this strategy and market.
+          <p className="kbot-research__panel-note" id="kbot-research-date-hint">
+            Use UTC dates or enter timestamps in milliseconds. Changing either updates both.
           </p>
           <div className="kbot-research__window-grid">
-            <div className="kbot-research__window-ms">
-              <label className="kbot-research__field" htmlFor="kbot-research-from">
-                <span className="kbot-research__field-label">From</span>
-                <input
-                  id="kbot-research-from"
-                  className="kbot-research__input"
-                  type="text"
-                  value={fromMs}
-                  onChange={(event: ChangeEvent<HTMLInputElement>) => {
-                    setFromMs(event.target.value);
-                    setFromEditedUtcLast(false);
-                  }}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              </label>
-              <label className="kbot-research__field" htmlFor="kbot-research-to">
-                <span className="kbot-research__field-label">To</span>
-                <input
-                  id="kbot-research-to"
-                  className="kbot-research__input"
-                  type="text"
-                  value={toMs}
-                  onChange={(event: ChangeEvent<HTMLInputElement>) => {
-                    setToMs(event.target.value);
-                    setToEditedUtcLast(false);
-                  }}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              </label>
-              <label
-                className="kbot-research__field"
-                htmlFor="kbot-research-holdout-from"
-              >
-                <span className="kbot-research__field-label">Holdout from</span>
-                <input
-                  id="kbot-research-holdout-from"
-                  className="kbot-research__input"
-                  type="text"
-                  value={holdoutFrom}
-                  onChange={(event: ChangeEvent<HTMLInputElement>) => {
-                    setHoldoutFrom(event.target.value);
-                    setHoldoutFromEditedUtcLast(false);
-                  }}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              </label>
-              <label
-                className="kbot-research__field"
-                htmlFor="kbot-research-holdout-to"
-              >
-                <span className="kbot-research__field-label">Holdout to</span>
-                <input
-                  id="kbot-research-holdout-to"
-                  className="kbot-research__input"
-                  type="text"
-                  value={holdoutTo}
-                  onChange={(event: ChangeEvent<HTMLInputElement>) => {
-                    setHoldoutTo(event.target.value);
-                    setHoldoutToEditedUtcLast(false);
-                  }}
-                  autoComplete="off"
-                  spellCheck={false}
-                />
-              </label>
-            </div>
             <ResearchDateWindow
               fromMsText={fromMs}
               toMsText={toMs}
@@ -1851,6 +1854,82 @@ export function ResearchView({
               onHoldoutFromUtcChange={handleHoldoutFromUtcChange}
               onHoldoutToUtcChange={handleHoldoutToUtcChange}
             />
+            <div className="kbot-research__window-ms">
+              <label className="kbot-research__field" htmlFor="kbot-research-from">
+                <span className="kbot-research__field-label">From</span>
+                <input
+                  id="kbot-research-from"
+                  placeholder="Milliseconds"
+                  aria-describedby="kbot-research-date-hint"
+                  className="kbot-research__input"
+                  type="text"
+                  value={fromMs}
+                  onChange={(event: ChangeEvent<HTMLInputElement>) => {
+                    setFromMs(event.target.value);
+                    setFromEditedUtcLast(false);
+                  }}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+              <label className="kbot-research__field" htmlFor="kbot-research-to">
+                <span className="kbot-research__field-label">To</span>
+                <input
+                  id="kbot-research-to"
+                  placeholder="Milliseconds"
+                  aria-describedby="kbot-research-date-hint"
+                  className="kbot-research__input"
+                  type="text"
+                  value={toMs}
+                  onChange={(event: ChangeEvent<HTMLInputElement>) => {
+                    setToMs(event.target.value);
+                    setToEditedUtcLast(false);
+                  }}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+              <label
+                className="kbot-research__field"
+                htmlFor="kbot-research-holdout-from"
+              >
+                <span className="kbot-research__field-label">Holdout from</span>
+                <input
+                  id="kbot-research-holdout-from"
+                  placeholder="Milliseconds"
+                  aria-describedby="kbot-research-date-hint"
+                  className="kbot-research__input"
+                  type="text"
+                  value={holdoutFrom}
+                  onChange={(event: ChangeEvent<HTMLInputElement>) => {
+                    setHoldoutFrom(event.target.value);
+                    setHoldoutFromEditedUtcLast(false);
+                  }}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+              <label
+                className="kbot-research__field"
+                htmlFor="kbot-research-holdout-to"
+              >
+                <span className="kbot-research__field-label">Holdout to</span>
+                <input
+                  id="kbot-research-holdout-to"
+                  placeholder="Milliseconds"
+                  aria-describedby="kbot-research-date-hint"
+                  className="kbot-research__input"
+                  type="text"
+                  value={holdoutTo}
+                  onChange={(event: ChangeEvent<HTMLInputElement>) => {
+                    setHoldoutTo(event.target.value);
+                    setHoldoutToEditedUtcLast(false);
+                  }}
+                  autoComplete="off"
+                  spellCheck={false}
+                />
+              </label>
+            </div>
           </div>
           <div
             className="kbot-research__holdout-lock"
@@ -1890,120 +1969,66 @@ export function ResearchView({
             </span>
           </label>
         </section>
+      </div>
 
-        <section
-          className="kbot-research__panel"
-          data-testid="research-setup-panel-costs"
-          aria-labelledby="kbot-research-panel-costs-title"
+      <details className="kbot-research__disclosure">
+        <summary>Review exact inputs for the next run</summary>
+        <div
+          className="kbot-research__inuse"
+          data-testid="research-inuse"
+          aria-label="Configuration in use for the next run"
         >
-          <h2
-            className="kbot-research__panel-title"
-            id="kbot-research-panel-costs-title"
-          >
-            Costs
-          </h2>
-          <p className="kbot-research__panel-note">
-            Set the taker fee charged on each buy and sell. For example, 40
-              basis points is 0.40% per side. Slippage moves each simulated fill
-              against the trade; leave it blank to use{" "}
-              {RESEARCH_DEFAULT_SLIPPAGE_BPS} basis points.
-          </p>
-          <label className="kbot-research__field" htmlFor="kbot-research-fee-bps">
-            <span className="kbot-research__field-label">Fee basis points</span>
-            <input
-              id="kbot-research-fee-bps"
-              className="kbot-research__input"
-              type="text"
-              value={feeBps}
-              onChange={(event: ChangeEvent<HTMLInputElement>) =>
-                setFeeBps(event.target.value)
-              }
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </label>
-          <label
-            className="kbot-research__field"
-            htmlFor="kbot-research-slippage-bps"
-          >
-            <span className="kbot-research__field-label">
-              Slippage basis points
+          <div className="kbot-research__inuse-item">
+            <span className="kbot-research__inuse-label">Strategy</span>
+            <span className="kbot-research__inuse-value" data-testid={revisionId ? "research-pack-hint" : undefined}>
+              {revisionId ? "Using " : null}
+              <span data-testid="research-inuse-strategy">{inUseStrategy}</span>
             </span>
-            <input
-              id="kbot-research-slippage-bps"
-              className="kbot-research__input"
-              type="text"
-              inputMode="numeric"
-              value={slippageBps}
-              placeholder={String(RESEARCH_DEFAULT_SLIPPAGE_BPS)}
-              onChange={(event: ChangeEvent<HTMLInputElement>) =>
-                setSlippageBps(event.target.value)
-              }
-              autoComplete="off"
-              spellCheck={false}
-            />
-          </label>
-        </section>
-      </div>
-
-      {/* M31.7: fetch public candle history into a dataset (its own block at the end of this file). */}
-      <HistoryFetchPanel onUseDataset={setDatasetPath} />
-
-      <div
-        className="kbot-research__inuse"
-        data-testid="research-inuse"
-        aria-label="Configuration in use for the next run"
-      >
-        <div className="kbot-research__inuse-item">
-          <span className="kbot-research__inuse-label">Strategy</span>
-          <span className="kbot-research__inuse-value" data-testid="research-inuse-strategy">
-            {inUseStrategy}
-          </span>
+          </div>
+          <div className="kbot-research__inuse-item">
+            <span className="kbot-research__inuse-label">Data</span>
+            <span className="kbot-research__inuse-value" data-testid="research-inuse-dataset">
+              {inUseDataset}
+            </span>
+          </div>
+          <div className="kbot-research__inuse-item">
+            <span className="kbot-research__inuse-label">Window (ms)</span>
+            <span className="kbot-research__inuse-value" data-testid="research-inuse-window">
+              {inUseWindow}
+            </span>
+          </div>
+          <div className="kbot-research__inuse-item">
+            <span className="kbot-research__inuse-label">Holdout (ms)</span>
+            <span className="kbot-research__inuse-value" data-testid="research-inuse-holdout">
+              {inUseHoldout}
+            </span>
+          </div>
+          <div className="kbot-research__inuse-item">
+            <span className="kbot-research__inuse-label">Confirmation</span>
+            <span
+              className="kbot-research__inuse-value"
+              data-testid="research-inuse-confirmation"
+            >
+              {inUseConfirmation}
+            </span>
+          </div>
+          <div className="kbot-research__inuse-item">
+            <span className="kbot-research__inuse-label">Fee (bps)</span>
+            <span className="kbot-research__inuse-value" data-testid="research-inuse-fee">
+              {inUseFee}
+            </span>
+          </div>
+          <div className="kbot-research__inuse-item">
+            <span className="kbot-research__inuse-label">Slippage (bps)</span>
+            <span
+              className="kbot-research__inuse-value"
+              data-testid="research-inuse-slippage"
+            >
+              {inUseSlippage}
+            </span>
+          </div>
         </div>
-        <div className="kbot-research__inuse-item">
-          <span className="kbot-research__inuse-label">Data</span>
-          <span className="kbot-research__inuse-value" data-testid="research-inuse-dataset">
-            {inUseDataset}
-          </span>
-        </div>
-        <div className="kbot-research__inuse-item">
-          <span className="kbot-research__inuse-label">Window (ms)</span>
-          <span className="kbot-research__inuse-value" data-testid="research-inuse-window">
-            {inUseWindow}
-          </span>
-        </div>
-        <div className="kbot-research__inuse-item">
-          <span className="kbot-research__inuse-label">Holdout (ms)</span>
-          <span className="kbot-research__inuse-value" data-testid="research-inuse-holdout">
-            {inUseHoldout}
-          </span>
-        </div>
-        <div className="kbot-research__inuse-item">
-          <span className="kbot-research__inuse-label">Confirmation</span>
-          <span
-            className="kbot-research__inuse-value"
-            data-testid="research-inuse-confirmation"
-          >
-            {inUseConfirmation}
-          </span>
-        </div>
-        <div className="kbot-research__inuse-item">
-          <span className="kbot-research__inuse-label">Fee (bps)</span>
-          <span className="kbot-research__inuse-value" data-testid="research-inuse-fee">
-            {inUseFee}
-          </span>
-        </div>
-        <div className="kbot-research__inuse-item">
-          <span className="kbot-research__inuse-label">Slippage (bps)</span>
-          <span
-            className="kbot-research__inuse-value"
-            data-testid="research-inuse-slippage"
-          >
-            {inUseSlippage}
-          </span>
-        </div>
-      </div>
-
+      </details>
       <div className="kbot-research__runbar" data-testid="research-runbar">
         <button
           type="button"
@@ -2127,6 +2152,11 @@ export function ResearchView({
       ) : null}
 
       {storedResult ? (
+        <h2 className="kbot-research__panel-title" ref={resultsHeading} tabIndex={-1}>
+          Backtest results
+        </h2>
+      ) : null}
+      {storedResult ? (
         <ResultPanel
           receipt={storedResult.legacy_receipt}
           trace={trace}
@@ -2239,19 +2269,22 @@ export function ResearchView({
       ) : null}
 
       {client.submitBatch !== undefined && client.getBatch !== undefined ? (
-        <BatchPanel
-          client={client}
-          revisionId={revisionId ?? null}
-          packPath={packPath}
-          datasetPath={datasetPath}
-          fromMs={fromMs}
-          toMs={toMs}
-          feeBps={feeBps}
-          slippageBps={slippageBps}
-          holdoutFrom={holdoutFrom}
-          holdoutTo={holdoutTo}
-          market={markets[marketIndex] ?? markets[0]}
-        />
+        <details className="kbot-research__disclosure">
+          <summary>Compare fixed date windows in a batch</summary>
+          <BatchPanel
+            client={client}
+            revisionId={revisionId ?? null}
+            packPath={packPath}
+            datasetPath={datasetPath}
+            fromMs={fromMs}
+            toMs={toMs}
+            feeBps={feeBps}
+            slippageBps={slippageBps}
+            holdoutFrom={holdoutFrom}
+            holdoutTo={holdoutTo}
+            market={markets[marketIndex] ?? markets[0]}
+          />
+        </details>
       ) : null}
       {client.submitSweep !== undefined && client.getSweep !== undefined ? (
         <SweepPanel
@@ -2284,15 +2317,18 @@ export function ResearchView({
         />
       ) : null}
       {client.submitPortfolio !== undefined && client.getPortfolio !== undefined ? (
-        <PortfolioPanel
-          client={client}
-          revisionId={revisionId ?? null}
-          datasetPath={datasetPath}
-          fromMs={fromMs}
-          toMs={toMs}
-          feeBps={feeBps}
-          slippageBps={slippageBps}
-        />
+        <details className="kbot-research__disclosure">
+          <summary>Test several strategies with shared capital</summary>
+          <PortfolioPanel
+            client={client}
+            revisionId={revisionId ?? null}
+            datasetPath={datasetPath}
+            fromMs={fromMs}
+            toMs={toMs}
+            feeBps={feeBps}
+            slippageBps={slippageBps}
+          />
+        </details>
       ) : null}
     </section>
   );
@@ -2522,6 +2558,32 @@ function ResultPanel({
       >
         {RESULT_HONESTY_COPY}
       </p>
+      <dl className="kbot-research__metrics kbot-research__metrics--overview">
+        {metrics.map((metric) => renderMetricCell(metric, false))}
+      </dl>
+      <p
+        className="kbot-research__panel-note"
+        data-testid="research-result-sample"
+      >
+        {describeSample(receipt)}
+      </p>
+      <UncertaintyLine
+        load={analytics}
+        canLoad={canLoadAnalytics}
+        onLoad={onLoadAnalytics}
+      />
+      <details className="kbot-research__disclosure">
+        <summary>Metric definitions and receipt fields</summary>
+        <dl className="kbot-research__sources">
+          {metrics.map((metric) => (
+            <div key={metric.testId}>
+              {/* The definition states the unit alongside its receipt field. */}
+              <dt>{metric.label.replace(/ \(%\)$/, "")}</dt>
+              <dd className="kbot-research__metric-source">{metric.source}</dd>
+            </div>
+          ))}
+        </dl>
+      </details>
       <div
         className="kbot-research__result-context"
         data-testid="research-result-context"
@@ -2623,40 +2685,6 @@ function ResultPanel({
           </ul>
         </details>
       ) : null}
-      <dl className="kbot-research__metrics">
-        {metrics.map((metric) => (
-          <div
-            className={
-              "kbot-research__metric" +
-              (metric.value === "unavailable"
-                ? " kbot-research__metric--unavailable"
-                : "")
-            }
-            key={metric.testId}
-          >
-            <dt className="kbot-research__metric-label">{metric.label}</dt>
-            <dd
-              className="kbot-research__metric-value"
-              data-testid={metric.testId}
-              title={metric.title}
-            >
-              {metric.value}
-            </dd>
-            <dd className="kbot-research__metric-source">{metric.source}</dd>
-          </div>
-        ))}
-      </dl>
-      <p
-        className="kbot-research__panel-note"
-        data-testid="research-result-sample"
-      >
-        {describeSample(receipt)}
-      </p>
-      <UncertaintyLine
-        load={analytics}
-        canLoad={canLoadAnalytics}
-        onLoad={onLoadAnalytics}
-      />
       <PerYearPanel rows={readPerYearRows(receipt)} />
       <CostsPanel
         receipt={receipt}
@@ -2961,7 +2989,7 @@ function buildCostFigureCells(costs: ResearchCosts): MetricCell[] {
   ];
 }
 
-function renderMetricCell(metric: MetricCell): JSX.Element {
+function renderMetricCell(metric: MetricCell, showSource = true): JSX.Element {
   return (
     <div
       className={
@@ -2976,7 +3004,7 @@ function renderMetricCell(metric: MetricCell): JSX.Element {
       <dd className="kbot-research__metric-value" data-testid={metric.testId} title={metric.title}>
         {metric.value}
       </dd>
-      <dd className="kbot-research__metric-source">{metric.source}</dd>
+      {showSource ? <dd className="kbot-research__metric-source">{metric.source}</dd> : null}
     </div>
   );
 }
@@ -3037,8 +3065,8 @@ function CostsPanel({
       </h2>
       <p className="kbot-research__panel-note">{COSTS_NOTE}</p>
       <dl className="kbot-research__metrics">
-        {assumptions.map(renderMetricCell)}
-        {figures.map(renderMetricCell)}
+        {assumptions.map((metric) => renderMetricCell(metric))}
+        {figures.map((metric) => renderMetricCell(metric))}
       </dl>
       {load?.status === "failed" ? (
         <p
@@ -3247,7 +3275,7 @@ function AnalyticsBody({ analytics }: { analytics: ResearchAnalytics }): JSX.Ele
   return (
     <>
       <dl className="kbot-research__metrics">
-        {buildRiskCells(analytics.risk).map(renderMetricCell)}
+        {buildRiskCells(analytics.risk).map((metric) => renderMetricCell(metric))}
       </dl>
       {trades === null ? (
         <p
@@ -3506,6 +3534,7 @@ function TraceList({
   const pendingFocus = useRef<number | null>(null);
   const [scrollTop, setScrollTop] = useState(0);
   const [viewportHeight, setViewportHeight] = useState(TRACE_VIEWPORT_HEIGHT);
+  const [rowHeight, setRowHeight] = useState(TRACE_ROW_HEIGHT);
 
   useEffect(() => {
     const node = scrollRef.current;
@@ -3514,6 +3543,9 @@ function TraceList({
     }
     const update = (): void => {
       setViewportHeight(node.clientHeight || TRACE_VIEWPORT_HEIGHT);
+      // Touch rows must use the same height in the windowing and keyboard
+      // calculations as the rendered button, including after a resize.
+      setRowHeight(node.clientWidth > 0 && node.clientWidth <= 640 ? 44 : TRACE_ROW_HEIGHT);
     };
     update();
     if (typeof ResizeObserver !== "undefined") {
@@ -3528,11 +3560,11 @@ function TraceList({
 
   const visibleCount = Math.max(
     1,
-    Math.ceil(viewportHeight / TRACE_ROW_HEIGHT) + 1,
+    Math.ceil(viewportHeight / rowHeight) + 1,
   );
   const startIndex = Math.max(
     0,
-    Math.floor(scrollTop / TRACE_ROW_HEIGHT) - TRACE_OVERSCAN_ROWS,
+    Math.floor(scrollTop / rowHeight) - TRACE_OVERSCAN_ROWS,
   );
   const endIndex = Math.min(
     total,
@@ -3583,12 +3615,12 @@ function TraceList({
     if (!node) return;
     event.preventDefault();
     const height = node.clientHeight || viewportHeight;
-    const top = target * TRACE_ROW_HEIGHT;
-    const bottom = top + TRACE_ROW_HEIGHT;
+    const top = target * rowHeight;
+    const bottom = top + rowHeight;
     const alignedTop = top < node.scrollTop
       ? top
       : bottom > node.scrollTop + height ? bottom - height : node.scrollTop;
-    node.scrollTop = Math.max(0, Math.min(alignedTop, total * TRACE_ROW_HEIGHT - height));
+    node.scrollTop = Math.max(0, Math.min(alignedTop, total * rowHeight - height));
     pendingFocus.current = target;
     setScrollTop(node.scrollTop);
     // Already-mounted targets need no render; other targets focus after commit.
@@ -3599,7 +3631,7 @@ function TraceList({
     }
   };
 
-  const totalHeight = total * TRACE_ROW_HEIGHT;
+  const totalHeight = total * rowHeight;
 
   return (
     <>
@@ -3631,7 +3663,7 @@ function TraceList({
         <div
           style={{
             position: "absolute",
-            top: startIndex * TRACE_ROW_HEIGHT,
+            top: startIndex * rowHeight,
             left: 0,
             right: 0,
           }}
@@ -3656,9 +3688,9 @@ function TraceList({
                 onKeyDown={(event) => handleRowKeyDown(event, index)}
                 onClick={() => onSelectBar(label)}
                 /* Inline height stays the geometry source of truth; it must
-                   equal TRACE_ROW_HEIGHT and the CSS row rule. */
+                   equal rowHeight and the CSS row rule. */
                 style={{
-                  height: TRACE_ROW_HEIGHT,
+                  height: rowHeight,
                 }}
               >
                 {label}
@@ -7031,7 +7063,7 @@ function HistoryFetchPanel({ onUseDataset }: { onUseDataset: (path: string) => v
   };
 
   return (
-    <section className="kbot-research__panel kbot-research__history" data-testid="research-history-fetch">
+    <section className="kbot-research__history" data-testid="research-history-fetch">
       <DisclosureSection
         bare
         title={HISTORY_TITLE}

@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import "./PortfolioHistoryPanel.signal.css";
 import { formatQuoteCents } from "../../components/format/decimalFormat";
+import { marketDisplayName, useVenueMatrixRead } from "../../api/venueNames";
+import { NameDetails } from "../../components/format/NameDetails";
+import { formatStrategyName } from "../../components/format/strategyName";
 import { LEFT_IN_PLACE_LABEL, leftInPlaceSentence } from "../paper/leftInPlace";
 import type {
   PortfolioClient,
@@ -150,7 +153,7 @@ export function PortfolioHistoryPanel({
         <div>
           <h2 className="kbot-portfolio__title">Portfolio history</h2>
           <p className="kbot-portfolio__source">
-            journal + paper fills · cross-deployment equity
+            Portfolio value by currency, based on simulated paper fills.
           </p>
         </div>
         <div className="kbot-portfolio__header-actions">
@@ -199,7 +202,7 @@ export function PortfolioHistoryPanel({
           role="alert"
           data-testid="portfolio-history-unavailable"
         >
-          Portfolio history unavailable: {state.message}
+          Portfolio history unavailable. {state.message} Choose Refresh to try again.
         </p>
       ) : null}
 
@@ -281,7 +284,7 @@ function EquityPanel({
           className="kbot-portfolio__empty"
           data-testid="portfolio-equity-unavailable"
         >
-          unavailable — no fill evidence with known starting cash yet
+          Equity is unavailable until a run with a known starting balance records its first fill.
         </p>
       ) : (
         <>
@@ -397,11 +400,7 @@ function EquitySvg({
       className="kbot-portfolio__svg"
       viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
       role="img"
-      aria-label={
-        quote !== null
-          ? `Portfolio equity in ${quote}, ${series.length} points`
-          : `Portfolio equity, ${series.length} points`
-      }
+      aria-label={`Portfolio equity${quote !== null ? ` in ${quote}` : ""}, ${series.length} ${series.length === 1 ? "point" : "points"}`}
       data-testid="portfolio-equity-chart-svg"
     >
       <rect
@@ -438,6 +437,14 @@ function EquitySvg({
         points={points}
         data-testid="portfolio-equity-chart-line"
       />
+      {series.length === 1 ? (
+        <circle
+          cx={PAD_LEFT + plotWidth / 2}
+          cy={PAD_TOP + plotHeight / 2}
+          r={4}
+          fill="var(--seafoam)"
+        />
+      ) : null}
     </svg>
   );
 }
@@ -459,7 +466,7 @@ function DeploymentsPanel({
           className="kbot-portfolio__empty"
           data-testid="portfolio-deployments-empty"
         >
-          No journalled or armed deployments yet.
+          No journalled or armed deployments yet. Start a paper run to see it here.
         </p>
       ) : (
         <div className="kbot-portfolio__cards">
@@ -480,6 +487,8 @@ function DeploymentCard({
 }: {
   deployment: PortfolioDeployment;
 }): JSX.Element {
+  // Market and venue names come from the engine's venue matrix; render again when its read changes.
+  useVenueMatrixRead();
   // A stopped run that left its position in the wallet is not "closed": say
   // what is still there. A running deployment manages its own position.
   const left =
@@ -507,9 +516,9 @@ function DeploymentCard({
       >
         {left !== null ? LEFT_IN_PLACE_LABEL : deployment.status}
       </span>
-      <p className="kbot-portfolio__card-pair">{deployment.pair}</p>
+      <p className="kbot-portfolio__card-pair">{marketDisplayName(deployment)}</p>
       <p className="kbot-portfolio__card-meta">
-        {deployment.venue} · {deployment.pack_id} · {deployment.fills_total}{" "}
+        {formatStrategyName(deployment.pack_id)} · {deployment.fills_total}{" "}
         {deployment.fills_total === 1 ? "fill" : "fills"}
       </p>
       {pnlText !== null ? (
@@ -535,6 +544,12 @@ function DeploymentCard({
           {leftInPlaceSentence(left)}
         </p>
       ) : null}
+      <NameDetails
+        venue={deployment.venue}
+        pair={deployment.pair}
+        strategyId={deployment.pack_id}
+        testId="portfolio-deployment-details"
+      />
     </article>
   );
 }

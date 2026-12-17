@@ -426,6 +426,7 @@ export function WatchRunFacts({
   const [status, setStatus] = useState<Read<PaperStatus>>(() =>
     client.getStatus ? { status: "loading" } : { status: "none" },
   );
+  const [showFleetFallback, setShowFleetFallback] = useState(false);
   const [position, setPosition] = useState<Read<PaperPosition>>(() =>
     client.getPosition ? { status: "loading" } : { status: "none" },
   );
@@ -485,6 +486,12 @@ export function WatchRunFacts({
           setLastStatusMiss({ read, reason: errorText(reason) });
         },
       );
+      // Give an already resolved status priority over the runs row. Otherwise
+      // the first paint can say On with Pause disabled or even flash the wrong
+      // status. A pending read still shows the row without enabling Pause.
+      queueMicrotask(() => {
+        if (!cancelled) setShowFleetFallback(true);
+      });
     }
     getPosition?.call(client, select).then(
       (next) => {
@@ -563,8 +570,8 @@ export function WatchRunFacts({
   const statusValue = status.status === "ready" && forMarket(status.value, select) ? status.value : null;
   const packId = statusValue?.pack_id ?? row?.pack_id ?? null;
   const strategyLabel = engineStrategyLabel(strategies, packId, select) ?? label;
-  const paused =
-    statusValue !== null ? statusValue.entries_paused === true : row !== null ? row.entries_paused : null;
+  const fleetPaused = status.status === "loading" && !showFleetFallback ? null : row?.entries_paused ?? null;
+  const paused = statusValue !== null ? statusValue.entries_paused === true : fleetPaused;
   // Advanced offers its controls only for a paper run; the status read
   // decides, and the runs row stands in until it answers.
   const paperRun = (statusValue?.mode ?? row?.mode) === "paper";

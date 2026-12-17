@@ -5,7 +5,7 @@
  * trust disclosures, opt-in telemetry, local session/reconnect/demo fixture,
  * and About into a spacious two-column destination (`?view=settings`).
  */
-import { useCallback, useEffect, useRef, useState, type JSX } from "react";
+import { useCallback, useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import type { VersionClient } from "../../api/version";
 import { useVenueMatrixRead, venueNameOrId, type VenueMatrixRead } from "../../api/venueNames";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
@@ -79,7 +79,13 @@ export const SETTINGS_NAV_ITEMS: ReadonlyArray<SectionMeta> = [
   {
     id: "keys",
     label: "Exchange keys",
-    shortNote: "Local OS keyring",
+    shortNote: "Kraken & Coinbase",
+  },
+  {
+    id: "safety",
+    label: "Paper & safety",
+    // Rendered from the release copy; this is the paper-only build's note.
+    shortNote: releaseCopy(true).settingsSafetyNav,
   },
   {
     id: "ai",
@@ -97,12 +103,6 @@ export const SETTINGS_NAV_ITEMS: ReadonlyArray<SectionMeta> = [
     shortNote: "Krell's tokens by model",
   },
   {
-    id: "safety",
-    label: "Paper & safety",
-    // Rendered from the release copy; this is the paper-only build's note.
-    shortNote: releaseCopy(true).settingsSafetyNav,
-  },
-  {
     id: "trust",
     label: "Trust & billing",
     shortNote: "Disclosures, keys & refunds",
@@ -115,7 +115,7 @@ export const SETTINGS_NAV_ITEMS: ReadonlyArray<SectionMeta> = [
   {
     id: "computer",
     label: "This computer",
-    shortNote: "Session & fixtures",
+    shortNote: "Session & diagnostics",
   },
   {
     id: "about",
@@ -123,6 +123,36 @@ export const SETTINGS_NAV_ITEMS: ReadonlyArray<SectionMeta> = [
     shortNote: "Build & version",
   },
 ];
+
+// Arrow keys move focus only. Switching sections can discard an unsaved
+// field, so it always takes a click, Enter or Space to open one.
+function moveSectionFocus(event: KeyboardEvent<HTMLElement>): void {
+  if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+  const buttons = Array.from(event.currentTarget.querySelectorAll("button"));
+  const index = buttons.findIndex((button) => button === event.target);
+  if (index < 0) return;
+  let next: number;
+  switch (event.key) {
+    case "ArrowLeft":
+    case "ArrowUp":
+      next = Math.max(index - 1, 0);
+      break;
+    case "ArrowRight":
+    case "ArrowDown":
+      next = Math.min(index + 1, buttons.length - 1);
+      break;
+    case "Home":
+      next = 0;
+      break;
+    case "End":
+      next = buttons.length - 1;
+      break;
+    default:
+      return;
+  }
+  event.preventDefault();
+  buttons[next].focus();
+}
 
 export type SettingsViewProps = {
   section: SettingsSection;
@@ -162,6 +192,28 @@ export function SettingsView({
 }: SettingsViewProps): JSX.Element {
   const sessionReady = !sessionPending && !sessionFailed;
   const releaseText = useReleaseCopy();
+  const activeSectionButton = useRef<HTMLButtonElement>(null);
+
+  // A deep link, Back, or docking Krell can move the active item outside
+  // the visible strip. Keep it in view without scrolling the whole page.
+  useEffect(() => {
+    const button = activeSectionButton.current;
+    const nav = button?.parentElement;
+    if (!button || !nav) return;
+    const reveal = () => {
+      if (nav.scrollWidth > nav.clientWidth) {
+        nav.scrollLeft = button.offsetLeft - (nav.clientWidth - button.offsetWidth) / 2;
+      }
+      if (nav.scrollHeight > nav.clientHeight) {
+        nav.scrollTop = button.offsetTop - (nav.clientHeight - button.offsetHeight) / 2;
+      }
+    };
+    reveal();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(reveal);
+    observer.observe(nav);
+    return () => observer.disconnect();
+  }, [section]);
 
   const fallbackKeysRef = useRef<KeysClient | null>(null);
   if (fallbackKeysRef.current === null && keysClient === undefined) {
@@ -419,8 +471,25 @@ export function SettingsView({
                 Exchange keys
               </h2>
               <p className="kbot-settings__panel-note">
-                Paper trading needs no exchange key. If you add one, Krellbot checks its permissions with the exchange and stores it in your OS keychain. Storing a key does not enable live trading.
+                No exchange key is needed to try a crypto strategy or test a
+                forecast on Kalshi or Polymarket with simulated funds.
               </p>
+              <div className="kbot-settings__inline-actions">
+                <button
+                  type="button"
+                  className="kbot-settings__link-btn"
+                  onClick={() => onNavigate("workstation")}
+                >
+                  Try a crypto strategy
+                </button>
+                <button
+                  type="button"
+                  className="kbot-settings__link-btn"
+                  onClick={() => onNavigate("markets")}
+                >
+                  Browse prediction markets
+                </button>
+              </div>
             </header>
             <div className="kbot-settings__keys-grid">
               <KeysOnboardingPanel
@@ -466,8 +535,8 @@ export function SettingsView({
             </header>
             <div className="kbot-settings__card">
               <p className="kbot-settings__card-copy">
-                Manage running paper simulations in Run, or inspect live
-                preflight requirements in Deploy.
+                Follow your paper runs in Run. To test a forecast, choose a
+                Kalshi or Polymarket contract and review its YES and NO prices.
               </p>
               <div className="kbot-settings__inline-actions">
                 <button
@@ -477,6 +546,13 @@ export function SettingsView({
                   onClick={() => onNavigate("workstation")}
                 >
                   Open Run →
+                </button>
+                <button
+                  type="button"
+                  className="kbot-settings__link-btn"
+                  onClick={() => onNavigate("markets")}
+                >
+                  Prediction markets →
                 </button>
                 <button
                   type="button"
@@ -511,9 +587,8 @@ export function SettingsView({
                 Trust &amp; billing
               </h2>
               <p className="kbot-settings__panel-note">
-                What a license gates, honest disclosures, activation keys,
-                refunds, and exchange referral attribution. The engine is free
-                and open-source; packs are optional.
+                Krellbot is free and open source. Review optional pack licenses,
+                activation keys, refunds and exchange referrals here.
               </p>
             </header>
             <EntitlementsCard client={entitlements} enabled={sessionReady} />
@@ -541,8 +616,8 @@ export function SettingsView({
                 Privacy &amp; telemetry
               </h2>
               <p className="kbot-settings__panel-note">
-                Telemetry is opt-in and off by default. Exchange keys, order
-                journals, and balances are never transmitted.
+                Telemetry is opt-in and off by default. Usage reports exclude
+                exchange keys, order journals and balances.
               </p>
             </header>
             <div className="kbot-settings__card">
@@ -558,7 +633,7 @@ export function SettingsView({
                 />
                 <span className="kbot-settings__toggle-copy">
                   <span className="kbot-settings__toggle-title">
-                    Share anonymous opt-in usage telemetry
+                    Share anonymous usage data
                   </span>
                   <span
                     className="kbot-settings__toggle-desc"
@@ -580,9 +655,11 @@ export function SettingsView({
                     ? "Loading telemetry preference…"
                     : telemetryBusy
                       ? "Saving telemetry preference…"
-                      : telemetry?.enabled
-                        ? "Status: Opted in."
-                        : "Status: Off (default)."}
+                      : telemetryError !== null || telemetry === null
+                        ? "Status: Could not confirm your preference."
+                        : telemetry.enabled
+                          ? "Status: Opted in."
+                          : "Status: Off (default)."}
               </p>
               {telemetryError !== null ? (
                 <p
@@ -612,14 +689,10 @@ export function SettingsView({
                 This computer
               </h2>
               <p className="kbot-settings__panel-note">
-                Where your keys and data live, loopback session controls,
-                second-browser reconnect, and opt-in local demo fixtures.
+                Manage browser access, check where your data lives and
+                download a diagnostic report.
               </p>
             </header>
-
-            <div className="kbot-settings__card">
-              <DiagnosticReport />
-            </div>
 
             <div
               className="kbot-settings__card"
@@ -640,7 +713,7 @@ export function SettingsView({
                 {sessionLabel}
               </p>
               <p className="kbot-settings__card-copy">
-                The workstation binds to localhost on this machine only.
+                Check the address and remote access settings below.
               </p>
 
               {sessionFailed ? (
@@ -733,8 +806,8 @@ export function SettingsView({
                     Reconnect another browser
                   </h3>
                   <p className="kbot-settings__card-copy">
-                    Mint a short-lived token or QR code for a second browser on
-                    this machine. The one-time bootstrap token stays spent.
+                    Create a temporary code to connect another browser on
+                    this computer. Keep the code private.
                   </p>
                   <button
                     type="button"
@@ -814,9 +887,13 @@ export function SettingsView({
               }
             />
 
+            <div className="kbot-settings__card">
+              <DiagnosticReport />
+            </div>
+
             <DisclosureSection
               title="Demo fixture seed"
-              summary="Opt-in labeled fixture/demo rows for local preview — never live P&L or soak proof."
+              summary="Preview sample rows on this computer. These examples are separate from your trading results."
               badge="Fixture"
               badgeTone="advanced"
               defaultOpen={false}
@@ -875,6 +952,7 @@ export function SettingsView({
           className="kbot-settings__nav"
           aria-label="Settings sections"
           data-testid="settings-section-nav"
+          onKeyDown={moveSectionFocus}
         >
           {SETTINGS_NAV_ITEMS.map((item) => {
             const isCurrent = section === item.id;
@@ -882,13 +960,21 @@ export function SettingsView({
               <button
                 key={item.id}
                 type="button"
+                ref={isCurrent ? activeSectionButton : undefined}
+                data-section={item.id}
+                aria-controls="kbot-settings-content"
                 className={
                   "kbot-settings__nav-item" +
                   (isCurrent ? " kbot-settings__nav-item--active" : "")
                 }
                 data-testid={`settings-nav-${item.id}`}
                 aria-current={isCurrent ? "true" : undefined}
-                onClick={() => onSectionChange(item.id)}
+                onClick={() => {
+                  // The desktop nav stays in reach even at the end of a long
+                  // form. Open the next section at its heading.
+                  if (!isCurrent && window.scrollY > 0) window.scrollTo(0, 0);
+                  onSectionChange(item.id);
+                }}
               >
                 <span className="kbot-settings__nav-label">{item.label}</span>
                 <span className="kbot-settings__nav-note">
@@ -900,6 +986,7 @@ export function SettingsView({
         </nav>
 
         <div
+          id="kbot-settings-content"
           className="kbot-settings__content"
           data-testid="settings-content"
           data-settings-section={section}
