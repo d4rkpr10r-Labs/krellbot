@@ -21,8 +21,13 @@
  *
  * The wizard and the shell share one ReleasePolicyProvider, so every
  * screen's release copy follows the engine's release flag.
+ *
+ * The engine's venue capability matrix (M32.2) is read once for each session
+ * the engine has answered for, and dropped when a new session starts, as the
+ * release read is. Until it is read, and when the read fails, screens answer
+ * from the build's own venue lists.
  */
-import { useRef, useState, type JSX } from "react";
+import { useEffect, useRef, useState, type JSX } from "react";
 import {
   FirstRunWizard,
   isFirstRunWizardDismissed,
@@ -38,9 +43,30 @@ import {
   type StrategyClient,
 } from "./features/strategies/client";
 import { armWorkspaceSetupTour } from "./features/onboarding/workspaceSetupTourPersistence";
-import { ReleasePolicyProvider } from "./release/ReleasePolicyProvider";
+import {
+  forgetVenueCapabilityMatrix,
+  loadVenueCapabilityMatrix,
+} from "./markets/qualifiedLiveVenues";
+import { ReleasePolicyProvider, useReleasePolicy } from "./release/ReleasePolicyProvider";
 import { syncViewToHistory } from "./shell/route";
 import { WorkstationShell } from "./shell/WorkstationShell";
+
+/**
+ * Reads the venue capability matrix once the engine has answered for the
+ * current session, and forgets it when that session ends, so a read never
+ * outlives the session (and the engine build) it came from.
+ */
+export function VenueCapabilityMatrixLoader(): null {
+  const { session, sessionVerified } = useReleasePolicy();
+  useEffect(() => {
+    if (sessionVerified) {
+      void loadVenueCapabilityMatrix();
+    }
+    // Also drops an answer still on its way for this session.
+    return forgetVenueCapabilityMatrix;
+  }, [session, sessionVerified]);
+  return null;
+}
 
 export function App(): JSX.Element {
   const [wizardDismissed, setWizardDismissed] = useState(() => {
@@ -67,6 +93,7 @@ export function App(): JSX.Element {
 
   return (
     <ReleasePolicyProvider sessionReady={sessionReadyRef.current}>
+      <VenueCapabilityMatrixLoader />
       {!wizardDismissed ? (
         <FirstRunWizard
           strategyClient={strategyClientRef.current}
