@@ -34,6 +34,18 @@ Each quote has a price per contract and a quantity. Buying consumes asks. Sellin
 
 Check the timestamp alongside the source. A stale snapshot or an empty side offers no current executable price. The rules and resolution source describe how the provider will determine the payout. Only ordinary binary markets with supported payoff, quantity, price and fee rules can generate paper fills.
 
+A paper order needs a market update and a book observed during trading
+hours. A fresh quote from before opening can still produce
+`before_open_time`. Check the contract unit if you see
+`settlement_unit_mismatch`. Kalshi settles in USD and Polymarket in pUSD.
+Neither refusal reserves cash, sells a position or consumes quoted depth.
+
+If the venue revises its opening time, a pending decision and both
+original timestamps must still fall within the new trading hours. A
+decision that no longer qualifies is refused. Check again for a fresh
+decision. The earlier observations remain visible in replay.
+See [ADR 1168](adr/1168-paper-execution-window.md).
+
 ## Start and follow a run
 
 1. On an eligible open contract, choose **Paper trade this market → Enter a forecast**. Enter an independent estimate of the probability of YES, its source, observation time and expiry. For example, enter `0.65` for a 65% chance. Use local time and set an expiry within 30 days of observation.
