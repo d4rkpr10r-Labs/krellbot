@@ -1583,9 +1583,6 @@ export function ResearchView({
     }
   };
 
-  // The raw disclosure must always match the immutable loaded result.
-  // A bar selection or fills response must not serialize its entire trace.
-  const rawReceipt = useMemo(() => storedResult ? JSON.stringify(storedResult) : "", [storedResult]);
   const trace: TraceBar[] = storedResult
     ? (storedResult.trace as TraceBar[])
     : [];
