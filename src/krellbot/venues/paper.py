@@ -784,7 +784,9 @@ class PaperVenue:
                         fill = min(stop, Decimal(str(candle.open))) * (Decimal(1) - self._slip)
                         fill_id = self._unique_stop_fill_id(f"stop-{pair}-{candle.ts_ms}")
                         self.record_stop_fill(fill_id, qty, fill, pair=pair, order_coid=order_coid)
-                        changed = True
+                        # record_stop_fill persisted the whole wallet, including
+                        # earlier cursor changes. This bar stays provisional.
+                        changed = False
                         break
         if changed:
             self._persist()
