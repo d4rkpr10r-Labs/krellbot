@@ -12,12 +12,19 @@ under an isolated home:
 
 - The run keeps the position, the quantity it owns and the resting stop its
   journal records: they belong to the strategy, venue, pair and mode (the
-  ownership identity), never to a version. A position the journal does not
-  show (its tick record was lost after the entry was sent) only the running
-  version's order ids find, and no tick journals it, so the apply is refused
-  until the run holds nothing, and nothing is bought twice. The switch itself
-  sends, places and cancels nothing, and a resting stop is never lowered; the
-  next tick does what a re-armed run does.
+  ownership identity), never to a version. When the tick record of an entry
+  is lost after the entry was sent, the journal does not show that position
+  and the bar it was bought on has no decision on record. The tick then
+  finds the position only through its stop's order id, which hashes the
+  version, so while the paper wallet holds it the apply is refused
+  (``position_not_journaled``). Once the position is gone with still no
+  decision of that bar on record (Close position records none), the next
+  check decides that bar again while it is the latest of its candles, and
+  under another version's order ids it could buy again, so the apply is
+  refused until a check of the run is journaled on that bar or a later one
+  (``entry_not_journaled``). Pinned here, through those steps: the entry is
+  bought once. The switch itself sends, places and cancels nothing, and a
+  resting stop is never lowered; the next tick does what a re-armed run does.
 - The run keeps its own settings: its paper balance, a pause on new buys, an
   operator close's hold and its daily loss limit.
 - Each refusal changes nothing (config, journal, paper wallet and Outbox stay
@@ -31,7 +38,9 @@ under an isolated home:
   and the apply refuses while a tick runs, or while another paper command
   holds the paper command lock. Under those locks it reads the running
   revision and the paper wallet only as regular files of bounded size, so a
-  named pipe never keeps another paper command waiting.
+  named pipe in their place never keeps another paper command waiting. A
+  paper wallet it cannot read, or journal lines the tick cannot read either,
+  refuse the apply with a typed code.
 - The route is gated like the other paper commands: session, CSRF, origin,
   host, and the read-only tailnet scope.
 
@@ -77,6 +86,7 @@ from tests.test_tailnet_session_read_only_scope import _code, _mutating_routes, 
 from tests.test_when_a_revision_change_reaches_a_run import (
     CROSS_AGAIN,
     ENTRY,
+    ENTRY_AGAIN,
     EXIT,
     HOLD,
     KRAKEN_KEY,
@@ -84,6 +94,7 @@ from tests.test_when_a_revision_change_reaches_a_run import (
     OTHER_PAIR,
     PAIR,
     VENUE,
+    H,
     _bars,
     _decisions,
     _grant,
@@ -500,6 +511,7 @@ REFUSALS = {
     "a pack file that is not there": "invalid_request",
     "a run with no paper balance": "invalid_balance",
     "a run whose revision cannot be read": "running_pack_unreadable",
+    "a run whose revision path no file can have": "running_pack_unreadable",
 }
 
 
@@ -549,6 +561,8 @@ def test_each_refusal_changes_nothing_and_says_why(home: Path, monkeypatch: pyte
         _edit_record(home, starting_cash=None)
     elif case == "a run whose revision cannot be read":
         _edit_record(home, pack_path=str(home / "packs" / "gone.json"))
+    elif case == "a run whose revision path no file can have":
+        _edit_record(home, pack_path=str(_path(home, running)) + "\x00")
     before = _on_disk(home)
     calls = list(venue.calls)
 
@@ -688,8 +702,8 @@ def test_a_live_run_keeps_its_human_arm(home: Path, live_capable_release, monkey
 # ---- a position only the running revision's resting stop shows ----------------------
 
 
-def _lose_the_entry_record(home: Path) -> None:
-    """Bar 2 buys into the paper wallet and rests its stop, then its tick record is lost (the disk is full)."""
+def _a_check_whose_record_is_lost(home: Path, closes: tuple[str, ...], *, prices: tuple[str, ...] = ()) -> None:
+    """A check of the bars ``closes`` (the paper wallet's candles: ``prices``) whose tick record is lost: the disk is full."""
     real = kb_journal.append
 
     def sink(record: dict) -> Path:
@@ -700,11 +714,16 @@ def _lose_the_entry_record(home: Path) -> None:
     with pytest.raises(OSError):
         run.tick(
             venue=VENUE,
-            venue_obj=_paper_venue(home, ENTRY),
-            reader=lambda _v, _p: _bars(ENTRY),
+            venue_obj=_paper_venue(home, prices or closes),
+            reader=lambda _v, _p: _bars(closes),
             home=home,
             journal_sink=sink,
         )
+
+
+def _lose_the_entry_record(home: Path) -> None:
+    """Bar 2 buys into the paper wallet and rests its stop, then its tick record is lost (the disk is full)."""
+    _a_check_whose_record_is_lost(home, ENTRY)
 
 
 def _wallet(home: Path) -> dict:
@@ -744,12 +763,13 @@ def _sells(home: Path) -> list[Decimal]:
     return [Decimal(f["qty"]) for f in _wallet(home)["recent_fills"] if f["side"] == "sell"]
 
 
-def _closed_by_the_person(home: Path) -> None:
+def _closed_by_the_person(home: Path, closes: tuple[str, ...] = HOLD) -> None:
+    """Close position, while the latest closed bar is the last of ``closes``: its record names that bar."""
     closed = run.close_position(
         venue=VENUE,
         pair=PAIR,
         confirmation=PAIR,
-        open_venue=lambda _armed: (_paper_venue(home, HOLD), lambda _v, _p: _bars(HOLD)),
+        open_venue=lambda _armed: (_paper_venue(home, closes), lambda _v, _p: _bars(closes)),
         home=home,
     )
     assert (closed.ok, closed.code) == (True, "position_closed")
@@ -805,6 +825,229 @@ def test_a_revision_of_the_same_version_finds_the_same_stop_and_applies(home: Pa
     assert _buys(home) == [bought]
 
 
+# ---- an entry whose bar has no decision on record ------------------------------------
+
+
+def _resumed(home: Path) -> None:
+    assert PaperService(home=home).resume_entries(venue=VENUE, pair=PAIR).code == "entries_resumed"
+
+
+# The bar Close position's record names: the entry's own bar, or a later one.
+CLOSED_ON = {"the entry's bar": ENTRY, "a later bar": HOLD}
+
+
+@pytest.mark.parametrize("closed_on", list(CLOSED_ON))
+def test_once_close_position_sold_a_position_whose_tick_record_was_lost_the_apply_waits_for_the_runs_next_check(
+    home: Path, closed_on: str
+) -> None:
+    running = _save(home, _pack(cap=40))
+    newer = _save(home, _pack(cap=40, stop_pct=40, version="1.1.0"), parent=running)
+    _arm(home, running)
+    _lose_the_entry_record(home)
+    [bought] = _buys(home)
+    assert _apply(home, newer).code == "position_not_journaled"
+    _closed_by_the_person(home, CLOSED_ON[closed_on])
+    assert _sells(home) == [Decimal(bought["qty"])]
+    before = _on_disk(home)
+
+    result = _apply(home, newer)
+
+    # Bar 2 has no decision on record (a close is not one), so the next check decides it again.
+    assert (result.ok, result.effect, result.code) == (False, "refused", "entry_not_journaled")
+    assert _on_disk(home) == before
+    assert _record(home).pack_sha256 == running
+    _resumed(home)
+    # Under the version that bought, the Outbox finds bar 2's entry already sent: nothing is bought.
+    _paper_tick(home, ENTRY)
+    assert _buys(home) == [bought]
+    result = _apply(home, newer)
+    assert (result.ok, result.code) == (True, "revision_applied")
+    for closes in (ENTRY, HOLD):
+        _paper_tick(home, closes)
+    assert _buys(home) == [bought], "one entry on bar 2, bought once"
+
+
+def test_once_a_second_lost_check_filled_the_stop_the_apply_waits_for_the_runs_next_check(home: Path) -> None:
+    running = _save(home, _pack(cap=40))
+    newer = _save(home, _pack(cap=40, stop_pct=40, version="1.1.0"), parent=running)
+    _arm(home, running)
+    _lose_the_entry_record(home)
+    [bought] = _buys(home)
+    # The disk is still full: the next check, of bar 2 again, fills the stop on the newer bar the
+    # paper wallet reads (its low reaches 6), and its record is lost too.
+    _a_check_whose_record_is_lost(home, ENTRY, prices=(*ENTRY, "5"))
+    assert _sells(home) == [Decimal(bought["qty"])]
+    before = _on_disk(home)
+
+    result = _apply(home, newer)
+
+    assert (result.ok, result.effect, result.code) == (False, "refused", "entry_not_journaled")
+    assert _on_disk(home) == before
+    _paper_tick(home, ENTRY)
+    result = _apply(home, newer)
+    assert (result.ok, result.code) == (True, "revision_applied")
+    for closes in (ENTRY, HOLD):
+        _paper_tick(home, closes)
+    assert _buys(home) == [bought], "one entry on bar 2, bought once"
+
+
+# The run's next check after Close position: of the entry's bar again, or of a later one.
+NEXT_CHECK = {"of the entry's bar": ENTRY, "of a later bar": HOLD}
+
+
+@pytest.mark.parametrize("next_check", list(NEXT_CHECK))
+def test_that_refusal_ends_once_a_check_of_the_run_is_journaled(home: Path, next_check: str) -> None:
+    running = _save(home, _pack(cap=40))
+    newer = _save(home, _pack(cap=40, stop_pct=40, version="1.1.0"), parent=running)
+    _arm(home, running)
+    _lose_the_entry_record(home)
+    [bought] = _buys(home)
+    _closed_by_the_person(home, ENTRY)
+    assert _apply(home, newer).code == "entry_not_journaled"
+
+    # Close position's hold keeps new buys off; the check still decides its bar and journals it.
+    _paper_tick(home, NEXT_CHECK[next_check])
+
+    result = _apply(home, newer)
+    assert (result.ok, result.code) == (True, "revision_applied")
+    _resumed(home)
+    for closes in (HOLD, EXIT):
+        _paper_tick(home, closes)
+    assert _buys(home) == [bought]
+
+
+# Tick records on bar 3 that are not a decision of this run: what each names.
+NOT_THE_RUNS_CHECK = {
+    "a check on another pair": {"venue": VENUE, "pack": "rearm-timing", "pair": OTHER_PAIR, "reason": "flat"},
+    "a check on another venue": {"venue": "coinbase", "pack": "rearm-timing", "pair": PAIR, "reason": "flat"},
+    "a check of another strategy": {"venue": VENUE, "pack": "another-strategy", "pair": PAIR, "reason": "flat"},
+    "an order outcome reconciled": {"venue": VENUE, "pack": "rearm-timing", "pair": PAIR, "reason": "reconciled"},
+}
+
+
+@pytest.mark.parametrize("names", list(NOT_THE_RUNS_CHECK))
+def test_only_a_later_check_of_the_run_itself_ends_that_refusal(home: Path, names: str) -> None:
+    running = _save(home, _pack(cap=40))
+    newer = _save(home, _pack(cap=40, stop_pct=40, version="1.1.0"), parent=running)
+    _arm(home, running)
+    _lose_the_entry_record(home)
+    _closed_by_the_person(home, ENTRY)
+    record = NOT_THE_RUNS_CHECK[names]
+    line = {
+        "ts": 1,
+        "kind": "tick",
+        "venue": record["venue"],
+        "pack": record["pack"],
+        "bar_ts": 3 * H,
+        "detail": {"pair": record["pair"], "reason": record["reason"]},
+    }
+    _an_earlier_journal_file(home, json.dumps(line).encode() + b"\n")
+
+    result = _apply(home, newer)
+
+    assert (result.ok, result.code) == (False, "entry_not_journaled")
+
+
+def test_the_refusal_follows_the_runs_last_entry(home: Path) -> None:
+    running = _save(home, _pack(cap=40))
+    newer = _save(home, _pack(cap=40, stop_pct=40, version="1.1.0"), parent=running)
+    _arm(home, running)
+    # Bought on bar 2 and sold on bar 4, both on record; bar 5 buys again and its record is lost.
+    for closes in (ENTRY, HOLD, EXIT):
+        _paper_tick(home, closes)
+    _a_check_whose_record_is_lost(home, ENTRY_AGAIN)
+    _closed_by_the_person(home, ENTRY_AGAIN)
+    assert len(_buys(home)) == 2
+
+    result = _apply(home, newer)
+
+    assert (result.ok, result.code) == (False, "entry_not_journaled")
+    _resumed(home)
+    _paper_tick(home, ENTRY_AGAIN)
+    assert len(_buys(home)) == 2
+
+
+@pytest.mark.parametrize("closed", [False, True], ids=["while the run holds it", "after Close position"])
+def test_an_entry_whose_tick_record_was_journaled_never_holds_the_apply(home: Path, closed: bool) -> None:
+    running = _save(home, _pack(cap=40))
+    newer = _save(home, _pack(cap=40, stop_pct=40, version="1.1.0"), parent=running)
+    _arm(home, running)
+    _paper_tick(home, ENTRY)
+    [bought] = _buys(home)
+    if closed:
+        _closed_by_the_person(home, ENTRY)
+
+    result = _apply(home, newer)
+
+    assert (result.ok, result.code) == (True, "revision_applied")
+    if closed:
+        _resumed(home)
+    for closes in (ENTRY, HOLD):
+        _paper_tick(home, closes)
+    assert _buys(home) == [bought]
+
+
+def test_once_close_position_sold_it_a_revision_of_the_same_version_applies_and_buys_nothing_again(
+    home: Path,
+) -> None:
+    running = _save(home, _pack(cap=40))
+    same_version = _save(home, _pack(cap=30, stop_pct=40), parent=running)
+    _arm(home, running)
+    _lose_the_entry_record(home)
+    [bought] = _buys(home)
+    _closed_by_the_person(home, ENTRY)
+
+    result = _apply(home, same_version)
+
+    # Its order ids hash the same version: deciding bar 2 again, the Outbox finds its entry already sent.
+    assert (result.ok, result.code) == (True, "revision_applied")
+    _resumed(home)
+    for closes in (ENTRY, HOLD):
+        _paper_tick(home, closes)
+    assert _buys(home) == [bought]
+
+
+def _a_check_of_bars_from(home: Path, first_bar: int, closes: tuple[str, ...]) -> None:
+    """A check whose candles start at ``first_bar``; the paper wallet reads every bar of ``closes``."""
+    window = _bars(closes)[first_bar:]
+    assert run.tick(venue=VENUE, venue_obj=_paper_venue(home, closes), reader=lambda _v, _p: window, home=home) == 0
+
+
+def test_a_position_whose_bar_left_the_ticks_candles_holds_the_apply_until_its_stop_fills(home: Path) -> None:
+    running = _save(home, _pack(cap=40))
+    newer = _save(home, _pack(cap=40, stop_pct=40, version="1.1.0"), parent=running)
+    _arm(home, running)
+    _lose_the_entry_record(home)
+    [bought] = _buys(home)
+    later = (*HOLD, "13", "13", "13")
+    # A check of bars 3 to 6 only: bar 2, the entry's, is no longer among the candles the tick reads,
+    # and the stop still rests in the paper wallet under the running version's order id.
+    _a_check_of_bars_from(home, 3, later)
+    assert _apply(home, newer).code == "position_not_journaled"
+
+    # Bar 7 falls to the stop.
+    _a_check_of_bars_from(home, 4, (*later, "5"))
+    assert _sells(home) == [Decimal(bought["qty"])]
+
+    result = _apply(home, newer)
+    assert (result.ok, result.code) == (True, "revision_applied")
+    assert _buys(home) == [bought]
+
+
+def test_the_position_check_reads_the_pairs_base_asset_in_the_paper_wallet(home: Path) -> None:
+    running = _save(home, _pack(cap=40))
+    newer = _save(home, _pack(cap=40, stop_pct=40, version="1.1.0"), parent=running)
+    _arm(home, running)
+    _lose_the_entry_record(home)
+    # The wallet holds no SUI any more, though the stop still rests: the tick owns nothing there.
+    _wallet_edit(lambda state: state["balances"].update(SUI="0"))(home / "run" / f"paper-{VENUE}.json")
+
+    result = _apply(home, newer)
+
+    # No position to lose; bar 2 still has no decision on record.
+    assert (result.ok, result.code) == (False, "entry_not_journaled")
+
+
 def _finished(future: concurrent.futures.Future, *, pipe: Path, seconds: float) -> object:
     """``future``'s answer. Past ``seconds``, ``pipe`` is opened for writing and closed until it is done.
 
@@ -836,6 +1079,24 @@ def _wallet_edit(change: Callable[[dict], None]) -> Callable[[Path], None]:
     return edit
 
 
+def _its_stop_filled_for_nan(state: dict) -> None:
+    """The run's resting stop filled, and the fill's quantity reads NaN."""
+    [stop] = state["open_orders"]
+    state["open_orders"] = []
+    state["recent_fills"].append(
+        {
+            "id": "stop-SUIUSD-10800000",
+            "coid": "stop-SUIUSD-10800000",
+            "order_coid": stop["coid"],
+            "pair": PAIR,
+            "side": "sell",
+            "qty": "NaN",
+            "price": "6",
+            "ts_ms": 1,
+        }
+    )
+
+
 # How the paper wallet is left, and what the apply answers.
 WALLETS: dict[str, tuple[Callable[[Path], None], str]] = {
     "a directory": (lambda path: (path.unlink(), path.mkdir()), "paper_wallet_unreadable"),
@@ -849,6 +1110,35 @@ WALLETS: dict[str, tuple[Callable[[Path], None], str]] = {
         "paper_wallet_unreadable",
     ),
     "bytes that are not UTF-8": (lambda path: path.write_bytes(b"\xff" + path.read_bytes()), "paper_wallet_unreadable"),
+    "a fill quantity that is NaN": (
+        _wallet_edit(lambda state: state["recent_fills"][0].update(qty="NaN")),
+        "paper_wallet_unreadable",
+    ),
+    "the run's stop filled for a quantity that is NaN": (
+        _wallet_edit(_its_stop_filled_for_nan),
+        "paper_wallet_unreadable",
+    ),
+    "a fill price that is not finite": (
+        _wallet_edit(lambda state: state["recent_fills"][0].update(price="Infinity")),
+        "paper_wallet_unreadable",
+    ),
+    "an order quantity that is NaN": (
+        _wallet_edit(lambda state: state["open_orders"][0].update(qty="NaN")),
+        "paper_wallet_unreadable",
+    ),
+    "a stop price that is not finite": (
+        _wallet_edit(lambda state: state["open_orders"][0].update(stop_price="-Infinity")),
+        "paper_wallet_unreadable",
+    ),
+    "a balance that is not finite": (
+        _wallet_edit(lambda state: state["balances"].update(SUI="Infinity")),
+        "paper_wallet_unreadable",
+    ),
+    # 64 MiB is the bound; the file is sparse, so the test writes no 64 MiB.
+    "a file one byte over the size bound": (
+        lambda path: os.truncate(path, 64 * 1024 * 1024 + 1),
+        "paper_wallet_unreadable",
+    ),
     # The venue loads a wallet that is not JSON as an empty one: no order id to find, so nothing is lost.
     "text that is not JSON": (lambda path: path.write_text("{", encoding="utf-8"), "revision_applied"),
 }
@@ -912,6 +1202,40 @@ def test_an_outbox_that_cannot_be_read_for_the_position_check_refuses_the_apply(
     assert _on_disk(home) == before
 
 
+def _an_earlier_journal_file(home: Path, data: bytes) -> None:
+    """A journal file read before the run's own records (journal files are read in name order)."""
+    (home / "journal" / "2000-01.jsonl").write_bytes(data)
+
+
+# How the journal is left: what the tick cannot read either.
+JOURNALS: dict[str, Callable[[Path], None]] = {
+    "a journal file that is not UTF-8": lambda home: _an_earlier_journal_file(home, b"\xff\n"),
+    "a tick record of the run that names no bar": lambda home: _an_earlier_journal_file(
+        home,
+        json.dumps(
+            {"ts": 1, "kind": "tick", "venue": VENUE, "pack": "rearm-timing", "bar_ts": None, "detail": {"pair": PAIR}}
+        ).encode()
+        + b"\n",
+    ),
+}
+
+
+@pytest.mark.parametrize("case", list(JOURNALS))
+def test_a_journal_the_check_cannot_read_refuses_the_apply_and_changes_nothing(home: Path, case: str) -> None:
+    running = _save(home, _pack(cap=40))
+    newer = _save(home, _pack(cap=40, stop_pct=40, version="1.1.0"), parent=running)
+    _arm(home, running)
+    _paper_tick(home, ENTRY)
+    JOURNALS[case](home)
+    before = _on_disk(home)
+
+    result = _apply(home, newer)
+
+    assert (result.ok, result.effect, result.code) == (False, "refused", "journal_unreadable")
+    assert _on_disk(home) == before
+    assert _record(home).pack_sha256 == running
+
+
 # ---- the locks it holds, and what it reads under them --------------------------------
 
 
@@ -963,6 +1287,24 @@ def test_a_running_revision_file_over_the_revision_size_bound_is_refused_as_unre
     assert _on_disk(home) == before
     assert venue.calls == calls
     assert _record(home).pack_sha256 == running
+
+
+def test_the_running_revision_is_read_at_its_path_as_the_tick_reads_it(home: Path) -> None:
+    # Its exit rule holds on any bar that closes above its average, as bars 2 and 3 do; the
+    # other revision's exit rule holds on neither.
+    running = _save(home, _pack(stop_pct=50, exit_rule=["close", ">", "sma"]))
+    revision = _save(home, _pack(stop_pct=40, version="1.1.0"), parent=running)
+    _arm(home, running)
+    venue = _Venue()
+    _tick(home, venue, ENTRY)
+    # A hand edit left a trailing slash: the tick still reads the running revision's rules there.
+    _edit_record(home, pack_path=str(_path(home, running)) + "/")
+    _tick(home, venue, HOLD)
+    assert _decisions(home) == [(2, "exit"), (3, "exit")]
+
+    result = _apply(home, revision)
+
+    assert (result.ok, result.code) == (True, "revision_applied")
 
 
 @contextlib.contextmanager
@@ -1025,26 +1367,29 @@ def test_a_save_another_writer_conflicts_with_is_config_busy_and_changes_nothing
 # ---- what the new record takes from the revision, and what from the run --------------
 
 
+@pytest.mark.parametrize(("running_cap", "applied_cap"), [(40, 20), (20, 40)], ids=["lowered", "raised"])
 def test_the_applied_revisions_cap_sizes_the_next_entry_and_the_run_keeps_its_own_balance(
-    home: Path, tmp_path_factory: pytest.TempPathFactory
+    home: Path, tmp_path_factory: pytest.TempPathFactory, running_cap: int, applied_cap: int
 ) -> None:
-    running = _save(home, _pack(cap=40))
-    smaller = _save(home, _pack(cap=20, version="1.1.0"), parent=running)
+    running = _save(home, _pack(cap=running_cap))
+    applied = _save(home, _pack(cap=applied_cap, version="1.1.0"), parent=running)
     _arm(home, running, balance=Decimal(2500))
 
-    assert _apply(home, smaller).ok
-    assert (_record(home).cap, _record(home).starting_cash) == (Decimal(20), Decimal(2500))
+    assert _apply(home, applied).ok
+    assert (_record(home).cap, _record(home).starting_cash) == (Decimal(applied_cap), Decimal(2500))
     _paper_tick(home, ENTRY)
 
     # What a run armed with that revision from the start buys on the same bar from the same wallet.
     fresh = tmp_path_factory.mktemp("armed-from-the-start")
-    _arm(fresh, _save(fresh, _pack(cap=20, version="1.1.0")))
+    _arm(fresh, _save(fresh, _pack(cap=applied_cap, version="1.1.0")))
     _paper_tick(fresh, ENTRY)
     [bought] = _buys(home)
     [expected] = _buys(fresh)
     assert (bought["qty"], bought["price"]) == (expected["qty"], expected["price"])
-    # 20% of the wallet's 1000, never the 40% the replaced revision set.
-    assert Decimal(bought["qty"]) * Decimal(bought["price"]) <= Decimal(200)
+    # The applied cap's share of the wallet's 1000, lowered or raised: never the replaced revision's.
+    spent = Decimal(bought["qty"]) * Decimal(bought["price"])
+    assert spent <= Decimal(10) * applied_cap
+    assert (spent > Decimal(10) * running_cap) == (applied_cap > running_cap)
 
 
 def test_the_licence_flag_is_decided_by_the_applied_revision_as_an_arm_decides_it(home: Path) -> None:
@@ -1060,18 +1405,27 @@ def test_the_licence_flag_is_decided_by_the_applied_revision_as_an_arm_decides_i
     assert _record(home).requires_license is False
 
 
-def test_the_applied_record_keeps_its_place_among_the_runs(home: Path) -> None:
+@pytest.mark.parametrize("applied_to", [PAIR, OTHER_PAIR], ids=["the first run", "the second run"])
+def test_the_applied_record_keeps_its_place_and_its_own_balance_among_the_runs(home: Path, applied_to: str) -> None:
     # Config order is the order the tick sizes runs in and the P&L reads their starting cash in.
-    running = _save(home, _pack(cap=50))
-    other = _save(home, _pack(cap=50, pair=OTHER_PAIR), parent=running)
-    revision = _save(home, _pack(cap=50, stop_pct=40, version="1.1.0"), parent=running)
+    running = _save(home, _pack(cap=40))
+    other = _save(home, _pack(cap=40, pair=OTHER_PAIR), parent=running)
+    revisions = {
+        PAIR: _save(home, _pack(cap=40, stop_pct=40, version="1.1.0"), parent=running),
+        OTHER_PAIR: _save(home, _pack(cap=40, stop_pct=40, version="1.1.0", pair=OTHER_PAIR), parent=other),
+    }
+    # The runs' paper balances differ: the paper account's cash is the larger, never the first run's own.
     _arm(home, running)
-    _arm(home, other)
+    _arm(home, other, balance=Decimal(2500))
     assert [r.pair for r in load_config(home).armed] == [PAIR, OTHER_PAIR]
 
-    assert _apply(home, revision).ok
+    assert _apply(home, revisions[applied_to], pair=applied_to).ok
 
-    assert [(r.pair, r.pack_sha256) for r in load_config(home).armed] == [(PAIR, revision), (OTHER_PAIR, other)]
+    runs = {PAIR: running, OTHER_PAIR: other, applied_to: revisions[applied_to]}
+    assert [(r.pair, r.pack_sha256, r.starting_cash) for r in load_config(home).armed] == [
+        (PAIR, runs[PAIR], Decimal(1000)),
+        (OTHER_PAIR, runs[OTHER_PAIR], Decimal(2500)),
+    ]
 
 
 @pytest.mark.parametrize("balance", ["0", "-5", "NaN", "Infinity"])

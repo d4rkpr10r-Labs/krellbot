@@ -52,9 +52,12 @@ Command contracts:
     no config byte and leaving no receipt, for a live run, when the run no
     longer uses the revision it was compared with, when the arm's own checks
     refuse the revision, when its markets or timeframe differ, while an
-    order on the venue has no known outcome, and while the run holds a
-    position its journal does not show, which only the order ids of the
-    version it runs find (the tick would lose it under another version).
+    order on the venue has no known outcome, while the paper wallet holds a
+    position the run bought that its journal does not show (the tick would
+    lose it under another version), and while the check that sent the run's
+    last entry is not in the journal and no later check of the run is (the
+    next tick could decide that bar again and, under another version, buy
+    again).
   * Receipts: each stop, pause, resume, stop raise and loss-limit change that
     names a known venue leaves one `paper_command` record in the journal:
     who gave it (the person, ``krell`` or ``mcp:<client>``), the command,
@@ -145,9 +148,11 @@ CODE_STOP_NOT_APPLIED = "stop_not_applied"
 # uses the revision it was compared with; the revision is another strategy's,
 # or the one the run uses; its markets or timeframe differ (a stop and a start
 # changes those); an order on the venue has no known outcome, or the Outbox
-# cannot be read; the revision the run uses cannot be read; the run holds a
-# position its journal does not show, which only the order ids of the version
-# it runs now find; the paper wallet cannot be read to check that.
+# cannot be read; the revision the run uses cannot be read, or is no longer the
+# one its record names; the paper wallet holds a position the run bought that
+# its journal does not show; the check that sent the run's last entry is not in
+# the journal, and no later check of the run is; the paper wallet, or the
+# journal, cannot be read to check those.
 CODE_REVISION_APPLIED = "revision_applied"
 CODE_RUNNING_REVISION_CHANGED = "running_revision_changed"
 CODE_DIFFERENT_STRATEGY = "different_strategy"
@@ -158,7 +163,9 @@ CODE_UNRESOLVED_ORDER = "unresolved_order"
 CODE_OBLIGATIONS_UNAVAILABLE = "obligations_unavailable"
 CODE_RUNNING_PACK_UNREADABLE = "running_pack_unreadable"
 CODE_POSITION_NOT_JOURNALED = "position_not_journaled"
+CODE_ENTRY_NOT_JOURNALED = "entry_not_journaled"
 CODE_PAPER_WALLET_UNREADABLE = "paper_wallet_unreadable"
+CODE_JOURNAL_UNREADABLE = "journal_unreadable"
 _TICK_RUNNING = "A check is running for this market right now. Try again in a moment."
 _NO_RESTING_STOP = "No resting stop to raise: this run holds nothing."
 _NOT_CHECKED_FIRST = (
@@ -3914,9 +3921,11 @@ def _running_pack(armed: kb_config.ArmedPack) -> dict | None:
     (the bound the running-revision comparison reads the same file with): a
     named pipe, a device or a directory is never opened to wait on, and a
     larger file is never read whole. Such a file is ``None``, as an unreadable one is.
+    The path is read as a ``Path``, as the tick reads it (a trailing slash
+    names the same file).
     """
     try:
-        raw = _read_regular_file(armed.pack_path, MAX_REVISION_BYTES)
+        raw = _read_regular_file(Path(armed.pack_path), MAX_REVISION_BYTES)
     except ValueError:  # a path no file can have
         return None
     if raw is None or hashlib.sha256(raw).hexdigest() != armed.pack_sha256:
@@ -3935,18 +3944,31 @@ def _running_pack(armed: kb_config.ArmedPack) -> dict | None:
 _MAX_PAPER_WALLET_BYTES = 64 * 1024 * 1024
 
 
-def _committed_bars(home: Path, *, pack_id: str, pair: str) -> list[SimpleNamespace] | None:
-    """The bars every Outbox intent of ``pack_id`` on ``pair`` was decided on, as candles name them (``ts_ms``).
+@dataclass(frozen=True)
+class _StrategyIntents:
+    """What the Outbox holds for one strategy on one pair (``_strategy_intents``)."""
 
-    ``None`` when the Outbox cannot be read. The engine commits every order
-    it places to the Outbox before the send, with the bar it decided it on
-    (``run._intent_identity``), so an entry or a repaired stop of the
-    strategy rests under a client order id of one of these bars: the tick's
-    own candles name no other bar such an order could have.
+    bars: list[SimpleNamespace]
+    last_entry_bar: int | None
+    coids: frozenset[str]
+
+
+def _strategy_intents(home: Path, *, pack_id: str, pair: str, venue: str) -> _StrategyIntents | None:
+    """The Outbox's intents of ``pack_id`` on ``pair``, or ``None`` when the Outbox cannot be read.
+
+    The engine commits every order it places to the Outbox before the send,
+    with the bar it decided it on (``run._intent_identity``), so an entry or
+    a repaired stop of the strategy rests under a client order id of one of
+    ``bars`` (as candles name them, ``ts_ms``): the tick's own candles name
+    no other bar such an order could have. ``last_entry_bar`` is the latest
+    bar an entry of the strategy on the pair was decided on, on ``venue`` or
+    on no named venue. ``coids`` holds the client order id of every Outbox
+    record it can read, of any strategy: the Outbox sends no order under an
+    id it holds (``storage.outbox.Outbox.dispatch``).
     """
     path = Path(home) / "ops.sqlite"
     if not path.exists():
-        return []
+        return _StrategyIntents(bars=[], last_entry_bar=None, coids=frozenset())
     from krellbot.storage.database import OperationalStore, StoreError
 
     try:
@@ -3954,54 +3976,92 @@ def _committed_bars(home: Path, *, pack_id: str, pair: str) -> list[SimpleNamesp
     except (StoreError, sqlite3.Error, OSError):
         return None
     bars: set[int] = set()
+    entry_bars: set[int] = set()
+    coids: set[str] = set()
     for _row_id, kind, payload in rows:
         if kind != "outbox":
             continue
         try:
             record = json.loads(payload)
+            coid = record.get("coid")
+            if isinstance(coid, str) and coid:
+                coids.add(coid)
             body = json.loads(record["body"])
-        except (ValueError, TypeError, KeyError, RecursionError):
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError):
             continue
         if not isinstance(body, dict) or body.get("pack_id") != pack_id or body.get("pair") != pair:
             continue
         bar_ts = body.get("bar_ts")
-        if isinstance(bar_ts, int) and not isinstance(bar_ts, bool):
-            bars.add(bar_ts)
-    return [SimpleNamespace(ts_ms=ts) for ts in sorted(bars)]
+        if not isinstance(bar_ts, int) or isinstance(bar_ts, bool):
+            continue
+        bars.add(bar_ts)
+        recorded_venue = record.get("venue")
+        if body.get("kind") == "entry" and (not isinstance(recorded_venue, str) or recorded_venue == venue):
+            entry_bars.add(bar_ts)
+    return _StrategyIntents(
+        bars=[SimpleNamespace(ts_ms=ts) for ts in sorted(bars)],
+        last_entry_bar=max(entry_bars, default=None),
+        coids=frozenset(coids),
+    )
+
+
+# What reading the journal raises on lines the tick cannot read either
+# (``run._already_journaled``, ``run.reconcile.project_ownership``), for
+# example bytes that are not UTF-8, JSON nested too deep, a record that is no
+# object, or a bar that is no number.
+_JOURNAL_READ_ERRORS = (ValueError, TypeError, AttributeError, KeyError, ArithmeticError, RecursionError)
+_JOURNAL_UNREADABLE = (CODE_JOURNAL_UNREADABLE, "the journal cannot be read to check the run")
+
+
+def _finite_amounts(items: list) -> bool:
+    """True when every amount of ``items`` (the paper wallet's balances, orders and fills) is a finite number.
+
+    The position check compares them as the tick does, and a NaN or an
+    infinity there is no quantity or price the check can compare.
+    """
+    for item in items:
+        for spec in dataclasses.fields(item):
+            value = getattr(item, spec.name)
+            if isinstance(value, Decimal) and not value.is_finite():
+                return False
+    return True
 
 
 def _apply_would_lose_a_position(
-    home: Path, armed: kb_config.ArmedPack, record: kb_config.ArmedPack, *, venue: str
+    home: Path, armed: kb_config.ArmedPack, record: kb_config.ArmedPack, *, venue: str, bars: list[SimpleNamespace]
 ) -> tuple[str, str] | None:
     """A refusal when the tick would own less of the paper wallet under ``record`` than under ``armed``; else ``None``.
 
     The tick owns ``min(venue_base, max(journal, recognized))`` (``run.tick``).
     ``recognized`` is ``run._recognized_open_qty``: a stop resting under one of
-    the run's own client order ids, which hash its version. It is how a tick
-    still holds a position whose tick record was lost after its entry was
-    sent, and no later tick journals that position: only an exit, a stop fill
-    or Close position ends it. A record of another version finds none of the
-    old ids, so after such an apply the tick would own nothing, buy again and
-    leave the first position to no run. That is refused with
-    ``position_not_journaled`` until the run holds nothing it does not
-    journal. A revision of the same version finds the same ids and applies.
+    the run's own client order ids, which hash its version and the bar of the
+    intent. It is how a tick still holds a position whose tick record was
+    lost after its entry was sent: no later tick journals that position. A
+    record of another version finds none of the old ids, so after such an
+    apply the tick would own nothing, could buy again and would leave the
+    first position to no run. That is refused with ``position_not_journaled``
+    while the paper wallet holds such a position. A revision of the same
+    version finds the same ids and applies.
 
-    Both quantities are the tick's own computation, on what a tick reads: the
-    venue's paper wallet as it is on disk (stops it would fill at its next
-    snapshot still rest), the journal, its stop fills, and the bars of every
-    Outbox intent of the strategy on the pair. ``obligations_unavailable``
-    when the Outbox cannot be read; ``paper_wallet_unreadable`` when the
-    wallet is not a regular file of at most ``_MAX_PAPER_WALLET_BYTES``, or
-    holds what the tick cannot read. A wallet that is missing, or not JSON,
-    is an empty one, as the venue loads it.
+    Both quantities are computed as the tick computes them, from the venue's
+    paper wallet as it is on disk (stops it would fill at its next snapshot
+    still rest), the journal and its stop fills, but over ``bars``: the bars
+    of every Outbox intent of the strategy on the pair. Every bar of the
+    tick's candles that names an order of the run is among them, and so are
+    bars that have left its candles: once the bar of such an entry has left
+    them, the tick finds its stop under neither version, and this still
+    refuses until the stop no longer rests or the wallet no longer holds the
+    position. ``paper_wallet_unreadable`` when the wallet is
+    not a regular file of at most ``_MAX_PAPER_WALLET_BYTES``, holds what the
+    tick cannot read, or holds an amount that is not a finite number;
+    ``journal_unreadable`` when the journal holds what the tick cannot read
+    either. A wallet that is missing, or not JSON, is an empty one, as the
+    venue loads it.
     """
     from krellbot import run as kb_run
     from krellbot.run.reconcile import project_ownership
     from krellbot.venues import paper as kb_paper_venue
 
-    bars = _committed_bars(home, pack_id=armed.pack_id, pair=armed.pair)
-    if bars is None:
-        return CODE_OBLIGATIONS_UNAVAILABLE, "unresolved orders cannot be read right now"
     if not bars:
         return None  # nothing was ever placed for the strategy on the pair: no order id to find
     unreadable = (CODE_PAPER_WALLET_UNREADABLE, "the paper wallet cannot be read to check what the run holds")
@@ -4025,24 +4085,109 @@ def _apply_would_lose_a_position(
         truth = kb_paper_venue._to_truth(state if isinstance(state, dict) else {})
     except (AttributeError, TypeError, ValueError, ArithmeticError, KeyError):
         return unreadable
+    if not _finite_amounts([*truth.balances, *truth.open_orders, *truth.recent_fills]):
+        return unreadable
 
     orders = kb_run._snapshot_orders(truth)
     base, _quote = kb_run._base_quote(armed.pair)
     venue_base = kb_run._snapshot_balances(truth).get(base, Decimal(0))
     identity = kb_run._ownership_identity(armed, venue)
-    _ids, stop_fill_qty = kb_run._stop_fills_for(home, identity, list(truth.recent_fills))
-    journal_qty = max(project_ownership(home, identity).attributable_qty - stop_fill_qty, Decimal(0))
+    try:
+        _ids, stop_fill_qty = kb_run._stop_fills_for(home, identity, list(truth.recent_fills))
+        attributable = project_ownership(home, identity).attributable_qty
+    except _JOURNAL_READ_ERRORS:
+        return _JOURNAL_UNREADABLE
+    journal_qty = max(attributable - stop_fill_qty, Decimal(0))
     owned_now = min(venue_base, max(journal_qty, kb_run._recognized_open_qty(armed, venue, bars, orders)))
     owned_after = min(venue_base, max(journal_qty, kb_run._recognized_open_qty(record, venue, bars, orders)))
     if owned_after < owned_now:
         return (
             CODE_POSITION_NOT_JOURNALED,
             (
-                "the run holds a position its journal does not show, which only the revision it uses now finds; "
-                "apply once it holds nothing"
+                "the paper wallet holds a position the run bought that its journal does not show; "
+                "try again once that position is gone"
             ),
         )
     return None
+
+
+def _apply_would_buy_again(
+    home: Path, armed: kb_config.ArmedPack, record: kb_config.ArmedPack, *, venue: str, intents: _StrategyIntents
+) -> tuple[str, str] | None:
+    """A refusal when the next tick could decide the bar of the run's last entry again under ``record``; else ``None``.
+
+    The tick decides the latest bar of its candles unless the journal holds
+    its own decision of that bar (``run._already_journaled``, which counts
+    neither a reconciled outcome nor Close position's record), and the client
+    order id of an entry hashes the version and the bar (``run.coid_for``).
+    When the tick record of an entry is lost after the entry was sent, its
+    bar has no decision on record, and once the position is gone without one
+    (Close position records none, nor does a check whose own record is lost
+    too), the next tick decides that bar again while it is still the latest
+    of its candles. Under the version that bought on it, the Outbox holds
+    that entry's id and sends no second order. Under another version the id
+    is new, and the tick can buy again. So, checked after
+    ``_apply_would_lose_a_position``, this refuses with
+    ``entry_not_journaled`` while the Outbox does not hold ``record``'s
+    entry id for that bar, the journal holds no decision of the bar, and it
+    holds no decision of the run on a later bar
+    (``_a_later_bar_is_journaled``). A revision of the same version applies.
+    ``journal_unreadable`` when the journal holds what the tick cannot read
+    either.
+    """
+    from krellbot import run as kb_run
+
+    bar = intents.last_entry_bar
+    if bar is None:
+        return None
+    entry_coid = kb_run.coid_for(
+        pack_id=record.pack_id,
+        pack_version=record.pack_version,
+        venue=venue,
+        pair=record.pair,
+        bar_ts=bar,
+        intent="entry",
+    )
+    if entry_coid in intents.coids:
+        return None
+    try:
+        if kb_run._already_journaled(home, armed.pack_id, bar, venue=venue, pair=armed.pair):
+            return None
+        if _a_later_bar_is_journaled(home, armed.pack_id, bar, venue=venue, pair=armed.pair):
+            return None
+    except _JOURNAL_READ_ERRORS:
+        return _JOURNAL_UNREADABLE
+    return (
+        CODE_ENTRY_NOT_JOURNALED,
+        (
+            "the check that sent the run's last entry is not in the journal, and under another version the next "
+            "check could buy again on its bar; try again after the run's next check"
+        ),
+    )
+
+
+def _a_later_bar_is_journaled(home: Path, pack_id: str, bar_ts: int, *, venue: str, pair: str) -> bool:
+    """True when the journal holds the tick's decision of a bar after ``bar_ts`` for this run.
+
+    Only a tick record of exactly this strategy, venue and pair counts, and
+    only one ``run._already_journaled`` would count: neither a reconciled
+    outcome, which names the bar of its intent, nor Close position's record.
+    """
+    from krellbot import journal as kb_journal
+    from krellbot import run as kb_run
+
+    for rec in kb_journal.read_records_lenient(home):
+        if rec.get("kind") != "tick" or rec.get("pack") != pack_id or rec.get("venue") != venue:
+            continue
+        detail = rec.get("detail")
+        if not isinstance(detail, dict) or detail.get("pair") != pair:
+            continue
+        if detail.get("reason") in (kb_run.RECONCILED_REASON, kb_run.CLOSE_REASON):
+            continue
+        recorded = rec.get("bar_ts")
+        if isinstance(recorded, int) and not isinstance(recorded, bool) and recorded > bar_ts:
+            return True
+    return False
 
 
 def _over_reserved_replacing(home: Path, armed: kb_config.ArmedPack, *, cap: Decimal) -> bool:
@@ -4449,7 +4594,10 @@ class PaperService:
         does not record (its tick record was lost after the entry was sent)
         is found by the tick only through its stop's client order id, which
         hashes the version: an apply that would lose it is refused
-        (``_apply_would_lose_a_position``). The switch sends, places and
+        (``_apply_would_lose_a_position``). So is one while no check of the
+        run is on record for the bar of its last entry or a later bar: the
+        next tick could decide that bar again under the new version's order
+        ids (``_apply_would_buy_again``). The switch sends, places and
         cancels no order and changes no wallet: the next tick does what a
         re-armed run does, and never lowers a resting stop.
 
@@ -4461,18 +4609,25 @@ class PaperService:
         it was compared with), the arm's own checks
         (``user_policy_denied``, whose own refusal record the policy
         journals; ``kill_switch_engaged``; the pack checks of
-        ``run.read_arm_terms`` as ``arm`` classifies them: ``invalid_request``
-        for a missing file, ``invalid_pack``, ``legacy_pack_not_runnable``,
-        ``pack_has_no_market``), ``different_strategy``,
-        ``running_pack_unreadable``, ``revision_already_running``,
+        ``run.arm_terms_from_pack`` on the bytes read from the revision's
+        file, as ``arm`` classifies them: ``invalid_request`` for a file that
+        cannot be read as a regular file of at most ``MAX_REVISION_BYTES``,
+        ``invalid_pack`` (also when the bytes do not hash to
+        ``expected_revision_id`` or change before the save),
+        ``legacy_pack_not_runnable``, ``pack_has_no_market``),
+        ``different_strategy``, ``running_pack_unreadable`` (the revision the
+        run uses cannot be read, or is no longer the one its record names),
+        ``revision_already_running``,
         ``markets_changed`` and ``timeframe_changed`` (those take a stop and
         a start), ``obligations_unavailable`` and ``unresolved_order`` (an
         order on the venue whose outcome is not known holds entries until
         the person resolves it in Operations: the apply never resolves,
-        retires or resends it), ``position_not_journaled`` (until the run
-        holds nothing its journal does not show: after it sells, its stop
-        fills or Close position; no tick journals such a position) and
-        ``paper_wallet_unreadable``, and the arm's cash checks
+        retires or resends it), ``position_not_journaled`` (while the paper
+        wallet holds a position the run bought that its journal does not
+        show; no tick journals such a position), ``paper_wallet_unreadable``,
+        ``journal_unreadable``, ``entry_not_journaled`` (until the journal
+        holds a check of the run on the bar of its last entry or on a later
+        one), and the arm's cash checks
         (``invalid_balance``; ``over_reserved``, counting the replaced run's
         reservation once; ``minimum_not_met``). A save another writer's arm
         conflicts with is ``config_busy``. An applied revision leaves one
@@ -4574,7 +4729,7 @@ class PaperService:
             return refuse(CODE_DIFFERENT_STRATEGY, "the revision is another strategy's; a run keeps its strategy")
         running = _running_pack(armed)
         if running is None:
-            return refuse(CODE_RUNNING_PACK_UNREADABLE, "the revision this run uses cannot be read")
+            return refuse(CODE_RUNNING_PACK_UNREADABLE, "the revision this run uses cannot be read or verified")
         if record.pack_sha256 == armed.pack_sha256:
             return refuse(CODE_REVISION_ALREADY_RUNNING, "this run already uses that revision")
         if terms.pack.get("markets") != running.get("markets") or record.pair != armed.pair:
@@ -4589,10 +4744,17 @@ class PaperService:
             return refuse(CODE_OBLIGATIONS_UNAVAILABLE, "unresolved orders cannot be read right now")
         if obligations.blocks_entries(venue=venue, mode="paper"):
             return refuse(CODE_UNRESOLVED_ORDER, "an order on this venue has no known outcome; resolve it first")
+        intents = _strategy_intents(self._home, pack_id=armed.pack_id, pair=armed.pair, venue=venue)
+        if intents is None:
+            return refuse(CODE_OBLIGATIONS_UNAVAILABLE, "unresolved orders cannot be read right now")
         # A position only the running version's order ids find stays with that version.
-        lost = _apply_would_lose_a_position(self._home, armed, record, venue=venue)
+        lost = _apply_would_lose_a_position(self._home, armed, record, venue=venue, bars=intents.bars)
         if lost is not None:
             return refuse(*lost)
+        # A bar the next tick would decide again under the new version's order ids is not switched.
+        again = _apply_would_buy_again(self._home, armed, record, venue=venue, intents=intents)
+        if again is not None:
+            return refuse(*again)
 
         cash = armed.starting_cash
         if cash is None or not cash.is_finite() or cash <= 0:

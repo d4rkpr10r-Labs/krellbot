@@ -332,14 +332,25 @@ describe("RevisionCompare — apply this revision to the paper run, in one confi
     ],
     [
       "position_not_journaled",
-      "The run on Kraken · SUI/USD holds a position its journal doesn't show, and only the revision it uses now " +
-        "can find it, so nothing was changed. Apply this revision once the run holds nothing: after it sells, " +
-        "after its stop fills, or after Close position on that run.",
+      "The paper wallet on Kraken holds a position the run on Kraken · SUI/USD bought that its journal doesn't " +
+        "show, so nothing was changed: with this revision, the run could buy again while that position is held. " +
+        "Try again once it's gone, for example after its stop fills.",
+    ],
+    [
+      "entry_not_journaled",
+      "The check that made the last buy of the run on Kraken · SUI/USD isn't in the journal, so nothing was " +
+        "changed: with this revision, the run's next check could buy again on that bar. Try again after the run's " +
+        "next check.",
     ],
     [
       "paper_wallet_unreadable",
       "Krellbot couldn't read the paper wallet on Kraken to check what the run holds, so nothing was changed. Try " +
         "again once that wallet can be read.",
+    ],
+    [
+      "journal_unreadable",
+      "Krellbot couldn't read the journal to check the run on Kraken · SUI/USD, so nothing was changed. Try again " +
+        "once the journal can be read.",
     ],
     [
       "obligations_unavailable",
@@ -358,8 +369,8 @@ describe("RevisionCompare — apply this revision to the paper run, in one confi
     ],
     [
       "running_pack_unreadable",
-      "Krellbot couldn't read the revision the run on Kraken · SUI/USD uses, so nothing was changed. To use this " +
-        "revision there, stop the run and start it again with this revision.",
+      "Krellbot couldn't read or verify the revision the run on Kraken · SUI/USD uses, so nothing was changed. To " +
+        "use this revision there, stop the run and start it again with this revision.",
     ],
     [
       "invalid_balance",

@@ -17,8 +17,9 @@ import "./RevisionCompare.signal.css";
  * revision is validated to run, it offers to apply this revision to the run
  * in one confirmed step (M31.6): a stop and a start of the same venue and pair
  * after which anything the run holds, and any stop resting for it, is still
- * its own. While the run holds a position its journal doesn't show, which only
- * the order ids of the revision it uses find, the apply is refused. The apply
+ * its own. While the paper wallet holds a position the run bought that its
+ * journal doesn't show, or while the check that made the run's last buy isn't
+ * in the journal and no later check of the run is, the apply is refused. The apply
  * names the running revision whose diff was shown, and replaces only that one.
  * A change of markets or timeframe is not applied: the person is told to stop
  * the run and start it again. A live run gets no action.
@@ -766,14 +767,25 @@ function applyRefusalText(code: string, run: RunningRevision): string {
       );
     case "position_not_journaled":
       return (
-        `The run on ${where} holds a position its journal doesn't show, and only the revision it uses now can ` +
-        "find it, so nothing was changed. Apply this revision once the run holds nothing: after it sells, after " +
-        "its stop fills, or after Close position on that run."
+        `The paper wallet on ${venue} holds a position the run on ${where} bought that its journal doesn't show, ` +
+        "so nothing was changed: with this revision, the run could buy again while that position is held. Try " +
+        "again once it's gone, for example after its stop fills."
+      );
+    case "entry_not_journaled":
+      return (
+        `The check that made the last buy of the run on ${where} isn't in the journal, so nothing was changed: ` +
+        "with this revision, the run's next check could buy again on that bar. Try again after the run's next " +
+        "check."
       );
     case "paper_wallet_unreadable":
       return (
         `Krellbot couldn't read the paper wallet on ${venue} to check what the run holds, so nothing was ` +
         "changed. Try again once that wallet can be read."
+      );
+    case "journal_unreadable":
+      return (
+        `Krellbot couldn't read the journal to check the run on ${where}, so nothing was changed. Try again once ` +
+        "the journal can be read."
       );
     case "obligations_unavailable":
       return (
@@ -792,8 +804,8 @@ function applyRefusalText(code: string, run: RunningRevision): string {
       );
     case "running_pack_unreadable":
       return (
-        `Krellbot couldn't read the revision the run on ${where} uses, so nothing was changed. To use this ` +
-        "revision there, stop the run and start it again with this revision."
+        `Krellbot couldn't read or verify the revision the run on ${where} uses, so nothing was changed. To use ` +
+        "this revision there, stop the run and start it again with this revision."
       );
     case "invalid_balance":
       return (
