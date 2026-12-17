@@ -244,7 +244,10 @@ def arm_pack(
             print(f"{err['field']}: {err['message']}", flush=True)
         return 2
 
-    if venue not in kb_secrets.VENUES:
+    from krellbot.pack.venue_registry import paper_venues
+
+    admitted = paper_venues(pack_data.get("venue_registry_version", 1)) if mode == "paper" else kb_secrets.VENUES
+    if venue not in admitted:
         print(f"unknown venue: {venue}", flush=True)
         return 2
     if mode not in {"paper", "live"}:
