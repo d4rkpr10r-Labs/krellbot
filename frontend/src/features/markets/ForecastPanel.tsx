@@ -175,6 +175,10 @@ export function ForecastPanel() {
         <p>Compare forecasts with the recorded YES midpoint. Simulated returns are separate in Paper runs.</p>
         <details>
           <summary>Local declarations ({data.rows.length})</summary>
+          {split.state === "unlocked" && data.rows.some(row => row.provider === "polymarket") &&
+            <p>Check Polymarket while the market is open to record its condition and both outcome tokens.
+              Check again after resolution. A changed identity is disputed. Without earlier evidence,
+              the result stays unresolved and outside the score.</p>}
           <ul className="market-list">{data.rows.map(({provider, market_id, horizon, outcome, ...rest}) =>
             <li key={JSON.stringify([provider, market_id, horizon])} className="market-watch-row">
               <div>

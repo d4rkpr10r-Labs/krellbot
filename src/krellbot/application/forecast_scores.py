@@ -47,6 +47,8 @@ def _baseline(store, row):
             return None
         if provider == "polymarket":
             _check_tokens([raw], market)
+            if "native_sha256" in row and row["native_sha256"] != _digest(raw["instrument"]):
+                return None
         frame = _frame(raw, EventContractId(provider, PRODUCTION, market))
         if frame.market.event_ticker != row.get("event_ticker") or frame.market.payoff.notional != 1:
             return None

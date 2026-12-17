@@ -119,3 +119,14 @@ it("rejects a claimed improvement on insufficient or inconclusive held-out evide
   expect((await screen.findByRole("alert")).textContent).toContain("unavailable");
   expect(document.body.textContent).not.toContain("had lower error");
 });
+
+it("explains how to establish a Polymarket identity before a final public read", async () => {
+  const request = vi.fn(async (url:string) => Response.json(url.endsWith("/scores") ? {state:"unlocked"} :
+    {forecasts:[{provider:"polymarket",market_id:"123",horizon:"resolution",outcome:"pending"}]}));
+  vi.stubGlobal("fetch",request);
+  render(<ForecastPanel />);
+  fireEvent.click(screen.getByRole("button",{name:"Forecast evaluation"}));
+  fireEvent.click(await screen.findByText("Local declarations (1)"));
+  expect(screen.getByText(/condition and both outcome tokens/i).textContent).toMatch(/while.*open/i);
+  expect(request.mock.calls.every(([url]) => !url.endsWith("/observe"))).toBe(true);
+});

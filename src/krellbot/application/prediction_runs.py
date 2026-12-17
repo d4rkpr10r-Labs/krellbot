@@ -220,7 +220,7 @@ class PredictionRuns:
                         with store.transaction() as tx:
                             self._save(tx, run)
                             if creating:
-                                declare_arm(tx, run, declared_ms)
+                                declare_arm(tx, run, declared_ms, self.home)
                         _ledger(store, run).fund(owner, Decimal(run["capital"]))
                 elif run is None:
                     raise ValueError("Unknown prediction run.")

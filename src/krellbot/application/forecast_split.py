@@ -10,6 +10,7 @@ from contextlib import closing
 from pathlib import Path
 
 from krellbot.application.forecast_assessment import sparse
+from krellbot.application.forecast_identity import project
 from krellbot.execution.family_risk import policy
 from krellbot.storage.database import OperationalStore
 from krellbot.storage.read_only import read_sqlite_snapshot
@@ -127,7 +128,7 @@ def _snapshot(db):
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forecast_v1'").fetchone():
         return []
     return [
-        {**json.loads(d), **json.loads(o)}
+        project(json.loads(d), json.loads(o))
         for d, o in db.execute("SELECT declaration,outcome FROM forecast_v1 ORDER BY provider,market,horizon")
     ]
 

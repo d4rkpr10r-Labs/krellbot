@@ -158,6 +158,14 @@ A new paper run registers its first prediction for that contract at the resoluti
 
 Horizons are `resolution`, `1h`, `24h` and `7d`. The last three require at least that much time between registration and cutoff. GET the same path to inspect pending, skipped and resolved records. POST only provider and market_id to `/api/v1/prediction-forecasts/observe` to check the public outcome. Missing results, conflicting outcomes, late declarations and voids have no binary target. The registry does not report trading returns.
 
+#### Confirm a Polymarket contract before it closes
+
+In **Forecast evaluation → Local declarations**, choose **Check outcome** while the market is open. This records the condition and the token assigned to each side. Check again after resolution. A matching open book saved before declaration or a prior book check by the linked paper run can also establish this evidence. Registration itself makes no public request.
+
+A final answer alone cannot establish the earlier contract. Unverified answers stay unresolved. A changed condition or swapped YES and NO tokens make the row disputed even if the same side wins. Neither status counts toward a new score. A replacement book for another contract cannot supply the comparison midpoint.
+
+Older answers without this evidence are excluded from new samples. Previously locked samples retain their original labels, digest and reveal state. Do not assume their Polymarket identities were verified.
+
 ### Freeze a forecast evaluation
 
 The authenticated POST route `/api/v1/prediction-forecasts/split` takes `cutoff_ms` and a nonnegative `embargo_ms`. Use UTC milliseconds. Choose the boundary before inspecting results. The first valid split fixes the cohort in this home. Its response includes training rows, partition counts and a SHA-256 digest. Related events across providers stay together. Unsupported outcomes, missing groups and forecasts spanning the boundary are purged from scoring while remaining in the registry.
