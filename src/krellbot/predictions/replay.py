@@ -15,6 +15,7 @@ import time
 from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, replace
+from decimal import Decimal
 from pathlib import Path
 
 from krellbot.application.markets import _MARKET_IDS, PROVIDERS, _clean, _provider, prediction_offline
@@ -26,8 +27,9 @@ from krellbot.domain.event_contract import (
     settlement_evidence_error,
     trading_eligibility,
 )
-from krellbot.domain.event_prices import MAX_PLACES, EventContractBook, parse_fixed_point
+from krellbot.domain.event_prices import MAX_PLACES, EventContractBook, exact, parse_fixed_point
 from krellbot.execution.family_risk import UNITS
+from krellbot.pack.event_contract import check_event
 from krellbot.predictions import queue
 from krellbot.predictions.comparison import compare
 from krellbot.predictions.edge import prepare_arm
@@ -286,6 +288,31 @@ class _RecordedObservation:
         self.get_paper_market(market_id)
         return self.fees or FeeUnavailable("no_recorded_fee_schedule")
 
+    def quotes(self):
+        """Chart only the observed top of each native ladder, never inferred mids."""
+        try:
+            book = self.get_book(self.market.id.market_ticker)
+        except ValueError:
+            return {}
+        if not 0 <= self.at_ms - book["observed_at_ms"] <= MAX_AGE_MS:
+            return {}
+        quotes = {}
+        for side in SIDES:
+            levels = book[side]
+            if levels:
+                best = min if side.endswith("asks") else max
+                quotes[side] = best((row["price"] for row in levels), key=Decimal)
+        return quotes
+
+
+@exact
+def _net_result(account):
+    # Ending cash excludes the value of outstanding contracts. Wait for
+    # settlement or an exit instead of marking these at a hypothetical price.
+    if any(Decimal(p["quantity"]) or p["status"] == "unresolved" for p in account["positions"]):
+        return None
+    return format(Decimal(account["cash"]) - Decimal(account["funding"]), "f")
+
 
 _VARIANT_FIELDS = frozenset(
     {
@@ -369,6 +396,15 @@ def _strategy(strategy, identity):
             raise ValueError("The recording does not match the strategy pack market.")
         effective, changes = _variant(pack, strategy.get("changes", {}))
         return {"pack": effective}, _digest(effective), changes
+    if set(strategy) in ({"pack"}, {"pack", "draft"}):
+        pack = strategy["pack"]
+        if check_event(pack):
+            raise ValueError("Choose a valid version 2 prediction pack.")
+        new_risk = {"sizing", "category_capital", "daily_loss", "stop_loss", "take_profit"}
+        if strategy.get("draft") is True or set(strategy) == {"pack"} and ("entry" in pack or new_risk.intersection(pack["risk"])):
+            if pack["market"] != market:
+                raise ValueError("The pack must match the recorded provider and market.")
+            return {"pack": pack}, _digest(pack), {}
     if set(strategy) & {"provider", "market_id", "run_id", "pack", "pack_revision"}:
         raise ValueError("Invalid recording or replay strategy.")
     config = {**strategy, **market, "run_id": "offline-replay"}
@@ -510,6 +546,9 @@ def replay(
         events = {frame.market.event_ticker for frame in frames}
         watch_recording.refuse_withheld(home, (provider, identity.market_ticker), events)
     config, revision, changes = _strategy(strategy, identity)
+    # Drafts that use extended pack rules get inspection details. Legacy replays
+    # and exact saved runs retain their existing decision and receipt hashes.
+    detailed = set(strategy) in ({"pack"}, {"pack", "draft"})
     model = {"fill_model": "prediction-paper-ioc-v1", **fee_identity}
     if execution is not None:
         model.update(fill_model=queue.MODEL, execution=queue.validate(execution))
@@ -562,9 +601,15 @@ def replay(
                 _step(current.at_ms, deepcopy(decision), deepcopy(result["account"]))
             event = {"at_ms": current.at_ms, "status": decision["status"], "reason": decision["reason"]}
             event["pack_revision"] = decision["pack_revision"]
+            if detailed:
+                event.update(quotes=current.quotes(), cash=result["account"]["cash"])
+                event.update({key: decision[key] for key in ("intent", "quantity", "limit_price", "edge_per_contract")
+                              if key in decision})
             if decision.get("order"):
                 order = decision["order"]
                 event["order"] = {key: order[key] for key in ("intent", "requested", "filled", "fee", "cash_change")}
+                if detailed:
+                    event["order"]["fills"] = order["fills"]
             if index == selected:
                 return {
                     "index": index,
@@ -597,5 +642,7 @@ def replay(
         "events": events,
         "account": result["account"],
     }
+    if detailed:
+        report.update(pack_id=armed["run_id"], net_pnl=_net_result(result["account"]))
     report["evidence"] = _evidence(report, strategy.get("pack_revision"), changes)
     return report

@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import json
 import sqlite3
+from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import asdict, dataclass, field
 from decimal import Decimal
@@ -103,6 +104,10 @@ class OutcomeBooks:
 
     yes: EventContractBook
     no: EventContractBook
+
+    @property
+    def crossed(self) -> bool:
+        return self.yes.crossed or self.no.crossed
 
     def executable(self, intent: str) -> tuple[Level, ...]:
         native = self.yes if intent_outcome(intent) == YES else self.no
@@ -353,6 +358,7 @@ class PredictionPaperLedger:
         limit_price: Decimal,
         fees: FeeSchedule | PaperFeeRate,
         freeze_generation: int | None = None,
+        entry_guard: Callable[[sqlite3.Connection, Decimal, str], str | None] | None = None,
     ) -> dict:
         home = self.store.path.parent
         buy = intent_is_buy(intent)
@@ -474,6 +480,11 @@ class PredictionPaperLedger:
             available = state.cash[owner] - sum((Decimal(o["reservation"]) for o in state.pending(owner)), ZERO)
             if reserve > available:
                 raise ValueError("insufficient_available_cash")
+            if buy and entry_guard:
+                # Shared limits and this reservation must see the same ledger.
+                refusal = entry_guard(conn, reserve, coid)
+                if refusal:
+                    raise ValueError(refusal)
             order = {
                 "coid": coid,
                 "status": "reserved",
@@ -539,11 +550,18 @@ class PredictionPaperLedger:
                 if blocked or (cash_change < 0 and state.cash[owner] - other_reserves + cash_change < 0):
                     self._cancel(conn, order)
                     return
+                if buy and entry_guard:
+                    # Another worker can change limits before dispatch. The
+                    # guard excludes this order's own durable reservation.
+                    refusal = entry_guard(conn, reserve, coid)
+                    if refusal:
+                        self._cancel(conn, {**order, "cancel_reason": refusal})
+                        return
                 for fill in fills:
                     price = fill["native_price"]
                     consumed[price] = consumed.get(price, ZERO) + Decimal(fill["quantity"])
                 order["depth_after"] = {price: _text(q) for price, q in consumed.items() if q}
-                self._post_fill(conn, p, order, market, fills, cost, total_fee, filled, cash_change)
+                self._post_fill(conn, p, order, market, fills, cost, total_fee, filled, cash_change, now_ms)
 
         Outbox(self.store).dispatch(coid, _json(order), simulate, mode=LOCAL_PAPER, venue=self.account.provider)
         return self._receipt(self._read(self.store.connect()).orders[coid])
@@ -565,7 +583,7 @@ class PredictionPaperLedger:
             canonical = levels
         else:
             raise ValueError("native_book_and_fee_schedule_required")
-        if native.crossed or native.payout != market.payoff.notional:
+        if book.crossed or native.payout != market.payoff.notional:
             raise ValueError("invalid_book")
         return levels, canonical, market.id.instrument_id + "|" + side
 
@@ -637,7 +655,7 @@ class PredictionPaperLedger:
             )
         return fills
 
-    def _post_fill(self, conn, p, order, market, fills, cost, total_fee, total_qty, cash_change):
+    def _post_fill(self, conn, p, order, market, fills, cost, total_fee, total_qty, cash_change, now_ms):
         buy = intent_is_buy(order["intent"])
         leg = intent_outcome(order["intent"])
         left = Decimal(order["requested"]) - total_qty
@@ -655,6 +673,7 @@ class PredictionPaperLedger:
                 realized += cost - sold_cost
             p.update(
                 quantity=_text(Decimal(p["quantity"]) + (total_qty if buy else -total_qty)),
+                status="exited" if not buy and Decimal(p["quantity"]) == total_qty else "open",
                 cost_basis=_text(basis),
                 fees=_text(Decimal(p["fees"]) + total_fee),
                 realized_pnl=_text(realized),
@@ -670,7 +689,12 @@ class PredictionPaperLedger:
             fee=_text(total_fee),
         )
         self._append(
-            conn, order["owner"], order=order, cash_change=_text(cash_change), **({"position": p} if total_qty else {})
+            conn,
+            order["owner"],
+            order=order,
+            cash_change=_text(cash_change),
+            posted_ms=now_ms,
+            **({"position": p} if total_qty else {}),
         )
 
     def _receipt(self, order):
@@ -696,7 +720,7 @@ class PredictionPaperLedger:
             return self._cancel(conn, order)
 
     @exact
-    def observe(self, market: EventContractMarket, *, owner: str) -> dict:
+    def observe(self, market: EventContractMarket, *, owner: str, now_ms: int | None = None) -> dict:
         """Record the provider lifecycle. Pay once; compensate only a newer final result."""
         _owner(owner)
         PositionKey(self.account, market.id, owner)
@@ -798,7 +822,14 @@ class PredictionPaperLedger:
                     settled_quantity=_text(qty),
                     realized_pnl=_text(realized),
                 )
-            self._append(conn, owner, position=p, cash_change=_text(delta), settlement=evidence)
+            self._append(
+                conn,
+                owner,
+                position=p,
+                cash_change=_text(delta),
+                settlement=evidence,
+                posted_ms=stamp if now_ms is None else now_ms,
+            )
             return _public(p)
 
 

@@ -33,6 +33,38 @@
     },
     "minimum_edge": {"$ref": "#/$defs/decimal"},
     "leg_policy": {"const": "best_edge"},
+    "entry": {
+      "description": "Additional condition on a positive after-fee forecast edge. Omit for best edge alone.",
+      "oneOf": [
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "leg", "max_price"],
+          "properties": {
+            "kind": {"const": "threshold"},
+            "leg": {"enum": ["yes", "no"]},
+            "max_price": {"$ref": "#/$defs/decimal"}
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "minutes"],
+          "properties": {
+            "kind": {"const": "closing_window"},
+            "minutes": {"type": "integer", "minimum": 1, "maximum": 43200}
+          }
+        },
+        {
+          "type": "object", "additionalProperties": false,
+          "required": ["kind", "leg", "lookback", "drop"],
+          "properties": {
+            "kind": {"const": "mean_reversion"},
+            "leg": {"enum": ["yes", "no"]},
+            "lookback": {"type": "integer", "minimum": 2, "maximum": 50},
+            "drop": {"$ref": "#/$defs/decimal"}
+          }
+        }
+      ]
+    },
     "risk": {
       "type": "object",
       "additionalProperties": false,
@@ -42,7 +74,26 @@
         "per_market_capital": {"$ref": "#/$defs/decimal"},
         "per_run_capital": {"$ref": "#/$defs/decimal"},
         "max_loss": {"$ref": "#/$defs/decimal"},
-        "max_open_markets": {"type": "integer", "const": 1}
+        "max_open_markets": {"type": "integer", "const": 1},
+        "category_capital": {"$ref": "#/$defs/decimal"},
+        "daily_loss": {"$ref": "#/$defs/decimal"},
+        "take_profit": {"$ref": "#/$defs/decimal"},
+        "stop_loss": {"$ref": "#/$defs/decimal"},
+        "sizing": {
+          "description": "Omit for fixed contracts. The order quantity is always an upper bound.",
+          "oneOf": [
+            {
+              "type": "object", "additionalProperties": false,
+              "required": ["kind", "percent"],
+              "properties": {"kind": {"const": "percent"}, "percent": {"$ref": "#/$defs/decimal"}}
+            },
+            {
+              "type": "object", "additionalProperties": false,
+              "required": ["kind", "fraction"],
+              "properties": {"kind": {"const": "kelly"}, "fraction": {"$ref": "#/$defs/decimal"}}
+            }
+          ]
+        }
       }
     }
   },
