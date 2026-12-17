@@ -153,7 +153,8 @@ export function PairStudy() {
       }));
       if (report.review_sha256 !== active.review_sha256 || typeof report.basis!=="string" ||
         typeof report.matched!=="string" || !/^[a-f0-9]{64}$/.test(report.result_sha256) ||
-        report.legs.kalshi.side!==form.get("direction") || !sources.every(p => {
+        report.legs.kalshi.side!==form.get("direction") || report.legs.polymarket.side===report.legs.kalshi.side ||
+        !sources.every(p => {
           const leg=report.legs[p];
           return typeof report.unmatched[p]==="string" && typeof leg.filled==="string" &&
             (leg.side==="yes" || leg.side==="no") && typeof leg.status==="string" &&
