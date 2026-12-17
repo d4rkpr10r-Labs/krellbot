@@ -1,0 +1,73 @@
+"""A closed, deterministic grammar for local spot drafts. Uses only shipped packs and the public capability table."""
+
+from __future__ import annotations
+
+import re
+
+from krellbot.application.venue_capabilities import coverage
+from krellbot.pack import lint
+from krellbot.packs.catalogue import list_examples
+
+EXAMPLE = "Mean reversion for ETH/USD on Coinbase with 8% allocation and a 4% stop"
+_STARTERS = {
+    "mean reversion": "starter-mean-reversion-band",
+    "range breakout": "starter-range-breakout",
+    "dual moving average": "starter-dual-ma-crossover",
+}
+_MARKET = r"(?P<symbol>[a-z0-9]{2,12}/[a-z0-9]{2,8}) on (?P<venue>[a-z0-9]{2,16})"
+_LIMITS = r"(?P<size>[1-9][0-9]?|100)% allocation and (?:a )?(?P<stop>[1-9][0-9]?)% stop[.]?"
+_STARTER = re.compile(
+    r"(?:draft (?:an? )?)?(?:hourly )?(?P<name>mean reversion|range breakout|dual moving average)"
+    r"(?: strategy)? for " + _MARKET + " with " + _LIMITS
+)
+_CROSS = re.compile(
+    "buy " + _MARKET + r" when (?:the )?(?P<fast>[1-9][0-9]{0,2})[ -]hour sma crosses above "
+    r"(?:the )?(?P<slow>[1-9][0-9]{0,2})[ -]hour sma and sell on the reverse[.]? use " + _LIMITS
+)
+
+
+def _pair(name: str) -> str | None:
+    if name == "XXBTZUSD":
+        return "BTC/USD"
+    market = re.fullmatch(r"([A-Z0-9]{2,12})[-/]?(USDT|USD)", name)
+    return "/".join(market.groups()) if market else None
+
+
+def draft_pack(sentence: object) -> dict:
+    """Resolve every word before constructing a strategy. The draft service assigns its own ID."""
+    if not isinstance(sentence, str) or len(sentence) > 240 or not sentence.isascii():
+        raise ValueError
+    text = " ".join(sentence.lower().split())
+    match = _STARTER.fullmatch(text) or _CROSS.fullmatch(text)
+    if not match:
+        raise ValueError
+    options = match.groupdict()
+    venue = options["venue"]
+    symbol = options["symbol"].upper()
+    instruments = coverage()["spot"].get(venue, {}).get("instruments", {})
+    market = next(
+        (name for name, frames in instruments.items() if "1h" in frames and _pair(name) == symbol),
+        None,
+    )
+    if not market:
+        raise ValueError
+    rule = options.get("name", "dual moving average")
+    origin = next(example for example in list_examples() if example["id"] == _STARTERS[rule])
+    pack = origin["pack"]
+    if "fast" in options:
+        fast, slow = int(options["fast"]), int(options["slow"])
+        if not 2 <= fast < slow:
+            raise ValueError
+        pack["indicators"]["fast_sma"]["len"] = fast
+        pack["indicators"]["slow_sma"]["len"] = slow
+    pack.update(
+        label=f"{rule.capitalize()} {symbol}",
+        author="krell",
+        origin="Local draft from the hourly " + rule + " template.",
+        markets=[{"venue": venue, "pair": market}],
+        risk={"max_account_pct": int(options["size"]), "stop": {"type": "pct", "pct": int(options["stop"])}},
+    )
+    if pack["timeframe"] != "1h" or lint.check(pack):
+        raise ValueError
+    del pack["id"]
+    return pack

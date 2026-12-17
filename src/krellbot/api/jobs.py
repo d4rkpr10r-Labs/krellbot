@@ -1107,6 +1107,7 @@ class _InternalJob:
     kind: str
     correlation_id: str
     created_at: str
+    export_window: bool = False
     request: dict = field(default_factory=dict)
     job: JobV1 = field(default_factory=lambda: JobV1(state=JOB_STATE_QUEUED))
     cancel_event: threading.Event = field(default_factory=threading.Event)
@@ -1186,6 +1187,8 @@ class JobManager:
             "run": internal.run,
             "coverage": internal.coverage,
         }
+        if internal.export_window:
+            payload["export_format"] = "window-v1"
         atomic_write(directory / f"{internal.id}.json", json.dumps(payload).encode("utf-8"))
 
     def _record_run(self, internal: _InternalJob, *, outcome: Any = None, identity: dict | None = None) -> None:
@@ -1580,6 +1583,7 @@ class JobManager:
                 created_at=job.created_at,
                 job=job,
                 result=payload["result"],
+                export_window=payload.get("export_format") == "window-v1",
                 run=run if isinstance(run, dict) else None,
                 coverage=coverage if isinstance(coverage, dict) else None,
             )
@@ -1635,7 +1639,9 @@ class JobManager:
     def event_buffer(self) -> EventBuffer:
         return self._events
 
-    def submit(self, *, kind: str, correlation_id: str, request: dict | None = None) -> JobV1:
+    def submit(
+        self, *, kind: str, correlation_id: str, request: dict | None = None, export_window: bool = False
+    ) -> JobV1:
         """Create a new job, enqueue it, and return its JobV1.
 
         Raises :class:`QueueFull` if one job is already running and four
@@ -1658,6 +1664,7 @@ class JobManager:
                 correlation_id=correlation_id,
                 created_at=created_at,
                 request=dict(request or {}),
+                export_window=export_window and kind == JOB_KIND_RESEARCH_BACKTEST,
             )
             internal.job = JobV1(
                 id=job_id,
@@ -1724,6 +1731,23 @@ class JobManager:
             jobs = [internal.snapshot() for internal in self._jobs.values()]
         jobs.reverse()
         return jobs
+
+    def download_for(self, job_id: str, profile: str | None) -> dict | None:
+        """Project only export fields. Keep the scored result and its canonical digest immutable."""
+        from krellbot.application.research_window import exact_window
+
+        with self._lock:
+            item = self._jobs.get(job_id)
+            if not item or item.job.state != JOB_STATE_SUCCEEDED or not item.result:
+                return None
+            receipt = item.result.get("legacy_receipt")
+            if not isinstance(receipt, dict):
+                return None
+            if profile == "window-v1" or (profile is None and item.export_window):
+                if not item.run or item.run.get("receipt_canonical_sha256") != receipt_canonical_sha256(receipt):
+                    raise ValueError
+                return exact_window(receipt, item.result.get("trace"), item.coverage)
+            return copy.deepcopy(receipt)
 
     def result_for(self, job_id: str) -> dict | None:
         """Return the stored result for ``job_id`` or ``None``.
