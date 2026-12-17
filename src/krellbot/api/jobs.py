@@ -3297,7 +3297,18 @@ class JobManager:
 
         trials = plan_trials(pack, request_payload)
         ledger = new_ledger_document(job_id)
-        results = new_results_document(job_id, pack, request_payload, trials)
+        optimizer = request_payload.get("optimizer")
+        results = new_results_document(job_id, pack, request_payload, [] if optimizer else trials)
+        execute = run_sweep
+        if optimizer:
+            from krellbot.application.bayesian_sweep import search
+
+            execute = search
+            results["optimizer"] = {
+                **optimizer,
+                "candidates": len(trials) // len(results["cost_scenarios"]),
+                "proposals": [],
+            }
         saved = {"last": self._persist_sweep(job_id, ledger, results) if control is not None else True}
         # What the run in flight had resolved at its last phase boundary.
         reached: dict = {}
@@ -3336,7 +3347,7 @@ class JobManager:
                 control.report(done, total, SWEEP_PROGRESS_UNIT)
 
         started = _sweep_clock()
-        sweep = run_sweep(
+        sweep = execute(
             trials,
             ledger=ledger,
             results=results,
@@ -3361,7 +3372,13 @@ class JobManager:
             return {"ok": False, "code": JOB_STATE_CANCELLED, "message": CANCELLED_BEFORE_DONE_MESSAGE, **stopped}
 
         best = select(results)
-        if best is None:
+        if optimizer:
+            results["holdout"] = holdout_entry(
+                HOLDOUT_NOT_SCORED,
+                code="optimizer_development_only",
+                message="Bayesian search uses development data only. No holdout was scored or revealed.",
+            )
+        elif best is None:
             results["holdout"] = holdout_entry(
                 HOLDOUT_NOT_SCORED, code=CODE_NO_BEST_TRIAL, message=not_scored_message(CODE_NO_BEST_TRIAL)
             )
