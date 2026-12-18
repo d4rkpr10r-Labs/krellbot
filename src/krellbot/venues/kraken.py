@@ -871,11 +871,11 @@ class KrakenVenue:
         hold: no order listed (the lists are not a complete record, so a miss
         proves nothing), an unreadable executed volume, a refusal of
         ``_lookup`` (lists read only in part, an order listed twice whose two
-        copies disagree, or orders without a client ID none of which is proven
-        the coid's), and an order it selects without a fill: an open
-        conditional close in place of its parent, or a parent listed beside a
-        row it cannot read. Each shows the coid was sent, not what executed of
-        it. Never sends an order.
+        copies disagree or cannot be compared, or orders without a client ID
+        none of which is proven the coid's), and an order it selects without a
+        fill: an open conditional close in place of its parent, or a parent
+        listed beside a row it cannot read. Each shows the coid was sent, not
+        what executed of it. Never sends an order.
         """
         del pair  # the coid's own cl_ord_id / userref identify the order
         try:
@@ -1003,7 +1003,9 @@ class KrakenVenue:
         is read by ``_match_userref``.
 
         * The order whose ``cl_ord_id`` is the coid always wins, wherever it
-          is listed and whatever is listed before it: the reads stop at it.
+          is listed and whatever other order is listed before it: the reads
+          stop at it. Listed closed after a copy of the same order on the
+          book, it is read from both copies, as any order is (``_merged``).
         * Otherwise, once every page is read, the orders on the userref
           without a client ID decide (``_UserrefScan.pick``), each read from
           all its copies: an order listed on the book and again among the
@@ -1014,18 +1016,19 @@ class KrakenVenue:
           nothing names, beside other such orders, when no other is so named;
           and such a close alone stands in for its parent, without its fill.
         * Two or more such orders, none of them proven the coid's, refuse with
-          ``_Unproven``, and so does an order whose two copies disagree: the
-          send sends nothing and the settlement is unknown, so the intent
-          stays unresolved and holds entries.
+          ``_Unproven``, and so does an order whose two copies disagree or
+          cannot be compared: the send sends nothing and the settlement is
+          unknown, so the intent stays unresolved and holds entries.
         * Lists read only in part refuse too, unless the coid's own ID is
           listed: a reply without its list, a contradictory or non-integer
           ``count``, pages that overlap or run past the bound, or a row whose
           trigger price is not a finite number. A row it cannot otherwise
-          read (not an object, no readable ``vol``, or a ``userref`` that is
-          not a whole number) may be the coid's own order or another without
-          a client ID: beside one, the order selected still stops a resend but
-          supplies no fill, and with no order on the userref without a client
-          ID listed, this refuses.
+          read (not an object, no readable ``vol``, a ``userref`` that is not
+          a whole number within 32 bits, or a client ID or ``refid`` that is
+          not text) may be the coid's own order or another without a client
+          ID: beside one, the order selected still stops a resend but supplies
+          no fill, and with no order on the userref without a client ID
+          listed, this refuses.
         """
         userref = coid_userref(coid)
         scan = _UserrefScan(userref)
@@ -1505,10 +1508,12 @@ def _executed_volume(raw: dict) -> Decimal | None:
 # ``_lookup``'s refusals. The first is the one every reply read only in part
 # has always raised; the second refuses orders it can read, none of which is
 # proven the coid's; the third, an order listed on the book and again among
-# the closed orders whose two copies disagree.
+# the closed orders whose two copies disagree; the fourth, such an order one
+# of whose copies it cannot read, so the two cannot be compared (``_merged``).
 _UNREAD = "kraken listed an open order it cannot read"
 _UNTOLD = "kraken cannot tell which listed order is the coid's"
 _TORN = "kraken listed one order twice, and the two copies disagree"
+_UNREAD_COPY = "kraken listed one order twice, and cannot read one copy"
 
 
 class _Unproven(RuntimeError):
@@ -1573,8 +1578,10 @@ class _UserrefScan:
         read: a reply without its list or a row whose trigger price is not a
         finite number, whatever the others list, and no family at all beside
         rows ``_match_userref`` cannot read or orders with another client ID.
-        With the message that one order's two copies disagree: any order whose
-        copies do, wherever it is listed and whatever else is. With the
+        With the message that one order's two copies disagree, or that one
+        copy cannot be read (``_merged``): any order whose copies disagree, or
+        one of which shows an executed volume it cannot read, on whatever
+        userref, wherever it is listed and whatever else is. With the
         message that the coid's order cannot be told: several families, none
         or more than one of them so named; the one so named, its parent not
         listed; a lone family whose parent is not listed and none of whose
@@ -1589,9 +1596,7 @@ class _UserrefScan:
             if any(listed is None for listed in copies):
                 unread = True  # what this order shows cannot be read: it may be the coid's own
                 continue
-            order = _merged([listed for listed in copies if listed is not None])
-            if order is None:
-                raise _Unproven(_TORN)
+            order = _merged(copies)  # on whatever userref it shows: Kraken listed it under the coid's
             if _userref_of(order.row) == self.userref:
                 orders[txid] = order
         conflicting = {txid for txid, order in orders.items() if _client_of(order.row)}  # a userref collision
@@ -1631,63 +1636,93 @@ class _UserrefScan:
         raise _Unproven(_UNTOLD)
 
 
-def _merged(copies: list[_Listed]) -> _Listed | None:
-    """The order ``copies`` list, by its latest copy, or None when a copy disagrees with the copy before it.
+def _merged(copies: list[_Listed | None]) -> _Listed:
+    """The order ``copies`` list, in the order read, by its latest copy; ``_Unproven`` unless every copy agrees.
 
     Get Open Orders is read before Get Closed Orders, so an order that
     closes between the two reads is listed on the book and again closed,
     under one txid: the closed copy is the later. Two copies agree when they
     show the same client ID, ``refid`` and ``userref``, and the later shows
-    no less executed than the earlier, both readable. Copies that disagree
-    leave the order reading two ways: neither may supply a fill, stand in for
-    the order or name a family.
+    no less executed than the earlier. Copies that disagree leave the order
+    reading two ways, and refuse with the message that they disagree. A copy
+    ``_match_userref`` cannot read (None), or one whose executed volume
+    cannot be read, leaves the two beyond comparing, and refuses with the
+    message that a copy cannot be read. Either way, no copy may supply a
+    fill, stand in for the order or name a family.
     """
-    for earlier, later in pairwise(copies):
+    readable = [listed for listed in copies if listed is not None]
+    if len(readable) < len(copies):
+        raise _Unproven(_UNREAD_COPY)
+    for earlier, later in pairwise(readable):
         if _identity(earlier.row) != _identity(later.row):
-            return None
+            raise _Unproven(_TORN)
         before, after = _executed_qty(earlier.row), _executed_qty(later.row)
-        if before is None or after is None or after < before:
-            return None
-    return copies[-1]
+        if before is None or after is None:
+            raise _Unproven(_UNREAD_COPY)
+        if after < before:
+            raise _Unproven(_TORN)
+    return readable[-1]
 
 
-def _identity(raw: dict) -> tuple[str, str, int | None]:
-    """What every copy of one order shows alike: its client ID, ``refid`` and ``userref``."""
+def _identity(raw: dict) -> tuple[str | None, str | None, int | None]:
+    """What every copy of one order shows alike: its client ID, ``refid`` and ``userref``; None where unreadable."""
     return _client_of(raw), _refid_of(raw), _userref_of(raw)
 
 
-def _client_of(raw: dict) -> str:
-    """The order's client ID (``cl_ord_id``), or "" when it has none."""
-    return str(raw.get("cl_ord_id") or "")
+def _client_of(raw: dict) -> str | None:
+    """The order's client ID (``cl_ord_id``): "" when it has none, and None when it is not text (``_id_of``)."""
+    return _id_of(raw, "cl_ord_id")
 
 
-def _refid_of(raw: dict) -> str:
-    """The order that created this one (``refid``), as a conditional close names its entry, or ""."""
-    return str(raw.get("refid") or "")
+def _refid_of(raw: dict) -> str | None:
+    """The order that created this one (``refid``), as a conditional close names its entry; see ``_id_of``."""
+    return _id_of(raw, "refid")
+
+
+def _id_of(raw: dict, key: str) -> str | None:
+    """``raw[key]``, an order's ID that Kraken lists as text: "" when missing or null, and None when not text.
+
+    Empty text, too, reads as no ID. Anything else that is not text (a
+    boolean, a number, a list or an object) is no ID Kraken sends: read as
+    missing, as Python reads false, 0, 0.0, [] and {}, it would make someone's
+    order one without a client ID, or a conditional close one that names no
+    order, and its fill the coid's; read as the text Python makes of it, it
+    would make up an ID.
+    """
+    value = raw.get(key)
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else None
+
+
+# Kraken's ``userref`` is a signed 32-bit integer.
+_USERREFS = range(-(2**31), 2**31)
 
 
 def _userref_of(raw: dict) -> int | None:
-    """The order's ``userref``: 0 when it shows none, and None when the one it shows is not a whole number.
+    """The order's ``userref``: 0 when it shows none, and None when the one it shows is no 32-bit whole number.
 
-    Kraken shows the userref an order was sent with as an integer, and text of
-    its decimal digits reads as the same number. Anything else (other text, a
-    float even when whole, a boolean, an object or a list) is no whole number:
+    Kraken shows the userref an order was sent with as a signed 32-bit
+    integer, and text of its decimal digits reads as the same number.
+    Anything else (other text, a float even when whole, a boolean, an object
+    or a list, or a whole number outside 32 bits) is no userref Kraken sends:
     read as one, ``int`` would truncate a fraction to some userref and drop
-    the rest to 0, and the order would pass as on a userref it never showed.
+    the rest to 0, and a number past 32 bits would pass as another order's,
+    so the order would pass as on a userref it never showed. Text is read
+    only up to the ten digits such a number has, so the answer never turns on
+    how many digits ``int`` reads from text on the interpreter at hand.
     """
     value = raw.get("userref")
     if value is None:
         return 0
-    if type(value) is int:
-        return value
     if isinstance(value, str):
         digits = value.removeprefix("-")
-        if digits.isascii() and digits.isdigit():
-            try:
-                return int(value)
-            except ValueError:  # more digits than ``int`` reads
-                return None
-    return None
+        if not (digits.isascii() and digits.isdigit() and len(digits) <= 10):
+            return None
+        value = int(value)
+    elif type(value) is not int:
+        return None
+    return value if value in _USERREFS else None
 
 
 def _resting_unexecuted(listed: _Listed) -> bool:
@@ -1699,21 +1734,26 @@ def _match_userref(payload: Any, bucket: str, coid: str, scan: _UserrefScan) -> 
     """The order ``payload``, the ``bucket`` list of a reply by the coid's ``userref``, lists under ``coid``'s ID.
 
     The row whose ``cl_ord_id`` is ``coid`` is returned at once, wherever it
-    comes in the reply and whatever comes before it, and ``_lookup`` reads no
-    further. Every other row is noted in ``scan``, by txid, for
-    ``_UserrefScan.pick``, which reads each order from all its copies once
-    every page is read: an order listed on the book and again among the
-    closed orders is noted twice. Otherwise None.
+    comes in the reply and whatever other order comes before it, and
+    ``_lookup`` reads no further. It is read with any copy of the same order
+    noted before it (``_merged``): one that shows another client ID, or none,
+    or that it cannot read, refuses with ``_Unproven``. Every other row is
+    noted in ``scan``, by txid, for ``_UserrefScan.pick``, which reads each
+    order from all its copies once every page is read: an order listed on the
+    book and again among the closed orders is noted twice. Otherwise None.
 
     A row it cannot read is noted as such, whatever else it shows, even the
     coid's own ID: one ``_open_order`` cannot read (not an object, or no
-    readable ``vol``), and one whose ``userref`` is not a whole number
-    (``_userref_of``), which shows neither that the order is on the coid's
-    userref nor that it is not. So is a row whose trigger price is not a
-    finite number: passed over, it could be the coid's own order, so only the
-    coid's own ID, listed on a row it reads, outweighs it. A reply without
-    the ``bucket`` object is noted as missing. Past any of these, the reply
-    is read on for the coid's own ID.
+    readable ``vol``), one whose ``userref`` is not a whole number within 32
+    bits (``_userref_of``), which shows neither that the order is on the
+    coid's userref nor that it is not, and one whose client ID or ``refid``
+    is not text (``_id_of``), which shows neither which order it is nor that
+    it is no other's. So is a row whose trigger price is not a finite number,
+    and the scan is noted as unpriced: passed over, it could be the coid's own
+    order, so only the coid's own ID, listed on a row it reads and not on a
+    later copy of the same order, outweighs it. A reply without the
+    ``bucket`` object is noted as missing. Past any of these, the reply is
+    read on for the coid's own ID.
     """
     book = _result(payload).get(bucket)
     if not isinstance(book, dict):
@@ -1722,13 +1762,14 @@ def _match_userref(payload: Any, bucket: str, coid: str, scan: _UserrefScan) -> 
     for txid, raw in book.items():
         order_id = str(txid)
         try:
-            readable = _open_order(order_id, raw) is not None and _userref_of(raw) is not None
+            readable = _open_order(order_id, raw) is not None and None not in _identity(raw)
         except RuntimeError:  # its trigger price is not a finite number
             scan.unpriced = True
+            scan.copies.setdefault(order_id, []).append(None)  # a copy of its order that cannot be read
             continue
         listed = _Listed(bucket, order_id, raw) if readable else None
         if listed is not None and _client_of(raw) == coid:
-            return listed
+            return _merged([*scan.copies.get(order_id, []), listed])
         scan.copies.setdefault(order_id, []).append(listed)
     return None
 
