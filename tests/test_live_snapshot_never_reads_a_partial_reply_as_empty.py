@@ -31,9 +31,10 @@ as missing, nor base the account holds as none.
   ``client_order_id``, a ``BASE-QUOTE`` ``product_id``, a buy or sell side
   or a readable ``filled_size`` no larger than its size, or that names a
   stop without a positive finite ``stop_price`` the adapter reads. The
-  snapshot counts each such row as unread (``Truth.unread_orders``) and
-  leaves it out of its open orders. A fill whose ``trade_time`` is in RFC
-  3339 is still read.
+  snapshot lists each such row as unread (``Truth.unread``), as who it may
+  be: its ``client_order_id`` and ``BASE-QUOTE`` ``product_id``, each left
+  out where the row gives none it can read. It leaves the row out of its
+  open orders. A fill whose ``trade_time`` is in RFC 3339 is still read.
 
 A tick whose first read is refused stops before anything is sent, journaled
 or saved, and releases its lock; a close answers ``venue_unavailable`` before
@@ -44,16 +45,20 @@ page, for List Orders). The read of the arm's own stops refuses a repeated
 
 While a Coinbase snapshot counts a row it cannot read, a live tick holds the
 arm's entries, stop repair and stop raise, and journals why
-(``open_orders_unread``) only on a bar it would have sent one; the base such
-a row may hold counts as an order the snapshot does not list does
-(``held_by_own_stops``). An exit and a close still sell exactly what the arm
-owns. The read of the arm's own stops that their cancel starts with refuses
-a row that may be the arm's (its ``client_order_id`` is the arm's, or it
-gives none the adapter can read, on the arm's product or one it cannot
-read), whether that read lists the row or only the snapshot did, and a row
-of the arm's whose status, size or configuration it cannot read; it reads
-past someone else's row whatever else that row shows. The raise's read of
-the arm's stops refuses any resting row on the product it cannot read.
+(``open_orders_unread``) only on a bar it would have sent one, and adopts no
+pending pack version; the base such a row may hold counts as an order the
+snapshot does not list does (``held_by_own_stops``), and all of what is left
+of the hold counts for the arm's stops while the row may be one of them.
+That goes by the rows the snapshot the tick read could not read, never by a
+later snapshot's, such as the one another arm's exit reads after its cancel.
+An exit and a close still sell exactly what the arm owns. The read of the
+arm's own stops that their cancel starts with refuses a row that may be the
+arm's (its ``client_order_id`` is the arm's, or it gives none the adapter
+can read, on the arm's product or one it cannot read), whether that read
+lists the row or only the snapshot did, and a row of the arm's whose
+status, size or configuration it cannot read; it reads past someone else's
+row whatever else that row shows. The raise's read of the arm's stops
+refuses any resting row on the product it cannot read.
 
 A stop of the arm's that Coinbase lists queued counts as one listed OPEN:
 what Coinbase holds for it is the arm's (``held_by_own_stops``), so an entry
@@ -91,17 +96,18 @@ from fakes.fake_coinbase import FakeCoinbaseTransport, order_record
 from fakes.fake_coinbase import RecordedCall as CoinbaseCall
 from fakes.fake_kraken import FakeKrakenTransport, order_info
 from fakes.fake_kraken import RecordedCall as KrakenCall
-from fakes.live_grant import write_grant
+from fakes.live_grant import DEFAULT_EXPIRES_AT, write_grant
 
 from krellbot import journal as kb_journal
 from krellbot import run
+from krellbot.application import live_gate
 from krellbot.config import ArmedPack, Config, load_config, save_config
 from krellbot.execution.obligations import read_obligations
 from krellbot.pack.model import Candle
 from krellbot.run.lock import TickLock
 from krellbot.run.reconcile import OwnershipIdentity, project_ownership
 from krellbot.storage.database import OperationalStore
-from krellbot.venues.base import Balance, Fill, OpenOrder, Truth
+from krellbot.venues.base import Balance, Fill, OpenOrder, Truth, UnreadOrder
 from krellbot.venues.coinbase import BASE_URL as COINBASE_URL
 from krellbot.venues.coinbase import CoinbaseVenue
 from krellbot.venues.kraken import KrakenVenue, coid_userref
@@ -827,17 +833,31 @@ def _unreadable_row(
     """``row``, which the snapshot cannot read, on a List Orders page beside the healthy stops ``beside`` names.
 
     ``whose`` is ``ARMS`` when the row may be the arm's: its ``client_order_id``
-    is the arm's, or it gives none the adapter can read, on the arm's product
-    or one the adapter cannot read. It is ``OTHERS`` when its
-    ``client_order_id`` is someone else's. A queued ``row`` goes on a
-    ``_FilteredPage``: it is listed only because the snapshot asks for its
-    status.
+    is the arm's, or it gives none the adapter can read (none, or a blank
+    one), on the arm's product or one the adapter cannot read. It is
+    ``OTHERS`` when its ``client_order_id`` is someone else's, or it is on
+    another product. A queued ``row`` goes on a ``_FilteredPage``: it is
+    listed only because the snapshot asks for its status.
     """
     healthy = {"arm": _arm_stop(), "hand": _hand_stop()}
     rows = [healthy[kept] for kept in beside]
     page = _orders_page([row, *rows] if first else [*rows, row])
     queued = row.get("status") in C_QUEUED_STATUSES
     return pytest.param(_FilteredPage(page) if queued else page, beside, whose, id=name)
+
+
+def _who_it_may_be(row: dict) -> UnreadOrder:
+    """Who the snapshot reads ``row``, which it cannot read, as: its ``client_order_id`` and ``product_id``.
+
+    Each is left out where the row does not give one the adapter can read: a
+    ``client_order_id`` that is not a string or is blank, and a ``product_id``
+    that is not ``BASE-QUOTE``.
+    """
+    client, product = row.get("client_order_id"), row.get("product_id")
+    return UnreadOrder(
+        coid=client if isinstance(client, str) and client.strip() else None,
+        pair=product if isinstance(product, str) and re.fullmatch(r"[^-]+-[^-]+", product) else None,
+    )
 
 
 def _coinbase_rows_it_cannot_read() -> list:
@@ -873,6 +893,24 @@ def _coinbase_rows_it_cannot_read() -> list:
                 ("missing_base_partial_fill", _without_base(_arm_stop()), ARMS),
                 ("zero_base", _arm_stop("0"), ARMS),
                 ("negative_base", _arm_stop("-1"), ARMS),
+                (
+                    "two_configurations",
+                    {
+                        **_arm_stop(),
+                        "order_configuration": {
+                            **_arm_stop()["order_configuration"],
+                            "market_market_ioc": {"base_size": "5"},
+                        },
+                    },
+                    ARMS,
+                ),
+                ("blank_client", {**_arm_stop("lots"), "client_order_id": "   "}, ARMS),
+                ("empty_client", {**_arm_stop("lots"), "client_order_id": ""}, ARMS),
+                (
+                    "missing_client_on_another_product",
+                    {**_without(_arm_stop("lots"), "client_order_id"), "product_id": "ETH-USD"},
+                    OTHERS,
+                ),
                 (
                     "mixed_configuration",
                     {
@@ -1149,7 +1187,10 @@ def test_a_coinbase_snapshot_counts_a_row_it_cannot_read_as_unread_and_reads_the
     truth = account.adapter().snapshot()
 
     healthy = dict(zip(("arm", "hand"), _healthy("coinbase").open_orders, strict=True))
-    expected = replace(_healthy("coinbase"), open_orders=[healthy[kept] for kept in beside], unread_orders=1)
+    [row] = [row for row in page["orders"] if row not in (_arm_stop(), _hand_stop())]
+    expected = replace(
+        _healthy("coinbase"), open_orders=[healthy[kept] for kept in beside], unread=(_who_it_may_be(row),)
+    )
     assert _as_read("coinbase", truth) == _as_read("coinbase", expected)
     assert account.requests() == [*C_READS, C_LOOKUP]
 
@@ -1246,7 +1287,7 @@ def test_coinbase_snapshot_counts_an_open_buy_it_cannot_size_that_names_no_stop_
 
     It is not left out unseen on the ground that no reader of the snapshot's
     open orders counts a buy without a stop price: it is counted
-    (``unread_orders``), so a live tick holds its entries while it rests, and
+    (``unread``), so a live tick holds its entries while it rests, and
     it is never sized. The rest of the account reads as the healthy one does.
     """
     account = _CoinbaseAccount()
@@ -1254,7 +1295,8 @@ def test_coinbase_snapshot_counts_an_open_buy_it_cannot_size_that_names_no_stop_
 
     truth = account.adapter().snapshot()
 
-    assert _as_read("coinbase", truth) == _as_read("coinbase", replace(_healthy("coinbase"), unread_orders=1))
+    expected = replace(_healthy("coinbase"), unread=(_who_it_may_be(row),))
+    assert _as_read("coinbase", truth) == _as_read("coinbase", expected)
     assert account.requests() == [*C_READS, C_LOOKUP]
 
 
@@ -1385,14 +1427,15 @@ class _CoinbaseBook(FakeCoinbaseTransport):
     meaning; nothing here checks it against the live API. List Orders applies
     the ``product_ids``, ``order_status`` and ``order_ids`` filters, as
     Coinbase documents them, so a read for ``order_status=OPEN`` alone lists
-    no queued order. List Fills lists ``fill_rows``. Create Order rests a
-    stop-limit sell as OPEN; a market order executes in full at ``C_PRICE``,
-    moves both balances and adds a fill. Cancel Orders answers one
-    ``results`` entry per order, as the shared fake does: a listed order that
-    is not final has its cancel submitted and becomes CANCELLED, or, with
-    ``cancel_stays_queued``, CANCEL_QUEUED, as a cancel Coinbase has not
-    applied yet. Edit Order moves a resting stop's trigger. Any other request
-    fails the test. Every call is recorded.
+    no queued order. List Fills lists ``fill_rows``. Create Order goes by the
+    product it names: it rests a stop-limit sell as OPEN, and a market order
+    executes in full at ``C_PRICE``, moves the product's base and USD and
+    adds a fill. Cancel Orders answers one ``results`` entry per order, as
+    the shared fake does: a listed order that is not final has its cancel
+    submitted and becomes CANCELLED, or, with ``cancel_stays_queued``,
+    CANCEL_QUEUED, as a cancel Coinbase has not applied yet. Edit Order moves
+    a resting stop's trigger. Any other request fails the test. Every call is
+    recorded.
 
     A row whose ``status`` is not one List Orders documents (left out, null or
     unknown) is listed by every read, whatever statuses it asks for, as a
@@ -1487,10 +1530,11 @@ class _CoinbaseBook(FakeCoinbaseTransport):
         return {"success": True, "failure_reason": "UNKNOWN_CANCEL_FAILURE_REASON", "order_id": order_id}
 
     def _create(self, body: dict) -> dict:
-        coid, side = body["client_order_id"], body["side"]
+        coid, side, product = body["client_order_id"], body["side"], body["product_id"]
+        base = product.partition("-")[0]
         [(kind, box)] = body["order_configuration"].items()
         size = Decimal(box["base_size"])
-        accepted = {"order_id": f"order-{coid}", "product_id": C_PAIR, "side": side, "client_order_id": coid}
+        accepted = {"order_id": f"order-{coid}", "product_id": product, "side": side, "client_order_id": coid}
         if kind == "stop_limit_stop_limit_gtc":
             self.rows.append(
                 order_record(
@@ -1498,13 +1542,13 @@ class _CoinbaseBook(FakeCoinbaseTransport):
                     status="OPEN",
                     filled_size="0",
                     base_size=box["base_size"],
-                    product_id=C_PAIR,
+                    product_id=product,
                     side="SELL",
                     stop_price=box["stop_price"],
                 )
             )
             return {"success": True, "success_response": accepted}
-        short = size > self.available(C_BASE) if side == "SELL" else size * C_PRICE > self.available("USD")
+        short = size > self.available(base) if side == "SELL" else size * C_PRICE > self.available("USD")
         if short:
             return _documented("coinbase", "insufficient_funds")
         row = order_record(
@@ -1512,12 +1556,12 @@ class _CoinbaseBook(FakeCoinbaseTransport):
             status="FILLED",
             filled_size=str(size),
             base_size=str(size),
-            product_id=C_PAIR,
+            product_id=product,
             side=side,
         )
         self.rows.append(row)
         sign = Decimal(1) if side == "BUY" else Decimal(-1)
-        self.totals[C_BASE] += sign * size
+        self.totals[base] = self.totals.get(base, Decimal(0)) + sign * size
         self.totals["USD"] -= sign * size * C_PRICE
         self.fill_rows.append(
             {
@@ -1529,7 +1573,7 @@ class _CoinbaseBook(FakeCoinbaseTransport):
                 "price": str(C_PRICE),
                 "size": str(size),
                 "commission": "0.01",
-                "product_id": C_PAIR,
+                "product_id": product,
                 "side": side,
             }
         )
@@ -2003,12 +2047,12 @@ def _unprotected_book() -> _CoinbaseBook:
     return _CoinbaseBook([entry])
 
 
-def _detail_at(home: Path, bar_ts: int) -> dict:
-    """The detail of the tick record the arm journaled for ``bar_ts``."""
+def _detail_at(home: Path, bar_ts: int, *, pack: str = PACK) -> dict:
+    """The detail of the tick record the arm of ``pack`` journaled for ``bar_ts``."""
     [record] = [
         record
         for record in _records(home)
-        if (record.get("kind"), record.get("pack"), record.get("bar_ts")) == ("tick", PACK, bar_ts)
+        if (record.get("kind"), record.get("pack"), record.get("bar_ts")) == ("tick", pack, bar_ts)
         and "resolved_coid" not in record["detail"]
     ]
     return record["detail"]
@@ -2153,6 +2197,35 @@ def test_a_tick_keeps_what_the_arm_owns_and_its_pending_version_while_its_own_st
     assert book.sent() == []
 
 
+@pytest.mark.parametrize("their_sell", ["listed_so_it_cannot_be_read", "read_in_full"])
+def test_a_flat_arm_takes_its_pending_version_only_on_a_tick_whose_snapshot_read_every_order(live_home, their_sell):
+    """The arm owns nothing; a version of its pack waits for it to be flat, beside someone else's sell.
+
+    A tick reads what each arm owns from its snapshot, and an order that
+    snapshot could not read may hold what an arm owns. So the pending
+    version is taken on a tick whose snapshot read every order, and waits on
+    a tick whose snapshot could not read one, whoever's it may be.
+    """
+    book = _CoinbaseBook([])
+    book.totals[C_BASE] = THEIRS
+    if their_sell == "read_in_full":
+        book.rows.append(_their_sell())
+    else:
+        _rest_unreadable(book, _their_sell(), "missing_size")
+    _arm_live(live_home, book, bought=False)
+    config = load_config(live_home)
+    config.armed[0].pending_version = "2.0.0"
+    save_config(live_home, config)
+
+    _book_tick(live_home, book, HOLD)
+
+    [armed] = load_config(live_home).armed
+    waits = their_sell == "listed_so_it_cannot_be_read"
+    assert armed.owned_qty == 0
+    assert (armed.pack_version, armed.pending_version) == ((VERSION, "2.0.0") if waits else ("2.0.0", None))
+    assert book.sent() == []
+
+
 @UNREADABLE_SHAPES
 def test_someone_elses_sell_coinbase_cannot_read_holds_the_repair_of_the_arms_stop(live_home, shape):
     """The arm owns QTY with no stop resting, which a tick would repair: it holds instead, and says why.
@@ -2251,14 +2324,15 @@ def test_the_base_held_while_the_arms_own_stop_cannot_be_read_counts_for_the_arm
 
 
 def test_the_base_held_counts_for_the_arms_stops_beyond_what_they_have_left_only_by_a_snapshot_with_an_order_unread():
-    """The count goes by the snapshot it is given: one that counts no order unread gets no more than the stops left.
+    """The count goes by the truth it is given: one that lists no row unread gets no more than the stops left.
 
-    The adapter's latest snapshot could not read the arm's stop, so the
-    arm's stops count for the whole hold of the snapshot that counted it.
-    Given the same snapshot as if it had read every order, they count for
-    what the stops it lists have left: none. A live tick holds entries,
-    stop repair and raise by what the snapshot it reads counts unread, so
-    the arm never owns more by this than that snapshot lets it act on.
+    The snapshot could not read the arm's stop, so the arm's stops count for
+    its whole hold. Given the same truth without that row, as if it had read
+    every order, they count for what the stops it lists have left: none,
+    though the adapter's latest snapshot could not read the arm's stop. A
+    live tick holds entries, stop repair and raise by what the snapshot it
+    reads lists unread, so the arm never owns more by this than that
+    snapshot lets it act on.
     """
     book = _book("OPEN")
     _rest_unreadable(book, book.rows.pop(), "missing_size")
@@ -2266,7 +2340,84 @@ def test_the_base_held_counts_for_the_arms_stops_beyond_what_they_have_left_only
     truth = adapter.snapshot()
 
     assert adapter.held_by_own_stops(truth, C_PAIR, base=C_BASE, own={C_ENTRY}) == QTY
-    assert adapter.held_by_own_stops(replace(truth, unread_orders=0), C_PAIR, base=C_BASE, own={C_ENTRY}) == 0
+    assert adapter.held_by_own_stops(replace(truth, unread=()), C_PAIR, base=C_BASE, own={C_ENTRY}) == 0
+
+
+def _listed_unreadable(book: _CoinbaseBook, client_order_id: str) -> None:
+    """List the sell ``client_order_id`` names without its size from now on; Coinbase holds what it has left."""
+    [index] = [i for i, row in enumerate(book.rows) if row["client_order_id"] == client_order_id]
+    _rest_unreadable(book, book.rows.pop(index), "missing_size")
+
+
+def test_the_arms_stop_a_truth_could_not_read_counts_for_its_hold_though_a_later_snapshot_reads_it_in_full():
+    """``held_by_own_stops`` goes by the rows the truth it is given could not read, never by a later snapshot's.
+
+    A tick decides every arm from the snapshot it read, while the exit of
+    another arm reads a snapshot of its own after its cancel. The arm's stop
+    that the tick's snapshot could not read still counts for what is left of
+    that snapshot's hold, though a later snapshot reads it in full: QTY, not 0.
+    """
+    book = _book("OPEN")
+    stop = copy.deepcopy(book.rows[-1])
+    _listed_unreadable(book, f"{C_ENTRY}_stop")
+    adapter = book.adapter()
+    truth = adapter.snapshot()
+    book.rows[-1] = stop  # listed in full from now on
+    book.unread_holds.clear()
+    later = adapter.snapshot()
+
+    assert (truth.unread_orders, later.unread_orders) == (1, 0)
+    assert adapter.held_by_own_stops(truth, C_PAIR, base=C_BASE, own={C_ENTRY}) == QTY
+
+
+def test_a_row_only_a_later_snapshot_could_not_read_counts_nothing_more_for_the_arms_stops():
+    """Nor does a later snapshot's row count the hold for the arm's stops in a truth that read them in full.
+
+    The truth reads the arm's stop in full and could not read someone else's
+    sell, so the arm's stops count for what they have left: QTY. A later
+    snapshot that cannot read the arm's stop leaves that as it is: the whole
+    hold, THEIRS with it, never counts for them.
+    """
+    book = _book("OPEN")
+    book.totals[C_BASE] += THEIRS
+    _rest_unreadable(book, _their_sell(), "missing_size")
+    adapter = book.adapter()
+    truth = adapter.snapshot()
+    _listed_unreadable(book, f"{C_ENTRY}_stop")
+    later = adapter.snapshot()
+
+    assert (truth.unread_orders, later.unread_orders) == (1, 2)
+    assert adapter.held_by_own_stops(truth, C_PAIR, base=C_BASE, own={C_ENTRY}) == QTY
+
+
+@pytest.mark.usefixtures("live_capable_release")
+def test_the_cancel_refuses_by_the_rows_its_callers_snapshot_could_not_read_though_a_later_one_reads_them():
+    """``cancel_stops`` is given the rows the snapshot its caller read could not read (``unread``).
+
+    While one of them may be the arm's, it refuses before it reads or sends
+    anything, though the adapter's latest snapshot read that row in full.
+    Rows that are someone else's, by their ``client_order_id`` or their
+    product, do not stop it: it cancels the arm's stop.
+    """
+    book = _book("OPEN")
+    stop = copy.deepcopy(book.rows[-1])
+    _listed_unreadable(book, f"{C_ENTRY}_stop")
+    adapter = book.adapter()
+    truth = adapter.snapshot()
+    book.rows[-1] = stop  # listed in full from now on
+    book.unread_holds.clear()
+    adapter.snapshot()
+    read = len(book.calls)
+
+    with pytest.raises(RuntimeError, match="coinbase listed a resting order it cannot read"):
+        adapter.cancel_stops(C_PAIR, own={C_ENTRY}, unread=truth.unread)
+    assert len(book.calls) == read, "refused before it reads"
+
+    theirs = (UnreadOrder(coid="their-own-order", pair=C_PAIR), UnreadOrder(coid=None, pair="ETH-USD"))
+    assert adapter.cancel_stops(C_PAIR, own={C_ENTRY}, unread=theirs) == {
+        f"order-{C_ENTRY}_stop": (C_ENTRY, Decimal(0))
+    }
+    assert book.sent() == [("cancel", [f"order-{C_ENTRY}_stop"])]
 
 
 @ROWS_THAT_MAY_BE_THE_ARMS
@@ -2357,6 +2508,30 @@ def test_the_arms_stop_read_refuses_a_row_of_the_arms_whose_status_it_cannot_rea
     )
 
 
+@pytest.mark.parametrize("client", ["left_out", None, "", "   "])
+@pytest.mark.parametrize("read", sorted(OWN_STOP_READS))
+@pytest.mark.usefixtures("live_capable_release")
+def test_the_arms_stop_read_refuses_a_row_it_cannot_read_that_gives_no_client_order_id_it_can_read(read, client):
+    """Without a ``client_order_id`` it can read, none or a blank one, a row it cannot read may be the arm's stop.
+
+    Every read refuses it and sends nothing, beside the arm's stop read in
+    full: only a ``client_order_id`` that is someone else's lets the read of
+    the arm's stops pass over a row it cannot read. No snapshot was read
+    first: the read refuses the row on its own.
+    """
+    row = {**_arm_stop("lots"), "order_id": "order-unnamed"}
+    row = _without(row, "client_order_id") if client == "left_out" else {**row, "client_order_id": client}
+    account = _CoinbaseAccount()
+    account.stop_pages = [_orders_page([_arm_stop(), row, _hand_stop()])]
+
+    with pytest.raises(RuntimeError, match="coinbase listed a resting order it cannot read"):
+        OWN_STOP_READS[read](account.adapter())
+
+    assert [request.split("?")[0] for request in account.requests()] == [f"GET {C_LIST_ORDERS}"], (
+        "one read, nothing sent"
+    )
+
+
 SOMEONE_ELSES_ROWS_IT_CANNOT_READ = pytest.mark.parametrize(
     "row",
     [
@@ -2394,6 +2569,196 @@ def test_the_cancel_reads_past_someone_elses_resting_row_on_the_arms_product_it_
     assert [order.coid for order in adapter.own_stops(C_PAIR, {C_ENTRY})] == [f"{C_ENTRY}_stop"]
     assert adapter.cancel_stops(C_PAIR, own={C_ENTRY}) == {f"order-{C_ENTRY}_stop": (C_ENTRY, Decimal(0))}
     assert book.sent() == [("cancel", [f"order-{C_ENTRY}_stop"])]
+
+
+# ---- Coinbase: two arms on one account, each read from the snapshot its tick read ---------
+
+E_PAIR, E_BASE = "ETH-USD", "ETH"
+E_PACK = "partial-snapshot-eth"
+E_QTY = Decimal(3)  # what the ETH arm bought at ENTRY_BAR; its stop rests for all of it
+E_ENTRY = run.coid_for(
+    pack_id=E_PACK, pack_version=VERSION, venue="coinbase", pair=E_PAIR, bar_ts=ENTRY_BAR, intent="entry"
+)
+E_HOLD = (*HOLD, "14")  # bar 4 neither enters nor exits
+
+
+class _TwoArmBook(_CoinbaseBook):
+    """``_book("OPEN")``, beside the ETH arm's entry of E_QTY and its stop for all of it on E_PAIR.
+
+    Coinbase holds E_QTY of ETH for that stop. With ``unread_until_cancel``,
+    List Orders lists it without its size until the BTC arm's stop is
+    cancelled, and in full from then on.
+    """
+
+    def __init__(self, *, unread_until_cancel: bool) -> None:
+        eth_entry = order_record(
+            client_order_id=E_ENTRY, status="FILLED", filled_size=str(E_QTY), base_size=str(E_QTY), product_id=E_PAIR
+        )
+        super().__init__([*_book("OPEN").rows, eth_entry])
+        self.totals[E_BASE] = E_QTY
+        self.eth_stop = order_record(
+            client_order_id=f"{E_ENTRY}_stop",
+            status="OPEN",
+            filled_size="0",
+            base_size=str(E_QTY),
+            product_id=E_PAIR,
+            side="SELL",
+            stop_price="5.00",
+        )
+        self.unread_until_cancel = unread_until_cancel
+        if unread_until_cancel:
+            _rest_unreadable(self, self.eth_stop, "missing_size")
+        else:
+            self.rows.append(copy.deepcopy(self.eth_stop))
+
+    def _cancel(self, order_id: str) -> dict:
+        answer = super()._cancel(order_id)
+        if self.unread_until_cancel and order_id == f"order-{C_ENTRY}_stop":
+            [index] = [i for i, row in enumerate(self.rows) if row["order_id"] == self.eth_stop["order_id"]]
+            self.rows[index] = copy.deepcopy(self.eth_stop)
+            del self.unread_holds[self.eth_stop["order_id"]]
+            self.unread_until_cancel = False
+        return answer
+
+
+def _arm_eth_beside(home: Path) -> None:
+    """Arm the ETH arm after the BTC arm ``_arm_live`` armed, under one grant for both pairs.
+
+    It bought E_QTY at ENTRY_BAR, and version 2.0.0 of its pack waits for it to be flat.
+    """
+    grant = {
+        "schema_version": "1",
+        "granted_by": "operator",
+        "expires_at": DEFAULT_EXPIRES_AT,
+        "grants": [{"venue": "coinbase", "pair": pair} for pair in (C_PAIR, E_PAIR)],
+    }
+    live_gate.auth_path(home).write_text(json.dumps(grant, sort_keys=True, separators=(",", ":")), encoding="utf-8")
+    pack = {
+        "schema_version": 1,
+        "id": E_PACK,
+        "version": VERSION,
+        "label": "Partial snapshot ETH",
+        "author": "krellbot tests",
+        "timeframe": "1h",
+        **CROSSING,
+        "markets": [{"venue": "coinbase", "pair": E_PAIR}],
+    }
+    pack_path = home / "packs" / f"{E_PACK}.json"
+    pack_path.write_text(json.dumps(pack), encoding="utf-8")
+    config = load_config(home)
+    config.armed.append(
+        ArmedPack(
+            pack_path=str(pack_path),
+            pack_sha256="0" * 64,
+            pack_id=E_PACK,
+            pack_version=VERSION,
+            venue="coinbase",
+            pair=E_PAIR,
+            cap=Decimal(100),
+            stop=Decimal(5),
+            mode="live",
+            starting_cash=Decimal(1000),
+            requires_license=False,
+            armed_at_ts=1,
+            pending_version="2.0.0",
+        )
+    )
+    save_config(home, config)
+    detail = {"pair": E_PAIR, "mode": "live", "reason": "entry", "entry_qty": str(E_QTY), "exit_qty": "0"}
+    kb_journal.append(
+        {
+            "ts": 2,
+            "kind": "tick",
+            "venue": "coinbase",
+            "pack": E_PACK,
+            "bar_ts": ENTRY_BAR,
+            "detail": {**detail, "stop_qty": "0", "entry_coid": E_ENTRY},
+        }
+    )
+
+
+def _tick_both(home: Path, book: _TwoArmBook, eth_closes: tuple[str, ...]) -> None:
+    """Tick both arms once: the BTC arm, armed first, over EXIT, so it exits on bar 4, and the ETH arm.
+
+    The reader answers EXIT for the BTC pair and ``eth_closes`` for any other.
+    """
+    assert (
+        run.tick(
+            venue="coinbase",
+            venue_obj=book.adapter(),
+            reader=lambda _venue, pair: _bars(EXIT if pair == C_PAIR else eth_closes),
+            home=home,
+            clock=lambda: NOW + 60,
+        )
+        == 0
+    )
+
+
+@pytest.mark.parametrize("eth_stop", ["unread_until_the_btc_arms_cancel", "read_in_full_throughout"])
+def test_beside_another_arms_exit_an_arm_keeps_what_it_owns_and_its_pending_version_by_its_ticks_snapshot(
+    live_home, eth_stop
+):
+    """The BTC arm exits on bar 4, while the ETH arm beside it holds E_QTY under its own stop.
+
+    The tick decides each arm from the snapshot it read. The BTC arm's exit
+    cancels its stop and then reads a snapshot of its own, which reads the
+    ETH arm's stop in full where the tick's snapshot could not. What the ETH
+    arm owns still goes by the tick's snapshot, where Coinbase's hold counts
+    for its stops while a row that may be one of them could not be read
+    (``held_by_own_stops``). So it keeps E_QTY, and version 2.0.0 of its pack
+    still waits for it to be flat. Nothing is sent for it: its stop is not
+    rested again beside the row the tick could not read, and the tick says
+    why. Its stop read in full throughout, it keeps the same and needs no
+    stop.
+    """
+    book = _TwoArmBook(unread_until_cancel=eth_stop == "unread_until_the_btc_arms_cancel")
+    _arm_live(live_home, book)
+    _arm_eth_beside(live_home)
+
+    _tick_both(live_home, book, E_HOLD)
+
+    btc = _detail_at(live_home, (len(EXIT) - 1) * H)
+    eth = _detail_at(live_home, (len(E_HOLD) - 1) * H, pack=E_PACK)
+    [_btc_arm, eth_arm] = load_config(live_home).armed
+    assert (btc["reason"], btc["intent_refused"]) == ("exit", None)
+    assert (eth_arm.owned_qty, Decimal(eth["owned_qty_after"])) == (E_QTY, E_QTY)
+    assert (eth_arm.pack_version, eth_arm.pending_version) == (VERSION, "2.0.0")
+    read_in_full = eth_stop == "read_in_full_throughout"
+    assert eth["intent_refused"] == (None if read_in_full else run.OPEN_ORDERS_UNREAD)
+    assert book.sent() == [("cancel", [f"order-{C_ENTRY}_stop"]), ("sell", QTY)], "the BTC arm's exit alone"
+    assert (book.status_of(f"{E_ENTRY}_stop"), book.totals[E_BASE]) == ("OPEN", E_QTY)
+
+
+def test_beside_another_arms_exit_an_arms_own_exit_holds_while_the_snapshot_its_tick_read_could_not_read_its_stop(
+    live_home,
+):
+    """Both arms exit on bar 4, and the tick's snapshot could not read the ETH arm's stop.
+
+    The ETH arm owns E_QTY by the tick's snapshot, so its exit goes to its
+    cancel, rather than read it as owning nothing and pass with nothing sent
+    and nothing said. Its cancel goes by the same snapshot (``cancel_stops``'
+    ``unread``), though the BTC arm's exit read the stop in full since: its
+    read of the arm's stops refuses before it reads or sends anything.
+    Nothing is cancelled or sold for the ETH arm, it keeps E_QTY under its
+    stop, and the tick says the stop could not be confirmed cancelled, as it
+    does for a lone arm whose own stop the snapshot could not read
+    (``test_an_exit_or_close_sells_nothing_while_the_arms_own_stop_is_listed_so_it_cannot_be_read``).
+    """
+    book = _TwoArmBook(unread_until_cancel=True)
+    _arm_live(live_home, book)
+    _arm_eth_beside(live_home)
+
+    _tick_both(live_home, book, EXIT)
+
+    btc = _detail_at(live_home, (len(EXIT) - 1) * H)
+    eth = _detail_at(live_home, (len(EXIT) - 1) * H, pack=E_PACK)
+    [_btc_arm, eth_arm] = load_config(live_home).armed
+    assert (btc["reason"], btc["intent_refused"]) == ("exit", None)
+    assert (eth["reason"], eth["intent_refused"]) == ("exit", run.STOP_CANCEL_FAILED)
+    assert (eth_arm.owned_qty, Decimal(eth["owned_qty_after"])) == (E_QTY, E_QTY)
+    assert (eth_arm.pack_version, eth_arm.pending_version) == (VERSION, "2.0.0")
+    assert book.sent() == [("cancel", [f"order-{C_ENTRY}_stop"]), ("sell", QTY)], "the BTC arm's exit alone"
+    assert (book.status_of(f"{E_ENTRY}_stop"), book.totals[E_BASE]) == ("OPEN", E_QTY)
 
 
 # ---- Kraken: the arm's stop read refuses a partial reply the snapshot did not see --------

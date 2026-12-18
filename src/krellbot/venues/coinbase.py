@@ -40,6 +40,7 @@ from krellbot.venues.base import (
     PairRules,
     ProtectiveStopRejectedError,
     Truth,
+    UnreadOrder,
     VenueRejectedError,
     WithdrawCapableError,
 )
@@ -379,10 +380,12 @@ class CoinbaseVenue:
         self._prices: dict[str, Decimal] = {}
         # Order records read for sell fills, by order_id (None: not shown).
         self._fill_orders: dict[str, dict | None] = {}
-        # Who each row the latest snapshot could not read may be: its
-        # ``client_order_id`` and ``product_id``, None where unreadable
-        # (``snapshot``, ``_unread_may_be_own``).
-        self._unread: tuple[tuple[str | None, str | None], ...] = ()
+        # The rows the latest snapshot could not read (``Truth.unread``): the
+        # read of the arm's stops refuses one that may be the arm's, as it
+        # does one of the rows its caller's snapshot could not read
+        # (``_own_stop_rows``). What the arm's stops hold never goes by them,
+        # only by the truth it is given (``held_by_own_stops``).
+        self._latest_unread: tuple[UnreadOrder, ...] = ()
 
     # ---- public protocol surface ----------------------------------------
 
@@ -406,12 +409,12 @@ class CoinbaseVenue:
         A reply without its list, and a list read only in part, raise
         ``RuntimeError``, never an empty list. An order row of a status that
         is not final that the snapshot cannot read (``_parse_coinbase_orders``)
-        is left out of ``open_orders`` and counted in ``unread_orders``: it is
-        never read as gone, and never as a size it does not give. Who each may
-        be (its ``client_order_id`` and ``product_id``) is kept until the next
-        snapshot, so the read of the arm's stops refuses one that may be the
-        arm's even where its own List Orders read does not list it
-        (``_own_stop_rows``).
+        is left out of ``open_orders`` and listed in ``unread``, as who it may
+        be (its ``client_order_id`` and ``product_id``): it is never read as
+        gone, and never as a size it does not give. The adapter also keeps
+        those rows until its next snapshot, so the read of the arm's stops
+        refuses one that may be the arm's even where its own List Orders read
+        does not list it (``_own_stop_rows``).
         """
         accounts = self._get("/api/v3/brokerage/accounts")
         orders = self._complete_order_rows("&".join(f"order_status={status}" for status in _RESTING_ORDER_STATUSES))
@@ -419,8 +422,8 @@ class CoinbaseVenue:
         balances = _parse_coinbase_balances(accounts)
         open_orders, unread = _parse_coinbase_orders(orders)
         recent_fills = self._link_fills(_parse_coinbase_fills(fills))
-        self._unread = tuple(unread)
-        return Truth(balances=balances, open_orders=open_orders, recent_fills=recent_fills, unread_orders=len(unread))
+        self._latest_unread = unread
+        return Truth(balances=balances, open_orders=open_orders, recent_fills=recent_fills, unread=unread)
 
     def place_entry_with_stop(self, coid: str, qty: Decimal, stop: Decimal, *, pair: str) -> OrderRef:
         release_policy.ensure_live_orders_allowed()
@@ -585,18 +588,25 @@ class CoinbaseVenue:
         own: Collection[str] = (),
         seen: Collection[str] = (),
         record: Callable[[dict[str, Decimal | None]], None] | None = None,
+        unread: Collection[UnreadOrder] = (),
     ) -> dict[str, Decimal]:
         """Cancel the stops resting on ``pair`` that belong to ``own``, confirm they are gone, say what they executed.
 
         ``own`` holds the arm's order coids: its entries and its repaired
         stops. Only the stops ``own_stops`` finds for them are cancelled, so a
         stop the person placed by hand stays, and with no ``own`` nothing is
-        read or sent. ``record``, when given, is called once that complete read
-        is done and before any cancel is sent, with the order id and requested
-        size of each stop about to be cancelled and each id of ``seen`` that
-        read no longer shows resting (size None): every order whose execution
-        this call goes on to read. If it raises, nothing is sent. They go in
-        one Cancel Orders request (``POST
+        read or sent. ``unread`` holds the rows the caller's snapshot could
+        not read (``Truth.unread``): while one may be the arm's, the read
+        refuses before it reads or sends anything, as it does for the latest
+        snapshot's (``_own_stop_rows``). So an exit or Close cancels by the
+        snapshot it read what the arm owns from (``held_by_own_stops``), even
+        where a later snapshot, such as the one another arm's exit read after
+        its cancel, read that row in full. ``record``, when given, is called
+        once that complete read is done and before any cancel is sent, with
+        the order id and requested size of each stop about to be cancelled
+        and each id of ``seen`` that read no longer shows resting (size None):
+        every order whose execution this call goes on to read. If it raises,
+        nothing is sent. They go in one Cancel Orders request (``POST
         /api/v3/brokerage/orders/batch_cancel`` with ``order_ids``). Its reply
         has one ``results`` entry per order whose ``success`` says whether the
         cancel request was submitted. Unless every stop sent has a result with
@@ -623,7 +633,7 @@ class CoinbaseVenue:
         wanted = {coid for coid in own if coid}
         if not wanted:
             return {}
-        stops, open_ids = self._own_stops(pair, wanted)
+        stops, open_ids = self._own_stops(pair, wanted, unread=unread)
         if record is not None:
             left_first = {oid: None for oid in seen if oid and oid not in open_ids}
             record({**left_first, **{order.id: order.qty for order, _coid in stops}})
@@ -638,7 +648,7 @@ class CoinbaseVenue:
             }
             if not set(order_ids) <= submitted:
                 raise RuntimeError("coinbase did not submit a cancel for every stop")
-            remaining, open_ids = self._own_stops(pair, wanted)
+            remaining, open_ids = self._own_stops(pair, wanted, unread=unread)
             if remaining:
                 raise RuntimeError("coinbase still shows the strategy's stop resting after the cancel")
         gone = {order.id: coid for order, coid in stops}
@@ -720,11 +730,12 @@ class CoinbaseVenue:
         So, before anything is read, does a row the latest ``snapshot`` could
         not read that may be the arm's (its ``client_order_id`` is the arm's
         or cannot be read, on ``pair`` or a product it cannot read), whether
-        or not this read lists it. So does a resting row of ``own`` that
-        cannot be told from the arm's stop or cancelled: one without a
-        ``product_id``, one whose ``order_configuration`` names a stop
-        (``_stop_configured``) without a readable ``stop_price``, and a stop
-        without an ``order_id`` for Cancel Orders. ``cancel_stops`` reads
+        or not this read lists it, and, for ``cancel_stops``, such a row of
+        the ones its caller's snapshot could not read. So does a resting row
+        of ``own`` that cannot be told from the arm's stop or cancelled: one
+        without a ``product_id``, one whose ``order_configuration`` names a
+        stop (``_stop_configured``) without a readable ``stop_price``, and a
+        stop without an ``order_id`` for Cancel Orders. ``cancel_stops`` reads
         through here before and after it cancels, so a caller never sells on
         such a read. ``raise_linked_stop`` reads through here before it
         edits, and refuses any resting row on ``pair`` it cannot read,
@@ -735,35 +746,31 @@ class CoinbaseVenue:
             return []
         return [order for order, _coid in self._own_stops(pair, wanted)[0]]
 
-    def _own_stops(self, pair: str, wanted: set[str]) -> tuple[list[tuple[OpenOrder, str]], set[str]]:
+    def _own_stops(
+        self, pair: str, wanted: set[str], *, unread: Collection[UnreadOrder] = ()
+    ) -> tuple[list[tuple[OpenOrder, str]], set[str]]:
         """The arm's stops on ``pair`` with the coid their fills name, and every resting order id; see ``own_stops``."""
-        rows, resting = self._own_stop_rows(pair, wanted)
+        rows, resting = self._own_stop_rows(pair, wanted, unread=unread)
         return [(order, coid) for _raw, order, coid in rows], resting
 
-    def _unread_may_be_own(self, pair: str, wanted: Collection[str]) -> bool:
-        """Whether a row the latest ``snapshot`` could not read may be one of the arm's orders on ``pair``.
-
-        Such a row may be the arm's unless its ``client_order_id`` is someone
-        else's or it is on another product: one whose ``client_order_id`` or
-        product cannot be read may be the arm's.
-        """
-        for client, product in self._unread:
-            if client is not None and _owning_coid(client, wanted) is None:
-                continue  # someone else's, by its client_order_id
-            if product is not None and product != pair:
-                continue  # on another product
-            return True
-        return False
-
     def _own_stop_rows(
-        self, pair: str, wanted: set[str], *, every_row: bool = False
+        self,
+        pair: str,
+        wanted: set[str],
+        *,
+        every_row: bool = False,
+        unread: Collection[UnreadOrder] = (),
     ) -> tuple[list[tuple[dict, OpenOrder, str]], set[str]]:
         """As ``_own_stops``, with each of the arm's stops' List Orders row first.
 
         With ``every_row`` (the raise) a resting row of someone else's that
         cannot be read raises too, as any other does.
+
+        A row that may be the arm's (``_may_be_own``) among ``unread``, the
+        rows the caller's snapshot could not read, or among those the latest
+        ``snapshot`` of this adapter could not read, refuses first.
         """
-        if self._unread_may_be_own(pair, wanted):
+        if _may_be_own(unread, pair, wanted) or _may_be_own(self._latest_unread, pair, wanted):
             raise RuntimeError("coinbase listed a resting order it cannot read")
         query = "&".join(
             [f"product_ids={urllib.parse.quote(pair, safe='')}"]
@@ -838,26 +845,26 @@ class CoinbaseVenue:
         edit is only queued, or that is not open on the book yet, counts as
         one that is OPEN does.
 
-        While ``truth`` counts an order it could not read
-        (``Truth.unread_orders``) and a row the latest ``snapshot`` could not
-        read may be one of the arm's orders on ``pair`` (``_unread_may_be_own``:
-        its ``client_order_id`` is the arm's or cannot be read, on ``pair`` or
-        a product it cannot read), what the arm's stops have left is not
-        known: the row may be the arm's stop, holding the position. The arm's
-        stops then count for all that is left of the hold once the other sells
-        have taken theirs, so the arm is not read as owning nothing while its
-        stop may hold what it owns. The caller still bounds what is owned by
-        the journal; a live tick holds entries, stop repair and raise while
-        ``truth`` counts an order unread (``run.OPEN_ORDERS_UNREAD``); and the
-        read of the arm's stops refuses while that row is remembered
-        (``_own_stop_rows``), so an exit or Close, which cancels first, sells
-        nothing on it. A ``truth`` that counts no order unread is read as the
-        rest of this says, whatever the latest snapshot remembers.
+        While a row ``truth`` could not read (``Truth.unread``) may be one of
+        the arm's orders on ``pair`` (``_may_be_own``: its
+        ``client_order_id`` is the arm's or cannot be read, on ``pair`` or a
+        product it cannot read), what the arm's stops have left is not known:
+        the row may be the arm's stop, holding the position. The arm's stops
+        then count for all that is left of the hold once the other sells have
+        taken theirs, so the arm is not read as owning nothing while its stop
+        may hold what it owns. The caller still bounds what is owned by the
+        journal; a live tick holds entries, stop repair and raise while
+        ``truth`` lists an order unread (``run.OPEN_ORDERS_UNREAD``) and
+        adopts no pending pack version; and the cancel of an exit or Close,
+        which is given the same rows (``cancel_stops``' ``unread``), refuses
+        while such a row is among them, so it sells nothing on it. Only
+        ``truth``'s own rows count, whatever a later snapshot read: the hold
+        and the rows come from the same snapshot.
 
         The arm's stops are not told apart from the rest of the hold: a
         transfer, a buy on a product quoted in ``base``, an order the snapshot
-        does not list or cannot read (``Truth.unread_orders``: what such an
-        order holds is not known, so nothing is taken off the hold for it),
+        does not list or cannot read (``Truth.unread``: what such an order
+        holds is not known, so nothing is taken off the hold for it),
         and the sells listed when the hold is not shared out.
         Where Coinbase holds a resting stop's base and each row shows what its
         order has left, the rest of the hold is at least what the arm's stops
@@ -901,7 +908,7 @@ class CoinbaseVenue:
         hold = max(accounts[0].locked, Decimal(0))
         if taken and taken <= hold:
             hold -= taken
-        if truth.unread_orders and self._unread_may_be_own(pair, wanted):
+        if _may_be_own(truth.unread, pair, wanted):
             return hold  # what the arm's stops have left is not known: the row may be one of them
         return min(left, hold)
 
@@ -1270,7 +1277,7 @@ def _readable_queued_order(raw: dict, order: OpenOrder) -> bool:
     return True
 
 
-def _parse_coinbase_orders(rows: list[dict]) -> tuple[list[OpenOrder], list[tuple[str | None, str | None]]]:
+def _parse_coinbase_orders(rows: list[dict]) -> tuple[list[OpenOrder], tuple[UnreadOrder, ...]]:
     """Each row of a complete List Orders read whose order is not final: as an ``OpenOrder``, or as unread.
 
     ``_complete_order_rows`` has already refused a reply without its
@@ -1294,10 +1301,10 @@ def _parse_coinbase_orders(rows: list[dict]) -> tuple[list[OpenOrder], list[tupl
     ``_readable_queued_order`` does not read in full. What a row executed
     (``filled_size``) is never read as its size. Left out unseen, any of
     them could hide the arm's own stop or base that a sell holds, so the
-    caller counts them (``Truth.unread_orders``).
+    caller lists them (``Truth.unread``).
     """
     out: list[OpenOrder] = []
-    unread: list[tuple[str | None, str | None]] = []
+    unread: list[UnreadOrder] = []
     for raw in rows:
         value = raw.get("status")
         status = value.upper() if isinstance(value, str) else ""
@@ -1308,10 +1315,10 @@ def _parse_coinbase_orders(rows: list[dict]) -> tuple[list[OpenOrder], list[tupl
             unread.append(_unread_identity(raw))
             continue
         out.append(order)
-    return out, unread
+    return out, tuple(unread)
 
 
-def _unread_identity(raw: dict) -> tuple[str | None, str | None]:
+def _unread_identity(raw: dict) -> UnreadOrder:
     """Who a row the snapshot cannot read may be: its ``client_order_id`` and ``BASE-QUOTE`` ``product_id``.
 
     Either is None when the row does not give it as a string the adapter can
@@ -1320,10 +1327,26 @@ def _unread_identity(raw: dict) -> tuple[str | None, str | None]:
     """
     client = raw.get("client_order_id")
     product = raw.get("product_id")
-    return (
-        client if isinstance(client, str) and client.strip() else None,
-        product if isinstance(product, str) and _product_base(product) is not None else None,
+    return UnreadOrder(
+        coid=client if isinstance(client, str) and client.strip() else None,
+        pair=product if isinstance(product, str) and _product_base(product) is not None else None,
     )
+
+
+def _may_be_own(unread: Collection[UnreadOrder], pair: str, wanted: set[str]) -> bool:
+    """Whether a row of ``unread`` (rows a snapshot could not read) may be one of the arm's orders on ``pair``.
+
+    Such a row may be the arm's unless its ``client_order_id`` is someone
+    else's or it is on another product: one whose ``client_order_id`` or
+    product cannot be read may be the arm's.
+    """
+    for row in unread:
+        if row.coid is not None and _owning_coid(row.coid, wanted) is None:
+            continue  # someone else's, by its client_order_id
+        if row.pair is not None and row.pair != pair:
+            continue  # on another product
+        return True
+    return False
 
 
 def _open_from_coinbase(raw: dict, *, resting: bool = False) -> OpenOrder | None:
