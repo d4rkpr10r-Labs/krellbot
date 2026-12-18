@@ -52,6 +52,15 @@ Sources (all read-only):
      Close and stop repair too, until the venue's record of that stop is
      read; one that cannot be read holds all of them, and is listed too,
      naming no order.
+ 12. A broken license cache (M46.A7): a ``catalog/license-cache.json``
+     the tick cannot read as a license cache
+     (``entitlements.license_cache_fault``) ⇒ one warning
+     ``license_cache_broken`` alert whose code names the file. The tick
+     reads it as no license: paid catalogue packs open nothing new, while
+     free packs, exits and stop repair run. It clears once the file reads
+     again or is gone; a missing cache raises nothing. The diagnostic
+     Operations section leaves this source out
+     (``collect(..., read_license_cache=False)``).
 
 Alerts are deduped, severity-sorted (critical first), and ordered by
 ``last_ts`` descending inside each severity band. Acknowledgements
@@ -61,8 +70,10 @@ ongoing ``scheduler_stale``, ``unresolved_order_aging``, ``feed_stale``,
 ``stop_price_unavailable`` and ``stop_cancel_held`` conditions the
 occurrence is ``first_ts``, so an ack holds until the condition clears
 and recurs (a rewritten stop cancel record is a new occurrence).
-``tick_failure`` is dated from its ``last_error`` write. A corrupt ack
-file is treated as empty and overwritten on the next ack.
+``tick_failure`` is dated from its ``last_error`` write, and
+``license_cache_broken`` from the file's last change (0 when that time
+is unknown or ahead of the read). A corrupt ack file is treated as empty
+and overwritten on the next ack.
 """
 
 from __future__ import annotations
@@ -112,6 +123,9 @@ RATE_LIMITED_CODE = "rate_limit_stop"
 # kind, and the code the tick journals for the hold (``run.STOP_CANCEL_UNRECONCILED``).
 KIND_STOP_CANCEL_HELD = "stop_cancel_held"
 STOP_CANCEL_HELD_CODE = "stop_cancel_unreconciled"
+# A license cache file the tick reads as no license; the alert's code is the
+# file's path under the home.
+KIND_LICENSE_CACHE_BROKEN = "license_cache_broken"
 # ``run.RECONCILED_REASON``: a record that accounts a reconciled intent's
 # outcome, not a tick that maintained a stop.
 _RECONCILED_REASON = "reconciled"
@@ -628,6 +642,41 @@ def _collect_tick_failure(home: Path, *, now: int) -> list[Alert]:
     ]
 
 
+def _collect_license_cache_broken(home: Path, *, now: int) -> list[Alert]:
+    """Name a license cache file the tick cannot read as a license cache.
+
+    The alert is dated from the file's last change, not from the read, so
+    each change is one occurrence however often Operations polls. A change
+    time that is unknown, before 1970, or ahead of the read (a clock set
+    back, or a file restored with its old times) dates it 0 instead: a date
+    the next read does not move, so an ack holds and the occurrence is
+    notified once. Once the clock passes a change time that was ahead, that
+    time dates it, as one new occurrence.
+    """
+
+    from krellbot.application import entitlements as kb_entitlements
+
+    fault = kb_entitlements.license_cache_fault(home)
+    if fault is None:
+        return []
+    changed_at = fault.changed_at
+    occurred_at = changed_at if changed_at is not None and 0 <= changed_at <= int(now) else 0
+    return [
+        Alert(
+            id=_alert_id(KIND_LICENSE_CACHE_BROKEN, fault.file, None, None),
+            kind=KIND_LICENSE_CACHE_BROKEN,
+            severity=SEVERITY_WARNING,
+            code=fault.file,
+            venue=None,
+            pair=None,
+            count=1,
+            first_ts=occurred_at,
+            last_ts=occurred_at,
+            acknowledged=False,
+        )
+    ]
+
+
 def _collect_scheduler_stale(home: Path, *, now: int) -> list[Alert]:
     """Warn when an armed venue's last tick is older than the stale threshold.
 
@@ -1075,9 +1124,13 @@ def _collect_stop_cancel_held(home: Path, *, now: int) -> list[Alert]:
     return out
 
 
-def collect(home: Path, *, now: int) -> list[Alert]:
+def collect(home: Path, *, now: int, read_license_cache: bool = True) -> list[Alert]:
     """Collect alerts from every read-only source and return them in a
     stable order.
+
+    ``read_license_cache=False`` leaves out the broken license cache source
+    and so never opens the cache. The diagnostic Operations section passes
+    it: diagnostics do not read the license.
 
     Sources:
 
@@ -1097,6 +1150,8 @@ def collect(home: Path, *, now: int) -> list[Alert]:
         (``stop_price_unavailable``)
       * venue rate-limit stops, journaled as ``rate_limit`` records
         (``rate_limited``)
+      * a license cache file the tick cannot read as one
+        (``license_cache_broken``)
       * armed runs held by a stop cancel record (``stop_cancel_held``)
 
     The function never creates any file. An empty home yields ``[]``
@@ -1116,6 +1171,8 @@ def collect(home: Path, *, now: int) -> list[Alert]:
     alerts.extend(_collect_scheduler_stale(Path(home), now=now))
     alerts.extend(_collect_unresolved_order_aging(Path(home), now=now))
     alerts.extend(_collect_feed_stale(Path(home)))
+    if read_license_cache:
+        alerts.extend(_collect_license_cache_broken(Path(home), now=now))
     for venue, market, stamp in watch_activity.recent_activity(home, now):
         kind = watch_activity.KIND
         code = "yes_midpoint_moved_10pp"
@@ -1192,6 +1249,7 @@ __all__ = [
     "ENTRY_SKIPPED_KEY",
     "FEED_STALE_CODE",
     "KIND_FEED_STALE",
+    "KIND_LICENSE_CACHE_BROKEN",
     "KIND_RATE_LIMITED",
     "KIND_RESTORE_FENCE",
     "KIND_SCHEDULER_STALE",
