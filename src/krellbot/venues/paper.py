@@ -117,12 +117,12 @@ class InsufficientQuoteCash(ValueError):
 
 @dataclass(frozen=True)
 class UntimedFill(Fill):
-    """A fill whose ``ts_ms`` in the state file is missing or not a whole number above 0.
+    """A fill whose ``ts_ms`` in the state file is missing or not a JSON integer above 0.
 
     The paper venue stamps every fill it records with the clock, in whole
     milliseconds, so such a fill was made at no known time. Its ``ts_ms``
-    reads as every fill's does: ``int()`` of the stored value, 0 when there
-    is none.
+    reads 0, whatever JSON value the file holds there (null, text, a
+    fraction, true, Infinity, NaN), and the file keeps that value.
     """
 
 
@@ -827,7 +827,7 @@ def _to_truth(state: dict) -> Truth:
                 side=str(f.get("side", "")),
                 qty=Decimal(str(f.get("qty", "0"))),
                 price=Decimal(str(f.get("price", "0"))),
-                ts_ms=int(made),
+                ts_ms=made if timed else 0,
                 order_coid=(str(f["order_coid"]) if f.get("order_coid") else None),
             )
         )

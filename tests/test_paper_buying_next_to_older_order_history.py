@@ -9,9 +9,12 @@ buys. A run's own order stripped to that old shape is still held, because
 the paper wallet shows its buy and the run's journal does not. Once the
 run's journal names that order, or the version that placed it decides its
 bar again under the same order id, it holds nothing. A buy the paper
-wallet gives no time for (none, or one that is not a whole number of
-milliseconds above 0) could be a buy of any bar, so it holds like a buy
-made since the bar opened.
+wallet gives no time for (none, or one that is not a JSON integer above
+0) could be a buy of any bar, so it holds like a buy made since the bar
+opened. Such a time stops nothing else: the wallet reads it as 0 and
+keeps it, the run still sells once, buys again and has a lost stop
+restored, and such a time on a sale of another pair leaves the exit and
+an Apply as they are.
 """
 
 import json
@@ -21,6 +24,7 @@ from decimal import Decimal
 import pytest
 
 from krellbot.storage.database import OperationalStore
+from krellbot.venues.paper import UntimedFill
 from tests import test_paper_apply_revision_keeps_position as t
 
 OLD_BODY = json.dumps({"kind": "entry", "pair": t.PAIR, "qty": "1", "stop": "5"}, sort_keys=True, separators=(",", ":"))
@@ -38,8 +42,41 @@ OLDER = {
 }
 
 NO_TIME = object()
-# What a paper wallet fill may hold in place of the whole number of milliseconds above 0 it is stamped with.
-NO_KNOWN_TIME = {"no time": NO_TIME, "0": 0, "a negative time": -5, "a fraction": 1.5, "true": True}
+# What a paper wallet fill may hold in place of the JSON integer above 0 it is stamped with.
+NO_KNOWN_TIME = {
+    "no time": NO_TIME,
+    "null": None,
+    "0": 0,
+    "a negative time": -5,
+    "a fraction": 1.5,
+    "true": True,
+    "text": "abc",
+    "a number as text": "1",
+    "Infinity": float("inf"),
+    "-Infinity": float("-inf"),
+    "NaN": float("nan"),
+}
+
+
+def _stamp(fill, made_ms):
+    """Give ``fill`` the time ``made_ms``; ``NO_TIME`` leaves it none."""
+    if made_ms is NO_TIME:
+        fill.pop("ts_ms", None)
+    else:
+        fill["ts_ms"] = made_ms
+
+
+def _times(home):
+    """The time each paper wallet fill holds on disk, as JSON text; ``None`` for none."""
+    return [json.dumps(fill["ts_ms"]) if "ts_ms" in fill else None for fill in t._wallet(home)["recent_fills"]]
+
+
+def _edit_wallet(home, change):
+    t._wallet_edit(change)(home / "run" / f"paper-{t.VENUE}.json")
+
+
+def _sales(home):
+    return [fill for fill in t._wallet(home)["recent_fills"] if fill["side"] == "sell" and fill["pair"] == t.PAIR]
 
 
 def _two_revisions(home):
@@ -64,12 +101,10 @@ def _left_by_an_older_build(home, row, *, made_ms=1):
         "side": "buy",
         "qty": Decimal(1),
         "price": Decimal(3),
-        "ts_ms": made_ms,
         "fee": Decimal(0),
         "fee_asset": "USD",
     }
-    if made_ms is NO_TIME:
-        del fill["ts_ms"]
+    _stamp(fill, made_ms)
     venue._state["recent_fills"].append(fill)
     venue._persist()
 
@@ -141,6 +176,110 @@ def test_an_apply_is_refused_while_the_paper_wallet_gives_no_known_time_for_a_bu
 
     assert (result.ok, result.code) == (False, "obligations_unavailable")
     assert t._on_disk(home) == before
+
+
+@pytest.mark.parametrize("made", list(NO_KNOWN_TIME))
+def test_the_paper_wallet_reads_a_fill_with_no_known_time_as_made_at_0_and_keeps_what_it_holds(home, made):
+    _left_by_an_older_build(home, None, made_ms=NO_KNOWN_TIME[made])
+    wallet = home / "run" / f"paper-{t.VENUE}.json"
+    stored = wallet.read_bytes()
+
+    [fill] = t._paper_venue(home, t.ENTRY).snapshot().recent_fills
+
+    assert (isinstance(fill, UntimedFill), fill.ts_ms) == (True, 0)
+    assert wallet.read_bytes() == stored
+
+
+@pytest.mark.parametrize("made", list(NO_KNOWN_TIME))
+def test_a_run_whose_buy_has_no_known_time_sells_it_once_and_buys_again(home, made):
+    t._arm(home, t._save(home, t._pack(cap=40)))
+    t._paper_tick(home, t.ENTRY)
+    [bought] = t._buys(home)
+    _edit_wallet(home, lambda state: _stamp(state["recent_fills"][0], NO_KNOWN_TIME[made]))
+    stored = _times(home)
+
+    for closes in (t.HOLD, t.EXIT):
+        t._paper_tick(home, closes)
+    [sale] = _sales(home)
+    # Bar 5: the entry rule, flat after the exit.
+    t._paper_tick(home, t.ENTRY_AGAIN)
+
+    assert Decimal(sale["qty"]) == Decimal(bought["qty"])
+    first, entry = t._buys(home)
+    assert (first["coid"], entry["coid"] != bought["coid"]) == (bought["coid"], True), "the run's own entry on bar 5"
+    assert _refused(home) == []
+    assert _times(home)[: len(stored)] == stored, "the wallet keeps the time it held"
+
+
+@pytest.mark.parametrize("made", list(NO_KNOWN_TIME))
+def test_a_lost_stop_is_restored_next_to_a_buy_with_no_known_time(home, made):
+    t._arm(home, t._save(home, t._pack(cap=40)))
+    t._paper_tick(home, t.ENTRY)
+    [bought] = t._buys(home)
+
+    def lose_the_stop(state):
+        _stamp(state["recent_fills"][0], NO_KNOWN_TIME[made])
+        state["open_orders"] = []
+
+    _edit_wallet(home, lose_the_stop)
+
+    t._paper_tick(home, t.HOLD)
+
+    [restored] = t._wallet(home)["open_orders"]
+    # Rested again at the stop bar 3 asks for: 50% below its close of 13.
+    assert (restored["pair"], restored["side"], Decimal(restored["qty"]), Decimal(restored["stop_price"])) == (
+        t.PAIR,
+        "sell",
+        Decimal(bought["qty"]),
+        Decimal("6.5"),
+    )
+
+
+def _a_sale_on_another_pair(made_ms):
+    """A sale on another pair of the venue, made at ``made_ms``."""
+
+    def add(state):
+        fill = {
+            "id": "other-sale",
+            "coid": "other-sale",
+            "pair": t.OTHER_PAIR,
+            "side": "sell",
+            "qty": "1",
+            "price": "3",
+            "fee": "0",
+            "fee_asset": "USD",
+        }
+        _stamp(fill, made_ms)
+        state["recent_fills"].append(fill)
+
+    return add
+
+
+@pytest.mark.parametrize("made", list(NO_KNOWN_TIME))
+def test_a_sale_on_another_pair_with_no_known_time_leaves_the_exit_as_it_is(home, made):
+    t._arm(home, t._save(home, t._pack(cap=40)))
+    t._paper_tick(home, t.ENTRY)
+    [bought] = t._buys(home)
+    _edit_wallet(home, _a_sale_on_another_pair(NO_KNOWN_TIME[made]))
+
+    for closes in (t.HOLD, t.EXIT):
+        t._paper_tick(home, closes)
+
+    [sale] = _sales(home)
+    assert Decimal(sale["qty"]) == Decimal(bought["qty"])
+    assert t.project_ownership(home, t.IDENTITY).attributable_qty == 0
+
+
+@pytest.mark.parametrize("made", list(NO_KNOWN_TIME))
+def test_a_sale_on_another_pair_with_no_known_time_leaves_an_apply_as_it_is(home, made):
+    current, newer = _two_revisions(home)
+    t._arm(home, current)
+    t._paper_tick(home, t.ENTRY)
+    _edit_wallet(home, _a_sale_on_another_pair(NO_KNOWN_TIME[made]))
+
+    result = t._apply(home, newer)
+
+    assert (result.ok, result.code) == (True, "revision_applied")
 
 
 # The keys each older build wrote no value for in an order's Outbox row.

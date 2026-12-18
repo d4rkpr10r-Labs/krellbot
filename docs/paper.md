@@ -97,9 +97,9 @@ and stop repair are never held this way.
   in the history with its bar. The tick also holds the entry while the
   paper wallet shows a buy on the pair, made since the bar being decided
   opened or at no known time (the wallet holds no time for it, or one
-  that is not a whole number of milliseconds above 0), that the history
-  does not attribute to a strategy and a bar, and whose exact order ID
-  the journal does not name for the same strategy, venue, pair and paper
+  that is not a JSON integer above 0), that the history does not
+  attribute to a strategy and a bar, and whose exact order ID the
+  journal does not name for the same strategy, venue, pair and paper
   mode. That match can span rearming. It does not prove a particular arm
   generation. A buy under the order ID this entry would get is not held
   while the Outbox holds that ID, because the Outbox never sends it
@@ -129,15 +129,15 @@ entry and one for an exit sell (a filled stop adds none). A record takes
 about 220 to 310 bytes, more with a longer pack ID, pair or price. Once
 records average more than 256 bytes, the 8 MiB budget runs out before
 the record limit, so a venue and pair reach the limit after between
-about 14,000 and 16,384 round trips across all strategies there: 16,384
-with a 12-character pack ID on `SUIUSD`, about 14,500 with a
-32-character pack ID on a 33-character pair. From then on, new paper
-entries there, and Apply for runs there, stay held with
-`obligations_unavailable`. Krellbot deletes no order records, and
-deleting them by hand can erase evidence needed for recovery. To go on
-paper trading past the limit, run the strategy on another venue or pair,
-or start paper runs in a new, empty data home (`KRELLBOT_HOME`) and keep
-this one as it is.
+about 14,000 and 16,384 round trips across all strategies there. A
+12-character pack ID on `SUIUSD` reaches the record limit first, at
+16,384; a 32-character pack ID on a 20-character pair runs out of budget
+after about 15,200. From then on, new paper entries there, and Apply for
+runs there, stay held with `obligations_unavailable`. Krellbot deletes
+no order records, and deleting them by hand can erase evidence needed
+for recovery. To go on paper trading past the limit, run the strategy on
+another venue or pair, or start paper runs in a new, empty data home
+(`KRELLBOT_HOME`) and keep this one as it is.
 
 The order indexes in `ops.sqlite` use SQLite's JSON functions, and every
 build that writes there keeps them up, an earlier build after a rollback

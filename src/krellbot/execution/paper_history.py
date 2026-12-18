@@ -170,9 +170,9 @@ def unexplained_buys(history: StrategyIntents, fills: Iterable, *, pair: str, si
     after the bar's open (the paper wallet stamps a fill with the clock,
     ``Fill.ts_ms``). One made before ``since_ms`` is no buy of a bar that
     opens there or later; a buy with no known time could be any, as one the
-    wallet holds no time for, or one that is not a whole number of
-    milliseconds above 0 (``venues.paper.UntimedFill``). The caller still
-    accepts what its own journal names (``run.reconcile.stop_fill_history``).
+    wallet holds no time for, or one that is not a JSON integer above 0
+    (``venues.paper.UntimedFill``). The caller still accepts what its own
+    journal names (``run.reconcile.stop_fill_history``).
     """
     found = set()
     for fill in fills:
