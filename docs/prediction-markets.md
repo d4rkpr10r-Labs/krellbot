@@ -75,6 +75,23 @@ The workstation polls public REST endpoints. It supports ordinary binary markets
 
 The versioned [Kalshi fee model](../src/krellbot/predictions/fees.py) and [Polymarket taker model](../src/krellbot/predictions/polymarket_fees.py) document the pricing inputs. The [prediction roadmap](milestones/M43.md) tracks the broader provider-account, export and owner-validation work.
 
+## Kalshi fee estimates
+
+For each open market, the workstation checks the series, event overrides
+and any market waiver. During a waiver the paper order receipt shows when
+it ends. Cash rounding still applies. At $0.50 for five contracts with a
+standard multiplier, the estimated taker fee is $0.0875, or $0 during
+a waiver. The paper account starts a fresh decision when fee terms change.
+An expired quote or an unknown schedule prevents the entry. Open positions
+can still settle.
+
+New recordings identify the model and the deadlines used. Older Kalshi
+recordings lack waiver information and keep their original assumption of
+no waiver. Replay shows the recorded model when available. For older
+recordings it labels the November 2026 model as an assumption. Unknown
+versions and mixed fee models cannot be replayed.
+[Dated schedule and assumptions](adr/0505-kalshi-waivers.md)
+
 ## Kalshi trade and candle history
 
 From a Kalshi market, open its history and choose an exact ticker, an interval and trades or candles. The downloadable JSON includes the requested interval, the first and last returned records, any gaps, the provider cutoffs and the tiers queried. Dates are UTC. A request covers up to seven days and 1,500 candle periods.
