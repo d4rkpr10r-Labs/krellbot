@@ -16,6 +16,7 @@ type ReplayResult = {
   label: string; observation_count: number; first_ms: number; last_ms: number;
   sha256: string; strategy_sha256: string; fill_model: string; fee_model: string; gaps_over_60s: number; pending_at_end: boolean;
   account: { cash: string; fees: string; realized_pnl: string };
+  recorded_fee_model?: string | null; fee_input?: string;
   events: { at_ms: number; status: string; reason: string; order?: { filled: string } }[];
 };
 
@@ -145,6 +146,10 @@ export function PredictionReplay({ provider, market_id }: { provider: Provider; 
         <div><dt>Estimated fees</dt><dd>{result.account.fees}</dd></div>
         <div><dt>Realized P&amp;L</dt><dd>{result.account.realized_pnl}</dd></div>
       </dl>
+      {result.fee_input === "legacy_no_waiver" && <p className="market-caution">
+        No fee version was recorded. Replay assumes no waiver using {result.fee_model}.</p>}
+      {result.fee_input === "recorded" && <p>Recorded fee model · {result.recorded_fee_model}</p>}
+      {result.fee_input === "missing" && <p>Fee model unknown. No schedule was recorded.</p>}
       {result.pending_at_end && <p>An entry was waiting for a newer book when the recording ended.</p>}
       <ol className="market-events">{result.events.map(e => <li key={e.at_ms}>{timeLabel(e.at_ms)} · {e.status.replaceAll("_", " ")} · {e.reason.replaceAll("_"," ")}{e.order && " · filled " + e.order.filled}</li>)}</ol>
       <details><summary>Model and recording details</summary><p>{result.fill_model} · {result.fee_model}</p><p>Recording SHA-256 <code>{result.sha256}</code></p>

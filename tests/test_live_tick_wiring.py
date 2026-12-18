@@ -226,6 +226,7 @@ def test_live_arm_with_trade_only_key_places_entry_and_dedupes(home, fresh_keyri
                 "query-open-trades",
                 "modify-trades",
                 "close-trades",
+                "query-closed-trades",
             ]
         },
     )
@@ -270,7 +271,9 @@ def test_kraken_next_tick_refuses_revoked_trade_permission(home, fresh_keyring, 
     transport = _FundedKrakenTransport(
         responses=[{"result": {"txid": ["TX-entry"]}}],
         asset_pairs=_asset_pairs_for("SUIUSD"),
-        api_key_info={"permissions": ["query-funds", "query-open-trades", "modify-trades", "close-trades"]},
+        api_key_info={
+            "permissions": ["query-funds", "query-open-trades", "modify-trades", "close-trades", "query-closed-trades"]
+        },
     )
     candles = [_candle(0, "10"), _candle(3_600_000, "10"), _candle(7_200_000, "12")]
     assert cmd_tick(["--venue", "kraken"], fetch=_fake_fetch(candles), transport=transport) == 0
@@ -452,6 +455,7 @@ def test_lapsed_license_blocks_entry_but_allows_exit(home, fresh_keyring, monkey
                 "query-open-trades",
                 "modify-trades",
                 "close-trades",
+                "query-closed-trades",
             ]
         },
     )
