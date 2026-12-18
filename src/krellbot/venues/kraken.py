@@ -21,7 +21,7 @@ import hmac
 import json
 import time
 import urllib.parse
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, replace
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
@@ -989,17 +989,60 @@ class KrakenVenue:
         so nothing is sent: nothing then shows the coid was never sent.
         """
         incomplete = False
+        fallback = None
         userref = coid_userref(coid)
-        for endpoint, bucket in (("OpenOrders", "open"), ("ClosedOrders", "closed")):
-            payload = self._private(endpoint, {"userref": str(userref)})
+        for bucket, payload in self._userref_books(userref, own_only=own_only):
             found, partial = _match_userref(payload, bucket, coid, userref, own_only=own_only)
-            if found is not None:
-                return bucket, found[0], found[1]
-            # A later readable match still suppresses a resend and supplies its fill.
             incomplete |= partial
-        if incomplete:
+            if found is None:
+                continue
+            # A masked userref can collide. A later exact ID supplies the correct fill.
+            candidate = (bucket, found[0], found[1])
+            if own_only or found[1].get("cl_ord_id") == coid:
+                return candidate
+            if fallback is None:
+                fallback = candidate
+        # A readable userref match still blocks a second send even if another row was unreadable.
+        if incomplete and fallback is None:
             raise RuntimeError("kraken listed an open order it cannot read")
-        return None
+        return fallback
+
+    def _userref_books(self, userref: int, *, own_only: bool) -> Iterator[tuple[str, dict]]:
+        """Page resend history only. Yield first so a readable exact match can stop the search.
+
+        ClosedOrders returns at most 50 rows per offset. A full page alone
+        cannot prove exhaustion. Never authorize another send from a partial
+        scan, even when a later page omits an earlier advertised count.
+        """
+        query = {"userref": str(userref)}
+        yield "open", self._private("OpenOrders", query)
+        if own_only:
+            yield "closed", self._private("ClosedOrders", query)
+            return
+
+        page_size = 50
+        max_pages = 5
+        seen: set[str] = set()
+        expected = None
+        for page in range(max_pages):
+            form = {**query, "ofs": str(page * page_size)} if page else query
+            payload = self._private("ClosedOrders", form)
+            yield "closed", payload
+            result = _result(payload)
+            rows = result.get("closed")
+            if not isinstance(rows, dict) or len(rows) > page_size or seen.intersection(rows):
+                break
+            seen.update(rows)
+            if "count" in result:
+                count = result["count"]
+                if type(count) is not int or count < len(seen) or (expected is not None and count != expected):
+                    break
+                expected = count
+            if len(rows) < page_size:
+                if expected is None or len(seen) == expected:
+                    return
+                break
+        raise RuntimeError("kraken listed an open order it cannot read")
 
     def _lookup_client_order(self, coid: str) -> tuple[str, str, dict] | None:
         """Find the order whose own ``cl_ord_id`` is ``coid`` in the open, then closed, orders.
