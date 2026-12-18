@@ -154,3 +154,29 @@ def test_fake_cancel_updates_a_complete_closed_book():
     result = account.post("/ClosedOrders", {}, {})["result"]
     assert result["count"] == len(result["closed"]) == 2
     assert result["closed"]["STOP"]["status"] == "canceled"
+
+
+@pytest.mark.parametrize("bucket", ["open", "closed"])
+@pytest.mark.parametrize("partial", [False, True])
+def test_conflicting_client_id_never_supplies_a_fill_or_allows_resend(order, bucket, partial):
+    book, send = order
+    rows = {"OTHER": dict(book.match, cl_ord_id="other-client", status=bucket, vol_exec="1")}
+    if partial:
+        rows["UNREADABLE"] = None
+    if bucket == "open":
+        book.opened = rows
+    closed = rows if bucket == "closed" else {}
+    book.pages[0] = {"closed": closed, "count": len(closed)}
+    with pytest.raises(RuntimeError, match="kraken listed an open order it cannot read"):
+        send()
+    assert book.requests() == ["OpenOrders", "ClosedOrders"]
+
+
+def test_identifierless_legacy_closed_order_keeps_its_own_fill(order):
+    book, send = order
+    legacy = dict(book.match, status="closed", vol_exec="1")
+    del legacy["cl_ord_id"]
+    book.pages[0] = {"closed": {"LEGACY": legacy}, "count": 1}
+    result = send()
+    assert (result.id, result.filled_qty) == ("LEGACY", 1)
+    assert book.requests() == ["OpenOrders", "ClosedOrders"]

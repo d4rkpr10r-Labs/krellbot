@@ -1473,8 +1473,8 @@ def _match_userref(
 ) -> tuple[tuple[str, dict] | None, bool]:
     """``(order_id, row)`` of the listed order for ``coid``, or None, and whether the list was read only in part.
 
-    A row whose ``cl_ord_id`` is ``coid`` wins; otherwise the first row with
-    the coid's ``userref``. With ``own_only``, a userref row counts only when
+    A row whose ``cl_ord_id`` is ``coid`` wins; otherwise a row must have the
+    coid's ``userref`` and no client ID. With ``own_only``, a userref row counts only when
     nothing says it is another order: no other ``cl_ord_id`` and no ``refid``
     (an order created by another one, such as an entry's conditional close).
 
@@ -1512,7 +1512,12 @@ def _match_userref(
             stored_ref = 0
         if by_userref is not None or stored_ref != userref:
             continue
-        if own_only and (stored or raw.get("refid")):
+        if stored:
+            # A userref collision blocks resend but cannot establish this intent's fill.
+            # Keep scanning for a readable exact or identifier-less legacy match.
+            incomplete |= not own_only
+            continue
+        if own_only and raw.get("refid"):
             continue
         by_userref = (str(order_id), raw)
     return by_userref, incomplete
