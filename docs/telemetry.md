@@ -142,3 +142,41 @@ the scheduled tick's requests do, and a system proxy setting applies to both
 in the same way. The closed candles are stored under
 `$KRELLBOT_HOME/datasets/imported/` and named in
 `$KRELLBOT_HOME/datasets.json`, so research can run them by dataset id.
+
+## Operations chat alerts
+
+All destinations start off. In **Operations → Notifications**, expand a destination,
+choose individual event types and save. Clear its selections and save to stop.
+Set the destination in the environment of each workstation or scheduler that
+should send, then restart that process. A configured destination means its
+address passed local validation. Check **Delivery** for provider acceptance.
+
+| Destination | Environment variables | HTTPS host |
+| --- | --- | --- |
+| Telegram | `KRELLBOT_TELEGRAM_BOT_TOKEN` and `KRELLBOT_TELEGRAM_CHAT_ID` | `api.telegram.org` |
+| Discord | `KRELLBOT_DISCORD_WEBHOOK` | `discord.com` |
+| Slack | `KRELLBOT_SLACK_WEBHOOK` | `hooks.slack.com` |
+
+Treat the entire webhook URL as a secret. Telegram uses its Bot API sendMessage
+endpoint. Discord and Slack use their incoming webhook URLs. Krellbot sends the
+selected event label and a fixed prompt to check Operations. Market IDs, private
+notes, positions and account details stay local. There are no redirects or
+inbound commands. Delivery is independent of telemetry. A failed channel can
+retry on a later pass after 60 seconds. A transport failure after acceptance
+can produce duplicates.
+
+The watchlist event compares two successive observations for the same watched
+contract. A change of at least ten percentage points in the YES bid/ask midpoint
+qualifies. Empty or crossed books supply no evidence. Operations lists the
+latest qualifying move per contract for 24 hours. Enabling a notification
+does not start data collection.
+
+A desktop or email edit leaves chat subscriptions unchanged. When editing chat
+from multiple windows, refresh before retrying a refused save and review the
+current selections. Krellbot never retries a subscription change for you.
+
+For local API clients, `GET /api/v1/notifications` returns `chat_revision`.
+Include that integer with a replacement `chat_events` in the PUT request.
+Omit both fields when changing other settings. If the revision is missing
+or stale, or another writer holds the settings lock, the response is 409 and
+none of the patch is saved.
