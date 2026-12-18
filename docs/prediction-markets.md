@@ -4,6 +4,21 @@ Choose **Browse markets** on the welcome screen, **Browse prediction markets** i
 
 Choose **Kalshi** or **Polymarket**, open a contract, and inspect its question, resolution rules, close time and YES/NO quotes. Search filters the page you have loaded. Use the page controls to fetch more markets. The URL identifies both the provider and market, so a saved link reopens that contract.
 
+## Narrow the list
+
+Use **Sort by** and **Activity and timing filters** to find a recent listing, a tight YES spread or a contract near close. Filters and sorting apply to the displayed page. Krellbot remembers each provider's search and page while you inspect a contract. Times use the snapshot clock. Closing time can precede resolution. Missing values sort last and fail numeric filters.
+
+- On Kalshi, volume counts contracts and liquidity sums displayed size at the best YES bid and ask. **Load categories** looks up the series for up to five events per click.
+- On Polymarket, volume and liquidity are provider dollar figures. A contract without a reliable market-level YES price can still have a token order book. Open it to see the separate YES and NO books.
+
+## Inspect prices and compare venues
+
+Open **YES price history and recent activity** to inspect the last 6 hours, 24 hours or 7 days. Move the slider or use the arrow keys to inspect a point. Kalshi supplies reported trades. Polymarket supplies sampled prices for the verified YES token at a requested 5-minute or hourly interval. The latest observations and their times are available below the chart. Missing samples and partial trade pages limit coverage. Neither series supplies executable depth.
+
+Use **Compare with Kalshi** or **Compare with Polymarket**. Enter a ticker or numeric market ID, or choose **Find a contract** to browse the other venue. Questions with shared words are suggestions only. Check each YES definition, threshold, source, close time and settlement rule. Two similar questions can pay out differently.
+
+The comparison shows both best asks and available sizes. On fresh open markets it can highlight a YES price difference and add opposing asks. Comparing the sum with 1 assumes USD and pUSD parity and excludes fees and slippage. The two contracts can settle independently and both positions can lose. Comparison cannot create orders.
+
 ## Read the book
 
 Each quote has a price per contract and a quantity. Buying consumes asks. Selling consumes bids. Kalshi's complementary YES and NO bids represent the two sides of a binary contract. Polymarket publishes a separate book for each outcome token. Krellbot checks the condition and token identities before using either book.

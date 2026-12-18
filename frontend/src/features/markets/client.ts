@@ -11,7 +11,17 @@ export type Market = {
   yes_label?: string;
   status: string;
   close_time: string | null;
+  open_time?: string | null;
+  created_time?: string;
   category?: string;
+  /** Indicative public statistics only. Execution reads fresh native depth. */
+  volume?: string;
+  volume_24h?: string;
+  liquidity?: string;
+  spread?: string;
+  yes_bid?: string;
+  yes_ask?: string;
+  last_price?: string;
   series_ticker?: string;
   event_ticker?: string;
 };
@@ -29,11 +39,12 @@ export type MarketDetail = Market & Snapshot & {
   eligibility_reasons?: string[];
   settlement_sources?: { name: string; url: string }[];
   resolution_source?: string;
-  open_time?: string | null;
   expected_expiration_time?: string | null;
 };
 export type Level = { price: string; quantity: string };
 export type Book = Snapshot & {
+  provider?: Provider;
+  market_id?: string;
   yes_bids: Level[];
   yes_asks: Level[];
   no_bids: Level[];

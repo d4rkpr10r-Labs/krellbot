@@ -32,6 +32,7 @@ from krellbot.domain.event_prices import (
     parse_fixed_point,
     require_decimal,
 )
+from krellbot.predictions.discovery import activity, category_label
 from krellbot.predictions.fees import (
     EventFees,
     FeeChange,
@@ -75,9 +76,19 @@ class Observed(Generic[T]):
 
 
 @dataclass(frozen=True)
+class MarketPreview:
+    market: EventContractMarket
+    stats: dict[str, str]
+
+
+@dataclass(frozen=True)
 class MarketPage:
-    markets: tuple[EventContractMarket, ...]
+    previews: tuple[MarketPreview, ...]
     cursor: str
+
+    @property
+    def markets(self) -> tuple[EventContractMarket, ...]:
+        return tuple(item.market for item in self.previews)
 
 
 @dataclass(frozen=True)
@@ -184,6 +195,24 @@ def _market(raw: dict, observed_at_ms: int) -> EventContractMarket:
     )
 
 
+def _preview(raw: dict, observed_at_ms: int) -> MarketPreview:
+    market = _market(raw, observed_at_ms)
+    stats = activity(
+        volume=raw.get("volume_fp"),
+        volume_24h=raw.get("volume_24h_fp"),
+        last=raw.get("last_price_dollars"),
+        bid=raw.get("yes_bid_dollars"),
+        ask=raw.get("yes_ask_dollars"),
+        sizes=(raw.get("yes_bid_size_fp"), raw.get("yes_ask_size_fp")),
+    )
+    try:
+        if raw.get("created_time"):
+            stats["created_time"] = (EPOCH + timedelta(milliseconds=_time(raw["created_time"]))).isoformat()
+    except (ValueError, TypeError, OverflowError):
+        pass  # Listing date is optional. Opening and closing times remain required above.
+    return MarketPreview(market, stats)
+
+
 def _book_levels(rows: Any) -> Iterator[tuple[Decimal, Decimal]]:
     for row in _rows(rows):
         price, quantity = _rows(row)
@@ -202,6 +231,7 @@ class KalshiPublicClient:
     def __init__(self, transport: PublicTransport, *, clock_ms: Callable[[], int] | None = None):
         self.transport = transport
         self.clock_ms = clock_ms or (lambda: time.time_ns() // 1_000_000)
+        self.fee_category: tuple[str, str | None] | None = None
 
     def _read(self, path: str, params: dict[str, str], parse: Callable[[dict, int], T]) -> Observed[T]:
         url = BASE_URL + path + ("?" + urlencode(params) if params else "")
@@ -235,8 +265,8 @@ class KalshiPublicClient:
             rows = _rows(body["markets"])
             if len(rows) > limit:
                 raise ValueError("provider exceeded requested page size")
-            markets = tuple(_market(row, at) for row in rows)
-            return MarketPage(tuple(m for m in markets if not m.is_combination), following)
+            previews = tuple(_preview(row, at) for row in rows)
+            return MarketPage(tuple(p for p in previews if not p.market.is_combination), following)
 
         return self._read("/markets", params, page)
 
@@ -254,13 +284,19 @@ class KalshiPublicClient:
             seen.add(cursor)
         raise MalformedKalshiData("market pagination limit exceeded")
 
-    def get_market(self, ticker: str) -> Observed[EventContractMarket]:
-        def parse(body: dict, at: int) -> EventContractMarket:
+    def _read_market(self, ticker: str, project: Callable[[dict, int], T]) -> Observed[T]:
+        def parse(body: dict, at: int) -> T:
             raw = body["market"]
             _read_identified(raw, "ticker", ticker)
-            return _market(raw, at)
+            return project(raw, at)
 
         return self._read("/markets/" + quote(_ticker(ticker), safe=""), {}, parse)
+
+    def get_market(self, ticker: str) -> Observed[EventContractMarket]:
+        return self._read_market(ticker, _market)
+
+    def get_preview(self, ticker: str) -> Observed[MarketPreview]:
+        return self._read_market(ticker, _preview)
 
     def get_orderbook(self, ticker: str) -> Observed[EventContractBook]:
         def parse(body: dict, _: int) -> EventContractBook:
@@ -294,8 +330,10 @@ class KalshiPublicClient:
 
     def fee_schedule(self, event_ticker: str) -> FeeSchedule | FeeUnavailable:
         """Estimate fees applicable now; replay should persist the schedule with its decision."""
+        self.fee_category = None
         event = self.get_event(event_ticker).value
         series = self.get_series(event.series_ticker)
+        self.fee_category = (event_ticker, category_label(series.value.category))
         try:
 
             def series_changes(body: dict, _: int) -> tuple[FeeChange, ...]:
