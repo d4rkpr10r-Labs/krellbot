@@ -17,11 +17,11 @@ as missing, nor base the account holds as none.
   a page that does not say whether the list goes on, one that goes on without
   a ``cursor`` or with a ``cursor`` an earlier page gave, and a list that
   still goes on after five pages. Every List Orders read that pages sends
-  the ``cursor`` back percent-encoded, as one query value. Of its rows the
-  snapshot reads only the OPEN ones, and leaves out an OPEN buy it cannot
-  size whose ``order_configuration`` names no stop, since no reader of its
-  open orders counts such a buy; any other OPEN row it cannot size is
-  refused. On the arm's own product the read of the arm's stops still
+  the ``cursor`` back percent-encoded, as one query value. The snapshot
+  refuses unknown statuses. It reads only OPEN rows, omitting an unsized
+  plain market or limit buy with a valid quote size. An unclassified sell
+  cannot share a base hold with the arm. On the arm's own product the read
+  of the arm's stops still
   refuses such a buy, so a close, an exit's cancel or a raise sends nothing
   while it rests. A fill whose ``trade_time`` is in RFC 3339 is still read.
 
@@ -318,6 +318,13 @@ SIZED_BY_QUOTE_TYPES = {
 }
 
 
+def _without_base(row: dict) -> dict:
+    box = next(iter(row["order_configuration"].values()))
+    del box["base_size"]
+    row["filled_size"] = "0.1"
+    return row
+
+
 def _sized_by_quote(
     *, product_id: str = "ETH-USD", side: object = "BUY", box: str = "limit_limit_gtc", base_size: object = ""
 ) -> dict:
@@ -325,7 +332,7 @@ def _sized_by_quote(
 
     ``box`` is the ``order_configuration`` key, the order's type. Whether List
     Orders writes such an order's ``base_size`` as an empty string, as null or
-    not at all (the size then reads from ``filled_size``) is not checked
+    not at all is not checked
     against Coinbase's API.
     """
     config: dict[str, object] = {"quote_size": "100.00", "base_size": base_size}
@@ -698,6 +705,36 @@ def _coinbase_shapes() -> list:
         *(
             _shape("coinbase", "open_orders", name, _orders_page([*stops, row]), C_ORDER_ROW)
             for name, row in [
+                ("missing_status", _without(_arm_stop(), "status")),
+                ("null_status", {**_arm_stop(), "status": None}),
+                ("empty_status", {**_arm_stop(), "status": ""}),
+                ("numeric_status", {**_arm_stop(), "status": 1}),
+                ("unknown_status", {**_arm_stop(), "status": "UNKNOWN_ORDER_STATUS"}),
+                ("future_status", {**_arm_stop(), "status": "NEW_STATE"}),
+                ("unclassified_sell_with_hold", _without(_arm_stop(), "order_configuration")),
+                ("missing_base_partial_fill", _without_base(_arm_stop())),
+                ("zero_base", _arm_stop("0")),
+                ("negative_base", _arm_stop("-1")),
+                (
+                    "mixed_configuration",
+                    {
+                        **_sized_by_quote(),
+                        "order_configuration": {"limit_limit_gtc": {"quote_size": "10"}, "trigger_bracket_gtc": {}},
+                    },
+                ),
+                (
+                    "nested_trigger",
+                    {
+                        **_sized_by_quote(),
+                        "order_configuration": {"limit_limit_gtc": {"quote_size": "10", "stop_price": "5"}},
+                    },
+                ),
+                ("unknown_box", {**_sized_by_quote(), "order_configuration": {"unknown": {"quote_size": "10"}}}),
+                ("broken_box", {**_sized_by_quote(), "order_configuration": {"limit_limit_gtc": None}}),
+                ("contradictory_type", {**_sized_by_quote(), "order_type": "STOP_LIMIT"}),
+                ("missing_quote", {**_sized_by_quote(), "order_configuration": {"limit_limit_gtc": {}}}),
+                ("bad_quote", {**_sized_by_quote(), "order_configuration": {"limit_limit_gtc": {"quote_size": "NaN"}}}),
+                ("attached_stop", {**_sized_by_quote(), "attached_order_configuration": {"trigger_bracket_gtc": {}}}),
                 ("sell_sized_by_quote", _sized_by_quote(side="SELL")),
                 (
                     "sell_of_null_size_on_the_arms_product",
@@ -1741,3 +1778,30 @@ def test_kraken_resend_sends_once_when_both_order_lists_are_complete_and_empty(h
 
     assert (ref.id, ref.coid) == (K_SENT, coid)
     assert account.requests() == ["OpenOrders", "ClosedOrders", "AddOrder"]
+
+
+@pytest.mark.parametrize("status", ["PENDING", "QUEUED", "CANCEL_QUEUED", "EDIT_QUEUED", "EXPIRED", "FAILED"])
+def test_coinbase_snapshot_skips_known_non_open_status_before_size_validation(status):
+    account = _CoinbaseAccount()
+    account.swap(
+        "open_orders", _orders_page([_arm_stop(), {**_hand_stop(), "status": status, "order_configuration": {}}])
+    )
+    assert account.adapter().snapshot().open_orders == _healthy("coinbase").open_orders[:1]
+
+
+def test_coinbase_quote_buy_without_base_size_does_not_use_filled_quantity_as_order_size():
+    account = _CoinbaseAccount()
+    account.swap("open_orders", _orders_page([_arm_stop(), _without_base(_sized_by_quote())]))
+    assert account.adapter().snapshot().open_orders == _healthy("coinbase").open_orders[:1]
+
+
+@pytest.mark.parametrize("read", sorted(OWN_STOP_READS))
+@pytest.mark.usefixtures("live_capable_release")
+@pytest.mark.parametrize("size", [None, "NaN", "Infinity", "0", "-1"])
+def test_coinbase_unusable_resting_order_size_blocks_writes_even_with_filled_size(read, size):
+    account = _CoinbaseAccount()
+    row = _sized_by_quote(product_id=C_PAIR, base_size=size)
+    account.swap("open_orders", _orders_page([_arm_stop(), _without_base(row) if size is None else row]))
+    with pytest.raises(RuntimeError, match="coinbase listed a resting order it cannot read"):
+        OWN_STOP_READS[read](account.adapter())
+    assert [request.split("?")[0] for request in account.requests()] == [f"GET {C_LIST_ORDERS}"]

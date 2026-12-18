@@ -400,9 +400,10 @@ class CoinbaseVenue:
         accounts = self._get("/api/v3/brokerage/accounts")
         orders = self._complete_order_rows("order_status=OPEN")
         fills = self._get("/api/v3/brokerage/orders/historical/fills?limit=50")
+        balances = _parse_coinbase_balances(accounts)
         return Truth(
-            balances=_parse_coinbase_balances(accounts),
-            open_orders=_parse_coinbase_orders(orders),
+            balances=balances,
+            open_orders=_parse_coinbase_orders(orders, balances),
             recent_fills=self._link_fills(_parse_coinbase_fills(fills)),
         )
 
@@ -722,7 +723,7 @@ class CoinbaseVenue:
         for raw in self._complete_order_rows(query):
             if str(raw.get("status") or "").upper() in _FINAL_ORDER_STATUSES:
                 continue
-            order = _open_from_coinbase(raw)
+            order = _open_from_coinbase(raw, resting=True)
             if order is None:
                 raise RuntimeError("coinbase listed a resting order it cannot read")
             resting.add(order.id)
@@ -1161,31 +1162,30 @@ def _reject_size(qty: Decimal, rules: PairRules, price: Decimal | None) -> None:
         raise ValueError("notional below costmin")
 
 
-def _parse_coinbase_orders(rows: list[dict]) -> list[OpenOrder]:
+def _parse_coinbase_orders(rows: list[dict], balances: list[Balance]) -> list[OpenOrder]:
     """Each ``OPEN`` row of a complete List Orders read as an ``OpenOrder``.
 
-    ``_complete_order_rows`` has already refused a reply without its
-    ``orders`` list. A row with another status is not an open order and is
-    left out.
-
-    An ``OPEN`` row without a finite size (``_coinbase_size``) raises
-    ``RuntimeError``, since leaving it out could hide the arm's own stop or a
-    sell that holds base, unless it is a plain buy (``_plain_buy``), which is
-    left out. No reader of the snapshot's open orders counts a plain buy: the
-    tick and Close count only rows with a ``stop_price`` or with side
-    ``sell``, ``held_by_own_stops`` only sells, and ``_coinbase_stop`` reads a
-    ``stop_price`` only from a ``stop_limit_stop_limit_gtc`` box, which
-    ``_stop_configured`` counts as a stop. The engine's own resting orders
-    are sell stops, and its buys go out with a ``base_size``. A buy the
-    person sized in the quote currency (``quote_size``, with ``base_size``
-    empty or null) is such a row.
+    Only a known status proves that an order can be left out as non-open.
+    The snapshot can also omit a quote-sized plain buy. Its consumers count
+    sells and protective orders, never plain buys. The separate own-stop
+    read requires a positive base size even for those buys.
     """
     out: list[OpenOrder] = []
     for raw in rows:
-        if str(raw.get("status", "")).upper() != "OPEN":
-            continue
-        order = _open_from_coinbase(raw)
-        if order is not None and order.qty.is_finite():
+        value = raw.get("status")
+        status = value.upper() if isinstance(value, str) else ""
+        if status != "OPEN":
+            if status in _RESTING_ORDER_STATUSES or status in _FINAL_ORDER_STATUSES:
+                continue
+            raise RuntimeError("coinbase listed an open order it cannot read")
+        order = _open_from_coinbase(raw, resting=True)
+        if order is not None:
+            if "order_configuration" not in raw:
+                # An unclassified sell cannot share a hold with the arm:
+                # its unknown remainder makes attribution unsafe.
+                base = _product_base(order.pair)
+                if [b.locked for b in balances if b.asset == base] != [Decimal(0)]:
+                    raise RuntimeError("coinbase listed an open order it cannot read")
             out.append(order)
         elif not _plain_buy(raw):
             raise RuntimeError("coinbase listed an open order it cannot read")
@@ -1193,20 +1193,54 @@ def _parse_coinbase_orders(rows: list[dict]) -> list[OpenOrder]:
 
 
 def _plain_buy(raw: dict) -> bool:
-    """True for a row whose side reads as a buy and whose readable ``order_configuration`` names no stop.
+    """Only an identifiable, quote-sized market or limit buy can be omitted."""
+    if str(raw.get("side", "")).upper() != "BUY" or raw.get("attached_order_configuration"):
+        return False
+    config = raw.get("order_configuration")
+    if not isinstance(config, dict) or len(config) != 1:
+        return False
+    kind, box = next(iter(config.items()))
+    if kind in {"market_market_ioc", "market_market_fok"}:
+        expected = "MARKET"
+    elif kind in {"limit_limit_gtc", "limit_limit_gtd", "limit_limit_fok"}:
+        expected = "LIMIT"
+    else:
+        return False
+    if not isinstance(box, dict) or str(raw.get("order_type", expected)).upper() != expected:
+        return False
+    if any("stop" in key.lower() or "trigger" in key.lower() for key in box):
+        return False
+    quote = _optional_decimal(box.get("quote_size"))
+    return quote is not None and quote.is_finite() and quote > 0
 
-    The side is read as ``_open_from_coinbase`` reads it. A row whose side is
-    missing or anything but a buy, or whose configuration is missing, empty,
-    not an object or names a stop or a trigger (``_stop_configured``), is
-    not one.
-    """
-    return str(raw.get("side", "")).lower() == "buy" and not _stop_configured(raw)
 
-
-def _open_from_coinbase(raw: dict) -> OpenOrder | None:
-    qty = _optional_decimal(_coinbase_size(raw))
-    if qty is None:
-        return None
+def _open_from_coinbase(raw: dict, *, resting: bool = False) -> OpenOrder | None:
+    if resting and "order_configuration" not in raw:
+        # Preserve the identity of an unclassified, unfilled sell. Zero is
+        # credited, never a partial fill. If it belongs to the arm the own-stop
+        # read refuses the missing configuration before cancel or edit.
+        if (
+            str(raw.get("side", "")).upper() != "SELL"
+            or not all(
+                isinstance(raw.get(k), str) and raw[k].strip() for k in ("order_id", "client_order_id", "product_id")
+            )
+            or _executed_qty(raw) != 0
+        ):
+            return None
+        qty = Decimal(0)
+    elif resting:
+        # A partial fill never establishes the size of a still-working order.
+        config = raw.get("order_configuration")
+        if not isinstance(config, dict) or len(config) != 1:
+            return None
+        box = next(iter(config.values()))
+        qty = _optional_decimal(box.get("base_size")) if isinstance(box, dict) else None
+        if qty is None or not qty.is_finite() or qty <= 0:
+            return None
+    else:
+        qty = _optional_decimal(_coinbase_size(raw))
+        if qty is None:
+            return None
     return OpenOrder(
         id=str(raw.get("order_id", "")),
         coid=str(raw.get("client_order_id", "")),
