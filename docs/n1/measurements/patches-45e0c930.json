@@ -1,0 +1,33 @@
+{
+  "base": "f3ad0bdcfd6ac049299ccacdf2e2a4e41900d345",
+  "revision": "45e0c930837e1a0a5b22ea90af2820054cc5dadb",
+  "tree": "4dda954eca049d7c1f0503487799f659093a6013",
+  "patches": [
+    {
+      "pr": 1152,
+      "input": "ebcf8c9b3a0bc753177725b346a9f9252a74183c",
+      "head": "2bb384ed8cca396f38a59b856a6ec19443f97f5f",
+      "result_tree": "9d7e51722cd18f4442188f1b21312c240291e05e",
+      "paths": [
+        "docs/adr/1186-fixed-window-rendering.md",
+        "docs/adr/1188-batch-market-defaults.md",
+        "docs/backtest.md",
+        "frontend/src/features/research/ResearchView.batchMarketCommit.test.tsx",
+        "frontend/src/features/research/ResearchView.batchWindowIsolation.test.tsx",
+        "frontend/src/features/research/ResearchView.tsx"
+      ]
+    },
+    {
+      "pr": 1148,
+      "input": "25c871ee447be1dee30fa0ac483f627f8761c3ab",
+      "head": "ce73421a8818198b5e1269353de17f633e79fb31",
+      "result_tree": "4dda954eca049d7c1f0503487799f659093a6013",
+      "paths": [
+        "docs/adr/1187-editor-draft-bytes.md",
+        "docs/paper-run-summary.md",
+        "frontend/src/features/strategies/Editor.draftSnapshot.test.tsx",
+        "frontend/src/features/strategies/Editor.tsx"
+      ]
+    }
+  ]
+}

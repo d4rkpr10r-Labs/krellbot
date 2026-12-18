@@ -1,78 +1,192 @@
 # Rebase impact by owner decision
 
-Snapshot of 221 open PRs. The SHA-256 of the numbers, heads and bases is `58e5d770a6e97c07459f76144335a5dc7c210053a1b211a59a846ad10b39acb9`.
+18 December 2026 · 260 open n+1 heads before publication. SHA-256 of ascending PR number, head and base branch separated by spaces with LF endings is `b36d5d9d80775503501d50adc6db154cea0e7a369bf86ae1996562738ec14908`.
 
-Each list excludes the edited PR itself. It follows current PR bases, earlier revisions and secondary Git
-parents. Use batch order for landing. Combine lists for simultaneous edits and recheck each
-new head once. Refresh before acting on a newer stack. [Options and reproduction](README.md).
+Use batch order below. Current impact includes transitive PR bases and Git ancestry through every parent. Historical references are retained separately for patch inspection when earlier copies may survive a rebase. #933 landed at `025b068b2c0b468c085b4a73166b8f20d25d72ac`. Its list identifies byte-identical regression files, not a request to replay the squash. Refresh before landing and verify each actual parent and patch. [Options and reproduction](README.md).
 
 ## 896
 
-195 downstream PRs
+Current head `ea8682af267875b9714c228b4846ae74bddaa636`.
+
+231 downstream PRs.
 
 ```text
-#897 #903 #904 #907 #909 #910 #911 #912 #913 #914
-#915 #916 #917 #919 #920 #921 #922 #923 #924 #925
-#926 #929 #931 #932 #934 #935 #936 #937 #938 #939
-#940 #941 #942 #943 #944 #945 #946 #947 #949 #950
-#951 #952 #953 #954 #955 #956 #957 #958 #959 #960
-#961 #962 #964 #965 #966 #967 #968 #969 #971 #972
-#973 #974 #975 #976 #977 #978 #980 #981 #983 #984
-#985 #986 #987 #988 #989 #990 #991 #992 #995 #996
-#997 #998 #999 #1000 #1001 #1002 #1003 #1005 #1006 #1007
-#1008 #1009 #1010 #1011 #1012 #1013 #1014 #1015 #1016 #1017
-#1018 #1019 #1020 #1021 #1022 #1024 #1025 #1026 #1027 #1028
-#1029 #1030 #1031 #1032 #1033 #1034 #1035 #1036 #1037 #1038
-#1039 #1040 #1041 #1042 #1043 #1044 #1045 #1046 #1047 #1048
-#1049 #1050 #1051 #1052 #1053 #1054 #1055 #1056 #1057 #1058
-#1059 #1060 #1061 #1062 #1063 #1064 #1065 #1068 #1069 #1070
-#1071 #1072 #1073 #1074 #1075 #1076 #1077 #1078 #1079 #1080
-#1081 #1082 #1083 #1084 #1085 #1086 #1087 #1088 #1089 #1090
-#1091 #1092 #1093 #1094 #1095 #1096 #1097 #1098 #1099 #1100
-#1102 #1103 #1104 #1105 #1106 #1107 #1108 #1109 #1110 #1112
-#1113 #1114 #1115 #1116 #1117
+#1154 #897 #909 #912 #916 #904 #903 #907 #925 #919
+#1009 #920 #911 #943 #917 #910 #935 #956 #1024 #926
+#913 #1163 #922 #921 #945 #1034 #915 #932 #990 #923
+#924 #939 #949 #957 #941 #950 #1035 #958 #934 #929
+#961 #936 #1030 #931 #914 #998 #940 #966 #960 #967
+#937 #944 #938 #1017 #947 #973 #969 #978 #942 #959
+#951 #992 #964 #985 #999 #977 #946 #965 #972 #952
+#971 #989 #1036 #953 #976 #986 #962 #1022 #1011 #1037
+#955 #981 #1000 #1003 #974 #954 #1013 #1043 #996 #1006
+#1005 #991 #1038 #983 #1029 #1048 #1001 #1041 #1008 #1015
+#997 #1061 #1047 #1084 #1042 #1096 #987 #995 #984 #968
+#1056 #1049 #1098 #1019 #1002 #1018 #1021 #1012 #1057 #1100
+#1058 #1052 #1080 #1010 #1025 #1031 #1059 #1105 #1065 #1051
+#1032 #975 #1050 #1062 #1116 #1151 #1046 #980 #1069 #1016
+#1064 #1053 #988 #1076 #1020 #1014 #1070 #1074 #1063 #1007
+#1027 #1121 #1073 #1075 #1077 #1026 #1044 #1124 #1028 #1060
+#1078 #1079 #1090 #1039 #1088 #1109 #1081 #1082 #1094 #1092
+#1033 #1055 #1083 #1095 #1089 #1085 #1126 #1093 #1115 #1045
+#1097 #1091 #1127 #1135 #1071 #1072 #1107 #1103 #1102 #1099
+#1134 #1129 #1141 #1110 #1106 #1133 #1138 #1112 #1125 #1145
+#1131 #1113 #1108 #1117 #1142 #1068 #1086 #1104 #1120 #1128
+#1040 #1114 #1140 #1144 #1130 #1054 #1148 #1146 #1147 #1149
+#1150 #1152 #1132 #1087 #1153 #1155 #1137 #1118 #1156 #1139
+#1122
 ```
 
 ## 933
 
-138 downstream PRs
+Current head `905ccff4c2caeccf14325bd76870c0030701b63f`.
+
+242 exact regression copies.
 
 ```text
-#900 #903 #906 #925 #927 #928 #935 #941 #945 #946
-#948 #949 #952 #953 #955 #957 #960 #961 #962 #963
-#965 #966 #969 #973 #974 #976 #977 #978 #979 #981
-#982 #983 #984 #985 #987 #989 #991 #994 #996 #997
-#999 #1000 #1001 #1002 #1004 #1005 #1006 #1007 #1008 #1010
-#1011 #1013 #1015 #1018 #1019 #1020 #1021 #1023 #1026 #1027
-#1029 #1030 #1031 #1032 #1036 #1037 #1039 #1040 #1041 #1042
-#1043 #1044 #1045 #1046 #1047 #1048 #1049 #1051 #1052 #1053
-#1054 #1055 #1056 #1057 #1058 #1059 #1060 #1062 #1064 #1065
-#1067 #1068 #1069 #1070 #1071 #1072 #1073 #1074 #1075 #1076
-#1077 #1078 #1079 #1080 #1081 #1082 #1083 #1084 #1085 #1086
-#1087 #1089 #1090 #1091 #1092 #1093 #1094 #1095 #1097 #1098
-#1099 #1100 #1101 #1102 #1103 #1105 #1106 #1107 #1108 #1109
-#1110 #1111 #1112 #1113 #1114 #1115 #1116 #1117
+#897 #912 #916 #930 #900 #903 #907 #925 #919 #920
+#906 #943 #917 #910 #935 #956 #1024 #926 #927 #1163
+#922 #921 #945 #1034 #915 #932 #923 #924 #939 #949
+#957 #941 #950 #1035 #958 #934 #929 #961 #936 #1030
+#931 #914 #998 #940 #966 #960 #967 #937 #944 #938
+#1017 #947 #973 #969 #978 #942 #959 #951 #992 #964
+#985 #999 #977 #946 #965 #972 #952 #971 #989 #1036
+#953 #976 #986 #962 #1022 #1011 #1037 #955 #981 #1000
+#1003 #974 #954 #1013 #1043 #996 #1006 #1005 #991 #1038
+#983 #1029 #1048 #1001 #1041 #1008 #1015 #997 #1061 #1047
+#1084 #1042 #1096 #987 #995 #984 #968 #1056 #1049 #1098
+#1019 #1002 #1018 #1021 #1012 #1057 #1100 #1058 #1052 #1080
+#1010 #1025 #1031 #1059 #1105 #1065 #1051 #1032 #975 #1050
+#963 #1062 #1116 #1151 #1046 #980 #1069 #979 #1016 #1064
+#1053 #988 #1076 #982 #1020 #1014 #928 #1070 #1074 #1063
+#1004 #1007 #1027 #1121 #948 #1073 #1075 #1077 #1026 #1044
+#1124 #1028 #1060 #1078 #1079 #1090 #1039 #1088 #1109 #994
+#1081 #1082 #1094 #1092 #1033 #1055 #1083 #1101 #1095 #1089
+#1085 #1126 #1093 #1115 #1023 #1045 #1097 #1091 #1127 #1135
+#1067 #1071 #1072 #1107 #1103 #1102 #1099 #1134 #1129 #1141
+#1111 #1110 #1106 #1133 #1138 #1112 #1125 #1145 #1131 #1113
+#1108 #1117 #1142 #1068 #1086 #1104 #1120 #1128 #1040 #1114
+#1123 #1136 #1140 #1144 #1130 #1054 #1148 #1146 #1147 #1149
+#1150 #1152 #1132 #1087 #1153 #1155 #1119 #1137 #1118 #1156
+#1139 #1122
+```
+
+Historical only · verify patch overlap before acting.
+```text
+#1154
 ```
 
 ## 900
 
-73 downstream PRs
+Current head `8811d19d14e6b1ea460128a8a750c4a6674e133f`.
+
+91 downstream PRs.
 
 ```text
-#906 #927 #928 #948 #952 #962 #963 #974 #979 #982
-#991 #994 #997 #1000 #1004 #1005 #1007 #1008 #1015 #1023
-#1026 #1030 #1039 #1041 #1042 #1043 #1048 #1049 #1051 #1052
-#1055 #1056 #1057 #1058 #1059 #1060 #1062 #1064 #1065 #1067
-#1070 #1072 #1073 #1075 #1078 #1079 #1080 #1081 #1082 #1083
-#1084 #1085 #1086 #1089 #1091 #1095 #1097 #1099 #1100 #1101
-#1102 #1103 #1105 #1106 #1107 #1108 #1110 #1111 #1112 #1113
-#1114 #1116 #1117
+#906 #927 #1030 #952 #962 #1000 #974 #1043 #1005 #991
+#1048 #1041 #1008 #1015 #997 #1084 #1042 #1056 #1049 #1057
+#1100 #1058 #1052 #1080 #1059 #1105 #1065 #1051 #963 #1062
+#1116 #1151 #979 #1064 #982 #928 #1070 #1004 #1007 #948
+#1073 #1075 #1026 #1060 #1078 #1079 #1039 #994 #1081 #1082
+#1055 #1083 #1101 #1095 #1089 #1085 #1023 #1097 #1091 #1067
+#1072 #1107 #1103 #1102 #1099 #1134 #1111 #1110 #1106 #1133
+#1112 #1131 #1113 #1108 #1117 #1086 #1120 #1128 #1114 #1123
+#1136 #1130 #1148 #1146 #1150 #1152 #1132 #1153 #1119 #1137
+#1139
 ```
 
 ## 903
 
-3 downstream PRs
+Current head `1fb109fb414ea0ceedf6c3eee3a7eeb55173566a`.
+
+5 downstream PRs.
 
 ```text
-#1040 #1054 #1087
+#1040 #1054 #1087 #1118 #1122
 ```
+
+## 1154
+
+[02 · #1154](https://github.com/d4rkpr10r-Labs/krellbot/pull/1154) · F-01b draft directly above unchanged #896 at `13ca43f12cd40291f6cdc4f9a2c2a07bd30a2567`; inherited Pause test red, not ready for confirmation.
+
+0 downstream PRs.
+
+## 1000
+
+[12 · #1000](https://github.com/d4rkpr10r-Labs/krellbot/pull/1000) · D-06 private book trial B, offline until designation chosen by Joe's delegate, awaiting Joe's confirmation on head `607724836e9837a8106a539ca4f50eab10464181`.
+
+17 downstream PRs.
+
+```text
+#1005 #1008 #1015 #1042 #1049 #1100 #1058 #1052 #1080 #1105
+#1065 #1116 #1151 #1117 #1086 #1120 #1146
+```
+
+Historical only · verify patch overlap before acting.
+```text
+#1085 #1091 #1134
+```
+
+## 1003
+
+[12 · #1003](https://github.com/d4rkpr10r-Labs/krellbot/pull/1003) · C-09 study run by Joe independently of merging chosen by Joe's delegate, awaiting Joe's confirmation on head `cedae260ab54e1453aa69c1cde41bec0315de853`.
+
+9 downstream PRs.
+
+```text
+#1038 #1061 #1096 #1098 #1014 #1121 #1124 #1155 #1156
+```
+
+## 1015
+
+[14 · #1015](https://github.com/d4rkpr10r-Labs/krellbot/pull/1015) · D-10 private book trial B, offline until designation chosen by Joe's delegate, awaiting Joe's confirmation on head `38e5139f3d5e6bb53257b501f5ee4ac781194477`.
+
+13 downstream PRs.
+
+```text
+#1049 #1100 #1058 #1052 #1080 #1105 #1065 #1116 #1151 #1117
+#1086 #1120 #1146
+```
+
+Historical only · verify patch overlap before acting.
+```text
+#1085 #1091 #1134
+```
+
+## 1014
+
+[20 · #1014](https://github.com/d4rkpr10r-Labs/krellbot/pull/1014) · C-11 study run by Joe independently of merging chosen by Joe's delegate, awaiting Joe's confirmation on head `caf4187c70ed07e6fedacb8ce83f8c9b63481725`.
+
+4 downstream PRs.
+
+```text
+#1121 #1124 #1155 #1156
+```
+
+## 1075
+
+[22 · #1075](https://github.com/d4rkpr10r-Labs/krellbot/pull/1075) · B for R-04a and R-11a, comparing the shared writer’s generation under the paper freeze lock chosen by Joe's delegate, awaiting Joe's confirmation on head `bbad62589da6c63bd48d142045ae8157c236e1a2`.
+
+5 downstream PRs.
+
+```text
+#1079 #1082 #1085 #1091 #1134
+```
+
+## 1120
+
+[29 · #1120](https://github.com/d4rkpr10r-Labs/krellbot/pull/1120) · B for D-06 and D-10, bounded private public-book access after host designation chosen by Joe's delegate, awaiting Joe's confirmation on head `e757852f8bc1f7c51de332301d2259b1473897c0`.
+
+0 downstream PRs.
+
+## 1119
+
+[32 · #1119](https://github.com/d4rkpr10r-Labs/krellbot/pull/1119) · One Linux host for F-02, P-02, P-04, X-07 and the separate private book trial chosen by Joe's delegate, awaiting Joe's confirmation on head `18eee2e7c4268291c6c8fb5aade34ccec5dee267`.
+
+0 downstream PRs.
+
+## 1122
+
+[34 · #1122](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122) · Pack execution first, then agent controls, competitive gaps and remaining work chosen by Joe's delegate. For the current exact reporting head, see #1122 on GitHub.
+
+0 downstream PRs.

@@ -1,0 +1,98 @@
+diff --git a/frontend/src/features/research/ResearchView.tsx b/frontend/src/features/research/ResearchView.tsx
+index 27e993e9..3d84f669 100644
+--- a/frontend/src/features/research/ResearchView.tsx
++++ b/frontend/src/features/research/ResearchView.tsx
+@@ -641,2 +640,0 @@ type BarDecision = StopLine & {
+-<<<<<<< 01b87f02
+-=======
+@@ -644,2 +641,0 @@ type BarDecision = StopLine & {
+-  stop: string;
+->>>>>>> 49373075
+@@ -714 +709,0 @@ function describeBarDecision(
+-<<<<<<< 01b87f02
+@@ -716 +711 @@ function describeBarDecision(
+-    const buyIndex = lastBuyAt === null ? -1 : findBar(lastBuyAt, true);
++    const buyIndex = lastBuyAt === null ? -1 : findBar(lastBuyAt, "timestamp");
+@@ -718,6 +712,0 @@ function describeBarDecision(
+-=======
+-  const stopOfBuy = (): string => {
+-    if (lastBuyAt === null) return "unavailable";
+-    const buyIndex = findBar(lastBuyAt, "timestamp");
+-    return (buyIndex > 0 ? readStopPrice(trace[buyIndex - 1], exact) : null) ?? "unavailable";
+->>>>>>> 49373075
+@@ -773,4 +761,0 @@ function describeBarDecision(
+-<<<<<<< 01b87f02
+-        note: "The entry rule fired while flat. The buy fills at the next bar's open.",
+-        ...stopLine(bar, "set from this bar's close"),
+-=======
+@@ -779,2 +764 @@ function describeBarDecision(
+-        stop: `Stop price: ${signalStop ?? "unavailable"} (set from this bar's close)`,
+->>>>>>> 49373075
++        ...stopLine(bar, "set from this bar's close"),
+@@ -798,4 +781,0 @@ function describeBarDecision(
+-<<<<<<< 01b87f02
+-      note: "The exit rule fired while long. The sell fills at the next bar's open.",
+-      ...resting,
+-=======
+@@ -804,2 +784 @@ function describeBarDecision(
+-      stop: resting,
+->>>>>>> 49373075
++      ...resting,
+@@ -3719 +3697,0 @@ type TraceRowProps = {
+-<<<<<<< 01b87f02
+@@ -3721,3 +3698,0 @@ type TraceRowProps = {
+-=======
+-  select: (stamp: string) => void;
+->>>>>>> 49373075
+@@ -3739 +3713,0 @@ const TraceRow = memo(function TraceRow({
+-<<<<<<< 01b87f02
+@@ -3741,3 +3714,0 @@ const TraceRow = memo(function TraceRow({
+-=======
+-      onClick={() => select(label)}
+->>>>>>> 49373075
+@@ -3809 +3779,0 @@ function TraceList({
+-<<<<<<< 01b87f02
+@@ -3827,2 +3796,0 @@ function TraceList({
+-=======
+->>>>>>> 49373075
+@@ -3830 +3797,0 @@ function TraceList({
+-  const lastSelection = useRef(-1);
+@@ -3832 +3798,0 @@ function TraceList({
+-<<<<<<< 01b87f02
+@@ -3839,4 +3804,0 @@ function TraceList({
+-=======
+-    const changed = lastSelection.current !== selectedIndex;
+-    lastSelection.current = selectedIndex;
+->>>>>>> 49373075
+@@ -3880 +3841,0 @@ function TraceList({
+-<<<<<<< 01b87f02
+@@ -3882,2 +3842,0 @@ function TraceList({
+-=======
+->>>>>>> 49373075
+@@ -3942 +3900,0 @@ function TraceList({
+-<<<<<<< 01b87f02
+@@ -3944,3 +3901,0 @@ function TraceList({
+-=======
+-    followScroll(node.scrollTop);
+->>>>>>> 49373075
+@@ -4013 +3967,0 @@ function TraceList({
+-<<<<<<< 01b87f02
+@@ -4015,18 +3968,0 @@ function TraceList({
+-=======
+-          {slice.map((label, offset) => {
+-            const index = startIndex + offset;
+-            const active = label === selectedBarTs;
+-            return (
+-              <TraceRow
+-                key={`bar-${label}-${index}`}
+-                label={label}
+-                index={index}
+-                active={active}
+-                height={rowHeight}
+-                register={register}
+-                navigate={handleRowKeyDown}
+-                select={onSelectBar}
+-              />
+-            );
+-          })}
+->>>>>>> 49373075
