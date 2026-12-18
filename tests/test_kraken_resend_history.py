@@ -4,16 +4,23 @@ Before ``place_entry_with_stop`` or ``place_exit`` sends a coid, and when
 ``order_outcome`` settles one, the adapter reads Get Open Orders and then Get
 Closed Orders, page by page, by the coid's ``userref``, and one selection
 decides what those books prove. The order whose ``cl_ord_id`` is the coid
-always wins. Otherwise the orders without a client ID decide: one such order
-(with the conditional closes it created) is the coid's, and the order an open
-conditional close that executed nothing names is the coid's beside any other.
-Where two or more remain and none is proven the coid's, the send refuses and
-the settlement is unknown, so the intent stays unresolved and holds entries.
+always wins, wherever it is listed. Otherwise the orders without a client ID
+decide: one such order (with the conditional closes it created) is the coid's,
+and so is the order that an open conditional close that executed nothing
+names, when it is the only order so named. Where two or more remain and none
+is proven the coid's, the send refuses and the settlement is unknown, so the
+intent stays unresolved and holds entries. An order listed on the book and
+again closed, as one that closes between the two reads is, counts once, by its
+closed copy, and only when the two copies agree; copies that disagree refuse.
 A reply without its list proves nothing either: only the coid's own client ID
 outweighs it. So a tick that reads such a reply and the next tick, which reads
-the books in full, leave the arm owning what two ticks reading them in full do.
-Nor is a fill proven beside a row the adapter cannot read, which may be the
-coid's own order: the order selected still stops a resend, but credits nothing.
+the books in full, leave the arm owning what two ticks reading them in full do,
+while the order executed no more than the tick sized: the send credits at most
+that, and the settlement all the order executed. Nor is a fill proven beside a
+row the adapter cannot read, which may be the coid's own order: the order
+selected still stops a resend, but credits nothing. A row whose userref is not
+a whole number is one it cannot read, whatever else the row shows; a row with
+no userref, or with another whole number, is passed over.
 """
 
 import copy
@@ -46,6 +53,7 @@ pytestmark = pytest.mark.usefixtures("live_capable_release")
 
 UNREAD = "kraken listed an open order it cannot read"
 UNTOLD = "kraken cannot tell which listed order is the coid's"
+TORN = "kraken listed one order twice, and the two copies disagree"
 
 
 class History(_KrakenAccount):
@@ -289,7 +297,16 @@ def test_child_reference_does_not_select_an_unrelated_legacy_fill_or_hide_an_exa
 # ---- one selection for the send and its settlement ----------------------------------------
 
 FULL = "FULL"  # fills a closed page to 50 rows with orders of other client IDs on the userref
-EXECUTED = {"EXACT": "0.25", "PARENT": "0.5", "CHILD": "0", "UNRELATED": "1", "SECOND": "0.75", "LEGACY": "1"}
+EXECUTED = {
+    "EXACT": "0.25",
+    "PARENT": "0.5",
+    "CHILD": "0",
+    "UNRELATED": "1",
+    "SECOND": "0.75",
+    "LEGACY": "1",
+    "SECOND_CHILD": "0",
+}
+REFID = {"CHILD": "PARENT", "SECOND_CHILD": "SECOND"}  # each conditional close, and the order that created it
 
 # Listings in which one order is proven the coid's, and that order.
 PROVEN = {
@@ -319,14 +336,15 @@ def _row(book, name, status):
     """``name``'s order as Kraken lists it under the coid's userref in the ``status`` book.
 
     ``EXACT`` carries the coid as its client ID. The others carry none, as an earlier build sent
-    them: ``CHILD`` is the conditional close ``PARENT`` created, and has executed nothing, and
-    ``UNRELATED``, ``SECOND`` and ``LEGACY`` are orders of their own.
+    them: ``CHILD`` is the conditional close ``PARENT`` created and ``SECOND_CHILD`` the one
+    ``SECOND`` created, neither of which has executed anything, and ``UNRELATED``, ``SECOND``
+    and ``LEGACY`` are orders of their own.
     """
     row = dict(book.match, status=status, vol_exec=EXECUTED[name])
     if name != "EXACT":
         del row["cl_ord_id"]
-    if name == "CHILD":
-        row["refid"] = "PARENT"
+    if name in REFID:
+        row["refid"] = REFID[name]
     return row
 
 
@@ -479,33 +497,76 @@ def test_a_lone_open_close_that_executed_nothing_stops_a_resend_and_settles_as_u
     assert "AddOrder" not in book.requests()
 
 
+@pytest.mark.parametrize("first", ["PARENT", "SECOND"], ids=lambda name: f"{name.lower()}_listed_first")
+@pytest.mark.parametrize("read", ["send", "settlement"])
+def test_two_orders_each_named_by_an_open_close_that_executed_nothing_refuse_the_send_and_settle_as_unknown(
+    order, home, read, first
+):
+    """Each close shows its own order was sent, so neither is the one order so named: neither is proven the coid's.
+
+    Whichever comes first, the send refuses and the settlement is unknown: nothing is sent or credited.
+    """
+    book, send = order
+    second = "SECOND" if first == "PARENT" else "PARENT"
+    closes = {"PARENT": "CHILD", "SECOND": "SECOND_CHILD"}
+    _list(book, [closes[first], closes[second]], [[first, second]])
+
+    if read == "send":
+        with pytest.raises(RuntimeError, match=UNTOLD):
+            send()
+    else:
+        outcome = book.adapter(home).order_outcome(book.coid, pair=K_PAIR)
+        assert (outcome.status, outcome.filled_qty, outcome.authoritative) == ("unknown", Decimal(0), False)
+    assert "AddOrder" not in book.requests()
+
+
 @pytest.mark.parametrize(
     ("opened", "closed", "credited"),
     [
-        (["NOT_FINITE", "EXACT"], [], False),
+        (["NOT_FINITE", "EXACT"], [], True),
         (["EXACT", "NOT_FINITE"], [], True),
+        ([], ["NOT_FINITE", "EXACT"], True),
+        ([], ["EXACT", "NOT_FINITE"], True),
+        (["NOT_FINITE"], ["EXACT"], True),
         (["NOT_FINITE"], ["LEGACY"], False),
+        ([], ["NOT_FINITE"], False),
     ],
-    ids=["before_the_coids_own_id", "after_the_coids_own_id", "beside_an_order_without_a_client_id"],
+    ids=[
+        "before_the_coids_own_id_on_the_book",
+        "after_the_coids_own_id_on_the_book",
+        "before_the_coids_own_id_on_its_closed_page",
+        "after_the_coids_own_id_on_its_closed_page",
+        "on_the_book_and_the_coids_own_id_closed",
+        "beside_an_order_without_a_client_id",
+        "alone",
+    ],
 )
-def test_a_row_whose_trigger_price_is_not_a_finite_number_refuses_the_lookup_unless_the_coids_own_id_comes_first(
+def test_a_row_whose_trigger_price_is_not_a_finite_number_refuses_the_lookup_unless_the_coids_own_id_is_listed(
     order, home, opened, closed, credited
 ):
     """Passed over, the row could be the coid's own order: the send refuses and the settlement is unknown.
 
-    The reads stop at the coid's own ID, so a row listed after it is never read.
+    The coid's own ID, listed readable, wins all the same, whether the row comes before it or after it.
     """
     book, send = order
     not_finite = {**_row(book, "UNRELATED", "open"), "stopprice": "NaN"}
-    book.opened = {name: not_finite if name == "NOT_FINITE" else _row(book, name, "open") for name in opened}
-    book.pages[0] = {"closed": {name: _row(book, name, "closed") for name in closed}, "count": len(closed)}
+
+    def listed(names, status):
+        return {
+            name: {**not_finite, "status": status} if name == "NOT_FINITE" else _row(book, name, status)
+            for name in names
+        }
+
+    book.opened = listed(opened, "open")
+    book.pages[0] = {"closed": listed(closed, "closed"), "count": len(closed)}
 
     outcome = book.adapter(home).order_outcome(book.coid, pair=K_PAIR)
 
     if credited:
         result = send()
         assert (result.id, result.filled_qty) == ("EXACT", Decimal("0.25"))
-        assert (outcome.status, outcome.filled_qty) == ("partial", Decimal("0.25"))
+        status = "partial" if "EXACT" in opened else "filled"
+        assert (outcome.status, outcome.filled_qty) == (status, Decimal("0.25"))
     else:
         with pytest.raises(RuntimeError, match=UNREAD):
             send()
@@ -714,6 +775,305 @@ def test_a_legacy_parent_on_a_full_first_page_counts_only_once_the_history_after
     assert "AddOrder" not in book.requests()
 
 
+# ---- one order listed twice: on the book, and again closed -------------------------------
+#
+# Get Open Orders is read before Get Closed Orders, so an order that closes between the two
+# reads is listed in both, under one txid. Its closed copy counts, and only when it agrees with
+# the copy on the book: the same client ID, refid and userref, and no less executed. Copies that
+# disagree leave the order reading two ways, and the lookup refuses once it has read on for the
+# coid's own ID: neither copy supplies a fill, stands in for its order or names a family. A copy
+# the lookup cannot read leaves the order one it cannot read, whatever its other copy shows.
+
+ANOTHER_USERREF = object()  # a userref other than the coid's
+
+# PARENT, listed on the book and again closed, each copy with the changes given, and what the
+# closed copy executed, credited, or the refusal.
+TWICE = {
+    "unexecuted_on_the_book_then_filled": ({"vol_exec": "0"}, {"vol_exec": "1"}, "1"),
+    "partly_filled_on_the_book_then_filled": ({"vol_exec": "0.5"}, {"vol_exec": "1"}, "1"),
+    "closed_with_what_it_had_executed": ({"vol_exec": "0.5"}, {"vol_exec": "0.5"}, "0.5"),
+    "closed_with_less_executed": ({"vol_exec": "0.5"}, {"vol_exec": "0.25"}, TORN),
+    "closed_with_another_client_id": ({"vol_exec": "0.5"}, {"vol_exec": "0.25", "cl_ord_id": "other-client"}, TORN),
+    "closed_without_the_client_id_it_had": ({"vol_exec": "0.5", "cl_ord_id": "other-client"}, {"vol_exec": "1"}, TORN),
+    "closed_naming_an_order_that_created_it": ({"vol_exec": "0.5"}, {"vol_exec": "0.5", "refid": "OTHER"}, TORN),
+    "closed_under_another_userref": ({"vol_exec": "0.5"}, {"vol_exec": "0.5", "userref": ANOTHER_USERREF}, TORN),
+    "closed_without_a_readable_executed_volume": ({"vol_exec": "0.5"}, {"vol_exec": None}, TORN),
+    "closed_without_a_readable_volume": ({"vol_exec": "0.5"}, {"vol": None}, UNREAD),
+    "on_the_book_without_a_readable_volume": ({"vol": None}, {"vol_exec": "1"}, UNREAD),
+}
+
+# CHILD, the open close of PARENT that executed nothing, listed again closed with the changes
+# given, beside PARENT's 0.5 and an unrelated 1, both closed without a client ID; and the refusal.
+CLOSE_TWICE = {
+    "executed_once_closed": ({"vol_exec": "0.5"}, UNTOLD),
+    "cancelled_once_closed": ({"status": "canceled"}, UNTOLD),
+    "naming_another_order_once_closed": ({"refid": "UNRELATED"}, TORN),
+    "with_another_client_id_once_closed": ({"cl_ord_id": "other-client"}, TORN),
+}
+
+CLOSED_PAGE = pytest.mark.parametrize("offset", [0, 200], ids=lambda offset: f"closed_at_{offset}")
+
+
+def _copy(book, name, status, changes):
+    """``name``'s row in the ``status`` book, with ``changes``: None drops a field."""
+    row = _row(book, name, status)
+    for key, value in changes.items():
+        if value is None:
+            row.pop(key, None)
+        else:
+            row[key] = book.ref + 1 if value is ANOTHER_USERREF else value
+    return row
+
+
+def _twice(book, offset, opened, closed):
+    """List ``opened`` on the book and ``closed`` on the closed page at ``offset``.
+
+    The pages before it are full of orders with other client IDs, so the lookup reads up to it.
+    """
+    count = offset + len(closed)
+    book.opened = opened
+    book.pages = {start: {"closed": _others(book, start, 50), "count": count} for start in range(0, offset, 50)}
+    book.pages[offset] = {"closed": closed, "count": count}
+
+
+def _read(book, send, home, read):
+    """What ``read``, the send or the settlement, proves: ``(id, credited)`` or ``(status, filled, authoritative)``."""
+    if read == "send":
+        result = send()
+        return result.id, result.filled_qty
+    outcome = book.adapter(home).order_outcome(book.coid, pair=K_PAIR)
+    return outcome.status, outcome.filled_qty, outcome.authoritative
+
+
+def _refused(book, send, home, read, refusal):
+    """True once ``read`` refuses: the send with ``refusal``, the settlement as unknown, never a fill."""
+    if read == "send":
+        with pytest.raises(RuntimeError, match=refusal):
+            send()
+        return True
+    return _read(book, send, home, read) == ("unknown", Decimal(0), False)
+
+
+@CLOSED_PAGE
+@pytest.mark.parametrize("read", ["send", "settlement"])
+@pytest.mark.parametrize("listing", sorted(TWICE))
+def test_an_order_listed_on_the_book_and_again_closed_counts_once_and_only_when_its_copies_agree(
+    order, home, listing, read, offset
+):
+    """Agreeing, the closed copy counts: the send credits, and the settlement reads, what it executed.
+
+    Copies that disagree, or a copy the lookup cannot read, refuse the send and leave the settlement
+    unknown. Nothing is sent.
+    """
+    book, send = order
+    on_the_book, closed, proven = TWICE[listing]
+    _twice(
+        book,
+        offset,
+        {"PARENT": _copy(book, "PARENT", "open", on_the_book)},
+        {"PARENT": _copy(book, "PARENT", "closed", closed)},
+    )
+
+    if proven in (TORN, UNREAD):
+        assert _refused(book, send, home, read, proven)
+    elif read == "send":
+        assert _read(book, send, home, read) == ("PARENT", Decimal(proven))
+    else:
+        assert _read(book, send, home, read) == ("filled", Decimal(proven), True)
+    assert book.offsets == list(range(0, offset + 1, 50)), "read up to the closed copy"
+    assert "AddOrder" not in book.requests()
+
+
+@CLOSED_PAGE
+@pytest.mark.parametrize("read", ["send", "settlement"])
+def test_the_coids_own_id_listed_after_an_order_whose_copies_disagree_wins(order, home, read, offset):
+    """The lookup refuses such an order only once it has read on for the coid's own ID: that ID still wins."""
+    book, send = order
+    on_the_book, closed, _refusal = TWICE["closed_with_another_client_id"]
+    _twice(
+        book,
+        offset,
+        {"PARENT": _copy(book, "PARENT", "open", on_the_book)},
+        {"PARENT": _copy(book, "PARENT", "closed", closed), "EXACT": _row(book, "EXACT", "closed")},
+    )
+
+    proven = ("EXACT", Decimal("0.25")) if read == "send" else ("filled", Decimal("0.25"), True)
+    assert _read(book, send, home, read) == proven
+    assert "AddOrder" not in book.requests()
+
+
+@CLOSED_PAGE
+@pytest.mark.parametrize("read", ["send", "settlement"])
+@pytest.mark.parametrize("listing", [*sorted(CLOSE_TWICE), "only_closed_and_executed"])
+def test_a_close_listed_on_the_book_and_again_closed_no_longer_proves_its_parent_the_coids(
+    order, home, listing, read, offset
+):
+    """Its copy on the book rests no more, or disagrees with its closed copy: neither proves PARENT the coid's.
+
+    So PARENT's 0.5 and the unrelated 1 remain, neither proven the coid's: the send refuses and the
+    settlement is unknown, as when the close is listed only closed, and executed. Nothing is sent.
+    """
+    book, send = order
+    closed = {"PARENT": _row(book, "PARENT", "closed"), "UNRELATED": _row(book, "UNRELATED", "closed")}
+    if listing == "only_closed_and_executed":
+        opened, refusal = {}, UNTOLD
+        closed["CHILD"] = _copy(book, "CHILD", "closed", {"vol_exec": "0.5"})
+    else:
+        changes, refusal = CLOSE_TWICE[listing]
+        opened = {"CHILD": _row(book, "CHILD", "open")}
+        closed["CHILD"] = _copy(book, "CHILD", "closed", changes)
+    _twice(book, offset, opened, closed)
+
+    assert _refused(book, send, home, read, refusal)
+    assert book.offsets == list(range(0, offset + 1, 50)), "read up to the close's closed copy"
+    assert "AddOrder" not in book.requests()
+
+
+# ---- a row whose userref is not a whole number --------------------------------------------
+#
+# Kraken lists an order with the userref it was sent with, a whole number. Shown as anything
+# else, the userref proves neither that the row is on the coid's userref nor that it is not,
+# so the lookup cannot read the row, whatever else it shows, even the coid's own ID: the send
+# refuses and the settlement is unknown, unless the coid's own ID is listed on a row it reads.
+# A row with no userref, or with another whole number, is passed over as before, and one with
+# the coid's, even written as its decimal digits, is read as before.
+
+MISSING = object()  # no userref at all
+
+# The row's userref, given the coid's, shown as something other than a whole number.
+NOT_WHOLE = {
+    "not_a_number": lambda ref: "not-a-number",
+    "an_object": lambda ref: {"ref": ref},
+    "a_list": lambda ref: [ref],
+    "true": lambda ref: True,
+    "empty_text": lambda ref: "",
+    "the_coids_and_a_half": lambda ref: ref + 0.5,
+    "the_coids_as_a_float": lambda ref: float(ref),
+    "infinite": lambda ref: float("inf"),
+    "the_coids_as_text_with_a_fraction": lambda ref: f"{ref}.0",
+    "the_coids_as_text_after_a_space": lambda ref: f" {ref}",
+}
+# The row's userref, given the coid's, shown as a whole number or not at all, and whether the
+# row then counts as the coid's order (else it is passed over).
+WHOLE = {
+    "the_coids_as_decimal_digits": (lambda ref: str(ref), True),
+    "another": (lambda ref: ref + 1, False),
+    "another_as_decimal_digits": (lambda ref: str(ref + 1), False),
+    "a_negative_one_as_decimal_digits": (lambda ref: str(-ref), False),
+    "zero": (lambda ref: 0, False),
+    "null": (lambda ref: None, False),
+    "missing": (lambda ref: MISSING, False),
+}
+# The coid's own ID listed after such a row: on the book, on the closed page, or closed with the row on the book.
+AFTER_THE_ROW = {
+    "both_on_the_book": (["ROW", "EXACT"], []),
+    "both_on_the_closed_page": ([], ["ROW", "EXACT"]),
+    "the_row_on_the_book_and_the_coids_own_id_closed": (["ROW"], ["EXACT"]),
+}
+USERREF_BOOK = pytest.mark.parametrize("bucket", ["open", "closed"])
+
+
+def _shown(book, name, status, userref):
+    """``name``'s row in the ``status`` book (``_row``) with the userref ``userref`` gives for the coid's."""
+    row = _row(book, name, status)
+    value = userref(book.ref)
+    if value is MISSING:
+        del row["userref"]
+    else:
+        row["userref"] = value
+    return row
+
+
+def _alone(book, bucket, txid, row):
+    """List ``row`` alone, as ``txid``, in the ``bucket`` book; the other book lists nothing."""
+    _twice(book, 0, {txid: row} if bucket == "open" else {}, {txid: row} if bucket == "closed" else {})
+
+
+@USERREF_BOOK
+@pytest.mark.parametrize("read", ["send", "settlement"])
+@pytest.mark.parametrize("shown", sorted(NOT_WHOLE))
+def test_a_row_whose_userref_is_not_a_whole_number_refuses_the_send_and_settles_as_unknown(
+    order, home, shown, read, bucket
+):
+    """Alone in either book, an order without a client ID that executed 0.5: its userref proves nothing.
+
+    Passed over, the row would let the coid be sent again; read as the coid's, it would credit a fill no
+    whole number shows is the coid's. So the send refuses after reading both lists, and nothing is sent.
+    """
+    book, send = order
+    _alone(book, bucket, "PARENT", _shown(book, "PARENT", bucket, NOT_WHOLE[shown]))
+
+    assert _refused(book, send, home, read, UNREAD)
+    assert book.requests() == ["OpenOrders", "ClosedOrders"]
+
+
+@USERREF_BOOK
+@pytest.mark.parametrize("read", ["send", "settlement"])
+@pytest.mark.parametrize("shown", sorted(WHOLE))
+def test_a_row_whose_userref_is_a_whole_number_or_missing_reads_as_before(order, home, shown, read, bucket):
+    """The coid's userref, even as its decimal digits, proves the order the coid's: its 0.5 is credited.
+
+    Another, or none, is passed over: with nothing else listed, the send sends the coid, once, and the
+    settlement is unknown.
+    """
+    book, send = order
+    userref, counts = WHOLE[shown]
+    _alone(book, bucket, "PARENT", _shown(book, "PARENT", bucket, userref))
+
+    if not counts and read == "send":
+        assert send().id == "NEW"
+        assert book.requests() == ["OpenOrders", "ClosedOrders", "AddOrder"]
+        return
+    if not counts:
+        proven = ("unknown", Decimal(0), False)
+    elif read == "send":
+        proven = ("PARENT", Decimal("0.5"))
+    else:
+        proven = ("partial" if bucket == "open" else "filled", Decimal("0.5"), True)
+    assert _read(book, send, home, read) == proven
+    assert "AddOrder" not in book.requests()
+
+
+@pytest.mark.parametrize("listing", sorted(AFTER_THE_ROW))
+@pytest.mark.parametrize("read", ["send", "settlement"])
+@pytest.mark.parametrize("shown", ["not_a_number", "an_object", "the_coids_and_a_half"])
+def test_the_coids_own_id_listed_after_a_row_whose_userref_is_not_a_whole_number_wins(
+    order, home, shown, read, listing
+):
+    """The lookup reads on past such a row for the coid's own ID, which wins wherever it is listed."""
+    book, send = order
+    opened, closed = AFTER_THE_ROW[listing]
+
+    def listed(names, status):
+        return {
+            name: _shown(book, "PARENT", status, NOT_WHOLE[shown]) if name == "ROW" else _row(book, name, status)
+            for name in names
+        }
+
+    _twice(book, 0, listed(opened, "open"), listed(closed, "closed"))
+
+    if read == "send":
+        proven = ("EXACT", Decimal("0.25"))
+    else:
+        proven = ("partial" if "EXACT" in opened else "filled", Decimal("0.25"), True)
+    assert _read(book, send, home, read) == proven
+    assert "AddOrder" not in book.requests()
+
+
+@USERREF_BOOK
+@pytest.mark.parametrize("read", ["send", "settlement"])
+@pytest.mark.parametrize("shown", ["not_a_number", "an_object", "the_coids_and_a_half"])
+def test_the_coids_own_id_on_a_row_whose_userref_is_not_a_whole_number_is_a_row_the_lookup_cannot_read(
+    order, home, shown, read, bucket
+):
+    """As the coid's own order listed without its volume: the send refuses and the settlement is unknown."""
+    book, send = order
+    _alone(book, bucket, "EXACT", _shown(book, "EXACT", bucket, NOT_WHOLE[shown]))
+
+    assert _refused(book, send, home, read, UNREAD)
+    assert "AddOrder" not in book.requests()
+
+
 # ---- two live ticks: a reply without its list changes nothing the arm owns ---------------
 
 ENTRY_REF = coid_userref(K_ENTRY)  # the pack enters on bar 2 of HOLD, under K_ENTRY
@@ -750,13 +1110,36 @@ def _sent_before(name: str, status: str) -> dict:
     )
 
 
+def _listed(entry: str | tuple[str, dict], status: str) -> tuple[str, dict]:
+    """``entry``, a name or a ``(name, changes)`` pair, as its txid and its row in the ``status`` book.
+
+    The txid is the name, so a name listed on the book and among the closed orders is one order.
+    """
+    name, changes = (entry, {}) if isinstance(entry, str) else entry
+    return name, {**_sent_before(name, status), **changes}
+
+
+def _sent_under(row: dict) -> int:
+    """The userref Kraken files ``row``'s order under: the whole number the row shows, else the entry's.
+
+    Every order ``_sent_before`` names was sent under the entry's userref, which its row may show as
+    something that is not a whole number; Add Order rows show the one they were sent with.
+    """
+    try:
+        return int(row.get("userref") or 0)
+    except (TypeError, ValueError):
+        return ENTRY_REF
+
+
 class _SentBefore(FakeKrakenTransport):
     """A Kraken account on which an earlier build sent the entry's coid; its orders are ``_sent_before``'s.
 
+    Each order is a name, or a ``(name, changes)`` pair (``_listed``).
     ``opened`` rest on the book. ``pages`` are what Get Closed Orders lists under the entry coid's
     ``userref``, 50 orders a page by ``ofs``, each page with the history's ``count``. A ``userref``
-    or ``cl_ord_id`` filter is answered as Kraken documents it, and Get Open Orders without one (the
-    snapshot's) lists the whole book. ``damage`` names the list, ``open`` or ``closed``, whose first
+    or ``cl_ord_id`` filter is answered as Kraken documents it (a ``userref`` filter by the userref
+    each order was sent under, ``_sent_under``), and Get Open Orders without one (the snapshot's)
+    lists the whole book. ``damage`` names the list, ``open`` or ``closed``, whose first
     reply to a ``userref`` filter comes without its object (a closed reply keeps its ``count``).
     Query Orders Info shows any order by txid; Add Order rests a stop and executes any other order.
     The account holds 1000 USD and 100 of the base, none of it the arm's, and lists no trade.
@@ -764,16 +1147,16 @@ class _SentBefore(FakeKrakenTransport):
 
     venue, pair, entry = "kraken", K_PAIR, K_ENTRY
 
-    def __init__(self, opened: list[str], pages: list[list[str]], damage: str | None) -> None:
+    def __init__(self, opened: list, pages: list[list], damage: str | None) -> None:
         super().__init__(
             asset_pairs={K_PAIR: {"ordermin": "0.01", "costmin": "0.5", "lot_decimals": 5, "pair_decimals": 4}},
             ticker_last="13",
             balances={"ZUSD": "1000.0000", K_BASE: "100.00000000"},
         )
-        self.opened = {name: _sent_before(name, "open") for name in opened}
+        self.opened = dict(_listed(entry, "open") for entry in opened)
         self.pages: list[dict] = []
         for number, names in enumerate(pages):
-            page = {name: _sent_before(name, "closed") for name in names if name != FULL}
+            page = dict(_listed(entry, "closed") for entry in names if entry != FULL)
             others = range(50 - len(page)) if FULL in names else ()
             page.update({f"OTHER-{number}-{i}": self._others(f"other-{number}-{i}") for i in others})
             self.pages.append(page)
@@ -817,7 +1200,7 @@ class _SentBefore(FakeKrakenTransport):
         if "cl_ord_id" in form:
             rows = {txid: row for txid, row in rows.items() if row.get("cl_ord_id") == form["cl_ord_id"]}
         elif "userref" in form:
-            rows = {txid: row for txid, row in rows.items() if int(row.get("userref") or 0) == int(form["userref"])}
+            rows = {txid: row for txid, row in rows.items() if _sent_under(row) == int(form["userref"])}
         return copy.deepcopy(rows)
 
     def _add(self, form: dict[str, str]) -> dict:
@@ -901,6 +1284,86 @@ def test_two_ticks_on_orders_none_proven_the_coids_own_nothing_and_hold_entries_
     owned = {}
     for damage in DAMAGE:
         home, account = _two_ticks(live, monkeypatch, UNPROVEN[listing], damage)
+        owned[damage] = _owned(home, account)
+        assert account.damage is None, "the reply without its list was read"
+        assert account.sent(K_ENTRY) == [], "the entry's coid is never sent again"
+        obligations = read_obligations(home)
+        assert [o.coid for o in obligations.unresolved] == [K_ENTRY]
+        assert obligations.blocks_entries(venue="kraken", mode="live")
+
+    assert owned == dict.fromkeys(DAMAGE, Decimal(0))
+
+
+# Orders listed on the book and again closed, as ``_listed`` names them: what the arm owns
+# after two ticks, or None where the two copies prove no order the coid's.
+TICKED_TWICE = {
+    "partly_filled_on_the_book_then_filled": (
+        [("PARENT", {"vol_exec": "0.5"})],
+        [[("PARENT", {"vol_exec": "1"})]],
+        Decimal(1),
+    ),
+    "closed_with_another_client_id": (
+        [("PARENT", {"vol_exec": "0.5"})],
+        [[("PARENT", {"vol_exec": "0.25", "cl_ord_id": "other-client"})]],
+        None,
+    ),
+    "closed_without_the_client_id_it_had": (
+        [("PARENT", {"vol_exec": "0.5", "cl_ord_id": "other-client"})],
+        [[("PARENT", {"vol_exec": "1"})]],
+        None,
+    ),
+    "a_close_that_executed_once_closed": (
+        ["CHILD"],
+        [["PARENT", "UNRELATED", ("CHILD", {"vol_exec": "0.5"})]],
+        None,
+    ),
+}
+
+
+@pytest.mark.parametrize("listing", sorted(TICKED_TWICE))
+def test_two_ticks_on_an_order_listed_on_the_book_and_again_closed_own_the_same_however_the_first_reply_reads(
+    live, monkeypatch, listing
+):
+    """Copies that agree: the arm owns what the closed copy executed, whichever reply lacks its list.
+
+    Copies that disagree, or a close that rests no more: nothing is owned, and the entry stays an
+    obligation that holds entries. The entry's coid is never sent again.
+    """
+    opened, pages, owns = TICKED_TWICE[listing]
+    owned = {}
+    for damage in DAMAGE:
+        home, account = _two_ticks(live, monkeypatch, (opened, pages), damage)
+        owned[damage] = _owned(home, account)
+        assert account.damage is None, "the reply without its list was read"
+        assert account.sent(K_ENTRY) == [], "the entry's coid is never sent again"
+        if owns is None:
+            obligations = read_obligations(home)
+            assert [o.coid for o in obligations.unresolved] == [K_ENTRY]
+            assert obligations.blocks_entries(venue="kraken", mode="live")
+
+    assert owned == dict.fromkeys(DAMAGE, owns or Decimal(0))
+
+
+# The entry's order without a client ID, PARENT, whose userref its row shows as something other
+# than a whole number, as ``_listed`` names it: alone on the book, or alone closed.
+TICKED_NOT_WHOLE = {
+    f"{shown}_{where}": ([entry], [[]]) if where == "on_the_book" else ([], [[entry]])
+    for shown, userref in [("not_a_number", "not-a-number"), ("an_object", {"ref": ENTRY_REF})]
+    for where in ("on_the_book", "closed")
+    for entry in [("PARENT", {"userref": userref})]
+}
+
+
+@pytest.mark.parametrize("listing", sorted(TICKED_NOT_WHOLE))
+def test_two_ticks_on_a_row_whose_userref_is_not_a_whole_number_never_send_the_coid_again(live, monkeypatch, listing):
+    """Passed over, the row would let the entry's coid be sent a second time: it never is.
+
+    Whichever reply lacks its list, nothing is credited, and the entry stays an obligation that holds
+    entries until it is reconciled.
+    """
+    owned = {}
+    for damage in DAMAGE:
+        home, account = _two_ticks(live, monkeypatch, TICKED_NOT_WHOLE[listing], damage)
         owned[damage] = _owned(home, account)
         assert account.damage is None, "the reply without its list was read"
         assert account.sent(K_ENTRY) == [], "the entry's coid is never sent again"
