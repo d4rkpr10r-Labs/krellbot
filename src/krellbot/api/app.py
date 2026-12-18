@@ -6401,6 +6401,39 @@ def create_app(
             return denied
         return _ai_json({"ok": True, "effect": "unchanged", "guide": guide_view()})
 
+    @app.get("/api/v1/ai/openrouter/free-models")
+    async def ai_openrouter_free_models(request: Request) -> Response:
+        """OpenRouter's free models Krell can use, best first, read live from OpenRouter's public list.
+
+        Read only when the person picks the free choice: nothing calls OpenRouter
+        for this at startup or in the background. No key is sent. Answers up to
+        ten models with ``id``, ``display_name`` and ``context_window``; the
+        first three carry ``providers``, the companies serving them (``null``
+        when that read failed). A failed list read is 502 with a fixed ``code``
+        and ``detail``; OpenRouter's body is never echoed.
+        """
+
+        from krellbot.ai.free_models import pick_free_models
+        from krellbot.ai.http import UrllibTransport
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        pick = await asyncio.to_thread(pick_free_models, s.ai_transport or UrllibTransport())
+        if pick.error is not None:
+            return _ai_json(
+                {
+                    "ok": False,
+                    "effect": "refused",
+                    "code": pick.error.code,
+                    "detail": pick.error.message,
+                    "models": [],
+                },
+                502,
+            )
+        return _ai_json({"ok": True, "effect": "unchanged", "models": [m.as_dict() for m in pick.models]})
+
     @app.get("/api/v1/ai/connections")
     async def ai_connections(request: Request) -> Response:
         """List AI connections and the active one. Never returns or reads a credential."""
