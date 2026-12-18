@@ -77,7 +77,7 @@ from pathlib import Path
 from typing import Protocol
 
 from krellbot import paths as kb_paths
-from krellbot.application import live_gate
+from krellbot.application import live_gate, watch_activity
 from krellbot.doctor import TICK_STALE_SECONDS
 
 SCHEMA_VERSION = "1"
@@ -1116,6 +1116,23 @@ def collect(home: Path, *, now: int) -> list[Alert]:
     alerts.extend(_collect_scheduler_stale(Path(home), now=now))
     alerts.extend(_collect_unresolved_order_aging(Path(home), now=now))
     alerts.extend(_collect_feed_stale(Path(home)))
+    for venue, market, stamp in watch_activity.recent_activity(home, now):
+        kind = watch_activity.KIND
+        code = "yes_midpoint_moved_10pp"
+        alerts.append(
+            Alert(
+                _alert_id(kind, code, venue, market),
+                kind,
+                SEVERITY_WARNING,
+                code,
+                venue,
+                market,
+                1,
+                stamp,
+                stamp,
+                False,
+            )
+        )
     alerts = _apply_acks(alerts, acks)
     return _order(alerts)
 

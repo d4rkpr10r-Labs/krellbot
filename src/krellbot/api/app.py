@@ -3428,7 +3428,8 @@ def create_app(
         # GET /api/v1/notifications/delivery and never fails this read.
         from krellbot import notifications as kb_notifications
 
-        kb_notifications.maybe_notify(
+        await asyncio.to_thread(
+            kb_notifications.maybe_notify,
             s.home,
             body.get("alerts") or [],
             notifier=s.alert_notifier,
@@ -3500,6 +3501,16 @@ def create_app(
 
         try:
             body = kb_notifications.update_settings(s.home, payload)
+        except kb_notifications.SettingsConflict:
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": "settings_conflict",
+                    "ok": False,
+                    "message": "Settings changed or are busy. Refresh and review your selections before saving.",
+                },
+                status_code=409,
+            )
         except ValueError:
             # Fixed copy only — do not echo exception text (CodeQL py/stack-trace-exposure).
             return JSONResponse(
@@ -5231,6 +5242,105 @@ def create_app(
             return failed(400, "secret_detected", "paper fills export refused")
         return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
 
+    # ---- apply a saved revision to a paper run --------------------------------
+
+    @app.post("/api/v1/paper/apply-revision")
+    async def paper_apply_revision(request: Request) -> Response:
+        """Switch a paper run to a saved revision of its strategy, in one step.
+
+        The strategy comparison sends it once the person has seen the diff
+        against the revision the run uses and confirmed it. Same state-change
+        gate as the paper commands (``POST /api/v1/commands``:
+        ``_gate_state_change``'s loopback Origin, session cookie and CSRF,
+        and the loopback Host middleware); a read-only tailnet session is
+        refused before it runs. The body is ``{venue, pair, revision_id,
+        running_revision_id}``: the run's venue and pair id, a saved revision
+        named by its id (a sha256 hex digest), never by a path, and the id of
+        the running revision it was compared with, which is the only one the
+        command replaces (``running_revision_changed`` when the run uses
+        another by then). A bad body is 400
+        ``invalid_request``; a revision that is not saved is 404
+        ``draft_not_found`` and one that is not runnable 403
+        ``draft_not_runnable``, as ``paper.arm`` answers them, before any arm
+        record is read. Otherwise the answer is 200 with
+        ``PaperService.apply_revision``'s result: ``revision_applied``, or a
+        typed refusal that changed nothing; the screen words each code. An
+        applied revision is marked deployed, as a paper arm of it is. The
+        command runs in a worker thread, off the event loop; a failed write
+        is 500 ``apply_failed``, with no exception text.
+        """
+
+        s = _state(request.app)
+        denied = _gate_state_change(request, s)
+        if denied is not None:
+            return denied
+
+        def failed(status_code: int, code: str, message: str) -> Response:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "ok": False, "code": code, "message": message},
+                status_code=status_code,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        try:
+            payload = await request.json()
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+            payload = None
+        if not isinstance(payload, dict):
+            return failed(400, "invalid_request", "send venue, pair, revision_id and running_revision_id")
+        venue, pair, revision_id = payload.get("venue"), payload.get("pair"), payload.get("revision_id")
+        running_revision_id = payload.get("running_revision_id")
+        if (
+            not isinstance(venue, str)
+            or not isinstance(pair, str)
+            or not isinstance(revision_id, str)
+            or not isinstance(running_revision_id, str)
+        ):
+            return failed(400, "invalid_request", "send venue, pair, revision_id and running_revision_id as text")
+        if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
+            return failed(400, "invalid_request", "pair must be a pair id such as ETH-USD or BTCUSDT")
+        # A revision id names a file in the draft store, so only a digest passes, never a path.
+        if _SIZE_PREVIEW_REVISION.fullmatch(revision_id) is None:
+            return failed(400, "invalid_request", "revision_id must be a saved revision's id")
+        if _SIZE_PREVIEW_REVISION.fullmatch(running_revision_id) is None:
+            return failed(400, "invalid_request", "running_revision_id must be a saved revision's id")
+        # Not a no-op: the same 64 hex digits, rebuilt from their number, so the draft store joins its
+        # file names from a string built here rather than from request text (CI's path check needs it).
+        revision_id = f"{int(revision_id, 16):064x}"
+        draft = _draft_service(s)
+
+        def confirmed_draft():
+            # Check the actual content before the draft store reads the pack.
+            # A filename and validation metadata alone cannot identify it.
+            path = draft.revision_path(revision_id)
+            if draft.running_revision_id(path, revision_id) is None:
+                raise DraftNotRunnable(revision_id, reason="saved revision changed")
+            return draft.pack_for_arm(revision_id)
+
+        try:
+            pack_path, _pack = await asyncio.to_thread(confirmed_draft)
+        except RevisionNotFound:
+            return failed(404, "draft_not_found", "no saved revision has that id")
+        except (DraftNotRunnable, ValueError, RecursionError):
+            return failed(403, "draft_not_runnable", "that revision is not validated to run")
+        try:
+            result = await asyncio.to_thread(
+                _paper_service(s).apply_revision,
+                pack_path,
+                venue=venue,
+                pair=pair,
+                running_revision_id=running_revision_id,
+                expected_revision_id=revision_id,
+            )
+        except OSError:
+            return failed(500, "apply_failed", "the revision could not be applied")
+        if result.ok:
+            try:
+                await asyncio.to_thread(draft.mark_deployed, revision_id)
+            except (RevisionNotFound, DraftNotRunnable):
+                pass
+        return JSONResponse(result.to_dict(), status_code=200, headers={"Cache-Control": "no-store"})
+
     # ---- M30.5: next-entry size preview ---------------------------------------
 
     @app.get("/api/v1/paper/size-preview")
@@ -5861,7 +5971,7 @@ def create_app(
 
     @app.get("/api/v1/packs/{pack_id}/evidence")
     async def pack_evidence_record(request: Request, pack_id: str) -> Response:
-        """Serve a pack's evidence record v1, bound to the pack bytes on this machine.
+        """Serve pack evidence, defaulting to v1. X-Krellbot-Evidence: 2 opts into the job and paper projections.
 
         Same session gate as ``GET /api/v1/packs`` (``_gate_get``); read-only.
         The record comes from ``application.pack_evidence.build_pack_evidence``
@@ -5897,7 +6007,11 @@ def create_app(
         try:
             # Off the event loop: the record reads the whole paper journal, the job store and the lock file.
             record = await asyncio.to_thread(
-                pack_evidence_app.build_pack_evidence, s.home, safe_id, read_runs=s.jobs.run_evidence
+                pack_evidence_app.build_pack_evidence,
+                s.home,
+                safe_id,
+                read_runs=s.jobs.run_evidence,
+                read_links=s.jobs.linked_research if request.headers.get("X-Krellbot-Evidence") == "2" else None,
             )
         except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
             # Never the exception text (CodeQL: information exposure).
