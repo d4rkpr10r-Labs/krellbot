@@ -60,7 +60,13 @@ BOOTSTRAP_TOKEN = "boot-web-live-arm-venues"
 
 KRAKEN_TEST_KEY = "FAKE_KEY_FOR_KRAKEN_TESTS"
 KRAKEN_TEST_SECRET_B64 = "kQH5HW/8p1uGOVjbgWA7FunAmGO8lsSUXNsu3eow76sz84Q18fWxnyRzBHCd3pd5nE9qa99HAZtuZuj6F1huXg=="
-KRAKEN_TRADE_ONLY_PERMISSIONS = ("query-funds", "query-open-trades", "modify-trades", "close-trades")
+KRAKEN_TRADE_ONLY_PERMISSIONS = (
+    "query-funds",
+    "query-open-trades",
+    "modify-trades",
+    "close-trades",
+    "query-closed-trades",
+)
 # Kraken endpoints that place, change or cancel an order.
 KRAKEN_ORDER_ENDPOINTS = frozenset(
     {
