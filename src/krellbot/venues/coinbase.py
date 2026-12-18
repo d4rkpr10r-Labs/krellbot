@@ -64,6 +64,9 @@ _RESTING_ORDER_STATUSES = ("PENDING", "OPEN", "QUEUED", "CANCEL_QUEUED", "EDIT_Q
 # Cancel Orders, for one or more order ids:
 # https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/rest-api/orders/cancel-order
 CANCEL_ORDERS_PATH = "/api/v3/brokerage/orders/batch_cancel"
+# Edit Order, for one order id:
+# https://docs.cdp.coinbase.com/api-reference/advanced-trade-api/rest-api/orders/edit-order
+EDIT_ORDER_PATH = "/api/v3/brokerage/orders/edit"
 
 
 class CoinbaseDocumentedOutcome:
@@ -694,8 +697,9 @@ class CoinbaseVenue:
         whose ``order_configuration`` is missing or names a stop
         (``_stop_configured``) without a readable ``stop_price``, and a
         stop without an ``order_id`` for Cancel Orders. ``cancel_stops``
-        reads through here before and after it cancels, so a caller never
-        sells on such a read.
+        reads through here before and after it cancels, and
+        ``raise_linked_stop`` before it edits, so a caller never sells or
+        moves a stop on such a read.
         """
         wanted = {coid for coid in own if coid}
         if not wanted:
@@ -704,11 +708,16 @@ class CoinbaseVenue:
 
     def _own_stops(self, pair: str, wanted: set[str]) -> tuple[list[tuple[OpenOrder, str]], set[str]]:
         """The arm's stops on ``pair`` with the coid their fills name, and every resting order id; see ``own_stops``."""
+        rows, resting = self._own_stop_rows(pair, wanted)
+        return [(order, coid) for _raw, order, coid in rows], resting
+
+    def _own_stop_rows(self, pair: str, wanted: set[str]) -> tuple[list[tuple[dict, OpenOrder, str]], set[str]]:
+        """As ``_own_stops``, with each of the arm's stops' List Orders row first."""
         query = "&".join(
             [f"product_ids={urllib.parse.quote(pair, safe='')}"]
             + [f"order_status={status}" for status in _RESTING_ORDER_STATUSES]
         )
-        mine: list[tuple[OpenOrder, str]] = []
+        mine: list[tuple[dict, OpenOrder, str]] = []
         resting: set[str] = set()
         for raw in self._complete_order_rows(query):
             if str(raw.get("status") or "").upper() in _FINAL_ORDER_STATUSES:
@@ -730,7 +739,7 @@ class CoinbaseVenue:
                 raise RuntimeError("coinbase listed a stop of the strategy without a readable trigger price")
             if not order.id:
                 raise RuntimeError("coinbase listed a stop of the strategy without an order id to cancel")
-            mine.append((order, coid))
+            mine.append((raw, order, coid))
         return mine, resting
 
     def held_by_own_stops(self, truth: Truth, pair: str, *, base: str, own: Collection[str]) -> Decimal:
@@ -815,16 +824,89 @@ class CoinbaseVenue:
         return min(left, hold)
 
     def raise_stop(self, pair: str, new_stop: Decimal) -> None:
+        """Edit nothing: without the arm's orders, no stop on ``pair`` is proven the arm's.
+
+        The run raises through ``raise_linked_stop`` and names the arm's
+        orders (``run._raise_arm_stop``). A caller that cannot name them would
+        move a stop the person placed by hand, so this only applies the
+        release gate and the price check, and leaves every stop where it is:
+        nothing is read or sent.
+        """
+        self.raise_linked_stop(pair, new_stop, order_coids=())
+
+    def raise_linked_stop(self, pair: str, new_stop: Decimal, *, order_coids: Collection[str]) -> None:
+        """Move each of the arm's resting sell stops on ``pair`` up to ``new_stop``, through Edit Order.
+
+        ``order_coids`` are the arm's orders as the run names them
+        (``run._raise_arm_stop``): its entries and its repaired stops, from
+        its journal and from the intents it committed. The arm's stops are
+        the ones ``own_stops`` finds for them in one complete read of List
+        Orders for the product and every status that is not final: those
+        whose ``client_order_id`` is one of them (a repaired stop) or one of
+        them plus ``STOP_COID_SUFFIX`` (an entry's protective stop). Nothing
+        is ever sent for any other order: a stop the person placed by hand,
+        one another arm left on the pair, or one without a
+        ``client_order_id``, wherever List Orders lists it and whatever its
+        trigger.
+
+        Each stop of the arm's that is a sell whose status is ``OPEN``, and
+        whose own trigger is below ``new_stop`` rounded down to as many
+        decimal places as the product's ``quote_increment`` has, gets one Edit
+        Order to that price, as Kraken's ``raise_linked_stop`` amends each
+        linked stop. Each is compared with that price by its own trigger
+        alone, so none is ever lowered, and no other stop's trigger decides
+        where one moves. Any other stop of the arm's stays as it is: a buy,
+        one whose status is ``PENDING``, ``QUEUED``, ``CANCEL_QUEUED``,
+        ``EDIT_QUEUED`` or one this adapter does not know, and one already at
+        or above the new price. No stop is placed here. The edits go out
+        lowest trigger first, then in order of order id, whatever order List
+        Orders lists them in.
+
+        Edit Order (``EDIT_ORDER_PATH``) is sent the stop's ``order_id`` and
+        the new ``stop_price``, the fields this adapter has always sent it,
+        and nothing else. It keeps the order and its ids (``_link_fills``),
+        so a fill of a raised stop still names the entry it protects. The
+        first reply whose ``success`` is not true raises ``RuntimeError`` at
+        once: that stop is taken to be where it was, no edit is sent for the
+        stops after it, which stay where they were until the next raise asks
+        again, and nothing is placed or cancelled.
+
+        With no ``order_coids`` nothing is read or sent. A ``new_stop`` that
+        is not a finite number raises ``ValueError`` before anything is read.
+        A read ``own_stops`` cannot complete raises ``RuntimeError`` before
+        anything is sent, as does any stop of the arm's whose trigger is not
+        a finite number. The product's rules are read only when a stop of the
+        arm's is below ``new_stop``.
+        """
         release_policy.ensure_live_orders_allowed()
-        snapshot = self.snapshot()
-        rules = self.rules(pair)
-        price = _quantize_price(new_stop, rules.price_decimals)
-        for order in snapshot.open_orders:
-            if order.pair == pair and order.stop_price is not None:
-                self._post(
-                    "/api/v3/brokerage/orders/edit",
-                    {"order_id": order.id, "stop_price": format(price, "f")},
-                )
+        if not new_stop.is_finite():
+            raise ValueError("coinbase cannot raise a stop to a price that is not a finite number")
+        wanted = {coid for coid in order_coids if coid}
+        if not wanted:
+            return
+        # ``_own_stop_rows`` has already refused a stop of the arm's without a trigger.
+        stops, _resting = self._own_stop_rows(pair, wanted)
+        if any(not order.stop_price.is_finite() for _raw, order, _coid in stops):
+            raise RuntimeError("coinbase listed a stop of the strategy without a readable trigger price")
+        below = sorted(
+            (
+                order
+                for raw, order, _coid in stops
+                if order.side == "sell"
+                and str(raw.get("status") or "").upper() == "OPEN"
+                and order.stop_price < new_stop
+            ),
+            key=lambda order: (order.stop_price, order.id),
+        )
+        if not below:
+            return
+        price = _quantize_price(new_stop, self.rules(pair).price_decimals)
+        for order in below:
+            if price <= order.stop_price:
+                continue  # a stop is only ever raised
+            reply = self._post(EDIT_ORDER_PATH, {"order_id": order.id, "stop_price": format(price, "f")})
+            if not _order_ok(reply):
+                raise RuntimeError("coinbase did not edit the strategy's stop")
 
     def order_by_coid(self, coid: str) -> OpenOrder | None:
         ref = self._recent.get(coid)
