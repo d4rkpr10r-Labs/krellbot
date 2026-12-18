@@ -5898,7 +5898,7 @@ def create_app(
 
     @app.get("/api/v1/packs/{pack_id}/evidence")
     async def pack_evidence_record(request: Request, pack_id: str) -> Response:
-        """Serve a pack's evidence record v1, bound to the pack bytes on this machine.
+        """Serve pack evidence, defaulting to v1. X-Krellbot-Evidence: 2 opts into the job and paper projections.
 
         Same session gate as ``GET /api/v1/packs`` (``_gate_get``); read-only.
         The record comes from ``application.pack_evidence.build_pack_evidence``
@@ -5934,7 +5934,11 @@ def create_app(
         try:
             # Off the event loop: the record reads the whole paper journal, the job store and the lock file.
             record = await asyncio.to_thread(
-                pack_evidence_app.build_pack_evidence, s.home, safe_id, read_runs=s.jobs.run_evidence
+                pack_evidence_app.build_pack_evidence,
+                s.home,
+                safe_id,
+                read_runs=s.jobs.run_evidence,
+                read_links=s.jobs.linked_research if request.headers.get("X-Krellbot-Evidence") == "2" else None,
             )
         except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
             # Never the exception text (CodeQL: information exposure).

@@ -3251,7 +3251,7 @@ def _pnl_run_row(
 
 
 def project_paper_pnl_ledger(
-    home: Path, *, venue: str, pair: str | None = None, state: dict | None = None
+    home: Path, *, venue: str, pair: str | None = None, state: dict | None = None, include_fill_prices: bool = False
 ) -> dict | None:
     """Paper P&L per ownership identity on one venue, checked against the paper wallet.
 
@@ -3402,6 +3402,18 @@ def project_paper_pnl_ledger(
             for run in runs
             if pair is None or run.pair == pair
         ]
+
+        if include_fill_prices:
+            # Weighted prices for pack evidence use the same unique fill ownership
+            # and wallet snapshot as the ledger, including signal exits.
+            by_index = {fill.index: fill for fill in fills}
+            for row, owner in zip(shown, (r for r in runs if pair is None or r.pair == pair)):
+                for side, qty in (("buy", owner.book.bought), ("sell", owner.book.sold)):
+                    value = sum(
+                        (f.qty * f.price for i in sorted(owner.fill_indexes) if (f := by_index[i]).side == side),
+                        Decimal(0),
+                    )
+                    row[f"average_{side}"] = _pnl_text((value / qty).quantize(_PNL_COST_STEP) if qty else None)
 
     # The worst of every check: a mismatch anywhere, else anything not checked or not
     # complete (a row, a run, a skipped record, an unreadable source), else matches.
