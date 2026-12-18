@@ -1,0 +1,23 @@
+name: Feature idea
+description: Suggest something Krellbot could do.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Before you write, read [docs/product-direction.md](../blob/main/docs/product-direction.md): it says what Krellbot is for and what it will not do. For example, Krellbot never receives your exchange keys, never holds your funds, never promises returns, and puts user features in the web workstation, not the `krellbot` command.
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: What you want to do
+      description: The task you are trying to get done, and what stops you today.
+    validations:
+      required: true
+
+  - type: textarea
+    id: idea
+    attributes:
+      label: Your idea
+      description: What Krellbot could do about it, and on which screen if you know.
+    validations:
+      required: true
