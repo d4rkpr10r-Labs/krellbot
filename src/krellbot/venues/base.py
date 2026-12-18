@@ -94,6 +94,11 @@ class Truth:
     balances: list[Balance] = field(default_factory=list)
     open_orders: list[OpenOrder] = field(default_factory=list)
     recent_fills: list[Fill] = field(default_factory=list)
+    # Orders the venue listed as not final that the snapshot could not read
+    # (only Coinbase counts them). None is in ``open_orders``: one may be the
+    # arm's stop or hold base, so a live tick holds entries, stop repair and
+    # stop raise while any is counted (``run.OPEN_ORDERS_UNREAD``).
+    unread_orders: int = 0
 
 
 @dataclass(frozen=True)

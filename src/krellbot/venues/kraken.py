@@ -958,7 +958,9 @@ class KrakenVenue:
 
     def _existing(self, coid: str) -> OrderRef | None:
         # Any order on the coid's userref suppresses a resend. Its executed
-        # volume, not its requested one, is what the caller may credit.
+        # volume, not its requested one, is what the caller may credit. A
+        # reply read only in part, with no readable order for the coid,
+        # raises in ``_lookup``: read as no order, it would send the coid again.
         found = self._lookup(coid, own_only=False)
         if found is None:
             return None
@@ -980,7 +982,11 @@ class KrakenVenue:
         """Find ``coid``'s order in Kraken's open, then closed, orders.
 
         Returns ``(bucket, order_id, row)``. Queries by the coid's userref;
-        ``own_only`` is as in ``_match_userref``.
+        ``own_only`` is as in ``_match_userref``. Without it (the resend
+        guard), a list read only in part does not end the search: a readable
+        order of the coid in either list is still returned. When neither shows
+        one and either was read only in part, this raises ``RuntimeError``,
+        so nothing is sent: nothing then shows the coid was never sent.
         """
         incomplete = False
         userref = coid_userref(coid)
@@ -992,7 +998,7 @@ class KrakenVenue:
             # A later readable match still suppresses a resend and supplies its fill.
             incomplete |= partial
         if incomplete:
-            raise RuntimeError("incomplete Kraken resend lookup")
+            raise RuntimeError("kraken listed an open order it cannot read")
         return None
 
     def _lookup_client_order(self, coid: str) -> tuple[str, str, dict] | None:
@@ -1422,17 +1428,26 @@ def _executed_volume(raw: dict) -> Decimal | None:
 def _match_userref(
     payload: Any, bucket: str, coid: str, userref: int, *, own_only: bool
 ) -> tuple[tuple[str, dict] | None, bool]:
-    """Return the match and whether missing data prevents proving absence.
+    """``(order_id, row)`` of the listed order for ``coid``, or None, and whether the list was read only in part.
 
     A row whose ``cl_ord_id`` is ``coid`` wins; otherwise the first row with
     the coid's ``userref``. With ``own_only``, a userref row counts only when
     nothing says it is another order: no other ``cl_ord_id`` and no ``refid``
     (an order created by another one, such as an entry's conditional close).
+
     Without it (the resend guard), a row ``_open_order`` cannot read is
-    remembered as incomplete while scanning for a readable order to block a
+    skipped and the scan goes on, so a readable listed order still blocks a
     second send. A row whose trigger price is not a finite number is never
     skipped: ``_open_order`` raises ``RuntimeError`` on it, so nothing is
-    sent, since passed over it could be the coid's own order.
+    sent, since passed over it could be the coid's own order. The list is
+    read only in part when the reply has no ``bucket`` object or lists a row
+    ``_open_order`` cannot read (one that is not an object, or has no
+    readable volume), whatever else the row shows: Kraken lists the reply by
+    the coid's userref, so such a row may be the coid's own order, or the
+    conditional close its entry created, which carries the entry's userref
+    and no ``cl_ord_id``. When neither list shows a readable order of the
+    coid, ``_lookup`` refuses rather than send past it. With ``own_only`` no
+    list is read only in part: ``order_outcome`` reads a miss as unknown.
     """
     book = _result(payload).get(bucket)
     if not isinstance(book, dict):

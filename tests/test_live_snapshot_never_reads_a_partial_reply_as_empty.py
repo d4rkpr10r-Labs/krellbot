@@ -12,18 +12,28 @@ as missing, nor base the account holds as none.
 * Kraken: Get Account Balance's ``result``, Get Open Orders' ``open`` and Get
   Trades History's ``trades``, each an object. A trade needs a ``time``.
 * Coinbase: List Accounts' ``accounts``, List Orders' ``orders`` and List
-  Fills' ``fills``, each a list. The snapshot reads List Orders for
-  ``order_status=OPEN`` page by page while ``has_next`` is true, and refuses
-  a page that does not say whether the list goes on, one that goes on without
+  Fills' ``fills``, each a list. The snapshot reads List Orders for every
+  status of an order that is not final (PENDING, OPEN, QUEUED, CANCEL_QUEUED
+  and EDIT_QUEUED) page by page while ``has_next`` is true, and refuses a
+  page that does not say whether the list goes on, one that goes on without
   a ``cursor`` or with a ``cursor`` an earlier page gave, and a list that
   still goes on after five pages. Every List Orders read that pages sends
-  the ``cursor`` back percent-encoded, as one query value. The snapshot
-  refuses unknown statuses. It retains OPEN, CANCEL_QUEUED and EDIT_QUEUED
-  orders. An unclassified sell requires an explicit zero base hold. The
-  snapshot can omit an unsized plain market or limit buy with a valid quote
-  size. On the arm's own product the read of the arm's stops still refuses
-  such a buy, so a close, an exit's cancel or a raise sends nothing while it
-  rests. A fill whose ``trade_time`` is in RFC 3339 is still read.
+  the ``cursor`` back percent-encoded, as one query value. Each row of those
+  statuses is an open order, and a row of a final status is left out before
+  it is read. A row the snapshot cannot read is no open order either: a row
+  whose ``status`` is missing, null, empty, not a string,
+  ``UNKNOWN_ORDER_STATUS`` or no status Coinbase documents; a row of a status
+  that is not final without a positive finite ``base_size`` in its one
+  ``order_configuration``, whatever its side or type and whatever base the
+  account holds (a buy sized in the quote currency and a sell without a
+  configuration alike, never sized by what it executed); and a queued row
+  (of one of those statuses but OPEN) without an ``order_id``, a
+  ``client_order_id``, a ``BASE-QUOTE`` ``product_id``, a buy or sell side
+  or a readable ``filled_size`` no larger than its size, or that names a
+  stop without a positive finite ``stop_price`` the adapter reads. The
+  snapshot counts each such row as unread (``Truth.unread_orders``) and
+  leaves it out of its open orders. A fill whose ``trade_time`` is in RFC
+  3339 is still read.
 
 A tick whose first read is refused stops before anything is sent, journaled
 or saved, and releases its lock; a close answers ``venue_unavailable`` before
@@ -31,6 +41,25 @@ it reads, cancels or sells anything else. An empty list still reads as empty,
 and a healthy reply reads exactly as before, with one request per list (per
 page, for List Orders). The read of the arm's own stops refuses a repeated
 ``cursor`` at the page that repeats it, as the snapshot does.
+
+While a Coinbase snapshot counts a row it cannot read, a live tick holds the
+arm's entries, stop repair and stop raise, and journals why
+(``open_orders_unread``) only on a bar it would have sent one; the base such
+a row may hold counts as an order the snapshot does not list does
+(``held_by_own_stops``). An exit and a close still sell exactly what the arm
+owns. The read of the arm's own stops that their cancel starts with refuses
+a row that may be the arm's (its ``client_order_id`` is the arm's, or it
+gives none the adapter can read, on the arm's product or one it cannot
+read), whether that read lists the row or only the snapshot did, and a row
+of the arm's whose status, size or configuration it cannot read; it reads
+past someone else's row whatever else that row shows. The raise's read of
+the arm's stops refuses any resting row on the product it cannot read.
+
+A stop of the arm's that Coinbase lists queued counts as one listed OPEN:
+what Coinbase holds for it is the arm's (``held_by_own_stops``), so an entry
+that is true on every bar buys nothing more and no second stop is rested,
+and an exit or a close cancels it, confirms it is gone and then sells once.
+While it still rests after the cancel, nothing is sold.
 
 On Kraken, the read of the arm's own stops that an exit's or a close's cancel
 starts with refuses a partial Get Open Orders reply on its own. It does so
@@ -66,7 +95,8 @@ from fakes.live_grant import write_grant
 
 from krellbot import journal as kb_journal
 from krellbot import run
-from krellbot.config import ArmedPack, Config, save_config
+from krellbot.config import ArmedPack, Config, load_config, save_config
+from krellbot.execution.obligations import read_obligations
 from krellbot.pack.model import Candle
 from krellbot.run.lock import TickLock
 from krellbot.run.reconcile import OwnershipIdentity, project_ownership
@@ -249,11 +279,17 @@ C_PAIR, C_BASE = "BTC-USD", "BTC"
 C_ENTRY = _coid("coinbase", C_PAIR, "entry", ENTRY_BAR)
 C_ACCOUNTS = "/api/v3/brokerage/accounts"
 C_LIST_ORDERS = "/api/v3/brokerage/orders/historical/batch"
-C_OPEN = f"{C_LIST_ORDERS}?order_status=OPEN"
+# Every status of an order that is not final, as List Orders documents them, in the order the
+# snapshot and ``own_stops`` ask for them: besides OPEN, PENDING and QUEUED before the order
+# opens on the book, and CANCEL_QUEUED and EDIT_QUEUED while a cancel or an edit of it waits to
+# be applied. An order in any of them can still execute.
+C_RESTING_STATUSES = ("PENDING", "OPEN", "QUEUED", "CANCEL_QUEUED", "EDIT_QUEUED")
+C_QUEUED_STATUSES = tuple(status for status in C_RESTING_STATUSES if status != "OPEN")
+C_RESTING = f"{C_LIST_ORDERS}?" + "&".join(f"order_status={status}" for status in C_RESTING_STATUSES)
 C_FILLS_PATH = "/api/v3/brokerage/orders/historical/fills"
 C_FILLS = f"{C_FILLS_PATH}?limit=50"
 C_REPLIES = {"balances": "accounts", "open_orders": "orders", "recent_fills": "fills"}
-C_READS = [f"GET {C_ACCOUNTS}", f"GET {C_OPEN}", f"GET {C_FILLS}"]  # the snapshot's reads, in this order
+C_READS = [f"GET {C_ACCOUNTS}", f"GET {C_RESTING}", f"GET {C_FILLS}"]  # the snapshot's reads, in this order
 C_LOOKUP = f"GET {C_LIST_ORDERS}?order_ids={urllib.parse.quote(f'order-{C_ENTRY}', safe='')}"
 
 
@@ -325,6 +361,41 @@ def _without_base(row: dict) -> dict:
     return row
 
 
+def _with_trigger(row: dict, stop_price: object) -> dict:
+    """``row``, a stop-limit GTC, giving ``stop_price`` as its trigger price, or none for None."""
+    box = row["order_configuration"]["stop_limit_stop_limit_gtc"]
+    if stop_price is None:
+        del box["stop_price"]
+    else:
+        box["stop_price"] = stop_price
+    return row
+
+
+def _queued_rows_it_cannot_read(status: str) -> list[tuple[str, dict]]:
+    """Rows listed ``status`` that the snapshot cannot read in full: by name, each beside the healthy rows.
+
+    The arm's stop without a size, an ``order_id``, a product or a trigger
+    price, and the person's stop-limit GTD, whose ``stop_price`` the adapter
+    does not read: it reads a trigger only from a ``stop_limit_stop_limit_gtc``
+    box.
+    """
+    gtd = _hand_stop()
+    box = gtd["order_configuration"].pop("stop_limit_stop_limit_gtc")
+    gtd["order_configuration"]["stop_limit_stop_limit_gtd"] = {**box, "end_time": "2027-01-01T00:00:00Z"}
+    rows = {
+        "without_a_size": _without_base(_arm_stop()),
+        "without_an_order_id": _without(_arm_stop(), "order_id"),
+        "of_an_empty_order_id": {**_arm_stop(), "order_id": ""},
+        "without_a_product": _without(_arm_stop(), "product_id"),
+        "of_a_null_product": {**_arm_stop(), "product_id": None},
+        "stop_without_a_trigger": _with_trigger(_arm_stop(), None),
+        "stop_of_no_finite_trigger": _with_trigger(_arm_stop(), "Infinity"),
+        "stop_of_a_zero_trigger": _with_trigger(_arm_stop(), "0"),
+        "stop_limit_gtd": gtd,
+    }
+    return [(f"{status.lower()}_{name}", {**row, "status": status}) for name, row in rows.items()]
+
+
 def _sized_by_quote(
     *, product_id: str = "ETH-USD", side: object = "BUY", box: str = "limit_limit_gtc", base_size: object = ""
 ) -> dict:
@@ -360,6 +431,26 @@ def _on_products(page: object, products: list[str]) -> object:
     if not isinstance(rows, list):
         return page
     return {**page, "orders": [row for row in rows if not isinstance(row, dict) or row.get("product_id") in products]}
+
+
+class _FilteredPage(dict):
+    """A List Orders page that ``_CoinbaseAccount`` answers as Coinbase applies ``order_status``.
+
+    List Orders takes ``order_status`` once per status and lists only the
+    orders in one of the statuses asked for, so a read for OPEN alone lists no
+    order PENDING, QUEUED, CANCEL_QUEUED or EDIT_QUEUED. That is how this file
+    reads the List Orders documentation; nothing here checks it against the
+    live API. Every other reply is answered whatever status its rows give, as
+    the replies the snapshot must refuse need.
+    """
+
+
+def _as_requested(page: object, query: dict[str, list[str]]) -> object:
+    """``page`` as List Orders answers ``query``: a ``_FilteredPage`` keeps only the rows of a status asked for."""
+    if not isinstance(page, _FilteredPage):
+        return page
+    asked = query.get("order_status", [])
+    return {**page, "orders": [row for row in page["orders"] if row.get("status") in asked]}
 
 
 def _sendable(url: str) -> None:
@@ -407,9 +498,11 @@ def _coinbase_replies(*, fills: bool) -> dict[str, object]:
 class _CoinbaseAccount(FakeCoinbaseTransport):
     """A Coinbase account as documented: the arm's entry and its stop, beside a stop the person placed.
 
-    List Accounts, List Fills and the snapshot's List Orders read
-    (``order_status=OPEN``) answer ``replies``: the healthy account, unless a
-    test swaps one for the shape under test. With ``open_pages`` that List
+    List Accounts, List Fills and the snapshot's List Orders read (every
+    status that is not final, ``C_RESTING``) answer ``replies``, whatever
+    status a row gives, but a ``_FilteredPage``, which lists only the rows of
+    a status the request asks for: the healthy account, unless a test swaps
+    one for the shape under test. With ``open_pages`` that List
     Orders read answers those pages in turn, one per request; an exception
     among them is raised as a failed request raises. The read of the
     product's resting orders (``own_stops``) lists the rows of the snapshot's
@@ -458,11 +551,11 @@ class _CoinbaseAccount(FakeCoinbaseTransport):
             return _orders_page([self.records[oid] for oid in query["order_ids"] if oid in self.records])
         if kind == "stops":
             if self.stop_pages is not None:
-                return self._page("stops", self.stop_pages)
-            return _on_products(self.replies["orders"], query["product_ids"])
+                return _as_requested(self._page("stops", self.stop_pages), query)
+            return _on_products(_as_requested(self.replies["orders"], query), query["product_ids"])
         if kind == "orders" and self.open_pages is not None:
-            return self._page("open", self.open_pages)
-        return self.replies[kind]
+            return _as_requested(self._page("open", self.open_pages), query)
+        return _as_requested(self.replies[kind], query)
 
     def _page(self, kind: str, pages: list[object]) -> object:
         served = self._served[kind]
@@ -485,7 +578,7 @@ class _CoinbaseAccount(FakeCoinbaseTransport):
         return [f"{call.method} {call.url.removeprefix(COINBASE_URL)}" for call in self.calls]
 
     def open_reads(self) -> list[str]:
-        return [request for request in self.requests() if request.startswith(f"GET {C_OPEN}")]
+        return [request for request in self.requests() if request.startswith(f"GET {C_RESTING}")]
 
     def snapshot_reads(self, reads: int) -> list[str]:
         return C_READS[:reads]
@@ -601,7 +694,6 @@ K_TRADE_ROW = "kraken listed a trade it cannot read"
 C_ACCOUNT_LIST = "coinbase did not return a readable account list"
 C_ACCOUNT_ROW = "coinbase listed an account it cannot read"
 C_ORDER_LIST = "coinbase did not return a readable order list"
-C_ORDER_ROW = "coinbase listed an open order it cannot read"
 C_NO_HAS_NEXT = "coinbase did not say whether the order list goes on"
 C_NO_CURSOR = "coinbase said the order list goes on but gave no cursor"
 C_FILL_LIST = "coinbase did not return a readable fill list"
@@ -699,80 +791,6 @@ def _coinbase_shapes() -> list:
             C_NO_CURSOR,
             **page,
         ),
-        *(
-            _shape(
-                "coinbase",
-                "open_orders",
-                f"{status}_{name}",
-                _orders_page([_arm_stop(), {**row, "status": status}]),
-                C_ORDER_ROW,
-            )
-            for status in ("CANCEL_QUEUED", "EDIT_QUEUED")
-            for name, row in [
-                ("empty_configuration", {**_hand_stop(), "order_configuration": {}}),
-                ("missing_configuration", _without(_arm_stop(), "order_configuration")),
-                ("bad_size", _arm_stop("lots")),
-                ("missing_client", _without(_arm_stop(), "client_order_id")),
-                ("bad_fill", {**_arm_stop(), "filled_size": "NaN"}),
-                ("overfilled", {**_arm_stop(), "filled_size": "6"}),
-                ("invalid_product", {**_arm_stop(), "product_id": "BTC"}),
-                ("missing_side", _without(_arm_stop(), "side")),
-                ("bad_trigger", _coinbase_stop(C_ENTRY + "_stop", "5", "NaN")),
-            ]
-        ),
-        _shape("coinbase", "open_orders", "unreadable_row", _orders_page([_arm_stop("lots"), stops[1]]), C_ORDER_ROW),
-        _shape("coinbase", "open_orders", "non_finite", _orders_page([_arm_stop("Infinity"), stops[1]]), C_ORDER_ROW),
-        # An OPEN row without a size that could be a stop or a sell: only a buy that names no stop is left out.
-        *(
-            _shape("coinbase", "open_orders", name, _orders_page([*stops, row]), C_ORDER_ROW)
-            for name, row in [
-                ("missing_status", _without(_arm_stop(), "status")),
-                ("null_status", {**_arm_stop(), "status": None}),
-                ("empty_status", {**_arm_stop(), "status": ""}),
-                ("numeric_status", {**_arm_stop(), "status": 1}),
-                ("unknown_status", {**_arm_stop(), "status": "UNKNOWN_ORDER_STATUS"}),
-                ("future_status", {**_arm_stop(), "status": "NEW_STATE"}),
-                ("unclassified_sell_with_hold", _without(_arm_stop(), "order_configuration")),
-                ("missing_base_partial_fill", _without_base(_arm_stop())),
-                ("zero_base", _arm_stop("0")),
-                ("negative_base", _arm_stop("-1")),
-                (
-                    "mixed_configuration",
-                    {
-                        **_sized_by_quote(),
-                        "order_configuration": {"limit_limit_gtc": {"quote_size": "10"}, "trigger_bracket_gtc": {}},
-                    },
-                ),
-                (
-                    "nested_trigger",
-                    {
-                        **_sized_by_quote(),
-                        "order_configuration": {"limit_limit_gtc": {"quote_size": "10", "stop_price": "5"}},
-                    },
-                ),
-                ("unknown_box", {**_sized_by_quote(), "order_configuration": {"unknown": {"quote_size": "10"}}}),
-                ("broken_box", {**_sized_by_quote(), "order_configuration": {"limit_limit_gtc": None}}),
-                ("contradictory_type", {**_sized_by_quote(), "order_type": "STOP_LIMIT"}),
-                ("missing_quote", {**_sized_by_quote(), "order_configuration": {"limit_limit_gtc": {}}}),
-                ("bad_quote", {**_sized_by_quote(), "order_configuration": {"limit_limit_gtc": {"quote_size": "NaN"}}}),
-                ("attached_stop", {**_sized_by_quote(), "attached_order_configuration": {"trigger_bracket_gtc": {}}}),
-                ("sell_sized_by_quote", _sized_by_quote(side="SELL")),
-                (
-                    "sell_of_null_size_on_the_arms_product",
-                    _sized_by_quote(product_id=C_PAIR, side="SELL", base_size=None),
-                ),
-                ("stop_buy_sized_by_quote", _sized_by_quote(box="stop_limit_stop_limit_gtc")),
-                ("trigger_buy_sized_by_quote", _sized_by_quote(box="trigger_bracket_gtc")),
-                ("buy_without_a_configuration", _without(_sized_by_quote(), "order_configuration", "filled_size")),
-                (
-                    "buy_of_an_empty_configuration",
-                    {**_without(_sized_by_quote(), "filled_size"), "order_configuration": {}},
-                ),
-                ("no_side_sized_by_quote", _without(_sized_by_quote(), "side")),
-                ("null_side_sized_by_quote", _sized_by_quote(side=None)),
-                ("unknown_side_sized_by_quote", _sized_by_quote(side="UNKNOWN_ORDER_SIDE")),
-            ]
-        ),
         _shape("coinbase", "recent_fills", "missing_list", {"cursor": ""}, C_FILL_LIST),
         _shape("coinbase", "recent_fills", "wrong_type", {"fills": {"fill-entry": _coinbase_fill()}}, C_FILL_LIST),
         _shape("coinbase", "recent_fills", "error_body", error, C_FILL_LIST),
@@ -798,6 +816,136 @@ SHAPES = pytest.mark.parametrize(
 )
 
 
+# ---- Coinbase rows the snapshot cannot read ----------------------------------------------
+
+ARMS, OTHERS = "arm", "other"  # whose a row may be: the arm's, or someone else's
+
+
+def _unreadable_row(
+    name: str, row: dict, *, whose: str, beside: tuple[str, ...] = ("arm", "hand"), first: bool = False
+) -> object:
+    """``row``, which the snapshot cannot read, on a List Orders page beside the healthy stops ``beside`` names.
+
+    ``whose`` is ``ARMS`` when the row may be the arm's: its ``client_order_id``
+    is the arm's, or it gives none the adapter can read, on the arm's product
+    or one the adapter cannot read. It is ``OTHERS`` when its
+    ``client_order_id`` is someone else's. A queued ``row`` goes on a
+    ``_FilteredPage``: it is listed only because the snapshot asks for its
+    status.
+    """
+    healthy = {"arm": _arm_stop(), "hand": _hand_stop()}
+    rows = [healthy[kept] for kept in beside]
+    page = _orders_page([row, *rows] if first else [*rows, row])
+    queued = row.get("status") in C_QUEUED_STATUSES
+    return pytest.param(_FilteredPage(page) if queued else page, beside, whose, id=name)
+
+
+def _coinbase_rows_it_cannot_read() -> list:
+    rows = [
+        *(
+            _unreadable_row(f"{status}_{name}", {**row, "status": status}, whose=whose, beside=("arm",))
+            for status in C_QUEUED_STATUSES
+            for name, row, whose in [
+                ("empty_configuration", {**_hand_stop(), "order_configuration": {}}, OTHERS),
+                ("missing_configuration", _without(_arm_stop(), "order_configuration"), ARMS),
+                ("bad_size", _arm_stop("lots"), ARMS),
+                ("missing_client", _without(_arm_stop(), "client_order_id"), ARMS),
+                ("bad_fill", {**_arm_stop(), "filled_size": "NaN"}, ARMS),
+                ("overfilled", {**_arm_stop(), "filled_size": "6"}, ARMS),
+                ("invalid_product", {**_arm_stop(), "product_id": "BTC"}, ARMS),
+                ("missing_side", _without(_arm_stop(), "side"), ARMS),
+                ("bad_trigger", _coinbase_stop(C_ENTRY + "_stop", "5", "NaN"), ARMS),
+            ]
+        ),
+        _unreadable_row("unreadable_row", _arm_stop("lots"), whose=ARMS, beside=("hand",), first=True),
+        _unreadable_row("non_finite", _arm_stop("Infinity"), whose=ARMS, beside=("hand",), first=True),
+        # A row whose status the snapshot cannot read, and an OPEN row it cannot size, whatever its side or type.
+        *(
+            _unreadable_row(name, row, whose=whose)
+            for name, row, whose in [
+                ("missing_status", _without(_arm_stop(), "status"), ARMS),
+                ("null_status", {**_arm_stop(), "status": None}, ARMS),
+                ("empty_status", {**_arm_stop(), "status": ""}, ARMS),
+                ("numeric_status", {**_arm_stop(), "status": 1}, ARMS),
+                ("unknown_status", {**_arm_stop(), "status": "UNKNOWN_ORDER_STATUS"}, ARMS),
+                ("future_status", {**_arm_stop(), "status": "NEW_STATE"}, ARMS),
+                ("unclassified_sell_with_hold", _without(_arm_stop(), "order_configuration"), ARMS),
+                ("missing_base_partial_fill", _without_base(_arm_stop()), ARMS),
+                ("zero_base", _arm_stop("0"), ARMS),
+                ("negative_base", _arm_stop("-1"), ARMS),
+                (
+                    "mixed_configuration",
+                    {
+                        **_sized_by_quote(),
+                        "order_configuration": {"limit_limit_gtc": {"quote_size": "10"}, "trigger_bracket_gtc": {}},
+                    },
+                    OTHERS,
+                ),
+                (
+                    "nested_trigger",
+                    {
+                        **_sized_by_quote(),
+                        "order_configuration": {"limit_limit_gtc": {"quote_size": "10", "stop_price": "5"}},
+                    },
+                    OTHERS,
+                ),
+                (
+                    "unknown_box",
+                    {**_sized_by_quote(), "order_configuration": {"unknown": {"quote_size": "10"}}},
+                    OTHERS,
+                ),
+                ("broken_box", {**_sized_by_quote(), "order_configuration": {"limit_limit_gtc": None}}, OTHERS),
+                ("contradictory_type", {**_sized_by_quote(), "order_type": "STOP_LIMIT"}, OTHERS),
+                ("missing_quote", {**_sized_by_quote(), "order_configuration": {"limit_limit_gtc": {}}}, OTHERS),
+                (
+                    "bad_quote",
+                    {**_sized_by_quote(), "order_configuration": {"limit_limit_gtc": {"quote_size": "NaN"}}},
+                    OTHERS,
+                ),
+                (
+                    "attached_stop",
+                    {**_sized_by_quote(), "attached_order_configuration": {"trigger_bracket_gtc": {}}},
+                    OTHERS,
+                ),
+                ("sell_sized_by_quote", _sized_by_quote(side="SELL"), OTHERS),
+                (
+                    "sell_of_null_size_on_the_arms_product",
+                    _sized_by_quote(product_id=C_PAIR, side="SELL", base_size=None),
+                    OTHERS,
+                ),
+                ("stop_buy_sized_by_quote", _sized_by_quote(box="stop_limit_stop_limit_gtc"), OTHERS),
+                ("trigger_buy_sized_by_quote", _sized_by_quote(box="trigger_bracket_gtc"), OTHERS),
+                (
+                    "buy_without_a_configuration",
+                    _without(_sized_by_quote(), "order_configuration", "filled_size"),
+                    OTHERS,
+                ),
+                (
+                    "buy_of_an_empty_configuration",
+                    {**_without(_sized_by_quote(), "filled_size"), "order_configuration": {}},
+                    OTHERS,
+                ),
+                ("no_side_sized_by_quote", _without(_sized_by_quote(), "side"), OTHERS),
+                ("null_side_sized_by_quote", _sized_by_quote(side=None), OTHERS),
+                ("unknown_side_sized_by_quote", _sized_by_quote(side="UNKNOWN_ORDER_SIDE"), OTHERS),
+            ]
+        ),
+        # A queued row, which rests as an OPEN one does, that the snapshot cannot read in full.
+        *(
+            _unreadable_row(name, row, whose=OTHERS if name.endswith("_stop_limit_gtd") else ARMS)
+            for status in C_QUEUED_STATUSES
+            for name, row in _queued_rows_it_cannot_read(status)
+        ),
+    ]
+    return rows
+
+
+ROWS_IT_CANNOT_READ = pytest.mark.parametrize(("page", "beside", "whose"), _coinbase_rows_it_cannot_read())
+ROWS_THAT_MAY_BE_THE_ARMS = pytest.mark.parametrize(
+    ("page", "beside", "whose"), [row for row in _coinbase_rows_it_cannot_read() if row.values[2] == ARMS]
+)
+
+
 # ---- a live arm in an isolated home ------------------------------------------------------
 
 
@@ -808,8 +956,26 @@ def live_home(home, monkeypatch, fresh_keyring, live_capable_release):
     return home
 
 
-def _arm_live(home: Path, account: _KrakenAccount | _CoinbaseAccount) -> None:
-    """A live arm on the account's venue and pair, under the operator's grant, that bought QTY at ENTRY_BAR."""
+# The pack enters when close crosses above sma2 and exits when it crosses below.
+CROSSING = {
+    "indicators": {"sma2": {"fn": "sma", "src": "close", "len": 2}},
+    "entry": ["close", "crosses_above", "sma2"],
+    "exit": ["close", "crosses_below", "sma2"],
+    "risk": {"max_account_pct": 100, "stop": {"type": "pct", "pct": 50}},
+}
+
+
+def _arm_live(
+    home: Path,
+    account: _KrakenAccount | _CoinbaseAccount | _CoinbaseBook,
+    *,
+    rules: dict = CROSSING,
+    bought: bool = True,
+) -> None:
+    """A live arm on the account's venue and pair, under the operator's grant, that bought QTY at ENTRY_BAR.
+
+    Without ``bought`` it has bought nothing: its journal holds no entry.
+    """
     venue, pair = account.venue, account.pair
     write_grant(home, venue=venue, pair=pair)
     pack = {
@@ -819,10 +985,7 @@ def _arm_live(home: Path, account: _KrakenAccount | _CoinbaseAccount) -> None:
         "label": "Partial snapshot",
         "author": "krellbot tests",
         "timeframe": "1h",
-        "indicators": {"sma2": {"fn": "sma", "src": "close", "len": 2}},
-        "entry": ["close", "crosses_above", "sma2"],
-        "exit": ["close", "crosses_below", "sma2"],
-        "risk": {"max_account_pct": 100, "stop": {"type": "pct", "pct": 50}},
+        **rules,
         "markets": [{"venue": venue, "pair": pair}],
     }
     pack_path = home / "packs" / f"{PACK}.json"
@@ -843,6 +1006,8 @@ def _arm_live(home: Path, account: _KrakenAccount | _CoinbaseAccount) -> None:
         armed_at_ts=1,
     )
     save_config(home, Config(armed=[armed]))
+    if not bought:
+        return
     detail = {"pair": pair, "mode": "live", "reason": "entry", "entry_qty": str(QTY), "exit_qty": "0", "stop_qty": "0"}
     kb_journal.append(
         {
@@ -893,7 +1058,9 @@ def _owned(home: Path, account: _KrakenAccount | _CoinbaseAccount) -> Decimal:
     return project_ownership(home, identity).attributable_qty
 
 
-def _close(home: Path, account: _KrakenAccount | _CoinbaseAccount, adapter: object) -> run.ClosePositionResult:
+def _close(
+    home: Path, account: _KrakenAccount | _CoinbaseAccount | _CoinbaseBook, adapter: object
+) -> run.ClosePositionResult:
     return run.close_position(
         venue=account.venue,
         pair=account.pair,
@@ -966,6 +1133,53 @@ def test_a_close_on_such_a_reply_answers_venue_unavailable_before_any_cancel(
     assert _lock_is_free(live_home, venue)
 
 
+# ---- Coinbase: a row the snapshot cannot read is counted as unread, never read as gone ----
+
+
+@ROWS_IT_CANNOT_READ
+def test_a_coinbase_snapshot_counts_a_row_it_cannot_read_as_unread_and_reads_the_rest_as_before(page, beside, whose):
+    """The row is no open order and is counted as unread; the rest of the account reads as the healthy one does.
+
+    The snapshot still reads every list, and links the fill it lists to its order.
+    """
+    del whose  # whoever's it may be, the snapshot reads it the same
+    account = _CoinbaseAccount()
+    account.swap("open_orders", page)
+
+    truth = account.adapter().snapshot()
+
+    healthy = dict(zip(("arm", "hand"), _healthy("coinbase").open_orders, strict=True))
+    expected = replace(_healthy("coinbase"), open_orders=[healthy[kept] for kept in beside], unread_orders=1)
+    assert _as_read("coinbase", truth) == _as_read("coinbase", expected)
+    assert account.requests() == [*C_READS, C_LOOKUP]
+
+
+@ROWS_IT_CANNOT_READ
+@pytest.mark.usefixtures("live_capable_release")
+def test_after_such_a_snapshot_the_arms_stop_read_refuses_a_row_that_may_be_the_arms_and_reads_past_anyone_elses(
+    page, beside, whose
+):
+    """The read an exit's or a close's cancel starts with goes by what the snapshot could not read.
+
+    A row that may be the arm's refuses it before it reads anything, whether
+    or not its own List Orders read would list that row: it could be the
+    arm's stop. Someone else's row does not: the read finds the arm's stop.
+    """
+    del beside
+    account = _CoinbaseAccount()
+    account.swap("open_orders", page)
+    adapter = account.adapter()
+    adapter.snapshot()
+    read = len(account.calls)
+
+    if whose == ARMS:
+        with pytest.raises(RuntimeError, match="coinbase listed a resting order it cannot read"):
+            adapter.own_stops(C_PAIR, {C_ENTRY})
+        assert len(account.calls) == read, "refused before it reads"
+    else:
+        assert [order.coid for order in adapter.own_stops(C_PAIR, {C_ENTRY})] == [f"{C_ENTRY}_stop"]
+
+
 # ---- what the snapshot can read reads as before ------------------------------------------
 
 EMPTY = {
@@ -1027,20 +1241,20 @@ PLAIN_BUYS_IT_CANNOT_SIZE = [
 
 
 @pytest.mark.parametrize("row", PLAIN_BUYS_IT_CANNOT_SIZE)
-def test_coinbase_snapshot_leaves_out_an_open_buy_it_cannot_size_that_names_no_stop(row):
-    """Such a buy is not the arm's stop, and no reader of the snapshot's open orders counts it.
+def test_coinbase_snapshot_counts_an_open_buy_it_cannot_size_that_names_no_stop_as_unread(row):
+    """Such a buy is read as any OPEN row the snapshot cannot size is, whatever its side or type: as unread.
 
-    The tick, Close and ``held_by_own_stops`` count only a row with a stop
-    price or a sell, and a stop price is read only from a stop configuration.
-    So the snapshot leaves the buy out, as it did before it refused rows,
-    and reads the rest as it always has.
+    It is not left out unseen on the ground that no reader of the snapshot's
+    open orders counts a buy without a stop price: it is counted
+    (``unread_orders``), so a live tick holds its entries while it rests, and
+    it is never sized. The rest of the account reads as the healthy one does.
     """
     account = _CoinbaseAccount()
     account.swap("open_orders", _orders_page([_arm_stop(), row, _hand_stop()]))
 
     truth = account.adapter().snapshot()
 
-    assert _as_read("coinbase", truth) == _as_read("coinbase", _healthy("coinbase"))
+    assert _as_read("coinbase", truth) == _as_read("coinbase", replace(_healthy("coinbase"), unread_orders=1))
     assert account.requests() == [*C_READS, C_LOOKUP]
 
 
@@ -1060,8 +1274,8 @@ def test_coinbase_snapshot_keeps_an_open_buy_it_can_size():
     assert truth.open_orders == [healthy[0], kept, healthy[1]]
 
 
-def test_coinbase_snapshot_keeps_only_the_open_rows_of_its_order_list():
-    """A row of another status is no open order, and is left out before it is read."""
+def test_coinbase_snapshot_leaves_out_the_final_rows_of_its_order_list():
+    """A row of a final status is no open order, and is left out before it is read."""
     filled = order_record(
         client_order_id="person-filled", status="FILLED", filled_size="2", base_size="2", product_id=C_PAIR
     )
@@ -1097,6 +1311,407 @@ def test_a_live_coinbase_tick_runs_beside_the_persons_buy_it_cannot_size(live_ho
     assert _lock_is_free(live_home, "coinbase")
 
 
+# ---- Coinbase: a row is read by its status and the size its configuration gives -----------
+
+# A row whose status the snapshot cannot read is counted as unread through
+# ``_coinbase_rows_it_cannot_read``, and so is a row of a status that is not final that it
+# cannot size, whatever its side or type, and a queued one it cannot read in full. A row of a
+# final status is left out (``test_coinbase_snapshot_skips_a_final_status_before_size_validation``).
+
+
+def _status_account(row: dict) -> _CoinbaseAccount:
+    """The healthy account, whose snapshot's List Orders read lists ``row`` and the person's stop."""
+    account = _CoinbaseAccount()
+    account.swap("open_orders", _orders_page([row, _hand_stop()]))
+    return account
+
+
+@pytest.mark.parametrize("status", ["OPEN", "open"])
+def test_a_coinbase_snapshot_reads_an_open_row_as_before(status):
+    """An OPEN row is an open order, its ``status`` read without regard to case as before."""
+    account = _status_account({**_arm_stop(), "status": status})
+
+    truth = account.adapter().snapshot()
+
+    assert _as_read("coinbase", truth) == _as_read("coinbase", _healthy("coinbase"))
+    assert account.requests() == [*C_READS, C_LOOKUP]
+
+
+@pytest.mark.parametrize("status", [*C_QUEUED_STATUSES, "cancel_queued"])
+def test_a_coinbase_snapshot_reads_a_queued_row_as_an_open_order(status):
+    """A row of the arm's stop listed queued is an open order, read as the same row listed OPEN is.
+
+    Its ``status`` is read without regard to case. Left out, the arm's stop
+    would read as missing, and the base Coinbase holds for it as no one's.
+    """
+    account = _status_account({**_arm_stop(), "status": status})
+
+    truth = account.adapter().snapshot()
+
+    assert _as_read("coinbase", truth) == _as_read("coinbase", _healthy("coinbase"))
+    assert account.requests() == [*C_READS, C_LOOKUP]
+
+
+# ---- Coinbase: a queued stop of the arm's rests as an OPEN one does -----------------------
+
+C_ORDERS_PATH = "/api/v3/brokerage/orders"
+C_CANCEL_PATH = "/api/v3/brokerage/orders/batch_cancel"
+C_EDIT_PATH = "/api/v3/brokerage/orders/edit"
+C_FINAL = frozenset({"FILLED", "CANCELLED", "EXPIRED", "FAILED"})
+C_DOCUMENTED = C_FINAL | frozenset(C_RESTING_STATUSES)  # every status List Orders documents
+C_FILTERS = (("product_ids", "product_id"), ("order_status", "status"), ("order_ids", "order_id"))
+C_PRICE = Decimal(10)  # what a market order executes at on the book below
+# Entry, exit and stop as the DCA starter (``src/krellbot/packs/modes/mode-dca.json``) has them:
+# the entry is true on every bar, and the stop it rests is 15% under the close of 10.
+C_ALWAYS = {
+    "indicators": {"anchor": {"fn": "sma", "src": "close", "len": 2}},
+    "entry": {"all": [["close", ">", 0], ["anchor", ">", 0]]},
+    "exit": ["close", "<=", 0],
+    "risk": {"max_account_pct": 5, "stop": {"type": "pct", "pct": 15}},
+}
+C_FLAT = ("10", "10", "10", "10")  # the always-true entry is true on bar 3, as on every bar
+C_ALWAYS_STOP = "8.50"  # the stop the always-true entry rested, which no bar of C_FLAT raises
+EXIT = (*HOLD, "10")  # the crossing pack exits on bar 4
+AFTER = (*EXIT, "10")  # bar 5 neither enters nor exits
+
+
+class _CoinbaseBook(FakeCoinbaseTransport):
+    """A Coinbase account whose List Accounts says what its resting orders hold.
+
+    ``totals`` is what each currency's account holds in all. List Accounts
+    answers ``available_balance`` and ``hold``: the base each sell that is not
+    final has left to sell is held, whatever its status. That Coinbase holds
+    a queued order's base is how this file reads ``hold``'s documented
+    meaning; nothing here checks it against the live API. List Orders applies
+    the ``product_ids``, ``order_status`` and ``order_ids`` filters, as
+    Coinbase documents them, so a read for ``order_status=OPEN`` alone lists
+    no queued order. List Fills lists ``fill_rows``. Create Order rests a
+    stop-limit sell as OPEN; a market order executes in full at ``C_PRICE``,
+    moves both balances and adds a fill. Cancel Orders answers one
+    ``results`` entry per order, as the shared fake does: a listed order that
+    is not final has its cancel submitted and becomes CANCELLED, or, with
+    ``cancel_stays_queued``, CANCEL_QUEUED, as a cancel Coinbase has not
+    applied yet. Edit Order moves a resting stop's trigger. Any other request
+    fails the test. Every call is recorded.
+
+    A row whose ``status`` is not one List Orders documents (left out, null or
+    unknown) is listed by every read, whatever statuses it asks for, as a
+    reply that carries one would list it. ``unread_holds`` says what Coinbase
+    holds for each row whose size this book cannot read from its
+    configuration, by ``order_id``. A row whose ``client_order_id`` is in
+    ``snapshot_only`` is listed only by reads that name no product (the
+    snapshot's, and the ``order_ids`` lookup): the read of the product's
+    resting orders does not list it.
+    """
+
+    venue, pair, entry = "coinbase", C_PAIR, C_ENTRY
+
+    def __init__(self, rows: list[dict]) -> None:
+        super().__init__(
+            product={
+                "product_id": C_PAIR,
+                "base_increment": "0.00000001",
+                "quote_increment": "0.01",
+                "base_min_size": "0.00000001",
+                "quote_min_size": "1",
+                "price": str(C_PRICE),
+            }
+        )
+        self.rows = copy.deepcopy(rows)
+        self.totals = {"USD": Decimal(1000), C_BASE: QTY}
+        self.fill_rows: list[dict] = []
+        self.cancel_stays_queued = False
+        self.unread_holds: dict[str, Decimal] = {}
+        self.snapshot_only: set[str] = set()
+
+    def held(self, currency: str) -> Decimal:
+        """What Coinbase holds of ``currency``: what each sell on it that is not final has left to sell."""
+        held = Decimal(0)
+        for row in self.rows:
+            on = str(row.get("product_id")).partition("-")[0]
+            if row.get("status") in C_FINAL or row.get("side") != "SELL" or on != currency:
+                continue
+            if row["order_id"] in self.unread_holds:
+                held += self.unread_holds[row["order_id"]]
+                continue
+            [box] = row["order_configuration"].values()
+            held += Decimal(box["base_size"]) - Decimal(row.get("filled_size") or "0")
+        return held
+
+    def _listed(self, row: dict, query: dict[str, list[str]]) -> bool:
+        """Whether List Orders lists ``row`` for ``query``; see the class docstring."""
+        if "product_ids" in query and row.get("client_order_id") in self.snapshot_only:
+            return False
+        for name, field in C_FILTERS:
+            if name not in query or (name == "order_status" and row.get(field) not in C_DOCUMENTED):
+                continue
+            if row.get(field) not in query[name]:
+                return False
+        return True
+
+    def available(self, currency: str) -> Decimal:
+        return self.totals.get(currency, Decimal(0)) - self.held(currency)
+
+    def get(self, url: str, headers: dict[str, str]) -> object:
+        split = urllib.parse.urlsplit(url)
+        query = urllib.parse.parse_qs(split.query)
+        if split.path == C_ACCOUNTS:
+            accounts = [_coinbase_account(c, str(self.available(c)), str(self.held(c))) for c in sorted(self.totals)]
+            reply: object = _accounts(*accounts)
+        elif split.path == C_LIST_ORDERS:
+            reply = _orders_page([row for row in self.rows if self._listed(row, query)])
+        elif split.path == C_FILLS_PATH:
+            reply = {"fills": self.fill_rows, "cursor": ""}
+        else:
+            return super().get(url, headers)
+        self.calls.append(CoinbaseCall(method="GET", url=url, headers=dict(headers)))
+        return copy.deepcopy(reply)
+
+    def post(self, url: str, body: dict, headers: dict[str, str]) -> dict:
+        self.calls.append(CoinbaseCall(method="POST", url=url, headers=dict(headers), body=copy.deepcopy(body)))
+        if url == f"{COINBASE_URL}{C_CANCEL_PATH}":
+            return {"results": [self._cancel(str(order_id)) for order_id in body["order_ids"]]}
+        if url == f"{COINBASE_URL}{C_ORDERS_PATH}":
+            return self._create(body)
+        if url == f"{COINBASE_URL}{C_EDIT_PATH}":
+            [row] = [row for row in self.rows if row["order_id"] == body["order_id"]]
+            row["order_configuration"]["stop_limit_stop_limit_gtc"]["stop_price"] = body["stop_price"]
+            return {"success": True}
+        raise AssertionError(f"the book answers no POST to {url}")
+
+    def _cancel(self, order_id: str) -> dict:
+        row = next((row for row in self.rows if row["order_id"] == order_id), None)
+        if row is None or row["status"] in C_FINAL:
+            return {"success": False, "failure_reason": "UNKNOWN_CANCEL_ORDER", "order_id": order_id}
+        row["status"] = "CANCEL_QUEUED" if self.cancel_stays_queued else "CANCELLED"
+        return {"success": True, "failure_reason": "UNKNOWN_CANCEL_FAILURE_REASON", "order_id": order_id}
+
+    def _create(self, body: dict) -> dict:
+        coid, side = body["client_order_id"], body["side"]
+        [(kind, box)] = body["order_configuration"].items()
+        size = Decimal(box["base_size"])
+        accepted = {"order_id": f"order-{coid}", "product_id": C_PAIR, "side": side, "client_order_id": coid}
+        if kind == "stop_limit_stop_limit_gtc":
+            self.rows.append(
+                order_record(
+                    client_order_id=coid,
+                    status="OPEN",
+                    filled_size="0",
+                    base_size=box["base_size"],
+                    product_id=C_PAIR,
+                    side="SELL",
+                    stop_price=box["stop_price"],
+                )
+            )
+            return {"success": True, "success_response": accepted}
+        short = size > self.available(C_BASE) if side == "SELL" else size * C_PRICE > self.available("USD")
+        if short:
+            return _documented("coinbase", "insufficient_funds")
+        row = order_record(
+            client_order_id=coid,
+            status="FILLED",
+            filled_size=str(size),
+            base_size=str(size),
+            product_id=C_PAIR,
+            side=side,
+        )
+        self.rows.append(row)
+        sign = Decimal(1) if side == "BUY" else Decimal(-1)
+        self.totals[C_BASE] += sign * size
+        self.totals["USD"] -= sign * size * C_PRICE
+        self.fill_rows.append(
+            {
+                "entry_id": f"fill-{row['order_id']}",
+                "trade_id": f"trade-{row['order_id']}",
+                "order_id": row["order_id"],
+                "trade_time": "2026-11-26T10:00:00Z",
+                "trade_type": "FILL",
+                "price": str(C_PRICE),
+                "size": str(size),
+                "commission": "0.01",
+                "product_id": C_PAIR,
+                "side": side,
+            }
+        )
+        return {"success": True, "success_response": {**accepted, "status": "FILLED"}}
+
+    def adapter(self, home: Path | None = None) -> CoinbaseVenue:
+        del home  # Coinbase keeps nothing under the home
+        return CoinbaseVenue(
+            COINBASE_KEY, COINBASE_SECRET, self, product_id=C_PAIR, now_fn=lambda: NOW, nonce_fn=lambda: "aa" * 16
+        )
+
+    def requests(self) -> list[str]:
+        """Each call made, as ``<method> <path and query>``."""
+        return [f"{call.method} {call.url.removeprefix(COINBASE_URL)}" for call in self.calls]
+
+    def sent(self) -> list[tuple[str, object]]:
+        """Each request that writes, in turn: a cancel and its order ids, an edit and its new trigger price,
+        or an order (stop, buy or sell) and its size."""
+        out: list[tuple[str, object]] = []
+        for call in self.calls:
+            if call.method != "POST" or call.body is None:
+                continue
+            if call.url.endswith(C_CANCEL_PATH):
+                out.append(("cancel", list(call.body["order_ids"])))
+                continue
+            if call.url.endswith(C_EDIT_PATH):
+                out.append(("edit", Decimal(call.body["stop_price"])))
+                continue
+            [(kind, box)] = call.body["order_configuration"].items()
+            out.append(("stop" if "stop" in kind else call.body["side"].lower(), Decimal(box["base_size"])))
+        return out
+
+    def status_of(self, client_order_id: str) -> str:
+        [status] = [row["status"] for row in self.rows if row["client_order_id"] == client_order_id]
+        return status
+
+
+def _book(status: str, *, stop: str = "6.00", sold: str = "0") -> _CoinbaseBook:
+    """The arm's entry of QTY, and its stop for all of it listed ``status``, which has sold ``sold`` of it.
+
+    Coinbase holds for the stop what it has left to sell, which is all the
+    base the account has left.
+    """
+    entry = order_record(
+        client_order_id=C_ENTRY, status="FILLED", filled_size=str(QTY), base_size=str(QTY), product_id=C_PAIR
+    )
+    stop_row = {**_coinbase_stop(f"{C_ENTRY}_stop", str(QTY), stop), "status": status, "filled_size": sold}
+    book = _CoinbaseBook([entry, stop_row])
+    book.totals[C_BASE] = QTY - Decimal(sold)
+    return book
+
+
+def _book_tick(home: Path, book: _CoinbaseBook, closes: tuple[str, ...]) -> dict:
+    """Tick the live arm over ``closes``; the detail it journaled for the last bar."""
+    assert (
+        run.tick(
+            venue="coinbase",
+            venue_obj=book.adapter(),
+            reader=lambda _venue, _pair: _bars(closes),
+            home=home,
+            clock=lambda: NOW + 60,
+        )
+        == 0
+    )
+    [record] = [
+        record
+        for record in _records(home)
+        if record.get("kind") == "tick"
+        and record.get("pack") == PACK
+        and record.get("bar_ts") == (len(closes) - 1) * H
+        and "resolved_coid" not in record["detail"]
+    ]
+    return record["detail"]
+
+
+WAYS_OUT = pytest.mark.parametrize("way_out", ["exit", "close"])
+
+
+def test_the_coinbase_snapshot_asks_list_orders_for_every_status_that_is_not_final():
+    """The snapshot's List Orders read names each status that is not final, once, as an ``order_status``.
+
+    List Orders lists only the statuses a read asks for, so a read for OPEN
+    alone would list no stop of the arm's that is queued. The read names no
+    product: it lists the whole account's orders.
+    """
+    account = _CoinbaseAccount()
+
+    account.adapter().snapshot()
+
+    reads = [urllib.parse.urlsplit(call.url) for call in account.calls]
+    asked = [urllib.parse.parse_qs(read.query) for read in reads if read.path == C_LIST_ORDERS]
+    [query] = [query for query in asked if "order_ids" not in query]  # the other is the fill's order lookup
+    assert sorted(query) == ["order_status"]
+    assert sorted(query["order_status"]) == sorted(C_RESTING_STATUSES)
+
+
+@pytest.mark.parametrize("sold", ["0", "2"])
+@pytest.mark.parametrize("status", C_RESTING_STATUSES)
+def test_the_base_coinbase_holds_for_the_arms_stop_is_the_arms_in_every_resting_status(status, sold):
+    """List Orders lists the arm's stop ``status`` because the snapshot asks for it, and Coinbase holds for it
+    what it has left to sell: QTY, or QTY less the 2 it sold. None of the base is available."""
+    book = _book(status, sold=sold)
+    adapter = book.adapter()
+
+    truth = adapter.snapshot()
+
+    left = QTY - Decimal(sold)
+    assert adapter.held_by_own_stops(truth, C_PAIR, base=C_BASE, own={C_ENTRY}) == left
+    assert [order.coid for order in truth.open_orders] == [f"{C_ENTRY}_stop"]
+    assert {balance.asset: (balance.free, balance.locked) for balance in truth.balances}[C_BASE] == (0, left)
+    assert book.requests() == C_READS, "List Orders is asked for every status that is not final"
+
+
+@pytest.mark.parametrize("status", C_RESTING_STATUSES)
+def test_an_entry_true_on_every_bar_sends_nothing_while_the_arms_stop_rests_in_any_resting_status(live_home, status):
+    """What Coinbase holds for the arm's stop is the arm's, whatever the stop's status.
+
+    So the arm owns QTY and its entry, true on every bar as the DCA starter's
+    is, buys nothing more; the stop the snapshot lists rests, so no second
+    stop is sent; and it is already at the price the pack's stop rule gives,
+    so it is not edited.
+    """
+    book = _book(status, stop=C_ALWAYS_STOP)
+    _arm_live(live_home, book, rules=C_ALWAYS)
+
+    detail = _book_tick(live_home, book, C_FLAT)
+
+    assert (detail["reason"], detail["entry_qty"], Decimal(detail["owned_qty_after"])) == ("entry", "0", QTY)
+    assert book.sent() == [], "no entry, no second stop, no edit of the arm's stop"
+    assert book.status_of(f"{C_ENTRY}_stop") == status
+
+
+@WAYS_OUT
+@pytest.mark.parametrize("status", C_RESTING_STATUSES)
+def test_an_exit_or_close_cancels_the_arms_stop_in_any_resting_status_and_then_sells_once(live_home, status, way_out):
+    """The exit on the pack's exit bar, or Close, cancels the arm's stop, confirms it is gone, then sells QTY once."""
+    book = _book(status)
+    _arm_live(live_home, book)
+
+    if way_out == "exit":
+        detail = _book_tick(live_home, book, EXIT)
+        assert (detail["reason"], detail["intent_refused"]) == ("exit", None)
+    else:
+        result = _close(live_home, book, book.adapter())
+        assert (result.code, result.ok, result.requested_qty) == ("close_pending", True, QTY)
+
+    assert book.sent() == [("cancel", [f"order-{C_ENTRY}_stop"]), ("sell", QTY)], "the stop goes first; one sale"
+    assert (book.status_of(f"{C_ENTRY}_stop"), book.totals[C_BASE]) == ("CANCELLED", 0)
+
+
+@WAYS_OUT
+@pytest.mark.parametrize("status", C_RESTING_STATUSES)
+def test_nothing_is_sold_while_the_arms_stop_still_rests_after_its_cancel_whatever_its_status(
+    live_home, status, way_out
+):
+    """Coinbase submits the cancel but has not applied it: the stop rests CANCEL_QUEUED and can still sell.
+
+    The exit holds and Close answers ``stop_cancel_failed``, as for a stop
+    listed OPEN. The next tick still reads the stop as resting and what
+    Coinbase holds for it as the arm's: it sends nothing, no sale, no second
+    stop and no cancel.
+    """
+    book = _book(status)
+    book.cancel_stays_queued = True
+    _arm_live(live_home, book)
+
+    if way_out == "exit":
+        detail = _book_tick(live_home, book, EXIT)
+        assert (detail["reason"], detail["intent_refused"], detail["exit_qty"]) == ("exit", run.STOP_CANCEL_FAILED, "0")
+    else:
+        assert _close(live_home, book, book.adapter()).code == run.STOP_CANCEL_FAILED
+    assert book.sent() == [("cancel", [f"order-{C_ENTRY}_stop"])], "one cancel, and no sale under the stop"
+    assert book.status_of(f"{C_ENTRY}_stop") == "CANCEL_QUEUED"
+
+    detail = _book_tick(live_home, book, AFTER)
+
+    assert (detail["intent_refused"], detail["stop_cancel_pending"]) == (run.STOP_CANCEL_UNRECONCILED, True)
+    assert Decimal(detail["owned_qty_after"]) == QTY
+    assert book.sent() == [("cancel", [f"order-{C_ENTRY}_stop"])], "nothing more is cancelled, sold or rested"
+    assert book.totals[C_BASE] == QTY
+
+
 # ---- Coinbase reads every page of open orders, and no more than five ---------------------
 
 
@@ -1111,7 +1726,9 @@ def test_coinbase_reads_open_orders_page_by_page_until_has_next_is_false(pages):
     truth = account.adapter().snapshot()
 
     assert [order.coid for order in truth.open_orders] == [row["client_order_id"] for row in rows]
-    assert account.open_reads() == [f"GET {C_OPEN}"] + [f"GET {C_OPEN}&cursor=page-{n}" for n in range(2, pages + 1)]
+    assert account.open_reads() == [f"GET {C_RESTING}"] + [
+        f"GET {C_RESTING}&cursor=page-{n}" for n in range(2, pages + 1)
+    ]
 
 
 def test_coinbase_reads_150_open_orders_listed_100_a_page_in_two_requests():
@@ -1122,7 +1739,31 @@ def test_coinbase_reads_150_open_orders_listed_100_a_page_in_two_requests():
     truth = account.adapter().snapshot()
 
     assert len(truth.open_orders) == 150
-    assert account.requests() == [*C_READS[:2], f"GET {C_OPEN}&cursor=page-2", C_READS[2], C_LOOKUP]
+    assert account.requests() == [*C_READS[:2], f"GET {C_RESTING}&cursor=page-2", C_READS[2], C_LOOKUP]
+
+
+@pytest.mark.parametrize("then", ["the_list_ends", "the_list_goes_on"])
+@pytest.mark.parametrize("status", C_QUEUED_STATUSES)
+def test_a_queued_stop_of_the_arms_shares_the_five_pages_of_the_snapshots_one_list(status, then):
+    """Queued orders get no pages of their own: one read lists every status that is not final, five pages at most.
+
+    The arm's stop, listed ``status`` on the fifth page, is read, and what it
+    has left is the arm's. A list that goes on after that page is refused, as
+    any list longer than five pages is, with no sixth read.
+    """
+    account = _CoinbaseAccount()
+    account.open_pages = [_FilteredPage(_orders_page([], cursor=f"page-{n}")) for n in range(2, 6)]
+    last = _orders_page([{**_arm_stop(), "status": status}], cursor="page-6" if then == "the_list_goes_on" else "")
+    account.open_pages.append(_FilteredPage(last))
+    venue = account.adapter()
+
+    if then == "the_list_goes_on":
+        with pytest.raises(RuntimeError, match="coinbase lists more orders than krellbot reads"):
+            venue.snapshot()
+    else:
+        truth = venue.snapshot()
+        assert venue.held_by_own_stops(truth, C_PAIR, base=C_BASE, own={C_ENTRY}) == QTY
+    assert account.open_reads() == [f"GET {C_RESTING}"] + [f"GET {C_RESTING}&cursor=page-{n}" for n in range(2, 6)]
 
 
 @pytest.mark.parametrize("after", ["the_list_goes_on", "the_list_then_ends"])
@@ -1136,7 +1777,7 @@ def test_coinbase_refuses_an_open_order_page_that_gives_a_cursor_again(after):
     with pytest.raises(RuntimeError, match="coinbase gave an order-list cursor it gave before"):
         account.adapter().snapshot()
 
-    assert account.open_reads() == [f"GET {C_OPEN}", f"GET {C_OPEN}&cursor=c-1"]
+    assert account.open_reads() == [f"GET {C_RESTING}", f"GET {C_RESTING}&cursor=c-1"]
 
 
 def test_coinbase_refuses_an_open_order_cursor_that_comes_back_after_another():
@@ -1148,7 +1789,7 @@ def test_coinbase_refuses_an_open_order_cursor_that_comes_back_after_another():
     with pytest.raises(RuntimeError, match="coinbase gave an order-list cursor it gave before"):
         account.adapter().snapshot()
 
-    assert account.open_reads() == [f"GET {C_OPEN}", f"GET {C_OPEN}&cursor=c-a", f"GET {C_OPEN}&cursor=c-b"]
+    assert account.open_reads() == [f"GET {C_RESTING}", f"GET {C_RESTING}&cursor=c-a", f"GET {C_RESTING}&cursor=c-b"]
 
 
 CURSORS = [
@@ -1201,7 +1842,7 @@ def test_coinbase_refuses_an_open_order_list_longer_than_five_pages():
     with pytest.raises(RuntimeError, match="coinbase lists more orders than krellbot reads"):
         account.adapter().snapshot()
 
-    assert account.open_reads() == [f"GET {C_OPEN}"] + [f"GET {C_OPEN}&cursor=c-{n}" for n in range(1, 5)]
+    assert account.open_reads() == [f"GET {C_RESTING}"] + [f"GET {C_RESTING}&cursor=c-{n}" for n in range(1, 5)]
 
 
 LATER_PAGE_FAILURES = [
@@ -1219,7 +1860,7 @@ def test_coinbase_refuses_an_open_order_list_whose_later_page_fails(second_page,
     with pytest.raises(raised):
         account.adapter().snapshot()
 
-    assert account.open_reads() == [f"GET {C_OPEN}", f"GET {C_OPEN}&cursor=page-2"]
+    assert account.open_reads() == [f"GET {C_RESTING}", f"GET {C_RESTING}&cursor=page-2"]
 
 
 @pytest.mark.parametrize(("second_page", "raised"), LATER_PAGE_FAILURES)
@@ -1233,7 +1874,7 @@ def test_a_close_answers_venue_unavailable_when_a_later_open_order_page_fails(li
     result = _close(live_home, account, account.adapter())
 
     assert (result.code, result.ok, result.effect) == ("venue_unavailable", False, "refused")
-    assert account.requests() == [*C_READS[:2], f"GET {C_OPEN}&cursor=page-2"], "nothing cancelled or sold"
+    assert account.requests() == [*C_READS[:2], f"GET {C_RESTING}&cursor=page-2"], "nothing cancelled or sold"
     assert (_records(live_home), _files(live_home), _ledger(live_home)) == (records, files, [])
     assert _owned(live_home, account) == QTY
 
@@ -1275,17 +1916,438 @@ def test_a_repeated_cursor_refuses_the_arms_stop_read_before_anything_is_sent(re
 # ---- the arm's own stops: the person's buy it cannot size, on the arm's product -----------
 
 
-@pytest.mark.parametrize("read", sorted(OWN_STOP_READS))
 @pytest.mark.usefixtures("live_capable_release")
-def test_the_arms_stop_read_refuses_the_persons_buy_it_cannot_size_on_the_arms_product(read):
-    """The snapshot leaves such a buy out, but the read of the arm's own stops still refuses it.
-
-    ``own_stops``, ``cancel_stops`` and ``raise_linked_stop`` read every
-    resting order on the product and refuse one they cannot size, before
-    anything is sent, as they did before the snapshot paged.
-    """
+def test_the_raise_refuses_the_persons_buy_it_cannot_size_on_the_arms_product():
+    """The raise reads every resting order on the product and refuses one it cannot size, before it edits."""
     account = _CoinbaseAccount()
     account.swap("open_orders", _orders_page([_arm_stop(), _sized_by_quote(product_id=C_PAIR), _hand_stop()]))
+
+    with pytest.raises(RuntimeError, match="coinbase listed a resting order it cannot read"):
+        OWN_STOP_READS["raise_linked_stop"](account.adapter())
+
+    assert [request.split("?")[0] for request in account.requests()] == [f"GET {C_LIST_ORDERS}"], (
+        "one read, nothing sent"
+    )
+
+
+@pytest.mark.usefixtures("live_capable_release")
+def test_the_read_of_the_arms_stops_reads_past_the_persons_buy_it_cannot_size_on_the_arms_product():
+    """Its ``client_order_id`` is the person's, so ``own_stops`` finds the arm's stop and leaves the buy unread."""
+    account = _CoinbaseAccount()
+    account.swap("open_orders", _orders_page([_arm_stop(), _sized_by_quote(product_id=C_PAIR), _hand_stop()]))
+
+    assert [order.coid for order in account.adapter().own_stops(C_PAIR, {C_ENTRY})] == [f"{C_ENTRY}_stop"]
+    assert [request.split("?")[0] for request in account.requests()] == [f"GET {C_LIST_ORDERS}"], (
+        "one read, nothing sent"
+    )
+
+
+def test_a_close_beside_the_persons_buy_it_cannot_size_on_the_arms_product_sells_what_the_arm_owns(live_home):
+    """The close's snapshot counts the buy as unread, its cancel reads past it, and it sells QTY once."""
+    book = _book("OPEN")
+    book.rows.append(_sized_by_quote(product_id=C_PAIR))
+    _arm_live(live_home, book)
+
+    result = _close(live_home, book, book.adapter())
+
+    assert (result.code, result.ok, result.requested_qty) == ("close_pending", True, QTY)
+    assert book.sent() == [("cancel", [f"order-{C_ENTRY}_stop"]), ("sell", QTY)]
+    assert book.status_of("person-sized-by-quote") == "OPEN", "the person's buy rests as it did"
+    assert _lock_is_free(live_home, "coinbase")
+
+
+# ---- Coinbase: an order it cannot read holds entries, stop repair and raise; exits sell ----
+
+THEIRS = Decimal(7)  # what someone else's sell resting on the arm's product holds of the base
+OUTSIDE = Decimal(100)  # base the person holds free on the account, beside the arm's
+
+
+def _their_sell() -> dict:
+    """Someone else's sell resting on the arm's product: a stop-limit GTC for THEIRS, nothing executed."""
+    return _coinbase_stop("their-own-order", str(THEIRS), "5.50")
+
+
+def _without_size(row: dict) -> dict:
+    row = copy.deepcopy(row)
+    del next(iter(row["order_configuration"].values()))["base_size"]
+    return row
+
+
+def _of_null_status(row: dict) -> dict:
+    return {**row, "status": None}
+
+
+def _without_configuration(row: dict) -> dict:
+    return {**_without(row, "order_configuration"), "filled_size": row.get("filled_size") or "0"}
+
+
+# A resting sell as List Orders may list it so that the snapshot cannot read it: without a size in
+# its configuration, with a null status, or without a configuration at all.
+UNREADABLE = {"missing_size": _without_size, "null_status": _of_null_status, "no_configuration": _without_configuration}
+UNREADABLE_SHAPES = pytest.mark.parametrize("shape", sorted(UNREADABLE))
+
+
+def _rest_unreadable(book: _CoinbaseBook, row: dict, shape: str) -> None:
+    """Rest the sell ``row`` in ``book``, listed as ``shape`` shows it; Coinbase holds what it has left to sell."""
+    [box] = row["order_configuration"].values()
+    listed = UNREADABLE[shape](row)
+    book.rows.append(listed)
+    book.unread_holds[listed["order_id"]] = Decimal(box["base_size"]) - Decimal(row.get("filled_size") or "0")
+
+
+def _unprotected_book() -> _CoinbaseBook:
+    """The arm's entry of QTY, with no stop resting: all of it is available."""
+    entry = order_record(
+        client_order_id=C_ENTRY, status="FILLED", filled_size=str(QTY), base_size=str(QTY), product_id=C_PAIR
+    )
+    return _CoinbaseBook([entry])
+
+
+def _detail_at(home: Path, bar_ts: int) -> dict:
+    """The detail of the tick record the arm journaled for ``bar_ts``."""
+    [record] = [
+        record
+        for record in _records(home)
+        if (record.get("kind"), record.get("pack"), record.get("bar_ts")) == ("tick", PACK, bar_ts)
+        and "resolved_coid" not in record["detail"]
+    ]
+    return record["detail"]
+
+
+def _posts(account: _CoinbaseAccount) -> list[str]:
+    return [request for request in account.requests() if request.startswith("POST ")]
+
+
+@UNREADABLE_SHAPES
+def test_someone_elses_sell_coinbase_cannot_read_holds_a_live_entry_and_nothing_is_bought(live_home, shape):
+    """The arm holds nothing, and its entry, true on every bar, would buy: it holds instead, and says why.
+
+    The sell may hold base the snapshot cannot see, so the account cannot be
+    shown to hold nothing of the arm's. Nothing is bought and no stop rested.
+    """
+    book = _CoinbaseBook([])
+    book.totals[C_BASE] = THEIRS
+    _rest_unreadable(book, _their_sell(), shape)
+    _arm_live(live_home, book, rules=C_ALWAYS, bought=False)
+
+    detail = _book_tick(live_home, book, C_FLAT)
+
+    assert (detail["reason"], detail["entry_qty"], detail["intent_refused"]) == ("entry", "0", run.OPEN_ORDERS_UNREAD)
+    assert book.sent() == [], "nothing bought, no stop rested"
+
+
+def test_the_same_sell_read_in_full_leaves_the_live_entry_to_buy(live_home):
+    book = _CoinbaseBook([_their_sell()])
+    book.totals[C_BASE] = THEIRS
+    _arm_live(live_home, book, rules=C_ALWAYS, bought=False)
+
+    detail = _book_tick(live_home, book, C_FLAT)
+
+    assert (detail["reason"], detail["intent_refused"]) == ("entry", None)
+    assert [kind for kind, _size in book.sent()] == ["buy", "stop"]
+
+
+@pytest.mark.parametrize("product", ["ETH-USD", C_PAIR], ids=["on_another_product", "on_the_arms_product"])
+def test_the_persons_buy_coinbase_cannot_size_holds_a_live_entry_and_nothing_is_bought(live_home, product):
+    """The person's buy sized in the quote currency rests: the arm's entry holds, as beside any order it cannot read."""
+    book = _CoinbaseBook([_sized_by_quote(product_id=product)])
+    book.totals[C_BASE] = Decimal(0)
+    _arm_live(live_home, book, rules=C_ALWAYS, bought=False)
+
+    detail = _book_tick(live_home, book, C_FLAT)
+
+    assert (detail["reason"], detail["entry_qty"], detail["intent_refused"]) == ("entry", "0", run.OPEN_ORDERS_UNREAD)
+    assert book.sent() == []
+
+
+@WAYS_OUT
+@UNREADABLE_SHAPES
+def test_an_exit_or_close_sells_exactly_what_the_arm_owns_beside_someone_elses_sell_coinbase_cannot_read(
+    live_home, shape, way_out
+):
+    """The arm's stop holds all QTY it owns, their sell holds THEIRS, and none of the base is available.
+
+    What Coinbase holds counts for the arm's stop as it would with their sell
+    unlisted (``held_by_own_stops``), so the arm owns QTY. The cancel's read of
+    the arm's stops reads past their sell, cancels the arm's stop alone and
+    confirms it is gone; then QTY is sold once, and nothing is journaled as
+    refused. Their sell and what it holds stay as they were.
+    """
+    book = _book("OPEN")
+    book.totals[C_BASE] += THEIRS
+    _rest_unreadable(book, _their_sell(), shape)
+    _arm_live(live_home, book)
+
+    if way_out == "exit":
+        detail = _book_tick(live_home, book, EXIT)
+        assert (detail["reason"], detail["intent_refused"]) == ("exit", None)
+    else:
+        result = _close(live_home, book, book.adapter())
+        assert (result.code, result.ok, result.requested_qty) == ("close_pending", True, QTY)
+
+    assert book.sent() == [("cancel", [f"order-{C_ENTRY}_stop"]), ("sell", QTY)], "the arm's stop alone; one sale"
+    assert (book.totals[C_BASE], book.held(C_BASE)) == (THEIRS, THEIRS), "their base untouched, still held"
+
+
+@WAYS_OUT
+@pytest.mark.parametrize("free", [OUTSIDE, Decimal(0)], ids=["beside_the_persons_free_base", "holding_all_the_base"])
+@pytest.mark.parametrize("listed", ["in_every_read", "in_the_snapshot_only"])
+@UNREADABLE_SHAPES
+def test_an_exit_or_close_sells_nothing_while_the_arms_own_stop_is_listed_so_it_cannot_be_read(
+    live_home, shape, listed, free, way_out
+):
+    """The arm's stop rests for QTY, listed as ``shape`` shows it, beside ``free`` base the person holds free.
+
+    What Coinbase holds counts for the arm's stops, as the row may be the
+    arm's stop holding it (``held_by_own_stops``), so the arm owns QTY even
+    with no base free, and the exit and Close go to their cancel. The read of
+    the arm's stops it starts with refuses before it reads or sends anything,
+    whether its own read would list the stop or only the snapshot did: the
+    row may be the arm's stop, still able to sell. Nothing is cancelled or
+    sold, and the exit and Close say the stop could not be confirmed
+    cancelled.
+    """
+    book = _book("OPEN")
+    _rest_unreadable(book, book.rows.pop(), shape)
+    book.totals[C_BASE] += free
+    if listed == "in_the_snapshot_only":
+        book.snapshot_only.add(f"{C_ENTRY}_stop")
+    _arm_live(live_home, book)
+
+    if way_out == "exit":
+        detail = _book_tick(live_home, book, EXIT)
+        assert (detail["reason"], detail["intent_refused"]) == ("exit", run.STOP_CANCEL_FAILED)
+        assert Decimal(detail["owned_qty_after"]) == QTY
+    else:
+        result = _close(live_home, book, book.adapter())
+        assert (result.code, result.ok) == (run.STOP_CANCEL_FAILED, False)
+
+    assert book.sent() == [], "no cancel, no sale"
+    assert book.totals[C_BASE] == QTY + free
+
+
+@UNREADABLE_SHAPES
+def test_a_tick_keeps_what_the_arm_owns_and_its_pending_version_while_its_own_stop_is_listed_so_it_cannot_be_read(
+    live_home, shape
+):
+    """The arm's stop holds all QTY the arm owns, listed as ``shape`` shows it, on a bar that neither enters nor exits.
+
+    The arm is not read as owning nothing: what Coinbase holds counts for its
+    stops, as the row may be its stop (``held_by_own_stops``). So the tick
+    keeps QTY as what it owns, a pack version that waits for the arm to be
+    flat keeps waiting, and no other stop is rested beside the row: the tick
+    says why. Nothing is sent.
+    """
+    book = _book("OPEN")
+    _rest_unreadable(book, book.rows.pop(), shape)
+    _arm_live(live_home, book)
+    config = load_config(live_home)
+    config.armed[0].pending_version = "2.0.0"
+    save_config(live_home, config)
+
+    detail = _book_tick(live_home, book, HOLD)
+
+    [armed] = load_config(live_home).armed
+    assert (detail["intent_refused"], Decimal(detail["owned_qty_after"])) == (run.OPEN_ORDERS_UNREAD, QTY)
+    assert (armed.owned_qty, armed.pack_version, armed.pending_version) == (QTY, VERSION, "2.0.0")
+    assert book.sent() == []
+
+
+@UNREADABLE_SHAPES
+def test_someone_elses_sell_coinbase_cannot_read_holds_the_repair_of_the_arms_stop(live_home, shape):
+    """The arm owns QTY with no stop resting, which a tick would repair: it holds instead, and says why.
+
+    The sell could be listed so because it is a stop of the arm's that the
+    snapshot cannot read, and a second stop could sell the same units twice.
+    """
+    book = _unprotected_book()
+    book.totals[C_BASE] += THEIRS
+    _rest_unreadable(book, _their_sell(), shape)
+    _arm_live(live_home, book)
+
+    detail = _book_tick(live_home, book, HOLD)
+
+    assert (detail["intent_refused"], Decimal(detail["owned_qty_after"])) == (run.OPEN_ORDERS_UNREAD, QTY)
+    assert book.sent() == [], "no stop rested"
+
+
+def test_with_every_order_read_the_arms_unprotected_base_gets_its_stop(live_home):
+    book = _unprotected_book()
+    _arm_live(live_home, book)
+
+    detail = _book_tick(live_home, book, HOLD)
+
+    assert detail["intent_refused"] is None
+    assert book.sent() == [("stop", QTY)]
+
+
+@UNREADABLE_SHAPES
+def test_someone_elses_sell_coinbase_cannot_read_holds_the_raise_of_the_arms_stop(live_home, shape):
+    """The entry true on every bar puts its stop 15% under the close, 8.50, above the arm's stop at 6.00.
+
+    The tick would raise the arm's stop: it holds instead, and says why.
+    """
+    book = _book("OPEN")
+    book.totals[C_BASE] += THEIRS
+    _rest_unreadable(book, _their_sell(), shape)
+    _arm_live(live_home, book, rules=C_ALWAYS)
+
+    detail = _book_tick(live_home, book, C_FLAT)
+
+    assert (detail["intent_refused"], Decimal(detail["owned_qty_after"])) == (run.OPEN_ORDERS_UNREAD, QTY)
+    assert book.sent() == [], "the arm's stop stays at 6.00"
+
+
+def test_with_every_order_read_the_arms_stop_is_raised(live_home):
+    book = _book("OPEN")
+    _arm_live(live_home, book, rules=C_ALWAYS)
+
+    detail = _book_tick(live_home, book, C_FLAT)
+
+    assert detail["intent_refused"] is None
+    assert book.sent() == [("edit", Decimal(C_ALWAYS_STOP))]
+
+
+@UNREADABLE_SHAPES
+def test_the_base_a_sell_coinbase_cannot_read_holds_counts_as_an_order_the_snapshot_does_not_list(shape):
+    """Their sell is left out of the open orders and counted as unread; the arm's stop counts what it has left.
+
+    That is QTY, as with their sell unlisted: not 0, though what Coinbase
+    holds for the sell is not known, and never more than the stop has left.
+    """
+    book = _book("OPEN")
+    book.totals[C_BASE] += THEIRS
+    _rest_unreadable(book, _their_sell(), shape)
+    adapter = book.adapter()
+
+    truth = adapter.snapshot()
+
+    assert ([order.coid for order in truth.open_orders], truth.unread_orders) == ([f"{C_ENTRY}_stop"], 1)
+    assert {balance.asset: (balance.free, balance.locked) for balance in truth.balances}[C_BASE] == (0, QTY + THEIRS)
+    assert adapter.held_by_own_stops(truth, C_PAIR, base=C_BASE, own={C_ENTRY}) == QTY
+
+
+@pytest.mark.parametrize("beside", ["alone", "beside_their_sell_read_in_full"])
+@UNREADABLE_SHAPES
+def test_the_base_held_while_the_arms_own_stop_cannot_be_read_counts_for_the_arms_stops(shape, beside):
+    """The arm's stop holds QTY, listed as ``shape`` shows it: what the arm's stops have left is not known.
+
+    The row may be the arm's stop, so what is left of the hold once the other
+    sells listed have taken what they have left counts for the arm's stops:
+    QTY, not 0. Their sell, read in full, still takes THEIRS first.
+    """
+    book = _book("OPEN")
+    _rest_unreadable(book, book.rows.pop(), shape)
+    if beside == "beside_their_sell_read_in_full":
+        book.rows.append(_their_sell())
+        book.totals[C_BASE] += THEIRS
+    adapter = book.adapter()
+
+    truth = adapter.snapshot()
+
+    assert truth.unread_orders == 1
+    assert f"{C_ENTRY}_stop" not in [order.coid for order in truth.open_orders]
+    assert adapter.held_by_own_stops(truth, C_PAIR, base=C_BASE, own={C_ENTRY}) == QTY
+
+
+def test_the_base_held_counts_for_the_arms_stops_beyond_what_they_have_left_only_by_a_snapshot_with_an_order_unread():
+    """The count goes by the snapshot it is given: one that counts no order unread gets no more than the stops left.
+
+    The adapter's latest snapshot could not read the arm's stop, so the
+    arm's stops count for the whole hold of the snapshot that counted it.
+    Given the same snapshot as if it had read every order, they count for
+    what the stops it lists have left: none. A live tick holds entries,
+    stop repair and raise by what the snapshot it reads counts unread, so
+    the arm never owns more by this than that snapshot lets it act on.
+    """
+    book = _book("OPEN")
+    _rest_unreadable(book, book.rows.pop(), "missing_size")
+    adapter = book.adapter()
+    truth = adapter.snapshot()
+
+    assert adapter.held_by_own_stops(truth, C_PAIR, base=C_BASE, own={C_ENTRY}) == QTY
+    assert adapter.held_by_own_stops(replace(truth, unread_orders=0), C_PAIR, base=C_BASE, own={C_ENTRY}) == 0
+
+
+@ROWS_THAT_MAY_BE_THE_ARMS
+def test_a_live_coinbase_exit_holds_and_sends_nothing_beside_a_row_it_cannot_read_that_may_be_the_arms(
+    live_home, page, beside, whose
+):
+    """On the pack's exit bar the exit's cancel starts with the read of the arm's stops, which refuses."""
+    del beside, whose
+    account = _CoinbaseAccount()
+    _arm_live(live_home, account)
+    adapter = account.adapter()
+    account.swap("open_orders", page)
+
+    tick = run.tick(
+        venue="coinbase",
+        venue_obj=adapter,
+        reader=lambda _venue, _pair: _bars(EXIT),
+        home=live_home,
+        clock=lambda: NOW + 60,
+    )
+
+    assert tick == 0
+    detail = _detail_at(live_home, (len(EXIT) - 1) * H)
+    assert (detail["reason"], detail["intent_refused"]) == ("exit", run.STOP_CANCEL_FAILED)
+    assert _posts(account) == [], "no cancel, no sale"
+    assert _owned(live_home, account) == QTY
+
+
+@ROWS_THAT_MAY_BE_THE_ARMS
+def test_a_coinbase_close_sends_nothing_beside_a_row_it_cannot_read_that_may_be_the_arms(
+    live_home, page, beside, whose
+):
+    """Close reaches its cancel, whose read of the arm's stops refuses: ``stop_cancel_failed``, nothing sent."""
+    del beside, whose
+    account = _CoinbaseAccount()
+    _arm_live(live_home, account)
+    adapter = account.adapter()
+    account.swap("open_orders", page)
+
+    result = _close(live_home, account, adapter)
+
+    assert (result.code, result.ok) == (run.STOP_CANCEL_FAILED, False)
+    assert _posts(account) == [], "no cancel, no sale"
+    assert _owned(live_home, account) == QTY
+
+
+@pytest.mark.usefixtures("live_capable_release")
+def test_the_arms_stop_read_goes_by_the_latest_snapshot_only():
+    """A row the last snapshot could not read refuses the read; once a snapshot reads every row, it no longer does.
+
+    The arm's stop is listed without a size it can read and without a
+    product, so the read by product does not list it: only the snapshot saw
+    it, and read alone the arm would show no stop.
+    """
+    account = _CoinbaseAccount()
+    account.swap("open_orders", _orders_page([_without(_arm_stop("lots"), "product_id"), _hand_stop()]))
+    adapter = account.adapter()
+    adapter.snapshot()
+    read = len(account.calls)
+
+    with pytest.raises(RuntimeError, match="coinbase listed a resting order it cannot read"):
+        adapter.own_stops(C_PAIR, {C_ENTRY})
+    assert len(account.calls) == read, "refused before it reads"
+
+    account.swap("open_orders", _orders_page([_arm_stop(), _hand_stop()]))
+    adapter.snapshot()
+
+    assert [order.coid for order in adapter.own_stops(C_PAIR, {C_ENTRY})] == [f"{C_ENTRY}_stop"]
+
+
+@pytest.mark.parametrize("status", [None, "", "UNKNOWN_ORDER_STATUS", "NEW_STATE", 1, "left_out"])
+@pytest.mark.parametrize("read", sorted(OWN_STOP_READS))
+@pytest.mark.usefixtures("live_capable_release")
+def test_the_arms_stop_read_refuses_a_row_of_the_arms_whose_status_it_cannot_read(read, status):
+    """A status that proves nothing may be one in which the stop executed: every read refuses and sends nothing.
+
+    No snapshot was read first: the read refuses the row on its own.
+    """
+    row = _without(_arm_stop(), "status") if status == "left_out" else {**_arm_stop(), "status": status}
+    account = _CoinbaseAccount()
+    account.stop_pages = [_orders_page([row, _hand_stop()])]
 
     with pytest.raises(RuntimeError, match="coinbase listed a resting order it cannot read"):
         OWN_STOP_READS[read](account.adapter())
@@ -1295,21 +2357,43 @@ def test_the_arms_stop_read_refuses_the_persons_buy_it_cannot_size_on_the_arms_p
     )
 
 
-def test_a_close_beside_the_persons_buy_it_cannot_size_on_the_arms_product_cancels_and_sells_nothing(live_home):
-    """The close reads its snapshot, then its cancel's own read of the arm's stops refuses the buy."""
+SOMEONE_ELSES_ROWS_IT_CANNOT_READ = pytest.mark.parametrize(
+    "row",
+    [
+        pytest.param(_sized_by_quote(product_id=C_PAIR), id="buy_it_cannot_size"),
+        pytest.param(_sized_by_quote(product_id=C_PAIR, side="SELL", base_size=None), id="sell_it_cannot_size"),
+        pytest.param({**_hand_stop(), "status": None}, id="stop_of_a_null_status"),
+        pytest.param(_without_configuration(_hand_stop()), id="stop_without_a_configuration"),
+    ],
+)
+
+
+@SOMEONE_ELSES_ROWS_IT_CANNOT_READ
+@pytest.mark.usefixtures("live_capable_release")
+def test_the_raise_refuses_someone_elses_resting_row_on_the_arms_product_it_cannot_read(row):
+    """The raise reads every resting row on the product before it edits, and one it cannot read refuses it."""
     account = _CoinbaseAccount()
-    _arm_live(live_home, account)
-    account.swap("open_orders", _orders_page([_arm_stop(), _sized_by_quote(product_id=C_PAIR), _hand_stop()]))
+    account.stop_pages = [_orders_page([_arm_stop(), row])]
 
-    result = _close(live_home, account, account.adapter())
+    with pytest.raises(RuntimeError, match="coinbase listed a resting order it cannot read"):
+        account.adapter().raise_linked_stop(C_PAIR, Decimal(9), order_coids={C_ENTRY})
 
-    assert (result.code, result.ok, result.effect) == ("stop_cancel_failed", False, "refused")
-    reads = account.requests()
-    assert reads[: len(C_READS)] == C_READS, "the snapshot reads first"
-    assert reads[-1].startswith(f"GET {C_LIST_ORDERS}?product_ids="), "the arm's stop read refuses last"
-    assert [request for request in reads if not request.startswith("GET ")] == [], "nothing cancelled or sold"
-    assert _owned(live_home, account) == QTY
-    assert _lock_is_free(live_home, "coinbase")
+    assert [request.split("?")[0] for request in account.requests()] == [f"GET {C_LIST_ORDERS}"], (
+        "one read, nothing sent"
+    )
+
+
+@SOMEONE_ELSES_ROWS_IT_CANNOT_READ
+@pytest.mark.usefixtures("live_capable_release")
+def test_the_cancel_reads_past_someone_elses_resting_row_on_the_arms_product_it_cannot_read(row):
+    """Its ``client_order_id`` says whose it is: the cancel's read finds the arm's stop and cancels it alone."""
+    book = _book("OPEN")
+    book.rows.append(row)
+    adapter = book.adapter()
+
+    assert [order.coid for order in adapter.own_stops(C_PAIR, {C_ENTRY})] == [f"{C_ENTRY}_stop"]
+    assert adapter.cancel_stops(C_PAIR, own={C_ENTRY}) == {f"order-{C_ENTRY}_stop": (C_ENTRY, Decimal(0))}
+    assert book.sent() == [("cancel", [f"order-{C_ENTRY}_stop"])]
 
 
 # ---- Kraken: the arm's stop read refuses a partial reply the snapshot did not see --------
@@ -1780,7 +2864,7 @@ def test_kraken_resend_refuses_incomplete_lookup_without_a_readable_match(home, 
         result[bucket] = {K_SENT: row}
     account.replies[bucket.title() + "Orders"] = {"error": [], "result": result}
 
-    with pytest.raises(RuntimeError, match="incomplete Kraken resend lookup"):
+    with pytest.raises(RuntimeError, match=re.escape(K_ORDER_ROW)):
         K_SENDS[send](account.adapter(home), coid)
 
     assert account.requests() == ["OpenOrders", "ClosedOrders"]
@@ -1801,8 +2885,8 @@ def test_kraken_resend_sends_once_when_both_order_lists_are_complete_and_empty(h
     assert account.requests() == ["OpenOrders", "ClosedOrders", "AddOrder"]
 
 
-@pytest.mark.parametrize("status", ["PENDING", "QUEUED", "EXPIRED", "FAILED"])
-def test_coinbase_snapshot_skips_known_non_open_status_before_size_validation(status):
+@pytest.mark.parametrize("status", ["FILLED", "CANCELLED", "EXPIRED", "FAILED"])
+def test_coinbase_snapshot_skips_a_final_status_before_size_validation(status):
     account = _CoinbaseAccount()
     account.swap(
         "open_orders", _orders_page([_arm_stop(), {**_hand_stop(), "status": status, "order_configuration": {}}])
@@ -1810,29 +2894,58 @@ def test_coinbase_snapshot_skips_known_non_open_status_before_size_validation(st
     assert account.adapter().snapshot().open_orders == _healthy("coinbase").open_orders[:1]
 
 
-def test_coinbase_quote_buy_without_base_size_does_not_use_filled_quantity_as_order_size():
+def test_coinbase_snapshot_counts_a_quote_buy_without_base_size_as_unread_rather_than_size_it_by_its_fill():
     account = _CoinbaseAccount()
     account.swap("open_orders", _orders_page([_arm_stop(), _without_base(_sized_by_quote())]))
-    assert account.adapter().snapshot().open_orders == _healthy("coinbase").open_orders[:1]
+
+    truth = account.adapter().snapshot()
+
+    assert (truth.open_orders, truth.unread_orders) == (_healthy("coinbase").open_orders[:1], 1)
+    assert account.requests() == [*C_READS, C_LOOKUP]
+
+
+UNUSABLE_SIZES = pytest.mark.parametrize("size", [None, "NaN", "Infinity", "0", "-1"])
+
+
+def _arms_stop_of_size(size: str | None) -> dict:
+    """The arm's stop giving ``size`` as its ``base_size``; without one (None), it shows 0.1 executed."""
+    row = _arm_stop()
+    if size is None:
+        return _without_base(row)
+    row["order_configuration"]["stop_limit_stop_limit_gtc"]["base_size"] = size
+    return row
 
 
 @pytest.mark.parametrize("read", sorted(OWN_STOP_READS))
 @pytest.mark.usefixtures("live_capable_release")
-@pytest.mark.parametrize("size", [None, "NaN", "Infinity", "0", "-1"])
-def test_coinbase_unusable_resting_order_size_blocks_writes_even_with_filled_size(read, size):
+@UNUSABLE_SIZES
+def test_coinbase_unusable_size_of_the_arms_resting_stop_blocks_every_write_even_with_filled_size(read, size):
     account = _CoinbaseAccount()
-    row = _sized_by_quote(product_id=C_PAIR, base_size=size)
-    account.swap("open_orders", _orders_page([_arm_stop(), _without_base(row) if size is None else row]))
+    account.swap("open_orders", _orders_page([_arms_stop_of_size(size), _hand_stop()]))
     with pytest.raises(RuntimeError, match="coinbase listed a resting order it cannot read"):
         OWN_STOP_READS[read](account.adapter())
     assert [request.split("?")[0] for request in account.requests()] == [f"GET {C_LIST_ORDERS}"]
 
 
-@pytest.mark.parametrize("status", ["CANCEL_QUEUED", "EDIT_QUEUED"])
+@pytest.mark.usefixtures("live_capable_release")
+@UNUSABLE_SIZES
+def test_coinbase_unusable_size_of_someone_elses_resting_order_blocks_the_raise_even_with_filled_size(size):
+    """The raise refuses it; the read of the arm's stops an exit or Close cancels through reads past it."""
+    row = _sized_by_quote(product_id=C_PAIR, base_size=size)
+    account = _CoinbaseAccount()
+    account.swap("open_orders", _orders_page([_arm_stop(), _without_base(row) if size is None else row]))
+    with pytest.raises(RuntimeError, match="coinbase listed a resting order it cannot read"):
+        OWN_STOP_READS["raise_linked_stop"](account.adapter())
+    assert [request.split("?")[0] for request in account.requests()] == [f"GET {C_LIST_ORDERS}"]
+
+    assert [order.coid for order in OWN_STOP_READS["own_stops"](account.adapter())] == [f"{C_ENTRY}_stop"]
+
+
+@pytest.mark.parametrize("status", C_QUEUED_STATUSES)
 @pytest.mark.parametrize("filled", ["0", "2"])
 def test_coinbase_snapshot_preserves_queued_stop_and_only_credits_its_remainder(status, filled):
     account = _CoinbaseAccount()
-    account.swap("open_orders", _orders_page([{**_arm_stop(), "status": status, "filled_size": filled}]))
+    account.swap("open_orders", _FilteredPage(_orders_page([{**_arm_stop(), "status": status, "filled_size": filled}])))
     venue = account.adapter()
     truth = venue.snapshot()
     (stop,) = truth.open_orders
@@ -1858,37 +2971,244 @@ def _unclassified_sell_account(hold):
 
 
 @pytest.mark.parametrize(
-    "hold", ["missing", "malformed", "wrong_currency", "duplicate", None, "bad", "NaN", "Infinity", "-1", "5"]
+    "hold",
+    ["0", "0.00", "missing", "malformed", "wrong_currency", "duplicate", None, "bad", "NaN", "Infinity", "-1", "5"],
 )
-@pytest.mark.parametrize("action", ["snapshot", "tick", "close"])
-def test_coinbase_unclassified_sell_requires_one_explicit_zero_hold_before_writes(live_home, hold, action):
-    account = _unclassified_sell_account(hold)
-    _arm_live(live_home, account)
-    adapter = account.adapter(live_home)
-    files, records = _files(live_home), _records(live_home)
-    if action == "close":
-        result = _close(live_home, account, adapter)
-        assert (result.code, result.ok, result.effect) == ("venue_unavailable", False, "refused")
-    else:
-        with pytest.raises(RuntimeError, match=re.escape(C_ORDER_ROW)):
-            if action == "snapshot":
-                adapter.snapshot()
-            else:
-                run.tick(
-                    venue="coinbase",
-                    venue_obj=adapter,
-                    reader=lambda _venue, _pair: _bars(HOLD),
-                    home=live_home,
-                    clock=lambda: NOW + 60,
-                )
-    assert account.requests() == account.snapshot_reads(3)
-    assert (_records(live_home), _files(live_home), _ledger(live_home)) == (records, files, [])
-    assert _owned(live_home, account) == QTY
-    assert _lock_is_free(live_home, "coinbase")
+def test_coinbase_unclassified_sell_is_counted_as_unread_whatever_the_base_hold(hold):
+    """An OPEN sell listed without an ``order_configuration`` has no size: it is counted as unread.
+
+    Not even an explicit zero ``hold`` of the base account makes it a sell of
+    nothing. What an exit and Close then do beside such a sell is pinned with
+    the book (``UNREADABLE["no_configuration"]``).
+    """
+    truth = _unclassified_sell_account(hold).adapter().snapshot()
+
+    assert ([order.coid for order in truth.open_orders], truth.unread_orders) == ([f"{C_ENTRY}_stop"], 1)
 
 
-def test_coinbase_explicit_zero_hold_preserves_unclassified_sell_identity_without_credit():
-    truth = _unclassified_sell_account("0.00").adapter().snapshot()
-    arm, external = truth.open_orders
-    assert arm.coid == C_ENTRY + "_stop"
-    assert (external.coid, external.qty) == ("my-own-stop", Decimal(0))
+# ---- Kraken: the resend guard never reads a partial reply as no order --------------------
+
+# Before ``place_entry_with_stop`` or ``place_exit`` sends Add Order, the resend guard reads Get
+# Open Orders, then Get Closed Orders, by the coid's ``userref``. It counts as the coid's order a
+# row whose ``cl_ord_id`` is the coid, else the first on the coid's ``userref``; one it finds is
+# returned, and nothing is sent. A reply without its ``open`` or ``closed`` object, and a row it
+# cannot read (not an object, or no ``vol``), whatever else the row shows, are evidence it cannot
+# read. When neither list shows a readable order of the coid and either holds such evidence, the
+# send refuses: nothing is sent, and the intent the Outbox committed before the send stays an
+# obligation that is never sent again. A readable order of the coid, listed after such evidence,
+# is returned as before, and replies read in full that list none send it once.
+K_OTHER = "OOTHER-AAAAA-BBBBBB"  # an order on the coid's userref that is not the coid's own
+K_INTENTS = {
+    "entry": {"kind": "entry", "qty": "1", "stop": "6", "pair": K_PAIR},
+    "exit": {"kind": "exit", "qty": "1", "pair": K_PAIR},
+}
+K_NO_LIST = {"error": [], "result": {}}
+
+
+def _guard_coid(send: str) -> str:
+    return _coid("kraken", K_PAIR, send, 5 * H)
+
+
+def _listed_order(send: str, status: str, **fields: object) -> dict:
+    """An order for 1 unit on the side ``send`` takes, as Get Open Orders or Get Closed Orders lists it.
+
+    A closed one executed in full, an open one nothing yet. ``fields`` go to ``order_info``.
+    """
+    return order_info(
+        vol="1.00000000",
+        vol_exec="1.00000000" if status == "closed" else "0.00000000",
+        status=status,
+        pair=K_PAIR,
+        side="buy" if send == "entry" else "sell",
+        **fields,
+    )
+
+
+def _coids_order(send: str, status: str) -> dict:
+    """The order an earlier run sent under ``send``'s coid: it carries the coid's ``cl_ord_id`` and ``userref``."""
+    coid = _guard_coid(send)
+    return _listed_order(send, status, cl_ord_id=coid, userref=coid_userref(coid))
+
+
+def _on_the_userref(send: str, status: str, **fields: object) -> dict:
+    """An order on ``send``'s coid's ``userref``, without its ``vol``; ``fields`` go to ``order_info``."""
+    return _without(_listed_order(send, status, userref=coid_userref(_guard_coid(send)), **fields), "vol")
+
+
+def _orders(bucket: str, rows: dict) -> dict:
+    """Get Open Orders (``open``) or Get Closed Orders (``closed``) listing ``rows``."""
+    result = {"open": rows} if bucket == "open" else {"closed": rows, "count": len(rows)}
+    return {"error": [], "result": result}
+
+
+def _guard_account(open_reply: object, closed_reply: object) -> _KrakenAccount:
+    """A Kraken account whose Get Open Orders and Get Closed Orders answer ``open_reply`` and ``closed_reply``.
+
+    The guard asks both by the coid's ``userref``, and Kraken lists only the orders on it; this
+    account answers the same whatever it is asked.
+    """
+    account = _KrakenAccount()
+    account.replies.update(OpenOrders=open_reply, ClosedOrders=closed_reply)
+    return account
+
+
+def _dispatch(home: Path, account: _KrakenAccount, send: str) -> tuple[str, object]:
+    """Send ``send``'s intent under its coid as the tick does: through the Outbox, which commits it first.
+
+    A live exit is marked for reconcile before its send, as the tick marks it; a live entry is not.
+    """
+    return run._dispatch_place(
+        home=home,
+        mode="live",
+        venue="kraken",
+        coid=_guard_coid(send),
+        body=json.dumps(K_INTENTS[send], separators=(",", ":"), sort_keys=True),
+        venue_obj=account.adapter(home),
+        track=send == "exit",
+    )
+
+
+def _replies_the_guard_cannot_read(send: str) -> dict[str, tuple[object, object]]:
+    """Replies to ``send``'s guard, by shape, from which it cannot tell that the coid was never sent.
+
+    Kraken lists the reply by the coid's ``userref``, so a row the guard cannot read may be the
+    coid's own order, or the conditional close its entry created, which carries the entry's
+    ``userref`` and no ``cl_ord_id``, whatever else the row shows: no ``userref``, another coid's
+    ``cl_ord_id`` and ``userref``, a ``userref`` that does not read as a number, or nothing at all.
+    """
+    other = "another-coid"
+    no_open, no_closed = _orders("open", {}), _orders("closed", {})
+    open_unread = _without(_coids_order(send, "open"), "vol")
+    closed_unread = _without(_coids_order(send, "closed"), "vol")
+    no_number = {**_without(_listed_order(send, "open"), "vol"), "userref": "not-a-number"}
+    others_order = _listed_order(send, "closed", cl_ord_id=other, userref=coid_userref(other))
+    return {
+        "no_open_list": (K_NO_LIST, no_closed),
+        "open_list_not_an_object": ({"error": [], "result": {"open": [K_SENT]}}, no_closed),
+        "no_closed_list": (no_open, {"error": [], "result": {"count": 0}}),
+        "open_row_of_the_coid_without_vol": (_orders("open", {K_SENT: open_unread}), no_closed),
+        "closed_row_of_the_coid_without_vol": (no_open, _orders("closed", {K_SENT: closed_unread})),
+        "open_row_on_the_userref_without_cl_ord_id_or_vol": (
+            _orders("open", {K_OTHER: _on_the_userref(send, "open")}),
+            no_closed,
+        ),
+        "closed_row_of_another_coid_on_the_userref_without_vol": (
+            no_open,
+            _orders("closed", {K_OTHER: _on_the_userref(send, "closed", cl_ord_id="another-coid")}),
+        ),
+        "open_row_without_vol_whose_userref_is_not_a_number": (_orders("open", {K_OTHER: no_number}), no_closed),
+        "open_row_not_an_object": (_orders("open", {K_SENT: "open"}), no_closed),
+        "open_row_with_nothing_in_it": (_orders("open", {K_SENT: {}}), no_closed),
+        "the_persons_order_without_vol_on_no_userref": (
+            _orders("open", {K_PERSON: _without(_listed_order(send, "open"), "vol")}),
+            no_closed,
+        ),
+        "an_order_without_vol_of_another_coid_and_userref": (
+            no_open,
+            _orders("closed", {K_OTHER: _without(others_order, "vol")}),
+        ),
+    }
+
+
+K_GUARD_CANNOT_READ = {send: _replies_the_guard_cannot_read(send) for send in K_SENDS}
+
+
+@pytest.mark.parametrize("shape", sorted(K_GUARD_CANNOT_READ["entry"]))
+@pytest.mark.parametrize("send", sorted(K_SENDS))
+@pytest.mark.usefixtures("live_capable_release")
+def test_a_kraken_send_refuses_and_sends_nothing_when_its_resend_guard_reads_a_partial_reply(home, send, shape):
+    """Read as no order, such a reply would send the coid a second time.
+
+    The guard reads both lists first, since a readable order of the coid in either is still
+    returned. Then the send refuses. The intent the Outbox committed before it stays an
+    obligation, which holds new entries on the venue until it is reconciled, and a second
+    dispatch of the coid neither reads nor sends anything.
+    """
+    account = _guard_account(*K_GUARD_CANNOT_READ[send][shape])
+
+    with pytest.raises(RuntimeError, match=re.escape(K_ORDER_ROW)):
+        _dispatch(home, account, send)
+
+    assert account.requests() == ["OpenOrders", "ClosedOrders"], "both lists read, and nothing sent"
+    obligations = read_obligations(home)
+    assert [o.coid for o in obligations.unresolved] == [_guard_coid(send)], "the intent stays an obligation"
+    assert obligations.blocks_entries(venue="kraken", mode="live")
+    assert _dispatch(home, account, send) == ("needs_reconcile", None)
+    assert account.requests() == ["OpenOrders", "ClosedOrders"], "the coid is never sent again"
+
+
+def _replies_without_the_coids_order(send: str) -> dict[str, tuple[object, object]]:
+    """Replies to ``send``'s guard, read in full, that list no order of the coid, by shape.
+
+    A row the guard can read that shows another order, a ``cl_ord_id`` other than the coid and a
+    ``userref`` other than the coid's, or none, is passed over, as before.
+    """
+    other = "another-coid"
+    no_open, no_closed = _orders("open", {}), _orders("closed", {})
+    others_order = _listed_order(send, "closed", cl_ord_id=other, userref=coid_userref(other))
+    return {
+        "both_lists_empty": (no_open, no_closed),
+        # The arm's stop and the person's, on no userref, and another coid's order on that coid's userref.
+        "orders_it_can_read_of_others": (
+            _kraken_replies(trades=False)["OpenOrders"],
+            _orders("closed", {K_OTHER: others_order}),
+        ),
+    }
+
+
+K_GUARD_READS_NONE = {send: _replies_without_the_coids_order(send) for send in K_SENDS}
+
+
+@pytest.mark.parametrize("shape", sorted(K_GUARD_READS_NONE["entry"]))
+@pytest.mark.parametrize("send", sorted(K_SENDS))
+@pytest.mark.usefixtures("live_capable_release")
+def test_a_kraken_send_goes_out_once_when_its_resend_guard_reads_no_order_of_the_coid(home, send, shape):
+    """Read in full, both lists show the coid was never sent: Add Order goes out once under the coid, as before."""
+    account = _guard_account(*K_GUARD_READS_NONE[send][shape])
+
+    state, _ref = _dispatch(home, account, send)
+
+    assert state == "sent"
+    assert account.requests() == ["OpenOrders", "ClosedOrders", "AddOrder"]
+    [add] = [call.form for call in account.calls if call.url.endswith("/AddOrder")]
+    coid = _guard_coid(send)
+    assert (add["cl_ord_id"], add["userref"]) == (coid, str(coid_userref(coid)))
+
+
+def _replies_with_the_coids_order_after_a_partial_part(send: str) -> dict[str, tuple[object, object, list[str]]]:
+    """Replies to ``send``'s guard that list a readable order of the coid after evidence it cannot read.
+
+    Each comes with the lists the guard reads: it stops at the list that shows the order.
+    """
+    closed = _orders("closed", {K_SENT: _coids_order(send, "closed")})
+    both = ["OpenOrders", "ClosedOrders"]
+    return {
+        "no_open_list_then_the_order_closed": (K_NO_LIST, closed, both),
+        "an_order_it_cannot_read_on_the_userref_then_the_order_closed": (
+            _orders("open", {K_OTHER: _on_the_userref(send, "open")}),
+            closed,
+            both,
+        ),
+        "an_order_it_cannot_read_then_the_order_in_the_same_list": (
+            _orders("open", {K_OTHER: _on_the_userref(send, "open"), K_SENT: _coids_order(send, "open")}),
+            _orders("closed", {}),
+            ["OpenOrders"],
+        ),
+    }
+
+
+K_GUARD_FINDS = {send: _replies_with_the_coids_order_after_a_partial_part(send) for send in K_SENDS}
+
+
+@pytest.mark.parametrize("shape", sorted(K_GUARD_FINDS["entry"]))
+@pytest.mark.parametrize("send", sorted(K_SENDS))
+@pytest.mark.usefixtures("live_capable_release")
+def test_a_kraken_send_returns_the_coids_order_its_resend_guard_reads_after_a_partial_part(home, send, shape):
+    """A readable order of the coid proves the coid was sent: it is returned, as before, and nothing is sent."""
+    open_reply, closed_reply, reads = K_GUARD_FINDS[send][shape]
+    account = _guard_account(open_reply, closed_reply)
+
+    ref = K_SENDS[send](account.adapter(home), _guard_coid(send))
+
+    assert (ref.id, ref.coid, ref.qty) == (K_SENT, _guard_coid(send), Decimal("1.00000000"))
+    assert account.requests() == reads, "nothing sent"

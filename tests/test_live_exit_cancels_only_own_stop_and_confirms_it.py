@@ -571,11 +571,7 @@ class _CoinbaseBook(FakeCoinbaseTransport):
             self.calls.append(CoinbaseCall(method="GET", url=url, headers=dict(headers)))
             return {
                 "accounts": [
-                    {
-                        "currency": asset,
-                        "available_balance": {"value": str(self._available(asset)), "currency": asset},
-                        **({} if self.holds else {"hold": {"value": "0", "currency": asset}}),
-                    }
+                    {"currency": asset, "available_balance": {"value": str(self._available(asset)), "currency": asset}}
                     for asset in self.balances
                 ]
             }
