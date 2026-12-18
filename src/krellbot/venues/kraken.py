@@ -1517,8 +1517,14 @@ def _match_userref(
             # Keep scanning for a readable exact or identifier-less legacy match.
             incomplete |= not own_only
             continue
-        if own_only and raw.get("refid"):
-            continue
+        if raw.get("refid"):
+            if own_only:
+                continue
+            # An explicitly unfilled resting child can suppress a resend at zero
+            # credit. Its execution cannot establish the parent's fill.
+            if bucket != "open" or _executed_qty(raw) != 0:
+                incomplete = True
+                continue
         by_userref = (str(order_id), raw)
     return by_userref, incomplete
 

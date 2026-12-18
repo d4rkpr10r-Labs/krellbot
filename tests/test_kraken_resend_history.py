@@ -180,3 +180,29 @@ def test_identifierless_legacy_closed_order_keeps_its_own_fill(order):
     result = send()
     assert (result.id, result.filled_qty) == ("LEGACY", 1)
     assert book.requests() == ["OpenOrders", "ClosedOrders"]
+
+
+@pytest.mark.parametrize("bucket", ["open", "closed"])
+@pytest.mark.parametrize("executed", ["1", None])
+def test_linked_child_never_supplies_the_parent_fill(order, bucket, executed):
+    book, send = order
+    child = dict(book.match, status=bucket, refid="PARENT", vol_exec=executed)
+    del child["cl_ord_id"]
+    rows = {"CHILD": child}
+    if bucket == "open":
+        book.opened = rows
+    book.pages[0] = {"closed": rows if bucket == "closed" else {}}
+    with pytest.raises(RuntimeError, match="kraken listed an open order it cannot read"):
+        send()
+    assert book.requests() == ["OpenOrders", "ClosedOrders"]
+
+
+def test_exact_parent_after_linked_child_supplies_only_parent_execution(order):
+    book, send = order
+    child = dict(book.match, status="open", refid="PARENT", vol_exec="0.5")
+    del child["cl_ord_id"]
+    book.opened = {"CHILD": child}
+    book.pages[0] = {"closed": {"PARENT": dict(book.match, status="closed", vol_exec="1")}}
+    result = send()
+    assert (result.id, result.filled_qty) == ("PARENT", 1)
+    assert book.requests() == ["OpenOrders", "ClosedOrders"]
