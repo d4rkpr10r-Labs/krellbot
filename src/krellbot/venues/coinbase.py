@@ -403,7 +403,7 @@ class CoinbaseVenue:
         balances = _parse_coinbase_balances(accounts)
         return Truth(
             balances=balances,
-            open_orders=_parse_coinbase_orders(orders, balances),
+            open_orders=_parse_coinbase_orders(orders, accounts["accounts"]),
             recent_fills=self._link_fills(_parse_coinbase_fills(fills)),
         )
 
@@ -1162,11 +1162,39 @@ def _reject_size(qty: Decimal, rules: PairRules, price: Decimal | None) -> None:
         raise ValueError("notional below costmin")
 
 
-def _parse_coinbase_orders(rows: list[dict], balances: list[Balance]) -> list[OpenOrder]:
-    """Each ``OPEN`` row of a complete List Orders read as an ``OpenOrder``.
+def _explicit_zero_hold(accounts: list[dict], pair: str) -> bool:
+    """A fallback to zero in Balance is not evidence of an empty hold."""
+    base = _product_base(pair)
+    if not base:
+        return False
+    holds = [account.get("hold") for account in accounts if account.get("currency") == base]
+    if len(holds) != 1:
+        return False
+    hold = holds[0]
+    if not isinstance(hold, dict) or hold.get("currency") != base:
+        return False
+    amount = _optional_decimal(hold.get("value"))
+    return amount is not None and amount.is_finite() and amount == 0
 
-    Only a known status proves that an order can be left out as non-open.
-    The snapshot can also omit a quote-sized plain buy. Its consumers count
+
+def _readable_queued_order(raw: dict, order: OpenOrder) -> bool:
+    """A queued edit or cancellation does not release a stop or its remaining hold."""
+    if not all(isinstance(raw.get(k), str) and raw[k].strip() for k in ("order_id", "client_order_id", "product_id")):
+        return False
+    if not _product_base(order.pair) or order.side not in {"buy", "sell"}:
+        return False
+    if order.filled_qty is None or order.filled_qty > order.qty:
+        return False
+    if _stop_configured(raw):
+        price = order.stop_price
+        return price is not None and price.is_finite() and price > 0
+    return True
+
+
+def _parse_coinbase_orders(rows: list[dict], accounts: list[dict]) -> list[OpenOrder]:
+    """Keep OPEN rows and orders still resting while a cancel or edit is queued.
+
+    The snapshot can omit a quote-sized plain buy. Its consumers count
     sells and protective orders, never plain buys. The separate own-stop
     read requires a positive base size even for those buys.
     """
@@ -1174,21 +1202,21 @@ def _parse_coinbase_orders(rows: list[dict], balances: list[Balance]) -> list[Op
     for raw in rows:
         value = raw.get("status")
         status = value.upper() if isinstance(value, str) else ""
-        if status != "OPEN":
+        queued = status in {"CANCEL_QUEUED", "EDIT_QUEUED"}
+        if status != "OPEN" and not queued:
             if status in _RESTING_ORDER_STATUSES or status in _FINAL_ORDER_STATUSES:
                 continue
             raise RuntimeError("coinbase listed an open order it cannot read")
         order = _open_from_coinbase(raw, resting=True)
-        if order is not None:
-            if "order_configuration" not in raw:
-                # An unclassified sell cannot share a hold with the arm:
-                # its unknown remainder makes attribution unsafe.
-                base = _product_base(order.pair)
-                if [b.locked for b in balances if b.asset == base] != [Decimal(0)]:
-                    raise RuntimeError("coinbase listed an open order it cannot read")
-            out.append(order)
-        elif not _plain_buy(raw):
+        if order is None:
+            if not queued and _plain_buy(raw):
+                continue
             raise RuntimeError("coinbase listed an open order it cannot read")
+        if queued and not _readable_queued_order(raw, order):
+            raise RuntimeError("coinbase listed an open order it cannot read")
+        if "order_configuration" not in raw and not _explicit_zero_hold(accounts, order.pair):
+            raise RuntimeError("coinbase listed an open order it cannot read")
+        out.append(order)
     return out
 
 

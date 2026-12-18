@@ -18,12 +18,12 @@ as missing, nor base the account holds as none.
   a ``cursor`` or with a ``cursor`` an earlier page gave, and a list that
   still goes on after five pages. Every List Orders read that pages sends
   the ``cursor`` back percent-encoded, as one query value. The snapshot
-  refuses unknown statuses. It reads only OPEN rows, omitting an unsized
-  plain market or limit buy with a valid quote size. An unclassified sell
-  cannot share a base hold with the arm. On the arm's own product the read
-  of the arm's stops still
-  refuses such a buy, so a close, an exit's cancel or a raise sends nothing
-  while it rests. A fill whose ``trade_time`` is in RFC 3339 is still read.
+  refuses unknown statuses. It retains OPEN, CANCEL_QUEUED and EDIT_QUEUED
+  orders. An unclassified sell requires an explicit zero base hold. The
+  snapshot can omit an unsized plain market or limit buy with a valid quote
+  size. On the arm's own product the read of the arm's stops still refuses
+  such a buy, so a close, an exit's cancel or a raise sends nothing while it
+  rests. A fill whose ``trade_time`` is in RFC 3339 is still read.
 
 A tick whose first read is refused stops before anything is sent, journaled
 or saved, and releases its lock; a close answers ``venue_unavailable`` before
@@ -698,6 +698,27 @@ def _coinbase_shapes() -> list:
             {"orders": stops, "has_next": True},
             C_NO_CURSOR,
             **page,
+        ),
+        *(
+            _shape(
+                "coinbase",
+                "open_orders",
+                f"{status}_{name}",
+                _orders_page([_arm_stop(), {**row, "status": status}]),
+                C_ORDER_ROW,
+            )
+            for status in ("CANCEL_QUEUED", "EDIT_QUEUED")
+            for name, row in [
+                ("empty_configuration", {**_hand_stop(), "order_configuration": {}}),
+                ("missing_configuration", _without(_arm_stop(), "order_configuration")),
+                ("bad_size", _arm_stop("lots")),
+                ("missing_client", _without(_arm_stop(), "client_order_id")),
+                ("bad_fill", {**_arm_stop(), "filled_size": "NaN"}),
+                ("overfilled", {**_arm_stop(), "filled_size": "6"}),
+                ("invalid_product", {**_arm_stop(), "product_id": "BTC"}),
+                ("missing_side", _without(_arm_stop(), "side")),
+                ("bad_trigger", _coinbase_stop(C_ENTRY + "_stop", "5", "NaN")),
+            ]
         ),
         _shape("coinbase", "open_orders", "unreadable_row", _orders_page([_arm_stop("lots"), stops[1]]), C_ORDER_ROW),
         _shape("coinbase", "open_orders", "non_finite", _orders_page([_arm_stop("Infinity"), stops[1]]), C_ORDER_ROW),
@@ -1780,7 +1801,7 @@ def test_kraken_resend_sends_once_when_both_order_lists_are_complete_and_empty(h
     assert account.requests() == ["OpenOrders", "ClosedOrders", "AddOrder"]
 
 
-@pytest.mark.parametrize("status", ["PENDING", "QUEUED", "CANCEL_QUEUED", "EDIT_QUEUED", "EXPIRED", "FAILED"])
+@pytest.mark.parametrize("status", ["PENDING", "QUEUED", "EXPIRED", "FAILED"])
 def test_coinbase_snapshot_skips_known_non_open_status_before_size_validation(status):
     account = _CoinbaseAccount()
     account.swap(
@@ -1805,3 +1826,69 @@ def test_coinbase_unusable_resting_order_size_blocks_writes_even_with_filled_siz
     with pytest.raises(RuntimeError, match="coinbase listed a resting order it cannot read"):
         OWN_STOP_READS[read](account.adapter())
     assert [request.split("?")[0] for request in account.requests()] == [f"GET {C_LIST_ORDERS}"]
+
+
+@pytest.mark.parametrize("status", ["CANCEL_QUEUED", "EDIT_QUEUED"])
+@pytest.mark.parametrize("filled", ["0", "2"])
+def test_coinbase_snapshot_preserves_queued_stop_and_only_credits_its_remainder(status, filled):
+    account = _CoinbaseAccount()
+    account.swap("open_orders", _orders_page([{**_arm_stop(), "status": status, "filled_size": filled}]))
+    venue = account.adapter()
+    truth = venue.snapshot()
+    (stop,) = truth.open_orders
+    assert stop.coid == C_ENTRY + "_stop"
+    assert stop.stop_price == Decimal(6)
+    assert venue.held_by_own_stops(truth, C_PAIR, base=C_BASE, own={C_ENTRY}) == QTY - Decimal(filled)
+
+
+def _unclassified_sell_account(hold):
+    account = _CoinbaseAccount()
+    account.swap("open_orders", _orders_page([_arm_stop(), _without(_hand_stop(), "order_configuration")]))
+    base = _coinbase_account(C_BASE, "100", "0")
+    if hold == "missing":
+        del base["hold"]
+    elif hold == "malformed":
+        base["hold"] = "0"
+    elif hold == "wrong_currency":
+        base["hold"]["currency"] = "USD"
+    elif hold != "duplicate":
+        base["hold"]["value"] = hold
+    account.swap("balances", _accounts(base, base) if hold == "duplicate" else _accounts(base))
+    return account
+
+
+@pytest.mark.parametrize(
+    "hold", ["missing", "malformed", "wrong_currency", "duplicate", None, "bad", "NaN", "Infinity", "-1", "5"]
+)
+@pytest.mark.parametrize("action", ["snapshot", "tick", "close"])
+def test_coinbase_unclassified_sell_requires_one_explicit_zero_hold_before_writes(live_home, hold, action):
+    account = _unclassified_sell_account(hold)
+    _arm_live(live_home, account)
+    adapter = account.adapter(live_home)
+    files, records = _files(live_home), _records(live_home)
+    if action == "close":
+        result = _close(live_home, account, adapter)
+        assert (result.code, result.ok, result.effect) == ("venue_unavailable", False, "refused")
+    else:
+        with pytest.raises(RuntimeError, match=re.escape(C_ORDER_ROW)):
+            if action == "snapshot":
+                adapter.snapshot()
+            else:
+                run.tick(
+                    venue="coinbase",
+                    venue_obj=adapter,
+                    reader=lambda _venue, _pair: _bars(HOLD),
+                    home=live_home,
+                    clock=lambda: NOW + 60,
+                )
+    assert account.requests() == account.snapshot_reads(3)
+    assert (_records(live_home), _files(live_home), _ledger(live_home)) == (records, files, [])
+    assert _owned(live_home, account) == QTY
+    assert _lock_is_free(live_home, "coinbase")
+
+
+def test_coinbase_explicit_zero_hold_preserves_unclassified_sell_identity_without_credit():
+    truth = _unclassified_sell_account("0.00").adapter().snapshot()
+    arm, external = truth.open_orders
+    assert arm.coid == C_ENTRY + "_stop"
+    assert (external.coid, external.qty) == ("my-own-stop", Decimal(0))
