@@ -22,10 +22,10 @@ import json
 import time
 import urllib.parse
 from collections.abc import Callable, Collection, Iterator
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from krellbot import journal, paths, release_policy, sanitize
 from krellbot.venues.base import (
@@ -858,17 +858,31 @@ class KrakenVenue:
     def order_outcome(self, coid: str, *, pair: str) -> OrderOutcome:
         """Report what Kraken's own record of ``coid``'s order says executed.
 
-        Finds the order through the same userref lookup that stops ``place_*``
-        from resending a coid, and reads its executed volume (``vol_exec``),
-        never its requested ``vol``. Still on the book: ``open`` with nothing
-        executed, else ``partial``. Closed, cancelled or expired: ``filled``
-        at the executed volume, or ``absent`` when nothing executed. No match,
-        or an unreadable executed volume, is ``unknown``: the open and closed
-        lists are not a complete record, so a miss proves nothing and the
-        caller keeps its hold. Never sends an order.
+        Selects the order through ``_lookup``, the one selection that also
+        stops ``place_*`` from resending a coid, over the same bounded reads,
+        so a settlement credits the order a send would have returned, and
+        reads its executed volume (``vol_exec``), never its requested
+        ``vol``. Still on the book: ``open`` with nothing executed, else
+        ``partial``. Closed, cancelled or expired: ``filled`` at the executed
+        volume, or ``absent`` when nothing executed.
+
+        Everything else is ``unknown``, never a fill, and the caller keeps its
+        hold: no order listed (the lists are not a complete record, so a miss
+        proves nothing), an unreadable executed volume, a refusal of
+        ``_lookup`` (lists read only in part, or orders without a client ID
+        none of which is proven the coid's), and an order it selects without
+        a fill: an open conditional close in place of its parent, or a parent
+        listed beside a row it cannot read. Each shows the coid was sent, not
+        what executed of it. Never sends an order.
         """
         del pair  # the coid's own cl_ord_id / userref identify the order
-        return _outcome_of(self._lookup(coid, own_only=True))
+        try:
+            found = self._lookup(coid)
+        except _Unproven:
+            return UNKNOWN_OUTCOME
+        if found is None or not found.credit:
+            return UNKNOWN_OUTCOME
+        return _outcome_of((found.bucket, found.order_id, found.row))
 
     def stop_outcome(self, coid: str, *, pair: str) -> OrderOutcome:
         """``order_outcome`` for a stop ``place_stop`` rested, found by its ``cl_ord_id``.
@@ -957,69 +971,77 @@ class KrakenVenue:
         )
 
     def _existing(self, coid: str) -> OrderRef | None:
-        # Any order on the coid's userref suppresses a resend. Its executed
-        # volume, not its requested one, is what the caller may credit. A
-        # reply read only in part, with no readable order for the coid,
-        # raises in ``_lookup``: read as no order, it would send the coid again.
-        found = self._lookup(coid, own_only=False)
+        # The order ``_lookup`` selects suppresses a resend. Its executed
+        # volume, not its requested one, is what the caller may credit, and
+        # nothing when ``_lookup`` selects it without a fill. A refusal of
+        # ``_lookup`` raises: read as no order, it would send the coid again.
+        found = self._lookup(coid)
         if found is None:
             return None
-        _bucket, order_id, raw = found
-        order = _open_order(order_id, raw)
-        if order is None:
-            return None
+        order = _open_order(found.order_id, found.row)
+        if order is None:  # ``_lookup`` selects only rows ``_open_order`` reads
+            raise _Unproven(_UNREAD)
         return OrderRef(
             id=order.id,
             coid=coid,
             pair=order.pair,
             side=order.side,
             qty=order.qty,
-            filled_qty=_executed_qty(raw) or Decimal(0),
+            filled_qty=(_executed_qty(found.row) or Decimal(0)) if found.credit else Decimal(0),
             stop_price=order.stop_price,
         )
 
-    def _lookup(self, coid: str, *, own_only: bool) -> tuple[str, str, dict] | None:
-        """Find ``coid``'s order in Kraken's open, then closed, orders.
+    def _lookup(self, coid: str) -> _Listed | None:
+        """Select ``coid``'s order from Kraken's open, then closed, orders, or None when it lists none.
 
-        Returns ``(bucket, order_id, row)``. Queries by the coid's userref;
-        ``own_only`` is as in ``_match_userref``. Without it (the resend
-        guard), a list read only in part does not end the search: a readable
-        order of the coid in either list is still returned. When neither shows
-        one and either was read only in part, this raises ``RuntimeError``,
-        so nothing is sent: nothing then shows the coid was never sent.
+        The one selection behind both the resend guard (``_existing``) and
+        the settlement (``order_outcome``), over the same reads: Get Open
+        Orders and then Get Closed Orders, page by page within
+        ``_userref_books``'s bound, both by the coid's ``userref``. Each reply
+        is read by ``_match_userref``.
+
+        * The order whose ``cl_ord_id`` is the coid always wins, wherever it
+          is listed: the reads stop at it.
+        * Otherwise the orders on the userref without a client ID decide
+          (``_UserrefScan.pick``). One such order, with the conditional closes
+          it created, is the coid's; so is the parent an open conditional
+          close that executed nothing names, beside any other; and such a
+          close alone stands in for its parent, without its fill.
+        * Two or more such orders, none of them proven the coid's, refuse with
+          ``_Unproven``: the send sends nothing and the settlement is unknown,
+          so the intent stays unresolved and holds entries.
+        * Lists read only in part refuse too, unless the coid's own ID is
+          listed: a reply without its list, a contradictory or non-integer
+          ``count``, pages that overlap or run past the bound, or a row whose
+          trigger price is not a finite number. A row ``_open_order`` cannot
+          otherwise read (not an object, or no readable ``vol``) may be the
+          coid's own order or another without a client ID: beside one, the
+          order selected still stops a resend but supplies no fill, and with
+          no order on the userref without a client ID listed, this refuses.
         """
-        incomplete = False
-        fallback = None
         userref = coid_userref(coid)
-        for bucket, payload in self._userref_books(userref, own_only=own_only):
-            parent_id = fallback[2].get("refid") if fallback else None
-            found, partial = _match_userref(payload, bucket, coid, userref, own_only=own_only, parent_id=parent_id)
-            incomplete |= partial
-            if found is None:
-                continue
-            # A masked userref can collide. A later exact ID supplies the correct fill.
-            candidate = (bucket, found[0], found[1])
-            if own_only or found[1].get("cl_ord_id") == coid:
-                return candidate
-            if fallback is None or (parent_id == found[0] and not found[1].get("refid")):
-                fallback = candidate
-        # A readable userref match still blocks a second send even if another row was unreadable.
-        if incomplete and fallback is None:
-            raise RuntimeError("kraken listed an open order it cannot read")
-        return fallback
+        scan = _UserrefScan()
+        for bucket, payload in self._userref_books(userref):
+            found = _match_userref(payload, bucket, coid, userref, scan)
+            if found is not None:
+                return found
+        return scan.pick()
 
-    def _userref_books(self, userref: int, *, own_only: bool) -> Iterator[tuple[str, dict]]:
-        """Page resend history only. Yield first so a readable exact match can stop the search.
+    def _userref_books(self, userref: int) -> Iterator[tuple[str, dict]]:
+        """Yield Get Open Orders and each page of Get Closed Orders by ``userref``, for ``_lookup``.
 
-        ClosedOrders returns at most 50 rows per offset. A full page alone
-        cannot prove exhaustion. Never authorize another send from a partial
-        scan, even when a later page omits an earlier advertised count.
+        Each reply is yielded before it is checked, so the coid's own ID on it
+        ends the reads. Get Closed Orders lists at most 50 orders a page, read
+        by ``ofs`` up to five pages (offsets 0 to 200). A short page ends the
+        history when its ``count``, if given, matches every order read. A
+        reply without its list, a page of more than 50 orders or one that
+        repeats an earlier order, a ``count`` that is not an integer, is fewer
+        than the orders read or changes, a short page short of the ``count``,
+        and a fifth full page raise ``_Unproven``: a full page alone never
+        proves the history ends, and the history is not read past the bound.
         """
         query = {"userref": str(userref)}
         yield "open", self._private("OpenOrders", query)
-        if own_only:
-            yield "closed", self._private("ClosedOrders", query)
-            return
 
         page_size = 50
         max_pages = 5
@@ -1043,7 +1065,7 @@ class KrakenVenue:
                 if expected is None or len(seen) == expected:
                     return
                 break
-        raise RuntimeError("kraken listed an open order it cannot read")
+        raise _Unproven(_UNREAD)
 
     def _lookup_client_order(self, coid: str) -> tuple[str, str, dict] | None:
         """Find the order whose own ``cl_ord_id`` is ``coid`` in the open, then closed, orders.
@@ -1469,73 +1491,156 @@ def _executed_volume(raw: dict) -> Decimal | None:
     return qty
 
 
-def _match_userref(
-    payload: Any, bucket: str, coid: str, userref: int, *, own_only: bool, parent_id: str | None = None
-) -> tuple[tuple[str, dict] | None, bool]:
-    """``(order_id, row)`` of the listed order for ``coid``, or None, and whether the list was read only in part.
+# ``_lookup``'s refusals. The first is the one every reply read only in part
+# has always raised; the second refuses orders it can read, none of which is
+# proven the coid's.
+_UNREAD = "kraken listed an open order it cannot read"
+_UNTOLD = "kraken cannot tell which listed order is the coid's"
 
-    A row whose ``cl_ord_id`` is ``coid`` wins; otherwise a row must have the
-    coid's ``userref`` and no client ID. With ``own_only``, a userref row counts only when
-    nothing says it is another order: no other ``cl_ord_id`` and no ``refid``
-    (an order created by another one, such as an entry's conditional close).
 
-    Without it (the resend guard), a row ``_open_order`` cannot read is
-    skipped and the scan goes on, so a readable listed order still blocks a
-    second send. A row whose trigger price is not a finite number is never
-    skipped: ``_open_order`` raises ``RuntimeError`` on it, so nothing is
-    sent, since passed over it could be the coid's own order. The list is
-    read only in part when the reply has no ``bucket`` object or lists a row
-    ``_open_order`` cannot read (one that is not an object, or has no
-    readable volume), whatever else the row shows: Kraken lists the reply by
-    the coid's userref, so such a row may be the coid's own order, or the
-    conditional close its entry created, which carries the entry's userref
-    and no ``cl_ord_id``. When neither list shows a readable order of the
-    coid, ``_lookup`` refuses rather than send past it. With ``own_only`` no
-    list is read only in part: ``order_outcome`` reads a miss as unknown.
+class _Unproven(RuntimeError):
+    """The orders Kraken lists under a coid's ``userref`` neither prove which is the coid's nor that none is.
+
+    ``_lookup`` raises it, so a send sends nothing, and ``order_outcome``
+    reports it as unknown, so the intent stays unresolved and holds entries.
+    """
+
+
+class _Listed(NamedTuple):
+    """An order Kraken lists under a coid's ``userref``: its list (``open`` or ``closed``), txid and row.
+
+    ``credit`` is False when the order shows the coid was sent but not what
+    executed of it: an open conditional close that executed nothing, selected
+    in place of its parent, and a parent selected beside a row
+    ``_open_order`` cannot read (``_UserrefScan.pick``).
+    """
+
+    bucket: str
+    order_id: str
+    row: dict
+    credit: bool = True
+
+
+@dataclass
+class _UserrefScan:
+    """What the replies ``_match_userref`` reads list under a coid's ``userref``, besides the coid's own ID."""
+
+    missing: bool = False  # a reply came without its list
+    unread: bool = False  # a row ``_open_order`` cannot read
+    conflicting: set[str] = field(default_factory=set)  # txids of orders with another client ID
+    parents: dict[str, _Listed] = field(default_factory=dict)  # no client ID and no ``refid``, by txid
+    children: list[tuple[_Listed, str]] = field(default_factory=list)  # no client ID; the ``refid`` each names
+
+    def pick(self) -> _Listed | None:
+        """The order these replies prove the coid's, None when they list none, else ``_Unproven``.
+
+        For when no reply listed the coid's own ID. An order on the userref
+        without a client ID is a parent, unless it names the order that
+        created it (``refid``): then it is a child, such as a conditional
+        close, of the parent it names, and the two are one family. A child of
+        an order with another client ID is of no family. With one family, it
+        is the coid's; with several, the coid's is the one family an open child
+        that executed nothing names, when only one is so named. That family's
+        parent, when listed, is selected with its fill, unless a row
+        ``_open_order`` cannot read is listed too: that row may be the coid's
+        own order or of another family, so the parent is selected without a
+        fill. A child never supplies a fill: with its parent not listed, an
+        open child that executed nothing is selected in its place, without a
+        fill, but only when its family is the only one.
+
+        Anything else refuses. With the message that the coid's order cannot
+        be told: several families, none or more than one of them so named; the
+        one so named, its parent not listed; a lone family whose parent is not
+        listed and none of whose children rests unexecuted. With the message
+        that a listed order cannot be read: a reply without its list, whatever
+        the others list, and no family at all beside rows ``_open_order``
+        cannot read or orders with another client ID.
+        """
+        if self.missing:
+            raise _Unproven(_UNREAD)  # the list not shown may hold the order that decides
+        named: dict[str, list[_Listed]] = {}
+        for child, parent in self.children:
+            if parent not in self.conflicting:
+                named.setdefault(parent, []).append(child)
+        families = set(self.parents) | set(named)
+        if not families:
+            if self.unread or self.conflicting:
+                raise _Unproven(_UNREAD)
+            return None
+        guards: dict[str, _Listed] = {}  # each family named by an open close that executed nothing, and that close
+        for parent, children in named.items():
+            guard = next((child for child in children if _resting_unexecuted(child)), None)
+            if guard is not None:
+                guards[parent] = guard
+        if len(families) == 1:
+            [family] = families
+        elif len(guards) == 1:
+            [family] = guards
+        else:
+            raise _Unproven(_UNTOLD)
+        if family in self.parents:
+            # A row it cannot read may be the coid's own order, or of another
+            # family: beside one, the parent still stops a resend, but its fill
+            # is not proven the coid's.
+            return self.parents[family]._replace(credit=not self.unread)
+        if len(families) == 1 and family in guards:
+            return guards[family]._replace(credit=False)
+        raise _Unproven(_UNTOLD)
+
+
+def _resting_unexecuted(listed: _Listed) -> bool:
+    """True for an order still on the book whose executed volume reads as zero."""
+    return listed.bucket == "open" and _executed_qty(listed.row) == 0
+
+
+def _match_userref(payload: Any, bucket: str, coid: str, userref: int, scan: _UserrefScan) -> _Listed | None:
+    """The order ``payload``, the ``bucket`` list of a reply by ``userref``, lists under ``coid``'s ID, or None.
+
+    The row whose ``cl_ord_id`` is ``coid`` is returned at once, wherever it
+    comes in the reply, and ``_lookup`` reads no further. Every other row is
+    noted in ``scan`` for ``_UserrefScan.pick``, in the order listed: a row on
+    ``userref`` with another client ID as conflicting; one without a client
+    ID as a parent, or as a child when it names the order that created it
+    (``refid``), as a conditional close does. A row on another ``userref``
+    is passed over.
+
+    A row ``_open_order`` cannot read (not an object, or no readable
+    ``vol``) is noted as unread, whatever else it shows, even the coid's own
+    ID, and the reply is read on. A row whose trigger price is not a finite
+    number raises ``_Unproven`` at once: passed over, it could be the coid's
+    own order. A reply without the ``bucket`` object is noted as missing.
     """
     book = _result(payload).get(bucket)
     if not isinstance(book, dict):
-        return None, not own_only
-    incomplete = False
-    by_userref: tuple[str, dict] | None = None
-    for order_id, raw in book.items():
-        if not own_only and _open_order(str(order_id), raw) is None:
-            incomplete = True
-            continue
-        if not isinstance(raw, dict):
-            continue
-        stored = str(raw.get("cl_ord_id") or "")
-        if stored == coid:
-            return (str(order_id), raw), False
+        scan.missing = True
+        return None
+    for txid, raw in book.items():
+        order_id = str(txid)
         try:
-            stored_ref = int(raw.get("userref") or 0)
+            readable = _open_order(order_id, raw) is not None
+        except RuntimeError:
+            raise _Unproven(_UNREAD) from None
+        if not readable:
+            scan.unread = True
+            continue
+        client = str(raw.get("cl_ord_id") or "")
+        if client == coid:
+            return _Listed(bucket, order_id, raw)
+        try:
+            listed_ref = int(raw.get("userref") or 0)
         except (TypeError, ValueError):
-            stored_ref = 0
-        # A zero-credit child is only a resend guard. Keep looking for the
-        # actual parent it names, including on subsequent closed pages.
-        if by_userref is not None:
-            parent_id = by_userref[1].get("refid")
-            if not parent_id:
-                continue
-        if parent_id and (parent_id != order_id or raw.get("refid")):
+            listed_ref = 0
+        if listed_ref != userref:
             continue
-        if stored_ref != userref:
-            continue
-        if stored:
-            # A userref collision blocks resend but cannot establish this intent's fill.
-            # Keep scanning for a readable exact or identifier-less legacy match.
-            incomplete |= not own_only
-            continue
-        if raw.get("refid"):
-            if own_only:
-                continue
-            # An explicitly unfilled resting child can suppress a resend at zero
-            # credit. Its execution cannot establish the parent's fill.
-            if bucket != "open" or _executed_qty(raw) != 0:
-                incomplete = True
-                continue
-        by_userref = (str(order_id), raw)
-    return by_userref, incomplete
+        listed = _Listed(bucket, order_id, raw)
+        refid = raw.get("refid")
+        if client:
+            scan.conflicting.add(order_id)  # a userref collision: never the coid's fill
+        elif refid:
+            scan.children.append((listed, str(refid)))
+        else:
+            scan.parents.setdefault(order_id, listed)
+    return None
 
 
 def _text(raw: Any) -> str | None:
