@@ -1,6 +1,6 @@
 # Rebase impact by owner decision
 
-17 December 2026 · 260 open n+1 heads before publication. SHA-256 of ascending PR number, head and base branch separated by spaces with LF endings is `14f34feda62a1a4b7887984f9590917f0323546262c145a147bbf4bf60d0ebe7`.
+18 December 2026 · 260 open n+1 heads before publication. SHA-256 of ascending PR number, head and base branch separated by spaces with LF endings is `b36d5d9d80775503501d50adc6db154cea0e7a369bf86ae1996562738ec14908`.
 
 Use batch order below. Current impact includes transitive PR bases and Git ancestry through every parent. Historical references are retained separately for patch inspection when earlier copies may survive a rebase. #933 landed at `025b068b2c0b468c085b4a73166b8f20d25d72ac`. Its list identifies byte-identical regression files, not a request to replay the squash. Refresh before landing and verify each actual parent and patch. [Options and reproduction](README.md).
 

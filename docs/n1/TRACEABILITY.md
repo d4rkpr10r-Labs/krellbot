@@ -2,7 +2,7 @@
 
 [The binding plan](PLAN.md) defines every acceptance test. All parent items stay open until the full gate passes. Foundations supports all rows. A child PR alone never closes a parent. See [status](STATUS.md) and the [deferred ledger](DEFERRED.md).
 
-17 December 2026 · [main](https://github.com/d4rkpr10r-Labs/krellbot/commit/b43be3cd02d609eed26d6b73939f49c2f1c55b8f) · 261 PRs including one verified squash. All 107 parent gates remain in flight. The four [delivery checks](STATUS.md#pull-requests) account for 20, 23, 27 and 37 items respectively. [Checked revisions](PAPER_BOUNDARY.md) cover the paper boundary. The remaining 12 Appendix A rows are in progress.
+18 December 2026 · [main](https://github.com/d4rkpr10r-Labs/krellbot/commit/b43be3cd02d609eed26d6b73939f49c2f1c55b8f) · 261 PRs including one verified squash. All 107 parent gates remain in flight. The four [delivery checks](STATUS.md#pull-requests) account for 20, 23, 27 and 37 items respectively. [Checked revisions](PAPER_BOUNDARY.md) cover the paper boundary. The remaining 12 Appendix A rows are in progress.
 
 ## Appendix A · Delta
 
@@ -50,7 +50,7 @@
 | R-04 | Freeze UI | R-03 | In review | [Acceptance](PLAN.md#L204) · [#914](https://github.com/d4rkpr10r-Labs/krellbot/pull/914) · [R-04a #1075](https://github.com/d4rkpr10r-Labs/krellbot/pull/1075) |
 | R-05 | No orphaned positions | R-03 | In review | [Acceptance](PLAN.md#L205) · [#915](https://github.com/d4rkpr10r-Labs/krellbot/pull/915) · [R-05a #1107](https://github.com/d4rkpr10r-Labs/krellbot/pull/1107) · [R-05b #1110](https://github.com/d4rkpr10r-Labs/krellbot/pull/1110) · [R-05c #1117](https://github.com/d4rkpr10r-Labs/krellbot/pull/1117) |
 | C-01 | Capability registry | F-01 | In review | [Acceptance](PLAN.md#L206) · [#904](https://github.com/d4rkpr10r-Labs/krellbot/pull/904) |
-| C-02 | Start explains the contract | C-01 | In review | [Acceptance](PLAN.md#L207) · [#911](https://github.com/d4rkpr10r-Labs/krellbot/pull/911) · [#1163](https://github.com/d4rkpr10r-Labs/krellbot/pull/1163) (restart) |
+| C-02 | Start explains the contract | C-01 | In review | [Acceptance](PLAN.md#L207) · [#911](https://github.com/d4rkpr10r-Labs/krellbot/pull/911) · [#1163](https://github.com/d4rkpr10r-Labs/krellbot/pull/1163) (restart) · [Unresolved Start after reload](STATUS.md#paper-beta4) |
 | C-03 | Truthful labels | none | In review | [Acceptance](PLAN.md#L208) · [#898](https://github.com/d4rkpr10r-Labs/krellbot/pull/898) |
 | C-04 | PM freshness display | C-01 | In review | [Acceptance](PLAN.md#L209) · [#913](https://github.com/d4rkpr10r-Labs/krellbot/pull/913) · [C-04a #1080](https://github.com/d4rkpr10r-Labs/krellbot/pull/1080) |
 | E-05 | Kalshi fee revalidation | none | In review | [Acceptance](PLAN.md#L210) · [#901](https://github.com/d4rkpr10r-Labs/krellbot/pull/901) |
