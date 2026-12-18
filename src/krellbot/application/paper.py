@@ -4061,14 +4061,15 @@ def _apply_finds_a_buy_its_history_misses(
     Every buy the run made is in the paper wallet, made after the run started
     (``_run_started_at``), and this build commits each one to the Outbox
     with the strategy and the bar it was decided on before the send. A buy
-    on the pair made since then that the Outbox does not attribute so
-    (``paper_history.unexplained_buys``: its row was lost or damaged, or a
-    build before v0.9.9 wrote it) and whose order id the run's journal does
-    not name (``run.reconcile.stop_fill_history``) is a buy whose bar no
-    record shows, so the next tick could decide that bar again under the new
-    version's ids. It is refused with ``obligations_unavailable``, as the
-    tick holds the entry. Buys made before the run started, and orders a
-    build before v0.9.9 committed for them, are not this run's. Errors as
+    on the pair made since then, or at no known time, that the Outbox does
+    not attribute so (``paper_history.unexplained_buys``: its row was lost
+    or damaged, or a build before v0.9.9 wrote it) and whose order id the
+    run's journal does not name (``run.reconcile.stop_fill_history``) is a
+    buy whose bar no record shows, so the next tick could decide that bar
+    again under the new version's ids. It is refused with
+    ``obligations_unavailable``, as the tick holds the entry. Buys made
+    before the run started, and orders a build before v0.9.9 committed for
+    them, are not this run's. Errors as
     ``_paper_wallet_truth``; ``journal_unreadable`` when the journal holds
     what the tick cannot read either.
     """

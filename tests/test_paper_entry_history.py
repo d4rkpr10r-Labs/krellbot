@@ -359,6 +359,30 @@ def test_an_entry_a_later_check_resolved_still_holds_its_bar_when_the_feed_goes_
     assert _refused(home) == [(2 * t.H, "entry_bar_already_seen")]
 
 
+def test_a_feed_that_goes_back_past_a_later_entry_does_not_buy_the_earlier_bar_again(home):
+    current = t._save(home, t._pack(cap=40))
+    newer = t._save(home, t._pack(cap=40, stop_pct=40, version="1.1.0"), parent=current)
+    t._arm(home, current)
+    t._lose_the_entry_record(home)
+    t._closed_by_the_person(home, t.ENTRY)
+    t._paper_tick(home, t.HOLD)
+    t._resumed(home)
+    t._paper_tick(home, t.EXIT)
+    # Bar 5's entry is on record, and bar 5 opened after bar 2 had closed.
+    t._paper_tick(home, t.ENTRY_AGAIN)
+    bought = t._buys(home)
+    assert len(bought) == 2
+    t._closed_by_the_person(home, t.ENTRY_AGAIN)
+    assert t._apply(home, newer).ok
+    t._resumed(home)
+
+    # The feed serves bar 2 as the latest again, under the new version's order ids.
+    t._paper_tick(home, t.ENTRY)
+
+    assert t._buys(home) == bought
+    assert _refused(home) == [(2 * t.H, "entry_bar_already_seen")]
+
+
 def test_a_stop_and_a_start_onto_another_version_does_not_buy_a_bar_whose_entry_record_was_lost(home):
     current = t._save(home, t._pack(cap=40))
     newer = t._save(home, t._pack(cap=40, stop_pct=40, version="1.1.0"), parent=current)
@@ -438,6 +462,24 @@ def test_the_same_version_recovers_its_entry_through_the_outbox_instead_of_holdi
     assert t._buys(home) == [bought]
     assert _refused(home) == []
     assert t.project_ownership(home, t.IDENTITY).attributable_qty == Decimal(bought["qty"])
+
+
+def test_the_same_version_holds_its_entry_once_the_outbox_has_lost_the_order(home):
+    current = t._save(home, t._pack(cap=40))
+    t._arm(home, current)
+    t._lose_the_entry_record(home)
+    [bought] = t._buys(home)
+    t._wallet_edit(lambda state: state.update(open_orders=[]))(home / "run" / f"paper-{t.VENUE}.json")
+    with sqlite3.connect(home / "ops.sqlite") as db:
+        assert db.execute("DELETE FROM ledger WHERE kind='outbox'").rowcount
+
+    # Bar 2 again, under the version that bought: no Outbox row holds its order id any more, so
+    # sending that id again would credit what the entry sizes to now, not what was bought.
+    t._paper_tick(home, t.ENTRY)
+
+    assert t._buys(home) == [bought]
+    assert _refused(home) == [(2 * t.H, "obligations_unavailable")]
+    assert t.project_ownership(home, t.IDENTITY).attributable_qty == 0
 
 
 def test_paper_order_history_never_holds_a_live_entry(home, live_capable_release, monkeypatch):

@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from krellbot.storage.database import OperationalStore
+from krellbot.venues.paper import UntimedFill
 
 MAX_ROWS = 32768
 MAX_RECORD_BYTES = 65536
@@ -168,7 +169,9 @@ def unexplained_buys(history: StrategyIntents, fills: Iterable, *, pair: str, si
     A bar is decided once it has opened, so a buy of a bar is made at or
     after the bar's open (the paper wallet stamps a fill with the clock,
     ``Fill.ts_ms``). One made before ``since_ms`` is no buy of a bar that
-    opens there or later; a buy with no time could be any. The caller still
+    opens there or later; a buy with no known time could be any, as one the
+    wallet holds no time for, or one that is not a whole number of
+    milliseconds above 0 (``venues.paper.UntimedFill``). The caller still
     accepts what its own journal names (``run.reconcile.stop_fill_history``).
     """
     found = set()
@@ -176,7 +179,7 @@ def unexplained_buys(history: StrategyIntents, fills: Iterable, *, pair: str, si
         if fill.pair != pair or fill.side != "buy" or fill.coid in history.attributed:
             continue
         made = getattr(fill, "ts_ms", None)
-        if not isinstance(made, int) or made >= since_ms:
+        if isinstance(fill, UntimedFill) or not isinstance(made, int) or made >= since_ms:
             found.add(fill.coid)
     return found
 

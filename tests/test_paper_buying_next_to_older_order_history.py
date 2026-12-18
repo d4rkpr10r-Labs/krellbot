@@ -6,7 +6,12 @@ stop and pair; v0.9.5's rows hold no mode or venue either), and builds
 before the Outbox placed paper buys that no Outbox row names. Such history
 says nothing about a run started since: the run applies a revision and
 buys. A run's own order stripped to that old shape is still held, because
-the paper wallet shows its buy and the run's journal does not.
+the paper wallet shows its buy and the run's journal does not. Once the
+run's journal names that order, or the version that placed it decides its
+bar again under the same order id, it holds nothing. A buy the paper
+wallet gives no time for (none, or one that is not a whole number of
+milliseconds above 0) could be a buy of any bar, so it holds like a buy
+made since the bar opened.
 """
 
 import json
@@ -32,6 +37,10 @@ OLDER = {
     "a paper buy from before the Outbox": None,
 }
 
+NO_TIME = object()
+# What a paper wallet fill may hold in place of the whole number of milliseconds above 0 it is stamped with.
+NO_KNOWN_TIME = {"no time": NO_TIME, "0": 0, "a negative time": -5, "a fraction": 1.5, "true": True}
+
 
 def _two_revisions(home):
     current = t._save(home, t._pack(cap=40))
@@ -40,24 +49,28 @@ def _two_revisions(home):
 
 
 def _left_by_an_older_build(home, row, *, made_ms=1):
-    """``row`` in the Outbox, if any, and its buy in the paper wallet, made at ``made_ms``: by default before any bar the run reads."""
+    """``row`` in the Outbox, if any, and its buy in the paper wallet, made at ``made_ms``: by default before any bar the run reads.
+
+    ``NO_TIME`` leaves the buy without a time.
+    """
     if row is not None:
         with OperationalStore(home / "ops.sqlite").transaction() as db:
             db.execute("INSERT INTO ledger(kind,payload) VALUES('outbox',?)", (json.dumps(row, sort_keys=True),))
     venue = t._paper_venue(home, t.ENTRY)
-    venue._state["recent_fills"].append(
-        {
-            "id": "old-entry",
-            "coid": "old-entry",
-            "pair": t.PAIR,
-            "side": "buy",
-            "qty": Decimal(1),
-            "price": Decimal(3),
-            "ts_ms": made_ms,
-            "fee": Decimal(0),
-            "fee_asset": "USD",
-        }
-    )
+    fill = {
+        "id": "old-entry",
+        "coid": "old-entry",
+        "pair": t.PAIR,
+        "side": "buy",
+        "qty": Decimal(1),
+        "price": Decimal(3),
+        "ts_ms": made_ms,
+        "fee": Decimal(0),
+        "fee_asset": "USD",
+    }
+    if made_ms is NO_TIME:
+        del fill["ts_ms"]
+    venue._state["recent_fills"].append(fill)
     venue._persist()
 
 
@@ -103,8 +116,39 @@ def test_an_older_builds_buy_made_since_the_bar_opened_holds_that_entry_and_no_l
     assert _refused(home) == ["obligations_unavailable"]
 
 
-def _strip_strategy_and_bar(home, coid):
-    """The run's own entry row, as if an older build had written it: no strategy, version or bar."""
+@pytest.mark.parametrize("made", list(NO_KNOWN_TIME))
+def test_a_buy_the_paper_wallet_gives_no_known_time_holds_the_entry_as_one_made_since_the_bar_opened(home, made):
+    current, _newer = _two_revisions(home)
+    # No order names it, and it could have been made at any time: also after bar 2 opened.
+    _left_by_an_older_build(home, OLDER["a paper buy from before the Outbox"], made_ms=NO_KNOWN_TIME[made])
+    t._arm(home, current)
+
+    t._paper_tick(home, t.ENTRY)
+
+    assert [buy["coid"] for buy in t._buys(home)] == ["old-entry"]
+    assert _refused(home) == ["obligations_unavailable"]
+
+
+@pytest.mark.parametrize("made", list(NO_KNOWN_TIME))
+def test_an_apply_is_refused_while_the_paper_wallet_gives_no_known_time_for_a_buy_no_record_explains(home, made):
+    current, newer = _two_revisions(home)
+    _left_by_an_older_build(home, OLDER["a paper buy from before the Outbox"], made_ms=NO_KNOWN_TIME[made])
+    t._arm(home, current)
+    before = t._on_disk(home)
+
+    # The buy may be one the run made since it started.
+    result = t._apply(home, newer)
+
+    assert (result.ok, result.code) == (False, "obligations_unavailable")
+    assert t._on_disk(home) == before
+
+
+# The keys each older build wrote no value for in an order's Outbox row.
+LEFT_OUT = {"v0.9.7": (), "v0.9.5": ("mode", "venue")}
+
+
+def _strip_strategy_and_bar(home, coid, *, built_by="v0.9.7"):
+    """The run's own entry row, as if ``built_by`` had written it: no strategy, version or bar (v0.9.5: no mode or venue)."""
     with sqlite3.connect(home / "ops.sqlite") as db:
         for i, payload in db.execute("SELECT id,payload FROM ledger WHERE kind='outbox'").fetchall():
             row = json.loads(payload)
@@ -114,6 +158,8 @@ def _strip_strategy_and_bar(home, coid):
             for key in ("pack_id", "pack_version", "bar_ts"):
                 body.pop(key)
             row["body"] = json.dumps(body)
+            for key in LEFT_OUT[built_by]:
+                row.pop(key)
             db.execute("UPDATE ledger SET payload=? WHERE id=?", (json.dumps(row), i))
             return
     pytest.fail("no entry intent")
@@ -168,3 +214,75 @@ def test_a_further_apply_is_refused_while_the_runs_own_buy_is_missing_from_its_o
     assert (result.ok, result.code) == (False, "obligations_unavailable")
     assert t._on_disk(home) == before
     assert t._buys(home) == [bought]
+
+
+@pytest.mark.parametrize("built_by", list(LEFT_OUT))
+def test_the_same_version_recovers_its_own_entry_in_an_older_shape_through_the_outbox(home, built_by):
+    current = t._save(home, t._pack(cap=40))
+    t._arm(home, current)
+    t._lose_the_entry_record(home)
+    [bought] = t._buys(home)
+    # The stop no longer rests either: nothing shows the run its position.
+    t._wallet_edit(lambda state: state.update(open_orders=[]))(home / "run" / f"paper-{t.VENUE}.json")
+    _strip_strategy_and_bar(home, bought["coid"], built_by=built_by)
+    assert t.project_ownership(home, t.IDENTITY).attributable_qty == 0
+
+    # Bar 2 again, under the version that bought: the buy is under this bar's own order id,
+    # which the Outbox finds already sent and never sends again.
+    t._paper_tick(home, t.ENTRY)
+
+    assert t._buys(home) == [bought]
+    assert _refused(home) == []
+    assert t.project_ownership(home, t.IDENTITY).attributable_qty == Decimal(bought["qty"])
+
+
+def test_a_buy_no_record_explains_holds_the_entry_even_when_the_outbox_holds_its_own_order(home):
+    current = t._save(home, t._pack(cap=40))
+    t._arm(home, current)
+    t._lose_the_entry_record(home)
+    [bought] = t._buys(home)
+    t._wallet_edit(lambda state: state.update(open_orders=[]))(home / "run" / f"paper-{t.VENUE}.json")
+    _strip_strategy_and_bar(home, bought["coid"])
+    # Made half an hour after bar 2 opened, and no order names it.
+    _left_by_an_older_build(home, OLDER["a paper buy from before the Outbox"], made_ms=2 * t.H + t.H // 2)
+
+    # The Outbox answers for bar 2's own order id, and for no other buy.
+    t._paper_tick(home, t.ENTRY)
+
+    assert [buy["coid"] for buy in t._buys(home)] == [bought["coid"], "old-entry"]
+    assert _refused(home) == ["obligations_unavailable"]
+    assert t.project_ownership(home, t.IDENTITY).attributable_qty == 0
+
+
+def _a_journaled_entry_whose_row_an_older_build_wrote(home, built_by):
+    """The run buys on bar 2 and journals it; its Outbox row then reads as ``built_by`` wrote it."""
+    current, newer = _two_revisions(home)
+    t._arm(home, current)
+    t._paper_tick(home, t.ENTRY)
+    [bought] = t._buys(home)
+    _strip_strategy_and_bar(home, bought["coid"], built_by=built_by)
+    return newer, bought
+
+
+@pytest.mark.parametrize("built_by", list(LEFT_OUT))
+def test_a_run_whose_journal_names_its_own_entry_in_an_older_shape_applies_a_revision(home, built_by):
+    newer, bought = _a_journaled_entry_whose_row_an_older_build_wrote(home, built_by)
+
+    # No Outbox row places the buy on a strategy and a bar, but the run's journal names its order id.
+    result = t._apply(home, newer)
+
+    assert (result.ok, result.code) == (True, "revision_applied")
+    assert t._buys(home) == [bought]
+
+
+@pytest.mark.parametrize("built_by", list(LEFT_OUT))
+def test_a_run_whose_journal_names_its_own_entry_in_an_older_shape_buys_on_a_later_bar(home, built_by):
+    _newer, bought = _a_journaled_entry_whose_row_an_older_build_wrote(home, built_by)
+
+    # Sold on bar 4; the bar 2 buy was stamped after bar 5 opened, as the tick reads these bars.
+    for closes in (t.HOLD, t.EXIT, t.ENTRY_AGAIN):
+        t._paper_tick(home, closes)
+
+    first, entry = t._buys(home)
+    assert (first, entry["coid"] != bought["coid"]) == (bought, True), "the run's own entry on bar 5"
+    assert _refused(home) == []

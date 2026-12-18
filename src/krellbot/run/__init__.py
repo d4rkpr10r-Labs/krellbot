@@ -1319,31 +1319,37 @@ def tick(
                 from krellbot.execution.paper_history import bar_decided_again, entry_history, unexplained_buys
 
                 prior = entry_history(home, pack_id=armed.pack_id, pair=armed.pair, venue=venue)
+                # This bar's entry under this version. The Outbox never sends an
+                # id it holds again: it answers it as already sent (the tick then
+                # credits only the fill the venue reports for it) or as needing
+                # reconcile.
+                own_id = coid_for(
+                    pack_id=armed.pack_id,
+                    pack_version=armed.pack_version,
+                    venue=venue,
+                    pair=armed.pair,
+                    bar_ts=bar_ts,
+                    intent="entry",
+                )
                 # A paper buy made since this bar opened may be a buy of this bar.
                 # One the Outbox does not place on a strategy and a bar (its row
                 # is lost or damaged, or a build before v0.9.9 wrote it) needs
                 # its exact order id in the journal for this pack, venue, pair
-                # and mode, even across rearming. Older buys are no buy of it.
+                # and mode, even across rearming, unless it is ``own_id`` and
+                # the Outbox holds it. Older buys are no buy of it.
                 unmatched = (
                     unexplained_buys(prior, arm_fills, pair=armed.pair, since_ms=bar_ts) if prior is not None else set()
                 )
+                if prior is not None and own_id in prior.coids:
+                    unmatched.discard(own_id)
                 timeframe = pack.get("timeframe") if isinstance(pack, dict) else None
                 bar_ms = TF_MS.get(timeframe) if isinstance(timeframe, str) else None
                 if prior is None or (unmatched and not unmatched.issubset(stop_fill_history(home, identity)[0])):
                     loss_refusal = "obligations_unavailable"
-                elif bar_decided_again(prior.last_entry_bar, bar_ts, bar_ms):
+                elif bar_decided_again(prior.last_entry_bar, bar_ts, bar_ms) and own_id not in prior.coids:
                     # The exact original id still goes through Outbox recovery.
                     # A changed pack version must not mint a second id here.
-                    prior_id = coid_for(
-                        pack_id=armed.pack_id,
-                        pack_version=armed.pack_version,
-                        venue=venue,
-                        pair=armed.pair,
-                        bar_ts=bar_ts,
-                        intent="entry",
-                    )
-                    if prior_id not in prior.coids:
-                        loss_refusal = "entry_bar_already_seen"
+                    loss_refusal = "entry_bar_already_seen"
             if entry_ready and loss_refusal is not None:
                 # Recorded only for an entry that would otherwise be placed.
                 # Nothing below is sent for it: an entry needs owned == 0, and

@@ -96,10 +96,14 @@ and stop repair are never held this way.
   version or bar. An order resolved in Operations or by a later check stays
   in the history with its bar. The tick also holds the entry while the
   paper wallet shows a buy on the pair, made since the bar being decided
-  opened, that the history does not attribute to a strategy and a bar, and
-  whose exact order ID the journal does not name for the same strategy,
-  venue, pair and paper mode. That match can span rearming. It does not
-  prove a particular arm generation.
+  opened or at no known time (the wallet holds no time for it, or one
+  that is not a whole number of milliseconds above 0), that the history
+  does not attribute to a strategy and a bar, and whose exact order ID
+  the journal does not name for the same strategy, venue, pair and paper
+  mode. That match can span rearming. It does not prove a particular arm
+  generation. A buy under the order ID this entry would get is not held
+  while the Outbox holds that ID, because the Outbox never sends it
+  again.
 
 Builds before v0.9.9 committed orders without their strategy, version and
 bar (an order from v0.9.7 names only its kind, quantity, stop and pair;
@@ -109,8 +113,8 @@ itself: a run started since applies revisions and buys next to it. A buy
 it made is checked as above, so it holds an entry only while it may be a
 buy of the bar being decided. Apply refuses with `obligations_unavailable`
 while the paper wallet holds a buy the run made since it started, through
-earlier applies, that neither the history nor the journal shows. A stop
-and a start begins a new run.
+earlier applies, or one made at no known time, that neither the history
+nor the journal shows. A stop and a start begins a new run.
 
 Apply and the tick check at most 32,768 Outbox and resolution records plus
 one overflow check, with a 64 KiB limit per payload and an 8 MiB total
@@ -121,14 +125,19 @@ to belong to another venue or pair do not consume the budget.
 Conflicting order scope keys hold entries, even if one value names
 a different market. If order history exceeds the limits, both checks
 refuse to rely on a partial history. A round trip adds a record for its
-entry and one for an exit sell (a filled stop adds none), so a venue and
-pair reach the limit after roughly 16,000 round trips across all
-strategies there. From then on, new paper entries there, and Apply for
-runs there, stay held with `obligations_unavailable`. Krellbot deletes no
-order records, and deleting them by hand can erase evidence needed for
-recovery. To go on paper trading past the limit, run the strategy on
-another venue or pair, or start paper runs in a new, empty data home
-(`KRELLBOT_HOME`) and keep this one as it is.
+entry and one for an exit sell (a filled stop adds none). A record takes
+about 220 to 310 bytes, more with a longer pack ID, pair or price. Once
+records average more than 256 bytes, the 8 MiB budget runs out before
+the record limit, so a venue and pair reach the limit after between
+about 14,000 and 16,384 round trips across all strategies there: 16,384
+with a 12-character pack ID on `SUIUSD`, about 14,500 with a
+32-character pack ID on a 33-character pair. From then on, new paper
+entries there, and Apply for runs there, stay held with
+`obligations_unavailable`. Krellbot deletes no order records, and
+deleting them by hand can erase evidence needed for recovery. To go on
+paper trading past the limit, run the strategy on another venue or pair,
+or start paper runs in a new, empty data home (`KRELLBOT_HOME`) and keep
+this one as it is.
 
 The order indexes in `ops.sqlite` use SQLite's JSON functions, and every
 build that writes there keeps them up, an earlier build after a rollback
