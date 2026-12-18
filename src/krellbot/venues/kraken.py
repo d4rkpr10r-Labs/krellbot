@@ -992,7 +992,8 @@ class KrakenVenue:
         fallback = None
         userref = coid_userref(coid)
         for bucket, payload in self._userref_books(userref, own_only=own_only):
-            found, partial = _match_userref(payload, bucket, coid, userref, own_only=own_only)
+            parent_id = fallback[2].get("refid") if fallback else None
+            found, partial = _match_userref(payload, bucket, coid, userref, own_only=own_only, parent_id=parent_id)
             incomplete |= partial
             if found is None:
                 continue
@@ -1000,7 +1001,7 @@ class KrakenVenue:
             candidate = (bucket, found[0], found[1])
             if own_only or found[1].get("cl_ord_id") == coid:
                 return candidate
-            if fallback is None:
+            if fallback is None or (parent_id == found[0] and not found[1].get("refid")):
                 fallback = candidate
         # A readable userref match still blocks a second send even if another row was unreadable.
         if incomplete and fallback is None:
@@ -1469,7 +1470,7 @@ def _executed_volume(raw: dict) -> Decimal | None:
 
 
 def _match_userref(
-    payload: Any, bucket: str, coid: str, userref: int, *, own_only: bool
+    payload: Any, bucket: str, coid: str, userref: int, *, own_only: bool, parent_id: str | None = None
 ) -> tuple[tuple[str, dict] | None, bool]:
     """``(order_id, row)`` of the listed order for ``coid``, or None, and whether the list was read only in part.
 
@@ -1510,7 +1511,15 @@ def _match_userref(
             stored_ref = int(raw.get("userref") or 0)
         except (TypeError, ValueError):
             stored_ref = 0
-        if by_userref is not None or stored_ref != userref:
+        # A zero-credit child is only a resend guard. Keep looking for the
+        # actual parent it names, including on subsequent closed pages.
+        if by_userref is not None:
+            parent_id = by_userref[1].get("refid")
+            if not parent_id:
+                continue
+        if parent_id and (parent_id != order_id or raw.get("refid")):
+            continue
+        if stored_ref != userref:
             continue
         if stored:
             # A userref collision blocks resend but cannot establish this intent's fill.

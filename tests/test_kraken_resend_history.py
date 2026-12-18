@@ -1,5 +1,7 @@
 """Kraken resend decisions across filtered open and closed books. Fake transport only."""
 
+from decimal import Decimal
+
 import pytest
 
 from tests.test_live_snapshot_never_reads_a_partial_reply_as_empty import (
@@ -205,4 +207,36 @@ def test_exact_parent_after_linked_child_supplies_only_parent_execution(order):
     book.pages[0] = {"closed": {"PARENT": dict(book.match, status="closed", vol_exec="1")}}
     result = send()
     assert (result.id, result.filled_qty) == ("PARENT", 1)
+    assert book.requests() == ["OpenOrders", "ClosedOrders"]
+
+
+@pytest.mark.parametrize("parent_book", ["open", "closed"])
+def test_zero_execution_child_does_not_mask_its_legacy_parent(order, parent_book):
+    book, send = order
+    child = dict(book.match, status="open", refid="PARENT", vol_exec="0")
+    parent = dict(book.match, status=parent_book, vol_exec="0.5")
+    del child["cl_ord_id"], parent["cl_ord_id"]
+    book.opened = {"CHILD": child}
+    if parent_book == "open":
+        book.opened["PARENT"] = parent
+    book.pages[0] = {"closed": {"PARENT": parent} if parent_book == "closed" else {}}
+    result = send()
+    assert (result.id, result.filled_qty) == ("PARENT", Decimal("0.5"))
+    assert book.requests() == ["OpenOrders", "ClosedOrders"]
+
+
+@pytest.mark.parametrize("exact", [True, False])
+def test_child_reference_does_not_select_an_unrelated_legacy_fill_or_hide_an_exact_id(order, exact):
+    book, send = order
+    child = dict(book.match, status="open", refid="PARENT", vol_exec="0")
+    other = dict(book.match, status="closed", vol_exec="1")
+    del child["cl_ord_id"], other["cl_ord_id"]
+    book.opened = {"CHILD": child}
+    closed = {"UNRELATED": other}
+    if exact:
+        closed["EXACT"] = dict(book.match, status="closed", vol_exec="0.25")
+    book.pages[0] = {"closed": closed}
+    result = send()
+    expected = ("EXACT", Decimal("0.25")) if exact else ("CHILD", Decimal(0))
+    assert (result.id, result.filled_qty) == expected
     assert book.requests() == ["OpenOrders", "ClosedOrders"]
