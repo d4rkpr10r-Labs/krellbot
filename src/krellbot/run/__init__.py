@@ -116,6 +116,13 @@ from .lock import TickLock
 
 # Tick ``intent_refused`` code when journal history for an arm cannot be attributed.
 OWNERSHIP_AMBIGUOUS = "ownership_ambiguous"
+# Tick ``intent_refused`` code when the snapshot listed an open order it could
+# not read (``Truth.unread_orders``): it may be the arm's stop or hold base, so
+# entries, stop repair and stop raise are held, and this is recorded only on a
+# bar that would otherwise send one. No pending pack version is adopted on such
+# a tick. Exits and Close still sell what the arm owns: the venue's read of the
+# arm's stops refuses a row that may be the arm's.
+OPEN_ORDERS_UNREAD = "open_orders_unread"
 # Close code when, after the stop was cancelled, a sell's pair cannot be checked.
 CLOSE_HELD = "close_held"
 # Close code when a stop fill first seen after the cancel sold the whole position.
@@ -872,6 +879,8 @@ def tick(
         obligations_view = kb_obligations.read_obligations(home)
         snap_balances = _snapshot_balances(snap)
         snap_orders = _snapshot_orders(snap)
+        orders_unread = _snapshot_unread(snap)
+        unread_rows = _snapshot_unread_rows(snap)
         fills_before = {f.coid for f in (snap.recent_fills or [])}
         fill_context: dict[str, dict] = {}
         warned = False
@@ -1120,13 +1129,19 @@ def tick(
             # On a bar the pack exits, its own exit below sells what it owns. A
             # stop rested first would only be cancelled again, and one that
             # triggered at once would be a second sale of the same units.
-            if (
+            needs_repair = (
                 owned > Decimal(0)
                 and resting is None
                 and latest is not None
                 and not exits_held
                 and target.reason != "exit"
-            ):
+            )
+            if needs_repair and orders_unread:
+                # An order the snapshot could not read may be the arm's stop,
+                # and a second stop could sell the same units twice.
+                pack_intent_refused.setdefault(armed.pack_id, OPEN_ORDERS_UNREAD)
+                print("stop repair held: the venue listed an open order it could not read", flush=True)
+            if needs_repair and not orders_unread:
                 stop_refused = False
                 if not callable(getattr(venue_obj, "place_stop", None)):
                     # This adapter cannot rest a stop on its own. No stop intent
@@ -1337,6 +1352,13 @@ def tick(
                 and target.stop_price is not None
                 and rules is not None
             )
+            if entry_ready and orders_unread:
+                # Recorded only for an entry that would otherwise be placed: an
+                # order the snapshot could not read may hold base or be the
+                # arm's stop, so the arm cannot be shown to own nothing.
+                pack_intent_refused.setdefault(armed.pack_id, OPEN_ORDERS_UNREAD)
+                print("entries held: the venue listed an open order it could not read", flush=True)
+                entry_ready = False
             if entry_ready and loss_refusal is None and armed.mode == "paper":
                 from krellbot.data.candles import TF_MS
                 from krellbot.execution.paper_history import bar_decided_again, entry_history, unexplained_buys
@@ -1530,6 +1552,7 @@ def tick(
                             owned=owned,
                             external=venue_base - owned,
                             record=recorder,
+                            unread=unread_rows,
                         )
                     except StoreError as exc:
                         pack_intent_refused[armed.pack_id] = exc.code
@@ -1680,7 +1703,11 @@ def tick(
                     # pair rests below the target: the first stop listed may be
                     # the person's own, higher or lower than the arm's.
                     cur_stop = _lowest_sell_stop(snap_orders, armed.pair)
-                if cur_stop is None or target.stop_price > cur_stop:
+                if (cur_stop is None or target.stop_price > cur_stop) and orders_unread:
+                    # An order the snapshot could not read may be the arm's stop.
+                    pack_intent_refused.setdefault(armed.pack_id, OPEN_ORDERS_UNREAD)
+                    print("stop raise held: the venue listed an open order it could not read", flush=True)
+                elif cur_stop is None or target.stop_price > cur_stop:
                     try:
                         _raise_arm_stop(venue_obj, home, identity, armed.pair, target.stop_price)
                     except (RuntimeError, ValueError):
@@ -1756,7 +1783,10 @@ def tick(
             held = next((a for a in armed_for_venue if _same_run(a, armed)), None)
             if held is not None:
                 armed.owned_qty = held.owned_qty
-            if armed.pending_version and armed.owned_qty == Decimal(0):
+            # An order the snapshot could not read may hold what an arm owns, so
+            # a version waiting for the arm to be flat waits for a snapshot that
+            # read every order.
+            if armed.pending_version and armed.owned_qty == Decimal(0) and not orders_unread:
                 armed.pack_version = armed.pending_version
                 armed.pending_version = None
         try:
@@ -2454,6 +2484,7 @@ def _close_locked(
                 owned=owned,
                 external=external,
                 record=recorder,
+                unread=_snapshot_unread_rows(snap),
             )
         except StoreError as exc:
             _clear_closed_marker(home, armed, int(now))  # a refusal writes nothing
@@ -2641,6 +2672,7 @@ def _cancel_stops_for_close(
     owned: Decimal,
     external: Decimal,
     record: Callable[[dict[str, Decimal | None]], None] | None = None,
+    unread: tuple = (),
 ) -> tuple[Decimal, Any, dict[str, tuple[str, Decimal]]] | str:
     """Cancel the pair's stops; return what may still be sold, the snapshot after and what stops executed, or a refusal code.
 
@@ -2658,11 +2690,20 @@ def _cancel_stops_for_close(
     fill took the base. What the arm's stops executed (``_cancel_own_stops``)
     is returned too; a venue that does not tell its own stops says nothing.
     ``record`` goes to that venue's ``cancel_stops``; a ``StoreError`` it
-    raises propagates, and nothing is cancelled.
+    raises propagates, and nothing is cancelled. So do the rows the caller's
+    snapshot could not read (``unread``; see ``_cancel_own_stops``).
     """
     if _tells_own_stops(venue_obj):
         return _cancel_own_stops(
-            venue_obj, pair, own=own, seen=seen, base=base, owned=owned, external=external, record=record
+            venue_obj,
+            pair,
+            own=own,
+            seen=seen,
+            base=base,
+            owned=owned,
+            external=external,
+            record=record,
+            unread=unread,
         )
     try:
         venue_obj.cancel_stops(pair)
@@ -2697,6 +2738,7 @@ def _cancel_own_stops(
     owned: Decimal,
     external: Decimal,
     record: Callable[[dict[str, Decimal | None]], None] | None = None,
+    unread: tuple = (),
 ) -> tuple[Decimal, Any, dict[str, tuple[str, Decimal]]] | str:
     """Cancel the arm's stops on ``pair`` and confirm they are gone; see ``_cancel_stops_for_close``.
 
@@ -2711,12 +2753,22 @@ def _cancel_own_stops(
     read, a stop still resting, a record it cannot read) raises and is
     ``stop_cancel_failed``: nothing is sold. A fresh snapshot then bounds
     what is sold, as for any close.
+
+    ``unread`` holds the orders the caller's snapshot listed but could not
+    read (``Truth.unread``; only Coinbase lists any). It goes to
+    ``cancel_stops`` when it holds one, which then refuses while one may be
+    the arm's stop: what the arm owns was read from that snapshot
+    (``_held_by_own_stops``), so the cancel goes by it too, even where a
+    later snapshot, such as the one an earlier arm's exit read after its
+    cancel, reads that order in full.
     """
+    kwargs: dict[str, Any] = {"own": own, "seen": seen}
+    if record is not None:
+        kwargs["record"] = record
+    if unread:
+        kwargs["unread"] = unread
     try:
-        if record is None:
-            executed = venue_obj.cancel_stops(pair, own=own, seen=seen)
-        else:
-            executed = venue_obj.cancel_stops(pair, own=own, seen=seen, record=record)
+        executed = venue_obj.cancel_stops(pair, **kwargs)
         after = venue_obj.snapshot()
     except StoreError:
         raise
@@ -2961,8 +3013,11 @@ def _held_by_own_stops(
     snapshot lists on the base have taken what they have left, if that fits
     in the hold. The rest of the hold, such as a transfer or an order the
     snapshot does not list, can still count, up to what those stops have left
-    to sell. The journal still bounds what is owned. A venue without that
-    method (paper, and Kraken, whose balance counts held base) adds nothing.
+    to sell, or all of it while ``snap`` could not read an order that may be
+    one of the arm's stops. Only ``snap`` decides that, never a snapshot read
+    since, such as the one an earlier arm's exit read after its cancel. The
+    journal still bounds what is owned. A venue without that method (paper,
+    and Kraken, whose balance counts held base) adds nothing.
     """
     held_by = getattr(venue_obj, "held_by_own_stops", None)
     if not callable(held_by):
@@ -5087,6 +5142,18 @@ def _snapshot_orders(snap: Any) -> list:
     if isinstance(snap, dict):
         return list(snap.get("open_orders", []))
     return list(getattr(snap, "open_orders", []) or [])
+
+
+def _snapshot_unread_rows(snap: Any) -> tuple:
+    """The open orders ``snap`` listed but could not read, as who each may be (``Truth.unread``); () when none."""
+    rows = None if isinstance(snap, dict) else getattr(snap, "unread", None)
+    return rows if isinstance(rows, tuple) else ()
+
+
+def _snapshot_unread(snap: Any) -> int:
+    """How many open orders ``snap`` listed but could not read (``Truth.unread_orders``); 0 when it counts none."""
+    count = snap.get("unread_orders", 0) if isinstance(snap, dict) else getattr(snap, "unread_orders", 0)
+    return count if isinstance(count, int) and count > 0 else 0
 
 
 def _cash_for(venue_obj: Any, pair: str) -> Decimal:

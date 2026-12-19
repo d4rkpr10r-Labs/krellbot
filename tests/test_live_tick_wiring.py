@@ -129,6 +129,8 @@ class _FundedKrakenTransport(FakeKrakenTransport):
         endpoint = url.rsplit("/", 1)[-1]
         if endpoint == "Balance":
             return {"error": [], "result": {"USD": "1000"}}
+        if endpoint == "TradesHistory":
+            return {"error": [], "result": {"trades": {}, "count": 0}}
         return super().post(url, form, headers)
 
 
