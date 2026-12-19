@@ -614,8 +614,9 @@ export function Editor({
     document.body.removeChild(anchor);
   };
 
+  const planOnly = lastSummary?.pack.schema_version === 1.1;
   const canOpenInRun =
-    lastSummary !== null && lastSummary.state === "validated";
+    lastSummary !== null && lastSummary.state === "validated" && !planOnly;
   const editedSinceSave = lastSummary !== null && rawJson !== savedBytes;
   const hasDraft = rawJson.trim() !== "";
   const nextStep = !hasDraft && !lastSummary ? "create"
@@ -972,7 +973,9 @@ export function Editor({
             </header>
             <div className="kbot-strategy-editor__group-body">
               <p className="kbot-strategy-editor__hint">
-                {canOpenInRun
+                {planOnly
+                  ? "Spot plan 1.1 supports inspection and sharing. Its orders cannot run in the single-order simulator."
+                  : canOpenInRun
                   ? "Choose a market and simulated balance in Run. Review both before you start."
                   : "Needs a validated revision"}
               </p>
