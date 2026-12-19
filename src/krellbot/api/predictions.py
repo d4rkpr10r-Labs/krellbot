@@ -94,6 +94,31 @@ async def _payload(request: Request, limit: int):
 def register(app: FastAPI) -> None:
     from krellbot.api.app import _gate_get, _gate_state_change
 
+    @app.post("/api/v1/research/rule-review")
+    async def rule_review(request: Request):
+        from krellbot.application.rule_mapping import RuleReview
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 128 * 1024)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            review = RuleReview(state.home)
+            if set(body) == {"contracts"}:
+                data = await run_in_threadpool(review.inspect, **body)
+            elif set(body) == {"contracts", "sha256", "decision"}:
+                data = await run_in_threadpool(review.decide, **body)
+            else:
+                raise ValueError
+            return JSONResponse(data, headers=_NO_STORE)
+        except (ValueError, OSError, RecursionError):
+            return _error(
+                PredictionReadError(400, "invalid_pair", "Check both contracts and review their exact terms.")
+            )
+
     def read(request: Request, market_id: str | None = None, *, book: bool = False):
         state = request.app.state.krellbot
         denied = _gate_get(request, state)
