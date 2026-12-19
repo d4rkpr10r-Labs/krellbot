@@ -2292,9 +2292,11 @@ def project_forward_paper_ledger(home: Path, *, max_events: int | None = FORWARD
     that only counts them (the pack evidence record, M29.11).
     """
 
+    from krellbot import journal as kb_journal
+
     home = Path(home)
     events: list[dict] = []
-    records = _read_journal_dicts(home)
+    records = kb_journal.read_records_lenient(home)
 
     try:
         config = kb_config.load_config(home)
