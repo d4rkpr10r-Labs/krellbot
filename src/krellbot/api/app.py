@@ -2934,6 +2934,21 @@ def create_app(
             )
         return JSONResponse(analytics, status_code=200, headers={"Cache-Control": "no-store"})
 
+    @app.get("/api/v1/jobs/{job_id}/statistics/{seed}")
+    async def research_statistics(request: Request, job_id: str, seed: str) -> Response:
+        from krellbot.api.research_statistics import study
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        if not re.fullmatch(r"[0-9]{1,10}", seed) or int(seed) >= 2**32:
+            return JSONResponse({"code": "invalid_statistics_seed"}, status_code=400)
+        report = await asyncio.to_thread(study, s.jobs, job_id, int(seed))
+        if report is None:
+            return JSONResponse({"code": "statistics_unavailable"}, status_code=404)
+        return JSONResponse(report, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/v1/jobs/{job_id}/coverage")
     async def get_job_coverage(request: Request, job_id: str) -> Response:
         """Serve the coverage manifest of a finished research job's scored window.
