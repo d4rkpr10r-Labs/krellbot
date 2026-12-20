@@ -7,7 +7,7 @@ cut off by the token limit proves nothing either way (``unprobed``, so a
 reasoning model that spent its budget thinking is not misjudged); a provider
 error means ``failed``. Where the provider lists models, the list is fetched
 first, best effort: some compatible servers have no list, and the tool round
-trip decides.
+trip decides. An explicit OpenRouter throttle stops the check before the ping.
 """
 
 from __future__ import annotations
@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from krellbot.ai.connections import Connection
+from krellbot.ai.free_models import catalog_pause
+from krellbot.ai.http import TransportError
 from krellbot.ai.providers import PRESETS
 from krellbot.ai.types import ChatAdapter, ChatMessage, Done, ProviderError, ToolCallDone, ToolDef
 
@@ -68,6 +70,9 @@ def probe(
     if preset is not None and preset.lists_models and list_models is not None:
         try:
             models = [m for m in list_models() if isinstance(m, str)]
+        except TransportError as exc:
+            if conn.preset == "openrouter" and (pause := catalog_pause(exc)):
+                return ProbeResult("failed", models, pause.message, pause.code)
         except Exception:  # noqa: BLE001 — listing is best effort; its error text is dropped
             models = []
 
