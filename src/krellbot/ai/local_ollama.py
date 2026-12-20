@@ -11,11 +11,15 @@ Detection reads three fixed loopback URLs on Ollama's default port and nothing e
   models and their size on disk in bytes. The list also holds models "available in
   Ollama Cloud", marked by ``remote_model`` or ``remote_host``. Those run on Ollama's
   servers, so a conversation with one leaves the computer running Krellbot: they are
-  not installed, and detection leaves them out.
+  not installed, and detection leaves them out. It also leaves out what the
+  model-listing route drops as not a chat model (``krellbot.ai.models.is_chat_model_id``),
+  such as an embedding model: Krell cannot chat with one.
 * ``GET http://127.0.0.1:11434/api/ps`` (https://docs.ollama.com/api/ps): the models
   Ollama has loaded, each with the ``context_length`` it runs with. This is how
   Ollama's docs check the allocated window (``ollama ps``,
-  https://docs.ollama.com/context-length); with no model loaded it is unknown.
+  https://docs.ollama.com/context-length). Only loaded chat models count, by the same
+  test: an embedding model runs with a window of its own, which says nothing about
+  Krell's turns. With no chat model loaded the window is unknown.
 
 The address comes from the ``ollama`` preset and no caller can change it: there is
 no host, port or URL parameter. The route reads through :class:`OllamaReader`, which
@@ -54,6 +58,7 @@ from typing import Any, Protocol
 from krellbot.ai import http as ai_http
 from krellbot.ai.brain_guide import LocalModelsGuide, load_guide
 from krellbot.ai.http import TransportError
+from krellbot.ai.models import is_chat_model_id
 from krellbot.ai.providers import PRESETS
 
 OLLAMA_ROOT = PRESETS["ollama"].base_url.removesuffix("/v1")
@@ -201,8 +206,19 @@ def _version(payload: Any) -> tuple[bool, str | None, bool | None]:
     return True, raw, parts < MIN_VERSION
 
 
+def _chat_model_name(item: dict) -> str | None:
+    """The entry's model name if it reads as a chat model's, as the model-listing route decides; else None."""
+
+    name = _clean_name(item.get("name")) or _clean_name(item.get("model"))
+    return name if name is not None and is_chat_model_id(name) else None
+
+
 def _installed(payload: Any) -> tuple[InstalledModel, ...] | None:
-    """The installed models, Ollama's order kept. A cloud model (``remote_model`` or ``remote_host``) is left out."""
+    """The installed chat models, Ollama's order kept.
+
+    A cloud model (``remote_model`` or ``remote_host``) is left out, and so is a model the
+    model-listing route drops as not a chat model (an embedding model).
+    """
 
     entries = payload.get("models") if isinstance(payload, dict) else None
     if not isinstance(entries, list):
@@ -212,7 +228,7 @@ def _installed(payload: Any) -> tuple[InstalledModel, ...] | None:
     for item in entries[:_MAX_ENTRIES]:
         if not isinstance(item, dict) or item.get("remote_model") or item.get("remote_host"):
             continue
-        name = _clean_name(item.get("name")) or _clean_name(item.get("model"))
+        name = _chat_model_name(item)
         if name is None or name in seen:
             continue
         seen.add(name)
@@ -223,14 +239,19 @@ def _installed(payload: Any) -> tuple[InstalledModel, ...] | None:
 
 
 def _context_length(payload: Any) -> int | None:
-    """The smallest window among loaded models: the one Krell's turns could be cut to."""
+    """The smallest window among loaded chat models: the one Krell's turns could be cut to.
+
+    An embedding model's window, or that of an entry whose name cannot be read, does not count.
+    """
 
     entries = payload.get("models") if isinstance(payload, dict) else None
     if not isinstance(entries, list):
         return None
     smallest: int | None = None
     for item in entries[:_MAX_ENTRIES]:
-        window = _bounded_int(item.get("context_length"), 1, _MAX_CONTEXT) if isinstance(item, dict) else None
+        if not isinstance(item, dict) or _chat_model_name(item) is None:
+            continue
+        window = _bounded_int(item.get("context_length"), 1, _MAX_CONTEXT)
         if window is not None and (smallest is None or window < smallest):
             smallest = window
     return smallest

@@ -42,7 +42,7 @@ from krellbot.ai.brain_guide import GuideError, load_guide, tier_for
 from krellbot.ai.connections import REFUSAL_MESSAGES, ConnectionRefused, ConnectionStore
 from krellbot.ai.http import TransportError, UrllibTransport
 from krellbot.ai.local_ollama import OllamaReader, detect_ollama, recommended_tag, total_memory_bytes
-from krellbot.ai.models import list_for_connection
+from krellbot.ai.models import ModelInfo, filter_chat_models, list_for_connection
 from krellbot.ai.probe import probe
 from krellbot.ai.providers import PRESETS
 from tests.fakes.fake_ai_transport import FakeAiTransport
@@ -88,6 +88,16 @@ def ps(*contexts: object) -> dict:
             for i, c in enumerate(contexts)
         ]
     }
+
+
+def loaded(*models: tuple[str | None, object]) -> dict:
+    """``/api/ps`` with the given (name, context_length) pairs; a ``None`` name leaves both name fields out."""
+
+    entries = []
+    for name, context in models:
+        entry: dict[str, object] = {} if name is None else {"name": name, "model": name}
+        entries.append({**entry, "size": 1, "size_vram": 1, "context_length": context})
+    return {"models": entries}
 
 
 class OllamaFake:
@@ -535,6 +545,20 @@ def test_cloud_models_are_not_installed_models():
     assert found.models == ()
 
 
+def test_detection_leaves_out_the_models_the_model_listing_route_drops():
+    # Krell cannot chat with an embedding model, so the wizard must not offer one as Krell's model: its
+    # check would fail. Detection drops what the model-listing route drops, and keeps Ollama's order.
+    names = [LARGE, "nomic-embed-text:latest", SMALL, "mxbai-embed-large:335m", "llama3.2:latest"]
+    found = detect_ollama(running(installed=tags(*((name, 1) for name in names))), memory=lambda: None)
+    detected = [m.name for m in found.models or ()]
+    assert detected == [LARGE, SMALL, "llama3.2:latest"]
+    assert sorted(detected) == [m.id for m in filter_chat_models([ModelInfo(name) for name in names])]
+
+    only_embedding = tags(("nomic-embed-text:latest", 274_302_450))
+    found = detect_ollama(running(installed=only_embedding), memory=lambda: None)
+    assert found.models == ()  # known: nothing installed that Krell can chat with
+
+
 def test_a_huge_answer_is_bounded():
     many = tags(*((f"model-{i}:latest", i) for i in range(20_000)))
     many["models"].insert(0, {"name": "x" * 1_000_000, "size": 1})
@@ -571,6 +595,39 @@ def test_ollama_without_a_running_model_exposes_no_context_length():
     assert found.context_length is None
     found = detect_ollama(running(), memory=lambda: None)  # /api/ps refused
     assert found.context_length is None
+
+
+def test_a_loaded_embedding_models_window_is_not_the_window_krells_turns_get():
+    # An embedding model runs with its own small window (nomic-embed-text's is capped at its trained size).
+    # Taken as Krell's window, it would have the wizard ask the person to raise a window that is large enough.
+    embedding = ("nomic-embed-text:latest", 2048)
+    found = detect_ollama(running(loaded=loaded(embedding, (LARGE, 32768))), memory=lambda: None)
+    assert found.context_length == 32768
+
+    found = detect_ollama(running(loaded=loaded((LARGE, 32768), embedding, (SMALL, 8192))), memory=lambda: None)
+    assert found.context_length == 8192  # the smallest loaded chat model's window still decides
+
+    found = detect_ollama(running(loaded=loaded(embedding)), memory=lambda: None)
+    assert found.context_length is None  # no chat model loaded: unknown, as with nothing loaded
+
+    # An entry with no readable name cannot be told to be a chat model, so its window does not count either.
+    found = detect_ollama(running(loaded=loaded((None, 1024), ("\u0000", 1024), (LARGE, 32768))), memory=lambda: None)
+    assert found.context_length == 32768
+
+
+def test_the_route_answers_only_chat_models_and_a_loaded_chat_models_window(home, monkeypatch):
+    # Ollama with an embedding model installed and loaded beside a chat model running a 32k window.
+    _memory(monkeypatch, 32 * GIB)
+    embedding = "nomic-embed-text:latest"
+    fake = running(
+        "0.12.3",
+        tags((LARGE, 6_600_000_000), (embedding, 274_302_450)),
+        loaded((LARGE, 32768), (embedding, 2048)),
+    )
+    body = Client(home, fake).json("GET", ROUTE)
+    assert body["models"] == [{"name": LARGE, "size": 6_600_000_000}]
+    assert body["context_length"] == 32768
+    assert body["recommended"] == LARGE
 
 
 def test_the_route_reads_only_the_fixed_loopback_address(home, monkeypatch):

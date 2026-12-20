@@ -6577,11 +6577,13 @@ def create_app(
 
         Always 200. ``running``; ``version`` and ``too_old`` (below 0.8.0, no
         streamed tool calls); ``models``, the installed ones (``name`` and
-        ``size`` in bytes; Ollama Cloud models are left out);
-        ``total_memory_bytes``; ``recommended``, a guide tag whether or not it
-        is installed; ``context_length``, the window Ollama reports for its
-        loaded models. ``null`` means unknown (not running, an unreadable
-        answer, or nothing loaded); Ollama's body is never echoed.
+        ``size`` in bytes; Ollama Cloud models are left out, and so are models
+        the model-listing route drops as not chat models, such as embedding
+        models); ``total_memory_bytes``; ``recommended``, a guide tag whether
+        or not it is installed; ``context_length``, the smallest window Ollama
+        reports for its loaded chat models. ``null`` means unknown (not
+        running, an unreadable answer, or no chat model loaded); Ollama's body
+        is never echoed.
         """
 
         from krellbot.ai import local_ollama
