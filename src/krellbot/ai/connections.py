@@ -196,7 +196,13 @@ def build_adapter(conn: Connection, credential: str | None, transport: HttpTrans
         return AnthropicMessagesAdapter(conn.base_url, credential, transport)
     if is_chatgpt(conn):
         return OpenAICompatAdapter(conn.base_url, credential, transport, api="responses")
-    return OpenAICompatAdapter(conn.base_url, credential, transport, token_limit_field=preset.token_limit_field)
+    return OpenAICompatAdapter(
+        conn.base_url,
+        credential,
+        transport,
+        token_limit_field=preset.token_limit_field,
+        openrouter=conn.preset == "openrouter",
+    )
 
 
 def _service(conn_id: str) -> str:

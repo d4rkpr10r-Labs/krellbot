@@ -115,13 +115,23 @@ def _is_free(item: dict) -> bool:
     return _is_zero_price(pricing.get("prompt")) and _is_zero_price(pricing.get("completion"))
 
 
+def is_free_model_id(model_id: object) -> bool:
+    """Syntax check only. Eligibility also requires verified pricing and tool support."""
+    return (
+        isinstance(model_id, str)
+        and len(model_id) <= _MAX_ID
+        and _FREE_ID.fullmatch(model_id) is not None
+        and not model_id.lower().startswith(_ROUTER_PREFIX)
+    )
+
+
 def _candidate(item: Any, guide: FreeModelsGuide) -> FreeModel | None:
     if not isinstance(item, dict):
         return None
     model_id = item.get("id")
-    if not isinstance(model_id, str) or len(model_id) > _MAX_ID or _FREE_ID.fullmatch(model_id) is None:
+    if not is_free_model_id(model_id):
         return None
-    if model_id.lower().startswith(_ROUTER_PREFIX) or guide.avoids(model_id):
+    if guide.avoids(model_id):
         return None
     context = _context(item)
     if context is None or context < guide.min_context:
@@ -150,12 +160,23 @@ def _endpoints_url(model_id: str) -> str:
     return f"{MODELS_URL}/{quote(model_id, safe='/:')}/endpoints"
 
 
+def catalog_pause(exc: TransportError) -> ProviderError | None:
+    """A catalog throttle applies to the setup attempt, never to just one model."""
+    if exc.retry_after:
+        return ProviderError("provider_retry_later", "OpenRouter asked for a pause. Wait before trying again.")
+    if exc.status == 429:
+        return ProviderError("provider_rate_limited", "OpenRouter is rate limiting requests.")
+    return None
+
+
 def serving_providers(model_id: str, transport: HttpTransport) -> tuple[str, ...] | None:
-    """The companies serving a model, in OpenRouter's order and deduplicated. None when the read fails."""
+    """The companies serving a model, in OpenRouter's order and deduplicated. Propagate throttles."""
 
     try:
         payload = transport.get_json(_endpoints_url(model_id), {}, _TIMEOUT)
-    except TransportError:
+    except TransportError as exc:
+        if catalog_pause(exc):
+            raise
         return None
     data = payload.get("data") if isinstance(payload, dict) else None
     endpoints = data.get("endpoints") if isinstance(data, dict) else None
@@ -173,8 +194,8 @@ def serving_providers(model_id: str, transport: HttpTransport) -> tuple[str, ...
 
 def _list_failure(exc: TransportError) -> ProviderError:
     # A keyless read: a 401 or 403 is a refusal, not a rejected credential.
-    if exc.status == 429:
-        return ProviderError("provider_rate_limited", "OpenRouter is rate limiting requests.")
+    if pause := catalog_pause(exc):
+        return pause
     if exc.status is None or exc.status >= 500:
         return ProviderError("provider_unavailable", "OpenRouter could not be reached.")
     return ProviderError("provider_bad_response", "OpenRouter refused the model list request.")
@@ -191,8 +212,12 @@ def pick_free_models(transport: HttpTransport, *, guide: FreeModelsGuide | None 
     models = select_free_models(payload, guide)
     if models is None:
         return FreeModelPick([], _UNREADABLE)
-    with_providers = [
-        FreeModel(m.id, m.display_name, m.context_window, serving_providers(m.id, transport))
-        for m in models[:WITH_PROVIDERS]
-    ]
+    try:
+        with_providers = [
+            FreeModel(m.id, m.display_name, m.context_window, serving_providers(m.id, transport))
+            for m in models[:WITH_PROVIDERS]
+        ]
+    except TransportError as exc:
+        # Do not start sign-in even if an earlier candidate was usable.
+        return FreeModelPick([], _list_failure(exc))
     return FreeModelPick(with_providers + models[WITH_PROVIDERS:])

@@ -9,6 +9,12 @@ from typing import Any, Literal, Protocol
 ErrorCode = Literal[
     "provider_auth_failed",
     "provider_rate_limited",
+    "provider_free_limit",
+    "provider_data_policy_refused",
+    "provider_model_unavailable",
+    "provider_model_busy",
+    "provider_upstream_busy",
+    "provider_retry_later",
     "provider_unavailable",
     "provider_bad_response",
     # ChatGPT plan usage (M38.23): the plan's usage limit, and plan refusals that retrying cannot fix.

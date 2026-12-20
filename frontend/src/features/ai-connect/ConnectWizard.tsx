@@ -36,6 +36,7 @@
  * test again. "Ready for Krell" shows only once the new connection is the
  * active one.
  */
+import { checkFreeChoice, eligibleChoices } from "./freeChoice";
 import { useEffect, useId, useRef, useState, type JSX, type ReactNode } from "react";
 import {
   activateConnection,
@@ -46,6 +47,8 @@ import {
   listProviders,
   markChatgptWelcome,
   probeConnection,
+  listFreeChoices,
+  type FreeChoice,
   removeConnection,
   removeConnectionOnLeave,
   cancelSigninOnLeave,
@@ -186,6 +189,9 @@ function contextLine(model: AiModelInfo): string | null {
   return model.contextWindow ? `${model.contextWindow.toLocaleString("en-US")} tokens of context` : null;
 }
 
+const FREE_NOTICE =
+  "Free models have a daily limit. Some are run by companies that may learn from what you send, including your portfolio details.";
+
 /** The result of the connection check in plain words. "Ready for Krell" only when active. */
 function CheckResult(props: { capability: AiCapability; message: string; active: boolean }): JSX.Element {
   const { capability, message, active } = props;
@@ -215,6 +221,7 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
     quietStart = false,
   } = props;
   const ids = useId();
+  const [free, setFree] = useState<FreeChoice[] | null>(null);
   const [step, setStep] = useState<Step>(startAt);
   const titleRef = useRef<HTMLHeadingElement>(null);
   const moved = useRef(focusOnShow);
@@ -326,7 +333,7 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
       setPlanNote(null);
       setTest({ status: "idle" });
       setLeftNotice(LEFT_NOTICE);
-      go(3);
+      go(free ? 1 : 3);
     },
     // Back in this tab: the connection may have been made active from another one meanwhile.
     visible: () => {
@@ -362,7 +369,15 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
     moved.current = true;
     setFormError(null);
     // Back to the start, the key is not needed any more.
-    if (next === 1) dropKey();
+    if (next === 1) {
+      dropKey();
+      signin.setError(null);
+      if (free) {
+        setFree(null);
+        setMethod({ kind: "key" });
+        setModel("");
+      }
+    }
     setStep(next);
   }
 
@@ -527,6 +542,28 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
     onAdded?.(added.connection, added.probe);
   }
 
+  async function startFree(): Promise<void> {
+    if (busy) return;
+    const mine = ++attempt.current;
+    setBusy(true);
+    signin.setError(null);
+    const catalog = await listFreeChoices();
+    if (!mounted.current || mine !== attempt.current) return;
+    setBusy(false);
+    const choices = catalog.ok ? eligibleChoices(catalog.models) : [];
+    if (!choices.length) {
+      signin.setError(catalog.ok ? "No suitable free model is available. Try again later." : catalog.message);
+      return;
+    }
+    dropKey();
+    setFree(choices);
+    setPresetId("openrouter");
+    setMethod({ kind: "openrouter" });
+    setModel(choices[0].id);
+    go(4);
+    await startSignin({ kind: "openrouter", model: choices[0].id });
+  }
+
   async function startSignin(request: SigninRequest): Promise<void> {
     if (signin.busy || signin.flow) return;
     const mine = ++attempt.current;
@@ -574,8 +611,14 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
       }
       return;
     }
-    const probed = await probeConnection(connectionId);
-    if (!isLive()) return;
+    const current = () => isLive() && mounted.current && created.current === connectionId;
+    const probed = free ? await checkFreeChoice(connectionId, free, current) : await probeConnection(connectionId);
+    if (!isLive() || (free && !current())) return;
+    if (free && !probed.ok) {
+      setTest({ status: "refused", message: probed.message });
+      return;
+    }
+    if (free && probed.ok) setModel(probed.connection.model);
     if (!probed.ok) signin.setError(`${probed.message} (${probed.code})`);
     const stored = probed.ok
       ? probed.connection
@@ -655,11 +698,12 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
     setWelcome(null);
     setPlanNote(null);
     setTest({ status: "idle" });
-    go(3);
+    go(free ? 1 : 3);
     await discardCreated();
   }
 
   function skip(): void {
+    attempt.current += 1;
     dropKey();
     void discardCreated();
     onSkip?.();
@@ -710,6 +754,8 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
   }
 
   function introScreen(): JSX.Element {
+    const router = providers?.find((p) => p.id === "openrouter" && p.signin === "openrouter");
+    const refusal = router?.signinUnavailable ?? signin.unavailable.openrouter;
     return (
       <div className="kbot-ai-connect__screen" data-testid="ai-connect-intro">
         <p className="kbot-ai-connect__lead">{BRAIN_COPY}</p>
@@ -723,6 +769,18 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
             ))}
           </ul>
         ) : null}
+        {refusal ? errorLine(refusal) : router ? (
+          <>
+            <p className="kbot-settings__card-copy">
+              OpenRouter can check up to three free models after you sign in. {FREE_NOTICE}
+            </p>
+            <button type="button" className="kbot-settings__btn kbot-ai-connect__btn"
+              data-testid="ai-connect-free" disabled={busy} onClick={() => void startFree()}>
+              Try a free model with OpenRouter
+            </button>
+          </>
+        ) : null}
+        {errorLine(signin.error)}
         <div className="kbot-ai-connect__nav">
           {onSkip ? (
             <button
@@ -738,6 +796,7 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
             type="button"
             className={`kbot-settings__btn ${quietStart ? "kbot-ai-connect__btn" : "kbot-ai-connect__btn--primary"}`}
             data-testid="ai-connect-next"
+            disabled={busy}
             onClick={() => go(2)}
           >
             Next
@@ -1168,7 +1227,7 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
     const unavailable = viaSignin ? signin.unavailable[kind] : undefined;
     const checked = test.status === "checked" ? test : null;
     const ready = test.status === "ready" ? test : null;
-    const canFinish = checked !== null && isUsable(checked.probe.capability);
+    const canFinish = checked !== null && (free ? checked.probe.capability === "tools" : isUsable(checked.probe.capability));
     const canRetest =
       checked !== null && (checked.probe.capability === "failed" || checked.probe.capability === "unprobed");
     const request = signinRequest();
@@ -1202,7 +1261,16 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
           <CheckResult capability={checked.probe.capability} message={checked.probe.message} active={false} />
         ) : null}
         {ready ? <CheckResult capability={ready.connection.capability} message="" active /> : null}
-        {checked && !canFinish ? (
+        {checked && free ? (
+          <p className="kbot-settings__card-copy">
+            {checked.connection.model} on OpenRouter. Listed providers include{" "}
+            {free.find((m) => m.id === checked.connection.model)?.providers.join(", ")}. {FREE_NOTICE}
+            {checked.probe.error === "provider_data_policy_refused" ? (
+              <a href="https://openrouter.ai/settings/privacy" target="_blank" rel="noreferrer">Review OpenRouter privacy settings</a>
+            ) : null}
+          </p>
+        ) : null}
+        {checked && !canFinish && !free ? (
           <p className="kbot-settings__card-copy" data-testid="ai-connect-fix-hint">
             Go back to change the model, or further back to change the key.
           </p>
@@ -1242,7 +1310,7 @@ export function ConnectWizard(props: ConnectWizardProps): JSX.Element {
                 Try again
               </button>
             ) : null}
-            {viaSignin && request ? (
+            {viaSignin && request && !free ? (
               <button
                 type="button"
                 className="kbot-settings__btn kbot-ai-connect__btn"
