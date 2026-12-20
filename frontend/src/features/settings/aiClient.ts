@@ -260,7 +260,7 @@ async function getJson(url: string): Promise<Record<string, unknown>> {
 }
 
 async function send(
-  method: "POST" | "DELETE",
+  method: "POST" | "PATCH" | "DELETE",
   url: string,
   body?: unknown,
 ): Promise<Record<string, unknown>> {
@@ -420,6 +420,33 @@ export async function addConnection(
   if (input.baseUrl) body.base_url = input.baseUrl;
   try {
     const parsed = await send("POST", "/api/v1/ai/connections", body);
+    if (parsed.ok === false) return refusal(parsed);
+    return {
+      ok: true,
+      connection: toConnection(parsed.connection),
+      probe: toProbe(parsed.probe),
+    };
+  } catch {
+    return networkFailure();
+  }
+}
+
+/**
+ * Changes a connection's model and tests it (M42.2). The stored key or
+ * sign-in stays in the engine as it was; nothing but the model id is sent.
+ * The new model is kept even when the test fails: `connection.capability`
+ * is then `failed`, so a caller can try the next model.
+ */
+export async function changeConnectionModel(
+  id: string,
+  model: string,
+): Promise<AiResult<{ connection: AiConnection; probe: AiProbe }>> {
+  try {
+    const parsed = await send(
+      "PATCH",
+      `/api/v1/ai/connections/${encodeURIComponent(id)}`,
+      { model },
+    );
     if (parsed.ok === false) return refusal(parsed);
     return {
       ok: true,

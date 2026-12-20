@@ -6464,7 +6464,8 @@ def create_app(
             return _ai_refused(exc)
         result = await asyncio.to_thread(probe, conn, adapter, list_models=list_models)
         try:
-            updated = await asyncio.to_thread(store.set_capability, conn.id, result.capability)
+            # Recorded only while the connection still uses the probed model (a PATCH may have changed it).
+            updated = await asyncio.to_thread(store.set_capability, conn.id, result.capability, probed_model=conn.model)
             active = store.active()
         except ConnectionRefused as exc:
             return _ai_refused(exc)
@@ -6660,6 +6661,50 @@ def create_app(
             return _ai_refused(exc)
         forget_connection(s.home, conn_id)
         return _ai_json({"ok": True, "effect": "changed", "removed": conn_id})
+
+    @app.patch("/api/v1/ai/connections/{conn_id}")
+    async def ai_connections_change_model(conn_id: str, request: Request) -> Response:
+        """Change a connection's model, then probe it (M42.2). Answers as the add route does.
+
+        Body: exactly ``{"model": "<id>"}``; any other field is
+        ``ai_body_invalid``. The model id is cleaned as the add route cleans
+        it; an invalid one is ``ai_model_invalid`` and changes nothing.
+        The model change itself never reads, writes or deletes the keychain
+        entry, and the credential is never returned. The probe that follows
+        uses the credential exactly as the probe route does (to authenticate
+        with the connection's own provider, the only host asked; a ChatGPT
+        sign-in near expiry is renewed there, as on every use).
+
+        The new model is kept even when its probe fails, as an added
+        connection is kept when its first probe fails: the answer is 200
+        with ``capability: "failed"`` and the probe's error code, so the
+        caller can try the next model. When the probe cannot run (for
+        example the key is missing from the keychain), the answer is that
+        refusal and the new model stays ``unprobed``. Which connection is
+        active does not change.
+        """
+
+        from krellbot.ai.connections import ConnectionRefused, is_connection_id
+
+        s = _state(request.app)
+        denied = _gate_state_change(request, s)
+        if denied is not None:
+            return denied
+        if not is_connection_id(conn_id):
+            return _ai_not_found()
+        try:
+            payload = await request.json()
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+            return _ai_invalid_body()
+        if not isinstance(payload, dict) or set(payload) != {"model"}:
+            return _ai_invalid_body()
+
+        store = _ai_store(s)
+        try:
+            conn = await asyncio.to_thread(store.set_model, conn_id, payload["model"])
+        except ConnectionRefused as exc:
+            return _ai_refused(exc)
+        return await _ai_probe_and_record(s, store, conn)
 
     @app.post("/api/v1/ai/connections/{conn_id}/signout")
     async def ai_connections_signout(conn_id: str, request: Request) -> Response:
