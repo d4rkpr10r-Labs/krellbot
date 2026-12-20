@@ -112,7 +112,7 @@ def test_daily_bucket_describes_account_and_never_labels_a_typed_model_free():
     for model in ("owner/:free", "owner/typo:free", "owner/typo"):
         conn = connection(model)
         result = probe(conn, build_adapter(conn, "fake", Refusal(429, DAILY)))
-        assert "free model" not in result.message.lower()
+        assert "free" not in result.message.lower()
         assert "daily" not in result.message or "account" in result.message
         if model != "owner/typo:free":
             assert result.error == "provider_rate_limited"

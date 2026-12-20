@@ -34,7 +34,7 @@ def classify(model: str, error: object, *, transport: TransportError | None = No
         # or a bare 429. Never call an arbitrary typed model free.
         if is_free_model_id(model):
             return ProviderError(
-                "provider_free_limit", "OpenRouter reports a daily free request limit on this account. Try again later."
+                "provider_free_limit", "OpenRouter reports a daily request limit on this account. Try again later."
             )
         return error_from_transport(transport)
     if status in (403, 404) and text.startswith("no endpoints found matching your data policy"):
