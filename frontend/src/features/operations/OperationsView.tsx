@@ -9,7 +9,11 @@ import {
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { formatMarket } from "../../components/format/marketName";
 import { NameDetails } from "../../components/format/NameDetails";
-import { formatStrategyName } from "../../components/format/strategyName";
+import {
+  savedStrategyName,
+  useSavedStrategies,
+  type SavedStrategiesReader,
+} from "../../components/format/savedStrategyNames";
 import { releaseCopy, type ReleaseCopy } from "../../release/releaseCopy";
 import { ReleasePolicyScope, useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import "./OperationsView.signal.css";
@@ -105,6 +109,8 @@ const PROMOTE_LABEL = "Promote to live candidate";
 const LIVE_SECTION_CONTENTS = "Promote to live candidate, Live authorization and the link to Deploy.";
 const LIVE_SECTION_CONTENTS_WITHOUT_DEPLOY = "Promote to live candidate and Live authorization.";
 const NO_PROMOTE_ROWS_TEXT = "No deployments to promote.";
+/** The deployments before the first operations read: none, so nothing names them yet. */
+const NO_DEPLOYMENTS: readonly DeploymentRow[] = [];
 
 export type { OperationsClient } from "./client";
 export type OperationsViewProps = {
@@ -121,6 +127,12 @@ export type OperationsViewProps = {
   onOpenDeploy?: () => void;
   /** Opens Run for setup without arming a strategy. */
   onOpenRun?: () => void;
+  /**
+   * Reads the saved strategies (`listOwnedDrafts`), so each deployment's
+   * strategy reads by the name Run gives it (M41.15); without it, by its id
+   * alone.
+   */
+  paperClient?: SavedStrategiesReader;
 };
 
 function rowId(venue: string, pair: string): string {
@@ -359,6 +371,7 @@ export function OperationsView({
   agentActivityClient,
   onOpenDeploy,
   onOpenRun,
+  paperClient,
 }: OperationsViewProps): JSX.Element {
   const defaultNotificationsClient = useMemo(
     () => createNotificationsHttpClient(),
@@ -410,6 +423,9 @@ export function OperationsView({
 
   const { view, viewSession, fetchError, refreshing, lastSuccessAgeMs, refresh } =
     useOperationsRefresh(client, { session: outerRelease.session });
+  // Each deployment's strategy by the name Run gives it (M41.15): the label
+  // it was saved with, read again only when another strategy is deployed.
+  const savedStrategies = useSavedStrategies(paperClient, view?.deployments ?? NO_DEPLOYMENTS);
 
   // Check the stop (M46.K7) can leave a stop that sold before it left the
   // book held in Unresolved orders: that list reads again whenever the answer
@@ -892,7 +908,7 @@ export function OperationsView({
                   const resumeResult = resumeResults[resumeKey];
                   const pausePending = pending.has(pauseKey);
                   const resumePending = pending.has(resumeKey);
-                  const strategyName = formatStrategyName(deployment.pack_id);
+                  const strategyName = savedStrategyName(savedStrategies, deployment);
                   // With no name but its slug, the slug is shown once, as the name.
                   const slugOnly = strategyName === deployment.pack_id;
                   return (
