@@ -253,6 +253,20 @@ def _live_transport(s: _AppState, *, venue: str = "kraken"):
     return build_venue_preflight_transport(venue=venue, http_transport=s.keys_transport)
 
 
+def _freeze_refusal(exc: live_gate.EntryFrozen, message: str) -> JSONResponse:
+    # Only the known lock contention case is retryable. Never expose exception text.
+    code = "freeze_lock_busy" if exc.args == ("freeze_lock_busy",) else "freeze_generation_unavailable"
+    return JSONResponse(
+        {
+            "schema_version": SCHEMA_VERSION,
+            "code": code,
+            "ok": False,
+            "effect": "refused",
+            "message": message,
+        }
+    )
+
+
 def _live_arm_gate_refusal(
     result: live_gate.LiveGateResult,
     *,
@@ -2025,6 +2039,8 @@ def create_app(
                 )
             try:
                 state = live_gate.engage_kill(s.home, reason=reason, now=_now_seconds())
+            except live_gate.EntryFrozen as exc:
+                return _freeze_refusal(exc, "Cannot confirm the freeze. Check the workstation state.")
             except ValueError as exc:
                 return JSONResponse(
                     {
@@ -2050,15 +2066,7 @@ def create_app(
             try:
                 state = live_gate.release_kill(s.home)
             except live_gate.EntryFrozen as exc:
-                return JSONResponse(
-                    {
-                        "schema_version": SCHEMA_VERSION,
-                        "code": str(exc),
-                        "ok": False,
-                        "effect": "refused",
-                        "message": "Cannot safely release the freeze. Check the workstation state.",
-                    }
-                )
+                return _freeze_refusal(exc, "Cannot safely release the freeze. Check the workstation state.")
             return JSONResponse(
                 {
                     "schema_version": SCHEMA_VERSION,
