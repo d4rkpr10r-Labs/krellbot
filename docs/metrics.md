@@ -213,6 +213,40 @@ interval for the mean 0.01% to 0.99% (normal approximation)". The sample
 line itself still says no statistical confidence is computed for the
 receipt's figures, which stays true: the interval is for this mean only.
 
+## Seeded backtest study
+
+Open **Seeded backtest study** under a completed research result, enter a
+seed from 0 to 4294967295 and choose **Run study**. Compare the same seed,
+receipt and study input hashes across workstations. The authenticated read
+`GET /api/v1/jobs/{job_id}/statistics/{seed}` requires a local backtest,
+its matching run record and trade sidecar. It does not submit a job,
+reveal a holdout or promote an experiment.
+
+- **Trade order.** Take the largest drop from a prior peak in cumulative
+  net profit in quote units, starting at zero, after each closed trade.
+  Monte Carlo shuffles those amounts 1,024 times without replacement and
+  reports the 95th percentile of that decline. Fixed amounts ignore how
+  capital and sizing could change with the path.
+- **Mean return.** Draw the same number of completed trades with replacement
+  1,024 times. Report the 2.5th and 97.5th percentiles of their sample
+  mean net return percentages. Both studies use nearest ranks and need
+  two trades. Small samples and dependent trades can mislead.
+- **Entry rule.** Exclude warm-up and the last decision. A hit means a next
+  observed bar closed above its open after an entry target. Count targets
+  even when already invested. Compare those hits against every circular
+  alignment of the next-bar outcomes, up to 1,024 alignments. For longer
+  series include the original and 1,023 distinct random shifts. The one-sided
+  p-value counts alignments with at least as many hits, divided by alignments
+  tested. Circular shifts retain clustering and assume a stable null process.
+  No variation in targets or directions means unknown. Gaps can separate
+  adjacent observations. This tests direction only and ignores fills, costs
+  and how many rules the researcher tried.
+
+Study inputs bind the complete trade list and decision trace to a digest.
+This identifies local inputs without authenticating their origin. A changed
+seed can change the estimates without changing the backtest. No statistic
+is a forecast or approval to trade.
+
 ## Number format and determinism
 
 Prices, money, returns and ratios are exact Decimal text on the wire (plain

@@ -315,7 +315,12 @@ the new build after an upgrade has not been verified yet.
 
 To roll back, install the previous archive again. When the home holds only
 paper and prediction state, the previous build reads it as it is, with one
-exception below. A home with live state follows [Downgrades](#downgrades).
+exception below, and writes to it as it is: the order indexes a newer
+build adds to `ops.sqlite` use SQLite's JSON functions, and every write
+there keeps them up. Such writes were verified with SQLite 3.45.1, 3.46.1
+and 3.53.1; a runtime without the JSON functions is untested and may fail
+to write. Keep a backup of the home before upgrading. A home with live
+state follows [Downgrades](#downgrades).
 
 If you saved **Settings → Agents & limits** in the newer build and roll back
 to v0.9.9, v0.9.9 keeps the file but cannot read its format. Releases before
