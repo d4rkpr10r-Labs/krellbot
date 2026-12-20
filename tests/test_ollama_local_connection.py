@@ -877,7 +877,8 @@ def test_a_timeout_through_the_reader_means_not_running(monkeypatch):
 
 def test_total_memory_on_linux_reads_the_physical_page_count(monkeypatch):
     values = {"SC_PHYS_PAGES": 4_000_000, "SC_PAGE_SIZE": 4096}
-    monkeypatch.setattr(local_ollama.os, "sysconf", lambda name: values[name])
+    # os.sysconf does not exist on Windows; the code under test calls it only on POSIX.
+    monkeypatch.setattr(local_ollama.os, "sysconf", lambda name: values[name], raising=False)
     assert total_memory_bytes("linux") == 4_000_000 * 4096
 
     values["SC_PHYS_PAGES"] = -1
