@@ -115,13 +115,23 @@ def _is_free(item: dict) -> bool:
     return _is_zero_price(pricing.get("prompt")) and _is_zero_price(pricing.get("completion"))
 
 
+def is_free_model_id(model_id: object) -> bool:
+    """Syntax check only. Eligibility also requires verified pricing and tool support."""
+    return (
+        isinstance(model_id, str)
+        and len(model_id) <= _MAX_ID
+        and _FREE_ID.fullmatch(model_id) is not None
+        and not model_id.lower().startswith(_ROUTER_PREFIX)
+    )
+
+
 def _candidate(item: Any, guide: FreeModelsGuide) -> FreeModel | None:
     if not isinstance(item, dict):
         return None
     model_id = item.get("id")
-    if not isinstance(model_id, str) or len(model_id) > _MAX_ID or _FREE_ID.fullmatch(model_id) is None:
+    if not is_free_model_id(model_id):
         return None
-    if model_id.lower().startswith(_ROUTER_PREFIX) or guide.avoids(model_id):
+    if guide.avoids(model_id):
         return None
     context = _context(item)
     if context is None or context < guide.min_context:

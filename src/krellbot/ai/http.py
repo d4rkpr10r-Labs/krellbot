@@ -24,11 +24,14 @@ class TransportError(Exception):
     ``request_id`` is the response's ``x-request-id`` header when there was one.
     """
 
-    def __init__(self, status: int | None, body: str = "", *, request_id: str | None = None) -> None:
+    def __init__(
+        self, status: int | None, body: str = "", *, request_id: str | None = None, retry_after: bool = False
+    ) -> None:
         super().__init__(f"transport error status={status}")
         self.status = status
         self.body = body
         self.request_id = request_id
+        self.retry_after = retry_after
 
 
 class HttpTransport(Protocol):
@@ -79,7 +82,14 @@ def _http_error(exc: urllib.error.HTTPError) -> TransportError:
         text = exc.read(_MAX_ERROR_BODY).decode("utf-8", "replace")
     except (OSError, ValueError):
         text = ""
-    return TransportError(exc.code, text, request_id=_request_id(exc.headers))
+    # Do not log, display or retain the value. Even an unreadable delay
+    # stops automatic free-model fallback for this check.
+    try:
+        names = {k.lower(): v for k, v in exc.headers.items()} if exc.headers is not None else {}
+        retry_after = "retry-after" in names or names.get("x-ratelimit-remaining") == "0"
+    except Exception:  # noqa: BLE001 — do not assume an unreadable limit permits a retry
+        retry_after = True
+    return TransportError(exc.code, text, request_id=_request_id(exc.headers), retry_after=retry_after)
 
 
 class _NoRedirect(urllib.request.HTTPRedirectHandler):

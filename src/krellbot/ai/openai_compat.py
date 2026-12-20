@@ -29,6 +29,7 @@ import json
 from collections.abc import Callable, Iterator, Sequence
 from typing import Any, Literal
 
+from krellbot.ai import openrouter_errors
 from krellbot.ai.http import (
     BadStream,
     HttpTransport,
@@ -145,11 +146,13 @@ class OpenAICompatAdapter:
         credential: str | None,
         transport: HttpTransport,
         *,
+        openrouter: bool = False,
         extra_headers: dict | None = None,
         token_limit_field: Literal["max_tokens", "max_completion_tokens"] = "max_tokens",
         api: Api = "chat_completions",
         token_source: Callable[[], str] | None = None,
     ) -> None:
+        self._openrouter = openrouter
         self._api = api
         self._url = base_url.rstrip("/") + ("/responses" if api == "responses" else "/chat/completions")
         self._credential = credential
@@ -179,7 +182,10 @@ class OpenAICompatAdapter:
         except TransportError as exc:
             if usage_box[0] is not None:
                 yield usage_box[0]
-            yield error_from_responses_transport(exc) if self._api == "responses" else error_from_transport(exc)
+            if self._openrouter:
+                yield openrouter_errors.from_http(model, exc)
+            else:
+                yield error_from_responses_transport(exc) if self._api == "responses" else error_from_transport(exc)
         except Exception as exc:  # noqa: BLE001 — adapters never raise; coerced to ProviderError
             # Tokens already spent still count toward budgets: Usage precedes the error.
             if usage_box[0] is not None:
@@ -227,6 +233,8 @@ class OpenAICompatAdapter:
                 break
             chunk = parse_json_object(payload, "stream chunk")
             if chunk.get("error") is not None:
+                if self._openrouter:
+                    raise StreamFailure(openrouter_errors.classify(model, chunk["error"]))
                 raise StreamFailure(
                     ProviderError(_error_code_from_body(chunk["error"]), "The provider reported an error.")  # type: ignore[arg-type]
                 )
