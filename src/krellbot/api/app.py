@@ -253,6 +253,20 @@ def _live_transport(s: _AppState, *, venue: str = "kraken"):
     return build_venue_preflight_transport(venue=venue, http_transport=s.keys_transport)
 
 
+def _freeze_refusal(exc: live_gate.EntryFrozen, message: str) -> JSONResponse:
+    # Only the known lock contention case is retryable. Never expose exception text.
+    code = "freeze_lock_busy" if exc.args == ("freeze_lock_busy",) else "freeze_generation_unavailable"
+    return JSONResponse(
+        {
+            "schema_version": SCHEMA_VERSION,
+            "code": code,
+            "ok": False,
+            "effect": "refused",
+            "message": message,
+        }
+    )
+
+
 def _live_arm_gate_refusal(
     result: live_gate.LiveGateResult,
     *,
@@ -2025,6 +2039,8 @@ def create_app(
                 )
             try:
                 state = live_gate.engage_kill(s.home, reason=reason, now=_now_seconds())
+            except live_gate.EntryFrozen as exc:
+                return _freeze_refusal(exc, "Cannot confirm the freeze. Check the workstation state.")
             except ValueError as exc:
                 return JSONResponse(
                     {
@@ -2047,7 +2063,10 @@ def create_app(
                 status_code=200,
             )
         if command == "operations.release_kill":
-            state = live_gate.release_kill(s.home)
+            try:
+                state = live_gate.release_kill(s.home)
+            except live_gate.EntryFrozen as exc:
+                return _freeze_refusal(exc, "Cannot safely release the freeze. Check the workstation state.")
             return JSONResponse(
                 {
                     "schema_version": SCHEMA_VERSION,
@@ -3436,6 +3455,19 @@ def create_app(
 
         headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
         return StreamingResponse(_emit(), media_type="text/event-stream", headers=headers)
+
+    @app.get("/api/v1/operations/entry-freeze")
+    def entry_freeze(request: Request) -> Response:
+        """Report the local freeze without disclosing the operator's private reason."""
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        snapshot = live_gate.freeze_state(s.home)
+        return JSONResponse(
+            {"schema_version": "1", "generation": snapshot.generation, "engaged": snapshot.engaged},
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/v1/operations")
     async def operations(request: Request) -> Response:
