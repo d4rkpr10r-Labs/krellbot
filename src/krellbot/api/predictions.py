@@ -272,3 +272,34 @@ def register(app: FastAPI) -> None:
         except ValueError as exc:
             return _error(PredictionReadError(400, "prediction_paper_refused", str(exc)))
         return JSONResponse(reply, headers=_NO_STORE)
+
+    @app.get("/api/v1/prediction-watchlist")
+    def watchlist(request: Request):
+        from krellbot.application.watchlist import saved_markets
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        try:
+            return JSONResponse(saved_markets(state.home), headers=_NO_STORE)
+        except PredictionReadError as exc:
+            return _error(exc)
+
+    @app.post("/api/v1/prediction-watchlist")
+    async def update_watchlist(request: Request):
+        from krellbot.application.watchlist import change_watchlist
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 8192)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            return JSONResponse(await run_in_threadpool(change_watchlist, state.home, body), headers=_NO_STORE)
+        except PredictionReadError as exc:
+            return _error(exc)
+        except OSError:
+            return _error(PredictionReadError(503, "watchlist_write_error", "Cannot save watchlist."))
