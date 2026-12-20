@@ -178,3 +178,17 @@ def test_do_not_credit_an_early_id_before_checking_the_next_page(home, second):
     with pytest.raises(RuntimeError, match="kraken"):
         _send(venue, "buy")
     assert not _adds(fake)
+
+
+def test_an_incomplete_exact_open_row_cannot_hide_a_second_closed_id(home):
+    fake = FakeKrakenTransport()
+    fake.set_order_books(
+        open_rows={"BROKEN": _row(status="open", vol="")},
+        closed_rows={"OTHER": _row()},
+    )
+    venue = _build_venue(fake, home)
+    with pytest.raises(RuntimeError, match="cannot read"):
+        _send(venue, "buy")
+    assert [c.url.rsplit("/", 1)[1] for c in fake.calls] == ["OpenOrders", "ClosedOrders"]
+    assert venue.order_outcome(ID, pair=PAIR).status == "unknown"
+    assert not _adds(fake)

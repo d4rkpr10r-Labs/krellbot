@@ -996,7 +996,10 @@ class KrakenVenue:
         seen: set[str] = set()
         incomplete = False
         match: _Listed | None = None
-        for bucket, payload in self._client_books(coid):
+        # Finish the bounded read before selecting an order. The final
+        # count check and a second copy can invalidate an earlier row.
+        books = list(self._client_books(coid))
+        for bucket, payload in books:
             book = _result(payload).get(bucket)
             if not isinstance(book, dict):
                 incomplete = True
