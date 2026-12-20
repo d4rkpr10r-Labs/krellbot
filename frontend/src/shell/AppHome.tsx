@@ -16,7 +16,7 @@ import {
   paperHealthSentence,
   usePaperHealth,
 } from "../features/paper/paperHealth";
-import { formatStrategyName } from "../components/format/strategyName";
+import { savedStrategyName, useSavedStrategies } from "../components/format/savedStrategyNames";
 import type { StarterCatalogue } from "../features/strategies/StarterPicker.client";
 import { useReleaseCopy } from "../release/ReleasePolicyProvider";
 import type { View } from "./Navigation";
@@ -62,11 +62,6 @@ type AppHomeProps = {
   /** Replay the post-wizard setup tour. Absent in tests that render home alone. */
   onReplaySetupTour?: () => void;
 };
-
-/** The run's strategy by its one name (M41.15), the same as Run, Strategies and Operations. */
-function friendlyPaperRunName(packId: string): string {
-  return formatStrategyName(packId);
-}
 
 /**
  * `armed`: nothing will check the run on its own (the hourly check is off),
@@ -185,9 +180,14 @@ export function AppHome({
   const paperState: HomePaperState =
     notChecking && (readState === "running" || readState === "waiting") ? "armed" : readState;
   const hasPaperRun = primaryPaperRun !== null;
+  // The run's strategy by the name Run and Strategies give it (M41.15): the
+  // label it was saved with, read from the saved strategies, else its id alone.
+  const savedStrategies = useSavedStrategies(paperClient, armedPaperRuns);
   const primaryPaperTitle = primaryPaperRun
-    ? friendlyPaperRunName(primaryPaperRun.pack_id)
+    ? savedStrategyName(savedStrategies, primaryPaperRun)
     : null;
+  // With no name but its slug, the slug is shown once, as the name.
+  const primarySlugOnly = primaryPaperRun !== null && primaryPaperTitle === primaryPaperRun.pack_id;
   const extraPaperRunCount =
     armedPaperRuns.length > 1 ? armedPaperRuns.length - 1 : 0;
 
@@ -209,7 +209,13 @@ export function AppHome({
       <div className="app-home__active-paper-copy">
         <p className="app-home__active-paper-title">
           {HOME_PAPER_TITLE[paperState]}:{" "}
-          {primaryPaperTitle}
+          {/* The exact id one hover away, in a title (owner decision 5), so Home's hero keeps its height. */}
+          <span
+            data-testid="app-home-active-paper-name"
+            title={primaryPaperRun !== null && !primarySlugOnly ? `Strategy id ${primaryPaperRun.pack_id}` : undefined}
+          >
+            {primaryPaperTitle}
+          </span>
           {extraPaperRunCount > 0
             ? ` (+${extraPaperRunCount} more)`
             : ""}
