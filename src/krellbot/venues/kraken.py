@@ -993,7 +993,8 @@ class KrakenVenue:
         """
         if not _text(coid) or not _text(pair):
             raise _Unproven(_UNTOLD)
-        seen: set[str] = set()
+        seen: dict[str, object] = {}
+        torn = False
         incomplete = False
         match: _Listed | None = None
         # Finish the bounded read before selecting an order. The final
@@ -1017,23 +1018,37 @@ class KrakenVenue:
                 ):
                     raise _Unproven(_TORN)
                 duplicate = txid in seen
-                seen.add(txid)
+                previous = seen.get(txid)
+                seen[txid] = raw
                 if not isinstance(raw, dict):
                     incomplete = True
                     continue
                 client = raw.get("cl_ord_id")
+                refid = raw.get("refid")
+                if refid not in (None, "") and not _text(refid):
+                    if client == coid:
+                        raise _Unproven(_UNREAD)
+                    incomplete = True
+                    continue
                 if client != coid:
                     # An unfiltered book can include manual orders or other
                     # clients. Never use a numeric reference to identify one.
                     # A malformed row cannot establish absence, either.
-                    volume = _optional_decimal(raw.get("vol"))
+                    try:
+                        order = _open_order(txid, raw)
+                    except RuntimeError:
+                        incomplete = True
+                        continue
                     if (
                         (client is not None and not _text(client))
-                        or volume is None
-                        or not volume.is_finite()
-                        or volume <= 0
+                        or order is None
+                        or not order.qty.is_finite()
+                        or order.qty <= 0
                     ):
                         incomplete = True
+                    if isinstance(previous, dict) and not _consistent_copies(previous, raw):
+                        # Continue looking for a separate authoritative order.
+                        torn = True
                     continue
                 if duplicate and (match is None or match.order_id != txid):
                     raise _Unproven(_TORN)
@@ -1047,18 +1062,13 @@ class KrakenVenue:
                     # An open order can close between the two reads. The
                     # later copy must describe the same order and cannot
                     # unwind an earlier execution.
-                    before, after = _executed_qty(match.row), _executed_qty(raw)
-                    if (
-                        before is None
-                        or after is None
-                        or after < before
-                        or match.row["descr"]["type"] != raw["descr"]["type"]
-                        or _optional_decimal(match.row["vol"]) != _optional_decimal(raw["vol"])
-                    ):
+                    if not _consistent_copies(match.row, raw):
                         raise _Unproven(_TORN)
                 match = _Listed(bucket, txid, raw)
         if match is not None:
             return match
+        if torn:
+            raise _Unproven(_TORN)
         if incomplete:
             raise _Unproven(_UNREAD)
         return None
@@ -1580,6 +1590,31 @@ def _executed_qty(raw: dict) -> Decimal | None:
     if executed is None or not executed.is_finite() or executed < 0:
         return None
     return executed
+
+
+def _consistent_copies(opened: dict, closed: dict) -> bool:
+    """The same transaction may gain fills between reads, never change identity."""
+    if any(opened.get(key) != closed.get(key) for key in ("cl_ord_id", "refid")):
+        return False
+    first, last = opened.get("descr"), closed.get("descr")
+    if not isinstance(first, dict) or not isinstance(last, dict):
+        return False
+    for field in ("pair", "type", "ordertype"):
+        if not _text(first.get(field)) or first[field] != last.get(field):
+            return False
+    qty, final_qty = _optional_decimal(opened.get("vol")), _optional_decimal(closed.get("vol"))
+    before, after = _executed_qty(opened), _executed_qty(closed)
+    return (
+        qty is not None
+        and qty.is_finite()
+        and qty > 0
+        and final_qty is not None
+        and final_qty.is_finite()
+        and qty == final_qty
+        and before is not None
+        and after is not None
+        and before <= after <= qty
+    )
 
 
 def _outcome_of(found: tuple[str, str, dict] | None) -> OrderOutcome:
