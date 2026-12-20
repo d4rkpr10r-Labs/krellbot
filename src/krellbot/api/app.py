@@ -6485,7 +6485,11 @@ def create_app(
 
     @app.get("/api/v1/ai/providers")
     async def ai_providers(request: Request) -> Response:
-        """List the AI provider presets a connection can start from."""
+        """List the AI provider presets a connection can start from.
+
+        ``credential`` is ``required``, ``optional`` (custom endpoints) or
+        ``not_needed`` (a keyless preset such as Ollama, which refuses a key).
+        """
 
         from krellbot.ai.providers import PRESETS
 
@@ -6502,7 +6506,7 @@ def create_app(
                 "custom": p.custom,
                 "signin": p.signin,
                 "lists_models": p.lists_models,
-                "credential": "optional" if p.custom else "required",
+                "credential": "not_needed" if p.keyless else ("optional" if p.custom else "required"),
             }
             for p in PRESETS.values()
         ]
@@ -6559,6 +6563,36 @@ def create_app(
             )
         return _ai_json({"ok": True, "effect": "unchanged", "models": [m.as_dict() for m in pick.models]})
 
+    @app.get("/api/v1/ai/local/ollama")
+    async def ai_local_ollama(request: Request) -> Response:
+        """Whether Ollama runs on the computer running Krellbot, what it has, and the model to suggest (M42.3).
+
+        Read only when the person picks the local choice: nothing asks Ollama at
+        startup or in the background. Reads Ollama's ``/api/version``,
+        ``/api/tags`` and ``/api/ps`` at the fixed loopback address
+        ``127.0.0.1:11434`` only (no host, port or URL comes from the request),
+        with no key, no redirect, no proxy and a capped body
+        (``local_ollama.OllamaReader``). With Tailscale remote access on, that
+        is still the computer running Krellbot, not the browser's device.
+
+        Always 200. ``running``; ``version`` and ``too_old`` (below 0.8.0, no
+        streamed tool calls); ``models``, the installed ones (``name`` and
+        ``size`` in bytes; Ollama Cloud models are left out);
+        ``total_memory_bytes``; ``recommended``, a guide tag whether or not it
+        is installed; ``context_length``, the window Ollama reports for its
+        loaded models. ``null`` means unknown (not running, an unreadable
+        answer, or nothing loaded); Ollama's body is never echoed.
+        """
+
+        from krellbot.ai import local_ollama
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        found = await asyncio.to_thread(local_ollama.detect_ollama, s.ai_transport or local_ollama.OllamaReader())
+        return _ai_json({"ok": True, "effect": "unchanged", **found.as_dict()})
+
     @app.get("/api/v1/ai/connections")
     async def ai_connections(request: Request) -> Response:
         """List AI connections and the active one. Never returns or reads a credential."""
@@ -6591,7 +6625,9 @@ def create_app(
 
         Body: ``preset``, ``model``, and optionally ``credential``,
         ``base_url`` (custom presets only) and ``label``. A custom endpoint
-        with no key is stored as ``auth: "none"``.
+        with no key is stored as ``auth: "none"``, as a keyless preset
+        (Ollama) always is; a key sent with a keyless preset is refused with
+        ``ai_credential_not_needed``.
         """
 
         from krellbot.ai.connections import ConnectionRefused
@@ -6874,8 +6910,14 @@ def create_app(
                     if base_url is not None and base_url.rstrip("/") != preset.base_url:
                         raise ConnectionRefused("ai_endpoint_fixed")
                     url = preset.base_url
-                key = ConnectionStore._clean_credential(api_key)
-                if key is None and not preset.custom:
+                if preset.keyless:
+                    # A keyless preset (Ollama) lists with no key; a key sent with it is refused, unread.
+                    if api_key is not None and api_key.strip():
+                        raise ConnectionRefused("ai_credential_not_needed")
+                    key = None
+                else:
+                    key = ConnectionStore._clean_credential(api_key)
+                if key is None and not preset.custom and not preset.keyless:
                     raise ConnectionRefused("ai_credential_required")
                 if not preset.lists_models:
                     from krellbot.ai.models import REASON_NO_MODEL_LIST
