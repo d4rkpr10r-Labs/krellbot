@@ -157,8 +157,9 @@ class _AppState:
     paper_service: object = field(default=None)  # PaperService singleton per home
     rehearsal_service: object = field(default=None)
     live_transport: object = field(default=None)  # test spy override for live.preflight
-    # Test hook for ``positions.close``: ``armed_list -> (venue_obj, reader)``;
-    # None builds the scheduler's own venue (``cli.venue_for_tick``).
+    # Test hook for ``positions.close`` and ``operations.settle_stop_cancel``:
+    # ``armed_list -> (venue_obj, reader)``; None builds the scheduler's own
+    # venue (``cli.venue_for_tick``).
     close_venue_opener: object = field(default=None)
     prediction_transport: object = None  # injectable public GET transport for prediction markets
     keys_transport: object = field(default=None)  # injectable venue transport for keys routes
@@ -997,7 +998,7 @@ def _diagnostic_alerts(home: Path, *, now: int, armed: list[kb_config.ArmedPack]
     from krellbot import secrets as kb_secrets
 
     try:
-        collected = alerts_app.collect(home, now=now)
+        collected = alerts_app.collect(home, now=now, read_license_cache=False)
     except Exception:  # noqa: BLE001 — diagnostics must survive an unreadable source.
         return _UNAVAILABLE
     paper_venues, paper_feeds = _diagnostic_paper_scope(armed or [], _read_journal_records(home))
@@ -2091,6 +2092,48 @@ def create_app(
                 status_code=200,
                 headers={"Cache-Control": "no-store"},
             )
+        if command == "operations.settle_stop_cancel":
+            # Settle one run's stop cancel record from the venue's answer
+            # only: the engine runs the tick's own read of the stop's order
+            # record under the venue's tick lock. Never sends, places,
+            # cancels or sells; without an answer the hold stays. A failure
+            # the engine does not name answers ``check_failed`` in fixed
+            # words, never its text, and the screen reads its lists again.
+            from krellbot.run import StopCancelSettleResult, settle_stop_cancel_by_operator
+
+            venue = inner.get("venue")
+            pair = inner.get("pair")
+            if not isinstance(venue, str) or not isinstance(pair, str):
+                settled = StopCancelSettleResult(code="bad_input")
+            else:
+                try:
+                    settled = await asyncio.to_thread(
+                        settle_stop_cancel_by_operator,
+                        venue=venue,
+                        pair=pair,
+                        open_venue=s.close_venue_opener,
+                        home=s.home,
+                    )
+                except Exception as exc:  # noqa: BLE001 — any failure answers in fixed words, never its text.
+                    import logging
+
+                    logging.getLogger("krellbot.api").warning("stop check failed: %s", type(exc).__name__)
+                    settled = StopCancelSettleResult(code="check_failed", effect="unknown")
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "correlation_id": correlation_id,
+                    "code": settled.code,
+                    "ok": settled.ok,
+                    "effect": settled.effect,
+                    "message": settled.message,
+                    "venue": venue if isinstance(venue, str) else None,
+                    "pair": pair if isinstance(pair, str) else None,
+                    "mode": settled.mode,
+                },
+                status_code=200,
+                headers={"Cache-Control": "no-store"},
+            )
         if command == "positions.close":
             # Sell exactly the strategy-owned quantity of one arm (paper or
             # live) on the operator's word, with the pair typed back. The
@@ -2738,6 +2781,11 @@ def create_app(
             )
         return JSONResponse(snap.to_dict(), status_code=200)
 
+    async def _fill_models(request: Request, s: _AppState, job_id: str) -> dict:
+        if request.headers.get("X-Krellbot-Fill-Models") != "1":
+            return {}
+        return {"fill_models": await asyncio.to_thread(s.jobs.fill_models_for, job_id)}
+
     @app.get("/api/v1/jobs/{job_id}/result")
     async def get_job_result(request: Request, job_id: str) -> Response:
         s = _state(request.app)
@@ -2760,7 +2808,9 @@ def create_app(
                 {"code": JOB_ERROR_RESULT_UNAVAILABLE},
                 status_code=404,
             )
-        return JSONResponse(result, status_code=200)
+        return JSONResponse(
+            {**result, **await _fill_models(request, s, job_id)}, status_code=200, headers={"Cache-Control": "no-store"}
+        )
 
     @app.get("/api/v1/jobs/{job_id}/fills")
     async def get_job_fills(request: Request, job_id: str) -> Response:
@@ -2890,6 +2940,21 @@ def create_app(
                 status_code=404,
             )
         return JSONResponse(analytics, status_code=200, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/v1/jobs/{job_id}/statistics/{seed}")
+    async def research_statistics(request: Request, job_id: str, seed: str) -> Response:
+        from krellbot.api.research_statistics import study
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        if not re.fullmatch(r"[0-9]{1,10}", seed) or int(seed) >= 2**32:
+            return JSONResponse({"code": "invalid_statistics_seed"}, status_code=400)
+        report = await asyncio.to_thread(study, s.jobs, job_id, int(seed))
+        if report is None:
+            return JSONResponse({"code": "statistics_unavailable"}, status_code=404)
+        return JSONResponse(report, headers={"Cache-Control": "no-store"})
 
     @app.get("/api/v1/jobs/{job_id}/coverage")
     async def get_job_coverage(request: Request, job_id: str) -> Response:
@@ -3055,7 +3120,13 @@ def create_app(
                 status_code=404,
             )
         return JSONResponse(
-            {"schema_version": SCHEMA_VERSION, "job_id": snap.id, "state": batch["state"], "batch": batch["batch"]},
+            {
+                "schema_version": SCHEMA_VERSION,
+                "job_id": snap.id,
+                "state": batch["state"],
+                "batch": batch["batch"],
+                **await _fill_models(request, s, snap.id),
+            },
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
@@ -3097,7 +3168,13 @@ def create_app(
                 status_code=404,
             )
         return JSONResponse(
-            {"schema_version": SCHEMA_VERSION, "job_id": snap.id, "state": sweep["state"], "sweep": sweep["sweep"]},
+            {
+                "schema_version": SCHEMA_VERSION,
+                "job_id": snap.id,
+                "state": sweep["state"],
+                "sweep": sweep["sweep"],
+                **await _fill_models(request, s, snap.id),
+            },
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
@@ -3146,6 +3223,7 @@ def create_app(
                 "job_id": snap.id,
                 "state": walk_forward["state"],
                 "walk_forward": walk_forward["walk_forward"],
+                **await _fill_models(request, s, snap.id),
             },
             status_code=200,
             headers={"Cache-Control": "no-store"},
@@ -3201,6 +3279,7 @@ def create_app(
                 "state": portfolio["state"],
                 "label": portfolio["label"],
                 "portfolio": portfolio["portfolio"],
+                **await _fill_models(request, s, snap.id),
             },
             status_code=200,
             headers={"Cache-Control": "no-store"},
@@ -3385,7 +3464,8 @@ def create_app(
         # GET /api/v1/notifications/delivery and never fails this read.
         from krellbot import notifications as kb_notifications
 
-        kb_notifications.maybe_notify(
+        await asyncio.to_thread(
+            kb_notifications.maybe_notify,
             s.home,
             body.get("alerts") or [],
             notifier=s.alert_notifier,
@@ -3457,6 +3537,16 @@ def create_app(
 
         try:
             body = kb_notifications.update_settings(s.home, payload)
+        except kb_notifications.SettingsConflict:
+            return JSONResponse(
+                {
+                    "schema_version": SCHEMA_VERSION,
+                    "code": "settings_conflict",
+                    "ok": False,
+                    "message": "Settings changed or are busy. Refresh and review your selections before saving.",
+                },
+                status_code=409,
+            )
         except ValueError:
             # Fixed copy only — do not echo exception text (CodeQL py/stack-trace-exposure).
             return JSONResponse(
@@ -4131,6 +4221,36 @@ def create_app(
             )
         return JSONResponse(
             {"schema_version": SCHEMA_VERSION, "orders": rows},
+            status_code=200,
+            headers={"Cache-Control": "no-store"},
+        )
+
+    @app.get("/api/v1/operations/stop-cancel-holds")
+    async def operations_stop_cancel_holds(request: Request) -> Response:
+        """Return each armed run its stop cancel record holds (read-only, M46.K7).
+
+        Same session gate as ``GET /api/v1/operations/unresolved-orders``
+        (``_gate_get``). Each row carries ``venue``, ``pair``, ``mode`` and the
+        stop ``order_ids`` the record names (none when it cannot be read).
+        ``operations.settle_stop_cancel`` settles one from the venue's
+        answer. The body never carries a path, a key or exception text; armed
+        runs that cannot be read are a 503, never an empty list.
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        try:
+            holds = alerts_app.stop_cancel_holds(s.home)
+        except (OSError, ValueError):
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "error": "holds_unavailable"},
+                status_code=503,
+                headers={"Cache-Control": "no-store"},
+            )
+        return JSONResponse(
+            {"schema_version": SCHEMA_VERSION, "holds": [hold.to_dict() for hold in holds]},
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
@@ -5158,6 +5278,105 @@ def create_app(
             return failed(400, "secret_detected", "paper fills export refused")
         return JSONResponse(body, status_code=200, headers={"Cache-Control": "no-store"})
 
+    # ---- apply a saved revision to a paper run --------------------------------
+
+    @app.post("/api/v1/paper/apply-revision")
+    async def paper_apply_revision(request: Request) -> Response:
+        """Switch a paper run to a saved revision of its strategy, in one step.
+
+        The strategy comparison sends it once the person has seen the diff
+        against the revision the run uses and confirmed it. Same state-change
+        gate as the paper commands (``POST /api/v1/commands``:
+        ``_gate_state_change``'s loopback Origin, session cookie and CSRF,
+        and the loopback Host middleware); a read-only tailnet session is
+        refused before it runs. The body is ``{venue, pair, revision_id,
+        running_revision_id}``: the run's venue and pair id, a saved revision
+        named by its id (a sha256 hex digest), never by a path, and the id of
+        the running revision it was compared with, which is the only one the
+        command replaces (``running_revision_changed`` when the run uses
+        another by then). A bad body is 400
+        ``invalid_request``; a revision that is not saved is 404
+        ``draft_not_found`` and one that is not runnable 403
+        ``draft_not_runnable``, as ``paper.arm`` answers them, before any arm
+        record is read. Otherwise the answer is 200 with
+        ``PaperService.apply_revision``'s result: ``revision_applied``, or a
+        typed refusal that changed nothing; the screen words each code. An
+        applied revision is marked deployed, as a paper arm of it is. The
+        command runs in a worker thread, off the event loop; a failed write
+        is 500 ``apply_failed``, with no exception text.
+        """
+
+        s = _state(request.app)
+        denied = _gate_state_change(request, s)
+        if denied is not None:
+            return denied
+
+        def failed(status_code: int, code: str, message: str) -> Response:
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, "ok": False, "code": code, "message": message},
+                status_code=status_code,
+                headers={"Cache-Control": "no-store"},
+            )
+
+        try:
+            payload = await request.json()
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+            payload = None
+        if not isinstance(payload, dict):
+            return failed(400, "invalid_request", "send venue, pair, revision_id and running_revision_id")
+        venue, pair, revision_id = payload.get("venue"), payload.get("pair"), payload.get("revision_id")
+        running_revision_id = payload.get("running_revision_id")
+        if (
+            not isinstance(venue, str)
+            or not isinstance(pair, str)
+            or not isinstance(revision_id, str)
+            or not isinstance(running_revision_id, str)
+        ):
+            return failed(400, "invalid_request", "send venue, pair, revision_id and running_revision_id as text")
+        if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
+            return failed(400, "invalid_request", "pair must be a pair id such as ETH-USD or BTCUSDT")
+        # A revision id names a file in the draft store, so only a digest passes, never a path.
+        if _SIZE_PREVIEW_REVISION.fullmatch(revision_id) is None:
+            return failed(400, "invalid_request", "revision_id must be a saved revision's id")
+        if _SIZE_PREVIEW_REVISION.fullmatch(running_revision_id) is None:
+            return failed(400, "invalid_request", "running_revision_id must be a saved revision's id")
+        # Not a no-op: the same 64 hex digits, rebuilt from their number, so the draft store joins its
+        # file names from a string built here rather than from request text (CI's path check needs it).
+        revision_id = f"{int(revision_id, 16):064x}"
+        draft = _draft_service(s)
+
+        def confirmed_draft():
+            # Check the actual content before the draft store reads the pack.
+            # A filename and validation metadata alone cannot identify it.
+            path = draft.revision_path(revision_id)
+            if draft.running_revision_id(path, revision_id) is None:
+                raise DraftNotRunnable(revision_id, reason="saved revision changed")
+            return draft.pack_for_arm(revision_id)
+
+        try:
+            pack_path, _pack = await asyncio.to_thread(confirmed_draft)
+        except RevisionNotFound:
+            return failed(404, "draft_not_found", "no saved revision has that id")
+        except (DraftNotRunnable, ValueError, RecursionError):
+            return failed(403, "draft_not_runnable", "that revision is not validated to run")
+        try:
+            result = await asyncio.to_thread(
+                _paper_service(s).apply_revision,
+                pack_path,
+                venue=venue,
+                pair=pair,
+                running_revision_id=running_revision_id,
+                expected_revision_id=revision_id,
+            )
+        except OSError:
+            return failed(500, "apply_failed", "the revision could not be applied")
+        if result.ok:
+            try:
+                await asyncio.to_thread(draft.mark_deployed, revision_id)
+            except (RevisionNotFound, DraftNotRunnable):
+                pass
+        return JSONResponse(result.to_dict(), status_code=200, headers={"Cache-Control": "no-store"})
+
     # ---- M30.5: next-entry size preview ---------------------------------------
 
     @app.get("/api/v1/paper/size-preview")
@@ -5788,7 +6007,7 @@ def create_app(
 
     @app.get("/api/v1/packs/{pack_id}/evidence")
     async def pack_evidence_record(request: Request, pack_id: str) -> Response:
-        """Serve a pack's evidence record v1, bound to the pack bytes on this machine.
+        """Serve pack evidence, defaulting to v1. X-Krellbot-Evidence: 2 opts into the job and paper projections.
 
         Same session gate as ``GET /api/v1/packs`` (``_gate_get``); read-only.
         The record comes from ``application.pack_evidence.build_pack_evidence``
@@ -5824,7 +6043,11 @@ def create_app(
         try:
             # Off the event loop: the record reads the whole paper journal, the job store and the lock file.
             record = await asyncio.to_thread(
-                pack_evidence_app.build_pack_evidence, s.home, safe_id, read_runs=s.jobs.run_evidence
+                pack_evidence_app.build_pack_evidence,
+                s.home,
+                safe_id,
+                read_runs=s.jobs.run_evidence,
+                read_links=s.jobs.linked_research if request.headers.get("X-Krellbot-Evidence") == "2" else None,
             )
         except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
             # Never the exception text (CodeQL: information exposure).
@@ -6301,6 +6524,39 @@ def create_app(
         if denied is not None:
             return denied
         return _ai_json({"ok": True, "effect": "unchanged", "guide": guide_view()})
+
+    @app.get("/api/v1/ai/openrouter/free-models")
+    async def ai_openrouter_free_models(request: Request) -> Response:
+        """OpenRouter's free models Krell can use, best first, read live from OpenRouter's public list.
+
+        Read only when the person picks the free choice: nothing calls OpenRouter
+        for this at startup or in the background. No key is sent. Answers up to
+        ten models with ``id``, ``display_name`` and ``context_window``; the
+        first three carry ``providers``, the companies serving them (``null``
+        when that read failed). A failed list read is 502 with a fixed ``code``
+        and ``detail``; OpenRouter's body is never echoed.
+        """
+
+        from krellbot.ai.free_models import pick_free_models
+        from krellbot.ai.http import UrllibTransport
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        pick = await asyncio.to_thread(pick_free_models, s.ai_transport or UrllibTransport())
+        if pick.error is not None:
+            return _ai_json(
+                {
+                    "ok": False,
+                    "effect": "refused",
+                    "code": pick.error.code,
+                    "detail": pick.error.message,
+                    "models": [],
+                },
+                502,
+            )
+        return _ai_json({"ok": True, "effect": "unchanged", "models": [m.as_dict() for m in pick.models]})
 
     @app.get("/api/v1/ai/connections")
     async def ai_connections(request: Request) -> Response:
