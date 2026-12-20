@@ -797,7 +797,7 @@ const SERVED_RULES: EntitlementDisclosure["rules"] = [
   {
     key: "paid_install_needs_sku_entitlement",
     group: "records",
-    text: "Installing a paid catalogue entry from Packs needs its purchase recorded on this computer as a SKU entitlement. Checkout records it; a refund removes it.",
+    text: "Paid packs are not sold individually. A paid catalogue install requires a SKU entitlement on this computer.",
   },
   {
     key: "records_can_disagree",
@@ -811,7 +811,7 @@ const PLAIN_RULES: Readonly<Record<string, string>> = {
   paid_catalogue_entries_need_license:
     "In the tick, the license decides one thing: whether packs installed from the paid catalogue may open new positions.",
   paid_install_needs_sku_entitlement:
-    "Installing a paid catalogue entry from Packs needs its purchase recorded on this computer as a pack entitlement. Checkout records it; a refund removes it.",
+    "Paid packs are not sold individually. A paid catalogue install requires a pack entitlement on this computer.",
   records_can_disagree:
     "The license status decides new entries. The pack entitlements decide paid installs. They are separate records on this computer and can disagree. A refund removes the pack entitlement but does not change the license status, so a refunded pack that is already running keeps opening new positions until the license lapses.",
 };
