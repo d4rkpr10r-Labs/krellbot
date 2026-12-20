@@ -3263,7 +3263,7 @@ export function StatusPanel({
         <DisclosureSection
           bare
           title="TradingView alert"
-          summary="Validate an alert without placing an order"
+          summary="Preview only · No orders"
           badge="Advanced"
           badgeTone="advanced"
           defaultOpen={false}
