@@ -1,5 +1,7 @@
 # TradingView alerts for paper trading
 
+**Preview only** · Pasted alerts cannot place orders or start runs.
+
 Krellbot can validate and preview an alert supplied through an authenticated
 local workstation session. In Run, open the TradingView alert panel and paste
 the alert JSON. This preview leaves runs, orders, and local

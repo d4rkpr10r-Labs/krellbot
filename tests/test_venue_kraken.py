@@ -291,6 +291,7 @@ def test_kraken_valid_trade_only_key_accepted(home):
                 "query-open-trades",
                 "modify-trades",
                 "close-trades",
+                "query-closed-trades",
             ]
         },
     )
