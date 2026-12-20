@@ -268,8 +268,8 @@ def test_entry_kraken_cannot_find_keeps_the_hold_and_is_never_resent(live):
     _tick(live, transport, NEXT_ENTRY_BARS)  # the pack wants a new entry on a later bar
 
     assert len(_add_orders(transport)) == 1
-    lookups = [c for c in transport.calls if c.url.endswith(("/OpenOrders", "/ClosedOrders")) and "userref" in c.form]
-    assert {c.form["userref"] for c in lookups} == {str(coid_userref(ENTRY_COID))}
+    lookups = [c for c in transport.calls if c.url.endswith(("/OpenOrders", "/ClosedOrders")) and "cl_ord_id" in c.form]
+    assert {c.form["cl_ord_id"] for c in lookups} == {ENTRY_COID}
     assert _held(live)
     assert _marked(live) == [ENTRY_COID]  # audited once, not per tick
     assert _resolutions(live) == []
@@ -357,7 +357,7 @@ def test_kraken_order_outcome_reads_executed_volume_and_never_sends(
 
     assert (outcome.status, outcome.filled_qty, outcome.authoritative) == (status, Decimal(filled), authoritative)
     assert {c.url.rsplit("/", 1)[-1] for c in transport.calls} <= {"OpenOrders", "ClosedOrders"}
-    assert all(c.form["userref"] == str(_REF) for c in transport.calls)
+    assert all(c.form["cl_ord_id"] == _COID and "userref" not in c.form for c in transport.calls)
 
 
 @pytest.mark.parametrize(
@@ -395,7 +395,7 @@ def _unreadable(**kw) -> dict:
         (
             {
                 "UNREADABLE": _unreadable(),
-                "READABLE": order_info(vol="1.25", vol_exec="0", status="open", pair=PAIR, userref=_REF),
+                "READABLE": order_info(vol="1.25", vol_exec="0", status="open", pair=PAIR, cl_ord_id=_COID),
             },
             {},
             "READABLE",
