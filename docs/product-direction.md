@@ -4,11 +4,16 @@
 
 Krellbot is **a local workstation for spot crypto strategies and binary event contracts**.
 The open-source Python engine and local React workstation run on the
-operator’s machine. Krellbot **never receives exchange keys**. Execution is
+operator’s machine. The hosted service never receives exchange keys. Execution is
 deterministic under declared inputs; every material decision leaves a
 receipt in the local journal.
 
-The website distributes the engine and sells optional premium capabilities.
+Dark Prior Labs uses `d4rkpr10r-Labs` for maintained infrastructure and
+the community index. Keep legal and copyright attributions accurate.
+Migrate pinned URLs, discovery, docs and tests together so existing homes
+can still find community packs.
+
+The website distributes the engine and offers an optional subscription.
 It is not in the trading loop and never holds operator funds or venue
 credentials.
 
@@ -36,20 +41,46 @@ Monetization is optional and separate from the free engine:
 1. **Exchange fee share / referral** — disclosed attribution when an
    operator creates or links an exchange account through a Krellbot
    referral path.
-2. **Pro packs + key-blind remote alerts** — paid strategy packs and
-   alerts that never require sending exchange keys off-machine.
-3. **Creator signed packs** — revenue share on signed packs sold through
-   the catalogue; pack format stays open so operators can author their
-   own without paying.
+2. **Maintained catalogue** — $39/month. Starter and community packs
+   remain free, including live use when separately qualified. A subscription
+   buys catalogue access. Park per-pack sales and creator revenue share.
+   Alerts never need exchange keys off-machine.
+
+Under the [20 December decisions](milestones/OWNER-2026-12-20.md), Stripe’s
+portal handles cancellation and payment management. Cancellation keeps
+access through the paid period. Offer a 14-day refund window for the
+initial subscription purchase. Process refunds through Stripe and remove
+the in-app per-pack refund form.
+A full refund revokes the entitlement. Preserve statutory consumer rights
+and obtain legal review of digital-content consent and withdrawal wording
+before publication.
+
+Require server-side payment verification, installation-bound claims and
+replay protection. A redirect alone grants nothing. Keep test and
+production keys, webhooks, stores and identities separate. Preserve paid
+provenance across drafts, snapshots, renames, removal of the source and
+restart. On lapse or revocation block new paid-pack exposure while
+preserving reconciliation, protective management and permitted exits.
 
 ## Non-negotiable rules
 
-- Exchange credentials live in the **OS keychain only** (see
-  `SECURITY.md`); never plaintext product storage for new stores.
+- The **OS keychain** is the supported default. For spot developer
+  overrides, a complete `KRELLBOT_<VEN>_KEY` and `KRELLBOT_<VEN>_SECRET`
+  pair takes precedence over the keychain. A partial pair in either source fails
+  closed. With neither source set, `KRELLBOT_<VEN>_KEYFILE` selects a
+  plaintext file. POSIX disallows group and other permission bits. Windows
+  requires a venue-specific acknowledgement in `run/plaintext-ack`. Environment values
+  can be inherited by child processes and files can enter backups. Keep
+  credentials out of logs, telemetry and diagnostics. Disclose precedence
+  and limitations in setup and Settings. Kalshi keys stay keychain-only.
 - Never present backtests, fixtures, or rehearsals as **market
   performance**.
 - No returns promises. Packs are tools, **not personalized advice**.
 - **Live arm only by a human in the web workstation** (typed confirmation).
+  Saving Settings or setting an environment variable cannot enable it.
+  D18 makes `KRELLBOT_ENABLE_LIVE` deny-only. Zero and invalid values
+  block live orders. Unset leaves every other gate in force. Containers
+  explicitly set zero. Reject mixed paper/live arms on the same venue.
   The CLI stays plumbing — launcher, scheduler entry, diagnostics — not a
   user feature surface (`AGENTS.md`).
 - Telemetry stays **opt-in** and egress is disclosed accurately
@@ -59,11 +90,13 @@ Monetization is optional and separate from the free engine:
   Decimal accounting.
 - Billing/store failure must not prevent risk reduction, exits,
   historical export, or diagnostics.
-- `PAPER_ONLY_RELEASE` stays `True` on `main` and in every public build.
+- `PAPER_ONLY_RELEASE` stays `True` on `main` and in public builds until M46.E13.
   Only the owner flips it: first on a release branch, for the `1.0.0-rc.N`
   builds that go to named testers
   ([M46.E9](milestones/M46.md)), and on `main` only at the 1.0 gate
-  (M46.E13).
+  (M46.E13). Preserve existing beta tags. Follow them with the public
+  paper-and-sales release `0.10.0`, restricted qualification builds
+  `1.0.0-rc.N`, then `1.0.0` only after successful qualification.
 
 ## Delivery sequence (phases)
 
@@ -81,8 +114,8 @@ before any workstation chrome mounts.
 | Phase | Milestone | Theme | Gate (summary) |
 | --- | --- | --- | --- |
 | P0 | M19 | Evidence / trust | Outsider installs with no platform warning and can reproduce a pack |
-| P1 | M20 | Live from web (Kraken) | Outsider places a live order using only the web workstation |
-| P2 | M21 | Paid 1.0 | 10 paying customers + day-30 retention evidence |
+| P1 | M20 | Live from web (Kraken and Coinbase) | M46 Live Test A and B evidence for both venues |
+| P2 | M21 | Paid 1.0 | M46 subscription and entitlement gates. M21.6 retention is a post-1.0 business milestone under D10. |
 | P3 | M22 | Agent-ready | Agent completes paper path; policy refuse is journaled |
 | P4 | M23 | Distribution | 100 paying + a second revenue line > $1k/mo |
 | V1 UX | M24 | Beginner-default front door | Newcomer completes starter → paper arm → Run without Studio; power via More/Advanced |
@@ -93,18 +126,16 @@ before any workstation chrome mounts.
 1.0 ([M46](milestones/M46.md), decision D1). Live Test A and Live Test B in
 M46 are where P1's gate is met.
 
-Explicitly out of scope for these phases: hosting operator keys; live
-venues at 1.0 beyond Kraken and Coinbase, the two qualified live venues
-(M46 decision D16). Binance stays on paper unless M27.5 and M32.1 pass
-before M46's Live Test A freeze. Every other venue is first-class on paper.
-Also out of scope: paid ads for signals; personalized advice; CLI user
-features.
+## Spot venue scope
 
-## Spot venue expansion proposal
-
-[M27](milestones/M27.md) proposes the next exchange-breadth wave and evidence
-for qualifying a third live venue. The P0–P4 delivery gates and the paper-only
-release policy continue to apply.
+Kraken and Coinbase both require qualification for 1.0. Binance stays
+paper and fake-only until after 1.0, when [M27.5](milestones/M27.md)
+may proceed. The public paper release stays fenced. No live margin,
+derivatives, leveraged execution or autonomous live authorization.
+N+1 may extend declarative schemas, research and paper simulation without
+changing existing pack semantics or becoming a 1.0 prerequisite. Hosting
+operator keys, paid signal ads, personalized advice and CLI user features
+remain excluded.
 
 ## Platform expansion proposal
 
@@ -120,7 +151,10 @@ pricing stay owner decisions; see
 
 Operators can browse Kalshi and Polymarket public data, run a forecast against native executable depth with simulated cash, and reconcile positions against the provider’s final result. These local runs record decisions, fees and settlement evidence. A captured series of books can be replayed offline. The workstation keeps spot packs and event-contract packs in their own formats. [Prediction markets walkthrough](prediction-markets.md) · [Event-contract architecture](adr/0005-event-contracts.md)
 
-The roadmap retains separate owner gates for account connections and Kalshi demo validation. [M43](milestones/M43.md)
+[M43.15](milestones/M43.md) permits authenticated Kalshi demo and optional
+production read-only access with strictly separate endpoints. Interactive
+demo validation remains owner-controlled. No production prediction orders.
+Read-only Polymarket wallet research cannot sign or submit transactions.
 
 ## Preserved engineering requirements
 
