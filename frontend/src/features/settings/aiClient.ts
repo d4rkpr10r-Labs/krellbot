@@ -432,10 +432,13 @@ export async function addConnection(
 }
 
 /**
- * Changes a connection's model and tests it (M42.2). The stored key or
- * sign-in stays in the engine as it was; nothing but the model id is sent.
- * The new model is kept even when the test fails: `connection.capability`
- * is then `failed`, so a caller can try the next model.
+ * Changes a connection's model and tests it (M42.2). Only the model id is
+ * sent, and the key or sign-in never comes back. The engine tests the new
+ * model with the stored credential, as every test does: a ChatGPT sign-in
+ * near expiry is renewed first, and one that has ended is refused with
+ * `ai_chatgpt_signin_required`, the new model kept `unprobed`. The new
+ * model is kept even when the test fails: `connection.capability` is then
+ * `failed`, so a caller can try the next model.
  */
 export async function changeConnectionModel(
   id: string,

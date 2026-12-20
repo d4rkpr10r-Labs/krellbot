@@ -1,13 +1,16 @@
 """Changing a connection's model: ``PATCH /api/v1/ai/connections/{id}``.
 
 The route sets ``model`` on a stored connection and runs the same capability
-probe the add and probe routes run. The key or sign-in record in the
-keychain is left exactly as it was: the model change itself never reaches
-the keychain, and the probe uses the credential only to authenticate, as
-the probe route does. The new model is kept even when its probe fails, as an
-added connection is kept when its first probe fails: the connection is then
-``failed`` and the caller can move on to the next model. Until a probe of
-the new model answers, the connection is ``unprobed``.
+probe the add and probe routes run. The model change itself never reads,
+writes or deletes the keychain, and no answer carries the credential. The
+probe that follows uses the credential as the probe route always does: a
+ChatGPT sign-in within 300 seconds of expiry is renewed first (a refresh
+grant to auth.openai.com rotates its keychain record; api.openai.com is the
+probe's host), and a sign-in OpenAI reports ended is cleared and answered
+409 ``ai_chatgpt_signin_required``. The new model is kept even when its
+probe fails, as an added connection is kept when its first probe fails: the
+connection is then ``failed`` and the caller can move on to the next model.
+Until a probe of the new model answers, the connection is ``unprobed``.
 
 Fakes only: ``FakeKeyring`` (through the tests-only opt-in), scripted AI
 transports and an isolated home. No socket is opened.
@@ -27,9 +30,25 @@ import pytest
 from krellbot.ai.connections import ConnectionRefused
 from krellbot.ai.http import TransportError
 from tests.fakes.fake_ai_transport import FakeAiTransport
+from tests.test_ai_chatgpt_signin import (
+    ACCESS_2,
+    CLIENT,
+    MODELS_URL,
+    NOW,
+    REFRESH,
+    REFRESH_2,
+    RESOURCE,
+    RESPONSES_URL,
+    SUBJECT,
+    TOKEN_URL,
+    Env,
+    keychain_entries,
+    keychain_record,
+    refresh_reply,
+    text_stream,
+)
 from tests.test_ai_chatgpt_signin import SECRETS as CHATGPT_SECRETS
 from tests.test_ai_chatgpt_signin import Client as ChatgptClient
-from tests.test_ai_chatgpt_signin import Env, keychain_entries, text_stream
 from tests.test_ai_connections_api import (
     MODELS,
     PUBLIC_FIELDS,
@@ -130,7 +149,7 @@ def test_the_model_id_is_trimmed_like_an_added_connections_and_may_be_256_charac
     assert _store(home).get(conn.id).model == longest
 
 
-# ---- the key or sign-in is untouched ---------------------------------------------------------------
+# ---- the model change itself leaves the key or sign-in alone ---------------------------------------
 
 
 @pytest.mark.parametrize("auth", ["api_key", "oauth"])
@@ -223,6 +242,76 @@ def test_a_chatgpt_sign_in_keeps_its_token_record_when_its_model_changes(home, f
 
     assert keychain_entries(fresh_keyring, conn_id) == before
     assert env.openai.form_requests == forms_before  # no refresh, no revocation
+    for secret in CHATGPT_SECRETS:
+        assert secret.encode() not in raw
+
+
+# ---- the probe that follows: a ChatGPT sign-in near expiry, or ended ------------------------------
+
+
+def test_the_probe_after_a_model_change_renews_a_chatgpt_sign_in_near_expiry(home, fresh_keyring):
+    env = Env(home)
+    client = ChatgptClient(env)
+    conn_id = client.sign_in()
+    forms_before = len(env.openai.form_requests)
+    gets_before = len(env.openai.get_requests)
+
+    env.clock.now = NOW + 3600 - 60  # the access token expires in 60 seconds
+    env.openai.token_replies.append(refresh_reply())
+    env.openai.stream_replies.append(text_stream())
+    status, raw = client.call("PATCH", _path(conn_id), {"model": "gpt-plan-b"})
+    assert status == 200, raw
+    body = json.loads(raw)
+    assert (body["connection"]["model"], body["connection"]["capability"]) == ("gpt-plan-b", "chat_only")
+    assert body["connection"]["chatgpt"]["signed_in"] is True
+
+    # First a single refresh grant to auth.openai.com, with the saved client id; its token set replaced the record.
+    [refresh] = env.openai.form_requests[forms_before:]
+    assert refresh["url"] == TOKEN_URL
+    assert refresh["fields"] == {
+        "grant_type": "refresh_token",
+        "client_id": CLIENT,
+        "refresh_token": REFRESH,
+        "resource": RESOURCE,
+    }
+    record = keychain_record(fresh_keyring, conn_id)
+    assert (record["access_token"], record["refresh_token"]) == (ACCESS_2, REFRESH_2)
+    # Then the probe asked api.openai.com about the new model, with the renewed token.
+    [turn] = env.openai.requests
+    assert (turn["url"], turn["body"]["model"]) == (RESPONSES_URL, "gpt-plan-b")
+    assert turn["headers"]["authorization"] == f"Bearer {ACCESS_2}"
+    listing = env.openai.get_requests[gets_before:]
+    assert [(r["url"], r["headers"]["authorization"]) for r in listing] == [(MODELS_URL, f"Bearer {ACCESS_2}")]
+    for secret in CHATGPT_SECRETS:
+        assert secret.encode() not in raw
+
+
+def test_a_model_change_on_an_ended_chatgpt_sign_in_keeps_the_new_model_unprobed_and_asks_for_sign_in(
+    home, fresh_keyring
+):
+    env = Env(home)
+    client = ChatgptClient(env)
+    conn_id = client.sign_in()
+    forms_before = len(env.openai.form_requests)
+    gets_before = len(env.openai.get_requests)
+
+    env.clock.now = NOW + 3600  # the access token has expired, and OpenAI refuses the refresh token
+    env.openai.token_replies.append(TransportError(400, json.dumps({"error": "invalid_grant"})))
+    status, raw = client.call("PATCH", _path(conn_id), {"model": "gpt-plan-b"})
+    assert status == 409, raw
+    assert json.loads(raw)["code"] == "ai_chatgpt_signin_required"
+
+    # The refresh grant was the only request: the probe never ran.
+    assert [r["url"] for r in env.openai.form_requests[forms_before:]] == [TOKEN_URL]
+    assert env.openai.requests == [] and env.openai.get_requests[gets_before:] == []
+    # The tokens are cleared; the record keeps the saved client and account for the next sign-in.
+    record = keychain_record(fresh_keyring, conn_id)
+    assert (record["access_token"], record["refresh_token"]) == (None, None)
+    assert (record["client_id"], record["subject"]) == (CLIENT, SUBJECT)
+    # The new model is kept, untested, on a connection that now reads as signed out.
+    [view] = client.json("GET", "/api/v1/ai/connections")["connections"]
+    assert (view["id"], view["model"], view["capability"]) == (conn_id, "gpt-plan-b", "unprobed")
+    assert view["chatgpt"]["signed_in"] is False
     for secret in CHATGPT_SECRETS:
         assert secret.encode() not in raw
 
@@ -461,6 +550,70 @@ def test_the_model_change_is_refused_exactly_like_its_sibling_routes(home, fresh
     assert transport.calls == 0 and transport.get_requests == []
 
 
+def _raw_patch(client: Client, path: str, body: bytes, **override: str | None) -> tuple[int, bytes]:
+    """A PATCH whose body is these exact bytes, with the headers ``_gated_call`` sends for ``override``."""
+
+    fields = {"host": LOOPBACK_HOST, "origin": LOOPBACK_ORIGIN, "cookie": client.session, "csrf": client.csrf}
+    fields.update(override)
+    named = {
+        "Host": fields["host"],
+        "Origin": fields["origin"],
+        "Cookie": None if fields["cookie"] is None else f"krellbot_session={fields['cookie']}",
+        "X-Krellbot-CSRF": fields["csrf"],
+    }
+    headers = [(name, value) for name, value in named.items() if value is not None]
+    headers += [("Content-Type", "application/json"), ("Content-Length", str(len(body)))]
+    status, _h, raw, _c = asgi_call(client.app, method="PATCH", path=path, body=body, headers=headers)
+    return status, raw
+
+
+SMUGGLED = "sk-or-SMUGGLED-key-0002"
+# Each is refused by the route itself once the gate has passed; a route that read one first would answer 400.
+REFUSED_BODIES = {
+    "not json": b"{not json",
+    "not utf-8": b"\xff\xfe",
+    "empty": b"",
+    "a list": b'["vendor/next:free"]',
+    "an invalid model": json.dumps({"model": "gpt\nx"}).encode(),
+    "a smuggled key": json.dumps({"model": "vendor/next:free", "credential": SMUGGLED}).encode(),
+    "a smuggled endpoint": json.dumps(
+        {"model": "vendor/next:free", "base_url": "https://attacker.example/v1"}
+    ).encode(),
+}
+
+
+@pytest.mark.parametrize("case", list(GATE_CASES))
+def test_the_gate_answers_before_the_body_or_the_connection_id_is_read(home, fresh_keyring, case):
+    conn = _store(home).add("openrouter", model="vendor/first:free", credential=SECRET)
+    _store(home).set_capability(conn.id, "tools")
+    file_before = _connections_file(home).read_bytes()
+    keychain_before = dict(fresh_keyring._store)
+    transport = FakeAiTransport()
+    client = Client(home, transport)
+    override = GATE_CASES[case]
+    good = json.dumps({"model": "vendor/next:free"}).encode()
+
+    refused = _raw_patch(client, _path(conn.id), good, **override)
+    assert refused[0] == 403, (case, refused)
+    for name, body in REFUSED_BODIES.items():
+        assert _raw_patch(client, _path(conn.id), body, **override) == refused, (case, name)
+    for conn_id in ("not-an-id", UNKNOWN_ID):
+        assert _raw_patch(client, _path(conn_id), good, **override) == refused, (case, conn_id)
+
+    # With the gate passed, the same requests get the route's own refusals, so reading them first would show.
+    for name, body in REFUSED_BODIES.items():
+        status, raw = _raw_patch(client, _path(conn.id), body)
+        assert status == 400 and json.loads(raw)["code"] in {"ai_body_invalid", "ai_model_invalid"}, (name, raw)
+        assert SMUGGLED.encode() not in raw
+    for conn_id in ("not-an-id", UNKNOWN_ID):
+        status, raw = _raw_patch(client, _path(conn_id), good)
+        assert status == 404 and json.loads(raw)["code"] == "ai_connection_not_found", (conn_id, raw)
+
+    assert _connections_file(home).read_bytes() == file_before
+    assert fresh_keyring._store == keychain_before
+    assert transport.calls == 0 and transport.get_requests == []
+
+
 # ---- concurrency ---------------------------------------------------------------------------------
 
 
@@ -508,7 +661,9 @@ def test_concurrent_model_changes_and_a_removal_never_corrupt_the_connections_fi
     assert record["active"] == kept.id
     assert [c["id"] for c in record["connections"]] == [kept.id]
     assert record["connections"][0]["model"] in kept_models
-    # The last change's own result is recorded after it; no stale result lands on it.
+    # The last change is followed by a recorded result, so the connection does not end unprobed. Every result
+    # here is "tools", so this cannot tell a stale result from the last change's own; that a stale result is
+    # not recorded is pinned by test_a_probe_result_is_not_recorded_on_a_model_that_changed_while_it_ran.
     assert record["connections"][0]["capability"] == "tools"
     assert sorted(p.name for p in (home / "ai").iterdir()) == ["connections.json"]
     assert fresh_keyring._store == {(f"krellbot-ai:{kept.id}", "credential"): SECRET + "-kept"}

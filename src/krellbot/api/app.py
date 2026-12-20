@@ -6671,17 +6671,22 @@ def create_app(
         it; an invalid one is ``ai_model_invalid`` and changes nothing.
         The model change itself never reads, writes or deletes the keychain
         entry, and the credential is never returned. The probe that follows
-        uses the credential exactly as the probe route does (to authenticate
-        with the connection's own provider, the only host asked; a ChatGPT
-        sign-in near expiry is renewed there, as on every use).
+        uses the credential as the probe route does: a ChatGPT sign-in
+        within 300 seconds of expiry is renewed first (a refresh grant to
+        auth.openai.com rotates its keychain record before the probe asks
+        api.openai.com), and a sign-in OpenAI reports ended is cleared and
+        answered 409 ``ai_chatgpt_signin_required``.
 
         The new model is kept even when its probe fails, as an added
         connection is kept when its first probe fails: the answer is 200
         with ``capability: "failed"`` and the probe's error code, so the
         caller can try the next model. When the probe cannot run (for
-        example the key is missing from the keychain), the answer is that
-        refusal and the new model stays ``unprobed``. Which connection is
-        active does not change.
+        example the key is missing from the keychain, or the sign-in has
+        ended), the answer is that refusal and the new model stays
+        ``unprobed``. Which connection is active does not change. If
+        another change lands while the probe runs, ``connection`` shows the
+        newer model, with no capability taken from this probe, while
+        ``probe`` still describes the model this request set.
         """
 
         from krellbot.ai.connections import ConnectionRefused, is_connection_id
