@@ -24,6 +24,7 @@ export type AiProvider = {
   credential: "required" | "optional";
   /** A browser sign-in the engine offers for this provider, besides a key. */
   signin: AiSignin;
+  signinUnavailable?: string;
   /** ChatGPT sign-in only: saved accounts to continue as. */
   chatgptAccounts: AiChatgptAccount[];
 };
@@ -57,6 +58,7 @@ export type AiConnection = {
 };
 
 export type AiProbe = {
+  error?: string;
   capability: AiCapability;
   message: string;
 };
@@ -213,7 +215,11 @@ function toConnection(raw: unknown): AiConnection {
 
 function toProbe(raw: unknown): AiProbe {
   const r = (raw ?? {}) as Record<string, unknown>;
-  return { capability: asCapability(r.capability), message: str(r.message) };
+  return {
+    capability: asCapability(r.capability),
+    message: str(r.message),
+    ...(typeof r.error === "string" ? { error: r.error } : {}),
+  };
 }
 
 /** Parsed body, or a refusal built only from the server's code and detail. */
@@ -292,6 +298,7 @@ export async function listProviders(): Promise<
           custom: r.custom === true,
           credential: r.credential === "optional" ? "optional" : "required",
           signin: asSignin(r.signin),
+          ...(typeof r.signin_unavailable === "string" ? { signinUnavailable: r.signin_unavailable } : {}),
           chatgptAccounts: toAccounts(r.chatgpt_accounts),
         };
       }),
@@ -664,4 +671,21 @@ function toSigninStatus(parsed: Record<string, unknown>): AiSigninStatus {
     code: str(parsed.code),
     message: str(parsed.detail, GENERIC_MESSAGE),
   };
+}
+
+export type FreeChoice = { id: string; providers: string[] };
+
+/** Only the engine's free-model catalog supplies eligible candidates. */
+export async function listFreeChoices(): Promise<AiResult<{ models: FreeChoice[] }>> {
+  try {
+    const parsed = await getJson("/api/v1/ai/openrouter/free-models");
+    if (parsed.ok === false) return refusal(parsed);
+    const models = records(parsed.models).slice(0, 3).map((row) => ({
+      id: str(row.id),
+      providers: strings(row.providers).filter((name) => name.trim()),
+    }));
+    return { ok: true, models };
+  } catch {
+    return networkFailure();
+  }
 }

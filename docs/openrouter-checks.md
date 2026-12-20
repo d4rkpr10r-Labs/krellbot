@@ -21,3 +21,13 @@ using the saved credential. The engine saves the new model and check
 outcome together, including a failed model check. Changing the model
 does not activate an inactive connection. If someone changes the model
 during the probe, a late response cannot replace their selection.
+
+## Trying a free model
+
+Choose **Try a free model with OpenRouter** on the connect wizard's first
+screen. Krellbot checks up to three eligible models from the current
+catalog with listed providers. It moves on only for a chat-only result,
+a model-specific temporary throttle or a transient upstream failure.
+A tool-capable check enables Finish. A daily limit, privacy refusal or
+request to wait stops the checks. The listed companies are possible
+providers, since routing can vary with each request.

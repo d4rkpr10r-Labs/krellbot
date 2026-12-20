@@ -6512,9 +6512,11 @@ def create_app(
             }
             for p in PRESETS.values()
         ]
-        from krellbot.ai.oauth import chatgpt_saved_accounts
+        from krellbot.ai.oauth import SIGNIN_MESSAGES, chatgpt_saved_accounts
 
         for provider in providers:
+            if provider["signin"] == "openrouter" and tailnet_access is not None:
+                provider["signin_unavailable"] = SIGNIN_MESSAGES["ai_signin_local_only"]
             if provider["signin"] == "chatgpt":
                 # Saved ChatGPT accounts with no connection now ("Continue as"); no token, no client id.
                 provider["chatgpt_accounts"] = chatgpt_saved_accounts(s.home)
