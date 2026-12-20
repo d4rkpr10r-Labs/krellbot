@@ -77,7 +77,6 @@ REFUSAL_MESSAGES: dict[str, str] = {
     ),
     "ai_endpoint_fixed": "This provider's endpoint is fixed. Use a custom endpoint to connect another address.",
     "ai_preset_unknown": "Choose one of the listed AI providers.",
-    "ai_model_changed": "The saved model changed during the check. Check the current model again.",
     "ai_model_invalid": "Enter the model name the provider uses.",
     "ai_label_invalid": "Use a label of at most 80 characters with no control characters.",
     "ai_auth_invalid": "This sign-in method is not available for this provider.",
@@ -134,14 +133,6 @@ class Connection:
     auth: Auth
     capability: Capability
     created_at: str
-
-
-def with_model(conn: Connection, model: object) -> Connection:
-    """Prepare a model check without changing the stored connection or key."""
-    clean = _clean_text(model, _MAX_MODEL)
-    if clean is None:
-        raise ConnectionRefused("ai_model_invalid")
-    return replace(conn, model=clean, capability="unprobed")
 
 
 def is_connection_id(value: object) -> bool:
@@ -699,10 +690,37 @@ class ConnectionStore:
             self._save(conns, conn_id)
             return found
 
-    def set_capability(
-        self, conn_id: str, cap: Capability, *, expected_model: str | None = None, model: str | None = None
-    ) -> Connection:
-        """Commit the model and its probe atomically, rejecting a stale result."""
+    def set_model(self, conn_id: str, model: object) -> Connection:
+        """Point a connection at another model, cleaned as ``add`` cleans it, and mark it unprobed.
+
+        Only the metadata file changes: the keychain entry is never read,
+        written or deleted, so the key or sign-in record stays exactly as it
+        was. The connection stays active or inactive as it was. The old
+        model's capability says nothing about the new one, so it becomes
+        ``unprobed`` until a probe of the new model records one.
+        """
+
+        with self._lock:
+            conns, active = self._load()
+            found = next((c for c in conns if c.id == conn_id), None) if is_connection_id(conn_id) else None
+            if found is None:
+                raise ConnectionRefused("ai_connection_not_found")
+            clean_model = _clean_text(model, _MAX_MODEL)
+            if clean_model is None:
+                raise ConnectionRefused("ai_model_invalid")
+            updated = replace(found, model=clean_model, capability="unprobed")
+            self._save([updated if c.id == conn_id else c for c in conns], active)
+            return updated
+
+    def set_capability(self, conn_id: str, cap: Capability, *, probed_model: str | None = None) -> Connection:
+        """Record a probe's capability.
+
+        With ``probed_model``, the result is recorded only while the
+        connection still uses that model: when the model changed while the
+        probe ran, the result describes a model the connection no longer
+        uses, so nothing is written and the current record is returned.
+        """
+
         if cap not in get_args(Capability):
             raise ConnectionRefused("ai_capability_invalid")
         with self._lock:
@@ -710,9 +728,9 @@ class ConnectionStore:
             found = next((c for c in conns if c.id == conn_id), None) if is_connection_id(conn_id) else None
             if found is None:
                 raise ConnectionRefused("ai_connection_not_found")
-            if expected_model is not None and found.model != expected_model:
-                raise ConnectionRefused("ai_model_changed")
-            updated = replace(found if model is None else with_model(found, model), capability=cap)
+            if probed_model is not None and found.model != probed_model:
+                return found
+            updated = replace(found, capability=cap)
             self._save([updated if c.id == conn_id else c for c in conns], active)
             return updated
 

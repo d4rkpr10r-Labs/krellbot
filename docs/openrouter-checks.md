@@ -16,9 +16,10 @@ shown or saved. Chat does not switch models on a failed turn.
 ## Changing an existing connection
 
 The workstation can send a model ID to
-`PATCH /api/v1/ai/connections/{conn_id}`. This probes the replacement
-using the saved credential. The engine saves the new model and check
-outcome together, including a failed model check. Changing the model
+`PATCH /api/v1/ai/connections/{conn_id}`. The engine saves the new model as
+unprobed, then checks it with the saved credential. A ChatGPT sign-in
+near expiry may renew during the check. If the check cannot start, the
+model stays unprobed. A failed check records a failed capability. Changing the model
 does not activate an inactive connection. If someone changes the model
 during the probe, a late response cannot replace their selection.
 

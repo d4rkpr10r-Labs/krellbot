@@ -266,7 +266,7 @@ async function getJson(url: string): Promise<Record<string, unknown>> {
 }
 
 async function send(
-  method: "POST" | "DELETE" | "PATCH",
+  method: "POST" | "PATCH" | "DELETE",
   url: string,
   body?: unknown,
 ): Promise<Record<string, unknown>> {
@@ -439,6 +439,36 @@ export async function addConnection(
 }
 
 /**
+ * Changes a connection's model and tests it (M42.2). Only the model id is
+ * sent, and the key or sign-in never comes back. The engine tests the new
+ * model with the stored credential, as every test does: a ChatGPT sign-in
+ * near expiry is renewed first, and one that has ended is refused with
+ * `ai_chatgpt_signin_required`, the new model kept `unprobed`. The new
+ * model is kept even when the test fails: `connection.capability` is then
+ * `failed`, so a caller can try the next model.
+ */
+export async function changeConnectionModel(
+  id: string,
+  model: string,
+): Promise<AiResult<{ connection: AiConnection; probe: AiProbe }>> {
+  try {
+    const parsed = await send(
+      "PATCH",
+      `/api/v1/ai/connections/${encodeURIComponent(id)}`,
+      { model },
+    );
+    if (parsed.ok === false) return refusal(parsed);
+    return {
+      ok: true,
+      connection: toConnection(parsed.connection),
+      probe: toProbe(parsed.probe),
+    };
+  } catch {
+    return networkFailure();
+  }
+}
+
+/**
  * Removes a connection. A ChatGPT sign-in is revoked at OpenAI first;
  * `detail` explains a revocation OpenAI did not confirm.
  */
@@ -530,24 +560,6 @@ export async function activateConnection(
     );
     if (parsed.ok === false) return refusal(parsed);
     return { ok: true, connection: toConnection(parsed.connection) };
-  } catch {
-    return networkFailure();
-  }
-}
-
-/** Change only the model and probe it with the credential kept by the engine. */
-export async function changeConnectionModel(
-  id: string,
-  model: string,
-): Promise<AiResult<{ connection: AiConnection; probe: AiProbe }>> {
-  try {
-    const parsed = await send(
-      "PATCH",
-      `/api/v1/ai/connections/${encodeURIComponent(id)}`,
-      { model },
-    );
-    if (parsed.ok === false) return refusal(parsed);
-    return { ok: true, connection: toConnection(parsed.connection), probe: toProbe(parsed.probe) };
   } catch {
     return networkFailure();
   }
