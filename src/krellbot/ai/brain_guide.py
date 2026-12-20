@@ -1,8 +1,9 @@
-"""Brain guide: which providers suit Krell, and plain-words notes on model types.
+"""Brain guide: which providers suit Krell, plain-words notes on model types, and free-model picks.
 
 The data lives in ``brain_guide.json`` next to this file and ships as package data.
-It holds no prices, scores or context sizes; context size comes from the provider's
-own model listing.
+It may hold operating thresholds (a context floor, memory needs), but still no prices,
+scores or performance claims. A model's own context size comes from the provider's
+model listing.
 """
 
 from __future__ import annotations
@@ -55,10 +56,34 @@ class Variant:
 
 
 @dataclass(frozen=True)
+class FreeModelsGuide:
+    """How Krellbot picks a free OpenRouter model: preferred id patterns, ids to avoid, a context floor."""
+
+    prefer: tuple[str, ...]
+    avoid: frozenset[str]  # exact ids, lower case
+    min_context: int
+    as_of: str
+    source_url: str
+    _prefer_regexes: tuple[re.Pattern[str], ...]
+
+    def prefer_rank(self, model_id: str) -> int:
+        """Index of the first ``prefer`` pattern the id matches, as variant patterns match; ``len(prefer)`` if none."""
+
+        for rank, regex in enumerate(self._prefer_regexes):
+            if regex.search(model_id) is not None:
+                return rank
+        return len(self._prefer_regexes)
+
+    def avoids(self, model_id: str) -> bool:
+        return model_id.lower() in self.avoid
+
+
+@dataclass(frozen=True)
 class Guide:
     raw: dict[str, Any]
     variants: tuple[Variant, ...]
     tier_by_provider: dict[str, str]
+    free_models: FreeModelsGuide
 
 
 def _require_str(obj: Any, key: str, where: str) -> str:
@@ -81,6 +106,34 @@ def _compile(patterns: tuple[str, ...]) -> re.Pattern[str] | None:
     # A token matches on its own: not glued to a letter or digit before it, nor to a letter after it.
     body = "|".join(re.escape(p) for p in patterns)
     return re.compile(rf"(?<![a-z0-9])(?:{body})(?![a-z])", re.IGNORECASE)
+
+
+def _validate_free_models(section: Any) -> FreeModelsGuide:
+    where = "free_models"
+    if not isinstance(section, dict):
+        raise GuideError(f"{where}: missing or not an object")
+    prefer = section.get("prefer")
+    if not isinstance(prefer, list) or not prefer or not all(isinstance(p, str) and p.strip() for p in prefer):
+        raise GuideError(f"{where}: prefer must be a non-empty list of strings")
+    avoid = section.get("avoid")
+    if not isinstance(avoid, list):
+        raise GuideError(f"{where}: avoid must be a list")
+    avoided: set[str] = set()
+    for entry in avoid:
+        avoided.add(_require_str(entry, "id", f"{where} avoid").lower())
+        _require_str(entry, "reason", f"{where} avoid")
+    min_context = section.get("min_context")
+    if type(min_context) is not int or min_context <= 0:
+        raise GuideError(f"{where}: min_context must be a positive integer")
+    patterns = tuple(prefer)
+    return FreeModelsGuide(
+        prefer=patterns,
+        avoid=frozenset(avoided),
+        min_context=min_context,
+        as_of=_require_str(section, "as_of", where),
+        source_url=_require_https(section, where),
+        _prefer_regexes=tuple(r for r in (_compile((p,)) for p in patterns) if r is not None),
+    )
 
 
 def _validate(raw: Any) -> Guide:
@@ -146,7 +199,8 @@ def _validate(raw: Any) -> Guide:
         )
     if not variants or variants[-1].id != "balanced" or variants[-1].patterns:
         raise GuideError("the last variant must be the default 'balanced' class with no patterns")
-    return Guide(raw=raw, variants=tuple(variants), tier_by_provider=tier_by_provider)
+    free_models = _validate_free_models(raw.get("free_models"))
+    return Guide(raw=raw, variants=tuple(variants), tier_by_provider=tier_by_provider, free_models=free_models)
 
 
 @lru_cache(maxsize=1)

@@ -140,5 +140,21 @@
       "as_of": "2026-11-28",
       "source_url": "https://docs.mistral.ai/getting-started/models/models_overview/"
     }
-  ]
+  ],
+  "free_models": {
+    "prefer": ["nemotron-3-ultra", "gemma-4-31b", "gemma-4-26b", "nemotron-3.5-super"],
+    "avoid": [
+      {
+        "id": "scaledown/toolcall:free",
+        "reason": "Returns only tool calls, never text."
+      },
+      {
+        "id": "liquid/lfm-3-1.7b:free",
+        "reason": "Too small for multi-step tool use."
+      }
+    ],
+    "min_context": 32768,
+    "as_of": "2026-12-01",
+    "source_url": "https://openrouter.ai/api/v1/models"
+  }
 }
