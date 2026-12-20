@@ -3112,9 +3112,9 @@ def _settling_mode(armed: list[kb_config.ArmedPack]) -> str | None:
 def _adapter_matches(venue_obj: Any, mode: str, *, scheduled: bool) -> bool:
     """All scheduler paths build one of the three known adapters.
 
-    Standalone callers can inject a duck-typed venue. If it has no mode
-    attribute the caller still owns that contract. The scheduler must never
-    rely on such an assumption across its two config reads.
+    A standalone caller may inject a duck-typed adapter, but it must
+    declare its own mode. The arms cannot establish what kind of evidence
+    the adapter supplies.
     """
     from krellbot.venues.coinbase import CoinbaseVenue
     from krellbot.venues.kraken import KrakenVenue
@@ -3124,7 +3124,10 @@ def _adapter_matches(venue_obj: Any, mode: str, *, scheduled: bool) -> bool:
         return mode == "paper"
     if isinstance(venue_obj, (KrakenVenue, CoinbaseVenue)):
         return mode == "live"
-    return not scheduled and getattr(venue_obj, "mode", mode) == mode
+    if scheduled:
+        return False
+    declared = getattr(venue_obj, "mode", None)
+    return isinstance(declared, str) and declared == mode
 
 
 def _resolve_obligations(
