@@ -206,14 +206,15 @@ class _KrakenBook(FakeKrakenTransport):
     is applied (a deposit, or another order settling), so the balance does
     not show what the stop sold. ``incomplete`` makes Get Open Orders answer
     ``incomplete_reply`` instead of the book: on every read (``always``) or
-    once a cancel has been applied (``after_cancel``). ``ambiguous`` makes
+    once a cancel has been applied (``after_cancel``), except a snapshot's
+    read, which still shows the book. ``ambiguous`` makes
     the unfiltered Get Open Orders show the arm's stop (``arm_txid``) open
     and rewritten by ``ambiguous_shape``, at the same two moments.
     ``fills_before_cancel`` executes the arm's stop in full just before the
     first unfiltered Get Open Orders that is not part of a snapshot (a
     snapshot reads the balance first): the cancel's own read of the book, as
     a stop can between the tick's read and its cancel. With ``hide_new_fills`` the
-    first Get Trades History after a stop executes has no ``trades`` object.
+    first Get Trades History after a stop executes lists no trades.
     With ``hide_records`` Query Orders no longer shows the arm's stop once a
     cancel has been applied. A snapshot's Get Open Orders (the one that
     follows a balance read) leaves out the txids in ``off_snapshot``, as a
@@ -260,7 +261,7 @@ class _KrakenBook(FakeKrakenTransport):
             if self.fills_before_cancel and unfiltered and not after_balance:
                 self.fills_before_cancel = False
                 self._fill_the_arms_stop()
-            if self._now(self.incomplete):
+            if self._now(self.incomplete) and not (unfiltered and after_balance):
                 return json.loads(json.dumps(self.incomplete_reply))
             rows = self._filtered(self.open_rows, form)
             if unfiltered and after_balance:
@@ -275,7 +276,7 @@ class _KrakenBook(FakeKrakenTransport):
         if endpoint == "TradesHistory":
             if self._hide_trades:
                 self._hide_trades = False
-                return {"error": [], "result": {"count": len(self.trades)}}
+                return {"error": [], "result": {"trades": {}, "count": 0}}
             return {"error": [], "result": {"trades": dict(self.trades), "count": len(self.trades)}}
         if endpoint == "QueryOrders":
             known = {**self.open_rows, **self.closed_rows}
@@ -483,11 +484,12 @@ class _CoinbaseBook(FakeCoinbaseTransport):
     resting sell order is not available. ``fills_before_cancel`` executes
     the arm's stop in full just before the first List Orders read by product
     and status (the one before the cancel). With ``hide_new_fills`` the
-    first List Fills after a stop executes has no ``fills`` list. With
+    first List Fills after a stop executes lists no fills. With
     ``hide_records`` List Orders' ``order_ids`` filter no longer shows the
     arm's stop once a cancel has been applied. The snapshot's List Orders
-    (``OPEN``, no product) answers the stops whose ``client_order_id`` is in
-    ``off_page_one`` on a second page, which a snapshot does not read.
+    (``OPEN``, no product) leaves out the stops whose ``client_order_id`` is
+    in ``off_snapshot``, as a stop that comes onto the book after the
+    snapshot.
     ``accepted_open`` submits a cancel but leaves the order ``OPEN``, as one
     Coinbase has not applied yet; ``apply_pending_cancels`` applies it.
     """
@@ -519,7 +521,7 @@ class _CoinbaseBook(FakeCoinbaseTransport):
         self.fills_before_cancel = False
         self.hide_new_fills = False
         self.hide_records = False
-        self.off_page_one: set[str] = set()
+        self.off_snapshot: set[str] = set()
         self.pending_cancels: list[str] = []
         self._hide_fills = False
         self._cancel_applied = False
@@ -551,9 +553,7 @@ class _CoinbaseBook(FakeCoinbaseTransport):
                 rows = [r for r in rows if r["client_order_id"] != self.arm_client]
                 rows.append(COINBASE_AMBIGUOUS[self.ambiguous_shape](json.loads(json.dumps(arm | {"status": "OPEN"}))))
             if "order_status" in query and "product_ids" not in query and "order_ids" not in query:
-                later = [r for r in rows if r["client_order_id"] in self.off_page_one]
-                if later:
-                    return {"orders": [r for r in rows if r not in later], "has_next": True, "cursor": "page-2"}
+                rows = [r for r in rows if r["client_order_id"] not in self.off_snapshot]
             if "product_ids" in query and "order_status" in query and self._now(self.incomplete):
                 return {
                     "more_pages": {"orders": rows, "has_next": True, "cursor": "next-page"},
@@ -565,7 +565,7 @@ class _CoinbaseBook(FakeCoinbaseTransport):
             self.calls.append(CoinbaseCall(method="GET", url=url, headers=dict(headers)))
             if self._hide_fills:
                 self._hide_fills = False
-                return {"cursor": ""}
+                return {"fills": [], "cursor": ""}
             return {"fills": [dict(row) for row in self.fill_rows], "cursor": ""}
         if "/brokerage/accounts" in url:
             self.calls.append(CoinbaseCall(method="GET", url=url, headers=dict(headers)))
@@ -1094,8 +1094,8 @@ class _CoinbaseLive(_Live):
         self._row(self.arm_client)["order_configuration"]["stop_limit_stop_limit_gtc"]["base_size"] = str(qty)
 
     def leave_the_arms_stop_off_the_snapshot(self) -> None:
-        """The snapshot reads only page one of ``OPEN`` orders; the arm's stop is on page two."""
-        self.book.off_page_one.add(self.arm_client)
+        """The arm's stop comes onto the book after the snapshot's read of ``OPEN`` orders."""
+        self.book.off_snapshot.add(self.arm_client)
 
     def accept_the_cancel_but_leave_the_stop_open(self) -> None:
         self.book.cancel = "accepted_open"
@@ -1756,7 +1756,7 @@ def _settled_by_its_listed_fill(live: _Live, home: Path, hold: str, qty: Decimal
 def test_a_stop_fill_missing_from_the_first_fills_read_after_the_cancel_still_comes_off_the_exit(live_env, venue):
     """The stop executes part of the position as it is cancelled, the balance does not show it
     (Coinbase released the rest of its hold; on Kraken as much base arrived), and the first fills
-    read after the cancel has no fills list. The stop's own record says what it executed."""
+    read after the cancel does not list its fill yet. The stop's own record says what it executed."""
     live = _live(live_env, venue)
     live.only_the_arms_stop_rests()
     filled = live.qty * Decimal("0.4")
@@ -1802,7 +1802,7 @@ def test_a_stop_fill_missing_from_the_first_fills_read_after_the_cancel_still_co
 @VENUES
 def test_a_stop_that_filled_before_the_cancel_with_its_fill_not_listed_leaves_the_exit_nothing_to_sell(live_env, venue):
     """The stop executes in full between the tick's read and the cancel, as much base arrives, and
-    the fills read after has no fills list. The stop is gone, so nothing is cancelled; its record
+    the fills read after does not list its fill yet. The stop is gone, so nothing is cancelled; its record
     says it sold the position."""
     live = _live(live_env, venue)
     live.only_the_arms_stop_rests()

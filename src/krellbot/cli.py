@@ -18,7 +18,6 @@ from krellbot import secrets as kb_secrets
 # workstation's size preview reads it too (M30.5); this name stays importable.
 from krellbot.application.paper import build_paper_rules_provider as _build_paper_rules_provider
 from krellbot.journal import _EXPORT_SECRET_FIELDS
-from krellbot.pack import check_event, pack_format
 from krellbot.pack import lint as kb_pack_lint
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -195,6 +194,8 @@ def _print_dsl_pack(pack):
     """Print a DSL pack summary for `list`/`show`. Label is sanitize.text'd."""
     label = kb_sanitize.text(pack.get("label") or pack.get("id") or "pack")
     print(label)
+    if pack.get("schema_version") == 1.1:
+        print("  Spot execution plan 1.1. Inspection only. Cannot arm or backtest.")
     timeframe = pack.get("timeframe") or "?"
     author = kb_sanitize.text(pack.get("author") or "")
     markets = pack.get("markets") or []
@@ -254,7 +255,7 @@ def cmd_list():
         print("Your packs. The format is open.")
         print()
         for path, kind, pack in user:
-            if kind == "dsl":
+            if kind in ("dsl", "spot_plan"):
                 _print_dsl_pack(pack)
                 if _is_community_path(path):
                     print(f"  {COMMUNITY_BANNER}")
@@ -299,7 +300,7 @@ def cmd_show(key):
             break
     if found:
         _path, pack = found
-        if found_kind == "dsl":
+        if found_kind in ("dsl", "spot_plan"):
             _print_dsl_pack(pack)
             if _is_community_path(found_path):
                 print(f"  {COMMUNITY_BANNER}")
@@ -345,7 +346,7 @@ def cmd_lint(path_arg):
     if kb_pack_lint.is_legacy(data):
         print("legacy: not runnable")
         return 0
-    errors = check_event(data) if pack_format(data) == "event_contract" else kb_pack_lint.check(data)
+    errors = kb_pack_lint.check_document(data)
     if errors:
         for err in errors:
             print(f"{err['field']}: {err['message']}", file=sys.stderr)
@@ -1805,6 +1806,8 @@ def _tick_summary_line(rec: dict, mode: str) -> str | None:
         return f"{head} sold {qty('exit_qty')}"
     if qty("stop_qty") not in ("0", "0.0"):
         return f"{head} stop filled, sold {qty('stop_qty')}"
+    if mode == "paper" and reason == "entry" and d.get("metadata_refusal"):
+        return f"{head} entry signal, no simulated buy: instrument rules unavailable or invalid"
     owned = qty("owned_qty_after")
     if reason == "no_candles":
         return f"{head} no closed candle yet, nothing to do"
