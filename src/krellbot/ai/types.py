@@ -15,6 +15,11 @@ ErrorCode = Literal[
     "provider_usage_limit",
     "provider_plan_not_eligible",
     "provider_plan_unsupported",
+    # OpenRouter's refusals (M42.4), reported only by connections on the openrouter preset: the free-model
+    # limit, privacy settings that exclude every endpoint, and a model OpenRouter does not serve.
+    "provider_free_limit",
+    "provider_data_policy_refused",
+    "provider_model_unavailable",
 ]
 
 # Whether the model may call the offered tools: "auto" lets it choose, "none" forbids calls while the
@@ -83,6 +88,10 @@ class ProviderError:
     param: str | None = None
     request_id: str | None = None
     detail: str | None = None
+    # The code OpenRouter's refusal has (M42.4), set by the OpenAI-compatible adapter on an error answer
+    # from OpenRouter's endpoint. A code, never body text. Only a connection on the openrouter preset
+    # reports it (:func:`krellbot.ai.openai_compat.for_preset`); ``code`` keeps the existing one.
+    openrouter_code: ErrorCode | None = None
 
 
 StreamEvent = TextDelta | ToolCallDone | Usage | Done | ProviderError

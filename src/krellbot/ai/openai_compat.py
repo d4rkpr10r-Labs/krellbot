@@ -21,12 +21,20 @@ Completions count is final only on or after the ``finish_reason`` chunk; one
 seen before it (a running count) and sent ahead of an error is marked
 ``final=False``, and Krell counts that call as not reported. A Responses count
 comes only with a terminal event, so it is always final.
+
+OpenRouter's refusals (M42.4): on an error answer from OpenRouter's endpoint
+before a stream starts, the adapter reads the body to classify it with
+:data:`OPENROUTER_REFUSALS` and keeps only the code, as
+``ProviderError.openrouter_code``; ``code`` keeps the existing one. Only a
+connection on the openrouter preset reports it (:func:`for_preset`). The body
+is never echoed, logged or stored.
 """
 
 from __future__ import annotations
 
 import json
 from collections.abc import Callable, Iterator, Sequence
+from dataclasses import replace
 from typing import Any, Literal
 
 from krellbot.ai.http import (
@@ -40,6 +48,7 @@ from krellbot.ai.http import (
     parse_json_object,
     parse_tool_arguments,
 )
+from krellbot.ai.providers import PRESETS
 from krellbot.ai.types import (
     ChatMessage,
     Done,
@@ -131,6 +140,86 @@ def _error_code_from_body(err: Any) -> str:
     return "provider_bad_response"
 
 
+# ---- OpenRouter's refusals (M42.4) --------------------------------------------------------
+#
+# OpenRouter answers an error with the HTTP status and ``{"error": {"code": <status>, "message": ...,
+# "metadata": ...}}`` (https://openrouter.ai/docs/api_reference/errors-and-debugging). A 429 on a model id
+# ending in ``:free`` is the free-model limit whatever the body says
+# (https://openrouter.ai/docs/api_reference/limits). The other refusals are told apart by status and a
+# phrase of ``error.message``, worded as OpenRouter's documentation or, where it gives none, OpenRouter's
+# answers word them, as cited beside the fakes in tests/test_openrouter_refusal_codes.py. Any other answer,
+# or a body that is not that shape, keeps the existing code.
+
+OPENROUTER_BASE_URL = PRESETS["openrouter"].base_url
+FREE_MODEL_SUFFIX = ":free"
+# (HTTP status, a phrase of ``error.message`` in lower case, the code). The first match wins.
+OPENROUTER_REFUSALS: tuple[tuple[int, str, ErrorCode], ...] = (
+    # The privacy settings' data policy (training, publication, zero data retention) excludes every endpoint.
+    (404, "no endpoints found matching your data policy", "provider_data_policy_refused"),
+    # The privacy settings' allowed providers exclude every endpoint.
+    (404, "no allowed providers are available for the selected model", "provider_data_policy_refused"),
+    # No endpoint serves the model.
+    (404, "no endpoints found for", "provider_model_unavailable"),
+    # OpenRouter does not know the model id.
+    (400, "is not a valid model id", "provider_model_unavailable"),
+)
+# Longer than the transport's error read (2,000 bytes): a longer body is never parsed.
+_MAX_REFUSAL_BODY = 4096
+
+# What a connection on the openrouter preset says for each refusal: the check's message and Krell chat's.
+OPENROUTER_MESSAGES: dict[str, str] = {
+    "provider_free_limit": (
+        "You've used OpenRouter's free requests for now. The allowance resets daily. Try again later, "
+        "add credits on OpenRouter, or pick another model in Settings → AI model."
+    ),
+    "provider_data_policy_refused": (
+        "Your OpenRouter privacy settings block this free model. Change them on OpenRouter's privacy "
+        "settings page, or pick another model."
+    ),
+    "provider_model_unavailable": "This free model is no longer available.",
+}
+
+
+def openrouter_refusal(status: int | None, body: object, model: str) -> ErrorCode | None:
+    """The code of one of OpenRouter's refusals, or None to keep the existing code. Never raises.
+
+    ``body`` is read here to classify it, and nothing of it is returned.
+    """
+
+    if status == 429:
+        return "provider_free_limit" if isinstance(model, str) and model.endswith(FREE_MODEL_SUFFIX) else None
+    message = _openrouter_error_message(body)
+    if message is None:
+        return None
+    for refusal_status, phrase, code in OPENROUTER_REFUSALS:
+        if status == refusal_status and phrase in message:
+            return code
+    return None
+
+
+def _openrouter_error_message(body: object) -> str | None:
+    """``error.message`` of a bounded OpenRouter error body, in lower case, or None."""
+
+    if not isinstance(body, str) or not body or len(body) > _MAX_REFUSAL_BODY:
+        return None
+    try:
+        parsed = json.loads(body)
+    except (ValueError, RecursionError):
+        return None
+    error = parsed.get("error") if isinstance(parsed, dict) else None
+    message = error.get("message") if isinstance(error, dict) else None
+    return message.casefold() if isinstance(message, str) else None
+
+
+def for_preset(error: ProviderError, preset: str) -> ProviderError:
+    """``error`` as a connection on ``preset`` reports it: OpenRouter's refusals have their codes there only."""
+
+    code = error.openrouter_code
+    if preset != "openrouter" or code is None or code not in OPENROUTER_MESSAGES:
+        return error
+    return replace(error, code=code, message=OPENROUTER_MESSAGES[code])
+
+
 class OpenAICompatAdapter:
     """Chat Completions (or the Responses API) over SSE. ``base_url`` includes the version path (``.../v1``).
 
@@ -157,6 +246,8 @@ class OpenAICompatAdapter:
         self._transport = transport
         self._extra = dict(extra_headers or {})
         self._token_limit_field = token_limit_field
+        # OpenRouter's endpoint, the only one whose error bodies are read to classify a refusal (M42.4).
+        self._openrouter = api == "chat_completions" and base_url.rstrip("/") == OPENROUTER_BASE_URL
 
     def stream(
         self,
@@ -179,12 +270,24 @@ class OpenAICompatAdapter:
         except TransportError as exc:
             if usage_box[0] is not None:
                 yield usage_box[0]
-            yield error_from_responses_transport(exc) if self._api == "responses" else error_from_transport(exc)
+            yield error_from_responses_transport(exc) if self._api == "responses" else self._transport_error(exc, model)
         except Exception as exc:  # noqa: BLE001 — adapters never raise; coerced to ProviderError
             # Tokens already spent still count toward budgets: Usage precedes the error.
             if usage_box[0] is not None:
                 yield usage_box[0]
             yield error_from_exception(exc)
+
+    def _transport_error(self, exc: TransportError, model: str) -> ProviderError:
+        """The existing mapping, with OpenRouter's refusal code beside it on OpenRouter's endpoint (M42.4)."""
+
+        error = error_from_transport(exc)
+        if not self._openrouter:
+            return error
+        try:
+            refusal = openrouter_refusal(exc.status, exc.body, model)
+        except Exception:  # noqa: BLE001 — it never raises; if it did, the existing code stands
+            return error
+        return error if refusal is None else replace(error, openrouter_code=refusal)
 
     def _stream(
         self,

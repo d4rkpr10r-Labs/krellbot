@@ -90,7 +90,10 @@ Hard stops: the token budget
 (:func:`krellbot.agent.budget.check` against the operator's agent limits) is
 checked before every provider call (``krell_budget_exhausted``, no call made);
 provider errors end the turn with their typed code, keep the history and are
-never retried. A model connection that is missing, unprobed or failed gives
+never retried. On the openrouter preset, OpenRouter's refusals have their own
+codes and plain messages (M42.4: ``provider_free_limit``,
+``provider_data_policy_refused``, ``provider_model_unavailable``). A model
+connection that is missing, unprobed or failed gives
 ``krell_no_model``; a ``chat_only`` one runs without tools.
 
 The person's profile reaches the system prompt size-bounded
@@ -133,6 +136,7 @@ from krellbot.ai.connections import Connection, ConnectionRefused, ConnectionSto
 from krellbot.ai.disclosure import egress_disclosure
 from krellbot.ai.http import HttpTransport
 from krellbot.ai.oauth import chatgpt_plan_in_use
+from krellbot.ai.openai_compat import OPENROUTER_MESSAGES, for_preset
 from krellbot.ai.types import (
     ChatAdapter,
     ChatMessage,
@@ -233,6 +237,8 @@ PROVIDER_MESSAGES: dict[str, str] = {
         "You can connect an OpenAI API key instead."
     ),
     "provider_plan_unsupported": "ChatGPT plan usage does not support part of this request, so it was not sent again.",
+    # OpenRouter's refusals (M42.4): only a connection on the openrouter preset reports these codes.
+    **OPENROUTER_MESSAGES,
 }
 
 # ---- what the loop adds to the persona's system prompt ---------------------
@@ -1189,7 +1195,8 @@ class KrellLoop:
                     counted = True
                     yield from self._usage(model, event)
                 elif isinstance(event, ProviderError):
-                    failure = event
+                    # The code as this connection reports it: OpenRouter's refusals on the openrouter preset.
+                    failure = for_preset(event, model.conn.preset)
                     break
         except GeneratorExit:
             # The workstation went away mid-answer: the provider was answering, so count the call unreported.

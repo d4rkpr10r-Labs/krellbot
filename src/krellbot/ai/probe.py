@@ -5,9 +5,10 @@ model can drive Krellbot's tools (``tools``); an answer that ends normally
 without one means Krell can only explain with it (``chat_only``); an answer
 cut off by the token limit proves nothing either way (``unprobed``, so a
 reasoning model that spent its budget thinking is not misjudged); a provider
-error means ``failed``. Where the provider lists models, the list is fetched
-first, best effort: some compatible servers have no list, and the tool round
-trip decides.
+error means ``failed``, with its code as the connection reports it (on the
+openrouter preset, OpenRouter's refusals have their own codes, M42.4). Where
+the provider lists models, the list is fetched first, best effort: some
+compatible servers have no list, and the tool round trip decides.
 """
 
 from __future__ import annotations
@@ -17,6 +18,7 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from krellbot.ai.connections import Connection
+from krellbot.ai.openai_compat import for_preset
 from krellbot.ai.providers import PRESETS
 from krellbot.ai.types import ChatAdapter, ChatMessage, Done, ProviderError, ToolCallDone, ToolDef
 
@@ -82,7 +84,8 @@ def probe(
             max_tokens=PROBE_MAX_TOKENS,
         ):
             if isinstance(event, ProviderError):
-                return ProbeResult("failed", models, event.message, event.code)
+                failure = for_preset(event, conn.preset)
+                return ProbeResult("failed", models, failure.message, failure.code)
             if isinstance(event, ToolCallDone) and event.call.name == PING_TOOL.name:
                 called = True
             elif isinstance(event, Done):
