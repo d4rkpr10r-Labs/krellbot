@@ -77,6 +77,7 @@ REFUSAL_MESSAGES: dict[str, str] = {
     ),
     "ai_endpoint_fixed": "This provider's endpoint is fixed. Use a custom endpoint to connect another address.",
     "ai_preset_unknown": "Choose one of the listed AI providers.",
+    "ai_model_changed": "The saved model changed during the check. Check the current model again.",
     "ai_model_invalid": "Enter the model name the provider uses.",
     "ai_label_invalid": "Use a label of at most 80 characters with no control characters.",
     "ai_auth_invalid": "This sign-in method is not available for this provider.",
@@ -133,6 +134,14 @@ class Connection:
     auth: Auth
     capability: Capability
     created_at: str
+
+
+def with_model(conn: Connection, model: object) -> Connection:
+    """Prepare a model check without changing the stored connection or key."""
+    clean = _clean_text(model, _MAX_MODEL)
+    if clean is None:
+        raise ConnectionRefused("ai_model_invalid")
+    return replace(conn, model=clean, capability="unprobed")
 
 
 def is_connection_id(value: object) -> bool:
@@ -690,7 +699,10 @@ class ConnectionStore:
             self._save(conns, conn_id)
             return found
 
-    def set_capability(self, conn_id: str, cap: Capability) -> Connection:
+    def set_capability(
+        self, conn_id: str, cap: Capability, *, expected_model: str | None = None, model: str | None = None
+    ) -> Connection:
+        """Commit the model and its probe atomically, rejecting a stale result."""
         if cap not in get_args(Capability):
             raise ConnectionRefused("ai_capability_invalid")
         with self._lock:
@@ -698,7 +710,9 @@ class ConnectionStore:
             found = next((c for c in conns if c.id == conn_id), None) if is_connection_id(conn_id) else None
             if found is None:
                 raise ConnectionRefused("ai_connection_not_found")
-            updated = replace(found, capability=cap)
+            if expected_model is not None and found.model != expected_model:
+                raise ConnectionRefused("ai_model_changed")
+            updated = replace(found if model is None else with_model(found, model), capability=cap)
             self._save([updated if c.id == conn_id else c for c in conns], active)
             return updated
 

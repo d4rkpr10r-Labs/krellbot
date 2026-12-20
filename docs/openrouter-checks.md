@@ -12,3 +12,12 @@ An upstream service failure and a model-specific throttle are separate
 from an account limit. A server asking for a delay takes precedence over
 an automatic attempt on another model. Provider error bodies are never
 shown or saved. Chat does not switch models on a failed turn.
+
+## Changing an existing connection
+
+The workstation can send a model ID to
+`PATCH /api/v1/ai/connections/{conn_id}`. This probes the replacement
+using the saved credential. The engine saves the new model and check
+outcome together, including a failed model check. Changing the model
+does not activate an inactive connection. If someone changes the model
+during the probe, a late response cannot replace their selection.

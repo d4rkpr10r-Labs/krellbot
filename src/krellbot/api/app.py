@@ -6360,6 +6360,7 @@ def create_app(
     _AI_REFUSAL_STATUS = {
         "ai_connection_not_found": 404,
         "ai_connections_unreadable": 409,
+        "ai_model_changed": 409,
         "ai_keychain_unavailable": 503,
         "ai_signin_not_found": 404,
         "ai_signin_listener_failed": 503,
@@ -6429,7 +6430,7 @@ def create_app(
             view["chatgpt"] = chatgpt_connection_view(home, conn.id)
         return view
 
-    async def _ai_probe_and_record(s: _AppState, store, conn) -> Response:
+    async def _ai_probe_and_record(s: _AppState, store, conn, *, previous_model: str | None = None) -> Response:
         """Probe ``conn`` off the event loop, record its capability, and answer."""
 
         from krellbot.ai.connections import ConnectionRefused, build_adapter, check_endpoint, is_chatgpt
@@ -6464,7 +6465,13 @@ def create_app(
             return _ai_refused(exc)
         result = await asyncio.to_thread(probe, conn, adapter, list_models=list_models)
         try:
-            updated = await asyncio.to_thread(store.set_capability, conn.id, result.capability)
+            updated = await asyncio.to_thread(
+                store.set_capability,
+                conn.id,
+                result.capability,
+                expected_model=previous_model or conn.model,
+                model=conn.model,
+            )
             active = store.active()
         except ConnectionRefused as exc:
             return _ai_refused(exc)
@@ -6621,6 +6628,29 @@ def create_app(
         except ConnectionRefused as exc:
             return _ai_refused(exc)
         return await _ai_probe_and_record(s, store, conn)
+
+    @app.patch("/api/v1/ai/connections/{conn_id}")
+    async def ai_connections_change_model(conn_id: str, request: Request) -> Response:
+        """Check a replacement model using the existing connection's credential."""
+        from krellbot.ai.connections import ConnectionRefused, with_model
+
+        s = _state(request.app)
+        denied = _gate_state_change(request, s)
+        if denied is not None:
+            return denied
+        try:
+            payload = await request.json()
+        except (ValueError, RecursionError):
+            return _ai_invalid_body()
+        if not isinstance(payload, dict) or set(payload) != {"model"}:
+            return _ai_invalid_body()
+        store = _ai_store(s)
+        try:
+            current = store.get(conn_id)
+            candidate = with_model(current, payload["model"])
+        except ConnectionRefused as exc:
+            return _ai_refused(exc)
+        return await _ai_probe_and_record(s, store, candidate, previous_model=current.model)
 
     @app.delete("/api/v1/ai/connections/{conn_id}")
     async def ai_connections_remove(conn_id: str, request: Request) -> Response:

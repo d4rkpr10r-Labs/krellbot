@@ -260,7 +260,7 @@ async function getJson(url: string): Promise<Record<string, unknown>> {
 }
 
 async function send(
-  method: "POST" | "DELETE",
+  method: "POST" | "DELETE" | "PATCH",
   url: string,
   body?: unknown,
 ): Promise<Record<string, unknown>> {
@@ -523,6 +523,24 @@ export async function activateConnection(
     );
     if (parsed.ok === false) return refusal(parsed);
     return { ok: true, connection: toConnection(parsed.connection) };
+  } catch {
+    return networkFailure();
+  }
+}
+
+/** Change only the model and probe it with the credential kept by the engine. */
+export async function changeConnectionModel(
+  id: string,
+  model: string,
+): Promise<AiResult<{ connection: AiConnection; probe: AiProbe }>> {
+  try {
+    const parsed = await send(
+      "PATCH",
+      `/api/v1/ai/connections/${encodeURIComponent(id)}`,
+      { model },
+    );
+    if (parsed.ok === false) return refusal(parsed);
+    return { ok: true, connection: toConnection(parsed.connection), probe: toProbe(parsed.probe) };
   } catch {
     return networkFailure();
   }
