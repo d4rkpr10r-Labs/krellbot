@@ -1,6 +1,16 @@
 # Krellbot development
 
+docs/n1/PLAN.md is binding for all Krellbot work. Every agent and sub-agent must read it before starting.
+
 Krellbot is an open-source local crypto workstation: a Python engine plus a local React/TypeScript web app. Product requirements live in `docs/product-direction.md`. The web workstation is the only user surface. The CLI is plumbing (launcher, scheduler entry, diagnostics): do not add user features to it.
+
+## Which instructions apply
+
+During n+1 execution the owner's instructions and the binding plan govern backlog order, stacked PRs, parallel lanes, retries, verification and repository reporting. Start eligible items in separate worktrees and branch from unmerged parents. These instructions take precedence over the milestone-only queue, main-only branching, two-attempt limit and conflicting restrictions on status issues and verification scripts below. There is no three-PR cap. Schedule concurrent work by dependency readiness, review and CI capacity, and file ownership. Use one integration writer per overlapping file. Keep all remaining safeguards and required GitHub checks.
+
+Joe's 20 December 2026 consolidated decisions govern the specified exceptions to PLAN section 4. The historical paper-only premise does not make engineering changes risk-free. M46-F, M46-K and equivalent risk paths retain their review, testing and qualification requirements. Only Joe can settle future reserved live-gate decisions. Do not enable automated Hex reviews or continuous Hex monitoring.
+
+The public release covered by this plan is the paper-only public beta. The separate live and paper 1.0 release still requires the owner's [M46.E13 gate](docs/milestones/M46.md). Only the owner controls release flags and live qualification. Simulated activity never qualifies.
 
 ## Where work comes from
 
@@ -9,7 +19,7 @@ Krellbot is an open-source local crypto workstation: a Python engine plus a loca
 - Tasks marked `[owner]` are for the human. Skip them.
 - Work on the lowest-numbered unchecked task that has no open PR and does not depend on an unmerged task. Skip [owner] tasks.
 - To propose a new milestone file, open a PR that adds it and request the owner's review. Never enable auto-merge on a PR that adds or edits milestone tasks, other than ticking the checkbox of the task that PR completes.
-- After CI is green, enable squash auto-merge through GitHub's merge queue for eligible PRs. Follow all required GitHub checks and reviews. The owner merges changes to `AGENTS.md`, root `CLAUDE.md`, or files under `.github/` or `.claude/`.
+- For eligible PRs, follow the Hex review and protected squash queue requirements below. Never enable auto-merge. The owner merges changes to `AGENTS.md`, root `CLAUDE.md`, or files under `.github/` or `.claude/`.
 
 ## Done
 

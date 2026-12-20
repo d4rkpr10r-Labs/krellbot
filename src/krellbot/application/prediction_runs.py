@@ -25,7 +25,7 @@ from krellbot.domain.event_prices import EventContractBook
 from krellbot.execution.event_contracts import OutcomeBooks, PredictionPaperLedger
 from krellbot.pack.event_contract import RUN_FIELDS, pack_from_run
 from krellbot.predictions.edge import MAX_AGE_MS, decide, prepare_arm, require_current_forecast
-from krellbot.predictions.fees import FeeUnavailable
+from krellbot.predictions.fees import FeeSchedule, FeeUnavailable
 from krellbot.predictions.public_http import PredictionReadError
 from krellbot.run.lock import TickLock
 from krellbot.storage.database import OperationalStore, StoreError
@@ -270,11 +270,16 @@ class PredictionRuns:
             return {"status": "refused", "reason": "forecast_expired"}
         fees = client.get_paper_fees(run["market_id"])
         if isinstance(fees, FeeUnavailable):
-            return {"status": "refused", "reason": "fee_schedule_unavailable"}
+            run.pop("signal", None)
+            return {"status": "refused", "reason": "fee_schedule_unavailable", "fee_reason": fees.reason}
         # A venue can return the same book again. Retain the first decision
         # briefly so the next tick can execute only on genuinely newer depth.
         signal = run.get("signal")
-        fee_key = {k: str(v) for k, v in asdict(fees).items()}
+        terms = fees.terms() if isinstance(fees, FeeSchedule) else asdict(fees)
+        fee_key = {k: str(v) for k, v in terms.items()}
+        if isinstance(fees, FeeSchedule) and signal and signal["choice"].get("fee_model") != fees.model_version:
+            run.pop("signal")
+            signal = None
         if signal and (signal["fee_schedule"] != fee_key or self.now() - signal["created_ms"] > MAX_AGE_MS):
             run.pop("signal")
             signal = None
