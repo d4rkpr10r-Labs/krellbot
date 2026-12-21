@@ -106,6 +106,19 @@ describe("which records are this run's checks", () => {
     expect(activity.unplaced).toBe(1);
   });
 
+  it("doesn't count another strategy's check that didn't record its market", () => {
+    const pairless = { reason: "flat", mode: "paper" };
+    const read = ledger([
+      arm(),
+      tick(ARMED_AT + 10, { reason: "flat" }, { pair: null, detail: pairless }),
+      tick(ARMED_AT + 20, { reason: "flat" }, { pair: null, pack: "someone-else", detail: pairless }),
+    ]);
+
+    const activity = botActivity(read, MARKET, PACK);
+
+    expect(activity.kind === "run" ? activity.unplaced : null).toBe(1);
+  });
+
   it("never lists a check the record says was not paper", () => {
     const read = ledger([arm(), tick(ARMED_AT + 10, { ...FLAT, mode: "live" })]);
 
@@ -146,6 +159,8 @@ describe("the reasons a check shows", () => {
     ["a refused buy, whose words already say why", { reason: "entry", entry_qty: "0", intent_refused: "insufficient_cash" }],
     ["a held buy, whose words already say why", { reason: "entry", entry_qty: "0", entries_paused: true }],
     ["an empty skip code", { reason: "entry", entry_qty: "0", entry_skipped: "" }],
+    ["a reconciled order outcome that bought and sold nothing, whose words already say it", { reason: "reconciled", entry_qty: "0", exit_qty: "0", stop_qty: "0" }],
+    ["a skipped buy whose record also names a refusal, whose words say the refusal", { reason: "entry", entry_qty: "0", entry_skipped: "insufficient_cash", intent_refused: "insufficient_cash" }],
   ])("writes no reason for %s", (_case, detail) => {
     expect(checkWhy(tick(ARMED_AT + 10, detail))).toBeNull();
   });
@@ -163,5 +178,9 @@ describe("the run's last market check, from the health read", () => {
     expect(lastCheckOf({ armed: true, state: "unavailable" })).toBeUndefined();
     expect(lastCheckOf({ armed: false })).toBeUndefined();
     expect(lastCheckOf(null)).toBeUndefined();
+  });
+
+  it("keeps a check the read names whatever state it reports, as when the strategy's timeframe can't be read", () => {
+    expect(lastCheckOf({ armed: true, state: "unavailable", last_check: ARMED_AT + 60 })).toBe(ARMED_AT + 60);
   });
 });

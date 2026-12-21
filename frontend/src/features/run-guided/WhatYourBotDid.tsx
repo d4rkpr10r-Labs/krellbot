@@ -12,15 +12,18 @@
  *   once for the whole list.
  * - A reason only where the record carries one (`checkWhy`); the exact
  *   record stays one click away in a closed Details.
- * - Before the first check it says so. A failed or slow read says so with
- *   Try again, never a spinner that stays; a later failed read keeps the
- *   checks already shown.
- * - It reads once on open and again when the watch step's health read
- *   reports a market check the last answer doesn't hold. When a read sent
- *   after that check still doesn't hold it (the ledger keeps its oldest
- *   records when it is full), it says so instead of passing an older check
- *   off as the latest. Records it can't tie to the run are said to be
- *   unmatched, never listed as its checks.
+ * - Before the first check it says so, and only while the watch step's
+ *   health read reports none. A failed or slow read says so with Try again,
+ *   never a spinner that stays; a later failed read keeps the checks already
+ *   shown.
+ * - It reads once on open and again, once per change, when the health read
+ *   reports a market check the last answer doesn't hold, when the checks go
+ *   back to none, or when the run's reads name another strategy. When a read
+ *   sent after the engine's last check still doesn't hold it (the ledger
+ *   drops its newest records when it is full, so what it served may be an
+ *   earlier run's), it lists nothing and says so, never passing another
+ *   run's checks off as this one's. Records it can't tie to the run are said
+ *   to be unmatched, never listed as its checks.
  */
 import { useEffect, useId, useMemo, useRef, useState, type JSX } from "react";
 import "./WhatYourBotDid.signal.css";
@@ -72,6 +75,23 @@ function holds(activity: BotActivity | null, check: number): boolean {
   return activity?.kind === "run" && activity.checks.some((row) => row.ts >= check);
 }
 
+/**
+ * Row keys that stay with a check when newer checks arrive above it: its
+ * time, and which of the checks at that time it is, counted from the oldest.
+ * So an opened Details stays open, and focus stays put, as the list grows.
+ */
+function checkKeys(checks: readonly BotCheck[]): string[] {
+  const seen = new Map<number, number>();
+  const keys = new Array<string>(checks.length);
+  for (let index = checks.length - 1; index >= 0; index--) {
+    const { ts } = checks[index];
+    const count = seen.get(ts) ?? 0;
+    seen.set(ts, count + 1);
+    keys[index] = `${ts}#${count}`;
+  }
+  return keys;
+}
+
 function checksNoun(count: number): string {
   return count === 1 ? "check" : "checks";
 }
@@ -120,14 +140,19 @@ export function WhatYourBotDid({
   const [failed, setFailed] = useState<string | null>(null);
   const lastCheckRef = useRef(lastCheck);
   lastCheckRef.current = lastCheck;
-  /** The health read's last check when the latest read was sent, answered or not. */
-  const sentFor = useRef<number | null | undefined>(undefined);
+  const packRef = useRef(packId);
+  packRef.current = packId;
+  /** What the run's reads said when the latest read was sent, answered or not. */
+  const sentWith = useRef<{ lastCheck: number | null | undefined; packId: string | null }>({
+    lastCheck: undefined,
+    packId: null,
+  });
 
-  // One read on open, on Try again, and for a market check the panel lacks.
+  // One read on open, on Try again, and when the run's reads change under it.
   useEffect(() => {
     let active = true;
     const sent = lastCheckRef.current;
-    sentFor.current = sent;
+    sentWith.current = { lastCheck: sent, packId: packRef.current };
     setReading(true);
     setSlow(false);
     const timer = window.setTimeout(() => {
@@ -163,24 +188,46 @@ export function WhatYourBotDid({
     [answer, venue, pair, packId],
   );
 
-  // A market check the last answer doesn't hold, and no read was sent for it: read again, once.
+  // Read again, once for each change, when the run's reads change under the
+  // last answer: a market check it doesn't hold that no read was sent for;
+  // checks gone back to none, as after a stop and a new arm on the market; or
+  // another strategy on the market. A read is never sent twice for the same
+  // reads, so a check the ledger never holds can't start a loop of reads.
   useEffect(() => {
-    if (typeof lastCheck !== "number" || reading || holds(activity, lastCheck)) return;
-    const sent = sentFor.current;
-    if (typeof sent === "number" && sent >= lastCheck) return;
-    setEpoch((value) => value + 1);
-  }, [lastCheck, reading, activity]);
+    if (reading) return;
+    const sent = sentWith.current;
+    const newCheck =
+      typeof lastCheck === "number" &&
+      !holds(activity, lastCheck) &&
+      !(typeof sent.lastCheck === "number" && sent.lastCheck >= lastCheck);
+    const checksGone = lastCheck === null && typeof sent.lastCheck === "number";
+    const otherStrategy = packId !== null && sent.packId !== null && packId !== sent.packId;
+    if (newCheck || checksGone || otherStrategy) {
+      setEpoch((value) => value + 1);
+    }
+  }, [lastCheck, packId, reading, activity]);
 
   const retry = (): void => setEpoch((value) => value + 1);
-  const checks = activity?.kind === "run" ? activity.checks : [];
-  const unplaced = activity?.kind === "run" ? activity.unplaced : 0;
+  const reported = typeof lastCheck === "number";
+  const holdsReported = reported && holds(activity, lastCheck);
+  // A read sent after the engine's last check that still doesn't hold it can't
+  // be tied to the run: the ledger may have dropped this run's arm and checks,
+  // leaving an earlier run's. It lists nothing then, rather than guess.
   const missing =
     activity?.kind === "run" &&
-    typeof lastCheck === "number" &&
+    reported &&
     typeof answer?.sentFor === "number" &&
     answer.sentFor >= lastCheck &&
-    !holds(activity, lastCheck);
+    !holdsReported;
+  const run = activity?.kind === "run" && !missing ? activity : null;
+  const checks = run?.checks ?? [];
+  const unplaced = run?.unplaced ?? 0;
+  // "Hasn't checked yet" only while the engine reports no check.
+  const empty = run !== null && !reported && checks.length === 0 && unplaced === 0;
+  // A check the engine reports that the panel has nothing for yet: its read is out.
+  const catchingUp = run !== null && reported && !holdsReported && checks.length === 0 && unplaced === 0;
   const missingTime = typeof lastCheck === "number" ? plainTimeFromSeconds(lastCheck, timeOptions).text : "";
+  const keys = checkKeys(checks);
 
   return (
     <aside className="kbot-bot-activity" aria-labelledby={titleId} data-testid="run-guided-activity">
@@ -209,7 +256,7 @@ export function WhatYourBotDid({
             Try again
           </button>
         </div>
-      ) : answer === null ? (
+      ) : answer === null || catchingUp ? (
         <p className="kbot-bot-activity__loading" role="status" data-testid="run-guided-activity-loading">
           Reading what your bot did…
         </p>
@@ -223,11 +270,12 @@ export function WhatYourBotDid({
 
       {missing ? (
         <p className="kbot-guided-run__caution" role="status" data-testid="run-guided-activity-missing">
-          Your bot checked the market at {missingTime}, but that check&apos;s record couldn&apos;t be read here.
+          Your bot checked the market at {missingTime}, but that check&apos;s record couldn&apos;t be read here, so what
+          your bot did can&apos;t be listed.
         </p>
       ) : null}
 
-      {activity?.kind === "run" && checks.length === 0 && unplaced === 0 && !missing ? (
+      {empty ? (
         // The next check's time joins this line when the engine reports one (M41.12).
         <p className="kbot-bot-activity__empty" data-testid="run-guided-activity-empty">
           {EMPTY}
@@ -237,7 +285,7 @@ export function WhatYourBotDid({
       {checks.length > 0 ? (
         <ol className="kbot-bot-activity__checks" aria-label="Market checks, newest first" data-testid="run-guided-activity-checks">
           {checks.slice(0, CHECKS_SHOWN).map((check, index) => (
-            <CheckRow key={`${check.ts}-${index}`} check={check} timeOptions={timeOptions} />
+            <CheckRow key={keys[index]} check={check} timeOptions={timeOptions} />
           ))}
         </ol>
       ) : null}

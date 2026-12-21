@@ -49,7 +49,14 @@ export type BotActivity =
     }
   | { kind: "unmatched" };
 
-/** What the watch step's own reads know about the run. */
+/**
+ * What the watch step's own reads know about the run. The ledger can't say
+ * which arm is the run's: it lists arms, and when it is full it drops its
+ * newest events, this run's arm and checks among them. The health read's
+ * last check is the engine's own word on the run, so the panel uses it to
+ * tell a ledger read that reaches the run's latest check from one that
+ * doesn't.
+ */
 export type RunRead = {
   /** The run's strategy, from its status read or runs row; null until one names it. */
   packId: string | null;
@@ -85,6 +92,12 @@ export function botActivity(ledger: ForwardPaperLedger, market: GuidedMarket, pa
   const arms = ledger.events.filter(
     (event) => event.kind === "arm" && event.venue === market.venue && event.pair === market.pair,
   );
+  // An arm with no start time could be the run's, so no arm here can be
+  // trusted as the run's start. A stop receipt of such an arm keeps it in the
+  // ledger as an arm at 0 (`armed_at_ts: 0`), so a market that ever had one
+  // stays unmatched for good, even for a later, well-timed run. That fails
+  // closed on purpose: it says the records can't be tied to the run rather
+  // than guess which arm started it.
   if (arms.length === 0 || arms.some((event) => !usableSeconds(event.ts))) {
     return UNMATCHED;
   }
@@ -158,10 +171,13 @@ export function checkWhy(event: ForwardPaperLedgerEvent): string | null {
 /**
  * The run's last market check from its health read, in epoch seconds: null
  * when the read says there has been none, undefined when it can't say (no
- * read yet, a failed read, or no run armed).
+ * read yet, a failed read, which `usePaperHealth` turns into an
+ * "unavailable" state naming no check, or no run armed). A check the read
+ * names counts whatever its state: the engine also reports "unavailable"
+ * with a real check, when the strategy's timeframe can't be read.
  */
 export function lastCheckOf(health: PaperHealth | null | undefined): number | null | undefined {
-  if (!health || health.armed !== true || health.state === "unavailable") {
+  if (!health || health.armed !== true) {
     return undefined;
   }
   if (health.last_check === null) {
