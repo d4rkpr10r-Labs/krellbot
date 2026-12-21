@@ -1728,16 +1728,16 @@ export function WorkstationShell({
               title="Strategies"
               subtitle="Start with a crypto strategy or reopen a saved version from your library."
               actions={
-                <button
-                  type="button"
-                  className="kbot-shell__library-toggle"
-                  data-testid="library-toggle"
-                  aria-pressed={libraryOpen}
-                  aria-expanded={libraryOpen}
-                  onClick={() => setLibraryOpen((open) => !open)}
-                >
-                  Library
-                </button>
+              <button
+                type="button"
+                className="kbot-shell__library-toggle"
+                data-testid="library-toggle"
+                aria-pressed={libraryOpen}
+                aria-expanded={libraryOpen}
+                onClick={() => setLibraryOpen((open) => !open)}
+              >
+                Library
+              </button>
               }
             />
             {libraryOpen ? (
@@ -1780,11 +1780,11 @@ export function WorkstationShell({
         {active === "markets" ? (
           bootstrapFailed ? (
             <>
-              <PageHeader title="Prediction markets" />
-              <section className="kbot-shell__session-help">
-                <p role="alert">Reconnect to the local workstation to load Kalshi and Polymarket.</p>
-                <button type="button" onClick={() => setActive("home")}>Reconnect in Workspace</button>
-              </section>
+            <PageHeader title="Prediction markets" />
+            <section className="kbot-shell__session-help">
+              <p role="alert">Reconnect to the local workstation to load Kalshi and Polymarket.</p>
+              <button type="button" onClick={() => setActive("home")}>Reconnect in Workspace</button>
+            </section>
             </>
           ) : bootstrapDone ? <MarketsView /> : (
             <p role="status">Connecting to the local workstation…</p>

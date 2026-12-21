@@ -81,7 +81,7 @@
 /* The paper-only notice is a callout inside the panel: a rule on the left,
    not a box (docs/design-system.md, Surfaces). It stays fully visible. */
 .kbot-ops__live-auth .kbot-ops__live-auth-paper-only {
-  padding: 4px 0 4px 12px;
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
   border-left: 3px solid var(--caution-border, #8a5f55);
   color: var(--caution-text, #e8c4bb);
 }

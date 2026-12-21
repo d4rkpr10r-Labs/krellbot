@@ -41,6 +41,19 @@ function sourceFiles(dir: string, extension: string): string[] {
   });
 }
 
+/** Every rule in `css` (inside at-rules too), as its selector list and its declarations. */
+function rulesOf(css: string): Array<{ selectors: string; declarations: string }> {
+  return [...stripComments(css).matchAll(/([^{}]+)\{([^{}]*)\}/g)].map((rule) => ({
+    selectors: rule[1].replace(/\s+/g, " ").trim(),
+    declarations: rule[2],
+  }));
+}
+
+/** The repo-relative path, with forward slashes on every platform. */
+function srcPath(file: string): string {
+  return relative(srcDir, file).split("\\").join("/");
+}
+
 describe("PageHeader", () => {
   it("renders the title as the page's one h1, first in the header", () => {
     render(<PageHeader title="Strategies" subtitle="Start with a crypto strategy." />);
@@ -140,6 +153,32 @@ describe("PageHeader's look", () => {
     expect(head).not.toMatch(/background-(?:color|image):/);
   });
 
+  it("gets no panel back from any stylesheet or media query: no fill, border, shadow or padding", () => {
+    // The shell and the theme painted the old header as a gradient grid
+    // panel; no rule anywhere may paint the header itself again.
+    const stylesheets = sourceFiles(srcDir, ".css");
+    expect(stylesheets.map(srcPath)).toEqual(
+      expect.arrayContaining([
+        "components/page/PageHeader.signal.css",
+        "styles/shell.css",
+        "styles/signal-night.css",
+      ]),
+    );
+    const panelPaint: string[] = [];
+    for (const file of stylesheets) {
+      for (const rule of rulesOf(readFileSync(file, "utf8"))) {
+        if (!/\.kbot-shell__pagehead(?![\w-])/.test(rule.selectors)) continue;
+        for (const declaration of rule.declarations.split(";")) {
+          const [property = "", value = ""] = declaration.split(":").map((part) => part.trim());
+          if (!/^(?:background|border|box-shadow|padding|outline)(?:-|$)/.test(property)) continue;
+          if (/^(?:none|0|0px|transparent)$/.test(value)) continue;
+          panelPaint.push(`${srcPath(file)}: ${rule.selectors} { ${property}: ${value} }`);
+        }
+      }
+    }
+    expect(panelPaint).toEqual([]);
+  });
+
   it("sets the title at --font-size-2xl in --text, never as gradient text", () => {
     const title = declarationsOf(css, ".kbot-shell__heading");
     expect(title).toMatch(/font-size:\s*var\(--font-size-2xl\)/);
@@ -169,17 +208,24 @@ describe("every view's page header", () => {
   });
 
   it("never paints a page title with gradient text, except Home's title", () => {
-    const css = sourceFiles(srcDir, ".css");
-    const gradientTitles = css.flatMap((file) => {
-      const text = stripComments(readFileSync(file, "utf8"));
-      return [...text.matchAll(/([^{}]+)\{[^{}]*background-clip:\s*text[^{}]*\}/g)].map(
-        (rule) => `${relative(srcDir, file)}: ${rule[1].replace(/\s+/g, " ").trim()}`,
-      );
+    // Each selector of a gradient-text rule is Home's title exactly, or sits
+    // inside the first-run wizard. A selector list that adds any other title
+    // (`:is(.app-home__title, .kbot-settings h1)`, say) fails.
+    const homeTitle = /^(?:\[data-theme="signal-night"\] )?\.app-home__title$/;
+    const wizard = /^\.kbot-first-run-wizard(?![\w-])/;
+    const gradientSelectors = sourceFiles(srcDir, ".css").flatMap((file) =>
+      rulesOf(readFileSync(file, "utf8"))
+        .filter((rule) => /background-clip:\s*text/.test(rule.declarations))
+        .flatMap((rule) => rule.selectors.split(",").map((selector) => selector.trim()))
+        .map((selector) => ({ file: srcPath(file), selector })),
+    );
+    expect(gradientSelectors).toContainEqual({
+      file: "styles/signal-night.css",
+      selector: '[data-theme="signal-night"] .app-home__title',
     });
-    expect(gradientTitles.length).toBeGreaterThan(0);
-    for (const rule of gradientTitles) {
-      expect(rule).toMatch(/\.app-home__title|\.kbot-first-run-wizard/);
-      expect(rule).not.toMatch(/\.kbot-shell__heading/);
-    }
+    const others = gradientSelectors.filter(
+      ({ selector }) => !homeTitle.test(selector) && !wizard.test(selector),
+    );
+    expect(others).toEqual([]);
   });
 });

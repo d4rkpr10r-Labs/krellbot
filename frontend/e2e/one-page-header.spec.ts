@@ -14,11 +14,15 @@
  *    Packs, Settings, Krell) share one centred column no wider than
  *    `--page-column-max`; the power views (Research, Studio, Operations,
  *    Deploy) use the full width.
+ * 5. One visible subtitle. Each view's subtitle shows at both widths, with
+ *    its paper-only, simulated or live-off statement where it has one, and
+ *    Operations keeps its read-age line under it.
  *
  * It also pins the Strategies editor's steps: numbered 1, 2, 3, in the
  * page's order and in the order they read on screen.
  *
- * Fresh guarded workstation per test, wizard dismissed.
+ * Fresh guarded workstation per test, wizard dismissed. Packs' catalogue and
+ * Markets' prediction feeds are route fakes, so nothing leaves this computer.
  */
 import type { Page, Route } from "@playwright/test";
 import { test, expect } from "./journey-harness/journey-harness";
@@ -36,23 +40,66 @@ const PAGE_COLUMN_MAX_PX = 1080;
 
 type Width = "calm" | "power" | "own";
 
-/** Every view, the nav label that opens it, its title and its width. */
-const VIEWS: ReadonlyArray<{ nav: string; title: string; width: Width; mode?: string }> = [
-  { nav: "Workspace", title: "Paper trading on this computer", width: "calm" },
-  { nav: "Run", title: "Run", width: "calm", mode: "Guided" },
-  { nav: "Run", title: "Run", width: "calm", mode: "Advanced" },
-  { nav: "Strategies", title: "Strategies", width: "calm" },
-  { nav: "Packs", title: "Packs", width: "calm" },
-  { nav: "Settings", title: "Settings", width: "calm" },
-  { nav: "Krell", title: "Krell", width: "calm" },
-  { nav: "Research", title: "Research", width: "power" },
-  { nav: "Strategy studio", title: "Strategy studio", width: "power" },
-  { nav: "Operations", title: "Operations", width: "power" },
-  { nav: "Deploy", title: "Deploy", width: "power" },
+/**
+ * Every view, the nav label that opens it, its title, its width, and words
+ * its subtitle shows: the paper-only, simulated or live-off statement where
+ * the view's header carries one (owner decision 5: none may be hidden).
+ */
+const VIEWS: ReadonlyArray<{ nav: string; title: string; width: Width; says: string; mode?: string }> = [
+  {
+    nav: "Workspace",
+    title: "Paper trading on this computer",
+    width: "calm",
+    says: "Live trading stays off in this release.",
+  },
+  // Every Guided subtitle names the pretend money.
+  { nav: "Run", title: "Run", width: "calm", mode: "Guided", says: "pretend money" },
+  { nav: "Run", title: "Run", width: "calm", mode: "Advanced", says: "Review simulated fills and balances." },
+  {
+    nav: "Strategies",
+    title: "Strategies",
+    width: "calm",
+    says: "Start with a crypto strategy or reopen a saved version from your library.",
+  },
+  {
+    nav: "Packs",
+    title: "Packs",
+    width: "calm",
+    says: "Add ready-made strategies to your library from the signed catalogue or the community index.",
+  },
+  { nav: "Settings", title: "Settings", width: "calm", says: "Trading is paper-only." },
+  { nav: "Krell", title: "Krell", width: "calm", says: "AI is optional." },
+  {
+    nav: "Research",
+    title: "Research",
+    width: "power",
+    says: "Simulations and fixtures are not market performance or live trading results.",
+  },
+  {
+    nav: "Strategy studio",
+    title: "Strategy studio",
+    width: "power",
+    says: "Inspect how indicators connect to entry and exit rules.",
+  },
+  {
+    nav: "Operations",
+    title: "Operations",
+    width: "power",
+    says: "Live status, kill switch, and deployment controls first.",
+  },
+  {
+    nav: "Deploy",
+    title: "Deploy",
+    width: "power",
+    says: "Paper-only releases stay read-only and refuse live arming.",
+  },
   // Prediction markets keeps its own reading column; the owner's Width
   // decision names neither list for it.
-  { nav: "Markets", title: "Markets", width: "own" },
+  { nav: "Markets", title: "Markets", width: "own", says: "test forecasts with simulated capital." },
 ];
+
+/** Operations' read-age line, under its subtitle, once the first read lands. */
+const OPERATIONS_READ_AGE = "not proof the bot is trading";
 
 type Anatomy = {
   h1s: string[];
@@ -84,6 +131,14 @@ async function stubPackNetwork(page: Page): Promise<void> {
   await page.route(
     "**/api/v1/community/index",
     fulfill({ schema_version: "1", index_url: "https://raw.githubusercontent.com/", packs: [] }),
+  );
+}
+
+/** Markets reads Kalshi and Polymarket through the engine; answer it here, so nothing leaves. */
+async function stubPredictionMarkets(page: Page): Promise<void> {
+  await page.route(
+    (url) => url.pathname.startsWith("/api/v1/markets/prediction"),
+    (route) => route.fulfill({ status: 503, contentType: "application/json", body: "{}" }),
   );
 }
 
@@ -192,6 +247,7 @@ for (const viewport of VIEWPORTS) {
     test.setTimeout(180_000);
     const page = journey.page;
     await stubPackNetwork(page);
+    await stubPredictionMarkets(page);
     await page.setViewportSize({ width: viewport.width, height: viewport.height });
     await page.goto(journey.workstation.baseURL);
     await journey.waitForSessionReady(page);
@@ -218,6 +274,19 @@ for (const viewport of VIEWPORTS) {
       } else {
         expect(anatomy.titleIsGradient, `${where}: the title is not gradient text`).toBe(false);
         expect(anatomy.titleColor, `${where}: the title is in --text`).toBe(anatomy.textColor);
+      }
+      const head = page
+        .locator("main .kbot-shell__pagehead")
+        .filter({ has: page.getByRole("heading", { level: 1, name: view.title, exact: true }) });
+      const subtitle = head.locator(".kbot-shell__pagesub");
+      await expect(subtitle, `${where}: the subtitle shows`).toBeVisible();
+      await expect(subtitle, `${where}: the subtitle says what it must`).toContainText(view.says);
+      if (view.nav === "Operations") {
+        const readAge = head.getByTestId("ops-last-read-age");
+        await expect(readAge, `${where}: the read-age line shows`).toBeVisible();
+        await expect(readAge, `${where}: the read-age line says what it is not`).toContainText(
+          OPERATIONS_READ_AGE,
+        );
       }
       columns[view.width].push({ where, left: anatomy.columnLeft, right: anatomy.columnRight });
     }

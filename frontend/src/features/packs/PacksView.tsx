@@ -41,15 +41,15 @@ export function PacksView({ client, onOpenSettings, onOpenMarkets }: PacksViewPr
           subtitle="Add ready-made strategies to your library from the signed catalogue or the community index."
           subtitleClassName="kbot-packs-view__lede"
           actions={
-            onOpenMarkets ? (
-              <button
-                type="button"
-                onClick={onOpenMarkets}
-                title="Open the matching Kalshi or Polymarket contract to import a prediction pack"
-              >
-                Prediction market packs
-              </button>
-            ) : null
+          onOpenMarkets ? (
+            <button
+              type="button"
+              onClick={onOpenMarkets}
+              title="Open the matching Kalshi or Polymarket contract to import a prediction pack"
+            >
+              Prediction market packs
+            </button>
+          ) : null
           }
         />
         <div className="kbot-packs-view__tools">

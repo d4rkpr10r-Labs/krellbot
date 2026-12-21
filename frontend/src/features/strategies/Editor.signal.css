@@ -406,7 +406,7 @@
    step's panel they are callouts with a rule on the left, not boxes
    (docs/design-system.md, Surfaces). */
 .kbot-strategy-editor .kbot-strategy-editor__error {
-  padding: 4px 0 4px 12px;
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
   font-size: var(--font-size-md);
   line-height: 1.55;
   border-left: 3px solid color-mix(in srgb, var(--coral, #cc9689) 70%, var(--line, #22465d));
@@ -496,7 +496,7 @@
 
 .kbot-strategy-editor .kbot-owned-strategy-form__problems {
   margin: 0;
-  padding: 4px 0 4px 28px;
+  padding: var(--space-1) 0 var(--space-1) calc(var(--space-3) + var(--space-4));
   font-size: var(--font-size-md);
   line-height: 1.6;
   border-left: 3px solid color-mix(in srgb, var(--coral, #cc9689) 70%, var(--line, #22465d));
@@ -535,7 +535,7 @@
 }
 
 .kbot-strategy-editor .kbot-starter-picker__error {
-  padding: 4px 0 4px 12px;
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
   font-size: var(--font-size-md);
   border-left: 3px solid color-mix(in srgb, var(--coral, #cc9689) 70%, var(--line, #22465d));
   color: var(--danger-text, #e0a296);

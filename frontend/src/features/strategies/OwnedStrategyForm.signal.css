@@ -208,7 +208,7 @@
 
 .kbot-feature__owned-strategy-form-root .kbot-owned-strategy-form__problems {
   margin: 0;
-  padding: 4px 0 4px 28px;
+  padding: var(--space-1) 0 var(--space-1) calc(var(--space-3) + var(--space-4));
   font-size: var(--font-size-md);
   line-height: 1.6;
   border-left: 3px solid color-mix(in srgb, var(--coral, #cc9689) 70%, var(--line, #22465d));

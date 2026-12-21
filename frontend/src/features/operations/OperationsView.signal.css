@@ -438,7 +438,7 @@
   min-width: 0;
   /* The alerts panel is the panel: each alert is a row marked by a rule on
      its left, not a box inside it (docs/design-system.md, Surfaces). */
-  padding: 6px 0 6px 12px;
+  padding: var(--space-2) 0 var(--space-2) var(--space-3);
   border: 0;
   border-left: 3px solid var(--line, #22465d);
   border-radius: 0;
@@ -641,7 +641,7 @@
   gap: var(--space-2);
   margin: 0;
   min-width: 0;
-  padding: 2px 0 2px 12px;
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
   border-left: 2px solid var(--line, #22465d);
 }
 

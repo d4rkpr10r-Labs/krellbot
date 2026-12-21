@@ -269,7 +269,7 @@
 /* A callout inside the guardrails panel: a rule on the left, not a box. */
 .kbot-feature__live-guardrails-root .kbot-feature__live-guardrails-root__error {
   margin: 0;
-  padding: 4px 0 4px 12px;
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
   border-left: 3px solid color-mix(in srgb, var(--coral, #cc9689) 70%, var(--line, #22465d));
   font-size: var(--font-size-sm);
   line-height: 1.6;

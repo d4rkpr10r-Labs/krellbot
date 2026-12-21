@@ -151,63 +151,63 @@ export function KrellView({ onTakeTour, tourFinished = false, tourActive = false
         actions={
           showTourButton || canClear ? (
             <>
-              {showTourButton ? (
-                <button type="button" className="kbot-krell__btn" onClick={onTakeTour}>
-                  Tour
-                </button>
-              ) : null}
-              {canClear ? (
-                confirmingClear ? (
-                  <div
-                    className="kbot-krell__confirm"
-                    role="group"
-                    aria-label="Clear the conversation"
-                    onKeyDown={(event) => {
-                      if (event.key !== "Escape" || event.altKey || event.ctrlKey ||
-                          event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
-                      event.preventDefault();
-                      event.stopPropagation();
-                      afterConfirm.current = "clear";
-                      setConfirmingClear(false);
-                    }}
-                  >
-                    <p className="kbot-krell__line">Clear the conversation and any open cards?</p>
-                    <button
-                      type="button"
-                      className="kbot-krell__btn kbot-krell__btn--danger"
-                      disabled={krell.pending}
-                      onClick={() => {
-                        afterConfirm.current = "composer";
-                        setConfirmingClear(false);
-                        krell.clear();
-                      }}
-                    >
-                      Yes, clear
-                    </button>
-                    <button
-                      type="button"
-                      ref={cancelRef}
-                      className="kbot-krell__btn"
-                      onClick={() => {
-                        afterConfirm.current = "clear";
-                        setConfirmingClear(false);
-                      }}
-                    >
-                      Cancel
-                    </button>
-                  </div>
-                ) : (
-                  <button
-                    type="button"
-                    ref={clearRef}
-                    className="kbot-krell__btn"
-                    onClick={() => setConfirmingClear(true)}
-                    disabled={krell.pending}
-                  >
-                    Clear conversation
-                  </button>
-                )
-              ) : null}
+        {showTourButton ? (
+          <button type="button" className="kbot-krell__btn" onClick={onTakeTour}>
+            Tour
+          </button>
+        ) : null}
+        {canClear ? (
+          confirmingClear ? (
+            <div
+              className="kbot-krell__confirm"
+              role="group"
+              aria-label="Clear the conversation"
+              onKeyDown={(event) => {
+                if (event.key !== "Escape" || event.altKey || event.ctrlKey ||
+                    event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
+                event.preventDefault();
+                event.stopPropagation();
+                afterConfirm.current = "clear";
+                setConfirmingClear(false);
+              }}
+            >
+              <p className="kbot-krell__line">Clear the conversation and any open cards?</p>
+              <button
+                type="button"
+                className="kbot-krell__btn kbot-krell__btn--danger"
+                disabled={krell.pending}
+                onClick={() => {
+                  afterConfirm.current = "composer";
+                  setConfirmingClear(false);
+                  krell.clear();
+                }}
+              >
+                Yes, clear
+              </button>
+              <button
+                type="button"
+                ref={cancelRef}
+                className="kbot-krell__btn"
+                onClick={() => {
+                  afterConfirm.current = "clear";
+                  setConfirmingClear(false);
+                }}
+              >
+                Cancel
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              ref={clearRef}
+              className="kbot-krell__btn"
+              onClick={() => setConfirmingClear(true)}
+              disabled={krell.pending}
+            >
+              Clear conversation
+            </button>
+          )
+        ) : null}
             </>
           ) : null
         }

@@ -183,7 +183,7 @@
 .kbot-shell__main .kbot-ops__notifications section.kbot-ops__notifications-delivery {
   display: grid;
   gap: 8px;
-  padding: 10px 0 0;
+  padding: var(--space-3) 0 0;
   background: none;
   border: 0;
   border-top: 1px solid var(--line, #22465d);

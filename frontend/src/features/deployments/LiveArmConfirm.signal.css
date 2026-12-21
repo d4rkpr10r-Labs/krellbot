@@ -70,7 +70,7 @@
    (docs/design-system.md, Surfaces). The paper-only notice stays visible. */
 .kbot-feature__live-arm-confirm-root .kbot-feature__live-arm-confirm-root__paper-only {
   margin: 0;
-  padding: 4px 0 4px 12px;
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
   border-left: 3px solid color-mix(in srgb, var(--coral, #cc9689) 70%, var(--line, #22465d));
   font-size: var(--font-size-sm);
   line-height: 1.6;
@@ -159,7 +159,7 @@
   align-content: start;
   min-width: 0;
   max-width: 100%;
-  padding: 4px 0 4px 12px;
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
   border-left: 3px solid var(--line, #22465d);
 }
 
@@ -192,7 +192,7 @@
 
 .kbot-feature__live-arm-confirm-root .kbot-feature__live-arm-confirm-root__error {
   margin: 0;
-  padding: 4px 0 4px 12px;
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
   border-left: 3px solid color-mix(in srgb, var(--coral, #cc9689) 70%, var(--line, #22465d));
   font-size: var(--font-size-sm);
   line-height: 1.6;
