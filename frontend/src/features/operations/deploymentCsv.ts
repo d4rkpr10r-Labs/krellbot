@@ -37,6 +37,8 @@ export function deploymentCsvRow(deployment: DeploymentCsvExportRow): string[] {
     deployment.venue,
     deployment.pair,
     deployment.mode,
+    // null is a read that did not say ("unknown"); a row with no field at all
+    // still writes "active", as this export did before null existed.
     deployment.entries_paused === true
       ? "paused"
       : deployment.entries_paused === null

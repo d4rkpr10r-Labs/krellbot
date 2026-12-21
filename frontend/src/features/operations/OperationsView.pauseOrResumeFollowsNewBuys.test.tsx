@@ -1,9 +1,10 @@
 /**
  * Operations' Pause and Resume follow the run's new-buys state as the
  * engine reports it: only the control that changes it is enabled, and the
- * state reads as a sentence beside them. When the read does not say, both
- * stay off and the sentence says why. The requests the controls send are
- * the same as before.
+ * state reads as a sentence beside them. When the read does not say, Pause,
+ * the protective control, stays offered (pausing again changes nothing),
+ * Resume stays off, and the sentence says why. The requests the controls
+ * send are the same as before.
  */
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -89,23 +90,28 @@ describe("Operations' Pause and Resume follow the run's new buys", () => {
     expect(resume.disabled).toBe(false);
   });
 
-  it("keeps both off when the read does not say, and says why instead of guessing", async () => {
+  it("keeps Pause and only Pause offered when the read does not say, and says why instead of guessing", async () => {
     const client = makeClient(deployment({ entries_paused: null }));
     render(<OperationsView client={client} />);
     const { pause, resume, state, row } = await controls();
-    expect(pause.disabled).toBe(true);
+    expect(pause.disabled).toBe(false);
     expect(resume.disabled).toBe(true);
     expect(state.textContent).toBe(
-      "Krellbot could not read whether new buys are on, so Pause and Resume stay off. Refresh to read it again.",
+      "Krellbot could not read whether new buys are on. Pause is still offered; Resume stays off until it can. Refresh to read it again.",
     );
     // Neither state is claimed.
     expect(row.textContent).not.toMatch(/\bactive\b|\bpaused\b/i);
 
-    fireEvent.click(pause);
     fireEvent.click(resume);
     await new Promise((resolve) => setTimeout(resolve, 25));
-    expect(client.pauseEntries).not.toHaveBeenCalled();
     expect(client.resumeEntries).not.toHaveBeenCalled();
+
+    // The protective control sends the same request as ever.
+    fireEvent.click(pause);
+    await waitFor(() => {
+      expect(client.pauseEntries).toHaveBeenCalledWith("kraken", "SUIUSD");
+    });
+    expect(client.pauseEntries).toHaveBeenCalledTimes(1);
   });
 
   it("ties both controls to the sentence that says why one is off", async () => {

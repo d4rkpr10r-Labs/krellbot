@@ -100,11 +100,12 @@ const LOAD_FAILURE_PREFIX = "Failed to load operations view: ";
 const PACK_LABEL = "Strategy";
 const MARKET_LABEL = "Market";
 const MODE_LABEL = "Mode";
-// The row's new-buys state, in words. With no state read, neither control is offered.
+// The row's new-buys state, in words. With no state read, only Pause, the
+// protective control, is offered: pausing again changes nothing.
 const ENTRIES_ACTIVE_WORD = "active";
 const ENTRIES_PAUSED_WORD = "paused";
 const ENTRIES_UNKNOWN_TEXT =
-  "Krellbot could not read whether new buys are on, so Pause and Resume stay off. Refresh to read it again.";
+  "Krellbot could not read whether new buys are on. Pause is still offered; Resume stays off until it can. Refresh to read it again.";
 const PAGE_SUB_LIVE_IN_PLACE =
   "Live status, kill switch, and deployment controls first. Scheduler, notifications, journal, and live authorization stay under Advanced.";
 const PAGE_SUB_LIVE_GROUPED =
@@ -999,7 +1000,7 @@ export function OperationsView({
                         <button
                           type="button"
                           data-testid={pauseButtonId(deployment.venue, deployment.pair)}
-                          disabled={pausePending || entriesPaused !== false}
+                          disabled={pausePending || entriesPaused === true}
                           aria-describedby={stateId}
                           onClick={() => {
                             void handlePause(deployment.venue, deployment.pair);

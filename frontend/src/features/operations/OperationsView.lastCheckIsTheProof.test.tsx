@@ -5,8 +5,8 @@
  * what it is not proof of; it says only what it is. A run with no check yet
  * says so, and a failed read says it could not read it: no time is made up.
  */
-import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
-import { afterEach, describe, expect, it, vi } from "vitest";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { plainTimeFromSeconds } from "../../components/format/timeFormat";
 import type { PaperHealth } from "../paper/paperHealth";
 import { OperationsView } from "./OperationsView";
@@ -99,7 +99,7 @@ describe("Operations names the last check as what shows a paper run is working",
     const line = await screen.findByTestId("ops-last-check-kraken-SUIUSD");
     const shown = plainTimeFromSeconds(LAST_CHECK_S);
     await waitFor(() => {
-      expect(line.textContent).toBe(`Last check ${shown.text}. See Run for what it did`);
+      expect(line.textContent).toBe(`Last check ${shown.text}. See Run for what it did.`);
     });
     expect(getHealth).toHaveBeenCalledWith({ venue: "kraken", pair: "SUIUSD" });
     const time = line.querySelector("time") as HTMLTimeElement;
@@ -178,5 +178,70 @@ describe("Operations names the last check as what shows a paper run is working",
     render(<OperationsView client={makeClient([deployment()])} paperClient={{ listOwnedDrafts: vi.fn().mockResolvedValue([]) }} />);
     await screen.findByTestId("ops-deployment-kraken-SUIUSD");
     expect(screen.queryByTestId("ops-last-check-kraken-SUIUSD")).toBeNull();
+  });
+});
+
+describe("Operations reads a paper run's last check again every 30 seconds", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+
+  async function settle(ms = 0): Promise<void> {
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(ms);
+    });
+  }
+
+  // With fake timers, RTL's findBy* polling never advances, so each test
+  // flushes the reads itself and then uses synchronous queries.
+  async function rendered(): Promise<void> {
+    await settle();
+    await settle();
+  }
+
+  function shownTime(): string | null | undefined {
+    return screen.getByTestId("ops-last-check-kraken-SUIUSD").querySelector("time")?.textContent;
+  }
+
+  it("shows a later check's time once the next read has it", async () => {
+    const later = LAST_CHECK_S + 3600;
+    const getHealth = vi
+      .fn()
+      .mockResolvedValueOnce(health())
+      .mockResolvedValue(health({ last_check: later, last_success: later }));
+    render(
+      <OperationsView client={makeClient([deployment()])} paperClient={{ getHealth }} onOpenRun={vi.fn()} />,
+    );
+    await rendered();
+    expect(shownTime()).toBe(plainTimeFromSeconds(LAST_CHECK_S).text);
+    expect(getHealth).toHaveBeenCalledTimes(1);
+
+    await settle(30_000);
+    await settle();
+    expect(getHealth).toHaveBeenCalledTimes(2);
+    expect(shownTime()).toBe(plainTimeFromSeconds(later).text);
+  });
+
+  it("drops the earlier time when a later read fails, rather than keep showing it", async () => {
+    const getHealth = vi
+      .fn()
+      .mockResolvedValueOnce(health())
+      .mockRejectedValue(new Error("Paper run status unavailable"));
+    render(
+      <OperationsView client={makeClient([deployment()])} paperClient={{ getHealth }} onOpenRun={vi.fn()} />,
+    );
+    await rendered();
+    expect(shownTime()).toBe(plainTimeFromSeconds(LAST_CHECK_S).text);
+
+    await settle(30_000);
+    await settle();
+    expect(getHealth).toHaveBeenCalledTimes(2);
+    const line = screen.getByTestId("ops-last-check-kraken-SUIUSD");
+    expect(line.textContent).toBe("Krellbot could not read this run's last check.");
+    expect(line.querySelector("time")).toBeNull();
   });
 });

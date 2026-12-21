@@ -91,9 +91,12 @@ export function DeploymentLastCheck({
       </time>
       .{" "}
       {onOpenRun ? (
-        <button type="button" className="kbot-ops__deploy-link" onClick={onOpenRun}>
-          {SEE_RUN}
-        </button>
+        <>
+          <button type="button" className="kbot-ops__deploy-link" onClick={onOpenRun}>
+            {SEE_RUN}
+          </button>
+          .
+        </>
       ) : (
         `${SEE_RUN}.`
       )}
