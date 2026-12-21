@@ -15,6 +15,7 @@
  * Contract: KRELL-SIGNAL-20261010.
  */
 import { useEffect, useId, useRef, useState, type JSX } from "react";
+import { PageHeader } from "../../components/page/PageHeader";
 import { useGuidedPrompts, writeGuidedPrompts } from "../onboarding/guidedPromptsPersistence";
 import { ConnectWizard, type Step } from "../ai-connect/ConnectWizard";
 import { KrellConversation } from "./KrellConversation";
@@ -110,6 +111,7 @@ export function KrellView({ onTakeTour, tourFinished = false, tourActive = false
   const wizardUnderway = noModel && !skipped && wizardStep > 1;
   const showWelcome = guided && !tourFinished && krell.status === "ready" && !started && !wizardUnderway;
   const showTourButton = guided && krell.status === "ready" && started && onTakeTour !== undefined && !tourActive;
+  const canClear = krell.status === "ready" && !noModel;
 
   useEffect(() => {
     // Skip removes the button that had focus; the button that brings the wizard back takes it.
@@ -136,77 +138,80 @@ export function KrellView({ onTakeTour, tourFinished = false, tourActive = false
       tabIndex={-1}
       aria-labelledby={headingId}
     >
-      <div className="kbot-shell__pagehead">
-        <div className="kbot-shell__pagehead-copy">
-          <h1 className="kbot-shell__heading" id={headingId}>
-            Krell
-          </h1>
-          {krell.status === "ready" && !started && !wizardUnderway && !skipped ? (
-            <p className="kbot-shell__pagesub">
-              {noModel
-                ? "AI is optional. Connect a model to ask about crypto strategies or prediction markets."
-                : "Ask about a crypto strategy, browse Kalshi or Polymarket, or check a paper run."}
-            </p>
-          ) : null}
-        </div>
-        {showTourButton ? (
-          <button type="button" className="kbot-krell__btn" onClick={onTakeTour}>
-            Tour
-          </button>
-        ) : null}
-        {krell.status === "ready" && !noModel ? (
-          confirmingClear ? (
-            <div
-              className="kbot-krell__confirm"
-              role="group"
-              aria-label="Clear the conversation"
-              onKeyDown={(event) => {
-                if (event.key !== "Escape" || event.altKey || event.ctrlKey ||
-                    event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
-                event.preventDefault();
-                event.stopPropagation();
-                afterConfirm.current = "clear";
-                setConfirmingClear(false);
-              }}
-            >
-              <p className="kbot-krell__line">Clear the conversation and any open cards?</p>
-              <button
-                type="button"
-                className="kbot-krell__btn kbot-krell__btn--danger"
-                disabled={krell.pending}
-                onClick={() => {
-                  afterConfirm.current = "composer";
-                  setConfirmingClear(false);
-                  krell.clear();
-                }}
-              >
-                Yes, clear
-              </button>
-              <button
-                type="button"
-                ref={cancelRef}
-                className="kbot-krell__btn"
-                onClick={() => {
-                  afterConfirm.current = "clear";
-                  setConfirmingClear(false);
-                }}
-              >
-                Cancel
-              </button>
-            </div>
-          ) : (
-            <button
-              type="button"
-              ref={clearRef}
-              className="kbot-krell__btn"
-              onClick={() => setConfirmingClear(true)}
-              disabled={krell.pending}
-            >
-              Clear conversation
-            </button>
-          )
-        ) : null}
-      </div>
+      <PageHeader
+        title="Krell"
+        titleId={headingId}
+        subtitle={
+          krell.status === "ready" && !started && !wizardUnderway && !skipped
+            ? noModel
+              ? "AI is optional. Connect a model to ask about crypto strategies or prediction markets."
+              : "Ask about a crypto strategy, browse Kalshi or Polymarket, or check a paper run."
+            : null
+        }
+        actions={
+          showTourButton || canClear ? (
+            <>
+              {showTourButton ? (
+                <button type="button" className="kbot-krell__btn" onClick={onTakeTour}>
+                  Tour
+                </button>
+              ) : null}
+              {canClear ? (
+                confirmingClear ? (
+                  <div
+                    className="kbot-krell__confirm"
+                    role="group"
+                    aria-label="Clear the conversation"
+                    onKeyDown={(event) => {
+                      if (event.key !== "Escape" || event.altKey || event.ctrlKey ||
+                          event.metaKey || event.shiftKey || event.nativeEvent.isComposing) return;
+                      event.preventDefault();
+                      event.stopPropagation();
+                      afterConfirm.current = "clear";
+                      setConfirmingClear(false);
+                    }}
+                  >
+                    <p className="kbot-krell__line">Clear the conversation and any open cards?</p>
+                    <button
+                      type="button"
+                      className="kbot-krell__btn kbot-krell__btn--danger"
+                      disabled={krell.pending}
+                      onClick={() => {
+                        afterConfirm.current = "composer";
+                        setConfirmingClear(false);
+                        krell.clear();
+                      }}
+                    >
+                      Yes, clear
+                    </button>
+                    <button
+                      type="button"
+                      ref={cancelRef}
+                      className="kbot-krell__btn"
+                      onClick={() => {
+                        afterConfirm.current = "clear";
+                        setConfirmingClear(false);
+                      }}
+                    >
+                      Cancel
+                    </button>
+                  </div>
+                ) : (
+                  <button
+                    type="button"
+                    ref={clearRef}
+                    className="kbot-krell__btn"
+                    onClick={() => setConfirmingClear(true)}
+                    disabled={krell.pending}
+                  >
+                    Clear conversation
+                  </button>
+                )
+              ) : null}
+            </>
+          ) : null
+        }
+      />
       {showWelcome ? (
         <KrellWelcome onTakeTour={onTakeTour} onSkip={() => setSkipped(true)} tourActive={tourActive} />
       ) : null}

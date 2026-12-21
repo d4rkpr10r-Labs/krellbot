@@ -1,4 +1,5 @@
 import { useCallback, useState, type JSX } from "react";
+import { PageHeader } from "../../components/page/PageHeader";
 import type { SettingsSection } from "../../shell/route";
 import { CommunityIndex } from "./CommunityIndex";
 import { PackCatalogue } from "./PackCatalogue";
@@ -35,24 +36,22 @@ export function PacksView({ client, onOpenSettings, onOpenMarkets }: PacksViewPr
         className="kbot-packs-view__first-viewport"
         data-testid="packs-first-viewport"
       >
-        <header className="kbot-shell__pagehead">
-          <div className="kbot-shell__pagehead-copy">
-            <h1 className="kbot-shell__heading">Packs</h1>
-            <p className="kbot-shell__pagesub kbot-packs-view__lede">
-              Add ready-made strategies to your library from the signed catalogue
-              or the community index.
-            </p>
-          </div>
-          {onOpenMarkets ? (
-            <button
-              type="button"
-              onClick={onOpenMarkets}
-              title="Open the matching Kalshi or Polymarket contract to import a prediction pack"
-            >
-              Prediction market packs
-            </button>
-          ) : null}
-        </header>
+        <PageHeader
+          title="Packs"
+          subtitle="Add ready-made strategies to your library from the signed catalogue or the community index."
+          subtitleClassName="kbot-packs-view__lede"
+          actions={
+            onOpenMarkets ? (
+              <button
+                type="button"
+                onClick={onOpenMarkets}
+                title="Open the matching Kalshi or Polymarket contract to import a prediction pack"
+              >
+                Prediction market packs
+              </button>
+            ) : null
+          }
+        />
         <div className="kbot-packs-view__tools">
           <details className="kbot-packs-view__how" data-testid="packs-how-packs-work">
             <summary className="kbot-packs-view__how-summary">How packs work</summary>

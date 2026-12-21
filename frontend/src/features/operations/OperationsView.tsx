@@ -7,6 +7,7 @@ import {
   type JSX,
 } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { PageHeader } from "../../components/page/PageHeader";
 import { formatMarket } from "../../components/format/marketName";
 import { NameDetails } from "../../components/format/NameDetails";
 import {
@@ -622,7 +623,7 @@ export function OperationsView({
   if (view === null && fetchError === null) {
     return (
       <section className="kbot-ops" data-testid="operations-view">
-        <h1 className="kbot-shell__heading">Operations</h1>
+        <PageHeader title="Operations" />
         <p className="kbot-ops__empty" role="status">{LOADING_TEXT}</p>
       </section>
     );
@@ -631,7 +632,7 @@ export function OperationsView({
   if (view === null) {
     return (
       <section className="kbot-ops" data-testid="operations-view">
-        <h1 className="kbot-shell__heading">Operations</h1>
+        <PageHeader title="Operations" />
         <p className="kbot-ops__empty" role="alert">
           {LOAD_FAILURE_PREFIX}
           {fetchError}
@@ -750,18 +751,11 @@ export function OperationsView({
 
   return (
     <section className="kbot-ops" data-testid="operations-view">
-      <header className="kbot-shell__pagehead kbot-ops__head">
-        <div className="kbot-shell__pagehead-copy kbot-ops__head-titles">
-          <h1 className="kbot-shell__heading">Operations</h1>
-          <p className="kbot-shell__pagesub kbot-ops__pagesub">
-            {liveInPlace ? PAGE_SUB_LIVE_IN_PLACE : PAGE_SUB_LIVE_GROUPED}
-          </p>
-          <p className="kbot-ops__read-age" data-testid="ops-last-read-age">
-            {lastSuccessAgeMs === null
-              ? LAST_READ_NEVER_TEXT
-              : `${LAST_READ_PREFIX} ${formatReadAge(lastSuccessAgeMs)} (${LAST_READ_QUALIFIER})`}
-          </p>
-        </div>
+      <PageHeader
+        title="Operations"
+        subtitle={liveInPlace ? PAGE_SUB_LIVE_IN_PLACE : PAGE_SUB_LIVE_GROUPED}
+        subtitleClassName="kbot-ops__pagesub"
+        actions={
         <div className="kbot-ops__head-actions">
           <button
             type="button"
@@ -786,7 +780,14 @@ export function OperationsView({
             {fetchError === null ? `Alerts · ${unreadAlertCount(view.alerts)} unread` : "View alerts"}
           </button>
         </div>
-      </header>
+        }
+      >
+        <p className="kbot-ops__read-age" data-testid="ops-last-read-age">
+          {lastSuccessAgeMs === null
+            ? LAST_READ_NEVER_TEXT
+            : `${LAST_READ_PREFIX} ${formatReadAge(lastSuccessAgeMs)} (${LAST_READ_QUALIFIER})`}
+        </p>
+      </PageHeader>
       {fetchError !== null ? (
         <p className="kbot-ops__stale" role="alert" data-testid="ops-stale-warning">
           {STALE_PREFIX} — refresh failed: {fetchError}; {STALE_SUFFIX}.
