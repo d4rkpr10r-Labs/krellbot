@@ -4884,6 +4884,25 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/api/v1/paper/capabilities")
+    def paper_capabilities(request: Request) -> Response:
+        """Local paper coverage, operating schedule and observed checks, without account data."""
+        from krellbot.application.venue_capabilities import capabilities
+        from krellbot.service.supervise import effective_scheduler_status
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        now = _app_now(s)
+        try:
+            scheduler = effective_scheduler_status(
+                s.home, write_root=_scheduler_write_root(s), supervisor=_scheduler_supervisor(s), now=now
+            )
+        except (OSError, RuntimeError, ValueError):  # Unknown schedule.
+            scheduler = None
+        return JSONResponse(capabilities(s.home, now=now, scheduler=scheduler), headers={"Cache-Control": "no-store"})
+
     @app.get("/api/v1/paper/assumptions")
     async def paper_assumptions(request: Request) -> Response:
         """What a paper run on one venue assumes, as the paper engine uses it.
