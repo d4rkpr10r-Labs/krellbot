@@ -440,6 +440,172 @@ describe("a ledger read that fails, is slow, or is out of date", () => {
   });
 });
 
+describe("an answer the run's reads no longer back", () => {
+  /** A ledger read that answers when the test says so. */
+  function heldRead(): { read: Promise<ForwardPaperLedger>; release(value: ForwardPaperLedger): void } {
+    let release: (value: ForwardPaperLedger) => void = () => {};
+    const read = new Promise<ForwardPaperLedger>((resolve) => {
+      release = resolve;
+    });
+    return { read, release };
+  }
+
+  it("stops listing checks, and reads again once, when the engine's checks go back to none after a first read sent before its reads answered", async () => {
+    const NEW_ARM = ARMED_AT + 5 * HOUR;
+    const reread = heldRead();
+    const client = ledgerClient(ledger([arm(), tick(ARMED_AT + HOUR, BOUGHT)]), reread.read);
+    // As Guided Run mounts it: the first read goes out before the watch step's reads answer.
+    const { rerender } = render(<WhatYourBotDid client={client} market={MARKET} timeOptions={TIME} />);
+    await waitFor(() => expect(rows()).toHaveLength(1));
+    rerender(<WhatYourBotDid client={client} market={MARKET} packId={PACK} timeOptions={TIME} />);
+    // The health read answers with the check the first read already holds.
+    rerender(<WhatYourBotDid client={client} market={MARKET} packId={PACK} lastCheck={ARMED_AT + HOUR} timeOptions={TIME} />);
+    await settle();
+    expect(client.listForwardLedger).toHaveBeenCalledTimes(1);
+
+    // Stopped and armed again from elsewhere: the engine counts no check for the new arm.
+    rerender(<WhatYourBotDid client={client} market={MARKET} packId={PACK} lastCheck={null} timeOptions={TIME} />);
+    expect(rows()).toHaveLength(0);
+    expect(within(panel()).queryByTestId("run-guided-activity-why")).toBeNull();
+    await waitFor(() => expect(client.listForwardLedger).toHaveBeenCalledTimes(2));
+    expect(within(panel()).getByTestId("run-guided-activity-loading").textContent).toBe("Reading what your bot did…");
+    expect(within(panel()).queryByTestId("run-guided-activity-empty")).toBeNull();
+    expect(rows()).toHaveLength(0);
+
+    await act(async () => {
+      reread.release(ledger([arm(), tick(ARMED_AT + HOUR, BOUGHT), arm({ ts: NEW_ARM })]));
+    });
+    expect((await within(panel()).findByTestId("run-guided-activity-empty")).textContent).toBe(EMPTY);
+    expect(rows()).toHaveLength(0);
+    await settle();
+    expect(client.listForwardLedger).toHaveBeenCalledTimes(2);
+  });
+
+  it("lists nothing as the run's checks when a read sent after the engine counted none still lists checks", async () => {
+    // The ledger dropped this run's arm: the newest arm it serves is an earlier run's.
+    const EARLIER = ARMED_AT - 60 * 24 * HOUR;
+    const client = ledgerClient(ledger([arm({ ts: EARLIER }), tick(EARLIER + HOUR, BOUGHT), tick(EARLIER + 2 * HOUR, FLAT)]));
+    render(<WhatYourBotDid client={client} market={MARKET} packId={PACK} lastCheck={null} timeOptions={TIME} />);
+
+    expect((await within(panel()).findByTestId("run-guided-activity-unmatched")).textContent).toBe(
+      "Krellbot couldn't match its records to this run, so what your bot did can't be listed here.",
+    );
+    expect(rows()).toHaveLength(0);
+    expect(within(panel()).queryByTestId("run-guided-activity-why")).toBeNull();
+    expect(within(panel()).queryByTestId("run-guided-activity-empty")).toBeNull();
+    expect(within(panel()).queryByTestId("run-guided-activity-loading")).toBeNull();
+    await settle();
+    expect(client.listForwardLedger).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps the checks of a read that lacks the engine's last check hidden while the health read can't say", async () => {
+    const EARLIER = ARMED_AT - 60 * 24 * HOUR;
+    const client = ledgerClient(ledger([arm({ ts: EARLIER }), tick(EARLIER + HOUR, BOUGHT), tick(EARLIER + 2 * HOUR, FLAT)]));
+    const { rerender } = render(
+      <WhatYourBotDid client={client} market={MARKET} packId={PACK} lastCheck={ARMED_AT + HOUR} timeOptions={TIME} />,
+    );
+    await within(panel()).findByTestId("run-guided-activity-missing");
+    expect(rows()).toHaveLength(0);
+
+    // A health poll fails: the watch step's reads can't say what the last check was.
+    rerender(<WhatYourBotDid client={client} market={MARKET} packId={PACK} timeOptions={TIME} />);
+    await settle();
+
+    expect(rows()).toHaveLength(0);
+    expect(within(panel()).queryByTestId("run-guided-activity-why")).toBeNull();
+    expect(within(panel()).getByTestId("run-guided-activity-missing").textContent).toBe(
+      "Your bot checked the market at Dec 21, 10:00 AM, but that check's record couldn't be read here, so what your bot did can't be listed.",
+    );
+    expect(within(panel()).queryByTestId("run-guided-activity-empty")).toBeNull();
+    expect(client.listForwardLedger).toHaveBeenCalledTimes(1);
+  });
+
+  it("says the bot hasn't checked yet once the engine counts no check for a new arm, though the read before lacked the old arm's last check", async () => {
+    const EARLIER = ARMED_AT - 60 * 24 * HOUR;
+    const client = ledgerClient(ledger([arm({ ts: EARLIER })]));
+    const { rerender } = render(
+      <WhatYourBotDid client={client} market={MARKET} packId={PACK} lastCheck={ARMED_AT + HOUR} timeOptions={TIME} />,
+    );
+    await within(panel()).findByTestId("run-guided-activity-missing");
+
+    // Stopped and armed again: the engine counts no check for the new arm.
+    rerender(<WhatYourBotDid client={client} market={MARKET} packId={PACK} lastCheck={null} timeOptions={TIME} />);
+
+    expect((await within(panel()).findByTestId("run-guided-activity-empty")).textContent).toBe(EMPTY);
+    expect(within(panel()).queryByTestId("run-guided-activity-missing")).toBeNull();
+    await settle();
+    // The answer lists no check to doubt, so there is nothing to read again for.
+    expect(client.listForwardLedger).toHaveBeenCalledTimes(1);
+  });
+
+  it("reads again when the run's reads name another strategy than the answer's, though the first read went out before they named one", async () => {
+    const NEW_ARM = ARMED_AT + 5 * HOUR;
+    const reread = heldRead();
+    const client = ledgerClient(ledger([arm()]), reread.read);
+    const { rerender } = render(<WhatYourBotDid client={client} market={MARKET} timeOptions={TIME} />);
+    await within(panel()).findByTestId("run-guided-activity-empty");
+    rerender(<WhatYourBotDid client={client} market={MARKET} packId={PACK} lastCheck={null} timeOptions={TIME} />);
+    await settle();
+    expect(client.listForwardLedger).toHaveBeenCalledTimes(1);
+
+    // Stopped and armed again from elsewhere, with another strategy on the market.
+    rerender(<WhatYourBotDid client={client} market={MARKET} packId="another-pack" lastCheck={null} timeOptions={TIME} />);
+    await waitFor(() => expect(client.listForwardLedger).toHaveBeenCalledTimes(2));
+    expect(within(panel()).getByTestId("run-guided-activity-loading").textContent).toBe("Reading what your bot did…");
+    expect(within(panel()).queryByTestId("run-guided-activity-unmatched")).toBeNull();
+
+    await act(async () => {
+      reread.release(ledger([arm(), arm({ ts: NEW_ARM, pack: "another-pack" })]));
+    });
+    expect((await within(panel()).findByTestId("run-guided-activity-empty")).textContent).toBe(EMPTY);
+    expect(within(panel()).queryByTestId("run-guided-activity-unmatched")).toBeNull();
+    await settle();
+    expect(client.listForwardLedger).toHaveBeenCalledTimes(2);
+  });
+
+  it("reads once for a strategy the answer doesn't name, and never for the one it names or one already read for", async () => {
+    const client = ledgerClient(ledger([arm()]));
+    const { rerender } = render(
+      <WhatYourBotDid client={client} market={MARKET} packId={PACK} lastCheck={null} timeOptions={TIME} />,
+    );
+    await within(panel()).findByTestId("run-guided-activity-empty");
+
+    for (const name of ["another-pack", PACK, "another-pack", PACK]) {
+      rerender(<WhatYourBotDid client={client} market={MARKET} packId={name} lastCheck={null} timeOptions={TIME} />);
+      await settle();
+    }
+
+    // One read on open, and one for the first switch to a strategy the answer doesn't name.
+    expect(client.listForwardLedger).toHaveBeenCalledTimes(2);
+    expect((await within(panel()).findByTestId("run-guided-activity-empty")).textContent).toBe(EMPTY);
+  });
+
+  it("never gets stuck reading, nor reads in a loop, when every read after the checks go back to none fails", async () => {
+    const client = ledgerClient(ledger([arm(), tick(ARMED_AT + HOUR, BOUGHT)]), new Error("paper ledger refused: 500"));
+    const { rerender } = render(
+      <WhatYourBotDid client={client} market={MARKET} packId={PACK} lastCheck={ARMED_AT + HOUR} timeOptions={TIME} />,
+    );
+    await waitFor(() => expect(rows()).toHaveLength(1));
+
+    rerender(<WhatYourBotDid client={client} market={MARKET} packId={PACK} lastCheck={null} timeOptions={TIME} />);
+    const failed = await within(panel()).findByTestId("run-guided-activity-failed");
+    expect(failed.textContent).toContain("Krellbot couldn't read what your bot did: paper ledger refused: 500.");
+    expect(rows()).toHaveLength(0);
+    expect(within(panel()).queryByTestId("run-guided-activity-loading")).toBeNull();
+    await settle();
+    expect(client.listForwardLedger).toHaveBeenCalledTimes(2);
+
+    fireEvent.click(within(failed).getByRole("button", { name: "Try again" }));
+    await waitFor(() => expect(client.listForwardLedger).toHaveBeenCalledTimes(3));
+    await settle();
+    expect(client.listForwardLedger).toHaveBeenCalledTimes(3);
+    expect(within(panel()).getByTestId("run-guided-activity-failed")).toBeTruthy();
+    expect(within(panel()).queryByTestId("run-guided-activity-loading")).toBeNull();
+    expect(within(panel()).queryByTestId("run-guided-activity-empty")).toBeNull();
+    expect(rows()).toHaveLength(0);
+  });
+});
+
 describe("rows that stay put", () => {
   it("shows each check in the person's own time zone, with the exact stamp behind it", async () => {
     const client = ledgerClient(ledger([arm(), tick(ARMED_AT + 3 * HOUR, FLAT)]));
@@ -475,6 +641,31 @@ describe("rows that stay put", () => {
 
     await waitFor(() => expect(rows()).toHaveLength(2));
     expect(within(rows()[1]).getByTestId("run-guided-activity-details")).toBe(details);
+    expect(details.open).toBe(true);
+  });
+
+  it("keeps an opened Details open on one of two checks from the same second when later records arrive", async () => {
+    const SAME = ARMED_AT + HOUR;
+    const did = (row: HTMLElement) => within(row).getByTestId("run-guided-activity-did").textContent;
+    const client = ledgerClient(
+      ledger([arm(), tick(SAME, FLAT), tick(SAME, BOUGHT)]),
+      // A later record from the same second, and a newer check.
+      ledger([arm(), tick(SAME, FLAT), tick(SAME, BOUGHT), tick(SAME, FLAT), tick(ARMED_AT + 2 * HOUR, FLAT)]),
+    );
+    const { rerender } = render(
+      <WhatYourBotDid client={client} market={MARKET} packId={PACK} lastCheck={SAME} timeOptions={TIME} />,
+    );
+    await waitFor(() => expect(rows()).toHaveLength(2));
+    // On a tie, the later record first.
+    expect(did(rows()[0])).toBe("Bought 0.5 · holding 0.5.");
+    const details = within(rows()[0]).getByTestId("run-guided-activity-details") as HTMLDetailsElement;
+    details.open = true;
+
+    rerender(<WhatYourBotDid client={client} market={MARKET} packId={PACK} lastCheck={ARMED_AT + 2 * HOUR} timeOptions={TIME} />);
+
+    await waitFor(() => expect(rows()).toHaveLength(4));
+    expect(did(rows()[2])).toBe("Bought 0.5 · holding 0.5.");
+    expect(within(rows()[2]).getByTestId("run-guided-activity-details")).toBe(details);
     expect(details.open).toBe(true);
   });
 });
@@ -609,6 +800,48 @@ describe("the panel on Guided Run", () => {
     await waitFor(() => expect(within(activity).getAllByTestId("run-guided-activity-check")).toHaveLength(1));
     expect(within(activity).getByTestId("run-guided-activity-why").textContent).toBe("Why: buy signal.");
     expect(listForwardLedger.mock.calls.length).toBe(readsBefore + 1);
+  });
+
+  it("stops listing the run's checks when its health read goes back to none, as after a stop and a new arm elsewhere, and reads again once", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    const NEW_ARM = ARMED_AT + 5 * HOUR;
+    let rearmed = false;
+    let release: (value: ForwardPaperLedger) => void = () => {};
+    const reread = new Promise<ForwardPaperLedger>((resolve) => {
+      release = resolve;
+    });
+    const listForwardLedger = vi.fn(async () => (rearmed ? reread : ledger([arm(), tick(ARMED_AT + HOUR, BOUGHT)])));
+    const client = watchClient([row()], {
+      listForwardLedger,
+      getHealth: vi.fn(async () => health(rearmed ? {} : { state: "filled", last_check: ARMED_AT + HOUR })),
+    });
+    render(<GuidedRun {...guidedProps(client)} />);
+    const activity = await screen.findByTestId("run-guided-activity");
+    await waitFor(() => expect(within(activity).getAllByTestId("run-guided-activity-check")).toHaveLength(1));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(listForwardLedger).toHaveBeenCalledTimes(1);
+
+    // Krell or another tab stops the run and arms the same strategy again.
+    rearmed = true;
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(30_000);
+    });
+    await waitFor(() => expect(listForwardLedger).toHaveBeenCalledTimes(2));
+    expect(within(activity).queryAllByTestId("run-guided-activity-check")).toHaveLength(0);
+    expect(within(activity).queryByTestId("run-guided-activity-why")).toBeNull();
+    expect(within(activity).getByTestId("run-guided-activity-loading").textContent).toBe("Reading what your bot did…");
+
+    await act(async () => {
+      release(ledger([arm(), tick(ARMED_AT + HOUR, BOUGHT), arm({ ts: NEW_ARM })]));
+    });
+    expect((await within(activity).findByTestId("run-guided-activity-empty")).textContent).toBe(EMPTY);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(1000);
+    });
+    expect(listForwardLedger).toHaveBeenCalledTimes(2);
+    expect(within(activity).queryAllByTestId("run-guided-activity-check")).toHaveLength(0);
   });
 
   it("isn't shown while setting up a run, for several runs, or without a ledger read", async () => {

@@ -16,14 +16,16 @@
  *   health read reports none. A failed or slow read says so with Try again,
  *   never a spinner that stays; a later failed read keeps the checks already
  *   shown.
- * - It reads once on open and again, once per change, when the health read
- *   reports a market check the last answer doesn't hold, when the checks go
- *   back to none, or when the run's reads name another strategy. When a read
- *   sent after the engine's last check still doesn't hold it (the ledger
- *   drops its newest records when it is full, so what it served may be an
- *   earlier run's), it lists nothing and says so, never passing another
- *   run's checks off as this one's. Records it can't tie to the run are said
- *   to be unmatched, never listed as its checks.
+ * - It reads once on open and again, once per change, when the run's reads
+ *   stop backing the last answer: a market check it doesn't hold, checks it
+ *   lists while the engine counts none (a stop and a new arm elsewhere), or
+ *   another strategy than its own. Until that read answers it lists nothing.
+ * - When a read sent after a check the engine reported still doesn't hold it
+ *   (the ledger drops its newest records when it is full, so what it served
+ *   may be an earlier run's), it lists nothing and says so, even once the
+ *   health read can't say; when a read sent after the engine counted none
+ *   still lists checks, it says it can't match them to the run. It never
+ *   passes another run's checks off as this one's.
  */
 import { useEffect, useId, useMemo, useRef, useState, type JSX } from "react";
 import "./WhatYourBotDid.signal.css";
@@ -60,6 +62,8 @@ type Answer = {
   ledger: ForwardPaperLedger;
   /** The health read's last check when this read was sent. */
   sentFor: number | null | undefined;
+  /** The run's strategy from its reads when this read was sent. */
+  packFor: string | null;
 };
 
 function errorText(reason: unknown): string {
@@ -152,7 +156,8 @@ export function WhatYourBotDid({
   useEffect(() => {
     let active = true;
     const sent = lastCheckRef.current;
-    sentWith.current = { lastCheck: sent, packId: packRef.current };
+    const sentPack = packRef.current;
+    sentWith.current = { lastCheck: sent, packId: sentPack };
     setReading(true);
     setSlow(false);
     const timer = window.setTimeout(() => {
@@ -162,7 +167,7 @@ export function WhatYourBotDid({
       (next) => {
         if (!active) return;
         window.clearTimeout(timer);
-        setAnswer({ ledger: next, sentFor: sent });
+        setAnswer({ ledger: next, sentFor: sent, packFor: sentPack });
         setFailed(null);
         setSlow(false);
         setReading(false);
@@ -187,12 +192,25 @@ export function WhatYourBotDid({
     () => (answer === null ? null : botActivity(answer.ledger, { venue, pair }, packId)),
     [answer, venue, pair, packId],
   );
+  // The answer's run whatever its strategy, to tell when the only thing that
+  // keeps it from being this run's is that the reads name another strategy.
+  const anyStrategy = useMemo(
+    () => (answer === null || packId === null ? null : botActivity(answer.ledger, { venue, pair }, null)),
+    [answer, venue, pair, packId],
+  );
+  const otherStrategyThanAnswer = activity?.kind === "unmatched" && anyStrategy?.kind === "run";
+  // The engine counts no check for the run, yet the answer lists checks after
+  // the newest arm it holds: they are an earlier arm's (a stop and a new arm
+  // elsewhere, or a ledger that dropped this run's arm), or landed after the
+  // health read. They are never listed as the run's.
+  const noneButListed = lastCheck === null && activity?.kind === "run" && activity.checks.length > 0;
 
-  // Read again, once for each change, when the run's reads change under the
-  // last answer: a market check it doesn't hold that no read was sent for;
-  // checks gone back to none, as after a stop and a new arm on the market; or
-  // another strategy on the market. A read is never sent twice for the same
-  // reads, so a check the ledger never holds can't start a loop of reads.
+  // Read again when the run's reads change under the answer: a market check
+  // it doesn't hold; checks it lists while the engine counts none; or another
+  // strategy than the one it holds. Each is judged against the answer, so a
+  // first read sent before the reads answered still gets its re-read. A read
+  // is never sent twice for the same reads, answered or failed, so a ledger
+  // that never agrees can't start a loop of reads: Try again stays the way.
   useEffect(() => {
     if (reading) return;
     const sent = sentWith.current;
@@ -200,33 +218,42 @@ export function WhatYourBotDid({
       typeof lastCheck === "number" &&
       !holds(activity, lastCheck) &&
       !(typeof sent.lastCheck === "number" && sent.lastCheck >= lastCheck);
-    const checksGone = lastCheck === null && typeof sent.lastCheck === "number";
-    const otherStrategy = packId !== null && sent.packId !== null && packId !== sent.packId;
+    const checksGone = noneButListed && sent.lastCheck !== null;
+    const otherStrategy = otherStrategyThanAnswer && sent.packId !== packId;
     if (newCheck || checksGone || otherStrategy) {
       setEpoch((value) => value + 1);
     }
-  }, [lastCheck, packId, reading, activity]);
+  }, [lastCheck, packId, reading, activity, noneButListed, otherStrategyThanAnswer]);
 
   const retry = (): void => setEpoch((value) => value + 1);
   const reported = typeof lastCheck === "number";
   const holdsReported = reported && holds(activity, lastCheck);
-  // A read sent after the engine's last check that still doesn't hold it can't
-  // be tied to the run: the ledger may have dropped this run's arm and checks,
-  // leaving an earlier run's. It lists nothing then, rather than guess.
+  // A read sent after a market check the engine reported that doesn't hold it
+  // can't be tied to the run: the ledger may have dropped this run's arm and
+  // checks, leaving an earlier run's. It lists nothing then, rather than guess,
+  // judged by the check it was read for, so a later health read that can't
+  // say brings nothing back. Once the engine counts no check for the run, that
+  // check is an earlier arm's, and `noneButListed` decides instead.
   const missing =
     activity?.kind === "run" &&
-    reported &&
+    lastCheck !== null &&
     typeof answer?.sentFor === "number" &&
-    answer.sentFor >= lastCheck &&
-    !holdsReported;
-  const run = activity?.kind === "run" && !missing ? activity : null;
+    !holds(activity, answer.sentFor);
+  const run = activity?.kind === "run" && !missing && !noneButListed ? activity : null;
   const checks = run?.checks ?? [];
   const unplaced = run?.unplaced ?? 0;
   // "Hasn't checked yet" only while the engine reports no check.
   const empty = run !== null && !reported && checks.length === 0 && unplaced === 0;
   // A check the engine reports that the panel has nothing for yet: its read is out.
   const catchingUp = run !== null && reported && !holdsReported && checks.length === 0 && unplaced === 0;
-  const missingTime = typeof lastCheck === "number" ? plainTimeFromSeconds(lastCheck, timeOptions).text : "";
+  // An answer read for other reads than these, with the read for these out:
+  // checks listed while the engine counts none, or another strategy.
+  const rereading =
+    (noneButListed && answer?.sentFor !== null) || (otherStrategyThanAnswer && answer?.packFor !== packId);
+  // The same, once a read sent for these reads answers: can't be tied to the run.
+  const unmatched = (activity?.kind === "unmatched" || noneButListed) && !rereading;
+  const missingAt = typeof lastCheck === "number" ? lastCheck : answer?.sentFor;
+  const missingTime = typeof missingAt === "number" ? plainTimeFromSeconds(missingAt, timeOptions).text : "";
   const keys = checkKeys(checks);
 
   return (
@@ -256,13 +283,13 @@ export function WhatYourBotDid({
             Try again
           </button>
         </div>
-      ) : answer === null || catchingUp ? (
+      ) : answer === null || catchingUp || rereading ? (
         <p className="kbot-bot-activity__loading" role="status" data-testid="run-guided-activity-loading">
           Reading what your bot did…
         </p>
       ) : null}
 
-      {activity?.kind === "unmatched" ? (
+      {unmatched ? (
         <p className="kbot-guided-run__caution" data-testid="run-guided-activity-unmatched">
           Krellbot couldn&apos;t match its records to this run, so what your bot did can&apos;t be listed here.
         </p>
