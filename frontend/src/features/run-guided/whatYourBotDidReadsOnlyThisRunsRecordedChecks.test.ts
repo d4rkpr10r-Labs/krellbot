@@ -11,7 +11,7 @@
 import { describe, expect, it } from "vitest";
 import type { ForwardPaperLedger, ForwardPaperLedgerEvent } from "../paper/client";
 import { ledgerDetailSummary } from "../paper/ledgerDetail";
-import { botActivity, checkWhy, lastCheckOf } from "./whatYourBotDid";
+import { botActivity, checkWhy, lastCheckOf } from "./botActivity";
 
 const MARKET = { venue: "kraken", pair: "SOLUSD" };
 const PACK = "my-sol-breakout";

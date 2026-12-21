@@ -76,7 +76,7 @@ import {
   positionText,
   runEntriesText,
 } from "./watchFacts";
-import { lastCheckOf, type RunRead } from "./whatYourBotDid";
+import { lastCheckOf, type RunRead } from "./botActivity";
 
 export type WatchClient = Partial<
   Pick<PaperClient, "getStatus" | "getHealth" | "getPosition" | "getChart" | "getDailyLossLimit" | "pauseEntries">

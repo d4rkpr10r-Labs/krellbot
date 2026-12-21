@@ -32,7 +32,7 @@ import "./WhatYourBotDid.signal.css";
 import { plainTimeFromSeconds, type TimeOptions } from "../../components/format/timeFormat";
 import type { ForwardPaperLedger, ForwardPaperLedgerClient } from "../paper/client";
 import type { GuidedMarket } from "./guidedSteps";
-import { botActivity, type BotActivity, type BotCheck } from "./whatYourBotDid";
+import { botActivity, type BotActivity, type BotCheck } from "./botActivity";
 
 /** How many checks the panel lists; the rest stay in Advanced. */
 export const CHECKS_SHOWN = 10;

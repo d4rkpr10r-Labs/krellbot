@@ -105,7 +105,7 @@ import {
 import { paperRunsGoing } from "./watchFacts";
 import { RunsList, WatchRunFacts, plainClick, useGuidedPauses, type LossLimitOutcome } from "./GuidedWatch";
 import { WhatYourBotDid } from "./WhatYourBotDid";
-import type { RunRead } from "./whatYourBotDid";
+import type { RunRead } from "./botActivity";
 import type { GuidedPhase } from "./guidedPhase";
 import "./RunGuided.signal.css";
 
