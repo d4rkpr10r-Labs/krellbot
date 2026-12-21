@@ -240,7 +240,7 @@ describe("OperationsView Signal layout: deployments", () => {
     const list = within(scroll).getByTestId("ops-deployments");
     const card = within(list).getByTestId("ops-deployment-kraken-SUIUSD");
     expect(card.textContent).toContain("trend-follow");
-    expect(card.textContent).toContain("Paper");
+    expect(screen.getByTestId("ops-mode-header").textContent).toContain("Paper");
     expect(card.textContent).toMatch(/active/i);
     expect(within(card).getByTestId("ops-pause-kraken-SUIUSD")).toBeDefined();
     expect(within(card).getByTestId("ops-resume-kraken-SUIUSD")).toBeDefined();

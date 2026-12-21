@@ -194,7 +194,7 @@ describe("OperationsView deployments", () => {
     render(<OperationsView client={client} />);
     const row = await screen.findByTestId("ops-deployment-kraken-SUIUSD");
     expect(row.textContent).toContain("trend-follow");
-    expect(row.textContent).toContain("Paper");
+    expect(screen.getByTestId("ops-mode-header").textContent).toContain("Paper");
     expect(row.textContent).toMatch(/active/i);
     expect(screen.getByTestId("ops-promote-kraken-SUIUSD")).toBeDefined();
   });
@@ -703,7 +703,7 @@ describe("OperationsView periodic freshness", () => {
     expect(age.textContent).toContain("Last successful read from this dashboard server:");
     expect(age.textContent).toMatch(/ago/);
     expect(age.textContent).toContain(
-      "local server read age only — not exchange-candle freshness and not proof the bot is trading",
+      "local server read age only — not exchange-candle freshness",
     );
     expect(age.textContent ?? "").not.toMatch(/heartbeat|exchange (is )?(connected|healthy)/i);
   });
