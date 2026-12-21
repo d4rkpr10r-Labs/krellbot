@@ -56,6 +56,7 @@ import contextlib
 import hashlib
 import json
 import os
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -537,6 +538,10 @@ def test_each_refusal_changes_nothing_and_says_why(home: Path, monkeypatch: pyte
     elif case == "an order whose outcome and venue are not known":
         _unsettled_order(home, venue=None)
     elif case == "an Outbox that cannot be read":
+        # A late SQLite connection close could otherwise replay the WAL over the damage.
+        with contextlib.closing(sqlite3.connect(home / "ops.sqlite")) as db:
+            checkpoint = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            assert checkpoint == (0, 0, 0)
         (home / "ops.sqlite").write_bytes(b"not a database")
     elif case == "the kill switch engaged":
         live_gate.engage_kill(home, reason="operator stop", now=1_700_000_000)
