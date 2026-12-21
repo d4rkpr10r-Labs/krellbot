@@ -2042,6 +2042,7 @@ export function WorkstationShell({
           bootstrapDone ? (
             <OperationsView
               client={operations}
+              paperClient={paper}
               onOpenRun={() => setActive("workstation")}
               onOpenDeploy={() => setActive("deployments")}
             />
