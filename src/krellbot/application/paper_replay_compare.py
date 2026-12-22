@@ -1137,7 +1137,7 @@ def _publish_rows(body: dict, rows: list[dict], page: ComparisonPage | None) -> 
             start = min(total, page.start)
         body["comparison"] = {
             "version": "1",
-            "attribution": attribute(rows, TF_MS[body["timeframe"]]),
+            "attribution": attribute(rows, TF_MS[body["timeframe"]], body["window"]["from_bar_ms"]),
             "first_divergence": first,
             "first_unknown": unknown,
             "page": {
