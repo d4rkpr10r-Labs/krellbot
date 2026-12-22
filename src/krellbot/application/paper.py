@@ -930,8 +930,8 @@ def project_left_in_place(home: Path) -> list[dict]:
     One ``{"venue", "pair", "pack_id", "left_in_place"}`` per run, where
     ``left_in_place`` is ``{"asset", "qty", "stop"}``: the strategy-owned
     quantity and the resting stop's price (``None`` when none rests) as exact
-    Decimal strings from ``<home>/run/paper-<venue>.json``. Stop paper run
-    leaves these unmanaged. Read-only: never constructs a venue or writes.
+    Decimal strings from ``<home>/run/paper-<venue>.json``. New stops retain
+    an exit-only manager until flat. Read-only: never constructs a venue or writes.
     """
     home = Path(home)
     try:
@@ -4264,6 +4264,14 @@ def _now_seconds_default() -> float:
     return time.time()
 
 
+def paper_entry_generation(home: Path) -> int | None:
+    """Bind an entry request to the current unfrozen home generation."""
+    from krellbot.application import live_gate
+
+    state = live_gate.freeze_state(home)
+    return None if state.engaged or live_gate.kill_state(home).engaged else state.generation
+
+
 class PaperService:
     """Single application-service boundary for paper commands."""
 
@@ -4275,6 +4283,7 @@ class PaperService:
         last_close: Callable[[str, str], Decimal | None] | None = None,
         actor: str = ACTOR_PERSON,
         undoing_arm: str | None = None,
+        entry_generation: int | None = None,
     ) -> None:
         """``last_close(venue, pair)`` is the last closed bar's close, or None when unknown.
 
@@ -4295,6 +4304,13 @@ class PaperService:
         self._last_close = last_close
         self._actor = actor
         self._undoing_arm = undoing_arm
+        self._entry_generation = entry_generation
+
+    def _request_generation(self) -> int | None:
+        current = paper_entry_generation(self._home)
+        if self._entry_generation is not None and current != self._entry_generation:
+            return None
+        return current
 
     def for_undoing_arm(self, refusal_code: str) -> PaperService:
         """This service for undoing an agent's new arm that ``refusal_code`` refused.
@@ -4374,9 +4390,8 @@ class PaperService:
                 rev_before,
             )
 
-        from krellbot.application import live_gate as kb_live_gate
-
-        if kb_live_gate.kill_state(self._home).engaged:
+        generation = self._request_generation()
+        if generation is None:
             return self._refusal(
                 CODE_KILL_SWITCH_ENGAGED,
                 "kill switch engaged; paper arm refused",
@@ -4450,15 +4465,25 @@ class PaperService:
             # exactly as run.arm_pack would decide for the source path.
             requires_license = pack_requires_license(self._home, source_path)
 
+        gate_refused = False
+
         def arm_pack() -> int:
-            return kb_run.arm_pack(
-                pack_path,
-                venue=venue,
-                mode=mode,
-                paper_balance=paper_balance,
-                requires_license=requires_license,
-                home=self._home,
-            )
+            from krellbot.application import live_gate
+
+            nonlocal gate_refused
+            try:
+                return kb_run.arm_pack(
+                    pack_path,
+                    venue=venue,
+                    mode=mode,
+                    paper_balance=paper_balance,
+                    requires_license=requires_license,
+                    freeze_generation=generation,
+                    home=self._home,
+                )
+            except live_gate.EntryFrozen:
+                gate_refused = True
+                return 1
 
         if daily_loss_limit_pct is None:
             rc = arm_pack()
@@ -4516,6 +4541,8 @@ class PaperService:
                 revision_after=rev_after,
             )
         if rc == 1:
+            if gate_refused:
+                return self._refusal(CODE_KILL_SWITCH_ENGAGED, "entry freeze changed", correlation_id, rev_before)
             # State refusal. Distinguish already-armed from costmin by
             # inspecting the current config (costmin leaves no record;
             # already-armed leaves the record unchanged).
@@ -4526,6 +4553,13 @@ class PaperService:
                 return self._refusal(
                     CODE_ALREADY_ARMED,
                     f"already armed: {venue} {pair}",
+                    correlation_id,
+                    rev_before,
+                )
+            if any(a.venue == venue and a.pair == pair for a in kb_config.tick_records(self._home)):
+                return self._refusal(
+                    CODE_ALREADY_ARMED,
+                    f"{venue} {pair} still has managed paper exits. Start the original strategy or wait until flat.",
                     correlation_id,
                     rev_before,
                 )
@@ -4914,8 +4948,12 @@ class PaperService:
                 )
 
             disarmed_pack_id = armed.pack_id
+            config.retiring = armed
             config.armed = [a for a in config.armed if not (a.venue == venue and a.pair == pair)]
-            kb_config.save_config(self._home, config)
+            try:
+                kb_config.save_config(self._home, config)
+            except kb_config.ConfigConflict as exc:
+                return refuse(CODE_INVALID_REQUEST, str(exc), armed)
             # Receipts land inside the lock, in the order the changes did.
             if self._undoing_arm is not None:
                 # Not a stop: an agent's arm that must not stand, removed again. Never an arm row or an end time.
@@ -4976,6 +5014,7 @@ class PaperService:
 
     def _set_entries_paused(self, *, venue: str, pair: str, paused: bool, correlation_id: str) -> CommandResultV1:
         command = COMMAND_PAUSE_ENTRIES if paused else COMMAND_RESUME_ENTRIES
+        generation = None if paused else self._request_generation()
         with kb_config._paper_command_transaction(self._home) as acquired:
             if not acquired:
                 stored = self._stored(venue, pair)
@@ -4986,11 +5025,15 @@ class PaperService:
                     correlation_id,
                     _revision(self._home),
                 )
-            return self._set_entries_paused_locked(venue=venue, pair=pair, paused=paused, correlation_id=correlation_id)
+            return self._set_entries_paused_locked(
+                venue=venue, pair=pair, paused=paused, correlation_id=correlation_id, generation=generation
+            )
 
     def _set_entries_paused_locked(
-        self, *, venue: str, pair: str, paused: bool, correlation_id: str
+        self, *, venue: str, pair: str, paused: bool, correlation_id: str, generation: int | None
     ) -> CommandResultV1:
+        from krellbot.application import live_gate
+
         rev_before = _revision(self._home)
         command = COMMAND_PAUSE_ENTRIES if paused else COMMAND_RESUME_ENTRIES
 
@@ -5020,6 +5063,9 @@ class PaperService:
                 armed,
             )
 
+        if not paused and generation is None:
+            return refuse(CODE_KILL_SWITCH_ENGAGED, "new entries are frozen", armed)
+
         # Resume also lifts an operator close's entry hold
         # (``closed_by_operator_at``, ``run.close_position``): on a paper arm
         # it is the same operator hold as a pause. Pause leaves it as it is.
@@ -5043,9 +5089,15 @@ class PaperService:
             )
 
         armed.entries_paused = paused
-        if not paused:
-            armed.closed_by_operator_at = None
-        kb_config.save_config(self._home, config)
+        if paused:
+            kb_config.save_config(self._home, config)
+        else:
+            try:
+                with live_gate.entry_commit(self._home, generation):
+                    armed.closed_by_operator_at = None
+                    kb_config.save_config(self._home, config)
+            except live_gate.EntryFrozen:
+                return refuse(CODE_KILL_SWITCH_ENGAGED, "entry freeze changed", armed)
         rev_after = _revision(self._home)
 
         if paused:
