@@ -137,3 +137,45 @@ reservation without filling it. Fills committed earlier stand.
 ### Save contracts across pages
 
 Choose **Watch** beside a Kalshi or Polymarket search result. **Open watchlist** brings back both providers after a restart. The two counts describe the saved contracts in this workstation home. A title and save time are bookmarks only. Select the contract to check its current rules, quote time and available depth. A missing book remains unknown. **Remove** forgets the bookmark without stopping or changing a paper run.
+
+## Compare and export replay evidence
+
+Under **Replay this pack**, load a recording and select **Try a variant** to
+change the YES probability, minimum edge, contracts per order or any of the
+three capital and loss limits. **Replay variant** runs an isolated copy.
+Changing decimal precision changes the effective revision. Clearing the
+checkbox restores the saved pack. The manual replay form has its own label.
+
+**Export replay evidence** downloads a local JSON manifest. Its seven SHA-256
+values cover canonical JSON, using the same encoding as pack revisions.
+
+| Name | What the digest covers |
+| --- | --- |
+| Pack | Original saved pack, or generated manual pack |
+| Effective pack | Full v2 pack used by the simulator after edits |
+| Recording | Entire recording, including observation order |
+| Scenario | Both pack digests, recording digest, input mode, model versions and validated changes |
+| Ordered decisions | Replay response's events array in recorded order, including the effective pack revision on every event |
+| Cash ledger | Final isolated account, including positions, fees, funding and orders, each with the pack revision that placed it |
+| Metadata | Provider, contract, declared data source, first and last timestamps, count and gap count |
+
+The replay API returns this manifest under `evidence`. For a variant, include
+`changes` beside the saved pack and its revision in the strategy, for example
+`{"risk.max_loss":"2.00","minimum_edge":"0.03"}`. The response's top-level
+`pack_sha256` always names the effective pack. Legacy `strategy_sha256` on
+manual requests still names the original form configuration.
+
+The manifest excludes raw recordings, forecast source text and account data.
+It identifies inputs for a separate reproduction. Compare the saved pack,
+effective pack, recording and scenario first. Compare decisions and cash
+only after matching those inputs. A matching final balance alone says
+nothing about the order of decisions.
+
+Every event records the effective pack revision, and so does every order. A
+variant's decision digest therefore never matches a replay of the exact saved
+pack, and its cash digest differs whenever the variant placed an order, even
+when no decision or amount changed. An account without orders records no
+revision. Matching decision digests mean the same effective pack made the
+same decisions. Matching cash digests mean the same final account. To see
+whether a variant changed a decision or an amount, compare the listed events
+and the ending cash, fees and P&L.
