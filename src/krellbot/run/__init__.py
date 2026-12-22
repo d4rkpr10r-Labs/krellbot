@@ -99,7 +99,7 @@ from krellbot.run.reconcile import (
     stop_fill_history,
 )
 from krellbot.storage import live_marker
-from krellbot.storage.database import OperationalStore, StoreError, StoreFull
+from krellbot.storage.database import OperationalStore, StoreError, StoreFull, tick_store_scope
 from krellbot.storage.outbox import (
     ModeError,
     Outbox,
@@ -749,6 +749,7 @@ def _audit_paper_fault_fills(*, home: Path, venue_obj: Any) -> None:
 # ---- tick ----------------------------------------------------------------
 
 
+@tick_store_scope()
 def tick(
     *,
     venue: str,
@@ -937,6 +938,13 @@ def tick(
             candles = list(reader(venue, armed.pair) or [])
             latest = candles[-1] if candles else None
             bar_ts = int(latest.ts_ms) if latest is not None else 0
+            if armed.mode == "paper":
+                from krellbot.application import global_loss
+
+                if global_loss.enabled(home):
+                    if latest:
+                        global_loss.record_close(home, venue, armed.pair, pack, latest)
+                    live_gate.check_paper_loss(home)
             if candles and _already_journaled(home, armed.pack_id, bar_ts, venue=venue, pair=armed.pair):
                 if on_pack_completed is not None:
                     on_pack_completed(armed.pack_id, armed.pair)
@@ -1797,6 +1805,8 @@ def tick(
                     **entry_skipped,
                 },
             )
+            if armed.mode == "paper":
+                live_gate.check_paper_loss(home)
             # Journal first, then retire: an interruption in between keeps the
             # hold instead of losing the refusal code. Nothing is resent.
             for refused_coid, code in venue_refusals:

@@ -8,6 +8,27 @@ This guide covers spot crypto packs. For Kalshi or Polymarket, choose
 **Prediction markets** and follow the [event contract guide](prediction-markets.md).
 Each forecast uses its own simulated allocation.
 
+## Check a paper market
+
+The Run picker uses the same coverage list as the local paper service.
+Coverage applies to the exact exchange, instrument and candle interval.
+A listed public source means Krellbot can request those candles. Automatic
+checks also need a working scheduler. A file-only market uses a local CSV.
+An unlisted combination has no verified coverage.
+
+The authenticated local read `GET /api/v1/paper/capabilities` separates
+that list from the scheduler state and the most recent recorded checks.
+A check records an attempt. It does not guarantee a price or a fill. An
+absent check means the check time is unknown. The paper fee is the taker
+estimate on each side, without a fee-token discount. Slippage is separate.
+The history fetch flag refers to the Research download form.
+
+Kalshi and Polymarket identify each binary contract by provider and market
+ID. The workstation reads public book snapshots and estimates taker fees
+from the applicable schedule. Missing fee evidence blocks new entries.
+The standard hourly scheduler checks up to two eligible event runs per
+invocation. Predictions in offline mode get no scheduled quote checks.
+
 ## Arm a pack in paper mode
 
 ```
@@ -325,3 +346,19 @@ prediction settlement and isolated research continue.
 ### Reading the current pause state
 
 On Run, an immediately available market status takes precedence over the fleet summary. A paused run therefore opens with **Paused** even when the earlier list still says **On**. When the status read is pending, the list can provide context. The pause control remains disabled until the current run can be confirmed.
+
+## Paper exposure by capital pool
+
+Open **Run → Advanced → Paper exposure by capital pool** to compare available
+cash and the cost of open holdings. Refresh pools after a check or settlement.
+A spot venue shares one wallet across runs. USD and USDT on that wallet have
+separate rows. Each prediction run has a separate allocation. Kalshi uses USD
+and Polymarket uses pUSD. Even two USD allocations remain separate.
+
+Open cost is the original cost of the remaining quantity before fees. A closed
+position contributes no open cost. An event order can reserve cash before a
+fill. Its reservation reduces available cash only in the order's allocation.
+Unknown holdings stay unknown. A mismatch means recorded cash or holdings
+disagree with ledger evidence. Review the affected pool before relying on it.
+The authenticated local read is `GET /api/v1/paper/exposure`. It reports any
+unavailable source independently. No conversion rate or current price is implied.
