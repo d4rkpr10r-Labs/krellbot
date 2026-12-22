@@ -45,7 +45,8 @@ export type DeploymentRow = {
   pack_id: string;
   pack_version: string;
   mode: string;
-  entries_paused: boolean;
+  /** Whether new buys are paused, as the engine sent it; null when the read did not say. */
+  entries_paused: boolean | null;
   promotion: { available: boolean; code: string };
 };
 
@@ -397,7 +398,7 @@ function adaptDeployment(raw: unknown): DeploymentRow | null {
     pack_id: obj.pack_id,
     pack_version: obj.pack_version,
     mode: obj.mode,
-    entries_paused: obj.entries_paused === true,
+    entries_paused: typeof obj.entries_paused === "boolean" ? obj.entries_paused : null,
     promotion: { available: false, code: promoCode },
   };
 }
