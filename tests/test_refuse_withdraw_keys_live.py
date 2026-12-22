@@ -36,6 +36,7 @@ _TRADE_ONLY_PERMS = [
     "query-open-trades",
     "modify-trades",
     "close-trades",
+    "query-closed-trades",
 ]
 
 

@@ -1,4 +1,4 @@
-"""Evidence record v1 for a pack, bound to the pack bytes on this machine (M29.11).
+"""Evidence records v1 and v2 for a pack, bound to the pack bytes on this machine (M29.11).
 
 A pack's evidence record says what Krellbot knows about one pack's bytes and
 where each part comes from. It is derived read-only from what is already
@@ -22,7 +22,8 @@ stored; building it writes nothing:
   * ``forward_paper``: paper fills joined to the pack only through its paper
     journal ticks' ``entry_coid`` (a buy) and ``stop_fill_ids`` (a sell)
     (the KQ-01 / KQ-08 attribution), never through a fill event's own
-    ``pack`` field, which is empty. Counts only: no quantity, price or P&L.
+    ``pack`` field, which is empty. V1 reports counts. V2 adds the independent ownership ledger,
+    including recorded signal exits, and related research links.
     With no join the summary reads ``unavailable``.
   * ``live``: always empty here; while the release is paper only there is
     nothing to record, and live state is never read.
@@ -704,8 +705,70 @@ def _holdout_locks(home: Path, strategy_id: str) -> HoldoutLocks | None:
 RunReader = Callable[..., Iterable[dict]]
 
 
-def build_pack_evidence(home: Path, pack_id: str, *, read_runs: RunReader) -> dict | None:
-    """Evidence record v1 for ``pack_id``, or ``None`` when no such pack is known here.
+def _attach_paper_figures(home: Path, strategy_id: str, forward: dict) -> None:
+    """Enrich the compact tick summary using the ownership ledger for each venue."""
+    if not isinstance(forward["summary"], dict):
+        return
+    ledgers = {}
+    for row in forward["summary"]["runs"]:
+        row["ledger"] = None
+        venue = row["venue"]
+        if not paper_app._names_a_market(venue):
+            continue
+        if venue not in ledgers:
+            ledgers[venue] = paper_app.project_paper_pnl_ledger(home, venue=venue, include_fill_prices=True)
+        ledger = ledgers[venue]
+        if not ledger or ledger["skipped_fills"] or "fill_linked_to_two_runs" in ledger["notes"]:
+            continue
+        run = next((r for r in ledger["runs"] if r["pack_id"] == strategy_id and r["pair"] == row["pair"]), None)
+        if not run or not run["fills"] or run["quantity_check"]["status"] == "ambiguous":
+            continue
+        # A computable net is not proof that the venue still holds the quantity.
+        coin = next(
+            (item for item in ledger["wallet"]["rows"] if item["kind"] == "coin" and item["asset"] == run["base"]), None
+        )
+        checks = [
+            run["quantity_check"]["status"],
+            run["wallet_check"]["status"],
+            coin["status"] if coin else "unchecked",
+        ]
+        reconciliation = (
+            "mismatch"
+            if "mismatch" in checks
+            else ("matches" if all(check == "matches" for check in checks) else "unchecked")
+        )
+        status = run["figures"]["status"] if reconciliation == "matches" else "partial"
+        figures = {
+            key: run[key]
+            for key in (
+                "base",
+                "quote",
+                "fills",
+                "bought_qty",
+                "sold_qty",
+                "owned_qty",
+                "average_buy",
+                "average_sell",
+                "realized_pnl",
+                "unrealized_pnl",
+                "fees",
+                "fee_source",
+            )
+        }
+        row["ledger"] = {
+            **figures,
+            "status": status,
+            "checks": reconciliation,
+            "mark_price": run["mark"]["price"] if run["mark"] else None,
+            "mark_source": ledger["mark_source"],
+            "net_pnl": run["net_pnl"] if status == "complete" else None,
+        }
+
+
+def build_pack_evidence(
+    home: Path, pack_id: str, *, read_runs: RunReader, read_links: Callable[..., dict] | None = None
+) -> dict | None:
+    """Evidence record (v2 if read_links is supplied) for ``pack_id``, or ``None`` when no such pack is known here.
 
     ``pack_id`` must already be ``safe_pack_id``; it is matched against the
     ids Krellbot lists (``_listed_pack``) and never used to build a path.
@@ -765,6 +828,15 @@ def build_pack_evidence(home: Path, pack_id: str, *, read_runs: RunReader) -> di
         "fee_and_slippage": fee_and_slippage,
         "validation": validation,
     }
+    if read_links is not None:
+        record["schema_version"] = "2"
+        if local is not None:
+            historical.update(read_links(strategy_id=listed_id, pack_sha256=local))
+            _attach_paper_figures(home, listed_id, forward)
+            record["methodology"][KIND_FORWARD_PAPER] += (
+                " The ownership ledger separately includes uniquely attributed exits. Prices are quantity-weighted. "
+                "Net paper P&L includes fees and uses the newest paper fill on the pair as its mark."
+            )
     record["evidence_sha256"] = evidence_sha256(record)
     if local is not None:
         # The engine checks its own record the way it checks anyone's.
