@@ -120,6 +120,8 @@ write_files:
       # The fingerprint of Docker's apt signing key, as
       # https://docs.docker.com/engine/install/ubuntu/ prints it.
       DOCKER_KEY_FINGERPRINT=9DC858229FC7DD38854AE2D88D81803C0EBFCD88
+      # FILL IN from the same release as KRELLBOT_TAG. Fail before setup on an absent pin.
+      IMAGE_DIGEST='sha256:REPLACE-WITH-PUBLISHED-DIGEST'
       TAG_RE='^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$'
 
       say() { echo "krellbot-setup: $*"; }
@@ -160,6 +162,10 @@ write_files:
       fi
       tag=$(sed -n 's/^KRELLBOT_TAG=//p' "$STAGE/settings.env")
       [[ $tag =~ $TAG_RE ]] || fail "KRELLBOT_TAG must be a release tag such as v1.0.0, not '$tag'"
+
+      if [[ $IMAGE_DIGEST != source ]]; then
+        [[ $IMAGE_DIGEST =~ ^sha256:[0-9a-f]{64}$ ]] || fail "missing or invalid published image digest"
+      fi
 
       # 3. Krellbot's data folder: the DigitalOcean volume if one is attached,
       #    otherwise a folder on the droplet's disk.
@@ -240,9 +246,15 @@ write_files:
       chown -h "$ADMIN:$ADMIN" "$stack/compose.override.yaml"
       echo "deploy/docker/compose.override.yaml" >>"$SRC/.git/info/exclude"
 
-      # 7. Build the image and start the stack, now and at every boot.
+      # 7. Select the image before enabling the stack. A pull failure stops setup.
       cd "$stack"
-      docker compose build
+      if [[ $IMAGE_DIGEST == source ]]; then
+        # Only legacy source deployments lack the pinned overlay.
+        [[ ! -e compose.pinned.yaml ]] || fail "this release requires an image digest"
+        docker compose build
+      else
+        runuser -u "$ADMIN" -- bash ../digitalocean/pin-image.sh "$tag" "$IMAGE_DIGEST"
+      fi
       systemctl daemon-reload
       systemctl enable --now krellbot.service
       say "done: open https://<TS_HOSTNAME>.<your tailnet>.ts.net from a device on your tailnet"
