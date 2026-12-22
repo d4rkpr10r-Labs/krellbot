@@ -8,6 +8,27 @@ This guide covers spot crypto packs. For Kalshi or Polymarket, choose
 **Prediction markets** and follow the [event contract guide](prediction-markets.md).
 Each forecast uses its own simulated allocation.
 
+## Check a paper market
+
+The Run picker uses the same coverage list as the local paper service.
+Coverage applies to the exact exchange, instrument and candle interval.
+A listed public source means Krellbot can request those candles. Automatic
+checks also need a working scheduler. A file-only market uses a local CSV.
+An unlisted combination has no verified coverage.
+
+The authenticated local read `GET /api/v1/paper/capabilities` separates
+that list from the scheduler state and the most recent recorded checks.
+A check records an attempt. It does not guarantee a price or a fill. An
+absent check means the check time is unknown. The paper fee is the taker
+estimate on each side, without a fee-token discount. Slippage is separate.
+The history fetch flag refers to the Research download form.
+
+Kalshi and Polymarket identify each binary contract by provider and market
+ID. The workstation reads public book snapshots and estimates taker fees
+from the applicable schedule. Missing fee evidence blocks new entries.
+The standard hourly scheduler checks up to two eligible event runs per
+invocation. Predictions in offline mode get no scheduled quote checks.
+
 ## Arm a pack in paper mode
 
 ```
@@ -170,11 +191,16 @@ This is what the engine does today.
   placing the stop fails, the tick market-exits the owned qty.
 - **Pause new buys** sets `entries_paused`. It stops new entries only.
   Exits, stop repair and `raise_stop` keep running.
-- **Stop paper run** (`paper.disarm`) removes the armed record only. The
-  paper position and its resting stop stay in the state file, unmanaged.
-  Ticks evaluate armed records only, so nothing raises or re-places that stop
-  or acts on an exit signal for it. To sell the position first, use Close
-  position.
+- **Stop paper run** ends new buys. The default keeps managed exits.
+  The run leaves the active list. With a position, its pinned strategy
+  continues to check exits, repair its stop and raise it on paper ticks
+  until flat. Keep the scheduler running or supply fresh candles manually.
+  A stopped computer cannot check exits. For an immediate sale, choose
+  **Close position**, confirm the pair and stop the run after the sale.
+  If the sale is refused, the existing run stays in place.
+  Starting another revision of the same strategy transfers management to
+  that revision. A different strategy cannot take a held position.
+  Historical records from earlier builds alone cannot confirm protection.
 - **Close position** (`positions.close`, the pair typed back) runs the
   tick's exit now, under the venue's tick lock, without waiting for a bar.
   It cancels the pair's stop, sells exactly the quantity the strategy owns
@@ -299,6 +325,40 @@ above the current stop — the engine never lowers a stop.
 - Does not lower a stop.
 - Does not sell more base than this pack's journal says it filled.
 
+## Entry freeze generation
+
+The authenticated local read at `GET /api/v1/operations/entry-freeze` reports
+`schema_version`, `generation` and `engaged`. It omits the operator's reason.
+The generation starts at zero. It advances on every freeze and on release
+of an engaged freeze. A malformed generation reports `null` and holds
+entries. A snapshot is informational. For an entry writer the gate must
+still be clear at the same generation when the transaction commits.
+See [ADR 0031](adr/0031-entry-freeze-generation.md).
+
+An entry freeze also prevents the direct paper arm command, a resume from
+Operations, and entry requests from MCP clients and Krell. A Krell confirmation
+for an arm or resume made before a freeze needs a fresh request after release.
+The scheduler still visits armed packs. It discards a signal if the generation
+changed before the local paper purchase, even when the freeze was released
+during that tick. Protective stops, exits, manual close, reconciliation,
+prediction settlement and isolated research continue.
+
 ### Reading the current pause state
 
 On Run, an immediately available market status takes precedence over the fleet summary. A paused run therefore opens with **Paused** even when the earlier list still says **On**. When the status read is pending, the list can provide context. The pause control remains disabled until the current run can be confirmed.
+
+## Paper exposure by capital pool
+
+Open **Run → Advanced → Paper exposure by capital pool** to compare available
+cash and the cost of open holdings. Refresh pools after a check or settlement.
+A spot venue shares one wallet across runs. USD and USDT on that wallet have
+separate rows. Each prediction run has a separate allocation. Kalshi uses USD
+and Polymarket uses pUSD. Even two USD allocations remain separate.
+
+Open cost is the original cost of the remaining quantity before fees. A closed
+position contributes no open cost. An event order can reserve cash before a
+fill. Its reservation reduces available cash only in the order's allocation.
+Unknown holdings stay unknown. A mismatch means recorded cash or holdings
+disagree with ledger evidence. Review the affected pool before relying on it.
+The authenticated local read is `GET /api/v1/paper/exposure`. It reports any
+unavailable source independently. No conversion rate or current price is implied.
