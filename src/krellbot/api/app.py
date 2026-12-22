@@ -5107,7 +5107,7 @@ def create_app(
         holds a strategy-owned position: its ``venue``, ``pair`` and
         ``pack_id`` (as Paper runs keys a run) and ``left_in_place`` with
         the ``asset``, ``qty`` and resting ``stop`` (null when none rests)
-        as exact Decimal strings. Stop paper run leaves these unmanaged.
+        as exact Decimal strings. New stops keep exits managed on paper ticks.
         Its own route, so ``/api/v1/paper/history`` keeps quantities and
         stops off its closed shape. A live run is never read. Read-only:
         never constructs a venue, writes, or reaches the network.
