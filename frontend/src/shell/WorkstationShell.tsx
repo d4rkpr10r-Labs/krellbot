@@ -31,6 +31,7 @@ import { ArmedRecordsList } from "../features/paper/ArmedRecordsList";
 import { FleetArmedList } from "../features/paper/FleetArmedList";
 import { createFleetHttpClient } from "../features/paper/client";
 import { PortfolioHistoryPanel } from "../features/portfolio/PortfolioHistoryPanel";
+import { CapitalPools } from "../features/portfolio/CapitalPools";
 import { AssetExposurePanel } from "../features/portfolio/AssetExposurePanel";
 import { createPortfolioHttpClient } from "../features/portfolio/client";
 import type { PortfolioClient } from "../features/portfolio/client";
@@ -1680,6 +1681,7 @@ export function WorkstationShell({
                     </DisclosureSection>
                     {/* M30.9: exposure by asset, next to Portfolio history; reads only while open. */}
                     <AssetExposurePanel refreshKey={runRefreshKey} />
+                    <CapitalPools refreshKey={runRefreshKey} />
                     {/* The shell factory returns PaperClient & PaperRunsClient & PaperArmedClient;
                         an injected legacy client without listArmed renders the
                         truthful unavailable state instead of crashing. */}

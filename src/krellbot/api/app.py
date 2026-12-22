@@ -4884,6 +4884,25 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/api/v1/paper/capabilities")
+    def paper_capabilities(request: Request) -> Response:
+        """Local paper coverage, operating schedule and observed checks, without account data."""
+        from krellbot.application.venue_capabilities import capabilities
+        from krellbot.service.supervise import effective_scheduler_status
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        now = _app_now(s)
+        try:
+            scheduler = effective_scheduler_status(
+                s.home, write_root=_scheduler_write_root(s), supervisor=_scheduler_supervisor(s), now=now
+            )
+        except (OSError, RuntimeError, ValueError):  # Unknown schedule.
+            scheduler = None
+        return JSONResponse(capabilities(s.home, now=now, scheduler=scheduler), headers={"Cache-Control": "no-store"})
+
     @app.get("/api/v1/paper/assumptions")
     async def paper_assumptions(request: Request) -> Response:
         """What a paper run on one venue assumes, as the paper engine uses it.
@@ -5655,6 +5674,10 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    from krellbot.api import risk as _risk
+
+    _risk.register(app)
+
     # ---- M30.9: account-wide exposure by asset (read-only) ----
 
     @app.get("/api/v1/portfolio/exposure")
@@ -5733,7 +5756,7 @@ def create_app(
         """
 
         from krellbot import secrets as kb_secrets
-        from krellbot.application.paper_replay_compare import project_replay_compare
+        from krellbot.application.paper_replay_compare import comparison_page, project_replay_compare
 
         s = _state(request.app)
         denied = _gate_get(request, s)
@@ -5753,11 +5776,17 @@ def create_app(
             return refused(400, "invalid_venue", "venue must be a known venue id, e.g. coinbase")
         if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
             return refused(400, "invalid_pair", "pair must be a pair id such as ETH-USD or BTCUSDT")
+        try:
+            page = comparison_page(request.query_params.getlist("start"), request.query_params.getlist("limit"))
+        except ValueError:
+            return refused(400, "invalid_comparison_page", "Use first or a zero-based start and a limit of 1 to 1000.")
         jobs = getattr(s, "jobs", None)
         read_runs = jobs.run_evidence if jobs is not None else None
         try:
             # It reads the journal, the wallet, datasets and stored research runs, and replays a backtest.
-            body = await asyncio.to_thread(project_replay_compare, s.home, venue=venue, pair=pair, read_runs=read_runs)
+            body = await asyncio.to_thread(
+                project_replay_compare, s.home, venue=venue, pair=pair, page=page, read_runs=read_runs
+            )
         except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
             return refused(500, "replay_compare_unavailable", "Krellbot could not compare this paper run.")
         if body is None:
@@ -6517,7 +6546,11 @@ def create_app(
 
     @app.get("/api/v1/ai/providers")
     async def ai_providers(request: Request) -> Response:
-        """List the AI provider presets a connection can start from."""
+        """List the AI provider presets a connection can start from.
+
+        ``credential`` is ``required``, ``optional`` (custom endpoints) or
+        ``not_needed`` (a keyless preset such as Ollama, which refuses a key).
+        """
 
         from krellbot.ai.providers import PRESETS
 
@@ -6534,7 +6567,7 @@ def create_app(
                 "custom": p.custom,
                 "signin": p.signin,
                 "lists_models": p.lists_models,
-                "credential": "optional" if p.custom else "required",
+                "credential": "not_needed" if p.keyless else ("optional" if p.custom else "required"),
             }
             for p in PRESETS.values()
         ]
@@ -6591,6 +6624,38 @@ def create_app(
             )
         return _ai_json({"ok": True, "effect": "unchanged", "models": [m.as_dict() for m in pick.models]})
 
+    @app.get("/api/v1/ai/local/ollama")
+    async def ai_local_ollama(request: Request) -> Response:
+        """Whether Ollama runs on the computer running Krellbot, what it has, and the model to suggest (M42.3).
+
+        Read only when the person picks the local choice: nothing asks Ollama at
+        startup or in the background. Reads Ollama's ``/api/version``,
+        ``/api/tags`` and ``/api/ps`` at the fixed loopback address
+        ``127.0.0.1:11434`` only (no host, port or URL comes from the request),
+        with no key, no redirect, no proxy and a capped body
+        (``local_ollama.OllamaReader``). With Tailscale remote access on, that
+        is still the computer running Krellbot, not the browser's device.
+
+        Always 200. ``running``; ``version`` and ``too_old`` (below 0.8.0, no
+        streamed tool calls); ``models``, the installed ones (``name`` and
+        ``size`` in bytes; Ollama Cloud models are left out, and so are models
+        the model-listing route drops as not chat models, such as embedding
+        models); ``total_memory_bytes``; ``recommended``, a guide tag whether
+        or not it is installed; ``context_length``, the smallest window Ollama
+        reports for its loaded chat models. ``null`` means unknown (not
+        running, an unreadable answer, or no chat model loaded); Ollama's body
+        is never echoed.
+        """
+
+        from krellbot.ai import local_ollama
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        found = await asyncio.to_thread(local_ollama.detect_ollama, s.ai_transport or local_ollama.OllamaReader())
+        return _ai_json({"ok": True, "effect": "unchanged", **found.as_dict()})
+
     @app.get("/api/v1/ai/connections")
     async def ai_connections(request: Request) -> Response:
         """List AI connections and the active one. Never returns or reads a credential."""
@@ -6623,7 +6688,9 @@ def create_app(
 
         Body: ``preset``, ``model``, and optionally ``credential``,
         ``base_url`` (custom presets only) and ``label``. A custom endpoint
-        with no key is stored as ``auth: "none"``.
+        with no key is stored as ``auth: "none"``, as a keyless preset
+        (Ollama) always is; a key sent with a keyless preset is refused with
+        ``ai_credential_not_needed``.
         """
 
         from krellbot.ai.connections import ConnectionRefused
@@ -6906,8 +6973,14 @@ def create_app(
                     if base_url is not None and base_url.rstrip("/") != preset.base_url:
                         raise ConnectionRefused("ai_endpoint_fixed")
                     url = preset.base_url
-                key = ConnectionStore._clean_credential(api_key)
-                if key is None and not preset.custom:
+                if preset.keyless:
+                    # A keyless preset (Ollama) lists with no key; a key sent with it is refused, unread.
+                    if api_key is not None and api_key.strip():
+                        raise ConnectionRefused("ai_credential_not_needed")
+                    key = None
+                else:
+                    key = ConnectionStore._clean_credential(api_key)
+                if key is None and not preset.custom and not preset.keyless:
                     raise ConnectionRefused("ai_credential_required")
                 if not preset.lists_models:
                     from krellbot.ai.models import REASON_NO_MODEL_LIST
