@@ -58,7 +58,7 @@ function download(evidence: ReplayEvidence) {
 
 export function ReplayHashes({ evidence }: { evidence?: ReplayEvidence }) {
   if (evidence?.format !== "krellbot.prediction-evidence.v1")
-    return <p>Replay evidence unavailable. Recompute the recording to compare inputs.</p>;
+    return <p>Replay evidence unavailable. Run the replay again to compare inputs.</p>;
   const names = [
     [evidence.kind === "manual" ? "Manual pack" : "Saved pack", evidence.pack_sha256],
     ["Recording", evidence.recording_sha256],

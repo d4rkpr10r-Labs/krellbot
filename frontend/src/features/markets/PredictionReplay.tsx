@@ -125,8 +125,8 @@ export function PredictionReplay({ provider, market_id, saved }: {
   const count = recording?.observations.length ?? 0;
   const content = <>
     {saved && <>
-      <p className="market-note">Using the exact saved pack. The smallest capital or loss limit bounds this simulation.
-        The forecast must have been current at the first observation.</p>
+      <p className="market-note">{variant ? "Using a variant of the saved pack." : "Using the exact saved pack."} The smallest
+        capital or loss limit bounds this simulation. The forecast must have been current at the first observation.</p>
       <PackFacts pack={saved.pack} />
       <p>Saved pack SHA-256 <code>{saved.pack_revision}</code></p>
     </>}
