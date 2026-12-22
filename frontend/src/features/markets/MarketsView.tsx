@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { PageHeader } from "../../components/page/PageHeader";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 import { plainTime } from "../../components/format/timeFormat";
 import { marketPath, PROVIDERS, type Book, type Level, type MarketDetail, type MarketPage, type Provider, type Snapshot } from "./client";
@@ -326,15 +327,13 @@ export function MarketsView() {
     setLocation(next);
   };
   return <div className="market-view" ref={view}>
-    <div className="kbot-shell__pagehead">
-      <div className="kbot-shell__pagehead-copy"><h1 className="kbot-shell__heading">Markets</h1>
-        <p className="kbot-shell__pagesub">Browse prediction markets on Kalshi and Polymarket. Compare YES/NO prices and test forecasts with simulated capital.</p></div>
-      <label className="market-field market-provider">Provider
+    <PageHeader title="Markets"
+      subtitle="Browse prediction markets on Kalshi and Polymarket. Compare YES/NO prices and test forecasts with simulated capital."
+      actions={<label className="market-field market-provider">Provider
         <select value={location.provider} onChange={e => navigate({ provider: e.target.value as Provider, market: null }, false)}>
           {Object.entries(PROVIDERS).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select>
-      </label>
-    </div>
+      </label>} />
     <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
     <Watchlist watch={watch} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
     {location.invalid

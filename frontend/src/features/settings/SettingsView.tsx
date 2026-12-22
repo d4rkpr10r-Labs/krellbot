@@ -8,6 +8,7 @@
 import { useCallback, useEffect, useRef, useState, type JSX, type KeyboardEvent } from "react";
 import type { VersionClient } from "../../api/version";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { PageHeader } from "../../components/page/PageHeader";
 import type { ReconnectIssue } from "../../session";
 import { AboutPanel } from "../../shell/AboutPanel";
 import type { View } from "../../shell/Navigation";
@@ -946,12 +947,7 @@ export function SettingsView({
 
   return (
     <div className="kbot-settings" data-testid="settings-view">
-      <div className="kbot-shell__pagehead">
-        <div className="kbot-shell__pagehead-copy">
-          <h1 className="kbot-shell__heading">Settings</h1>
-          <p className="kbot-shell__pagesub">{releaseText.settingsPageSub}</p>
-        </div>
-      </div>
+      <PageHeader title="Settings" subtitle={releaseText.settingsPageSub} />
 
       <div className="kbot-settings__layout">
         <nav

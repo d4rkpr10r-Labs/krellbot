@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type JSX } from "react";
 import { BrandMark } from "../components/brand/BrandMark";
+import { PageHeader } from "../components/page/PageHeader";
 import type { DeploymentRow } from "../features/operations/client";
 import { PaperStarterChooser } from "../features/onboarding/PaperStarterChooser";
 import type { StrategyClient } from "../features/strategies/client";
@@ -252,10 +253,14 @@ export function AppHome({
         <div className="app-home__hero-brand">
           <BrandMark />
           <div className="app-home__hero-copy">
-            <h1 className="app-home__title" id="app-home-title">
-              Paper trading on this computer
-            </h1>
-            {!hasPaperRun && <p className="app-home__purpose">{releaseText.homePurpose}</p>}
+            <PageHeader
+              as="div"
+              title="Paper trading on this computer"
+              titleId="app-home-title"
+              titleClassName="app-home__title"
+              subtitle={hasPaperRun ? null : releaseText.homePurpose}
+              subtitleClassName="app-home__purpose"
+            />
             {hasPaperRun && chooserOpen && runSummary}
             {sessionPending && !sessionFailed ? (
               <p

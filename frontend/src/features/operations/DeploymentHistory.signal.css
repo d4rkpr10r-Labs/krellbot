@@ -112,12 +112,10 @@
 
 /* ============ honest loading / empty states ============ */
 
+/* Empty and loading lines sit in the history panel as plain muted text. */
 .kbot-ops__history .kbot-ops__empty {
   margin: 0;
-  padding: 10px 14px;
-  border: 1px dashed color-mix(in srgb, var(--line, #22465d) 80%, transparent);
-  border-radius: var(--radius-control, 7px);
-  background: color-mix(in srgb, var(--navy, #0e1c29) 30%, var(--surface, #14222e));
+  padding: var(--space-3) 0;
   font-family: inherit;
   font-size: var(--font-size-sm);
   line-height: 1.65;
@@ -133,10 +131,9 @@
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 10px 14px;
-  border: 1px solid var(--caution-border, #736044);
-  border-radius: var(--radius-control, 7px);
-  background: color-mix(in srgb, var(--caution-bg, #2b271f) 55%, var(--surface, #14222e));
+  /* A caution callout inside the panel: a rule on the left, not a box. */
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
+  border-left: 3px solid var(--caution-border, #736044);
   font-family: inherit;
   font-size: var(--font-size-sm);
   line-height: 1.6;
@@ -242,19 +239,15 @@
   min-width: 0;
 }
 
-.kbot-ops__history .kbot-ops__history-detail .kbot-ops__empty {
-  border-style: solid;
-}
-
+/* Inside the history panel the facts are a group marked by a rule on the
+   left, not a box (docs/design-system.md, Surfaces). */
 .kbot-ops__history .kbot-ops__history-facts {
   display: grid;
   gap: 6px;
   margin: 0;
   min-width: 0;
-  padding: 10px 14px;
-  background: color-mix(in srgb, var(--navy, #0e1c29) 40%, var(--surface, #14222e));
-  border: 1px solid var(--line, #22465d);
-  border-radius: var(--radius-control, 7px);
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
+  border-left: 2px solid var(--line, #22465d);
 }
 
 .kbot-ops__history .kbot-ops__history-facts dt {

@@ -178,11 +178,16 @@
   gap: 8px;
 }
 
-.kbot-ops__notifications .kbot-ops__notifications-delivery {
+/* A group under a hairline, not a panel: the shell paints every
+   `section.kbot-…` as one, so this rule resets its fill, sides and radius. */
+.kbot-shell__main .kbot-ops__notifications section.kbot-ops__notifications-delivery {
   display: grid;
   gap: 8px;
-  padding-top: 10px;
+  padding: var(--space-3) 0 0;
+  background: none;
+  border: 0;
   border-top: 1px solid var(--line, #22465d);
+  border-radius: 0;
   min-width: 0;
 }
 
