@@ -31,6 +31,23 @@ function previewPack(raw: unknown): PredictionPack {
   return pack;
 }
 
+export function PackFacts({ pack }: { pack: PredictionPack }) {
+  return <>
+      <h3>{pack.id}</h3>
+      <p>{PROVIDERS[pack.market.provider]} · {pack.market.market_id} · Best edge across YES and NO</p>
+      <dl className="market-facts">
+        {[
+          ["YES probability", pack.forecast.probability_yes], ["Minimum edge", pack.minimum_edge],
+          ["Forecast source", pack.forecast.source], ["Input version", pack.forecast.input_version],
+          ["Observed", plainTime(pack.forecast.as_of_ms).text], ["Expires", plainTime(pack.forecast.expires_at_ms).text],
+          ["Contracts per order", pack.risk.per_order_contracts], ["Capital per market", pack.risk.per_market_capital],
+          ["Capital per run", pack.risk.per_run_capital], ["Maximum loss", pack.risk.max_loss],
+          ["Maximum open markets", String(pack.risk.max_open_markets)],
+        ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
+      </dl>
+  </>;
+}
+
 export function ImportPredictionPack({ provider, market, canArm, arm }: {
   provider: Provider; market: string; canArm: boolean; arm: (pack: PredictionPack) => Promise<void>;
 }) {
@@ -65,17 +82,7 @@ export function ImportPredictionPack({ provider, market, canArm, arm }: {
       const file = event.currentTarget.files?.[0]; event.currentTarget.value = ""; if (file) void load(file);
     }} /></label>
     {pack && <>
-      <h3>{pack.id}</h3>
-      <p>{PROVIDERS[provider]} · {market} · Best edge across YES and NO</p>
-      <dl className="market-facts">
-        {[
-          ["YES probability", pack.forecast.probability_yes], ["Minimum edge", pack.minimum_edge],
-          ["Forecast source", pack.forecast.source], ["Input version", pack.forecast.input_version],
-          ["Observed", plainTime(pack.forecast.as_of_ms).text], ["Expires", plainTime(pack.forecast.expires_at_ms).text],
-          ["Contracts per order", pack.risk.per_order_contracts], ["Capital per market", pack.risk.per_market_capital],
-          ["Capital per run", pack.risk.per_run_capital], ["Maximum loss", pack.risk.max_loss],
-        ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
-      </dl>
+      <PackFacts pack={pack} />
       <button type="button" className="market-arm--primary" disabled={busy || !canArm} onClick={() => void start()}>{busy ? "Starting…" : "Start paper run from pack"}</button>
     </>}
     {error && <p role="alert">{error}</p>}
