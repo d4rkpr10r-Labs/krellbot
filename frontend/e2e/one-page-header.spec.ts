@@ -99,7 +99,7 @@ const VIEWS: ReadonlyArray<{ nav: string; title: string; width: Width; says: str
 ];
 
 /** Operations' read-age line, under its subtitle, once the first read lands. */
-const OPERATIONS_READ_AGE = "not proof the bot is trading";
+const OPERATIONS_READ_AGE = "not exchange-candle freshness";
 
 type Anatomy = {
   h1s: string[];
@@ -284,7 +284,7 @@ for (const viewport of VIEWPORTS) {
       if (view.nav === "Operations") {
         const readAge = head.getByTestId("ops-last-read-age");
         await expect(readAge, `${where}: the read-age line shows`).toBeVisible();
-        await expect(readAge, `${where}: the read-age line says what it is not`).toContainText(
+        await expect(readAge, `${where}: the read-age line says what it measures`).toContainText(
           OPERATIONS_READ_AGE,
         );
       }
