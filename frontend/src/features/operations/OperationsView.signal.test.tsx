@@ -281,13 +281,29 @@ describe("OperationsView Signal layout: deployments", () => {
   });
 
   it("keeps both pause and resume usable from the card and refreshes after each", async () => {
-    const getOperations = vi.fn().mockResolvedValue(view({ deployments: [deployment()] }));
-    const client = makeClient({ getOperations });
+    // The engine reports new buys paused once the pause has been applied.
+    let paused = false;
+    const getOperations = vi
+      .fn()
+      .mockImplementation(() =>
+        Promise.resolve(view({ deployments: [deployment({ entries_paused: paused })] })),
+      );
+    const client = makeClient({
+      getOperations,
+      pauseEntries: vi.fn().mockImplementation(async () => {
+        paused = true;
+        return { schema_version: "1", code: "entries_paused", ok: true };
+      }),
+    });
     render(<OperationsView client={client} />);
     await screen.findByTestId("ops-deployment-kraken-SUIUSD");
     fireEvent.click(screen.getByTestId("ops-pause-kraken-SUIUSD"));
     await waitFor(() => {
       expect(client.pauseEntries).toHaveBeenCalledWith("kraken", "SUIUSD");
+    });
+    // The refresh after the pause reads new buys paused, which offers Resume.
+    await waitFor(() => {
+      expect((screen.getByTestId("ops-resume-kraken-SUIUSD") as HTMLButtonElement).disabled).toBe(false);
     });
     fireEvent.click(screen.getByTestId("ops-resume-kraken-SUIUSD"));
     await waitFor(() => {
