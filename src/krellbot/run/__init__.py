@@ -2391,7 +2391,8 @@ class ClosePositionResult:
     ``ok`` is true for ``position_closed``, ``close_pending`` and
     ``closed_by_stop``. ``effect`` is
     ``changed`` once the stop was cancelled and entries held, ``refused``
-    otherwise (a refusal writes nothing). ``sold_qty`` is the quantity
+    otherwise (a refusal writes nothing but the one paper record
+    ``close_position`` names). ``sold_qty`` is the quantity
     journaled as executed (paper); a live close journals 0 and is settled
     later. ``gate_message`` carries the live gate's own words for its codes.
     """
@@ -2427,15 +2428,19 @@ def close_position(
     the tick computes it, in Decimal, never external units), journals what
     executed and holds new entries with ``closed_by_operator_at``.
 
-    Refusals write nothing (no config, journal or ledger change). The order
-    of checks: well-formed input, the typed pair, the arm, the live gate (on
-    live the restore fence refuses; the kill switch alone does not), the tick
-    lock, unreadable or open obligations on the venue and mode, ambiguous
-    ownership. Only then is ``open_venue(armed_for_venue)`` called (default:
-    ``cli.venue_for_tick``), which returns ``(venue_obj, reader)`` or a
-    refusal string; a candle must be readable and the snapshot must show
-    nothing unrecorded (an unlinked sell is ambiguous ownership) and an owned
-    quantity above zero.
+    Refusals write nothing (no config, journal or ledger change), with one
+    exception on paper: once the snapshot is read, a scheduled fill whose
+    tick record was lost is journaled from the wallet's receipt before what
+    the arm owns is worked out, as the tick journals it
+    (``_journal_unrecorded_installment``), and a later refusal keeps that
+    record. The order of checks: well-formed input, the typed pair, the
+    arm, the live gate (on live the restore fence refuses; the kill switch
+    alone does not), the tick lock, unreadable or open obligations on the
+    venue and mode, ambiguous ownership. Only then is
+    ``open_venue(armed_for_venue)`` called (default: ``cli.venue_for_tick``),
+    which returns ``(venue_obj, reader)`` or a refusal string; a candle must
+    be readable and the snapshot must show nothing unrecorded (an unlinked
+    sell is ambiguous ownership) and an owned quantity above zero.
 
     Then, under the config lock: the marker is saved, ``cancel_stops`` runs
     and a fresh snapshot must show no stop resting on the pair, else the
@@ -2565,6 +2570,16 @@ def _close_locked(
         snap = venue_obj.snapshot()
     except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
         return ClosePositionResult(code="venue_unavailable", mode=mode)
+    if mode == "paper" and _journal_unrecorded_installment(
+        home, kb_journal.append, now=now, venue=venue, armed=armed, identity=identity, snap=snap
+    ):
+        # A scheduled fill whose tick record was lost, journaled before anything
+        # below reads the journal, as the tick does. A fill of its stop is then
+        # debited; while that stop rests, this close sells the fill and its
+        # record takes it off again.
+        ownership = project_ownership(home, identity)
+        if ownership.ambiguous:
+            return ClosePositionResult(code=OWNERSHIP_AMBIGUOUS, mode=mode)
 
     if _stop_cancel_pending(home, identity):
         # A cancel this arm began (a close or an exit that failed, or a run
@@ -5333,7 +5348,7 @@ def _journal_unrecorded_installment(
     armed: kb_config.ArmedPack,
     identity: OwnershipIdentity,
     snap: Any,
-) -> None:
+) -> bool:
     """Journal the arm's last scheduled paper fill when no journal record names its order.
 
     The paper wallet commits a scheduled fill, its receipt
@@ -5354,19 +5369,32 @@ def _journal_unrecorded_installment(
     order again. A receipt is left alone when the journal names its coid, or
     when its bar has a tick record: that record already counted the fill.
     Nothing is sent.
+
+    Close position runs it too, on its own snapshot, before it works out
+    what the arm owns (``_close_locked``). Otherwise a fill of the stop that
+    names the receipt's coid is not debited, so Close would count units the
+    wallet no longer holds and could sell base that is not the run's. While
+    the stop rests, it rests under that coid at the whole position
+    (``_recognized_open_qty``), so Close sells the fill, but its record names
+    only ``close_coid``. The journal's projection never goes below zero, so
+    the fill journaled after that record would leave the journal owning
+    units the wallet sold. Journaled first, it is taken off again by the
+    close's own record.
+
+    Returns True when it journaled a fill.
     """
     receipts = getattr(snap, "installments", None)
     receipt = receipts.get(armed.arm_id) if isinstance(receipts, dict) and armed.arm_id else None
     if not isinstance(receipt, dict):
-        return
+        return False
     coid = receipt.get("coid")
     bar_ms = receipt.get("bar_ms")
     if not isinstance(coid, str) or not coid or type(bar_ms) is not int:
-        return
+        return False
     if coid in stop_fill_history(home, identity)[0]:
-        return
+        return False
     if _already_journaled(home, armed.pack_id, bar_ms, venue=venue, pair=armed.pair):
-        return
+        return False
     qty = sum(
         (
             Decimal(str(fill.qty))
@@ -5393,6 +5421,7 @@ def _journal_unrecorded_installment(
             "installment": receipt,
         },
     )
+    return True
 
 
 def _record_tick(

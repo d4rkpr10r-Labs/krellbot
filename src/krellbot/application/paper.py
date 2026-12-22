@@ -4115,7 +4115,9 @@ def _apply_would_lose_a_position(
     ``recognized`` is ``run._recognized_open_qty``: a stop resting under one of
     the run's own client order ids, which hash its version and the bar of the
     intent. It is how a tick still holds a position whose tick record was
-    lost after its entry was sent: no later tick journals that position. A
+    lost after its entry was sent: no later tick journals a signal entry's
+    position, and the run's next check journals a scheduled buy's only from
+    the paper wallet's receipt (``run._journal_unrecorded_installment``). A
     record of another version finds none of the old ids, so after such an
     apply the tick would own nothing, could buy again and would leave the
     first position to no run. That is refused with ``position_not_journaled``
@@ -4713,7 +4715,9 @@ class PaperService:
         the person resolves it in Operations: the apply never resolves,
         retires or resends it), ``position_not_journaled`` (while the paper
         wallet holds a position the run bought that its journal does not
-        show; no tick journals such a position), ``paper_wallet_unreadable``,
+        show; no tick journals such a position, except a scheduled buy's,
+        which the run's next check journals from the paper wallet's receipt),
+        ``paper_wallet_unreadable``,
         ``journal_unreadable``, ``entry_not_journaled`` (until the journal
         holds a check of the run on the bar of its last entry or on a later
         one), and the arm's cash checks

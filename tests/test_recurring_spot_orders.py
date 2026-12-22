@@ -271,6 +271,109 @@ def test_an_installment_whose_tick_record_was_lost_is_journaled_once_from_its_re
     assert project_ownership(home, IDENTITY).attributable_qty == 0
 
 
+def close_position_on(home, *closes):
+    """Close position while the latest closed bar is ``step``'s last over ``closes``, before any tick of it."""
+    from krellbot import run
+    from krellbot.application.paper import build_paper_rules_provider
+    from krellbot.venues.paper import PaperVenue
+
+    bars = [fixture._bar(i, close) for i, close in enumerate(("10", *closes))]
+    now = float(fixture.NOW_S + (len(closes) - 1) * 3600)
+    wallet = PaperVenue(
+        "kraken",
+        rules_provider=build_paper_rules_provider(home, "kraken"),
+        candle_reader=lambda _venue, _pair: bars,
+        home=home,
+        starting_cash=Decimal(1000),
+        clock=lambda: now,
+        timeframe_for_pair=lambda _pair: "1h",
+    )
+    return run.close_position(
+        venue="kraken",
+        pair="SUIUSD",
+        confirmation="SUIUSD",
+        open_venue=lambda _armed: (wallet, lambda _venue, _pair: bars),
+        home=home,
+        clock=lambda: now,
+    )
+
+
+def second_installment_with_its_tick_record_lost(home, monkeypatch):
+    """Two installments, the second's tick record lost after the wallet filled it (bar 3). Returns its fill."""
+    arm(home, plan(every=2))
+    step(home, monkeypatch, "10")
+    step(home, monkeypatch, "10", "10")
+    append = journal.append
+
+    def lose_filled_records(record):
+        slot = record["detail"].get("installment")
+        if isinstance(slot, dict) and slot.get("outcome") == "filled":
+            raise OSError("journal write failed after the send")
+        return append(record)
+
+    monkeypatch.setattr(journal, "append", lose_filled_records)
+    with pytest.raises(OSError):
+        step(home, monkeypatch, "10", "10", "10")
+    monkeypatch.setattr(journal, "append", append)
+    lost = fixture._wallet(home, "kraken")["recent_fills"][-1]
+    assert lost["side"] == "buy"
+    return lost
+
+
+@pytest.mark.parametrize("closed_on", ["installment_bar", "later_bar"])
+def test_close_position_after_an_installments_tick_record_was_lost_leaves_the_journal_owning_nothing(
+    home, monkeypatch, closed_on
+):
+    lost = second_installment_with_its_tick_record_lost(home, monkeypatch)
+
+    # Before the run's next check, the person closes the position. Its one stop
+    # covers both installments, so Close sells both.
+    closes = ["10"] * (3 if closed_on == "installment_bar" else 4)
+    result = close_position_on(home, *closes)
+    assert (result.ok, result.code) == (True, "position_closed")
+    wallet = fixture._wallet(home, "kraken")
+    assert result.sold_qty == bought(wallet)
+    assert Decimal(wallet["balances"]["SUI"]) == 0 and not wallet["open_orders"]
+
+    step(home, monkeypatch, *closes)  # The run's next check.
+    records = fixture._tick_records(home)
+    step(home, monkeypatch, *closes)
+    assert fixture._tick_records(home) == records
+    named = [row["detail"] for row in records if row["detail"].get("entry_coid") == lost["coid"]]
+    assert [Decimal(detail["entry_qty"]) for detail in named] == [Decimal(lost["qty"])]
+    # The wallet holds nothing of the run, and neither does its journal.
+    assert project_ownership(home, IDENTITY).attributable_qty == 0
+    assert [fill["side"] for fill in fixture._wallet(home, "kraken")["recent_fills"]] == ["buy", "buy", "sell"]
+
+
+def test_a_close_after_the_stop_sold_a_lost_installment_sells_none_of_the_wallets_other_units(home, monkeypatch):
+    lost = second_installment_with_its_tick_record_lost(home, monkeypatch)
+    external = Decimal(1)  # SUI in the same paper wallet that the run never bought
+    wallet_path = home / "run" / "paper-kraken.json"
+    state = json.loads(wallet_path.read_text(encoding="utf-8"))
+    state["balances"]["SUI"] = str(Decimal(state["balances"]["SUI"]) + external)
+    wallet_path.write_text(json.dumps(state), encoding="utf-8")
+
+    # Bar 4's low reaches the one stop: the wallet sells both installments as Close reads it.
+    result = close_position_on(home, "10", "10", "10", "9")
+    assert (result.ok, result.effect, result.code) == (False, "refused", "nothing_to_close")
+    wallet = fixture._wallet(home, "kraken")
+    assert Decimal(wallet["balances"]["SUI"]) == external
+    assert [fill["side"] for fill in wallet["recent_fills"]] == ["buy", "buy", "sell"]
+
+    step(home, monkeypatch, "10", "10", "10", "9")  # The run's next check debits the stop's fill.
+    records = fixture._tick_records(home)
+    step(home, monkeypatch, "10", "10", "10", "9")
+    assert fixture._tick_records(home) == records
+    named = [row["detail"] for row in records if row["detail"].get("entry_coid") == lost["coid"]]
+    assert [Decimal(detail["entry_qty"]) for detail in named] == [Decimal(lost["qty"])]
+    assert [Decimal(row["detail"]["stop_qty"]) for row in records if Decimal(row["detail"]["stop_qty"])] == [
+        bought(wallet)
+    ]
+    assert project_ownership(home, IDENTITY).attributable_qty == 0
+    assert Decimal(fixture._wallet(home, "kraken")["balances"]["SUI"]) == external
+
+
 @pytest.mark.parametrize("failure", ["plan_check", "arm_identity"])
 def test_a_plan_failing_the_tick_check_holds_entries_while_exits_and_later_runs_go_on(home, monkeypatch, failure):
     arm(home, {**plan(every=1), "exit": ["close", "<", "sma2"]})
