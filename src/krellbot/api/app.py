@@ -5674,6 +5674,10 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    from krellbot.api import risk as _risk
+
+    _risk.register(app)
+
     # ---- M30.9: account-wide exposure by asset (read-only) ----
 
     @app.get("/api/v1/portfolio/exposure")
