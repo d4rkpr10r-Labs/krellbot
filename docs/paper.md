@@ -330,6 +330,30 @@ entries. A snapshot is informational. For an entry writer the gate must
 still be clear at the same generation when the transaction commits.
 See [ADR 0031](adr/0031-entry-freeze-generation.md).
 
+An entry freeze also prevents the direct paper arm command, a resume from
+Operations, and entry requests from MCP clients and Krell. A Krell confirmation
+for an arm or resume made before a freeze needs a fresh request after release.
+The scheduler still visits armed packs. It discards a signal if the generation
+changed before the local paper purchase, even when the freeze was released
+during that tick. Protective stops, exits, manual close, reconciliation,
+prediction settlement and isolated research continue.
+
 ### Reading the current pause state
 
 On Run, an immediately available market status takes precedence over the fleet summary. A paused run therefore opens with **Paused** even when the earlier list still says **On**. When the status read is pending, the list can provide context. The pause control remains disabled until the current run can be confirmed.
+
+## Paper exposure by capital pool
+
+Open **Run → Advanced → Paper exposure by capital pool** to compare available
+cash and the cost of open holdings. Refresh pools after a check or settlement.
+A spot venue shares one wallet across runs. USD and USDT on that wallet have
+separate rows. Each prediction run has a separate allocation. Kalshi uses USD
+and Polymarket uses pUSD. Even two USD allocations remain separate.
+
+Open cost is the original cost of the remaining quantity before fees. A closed
+position contributes no open cost. An event order can reserve cash before a
+fill. Its reservation reduces available cash only in the order's allocation.
+Unknown holdings stay unknown. A mismatch means recorded cash or holdings
+disagree with ledger evidence. Review the affected pool before relying on it.
+The authenticated local read is `GET /api/v1/paper/exposure`. It reports any
+unavailable source independently. No conversion rate or current price is implied.

@@ -370,6 +370,18 @@
   color: var(--caution-text, #e2c193);
 }
 
+/* The row's new-buys state and its last check, each a sentence on its own line (M41.17). */
+.kbot-ops .kbot-ops__entries-state,
+.kbot-ops .kbot-ops__last-check {
+  flex-basis: 100%;
+  margin: 0;
+  font-size: var(--font-size-sm);
+  line-height: 1.5;
+  color: var(--text, #e9f0f5);
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
 .kbot-ops .kbot-ops__row-actions {
   display: flex;
   gap: 8px;

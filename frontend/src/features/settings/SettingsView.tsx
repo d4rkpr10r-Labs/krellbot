@@ -475,9 +475,9 @@ export function SettingsView({
               >
                 Exchange keys
               </h2>
-              <p className="kbot-settings__panel-note">
-                No exchange key is needed to try a crypto strategy or test a
-                forecast on Kalshi or Polymarket with simulated funds.
+              {/* Said once for both panels below (M41.17). */}
+              <p className="kbot-settings__panel-note" data-testid="settings-keys-paper-only">
+                {releaseText.keysNote}
               </p>
               <div className="kbot-settings__inline-actions">
                 <button
@@ -501,11 +501,13 @@ export function SettingsView({
                 client={keys}
                 venue="kraken"
                 enabled={sessionReady}
+                showReleaseNote={false}
               />
               <KeysOnboardingPanel
                 client={keys}
                 venue="coinbase"
                 enabled={sessionReady}
+                showReleaseNote={false}
               />
             </div>
           </section>
