@@ -195,6 +195,11 @@ _QTY_FIELD_FOR_INTENT = {
 ENTRY_SKIPPED_KEY = "entry_skipped"
 ENTRY_SKIPPED_INSUFFICIENT_CASH = "insufficient_cash"
 ENTRY_SKIPPED_MINIMUM_NOT_MET = "minimum_not_met"
+# Tick ``intent_refused`` code on a bar a spot plan 1.1 would buy on that this
+# arm cannot run as a recurring plan: a live arm, an arm without its number, or
+# a plan file that no longer passes the plan check. It buys nothing; its exits,
+# stop repair and stop raise still follow its v1 rules (``signal_rules``).
+PLAN_REFUSED = "plan_refused"
 
 
 # ---- coid ----------------------------------------------------------------
@@ -942,8 +947,20 @@ def tick(
         for arm_order_index, armed in enumerate(armed_for_venue):
             pack = armed_pack_dict(home, armed)
             schedule = None
-            if armed.mode == "paper" and recurring_plan(pack) and not kb_pack_lint.check_document(pack):
-                schedule, pack = pack, signal_rules(pack)
+            plan_refused: str | None = None
+            if isinstance(pack, dict) and pack.get("schema_version") == 1.1:
+                # The signal evaluator never reads a 1.1 document: it gets the
+                # plan's v1 rules, whether or not this arm can run the plan.
+                if (
+                    armed.mode == "paper"
+                    and armed.arm_id
+                    and recurring_plan(pack)
+                    and not kb_pack_lint.check_document(pack)
+                ):
+                    schedule = pack
+                else:
+                    plan_refused = PLAN_REFUSED
+                pack = signal_rules(pack)
             blocked = license_gate.blocks_entries(armed.requires_license)
             if blocked and not warned:
                 print("License lapsed or unreachable: entries off, exits on", flush=True)
@@ -966,6 +983,12 @@ def tick(
 
             base, _quote = _base_quote(armed.pair)
             identity = _ownership_identity(armed, venue)
+            if armed.mode == "paper":
+                # Before anything reads the journal: a scheduled fill no record
+                # names yet is journaled from the wallet's receipt, once.
+                _journal_unrecorded_installment(
+                    home, journal, now=now, venue=venue, armed=armed, identity=identity, snap=snap
+                )
             venue_base = snap_balances.get(base, Decimal(0)) + _held_by_own_stops(
                 venue_obj, snap, home, armed, venue, identity, candles, obligations_view
             )
@@ -1403,8 +1426,6 @@ def tick(
                 metadata_refusal = exc.code
             order = None
             if schedule is not None and latest is not None:
-                if not armed.arm_id:
-                    raise ValueError("A recurring plan requires a persisted arm identity")
                 order = installment(
                     armed,
                     schedule,
@@ -1421,7 +1442,11 @@ def tick(
                         else "reconciliation"
                         if reconcile_blocked or ambiguous or exits_held
                         else "protection"
-                        if ensure_stop_failed or repair_exited or stop_fill_qty > 0
+                        # A tick that found the position without a stop adds
+                        # nothing to it. Its repair stop rests under its own
+                        # coid, and the record names only that one: a buy
+                        # would fold it into a stop under a coid no record names.
+                        if ensure_stop_failed or repair_exited or stop_fill_qty > 0 or needs_repair
                         else target.reason
                         if not target.long
                         else metadata_refusal or loss_refusal
@@ -1433,11 +1458,16 @@ def tick(
                 and not reconcile_blocked
                 and not ambiguous
                 and not repair_exited
+                and plan_refused is None
                 and target.long
                 and (order.ready if order is not None else owned == Decimal(0))
                 and target.stop_price is not None
                 and rules is not None
             )
+            if plan_refused is not None and target.long:
+                # On every bar the plan would buy on. Its exits and stops run below.
+                pack_intent_refused.setdefault(armed.pack_id, plan_refused)
+                print(f"entries held: {plan_refused}", flush=True)
             if entry_ready and orders_unread:
                 # Recorded only for an entry that would otherwise be placed: an
                 # order the snapshot could not read may hold base or be the
@@ -1486,7 +1516,8 @@ def tick(
                 # A hold blocks entries only. Scheduled buys can add to holdings.
                 pack_intent_refused.setdefault(armed.pack_id, loss_refusal)
                 print(f"entries held: {loss_refusal}", flush=True)
-            if entry_ready and loss_refusal is None:
+            entry_tried = entry_ready and loss_refusal is None
+            if entry_tried:
                 entry_coid_for_signal = coid_for(
                     pack_id=armed.pack_id,
                     pack_version=armed.pack_version,
@@ -1787,8 +1818,15 @@ def tick(
                         pass
                     if exit_tracked:
                         obligations_view = kb_obligations.read_obligations(home)
-            elif (
-                target.long
+            # A long bar raises the stop of what is held when this tick tried no
+            # entry, as before, and also when a scheduled buy was tried and
+            # bought nothing: an installment refused for cash or the pair's
+            # minimums never keeps the stop down. One that filled rested its
+            # stop at the higher of the two. A v1 entry is tried only while
+            # flat, so a v1 tick that tried one still raises nothing.
+            if (
+                (not entry_tried or (order is not None and entry_qty == Decimal(0)))
+                and target.long
                 and owned > Decimal(0)
                 and target.stop_price is not None
                 and not repair_exited
@@ -5284,6 +5322,77 @@ def _paper_model(mode: str, pack: dict) -> dict:
     if mode != "paper":
         return {}
     return {"fill_model": fill_model("bar_close", pack.get("timeframe") if isinstance(pack, dict) else None)}
+
+
+def _journal_unrecorded_installment(
+    home: Path,
+    journal: Callable[[dict], Path],
+    *,
+    now: float,
+    venue: str,
+    armed: kb_config.ArmedPack,
+    identity: OwnershipIdentity,
+    snap: Any,
+) -> None:
+    """Journal the arm's last scheduled paper fill when no journal record names its order.
+
+    The paper wallet commits a scheduled fill, its receipt
+    (``Truth.installments``) and the one stop covering the whole position
+    together, under the fill's coid, before the Outbox marks the order sent.
+    A run that stops after that, or a journal write that fails, before the
+    tick's record leaves a receipt no record names. Nothing buys that bar
+    again: the receipt marks it processed and the Outbox holds its coid. But
+    the stop's later fill would name an order this identity never journaled,
+    so it would never be debited, and the journal would keep units the
+    wallet no longer holds.
+
+    It is journaled here, once, before the tick reads the arm's journal: a
+    reconciled entry of what the wallet's fills under the receipt's coid
+    executed (never a requested quantity), naming that coid as
+    ``entry_coid`` so the stop's fill is debited by the tick that sees it.
+    ``resolved_coid`` keeps ``_account_intent`` from journaling the same
+    order again. A receipt is left alone when the journal names its coid, or
+    when its bar has a tick record: that record already counted the fill.
+    Nothing is sent.
+    """
+    receipts = getattr(snap, "installments", None)
+    receipt = receipts.get(armed.arm_id) if isinstance(receipts, dict) and armed.arm_id else None
+    if not isinstance(receipt, dict):
+        return
+    coid = receipt.get("coid")
+    bar_ms = receipt.get("bar_ms")
+    if not isinstance(coid, str) or not coid or type(bar_ms) is not int:
+        return
+    if coid in stop_fill_history(home, identity)[0]:
+        return
+    if _already_journaled(home, armed.pack_id, bar_ms, venue=venue, pair=armed.pair):
+        return
+    qty = sum(
+        (
+            Decimal(str(fill.qty))
+            for fill in getattr(snap, "recent_fills", None) or []
+            if fill.coid == coid and fill.side == "buy" and fill.pair == armed.pair
+        ),
+        Decimal(0),
+    )
+    _record_tick(
+        journal,
+        now=int(now),
+        venue=venue,
+        pack=armed.pack_id,
+        bar_ts=bar_ms,
+        detail={
+            "pair": armed.pair,
+            "mode": armed.mode,
+            "reason": RECONCILED_REASON,
+            "resolved_coid": coid,
+            "entry_qty": str(qty),
+            "exit_qty": "0",
+            "stop_qty": "0",
+            "entry_coid": coid,
+            "installment": receipt,
+        },
+    )
 
 
 def _record_tick(

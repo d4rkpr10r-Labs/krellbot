@@ -32,7 +32,7 @@ class Installment:
         if self.ready:
             self.reason = refusal or "not_filled"
         outcome = {"filled": "filled", "not_due": "waiting"}.get(self.reason, "skipped")
-        return {
+        receipt = {
             "version": 1,
             "arm_id": self.arm_id,
             "anchor_ms": self.anchor,
@@ -46,6 +46,11 @@ class Installment:
             "allocated": format(self.allocated, "f"),
             "debit": format(self.debit, "f"),
         }
+        if self.reason == "filled":
+            # The order the wallet filled. The tick journals it from the receipt
+            # when the record that should name it was never written.
+            receipt["coid"] = self.coid
+        return receipt
 
 
 def previous_installment(wallet: dict, records: list[dict], arm_id: str) -> dict:
