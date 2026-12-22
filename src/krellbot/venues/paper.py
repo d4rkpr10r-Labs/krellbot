@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 from typing import Any, Protocol
@@ -112,6 +113,17 @@ SLIPPAGE_BPS = 5
 
 class InsufficientQuoteCash(ValueError):
     """Typed refusal: quote cash cannot fund execution price plus fees."""
+
+
+@dataclass(frozen=True)
+class UntimedFill(Fill):
+    """A fill whose ``ts_ms`` in the state file is missing or not a JSON integer above 0.
+
+    The paper venue stamps every fill it records with the clock, in whole
+    milliseconds, so such a fill was made at no known time. Its ``ts_ms``
+    reads 0, whatever JSON value the file holds there (null, text, a
+    fraction, true, Infinity, NaN), and the file keeps that value.
+    """
 
 
 def _fee_bps_for(venue: str) -> int:
@@ -805,15 +817,17 @@ def _to_truth(state: dict) -> Truth:
         )
     fills: list[Fill] = []
     for f in state.get("recent_fills", []):
+        made = f.get("ts_ms", 0)
+        timed = type(made) is int and made > 0
         fills.append(
-            Fill(
+            (Fill if timed else UntimedFill)(
                 id=str(f.get("id", "")),
                 coid=str(f.get("coid", "")),
                 pair=str(f.get("pair", "")),
                 side=str(f.get("side", "")),
                 qty=Decimal(str(f.get("qty", "0"))),
                 price=Decimal(str(f.get("price", "0"))),
-                ts_ms=int(f.get("ts_ms", 0)),
+                ts_ms=made if timed else 0,
                 order_coid=(str(f["order_coid"]) if f.get("order_coid") else None),
             )
         )

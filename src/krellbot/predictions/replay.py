@@ -24,7 +24,7 @@ from krellbot.domain.event_contract import (
 )
 from krellbot.domain.event_prices import MAX_PLACES, EventContractBook, parse_fixed_point
 from krellbot.predictions.edge import prepare_arm
-from krellbot.predictions.fees import FEE_MODEL_VERSION, FeeSchedule, FeeUnavailable
+from krellbot.predictions.fees import NO_WAIVER_MODEL, WAIVER_MODEL, FeeSchedule, FeeUnavailable
 from krellbot.predictions.polymarket_fees import PaperFeeRate
 from krellbot.predictions.public_http import FixtureTransport, PredictionReadError, PublicPredictionTransport
 
@@ -50,11 +50,11 @@ def capture(home, provider, market_id, transport=None):
         market = client.get_paper_market(market_id)
         if market.id != EventContractId(provider, PRODUCTION, market_id):
             raise ValueError
-        fees, book = None, None
+        fees, book, schedule = None, None, None
         if market.lifecycle == "open":
             schedule = client.get_paper_fees(market_id)
             if isinstance(schedule, FeeSchedule):
-                fees = {"fee_type": schedule.fee_type, "multiplier": format(schedule.multiplier, "f")}
+                fees = {"model_version": schedule.model_version, **schedule.terms()}
             elif isinstance(schedule, PaperFeeRate):
                 fees = {"rate": format(schedule.rate, "f")}
             elif not isinstance(schedule, FeeUnavailable):
@@ -65,6 +65,8 @@ def capture(home, provider, market_id, transport=None):
             book = {s: rows[s][:LEVELS] for s in SIDES}
             book["observed_at_ms"] = rows["observed_at_ms"]
         now = transport.oldest_receipt_ms if offline else time.time_ns() // 1_000_000
+        if isinstance(schedule, FeeSchedule) and not schedule.current(now):
+            fees = None
         frame = {"captured_at_ms": now, "market": _clean(market.to_dict()), "fees": fees, "book": book}
         return {
             "format": FORMAT,
@@ -114,6 +116,46 @@ def _book(raw, provider):
     return raw
 
 
+def _legacy_fee(terms):
+    if set(terms) != {"fee_type", "multiplier"}:
+        raise ValueError("Invalid unversioned Kalshi fee fields.")
+    return FeeSchedule(terms["fee_type"], _number("fee multiplier", terms["multiplier"]), model_version=NO_WAIVER_MODEL)
+
+
+def _december_fee(terms):
+    required = {"fee_type", "multiplier", "model_version"}
+    if not required <= set(terms) <= required | {"waiver_until_ms", "valid_until_ms"}:
+        raise ValueError("Invalid Kalshi fee fields.")
+    return FeeSchedule(
+        terms["fee_type"],
+        _number("fee multiplier", terms["multiplier"]),
+        terms.get("waiver_until_ms"),
+        terms.get("valid_until_ms"),
+        model_version=WAIVER_MODEL,
+    )
+
+
+# Dispatch on captured identity. A new default writer cannot select a different reader.
+_FEE_READERS = {WAIVER_MODEL: _december_fee}
+
+
+def _fee_identity(provider, frames):
+    if provider != "kalshi":
+        return {"fee_model": "polymarket-usdc-taker-v1"}
+    versions = {frame.fees.model_version for frame in frames if isinstance(frame.fees, FeeSchedule)}
+    if len(versions) > 1:
+        raise ValueError("Mixed Kalshi fee models.")
+    if not versions:
+        return {"fee_model": "unknown", "recorded_fee_model": None, "fee_input": "missing"}
+    model = versions.pop()
+    legacy = model == NO_WAIVER_MODEL
+    return {
+        "fee_model": model,
+        "recorded_fee_model": None if legacy else model,
+        "fee_input": "legacy_no_waiver" if legacy else "recorded",
+    }
+
+
 def _frame(raw, identity):
     if not isinstance(raw, dict) or set(raw) != {"captured_at_ms", "market", "book", "fees"}:
         raise ValueError("Invalid observation fields.")
@@ -127,8 +169,17 @@ def _frame(raw, identity):
     fees = None
     terms = raw["fees"]
     if terms is not None:
-        if identity.provider == "kalshi" and set(terms) == {"fee_type", "multiplier"}:
-            fees = FeeSchedule(terms["fee_type"], _number("fee multiplier", terms["multiplier"]))
+        if identity.provider == "kalshi":
+            if not isinstance(terms, dict):
+                raise ValueError("Invalid Kalshi fee fields.")
+            if "model_version" in terms and not isinstance(terms["model_version"], str):
+                raise ValueError("Invalid Kalshi fee model.")
+            reader = _legacy_fee if "model_version" not in terms else _FEE_READERS.get(terms["model_version"])
+            if reader is None:
+                raise ValueError("Unknown Kalshi fee model.")
+            fees = reader(terms)
+            if not fees.current(at):
+                raise ValueError("Expired Kalshi fee schedule.")
         elif identity.provider == "polymarket" and set(terms) == {"rate"}:
             fees = PaperFeeRate(_number("fee rate", terms["rate"]))
         else:
@@ -206,6 +257,7 @@ def replay(recording: dict, strategy: dict) -> dict:
         raise ValueError(f"Supply 2 to {MAX_FRAMES} observations.")
     frames = [_frame(r, identity) for r in rows]
     stamps = [f.at_ms for f in frames]
+    fee_identity = _fee_identity(provider, frames)
     if any(b <= a for a, b in itertools.pairwise(stamps)):
         raise ValueError("Order observations by strictly increasing capture time.")
     config, revision = _strategy(strategy, identity)
@@ -235,7 +287,7 @@ def replay(recording: dict, strategy: dict) -> dict:
         "sha256": _digest(recording),
         "strategy_sha256": revision,
         "pack_sha256": armed["pack_revision"],
-        "fee_model": FEE_MODEL_VERSION if provider == "kalshi" else "polymarket-usdc-taker-v1",
+        **fee_identity,
         "fill_model": "prediction-paper-ioc-v1",
         "observation_count": len(frames),
         "first_ms": stamps[0],
