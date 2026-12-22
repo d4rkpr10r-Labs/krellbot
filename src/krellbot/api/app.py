@@ -1712,9 +1712,11 @@ def create_app(
     app.state.krellbot = state
 
     from krellbot.api import predictions as _predictions
+    from krellbot.api import spot_variants as _spot_variants
     from krellbot.api import static as _static
 
     _predictions.register(app)
+    _spot_variants.register(app)
 
     _static.register(
         app,

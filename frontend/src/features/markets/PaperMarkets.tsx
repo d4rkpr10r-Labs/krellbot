@@ -5,13 +5,15 @@ import { EventSummary } from "../paper/RunSummary";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 import { PROVIDERS, type Provider } from "./client";
 import { useSnapshot } from "./useSnapshot";
-import { ImportPredictionPack, ExportPredictionPack } from "./PredictionPack";
+import { PredictionReplay } from "./PredictionReplay";
+import { ImportPredictionPack, ExportPredictionPack, type PredictionPack } from "./PredictionPack";
 
 type Fill = { price: string; quantity: string; fee: string };
 type Order = { coid: string; status: string; requested: string; filled: string; unfilled: string; fee: string; fee_model: string; fee_schedule?: { waiver_until_ms?: string }; intent: string; cash_change: string; fills: Fill[] };
 type Position = { leg: string; quantity: string; cost_basis: string; realized_pnl: string; status: string; payout: string; settled_quantity: string; reason?: string; evidence?: { result?: string; observed_ms: number } };
 type Account = { cash: string; available: string; reserved: string; fees: string; realized_pnl: string; positions: Position[]; orders: Order[] };
 type Run = {
+  pack?: PredictionPack; pack_revision?: string;
   run_id: string; provider: Provider; market_id: string; state: "armed" | "paused" | "stopped";
   capital: string; probability_yes: string; minimum_edge: string; source: string; as_of_ms: number; expires_at_ms: number; last_check_ms: number;
   last_decision: { status: string; reason?: string } | null; account: Account;
@@ -194,6 +196,7 @@ function tickKey(id: string): string {
 function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
   const [action, setAction] = useState<Command | null>(null);
   const [error, setError] = useState("");
+  const [showReplay, setShowReplay] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const pending = useRef(false);
   const armInFlight = useSyncExternalStore(subscribeArming, () => arming.has(run.run_id));
@@ -233,6 +236,13 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
       <p>Source · {run.source}</p>
       <p>Observed {plainTime(run.as_of_ms).text} · Expires {plainTime(run.expires_at_ms).text}</p>
       <ExportPredictionPack runId={run.run_id} />
+    </details>
+    <details onToggle={event => event.currentTarget.open && setShowReplay(true)}>
+      <summary>Replay this pack</summary>
+      {showReplay && (run.pack && run.pack.id === run.run_id && run.pack_revision ?
+        <PredictionReplay provider={run.provider} market_id={run.market_id}
+          saved={{ pack: run.pack, pack_revision: run.pack_revision }} />
+        : <p>Saved pack or revision unavailable. Refresh the runs to check again.</p>)}
     </details>
     {run.account.positions.length > 0 && <details><summary>Positions ({run.account.positions.length})</summary>
       <ul>{run.account.positions.map((position, index) => <li key={index}>
