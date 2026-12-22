@@ -417,7 +417,7 @@ describe("arming a different revision of the strategy running on the market", ()
     const effect = screen.getByTestId("paper-arm-diff-effect");
     expect(textOf(effect)).toBe(
       `Confirming stops the paper run on ${WHERE}, then starts this revision there with a 1000 paper balance. ` +
-        "If that start is refused, the open paper position and its resting stop stay in place, unmanaged, until you start a run there again.",
+        "If that start is refused, the original strategy keeps managing exits on paper ticks until its position is sold.",
     );
     const stopNote = screen.getByTestId("paper-arm-diff-stop-disclosure");
     expect(stopNote.textContent).toBe(STOP_RUN_DISCLOSURE);
@@ -718,8 +718,8 @@ describe("what a confirm does when something goes wrong", () => {
 
     expect(textOf(await screen.findByTestId("paper-arm-replace-not-started-text"))).toBe(
       `Stopped the paper run on ${WHERE}, but the revision you picked didn't start: cap cannot meet the pair minimum. ` +
-        "Left in place when you stopped this run: 12.5 SUI, stop at 1.20. Nothing manages it now. " +
-        `To manage it again, start a revision on ${WHERE}; Close position on that run sells it.`,
+        "Left in place when you stopped this run: 12.5 SUI, stop at 1.20. The strategy keeps managing exits on paper ticks until this position is sold. " +
+        `Starting a new revision on ${WHERE} transfers exit management to that revision.`,
     );
     expect(e.client.getLeftInPlace).toHaveBeenCalledWith({ venue: VENUE, pair: PAIR });
     expect(e.client.disarm).toHaveBeenCalledTimes(1);
@@ -738,13 +738,13 @@ describe("what a confirm does when something goes wrong", () => {
 
     const notice = textOf(await screen.findByTestId("paper-arm-replace-not-started-text"));
     expect(notice).toContain(`Stopped the paper run on ${WHERE}, but the revision you picked didn't start`);
-    expect(notice).toContain("Left in place when you stopped this run: 12.5 SUI, stop at 1.20. Nothing manages it now.");
-    expect(notice).toContain(`To manage it again, start a revision on ${WHERE}`);
+    expect(notice).toContain("Left in place when you stopped this run: 12.5 SUI, stop at 1.20. The strategy keeps managing exits on paper ticks until this position is sold.");
+    expect(notice).toContain(`Starting a new revision on ${WHERE} transfers exit management to that revision.`);
     // The panel still shows ETH, which runs on.
     expect(textOf(screen.getByTestId("paper-status-pack"))).toBe("eth-breakout on coinbase ETH-USD");
   });
 
-  it("says a position may be left unmanaged when the start's outcome is unknown", async () => {
+  it("explains who manages exits when the start's outcome is unknown", async () => {
     const e = engine(RUNNING);
     e.client.arm.mockRejectedValueOnce(new PaperCommandRefusalError("http_error", "paper.arm failed: 502"));
     renderPanel(e);
@@ -756,8 +756,8 @@ describe("what a confirm does when something goes wrong", () => {
     expect(textOf(within(notice).getByTestId("paper-arm-replace-not-started-text"))).toBe(
       `Stopped the paper run on ${WHERE}, but whether the revision you picked started is unknown. ` +
         "Refresh status to see the server state before retrying. " +
-        `If it didn't start, any open paper position on ${WHERE} and its resting stop stay in place, and nothing manages them now. ` +
-        `To manage it again, start a revision on ${WHERE}; Close position on that run sells it.`,
+        `If it didn't start, the original strategy keeps managing exits on paper ticks for any position on ${WHERE}. ` +
+        `Starting a new revision on ${WHERE} transfers exit management to that revision.`,
     );
     expect(closedDetail(notice)).toContain("paper.arm failed: 502");
   });
