@@ -100,6 +100,7 @@ from krellbot.backtest.receipt import build_receipt
 from krellbot.backtest.trades import legs_by_bar_ts, record_legs, round_trips, trade_list_to_json
 from krellbot.data import TF_MS, GapError, check_gaps
 from krellbot.data.cache import dataset_version_path, parse_csv_with_counts, sha256_bytes
+from krellbot.domain.spot_fill_models import declaration as fill_model
 from krellbot.domain.trace import shared_decision_trace
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle
@@ -267,6 +268,8 @@ class ResearchResult:
     # what the job layer records (`research.holdout_locks.HoldoutCheck`);
     # ``None`` otherwise. Never part of `legacy_receipt` or `detail`.
     holdout_check: HoldoutCheck | None = None
+    # Attached to the result without changing the canonical receipt or trace.
+    fill_model: dict | None = None
 
 
 class ResearchService:
@@ -731,6 +734,7 @@ class ResearchService:
         return ResearchResult(
             ok=True,
             legacy_receipt=receipt,
+            fill_model=fill_model("next_open", timeframe),
             detail=detail,
             refusal=None,
             fills=fills,

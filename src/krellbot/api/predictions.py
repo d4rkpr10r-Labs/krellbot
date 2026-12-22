@@ -96,13 +96,40 @@ async def _payload(request: Request, limit: int):
 def register(app: FastAPI) -> None:
     from krellbot.api.app import _gate_get, _gate_state_change
 
+    @app.post("/api/v1/research/rule-review")
+    async def rule_review(request: Request):
+        from krellbot.application.rule_mapping import RuleReview
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 128 * 1024)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            review = RuleReview(state.home)
+            if set(body) == {"contracts"}:
+                data = await run_in_threadpool(review.inspect, **body)
+            elif set(body) == {"contracts", "sha256", "decision"}:
+                data = await run_in_threadpool(review.decide, **body)
+            else:
+                raise ValueError
+            return JSONResponse(data, headers=_NO_STORE)
+        except (ValueError, OSError, RecursionError):
+            return _error(
+                PredictionReadError(400, "invalid_pair", "Check both contracts and review their exact terms.")
+            )
+
     def read(request: Request, market_id: str | None = None, *, book: bool = False):
         state = request.app.state.krellbot
         denied = _gate_get(request, state)
         if denied is not None:
             return denied
         query = request.query_params
-        allowed = {"provider", "limit", "cursor"} if market_id is None else {"provider"}
+        allowed = (
+            {"provider", "limit", "cursor", "q", "group", "closes", "prior"} if market_id is None else {"provider"}
+        )
         if any(k not in allowed or len(query.getlist(k)) != 1 for k in query):
             return _error(PredictionReadError(400, "invalid_market_request", "Unknown or repeated query parameter."))
         try:
@@ -113,6 +140,10 @@ def register(app: FastAPI) -> None:
                 book=book,
                 limit=query.get("limit", "20"),
                 cursor=query.get("cursor"),
+                q=query.get("q", ""),
+                group=query.get("group", ""),
+                closes=query.get("closes", ""),
+                prior=query.get("prior", ""),
                 transport=state.prediction_transport,
             )
         except PredictionReadError as exc:
@@ -249,6 +280,37 @@ def register(app: FastAPI) -> None:
         except ValueError as exc:
             return _error(PredictionReadError(400, "prediction_paper_refused", str(exc)))
         return JSONResponse(reply, headers=_NO_STORE)
+
+    @app.get("/api/v1/prediction-watchlist")
+    def watchlist(request: Request):
+        from krellbot.application.watchlist import saved_markets
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        try:
+            return JSONResponse(saved_markets(state.home), headers=_NO_STORE)
+        except PredictionReadError as exc:
+            return _error(exc)
+
+    @app.post("/api/v1/prediction-watchlist")
+    async def update_watchlist(request: Request):
+        from krellbot.application.watchlist import change_watchlist
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 8192)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            return JSONResponse(await run_in_threadpool(change_watchlist, state.home, body), headers=_NO_STORE)
+        except PredictionReadError as exc:
+            return _error(exc)
+        except OSError:
+            return _error(PredictionReadError(503, "watchlist_write_error", "Cannot save watchlist."))
 
     @app.get("/api/v1/prediction-forecasts")
     def forecast_registry(request: Request):
