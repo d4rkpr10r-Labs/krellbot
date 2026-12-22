@@ -23,6 +23,7 @@ from krellbot.domain.event_contract import (
     EventContractMarket,
 )
 from krellbot.domain.event_prices import MAX_PLACES, EventContractBook, parse_fixed_point
+from krellbot.predictions.edge import prepare_arm
 from krellbot.predictions.fees import NO_WAIVER_MODEL, WAIVER_MODEL, FeeSchedule, FeeUnavailable
 from krellbot.predictions.polymarket_fees import PaperFeeRate
 from krellbot.predictions.public_http import FixtureTransport, PredictionReadError, PublicPredictionTransport
@@ -212,6 +213,26 @@ class _RecordedObservation:
         return self.fees or FeeUnavailable("no_recorded_fee_schedule")
 
 
+def _strategy(strategy, identity):
+    """An exact replay preserves the saved bytes. Manual requests keep their old digest."""
+    if not isinstance(strategy, dict):
+        raise TypeError("Invalid recording or replay strategy.")
+    market = {"provider": identity.provider, "market_id": identity.market_ticker}
+    if set(strategy) == {"pack", "pack_revision"}:
+        payload = {"pack": strategy["pack"]}
+        _, pack = prepare_arm(payload)
+        revision = _digest(pack)
+        if revision != strategy["pack_revision"]:
+            raise ValueError("The strategy pack does not match its saved revision.")
+        if pack["market"] != market:
+            raise ValueError("The recording does not match the strategy pack market.")
+        return payload, revision
+    if set(strategy) & {"provider", "market_id", "run_id", "pack", "pack_revision"}:
+        raise ValueError("Invalid recording or replay strategy.")
+    config = {**strategy, **market, "run_id": "offline-replay"}
+    return config, _digest(config)
+
+
 def replay(recording: dict, strategy: dict) -> dict:
     if not isinstance(recording, dict) or set(recording) != {
         "format",
@@ -239,27 +260,25 @@ def replay(recording: dict, strategy: dict) -> dict:
     fee_identity = _fee_identity(provider, frames)
     if any(b <= a for a, b in itertools.pairwise(stamps)):
         raise ValueError("Order observations by strictly increasing capture time.")
-    if not isinstance(strategy, dict) or set(strategy) & {"provider", "market_id", "run_id"}:
-        raise ValueError("The recording supplies the provider and market.")
-    config = {**strategy, "provider": provider, "market_id": identity.market_ticker, "run_id": "offline-replay"}
+    config, revision = _strategy(strategy, identity)
     with tempfile.TemporaryDirectory(prefix="krellbot-prediction-replay-") as folder:
         # The live run engine retains an unfilled decision until a later book.
         # A replay tick can see only its own frame, including on repeated reads.
         current = frames[0]
         providers = {provider: current}
         service = PredictionRuns(Path(folder), providers, clock_ms=lambda: current.at_ms, wait=lambda _: None)
-        service.command("arm", config)
+        armed = service.command("arm", config)
         events = []
         for index, current in enumerate(frames):
             providers[provider] = current
-            result = service.command("tick", {"run_id": "offline-replay", "request_id": f"observation-{index}"})
+            result = service.command("tick", {"run_id": armed["run_id"], "request_id": f"observation-{index}"})
             decision = result["last_decision"]
             event = {"at_ms": current.at_ms, "status": decision["status"], "reason": decision["reason"]}
+            event["pack_revision"] = decision["pack_revision"]
             if decision.get("order"):
                 order = decision["order"]
                 event["order"] = {key: order[key] for key in ("intent", "requested", "filled", "fee", "cash_change")}
             events.append(event)
-    revision = _digest(config)
     return {
         "label": "Replay of recorded data",
         "source": recording["source"],
@@ -267,6 +286,7 @@ def replay(recording: dict, strategy: dict) -> dict:
         "market_id": identity.market_ticker,
         "sha256": _digest(recording),
         "strategy_sha256": revision,
+        "pack_sha256": armed["pack_revision"],
         **fee_identity,
         "fill_model": "prediction-paper-ioc-v1",
         "observation_count": len(frames),
