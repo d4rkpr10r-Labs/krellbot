@@ -3,6 +3,14 @@
 Run a DSL pack against a candle series and emit a receipt. No orders are
 sent. No network is touched.
 
+## Price and signals
+
+In Research, triangles mark entry and exit signals at the bar close. A
+signal can occur without a fill. If a receipt includes dated trade rows,
+diamonds mark their bars at the closing price. A hollow diamond surrounds
+a signal on the same bar. Both count in the chart summary. Check the fill details for
+simulated execution prices.
+
 ## CLI
 
 ```
@@ -38,6 +46,23 @@ return_to_dd, per_year, trade_count, exposure_pct, buy_and_hold`. The
   stop, the position is stopped on the same bar it was bought.
 * A flat-price, zero-cost round trip changes equity by exactly 0.
 * `cash` stays `>= 0` on every bar; `equity == cash + qty * close`.
+
+### Workstation model receipts
+
+New research results show **Next open v1**, the timeframe, pricing rule
+and **Executable size unknown**. Candle volume does not establish offered
+quantity. Batch, sweep, walk-forward and shared portfolio views group the
+distinct declarations from scored runs. A missing declaration appears as
+unknown. The depth-constrained model requires a recorded order book. A
+bar-only run never uses it.
+
+For an authenticated read, send `X-Krellbot-Fill-Models: 1` to
+`GET /api/v1/jobs/{job_id}/` followed by `result`, `batch`, `sweep`,
+`walk-forward` or `portfolio`. The response adds `fill_models` in scoring
+order, each with `run_id`, `receipt_canonical_sha256` and `model`.
+The shared portfolio uses its run ID alone and a null receipt digest.
+Missing or inconsistent local model evidence returns `fill_models: null`.
+Legacy receipt downloads retain their exact contents.
 
 ## Cache
 
