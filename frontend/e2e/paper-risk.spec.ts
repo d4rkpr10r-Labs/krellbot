@@ -33,5 +33,13 @@ for (const width of [390, 1440]) {
     await expect(panel.getByLabel("USD cap 1", {exact:true})).toHaveValue("11.50");
     await expect(panel.getByLabel("pUSD cap 1", {exact:true})).toHaveValue("6.20");
     expect(await panel.evaluate(el => el.scrollWidth <= el.clientWidth + 1)).toBeTruthy();
+    const controls = panel.locator(".kbot-risk :is(button, input, textarea)");
+    expect(await controls.count()).toBeGreaterThanOrEqual(14);
+    const small = await controls.evaluateAll(found =>
+      found.filter(control => {
+        const box = control.getBoundingClientRect();
+        return Math.min(box.width, box.height) < 44;
+      }).length);
+    expect(small).toBe(0);
   });
 }

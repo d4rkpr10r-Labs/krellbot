@@ -61,10 +61,15 @@ def policy(conn):
     return row[0], limits
 
 
-def change(conn, body):
+def validate_change(body):
+    """Refuse a malformed request before any store read."""
     if set(body) != {"limits", "revision"} or type(body["revision"]) is not int:
         raise ValueError("invalid_policy")
     _validate(body["limits"])
+
+
+def change(conn, body):
+    validate_change(body)
     if body["revision"] != policy(conn)[0]:
         raise ValueError("family_policy_changed")
     conn.execute("INSERT INTO ledger(kind,payload) VALUES (?,?)", (_KIND, json.dumps(body["limits"], sort_keys=True)))
@@ -74,6 +79,7 @@ def change(conn, body):
 class Exposure:
     loss: Decimal = Decimal(0)
     markets: set[str] = field(default_factory=set)
+    unresolved: bool = False
 
 
 def _valid_key(provider, key):
@@ -88,10 +94,12 @@ def _exposure(states):
             if owner == EXTERNAL_OWNER:
                 continue
             key = state.families.get(market)
-            if not _valid_key(provider, key) or p["status"] == "unresolved":
+            if not _valid_key(provider, key):
                 unknown.add(UNITS[provider])
                 continue
             item = families.setdefault(key, Exposure())
+            # A known event confines an unresolved settlement to the limits on its own family.
+            item.unresolved |= p["status"] == "unresolved"
             item.loss += Decimal(p["cost_basis"]) + Decimal(p["fees"]) + max(0, -Decimal(p["realized_pnl"]))
             if Decimal(p["quantity"]):
                 item.markets.add(market)
@@ -109,7 +117,9 @@ def _exposure(states):
 
 
 def _usage(group, families, unknown):
-    if unknown.intersection(group["max_loss"]):
+    if unknown.intersection(group["max_loss"]) or any(
+        families[key].unresolved for key in group["events"] if key in families
+    ):
         return {"loss": None, "markets": None, "breach": "family_risk_unknown"}
     totals = dict.fromkeys(group["max_loss"], Decimal(0))
     markets = set()
@@ -140,8 +150,8 @@ def report(conn, states):
             {
                 "event": key,
                 "unit": unit,
-                "loss": None if unit in unknown else format(item.loss, "f"),
-                "markets": None if unit in unknown else len(item.markets),
+                "loss": None if unit in unknown or item.unresolved else format(item.loss, "f"),
+                "markets": None if unit in unknown or item.unresolved else len(item.markets),
             }
         )
     return {

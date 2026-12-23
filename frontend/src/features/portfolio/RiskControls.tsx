@@ -8,27 +8,60 @@ type Family = { revision: number; limits: Group[]; usage: Counts[]; unknown_unit
   families: { event: string; unit: string; loss: string | null; markets: number | null }[] };
 type Global = { revision: number; max_age_seconds: number; limits: Limits; frozen: boolean;
   usage: Record<string, { state: string; loss: string | null }> };
-type Guards = { runs: { pack: string; pair: string; venue: string; bar_ms: number | null; status: string;
-  locks: {rule: string; resume_ms: number}[] }[] };
+type Lock = { rule: string; resume_ms: number; reason?: string };
+type Guard = { pack: string; pair: string; venue: string; bar_ms: number | null; status: string;
+  reason: string | null; locks: Lock[] };
+type Guards = { runs: Guard[] };
 type GroupEdit = { ids: string; markets: string; limits: Limits };
-const decimal = /^\d+(\.\d{1,12})?$/;
+type Route = "protections" | "global-loss" | "family-risk";
+// The server's fixed-point text: no exponent, no leading zeros, at most 12 decimal places.
+const decimal = /^(0|[1-9]\d{0,17})(\.\d{1,12})?$/;
 const units = (ids: string[]) => [...new Set(ids.map(id => id.startsWith("polymarket:") ? "pUSD" : "USD"))];
 const keys = (input: string) => input.trim().split(/[\s,]+/).filter(Boolean);
+const UNVERIFIED = "closed_trade_unverified";
 const guardNames: Record<string, string> = {
-  clear: "Clear at last check", locked: "New buys held", not_configured: "No pack protections",
+  clear: "Clear at last check", locked: "New buys held", not_configured: "No pack protections", unknown: "Unknown",
+};
+const ruleNames: Record<string, string> = {
   cooldown: "Cooldown", drawdown_lock: "Drawdown", low_profit_lock: "Low profit", stoploss_guard: "Stop-loss guard",
+};
+const heldReasons: Record<string, string> = {
+  protection_unavailable: "Rules could not be checked", protection_state_unreadable: "Records could not be read",
+};
+const lossStates: Record<string, string> = {
+  clear: "Within limit", breach: "Limit reached", stale: "Prices out of date", unknown: "Unknown",
 };
 const familyNames: Record<string,string> = {
   family_max_loss: "Loss cap exceeded", family_max_markets: "Market cap exceeded", family_risk_unknown: "Exposure unknown",
 };
+const label = (names: Record<string, string>, key: unknown, otherwise = "Unknown") =>
+  typeof key === "string" && Object.hasOwn(names, key) ? names[key] : otherwise;
 
-function validReport(route:string, data:Record<string,unknown>) {
+function guardStatus(run: Guard) {
+  // A recorded check that could not evaluate the rules held new buys.
+  if (run.status === "unknown" && run.bar_ms !== null) {
+    return "Unknown · New buys held · " + label(heldReasons, run.reason, heldReasons.protection_unavailable);
+  }
+  return label(guardNames, run.status);
+}
+
+function failure(route: Route, status: number) {
+  if (status === 409) return "Settings changed elsewhere. Reload before saving.";
+  if (status === 400) return route === "global-loss" ? "Check the age, each currency and amount." : "Check the event IDs, caps and currencies.";
+  return route === "protections" ? "Protection checks unavailable. Reload to try again."
+    : "Status unavailable. Reload to check the saved limits.";
+}
+
+function validReport(route: Route, data: Record<string, unknown>) {
   if (data?.schema_version !== 1) return false;
   const map = (x:unknown):x is Record<string,unknown> => x !== null && typeof x === "object" && !Array.isArray(x);
   const amounts = (x:unknown) => map(x) && Object.values(x).every(a => typeof a === "string");
   if (route === "protections") return Array.isArray(data.runs) && data.runs.every(row => typeof row?.pack === "string"
-    && typeof row.venue === "string" && typeof row.pair === "string" && Array.isArray(row.locks)
-    && row.locks.every((l:unknown) => map(l) && typeof l.rule === "string" && Number.isSafeInteger(l.resume_ms)));
+    && typeof row.venue === "string" && typeof row.pair === "string" && typeof row.status === "string"
+    && Object.hasOwn(guardNames, row.status)
+    && (row.bar_ms === null || Number.isSafeInteger(row.bar_ms)) && (row.reason === null || typeof row.reason === "string")
+    && Array.isArray(row.locks) && row.locks.every((l:unknown) => map(l) && typeof l.rule === "string" && Object.hasOwn(ruleNames, l.rule)
+      && Number.isSafeInteger(l.resume_ms) && (l.reason === undefined || l.reason === UNVERIFIED)));
   if (!Number.isSafeInteger(data.revision)) return false;
   if (route === "global-loss") return amounts(data.limits) && map(data.usage) && typeof data.frozen === "boolean"
     && Number.isSafeInteger(data.max_age_seconds) && Object.values(data.usage).every(r=>map(r) &&
@@ -40,15 +73,18 @@ function validReport(route:string, data:Record<string,unknown>) {
     data.usage.every(row => row?.loss === null || amounts(row?.loss));
 }
 
-function useReport<T>(route: string, refresh: number, saved: string, changed?: () => void) {
+function useReport<T>(route: Route, refresh: number, saved: string, changed?: () => void) {
+  // The last report read, kept for the editor so a failed refresh never drops unsaved edits.
   const [value, setValue] = useState<T>();
+  // Whether the last read succeeded. Only a confirmed read shows status.
+  const [current, setCurrent] = useState(false);
   const [note, setNote] = useState("");
   const [busy, setBusy] = useState(false);
-  const current = useRef<AbortController | null>(null);
+  const active = useRef<AbortController | null>(null);
   async function request(update?: object) {
-    current.current?.abort();
+    active.current?.abort();
     const controller = new AbortController();
-    current.current = controller;
+    active.current = controller;
     const timer = setTimeout(() => controller.abort(), 10_000);
     setNote("");
     setBusy(true);
@@ -59,44 +95,43 @@ function useReport<T>(route: string, refresh: number, saved: string, changed?: (
         headers: update ? {"X-Krellbot-CSRF": getCsrf(), "Content-Type": "application/json"} : {},
         body: update ? JSON.stringify(update) : undefined,
       });
-      if (current.current !== controller) return;
+      if (active.current !== controller) return;
       if (!response.ok) {
-        if (!update) setValue(undefined);
-        setNote(response.status === 409 ? "Settings changed elsewhere. Reload before saving."
-          : response.status === 400 ? "Check the units, amounts and event IDs."
-          : "Status unavailable. Reload to check the saved limits.");
+        if (!update) setCurrent(false);
+        setNote(failure(route, response.status));
         return;
       }
       const data = await response.json();
-      if (current.current !== controller) return;
+      if (active.current !== controller) return;
       if (!validReport(route, data)) {
         throw new Error("Invalid report");
       }
       setValue(data);
+      setCurrent(true);
       if (update) {
         setNote(saved);
         changed?.();
       }
     } catch {
-      if (current.current === controller) {
-        if (!update) setValue(undefined);
-        setNote("Could not confirm the current settings. Reload before continuing.");
+      if (active.current === controller) {
+        if (!update) setCurrent(false);
+        setNote(route === "protections" ? failure(route, 0) : "Could not confirm the current settings. Reload before continuing.");
       }
     } finally {
       clearTimeout(timer);
-      if (current.current === controller) setBusy(false);
+      if (active.current === controller) setBusy(false);
     }
   }
   useEffect(() => {
     void request();
-    return () => { current.current?.abort(); current.current = null; };
+    return () => { active.current?.abort(); active.current = null; };
   }, [route, refresh]);
   const notice = <>
     {busy && <p role="status">Checking…</p>}
     {note && <p role={note === saved ? "status" : "alert"}>{note}</p>}
     {note !== saved && note && <button type="button" onClick={() => void request()}>Reload</button>}
   </>;
-  return {value, notice, busy, request, warn:setNote};
+  return {value: current ? value : undefined, draft: value, notice, busy, request, warn:setNote};
 }
 
 function LossForm({ data, warn, save }: {data: Global; warn: (value:string)=>void; save:(body:object)=>void}) {
@@ -106,7 +141,7 @@ function LossForm({ data, warn, save }: {data: Global; warn: (value:string)=>voi
     event.preventDefault();
     if (new Set(limits.map(([unit]) => unit)).size !== limits.length ||
         limits.some(([unit, amount]) => !/^(pUSD|[A-Z][A-Z0-9]{1,11})$/.test(unit) ||
-          !decimal.test(amount) || Number(amount) <= 0)) {
+          !decimal.test(amount) || !/[1-9]/.test(amount))) {
       return warn("Use each currency once with a positive decimal amount.");
     }
     save({revision: data.revision, max_age_seconds: Number(age), limits: Object.fromEntries(limits)});
@@ -177,9 +212,10 @@ export function RiskControls({ refreshKey, onChange }: { refreshKey: number; onC
     <p>Last recorded check for each active paper run. A lock releases on a qualifying bar. Exits stay available.</p>
     {guards.notice}
     {guards.value?.runs.length === 0 && <p>No armed spot runs.</p>}
-    {guards.value?.runs.map((r,i)=><p key={i}>{r.venue} · {r.pair} · {r.pack} · {guardNames[r.status] ?? "Unknown"}
+    {guards.value?.runs.map((r,i)=><p key={i}>{r.venue} · {r.pair} · {r.pack} · {guardStatus(r)}
       {r.bar_ms !== null && <> · {new Date(r.bar_ms).toLocaleString()}</>}
-      {r.locks.map(lock=><span key={lock.rule}><br />{guardNames[lock.rule]} until {new Date(lock.resume_ms).toLocaleString()}</span>)}
+      {r.locks.map((lock,j)=><span key={j}><br />{label(ruleNames, lock.rule)} until {new Date(lock.resume_ms).toLocaleString()}
+        {lock.reason === UNVERIFIED && " · closed trade not verified"}</span>)}
     </p>)}
     <h3>Global paper loss</h3>
     <p>Each currency has its own limit. A loss at the limit or missing valuation for that currency freezes new entries everywhere. Saving runs the check immediately. Release a freeze in Operations.</p>
@@ -188,12 +224,12 @@ export function RiskControls({ refreshKey, onChange }: { refreshKey: number; onC
       <p>{loss.value.frozen ? "New entries frozen" : "No freeze at last check"}</p>
       {!Object.keys(loss.value.limits).length && <p>No saved loss limits.</p>}
       {Object.entries(loss.value.usage).map(([unit,row])=><p key={unit}>
-        {row.loss ?? "Unknown"} of {loss.value!.limits[unit]} {unit} · {row.state}
+        {unit} · loss {row.loss ?? "unknown"} · limit {loss.value!.limits[unit] ?? "unknown"} · {label(lossStates, row.state)}
       </p>)}
-      <fieldset disabled={loss.busy}><legend>Currency limits</legend>
-        <LossForm key={loss.value.revision} data={loss.value} save={loss.request} warn={loss.warn}/>
-      </fieldset>
     </>}
+    {loss.draft && <fieldset disabled={loss.busy}><legend>Currency limits</legend>
+      <LossForm key={loss.draft.revision} data={loss.draft} save={loss.request} warn={loss.warn}/>
+    </fieldset>}
     <h3>Event family risk</h3>
     <p>Group related outcomes across venues. Caps include open cost, fees, losses and reserved buys. Use one event ID per line, such as kalshi:RAIN or polymarket:234. New buys must fit every applicable cap.</p>
     {family.notice}
@@ -206,12 +242,12 @@ export function RiskControls({ refreshKey, onChange }: { refreshKey: number; onC
         return <p key={i}>Family {i+1} · {g.events.join(", ")}<br />
           {used.markets ?? "Unknown"} of {g.max_markets} markets
           {Object.entries(g.max_loss).map(([u,max])=><span key={u}> · {used.loss?.[u] ?? "Unknown"} of {max} {u}</span>)}
-          {used.breach && <> · {familyNames[used.breach] ?? "Unknown"}</>}
+          {used.breach && <> · {label(familyNames, used.breach)}</>}
         </p>;
       })}
-      <fieldset disabled={family.busy}><legend>Family limits</legend>
-        <FamilyForm key={family.value.revision} data={family.value} save={family.request} warn={family.warn}/>
-      </fieldset>
     </>}
+    {family.draft && <fieldset disabled={family.busy}><legend>Family limits</legend>
+      <FamilyForm key={family.draft.revision} data={family.draft} save={family.request} warn={family.warn}/>
+    </fieldset>}
   </div>;
 }

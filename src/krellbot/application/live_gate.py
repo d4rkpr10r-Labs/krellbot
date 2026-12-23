@@ -564,9 +564,22 @@ def _validate_engage_now(now: object) -> int:
 
 def engage_kill(home: Path, *, reason: str, now: int) -> KillState:
     """Write the kill switch file and return the new state."""
+    return _engage(home, reason=reason, now=now, expected=None)
+
+
+def freeze_paper_entries(home: Path, *, generation: int, now: int) -> KillState:
+    """A remote request may freeze only the observed, still-released generation."""
+    if type(generation) is not int or generation < 0:
+        raise EntryFrozen("stale_generation")
+    return _engage(home, reason="Remote entry freeze", now=now, expected=generation)
+
+
+def _engage(home: Path, *, reason: str, now: int, expected: int | None) -> KillState:
     clean_reason = _validate_engage_reason(reason)
     clean_now = _validate_engage_now(now)
     with _freeze_lock(home):
+        if expected is not None and freeze_state(home) != FreezeState(expected, False):
+            raise EntryFrozen("stale_generation")
         return _engage_locked(home, clean_reason, clean_now)
 
 

@@ -3,6 +3,14 @@
 Run a DSL pack against a candle series and emit a receipt. No orders are
 sent. No network is touched.
 
+## Price and signals
+
+In Research, triangles mark entry and exit signals at the bar close. A
+signal can occur without a fill. If a receipt includes dated trade rows,
+diamonds mark their bars at the closing price. A hollow diamond surrounds
+a signal on the same bar. Both count in the chart summary. Check the fill details for
+simulated execution prices.
+
 ## CLI
 
 ```
@@ -66,11 +74,15 @@ Values are simulated. Each P&L change subtracts the first row’s result.
 
 A changed bar has different fills, stop execution, order funding or
 end-of-bar position direction. Price and quantity changes alone affect
-P&L without adding a changed bar. The first change counts from zero.
-Missing candles, including gaps in indicator history, block the sweep.
-The bar-close scenario uses completed bars, including the last bar.
-New protection starts after the fill, so an earlier low cannot stop
-an entry at that same close. Candle prices cannot establish tradable size.
+P&L without adding a changed bar. The first change shows that bar's
+number and time. Missing candles, including gaps in indicator history,
+block the sweep. The bar-close scenario fills each signal at its own
+close, through the last bar of the paper window. New protection starts
+after the fill, so an earlier low cannot stop an entry at that same
+close. When the data has a bar after the window, next open fills the
+window's last signal there. Every row checks stops on that bar, and may
+raise a ratcheted stop there, but no row trades on its signal. Candle
+prices cannot establish tradable size.
 
 ### Workstation model receipts
 

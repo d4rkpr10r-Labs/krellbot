@@ -827,19 +827,20 @@ _KEY_RULE_KEYWORDS = frozenset({"$schema", "$id", "$defs", "additionalProperties
 # Plain-words notes for defs whose meaning the keywords alone do not carry.
 # A tuple def must have one: it is the only place its items' order is said.
 _PACK_DEF_NOTES: dict[str, str] = {
-    "leaf": "[left, op, right] compares fields, numbers or indicators.",
+    "leaf": "[left, op, right] compares price fields, numbers or indicator names.",
 }
 # Defs given one compact, permissive form instead of being inlined: recursive
 # ones, and ones whose inlined form would not fit the listing's byte budget.
+# A compact object still shows every key it takes, as ``_CLOSED_NOTE`` says.
 _PACK_COMPACT_DEFS: dict[str, str] = {
     "all_any": (
         'A group: {"all": [conditions]} or {"any": [conditions]}, exactly one key; groups nest at most two levels.'
     ),
     "protections": (
-        "Use version=1 and one or more rule objects. Values are integers. Each rule requires lock_bars 1..1000. "
-        "Except cooldown, each needs trades 1..100 plus its field. "
-        "stoploss_guard stops 1..trades, drawdown_lock max_drawdown_bps 1..10000, "
-        "low_profit_lock min_profit_bps -10000..10000."
+        "{version: 1} plus one or more of cooldown {lock_bars}, stoploss_guard {lock_bars, trades, stops}, "
+        "drawdown_lock {lock_bars, trades, max_drawdown_bps}, low_profit_lock {lock_bars, trades, min_profit_bps}. "
+        "Integers: lock_bars 1..1000, trades 1..100, stops 1..trades, max_drawdown_bps 1..10000, "
+        "min_profit_bps -10000..10000."
     ),
     "parameter": 'Sweep: {"path": "risk.stop.pct", "type": "number", "values": [2, 3]}',
 }

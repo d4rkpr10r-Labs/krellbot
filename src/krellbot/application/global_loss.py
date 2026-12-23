@@ -127,7 +127,8 @@ def _valuation(home, pool, now_ms, age):
     for position in pool["positions"]:
         price = stamp = None
         mark = "unknown"
-        if complete and position["quantity"] is not None and position["status"] == "open":
+        # A paused, closed or determined market stays pending until it settles. Its last mark ages out.
+        if complete and position["quantity"] is not None and position["status"] in ("open", "pending"):
             mark, price, stamp = read_mark(
                 home, pool["venue"], position["market"], "spot" if spot else position["side"], now_ms=now_ms, age=age
             )
