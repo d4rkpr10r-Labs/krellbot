@@ -17,7 +17,8 @@ class ObservationStore:
         self.path = home / "markets" / "observations-v1.sqlite3"
         self.read_only = read_only
         if self.path.exists() or read_only:
-            with closing(self._connect(read_only=True)) as conn:
+            # Check an existing archive without creating or initializing it.
+            with closing(self._connect(create=False)) as conn:
                 conn.execute(
                     "SELECT sequence, observed_ms, next_due_ms, expires_ms, rules_digest, gap, sample FROM observation_v1 LIMIT 0"
                 )
@@ -32,9 +33,13 @@ class ObservationStore:
                 UNIQUE(provider,market_id,observed_ms)
             ) WITHOUT ROWID""")
 
-    def _connect(self, *, read_only=False):
-        if read_only or self.read_only:
+    def _connect(self, *, create=True):
+        if self.read_only:
             conn = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)
+        elif not create:
+            # Writable but never created: only a writable connection can roll back a
+            # commit that a crash interrupted, so the next capture pass recovers it.
+            conn = sqlite3.connect(self.path.resolve().as_uri() + "?mode=rw", uri=True)
         else:
             conn = sqlite3.connect(self.path)
         conn.row_factory = sqlite3.Row

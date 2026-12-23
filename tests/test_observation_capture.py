@@ -173,3 +173,45 @@ def test_damaged_archive_never_becomes_an_empty_history_on_read_or_write(tmp_pat
         == 503
     )
     assert archive.read_bytes() == b""
+
+
+def test_next_capture_rolls_back_a_crashed_write_and_resumes_the_sequence(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from krellbot.application.capture import capture_coverage
+
+    watch(tmp_path)
+    clock = NOW
+
+    def read(home, provider, key):
+        return sample(key, clock)
+
+    assert CaptureService(tmp_path, reader=read, clock_ms=lambda: clock).run_once({"kalshi": 1})["captured"] == 1
+    crashed = tmp_path / "crashed"
+    watch(crashed)
+    archive = tmp_path / "markets" / "observations-v1.sqlite3"
+    # A copy taken while a commit spills pages is what a crash leaves behind: partly
+    # written pages and a hot journal that only a writable connection can roll back.
+    with closing(sqlite3.connect(archive, isolation_level=None)) as writer:
+        writer.execute("PRAGMA cache_size=1")
+        writer.execute("BEGIN IMMEDIATE")
+        writer.executemany(
+            "INSERT INTO observation_v1 VALUES (?,?,?,?,?,?,?,?,?)",
+            [
+                ("kalshi", "KX-0", n, NOW + n, NOW + n, None, None, None, '{"pad":"%s"}' % ("x" * 4000))
+                for n in range(2, 52)
+            ],
+        )
+        for name in (archive.name, archive.name + "-journal"):
+            (crashed / "markets" / name).write_bytes((archive.parent / name).read_bytes())
+        writer.execute("ROLLBACK")
+    journal = crashed / "markets" / (archive.name + "-journal")
+    assert journal.read_bytes()[:1] not in (b"", b"\0")
+    clock += 15_000
+    assert CaptureService(crashed, reader=read, clock_ms=lambda: clock).run_once({"kalshi": 1})["captured"] == 1
+    assert not journal.exists()
+    rows = ObservationStore(crashed).history("kalshi", "KX-0")
+    assert [(row["sequence"], row["observed_ms"]) for row in rows] == [(1, NOW), (2, clock)]
+    (item,) = capture_coverage(crashed)["items"]
+    assert item["latest"]["sequence"] == 2

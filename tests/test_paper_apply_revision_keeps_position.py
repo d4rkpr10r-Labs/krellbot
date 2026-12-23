@@ -209,7 +209,7 @@ def _armed_and_holding(home: Path) -> tuple[str, _Venue]:
     """A paper run that bought on bar 2 and rests its stop at 6."""
     running = _save(home, _pack(stop_pct=50))
     _arm(home, running)
-    venue = _Venue()
+    venue = _Venue(mode="paper")
     _tick(home, venue, ENTRY)
     assert venue.resting() == [Decimal(6)]
     return running, venue
@@ -1300,7 +1300,7 @@ def test_the_running_revision_is_read_at_its_path_as_the_tick_reads_it(home: Pat
     running = _save(home, _pack(stop_pct=50, exit_rule=["close", ">", "sma"]))
     revision = _save(home, _pack(stop_pct=40, version="1.1.0"), parent=running)
     _arm(home, running)
-    venue = _Venue()
+    venue = _Venue(mode="paper")
     _tick(home, venue, ENTRY)
     # A hand edit left a trailing slash: the tick still reads the running revision's rules there.
     _edit_record(home, pack_path=str(_path(home, running)) + "/")

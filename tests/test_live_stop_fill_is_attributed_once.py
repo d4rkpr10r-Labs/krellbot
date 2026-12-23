@@ -662,6 +662,9 @@ def test_a_venue_lookup_never_settles_an_unlinkable_sell(live):
     if live.venue == "kraken":  # no order lookup is ever made for the hold's coid
         refs = {c.form.get("userref") for c in live.transport.calls if "userref" in c.form and "type" not in c.form}
         assert str(coid_userref(hold.coid)) not in refs
+        assert hold.coid not in {
+            c.form.get("cl_ord_id") for c in live.transport.calls if c.url.endswith(("/OpenOrders", "/ClosedOrders"))
+        }
 
 
 def test_a_hold_whose_marker_was_lost_is_audited_again_once(live):

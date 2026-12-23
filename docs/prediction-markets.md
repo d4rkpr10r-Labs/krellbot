@@ -161,8 +161,8 @@ values cover canonical JSON, using the same encoding as pack revisions.
 | Effective pack | Full v2 pack used by the simulator after edits |
 | Recording | Entire recording, including observation order |
 | Scenario | Both pack digests, recording digest, input mode, model versions and validated changes |
-| Ordered decisions | Replay response's events array in recorded order |
-| Cash ledger | Final isolated account, including positions, orders, fees and funding |
+| Ordered decisions | Replay response's events array in recorded order, including the effective pack revision on every event |
+| Cash ledger | Final isolated account, including positions, fees, funding and orders, each with the pack revision that placed it |
 | Metadata | Provider, contract, declared data source, first and last timestamps, count and gap count |
 
 The replay API returns this manifest under `evidence`. For a variant, include
@@ -176,6 +176,15 @@ It identifies inputs for a separate reproduction. Compare the saved pack,
 effective pack, recording and scenario first. Compare decisions and cash
 only after matching those inputs. A matching final balance alone says
 nothing about the order of decisions.
+
+Every event records the effective pack revision, and so does every order. A
+variant's decision digest therefore never matches a replay of the exact saved
+pack, and its cash digest differs whenever the variant placed an order, even
+when no decision or amount changed. An account without orders records no
+revision. Matching decision digests mean the same effective pack made the
+same decisions. Matching cash digests mean the same final account. To see
+whether a variant changed a decision or an amount, compare the listed events
+and the ending cash, fees and P&L.
 
 ## Check a recording before relying on a replay
 

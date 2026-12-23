@@ -175,6 +175,8 @@ class _Venue:
     on the pair at that price. ``outcomes`` answers ``order_outcome`` by coid.
     """
 
+    mode = "live"
+
     def __init__(
         self,
         *,
@@ -250,6 +252,7 @@ def test_killed_tick_sends_no_entry(home, monkeypatch, mode):
     _kill(home)
     _arm(home, mode=mode)
     venue = _Venue()
+    venue.mode = mode
 
     assert _tick(home, venue, ENTRY) == 0
 
@@ -268,6 +271,7 @@ def test_killed_tick_sends_a_signal_exit(home, monkeypatch, mode):
     _arm(home, mode=mode)
     _seed_owned(home, mode=mode)
     venue = _Venue(base=OWNED, resting_stop=ENTRY_STOP)
+    venue.mode = mode
 
     assert _tick(home, venue, EXIT) == 0
 
@@ -283,6 +287,7 @@ def test_killed_tick_replaces_a_missing_stop(home, monkeypatch, mode):
     _arm(home, mode=mode)
     _seed_owned(home, mode=mode)
     venue = _Venue(base=OWNED)  # owned, and no stop rests for it
+    venue.mode = mode
 
     assert _tick(home, venue, HOLD) == 0
 
@@ -298,6 +303,7 @@ def test_killed_tick_raises_the_stop(home, monkeypatch, mode):
     _arm(home, mode=mode)
     _seed_owned(home, mode=mode)
     venue = _Venue(base=OWNED, resting_stop=ENTRY_STOP)
+    venue.mode = mode
 
     assert _tick(home, venue, REENTRY) == 0
 
@@ -327,6 +333,7 @@ def test_killed_tick_reconciles_an_unresolved_order(home, monkeypatch, mode):
         Outbox(store).dispatch(lost, body, reply_lost, mode=mode, venue=VENUE)
     assert [o.coid for o in read_obligations(home).unresolved] == [lost]
     venue = _Venue(outcomes={lost: OrderOutcome(status="absent", authoritative=True)})
+    venue.mode = mode
 
     assert _tick(home, venue, HOLD) == 0
 
