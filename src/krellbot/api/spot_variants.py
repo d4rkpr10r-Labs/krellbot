@@ -6,7 +6,7 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from krellbot.application.paper_replay_compare import REPLAY_VENUES, project_replay_compare
-from krellbot.application.spot_variants import stop_variant
+from krellbot.application.spot_variants import bar_sensitivity, stop_variant
 from krellbot.backtest.engine import STOP_MODELS
 
 
@@ -15,6 +15,13 @@ def register(app: FastAPI) -> None:
 
     @app.get("/api/v1/paper/stop-variant")
     def variant(request: Request):
+        return simulate(request, stop_variant)
+
+    @app.get("/api/v1/paper/bar-sensitivity")
+    def sensitivity(request: Request):
+        return simulate(request, bar_sensitivity)
+
+    def simulate(request: Request, calculation):
         state = request.app.state.krellbot
         denied = _gate_get(request, state)
         if denied is not None:
@@ -39,7 +46,7 @@ def register(app: FastAPI) -> None:
                 venue=venue,
                 pair=pair,
                 read_runs=state.jobs.run_evidence,
-                variant=partial(stop_variant, stop_model=model),
+                variant=partial(calculation, stop_model=model),
             )
         except Exception:  # noqa: BLE001 — never return file paths or exception text.
             return JSONResponse(

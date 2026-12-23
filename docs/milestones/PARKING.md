@@ -233,6 +233,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - `home_backup.verify_home` reads a recorded size of 0 as -1 (`int(expected_size or -1)`), so any empty file in a home reports `size mismatch` after a restore although it was restored byte for byte (`src/krellbot/storage/home_backup.py`; found in M46.C9).
 - `docs/evidence.md:4`, `docs/signing.md:17`, `README.md:47` and `SECURITY.md:43` say **About this build** is under **Home → Advanced**; `AboutPanel` now renders only in **Settings → About** (`frontend/src/features/settings/SettingsView.tsx`), which `docs/getting-started.md` already names (found in M46.D4).
 - `pyproject.toml`'s `Source` URL names `github.com/d4rk-pri0r/krellbot` too (the `docs/cli.md` line above covers the docs only), while the git remote, `docs/signing.md` and the About panel's evidence link use `d4rkpr10r-Labs/krellbot`; `docs/getting-started.md` links issues on `d4rkpr10r-Labs` (found in M46.D4).
+- `docs/signing.md` still says GitHub Releases "stay `--prerelease`" (lines 10-13 and the "Release channel honesty" section, lines 160-168). After M46.C4 the workflow reads `RELEASE_CHANNEL` (`prerelease`, `ga` or `restricted`): `ga` needs macOS and Windows signed, and `restricted` publishes nothing. The page should say so (found in M46.C4).
 - `CODE_OF_CONDUCT.md` names no private conduct contact: it sends scams and harassment to GitHub's Report content, which reaches the maintainers only where the repository accepts reported content ("Report to repository admins") and otherwise goes to GitHub Support, and security problems to the private Security-tab report. A private address or form would let someone reach the maintainers about harassment whatever that setting is; M46.D6 (owner), which names who answers, is where one could be added (found in M46.D1).
 - `SECURITY.md` ends "If you find a problem, open an issue on this repository", while `CONTRIBUTING.md` and `CODE_OF_CONDUCT.md` send a security problem to the private **Report a vulnerability** form on the Security tab; M46.D3, whose scope includes `SECURITY.md`, is where that line can change (found in the #823 review).
 - Kraken's OpenOrders and ClosedOrders show `descr.pair` as the pair's altname (`XBTUSD`), while a live arm named by its asset-pair key (`XXBTZUSD`, the name `data.instruments.native_pair` gives paper arms) is compared as-is at the tick's resting-stop check and the close's stop-gone check in `run/__init__.py`, so such an arm would read its resting stop as missing; M46.F2 resolved trade-history names only (found in M46.F2).
@@ -251,6 +252,14 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - Nothing checks that two frontend modules never differ only by case: on the macOS and Windows runners `./WhatYourBotDid` resolved to `whatYourBotDid.ts` instead of `WhatYourBotDid.tsx` and `npm run build` failed (inside `tests/test_ns07_*`), though Linux and the frontend job passed; M41.10 renamed its helper to `botActivity.ts`, and a repo-wide guard test would stop the next one (found in M41.10).
 - Deploy's protective-stop line (`frontend/src/features/deployments/LiveGuardrails.tsx`, `protectiveStopSentence`) says a `resting_limit_sell` venue "has no stop order", though M32.3's tests show only that Krellbot sends a plain limit sell there, and says an `attached_stop_loss` venue "sells at market" as if the sale were certain; the review suggested "Krellbot sends a plain limit sell, not a stop order; it can fill immediately" and describing a market stop as submitting a market sell (found in the #832 review).
 - Not verified: `release-frozen.yml` does not pass `--previous-archive` to `scripts/ci_smoke_frozen_paper.py`, so release CI never upgrades from a previous published archive and the frozen smoke's upgrade step skips there. Wiring it means the workflow downloads the previous published zip for each platform and passes it; `.github/` is the owner's (found in M46.C7).
+- `release-frozen.yml`'s `pull_request.paths` list does not name `tests/test_release_publishes_checksums.py` or `tests/test_restricted_release_publishes_nothing.py`, so a change to only those files does not start the release workflow; they still run in `ci.yml` (found in M46.C4).
+- The module docstring of `tests/test_f03_release_shell.py` still says the workflow installs Node 22 with `actions/setup-node@v4`; M46.C4 pins v7.1.0 by SHA, and the owner named only one test in that file for edit (found in M46.C4).
+- `release-frozen.yml`'s setup-node step does not set `package-manager-cache: false`; npm caching is off today only because no root `package.json` names npm in `packageManager` or `devEngines.packageManager`, and that job holds the signing secrets (found in M46.C4 review).
+- `tests/test_restricted_release_publishes_nothing.py` reads only `gh`, `curl`, `git push`/`git tag`, `docker`/`podman`/`oras push` and a named list of other upload clients (they raise); inline `python -c` or `node -e` network calls, `Start-BitsTransfer` and .NET web clients in a run script are not read and pass as publishing nothing (found in M46.C4 review).
+- `simulate` in `tests/test_release_publishes_checksums.py` drops a job whose `needs` is a list (`[build]` or a block list) or that sits above `build:`, and reads a job with 4-space `- ` steps as empty; each passes as publishing nothing (found in M46.C4 review).
+- `simulate` hard-codes `steps.signing.outputs.requested == 'true'` and every restricted run requests signing, so a publish step guarded by `!= 'true'` is never exercised (found in M46.C4 review).
+- `_TAG_OR_IMAGE_PUSH` in `tests/test_restricted_release_publishes_nothing.py` reads the raw script, so it misses `git -C . push`, `git  push` (two spaces), `git `+backtick+newline+`push`, `docker image push` and buildx `--push` on a continued line, and counts a comment that says "git push" as publishing; read it like the `gh`/`curl` scan (found in M46.C4 review).
+- `_DELIVERED` in `tests/test_restricted_release_publishes_nothing.py` misses `upload-artifact` paths written as `dist/krellbot/` or `${{ env.OUT }}`, so such an upload is not counted as delivering an archive (found in M46.C4 review).
 - Release verification item: the site installer (`krellbot.dev/api/install`, outside this repo) stages each build under `versions/<ver>/`, and the workstation's scheduler entry names `sys.executable`, so after a site-installer upgrade the hourly tick may keep running the old version. Before release, check on each platform that the existing scheduler entry runs the new build after a site-installer upgrade. Only the Linux archive installer's upgrade is proven, by `tests/test_upgrade_keeps_home_and_armed_runs.py` (found in M46.C7).
 - Rolling back from a build with M46.F13 to v0.9.9 after a Settings save that leaves a top-level policy flag unset: v0.9.9 reads the schema "3" `user-policy.json` as invalid and refuses paper arm (`user_policy_invalid`) while status and disarm still work, until the policy is saved again from v0.9.9; the file's bytes and agent limit survive and the newer build reads them again on roll-forward (`src/krellbot/application/user_policy.py`; found in M46.C7).
 - Builds from `main` report version 0.9.7 (`pyproject.toml`), while the published v0.9.9 was cut from a release commit off `main` (237e066), so a candidate built from `main` reports a lower version than the release it replaces (found in M46.C7).
@@ -329,6 +338,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - Guided Run's watch facts (`WatchRunFacts`, `GuidedWatch.tsx`) name a renamed starter by the starter's title until the drafts read answers, and for good if it fails, when this screen sent no label; `RunsList` reads by the slug in that case (found in M41.15).
 - `frontend/src/features/run-guided/GuidedRun.pauseNewBuys.test.tsx:184` ("is a secondary action beside the run…") can find Pause new buys still disabled, because the button waits for the watch to settle (`GuidedWatch.tsx:296`) and the test doesn't: it failed 2 of 19 runs while a full Playwright run shared the machine, and passed 20 of 20 alone (found in the armed-not-checking copy change).
 - CI installs ruff unpinned (`uvx ruff` at `.github/workflows/ci.yml:55-56`), so a ruff release can fail the required `lint` check on every PR with no code change; 0.17.7 began reporting PLW0406 for the self-import then at `src/krellbot/venues/base.py:225` (removed in M41.15) on 2026-12-10, where 0.16.9 passed (found while merging main into M41.15).
+- `ci.yml`'s `research-smoke` job pins its two `actions/checkout` steps, `astral-sh/setup-uv` and `actions/setup-node` by SHA without the `# vX.Y.Z` label its other pins carry (found in M46.C4).
 - `frontend/journeys/j11-guided-run.journey.ts:129`, `:144` and `:274` (`"kraken SUIUSD"`), `:143` (`STARTER_ID`) and `frontend/src/features/run-guided/GuidedRun.armAndWatch.test.tsx:693` pass only on a closed Details' text, like `run-guided-setup.spec.ts:245` already listed: the visible line reads "Kraken · SUI/USD" (found in M41.15's review).
 - The wizard's win recap (`FirstRunWizard.tsx`, `winRecapSentence`) says "for BTC/USD on Kraken" while the wizard's own market selector and the screens M41.15 covers say "Kraken · BTC/USD" (found in M41.15's review).
 - The entitlement rules `GET /api/v1/entitlements` serves to Settings → Trust & billing (`_ENTITLEMENT_RULES`, `src/krellbot/api/app.py:1532-1603`) still say "SKU entitlement(s)" and "(packs/catalog/)"; `frontend/src/features/settings/EntitlementsCard.tsx` (`plainRuleText`) now swaps exactly those served phrases for plain words and keeps the served sentence in the row's title; any other developer term added to that copy reaches the screen as served, and a swap can change what a sentence means, so the copy belongs plain at its source (found in M46.A4).
@@ -503,3 +513,67 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - Recurring budgets are keyed by arm number, but `config._last_arm_id` returns 0 when `last-arm-id` is missing and no armed record has a number, while wallet receipts are kept forever; a reused number would read an old allocation.
 - The Status panel "holding" sentence ("Its next buy is sized after it sells, from the cash free then") also shows for a recurring plan holding a position it did not buy, whose next buy is its fixed installment.
 - The size preview's `_held_qty` ignores the run's own resting stop that the tick counts; if every record of a position is lost the preview says `scheduled` while the tick holds.
+- application/freeze_report.py:44 `path.exists()` reads a dangling or looping paper wallet symlink as no buys; `os.path.lexists` would fail the report (#914 re-review).
+- PaperMarkets.tsx:83,212 and ArmedRecordsList.tsx:96 leave Start and Resume enabled while the entry freeze status is unknown; the server still refuses (#914 re-review).
+- EntryFreeze.tsx keeps `open` after the disclosure unmounts, so a later freeze can show receipts read under the earlier one (#914 re-review).
+- "Kill switch" wording remains in OperationsView.tsx:78,241,619, ArmedRecordsList.tsx:902, ToolResultCard.tsx:382 and RevisionCompare.tsx:820 beside the renamed entry freeze.
+- A pipe at config.json blocks load_config, and a deeply nested one raises RecursionError as a 500.
+- storage/read_only.py `immutable=1` reads can tear if another process checkpoints on close during the read.
+- SpotStopVariant.tsx shows raw `result.pnl` (can read "0E-10") and counts bars from zero beside the sensitivity table's bar numbers from one.
+- The stop replay's `raise_count` includes a raise on the bar after the paper window.
+- `formatMoney` drops the sign below one cent.
+- The forecast registry never consults the paper ledger's stored `market_state`, so an outcome seen before any forecast was registered does not disqualify a later one.
+- Forecast declarations accept market IDs that do not exist, Kalshi case variants, and `input_version` up to 256 characters against the pack schema's 64.
+- Text matching a private key or `kb_live_` pattern in a forecast or prediction run `source` blocks home backup with no way to delete it.
+- `e2e/shell-header-fit.spec.ts:303` failed once in CI on #956, which changes no frontend file: after scrolling to the end the strip still read `data-fade="both"`; it sets `scrollLeft` once, so a strip that widens afterwards never reaches the end.
+- capture.py:94 records `read_failed` without logging or storing the cause, so a local bug looks like a provider outage.
+- A `file:` URI for a Krellbot home on a Windows UNC path fails with "invalid uri authority" (observation_store.py and storage/database.py).
+- `CaptureService.recording()` has no caller outside tests.
+- application/global_loss.py traps `Inexact` while it totals loss, so an amount past 128 digits reads as unknown and stops buys.
+- live_gate.py holds the entry freeze lock while it rereads the journal, so a long journal delays a stop of new buys.
+- A Coinbase `stop_records` row with a blank or foreign id is not refused by name.
+- `read_obligations` and `read_resolution` leave their Outbox connection open outside a tick.
+- The ns07 packaging tests run `npm ci` in `frontend/`, so they cannot run beside vitest in one checkout.
+- `ResearchView.traceVirtualKeyboard`, `StatusPanel.position.marketScope` and the `KrellCards` highlight test can time out on a loaded machine.
+- A paper loss freeze and the owner's freeze share one switch, so releasing one releases the other.
+- storage/database.py `_Write.__exit__` does not roll back after a failed COMMIT.
+- `OperationalStore.connect()` reads the whole database file to check its header.
+- The forecast and paper prediction routes answer 500 when the store is busy.
+- Home backup copies the observation archive without its journal, so a backup taken during a write can be torn.
+- `prediction_ticks` and the observation archive have no retention limit.
+- `replay()` and `capture()` let a RecursionError from a deeply nested provider body reach `/observation` as a 500.
+- A clock set ahead and then corrected suspends watched capture until it catches up.
+- Paper wallet reads in application/paper.py block on a named pipe.
+- docs/live-trading.md still says "Release kill switch", and docs/paper.md has two "Reading the current pause state" headings.
+- `frontend/playwright-journey-report/` is not ignored by git.
+- application/global_loss.py `read_mark` reads the whole file at a mark path, so a FIFO, a symlink to a device or a huge file there can block or exhaust mark reads.
+- Closed-candle freshness ignores the bar timeframe, so a 1h strategy reads Stale for most of each hour at the default five-minute age.
+- A held Polymarket check fetches the Gamma market row twice: once for the market and again inside the valuation book read.
+- `global_loss.record_close` rewrites an identical closed-candle mark, with two fsyncs, on every paper tick.
+- An event market already determined against a held position keeps its pre-close bid as the mark until that bid expires.
+- AssetExposurePanel and PaperPnlLedger still value holdings at the last paper fill, labelled as history.
+- journal.append does not repair a torn last line, so the next record is joined to the half line and lost with it.
+- `run._already_journaled` raises on a non-integer `bar_ts`, and it and `reconcile._tick_records` let UnicodeDecodeError through; either stops every tick of that venue.
+- `daily_loss._exit_coids` finds an exit by its record's bar, so a record with a damaged bar can never be priced again.
+- Reconciled journal records carry no `owned_qty_after` and name the intent's bar.
+- The `already_sent` installment path sets `owned` without `order.owned`, so `owned_qty_after` understates what the arm owns.
+- A damaged daily-loss ledger has no documented recovery outside packs with protections, and recovery restarts the day's open.
+- run/protections.py: if the clock steps back across a month, closes in the later journal file are dated at the newest record's bar, so a protection keeps holding buys and its resume time keeps moving until the clock passes the boundary again.
+- `paper_replay_compare._replay` labels a bar whose entry a protection held as `dataset_ends`.
+- `refusalWords.ts` has no plain words for `closed_trade_unverified`, `protection_state_unreadable` and `protection_unavailable`, and shows no resume time.
+- A paper arm from an old config without `starting_cash` holds every entry as `protection_unavailable`, even with a cooldown alone; docs/pack-format.md does not say so.
+- A stop that fills in the bar still forming is dated at the bar being decided, so paper lets go one bar before the backtest.
+- A lost exit record in a wallet that also holds the same asset from outside makes the arm count, and later sell, that inventory as its own.
+- With a paper loss limit on and the default 300 s price age, an event position held through market close goes stale and engages the entry freeze, which stays on after settlement.
+- CapitalPools tells the user to run a market check to refresh the stale bid of a pending position, but a pending market is not read again before it settles.
+- docs/paper.md says each open position carries its latest observed price; a stale or unknown one carries none.
+- `_book` and `_record_bid` keep a `trace=None` default that skips the Polymarket token check; no production caller omits it.
+- No test pins CapitalPools rescheduling its expiry timer or removing its listeners, `read_mark`'s strict number format, or unknown winning over stale in one pool.
+- `record_mark` reads the old mark file while it holds the lock, so a FIFO at that path would hang the spot tick.
+- `tick_scheduled_predictions` does not catch the `ValueError` one inconsistent stored run raises, so `krellbot tick` skips every prediction run.
+- `event_contracts.observe` appends a ledger row with no cash change on every newer observation of a held or closed market, and every read replays all rows.
+- After the clock steps back, minute request IDs repeat, so both prediction schedulers replay stored decisions without reading anything until the clock catches up.
+- A Polymarket signal kept for a second book expires after 60 s, the same as the worker's check period, so many entries need a second try.
+- The prediction paper API answers 400 `prediction_paper_refused` for a busy run instead of a 409 conflict.
+- The observation worker never checks a stopped run whose position has settled, so a later amended result is not paid.
+- The public transport drops the raw HTTP status, so a provider 400 or 403 on one request pauses the whole provider.

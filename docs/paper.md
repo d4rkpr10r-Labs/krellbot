@@ -383,4 +383,6 @@ fill. Its reservation reduces available cash only in the order's allocation.
 Unknown holdings stay unknown. A mismatch means recorded cash or holdings
 disagree with ledger evidence. Review the affected pool before relying on it.
 The authenticated local read is `GET /api/v1/paper/exposure`. It reports any
-unavailable source independently. No conversion rate or current price is implied.
+unavailable source independently and never converts between currencies. Each
+open position carries its latest observed price and how long that price stays
+current. See [What a paper position is worth now](observed-paper-prices.md).
