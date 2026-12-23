@@ -6,7 +6,7 @@ import json
 import re
 import sqlite3
 import time
-from contextlib import closing
+from contextlib import closing, suppress
 from pathlib import Path
 
 from krellbot.application.markets import _MARKET_IDS
@@ -144,13 +144,18 @@ def note_market(store, market, now):
     """Record a paper tick's own fresh market reading as evidence for pending forecasts.
 
     Best effort: it never changes the tick. A reading that is not recorded only
-    leaves a forecast unproven, so it can never create a binary target.
+    leaves a forecast unproven, so it can never create a binary target. The
+    tick's ledger reuses this connection, so the evidence is written only
+    outside any open transaction and its own transaction never stays open.
     """
     if market.id.environment != PRODUCTION or market.observed_at_ms > now:
         return
     pair = market.id.provider, market.id.market_ticker
+    db = None
     try:
         db = store.connect()
+        if db.in_transaction:
+            return
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forecast_v1'").fetchone():
             return
         if not _pending_updates(db, pair, market):
@@ -160,8 +165,12 @@ def note_market(store, market, now):
                 "UPDATE forecast_v1 SET outcome=? WHERE provider=? AND market=? AND horizon=?",
                 _pending_updates(tx, pair, market),
             )
-    except (StoreError, sqlite3.Error, OSError, ValueError, KeyError, TypeError):
-        return
+    except (StoreError, sqlite3.Error, OSError, ValueError, KeyError, TypeError, RecursionError):
+        # SQLite can keep a transaction open after a failed COMMIT. It began
+        # here, so end it before the tick's next ledger transaction.
+        with suppress(sqlite3.Error):
+            if db is not None and db.in_transaction:
+                db.execute("ROLLBACK")
 
 
 class ForecastRegistry:

@@ -368,6 +368,68 @@ def test_failed_evidence_write_leaves_the_tick_decision_unchanged(tmp_path, fixt
     assert row["outcome"] == "pending" and row["undecided_ms"] is None
 
 
+def test_busy_evidence_commit_leaves_the_tick_decision_unchanged(tmp_path, fixture, monkeypatch):
+    from krellbot.application import forecasts
+
+    class CommitStaysOpen(sqlite3.Connection):
+        """SQLite keeps the transaction open when COMMIT reports busy."""
+
+        fail_next = False
+
+        def execute(self, sql, *args):
+            if sql == "COMMIT" and CommitStaysOpen.fail_next:
+                CommitStaysOpen.fail_next = False
+                raise sqlite3.OperationalError("database is locked")
+            return super().execute(sql, *args)
+
+    svc, clock, client, config = fixture
+    svc.command("arm", config)
+    clock.ms += 1
+    client.frozen = True
+    connect, pending = sqlite3.connect, forecasts._pending_updates
+
+    def fail_the_evidence_commit(*args):
+        CommitStaysOpen.fail_next = True
+        return pending(*args)
+
+    monkeypatch.setattr(sqlite3, "connect", lambda *a, **k: connect(*a, factory=CommitStaysOpen, **k))
+    monkeypatch.setattr(forecasts, "_pending_updates", fail_the_evidence_commit)
+    assert svc.command("tick", {"run_id": "forecast", "request_id": "first"})["last_decision"]["status"] == "waiting"
+    monkeypatch.undo()
+    (row,) = ForecastRegistry(tmp_path).rows()
+    assert row["outcome"] == "pending" and row["undecided_ms"] is None
+
+
+@pytest.mark.parametrize("outcome", ["[" * 100_000 + "]" * 100_000, "[]", "{"], ids=["nested", "list", "truncated"])
+def test_unreadable_evidence_rows_leave_the_tick_decision_unchanged(tmp_path, fixture, outcome):
+    svc, clock, client, config = fixture
+    svc.command("arm", config)
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db, db:
+        db.execute("UPDATE forecast_v1 SET outcome=?", (outcome,))
+    clock.ms += 1
+    client.frozen = True
+    assert svc.command("tick", {"run_id": "forecast", "request_id": "first"})["last_decision"]["status"] == "waiting"
+
+
+def test_evidence_is_never_written_inside_a_transaction_it_did_not_open(tmp_path, fixture):
+    from krellbot.application.forecasts import note_market
+    from krellbot.storage.database import OperationalStore
+
+    _, clock, client, _ = fixture
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    registry.declare(declared())
+    store = OperationalStore(tmp_path / "ops.sqlite")
+    with closing(store.connect()) as db:
+        db.execute("BEGIN IMMEDIATE")
+        db.execute("CREATE TABLE caller AS SELECT 1 AS x")
+        note_market(store, seen(client, clock, clock.ms + 1), clock.ms)
+        assert db.in_transaction
+        db.execute("COMMIT")
+        assert db.execute("SELECT x FROM caller").fetchone()[0] == 1
+    (row,) = registry.rows()
+    assert row["undecided_ms"] is None
+
+
 def test_checking_an_open_market_through_the_api_records_undecided_evidence(tmp_path, fixture, monkeypatch):
     _, clock, client, _ = fixture
     app = _build_app(tmp_path)
