@@ -72,11 +72,13 @@ To update the reference after an intended change:
 
 [Measured report](report.json) records one run on a single shared
 cloud machine with 4 CPUs. Other work ran on the same machine at the
-time, with a one-minute load average of about 3.2. Kalshi replay took
-933.7 ms, Polymarket replay took 975.8 ms and the 90-pass synthetic
-rotation took 1,627.0 ms. These are single elapsed observations. They
-are not a public performance claim. The counts, ages and digests do
-not depend on elapsed time or the machine.
+time, with a one-minute load average of about 3.3. Kalshi replay took
+2,111.8 ms, Polymarket replay took 2,055.5 ms and the 90-pass synthetic
+rotation took 2,766.5 ms. An earlier run on the same machine took 933.7,
+975.8 and 1,627.0 ms, so other work can more than double these times.
+They are single elapsed observations, not a public performance claim.
+The counts, ages and digests do not depend on elapsed time or the
+machine.
 
 A report's revision is the commit its source started from. Its
 `uncommitted` list names the files under `src` and `bench` that
