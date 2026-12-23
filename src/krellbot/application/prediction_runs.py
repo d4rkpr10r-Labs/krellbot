@@ -33,6 +33,7 @@ from krellbot.run.lock import TickLock
 from krellbot.storage.database import OperationalStore, StoreError
 from krellbot.storage.read_only import read_sqlite_snapshot
 
+MAX_SCHEDULED_RUNS = 2
 _REQUEST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 
 
@@ -299,13 +300,17 @@ class PredictionRuns:
         if position["status"] != "no_position":
             status = position["status"]
             if status == "open":
+                # A valuation read serves current value and the workstation limit, not this strategy.
+                # Its private trace checks the outcome token mapping and never enters the comparison.
+                check = {}
+                observe_market(check, market, native_ids)
                 try:
-                    current, stamp = _book(client, run, self.now, trace)
+                    current, stamp = _book(client, run, self.now, check)
                 except (PredictionReadError, ValueError, KeyError, ArithmeticError, TypeError):
                     # Missing depth is a valuation gap. The position is still open.
                     _store_bid(self.home, run, position["leg"], None, self.now())
                 else:
-                    _record_bid(self.home, run, market, current, stamp, position["leg"], trace)
+                    _record_bid(self.home, run, market, current, stamp, position["leg"], check)
             return {
                 "status": "holding" if status == "open" else status,
                 "reason": "observe_position",
@@ -441,6 +446,6 @@ def tick_scheduled_predictions(home, *, providers=None, clock_ms=None):
         except (ValueError, sqlite3.Error, StoreError, OSError, PredictionReadError):
             rc = 1
         attempted += 1
-        if attempted == 2:
+        if attempted == MAX_SCHEDULED_RUNS:
             break
     return rc

@@ -9,7 +9,7 @@ from krellbot.application import global_loss
 from tests import test_entry_size_preview_matches_tick_sizing as sizes
 from tests import test_prediction_market_workflow as events
 from tests.test_paper_exposure_pools import fill, report
-from tests.test_paper_global_loss import holding, mark
+from tests.test_paper_global_loss import holding, mark, policy
 
 workstation = events.workstation
 
@@ -71,7 +71,7 @@ def test_closed_spot_bar_beats_simulated_price_even_when_loss_limits_off(
 
 
 @pytest.mark.parametrize("provider", ["kalshi", "polymarket"])
-def test_entry_and_held_book_updates_keep_native_bid_and_trace(workstation, provider):
+def test_entry_and_held_book_updates_keep_native_bid_and_held_read_out_of_comparison(workstation, provider):
     app, headers, venues = workstation
     venues.poly.no["bids"] = [{"price": "0.14", "size": "100"}]
     fill(app, headers, provider, "test")
@@ -87,7 +87,8 @@ def test_entry_and_held_book_updates_keep_native_bid_and_trace(workstation, prov
     updated = pool(app, headers)["positions"][0]["valuation"]
     assert D(updated["price"]) == (D("0.40") if provider == "kalshi" else D("0.12"))
     assert updated["observed_ms"] > valuation["observed_ms"]
-    assert held["comparison"]["books"][0]["at_ms"] == updated["observed_ms"]
+    # A book read only to value the holding is not strategy evidence.
+    assert held["comparison"]["books"] == []
 
 
 def test_cleared_native_bids_invalidate_older_read_without_changing_holdings(workstation):
@@ -100,6 +101,56 @@ def test_cleared_native_bids_invalidate_older_read_without_changing_holdings(wor
     assert position["valuation"]["state"] == "unknown"
     assert position["valuation"]["price"] is None
     assert position["quantity"] == "5"
+
+
+def test_held_bid_read_under_another_outcome_token_is_unknown_and_not_evidence(workstation, monkeypatch):
+    from krellbot.predictions.polymarket import PolymarketPublic
+
+    app, headers, venues = workstation
+    fill(app, headers, "polymarket", "test")
+    assert pool(app, headers)["positions"][0]["valuation"]["state"] == "fresh"
+    events.command(app, headers, "pause", run_id="test")
+    read = PolymarketPublic.get_recording_book
+
+    def remapped(self, market_id):
+        book, native = read(self, market_id)
+        return book, {**native, "no_asset_id": "321"}
+
+    monkeypatch.setattr(PolymarketPublic, "get_recording_book", remapped)
+    venues.poly.no["bids"] = [{"price": "0.12", "size": "100"}]
+    held = events.command(app, headers, "tick", run_id="test", request_id="holding")["last_decision"]
+    assert held["status"] == "holding"
+    position = pool(app, headers)["positions"][0]
+    assert position["valuation"]["state"] == "unknown" and position["valuation"]["price"] is None
+    assert position["quantity"] == "5"
+    # The valuation read stays out of this check's evidence, which keeps its own token mapping.
+    assert held["comparison"]["books"] == [] and held["comparison"]["native_sha256"]
+
+
+def test_unavailable_held_book_makes_value_and_loss_unknown_not_the_last_bid(workstation, tmp_path):
+    from krellbot.predictions.public_http import PredictionReadError
+
+    app, headers, venues = workstation
+    fill(app, headers, "kalshi", "test")
+    policy(app, headers, {"USD": "1000"})
+    assert pool(app, headers)["positions"][0]["valuation"]["state"] == "fresh"
+    assert global_loss.refusal(tmp_path) is None
+    events.command(app, headers, "pause", run_id="test")
+    read = venues.get_json_with_metadata
+
+    def unavailable(url):
+        if url.split("?")[0].endswith("/orderbook"):
+            raise PredictionReadError(503, "prediction_unavailable", "Public market data is unavailable.")
+        return read(url)
+
+    venues.get_json_with_metadata = unavailable
+    held = events.command(app, headers, "tick", run_id="test", request_id="holding")["last_decision"]
+    assert held["status"] == "holding"
+    position = pool(app, headers)["positions"][0]
+    # Missing means unknown. The earlier bid is never reused while the current one is missing.
+    assert position["valuation"]["state"] == "unknown" and position["valuation"]["price"] is None
+    assert position["quantity"] == "5"
+    assert global_loss.refusal(tmp_path) == "paper_loss_unknown"
 
 
 def test_event_book_reader_remains_usable_without_comparison_context(workstation):

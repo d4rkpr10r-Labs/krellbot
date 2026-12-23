@@ -2,7 +2,31 @@
 
 Choose **Browse markets** on the welcome screen, **Browse prediction markets** in Workspace, or **Prediction markets** in the header. You can also use **More → Markets** or search for either provider with Ctrl+K (⌘K on Mac). No crypto strategy or exchange key is needed.
 
-Choose **Kalshi** or **Polymarket**, open a contract, and inspect its question, resolution rules, close time and YES/NO quotes. Search filters the page you have loaded. Use the page controls to fetch more markets. The URL identifies both the provider and market, so a saved link reopens that contract.
+Choose **Kalshi** or **Polymarket**, open a contract, and inspect its question, resolution rules, close time and YES/NO quotes. The URL identifies both the provider and market, so a saved link reopens that contract.
+
+## Search across pages
+
+Type a question fragment, outcome, group or ID to preview the loaded page.
+Choose a category, series or event where available. You can also limit the
+list to contracts closing within an hour, a day or a week. Press Enter
+or choose **Search across pages** to apply the filters from the start
+of the selected provider's list. **Next page** continues that search.
+**Clear filters** leaves search. Each provider keeps its own filters when
+you open a contract and return.
+
+Each request searches up to eight provider pages and returns up to 20
+matches in the workstation. The status shows how many contracts and pages
+were checked. Missing close times are excluded from time filters and
+counted separately. Results cover only the fields in public list data.
+For example, Kalshi may supply the YES outcome and event ticker without
+the full question. Opening a contract still fetches its details and book.
+The list can change while you page. A busy provider can leave a partial,
+dated list on screen while the workstation retries.
+
+The authenticated list endpoint accepts `q` (case-insensitive substring),
+`group` (case-insensitive exact match) and `closes` (`1h`, `24h` or `7d`).
+The local server applies the filters. Providers receive only ordinary
+public list requests. [Search bounds and evidence](adr/0401-market-search.md)
 
 ## Read the book
 
@@ -94,6 +118,14 @@ The workstation reads the current archive cutoffs before each request. For trade
 
 A completed response means the available pages were exhausted. A period with no returned prints or bars does not establish provider coverage or inactivity. The export contains neither historical book depth nor queue position. Simulated prediction fills require recorded book observations.
 
+### Review two contracts for research
+
+Read the full resolution rules on both venues. Record the exact wording and settlement source, the source time zone, the UTC millisecond cutoff, the side representing the proposition, the void policy and how settlement pays out. Include ID values from the two contracts. An unknown term blocks equivalence. Identical titles cannot establish it.
+
+For the authenticated, CSRF-protected local POST to `/api/v1/research/rule-review`, provide a `contracts` object containing `kalshi` and `polymarket`. Each contains `market_id`, `rules`, `source`, `timezone`, `cutoff_ms`, `orientation` (yes or no), `void` and `settlement`. Send null for unavailable terms. A preview returns the text and hashes, blocked fields, decision and pair digest without saving.
+
+After reviewing both sides, submit the same object with top-level `sha256` and `decision` of `approve` or `reject`. Even exact terms need approval. A rejection revokes a prior approval. The decision applies to the submitted snapshot only and never enables orders or verifies future rule changes.
+
 ### Entry freeze
 
 A workstation freeze blocks arming, resuming and buying on Kalshi and Polymarket.
@@ -102,6 +134,9 @@ resume attempt. Checks can still read resolutions and settle existing positions.
 A signal saved before a freeze is invalid even after release and restart. A check
 that loses the race after reserving cash cancels the order and releases the
 reservation without filling it. Fills committed earlier stand.
+### Save contracts across pages
+
+Choose **Watch** beside a Kalshi or Polymarket search result. **Open watchlist** brings back both providers after a restart. The two counts describe the saved contracts in this workstation home. A title and save time are bookmarks only. Select the contract to check its current rules, quote time and available depth. A missing book remains unknown. **Remove** forgets the bookmark without stopping or changing a paper run.
 
 ## Compare and export replay evidence
 
@@ -120,8 +155,8 @@ values cover canonical JSON, using the same encoding as pack revisions.
 | Effective pack | Full v2 pack used by the simulator after edits |
 | Recording | Entire recording, including observation order |
 | Scenario | Both pack digests, recording digest, input mode, model versions and validated changes |
-| Ordered decisions | Replay response's events array in recorded order |
-| Cash ledger | Final isolated account, including positions, orders, fees and funding |
+| Ordered decisions | Replay response's events array in recorded order, including the effective pack revision on every event |
+| Cash ledger | Final isolated account, including positions, fees, funding and orders, each with the pack revision that placed it |
 | Metadata | Provider, contract, declared data source, first and last timestamps, count and gap count |
 
 The replay API returns this manifest under `evidence`. For a variant, include
@@ -135,6 +170,15 @@ It identifies inputs for a separate reproduction. Compare the saved pack,
 effective pack, recording and scenario first. Compare decisions and cash
 only after matching those inputs. A matching final balance alone says
 nothing about the order of decisions.
+
+Every event records the effective pack revision, and so does every order. A
+variant's decision digest therefore never matches a replay of the exact saved
+pack, and its cash digest differs whenever the variant placed an order, even
+when no decision or amount changed. An account without orders records no
+revision. Matching decision digests mean the same effective pack made the
+same decisions. Matching cash digests mean the same final account. To see
+whether a variant changed a decision or an amount, compare the listed events
+and the ending cash, fees and P&L.
 
 ## Check a recording before relying on a replay
 
@@ -163,17 +207,35 @@ Send the saved pack and recording to the authenticated replay endpoint again
 with the replay's `recording_sha256` and
 `"comparison":{"scenario_sha256":"<scenario digest>"}`. The workstation
 reads local paper checks for this pack ID in insertion order. It compares
-each with the replay check at the same zero-based index. Timestamps are
-compared exactly, including the end of each check and every book read.
-A paper check can consume two books while a replay checks one recorded
-observation. Differences describe evidence and cannot establish cause.
+each with the replay check at the same zero-based index. Checks pair by
+order, not by time, so a recording captured separately from the paper
+checks differs in timing at every index. Timestamps are compared exactly,
+including the end of each check and every book the strategy read. A paper
+check can consume two books while a replay checks one recorded
+observation. A book read only to value a held position, for its current
+value or a paper loss limit, is not evidence, because the strategy does
+not use it. Differences describe evidence and cannot establish cause.
 
-The first difference includes both sides where available. Divide each
-category count by `total`, the longer sequence length. Data, timing, gate
-or decision, fill, cost and settlement can overlap. Unmatched includes a
-different pack revision, provider, event, market or native token mapping,
-extra checks and incomplete evidence, including older paper checks. An
-unchanged ending balance cannot hide a reordered decision.
+Data compares the market and each book both checks read, in order. A book
+only one check read, for example while entries are paused, counts as a
+timing difference. Recordings keep 20 levels on each side of a book, so a
+deeper paper book counts as a data difference. Settlement covers the
+market's provider status, lifecycle, result, settled time and settlement
+value. It also covers the position's status, settled quantity, payout and
+realized P&L. A lifecycle change counts there rather than under data. A
+holding check paired with a filled one also counts there.
+
+The first difference includes both sides where available, and it can be
+an early timing difference. `first_divergence` gives the first index of
+each category and `first_unknown` the first unmatched index, each null
+when there is none. Divide each category count by `total`, the longer
+sequence length.
+Data, timing, gate or decision, fill, cost and settlement can overlap.
+Unmatched includes a different pack revision, provider, event, market or
+native token mapping, a decision stored under a different request ID,
+extra checks and incomplete evidence, such as older paper checks or input
+a check could not hash. An unchanged ending balance cannot hide a
+reordered decision.
 
 Add `"rerun_index":1` inside `comparison` to rebuild the first two checks
 in an isolated temporary account and return only index 1 and its balance.

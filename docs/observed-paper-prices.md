@@ -5,7 +5,7 @@ Open **Paper exposure by capital pool** on Run. Expand it after a market check, 
 * **Closed candle** uses the close of the completed bar on that spot venue and pair. Its time is the end of that bar. A forming bar cannot overwrite it.
 * **Bid** uses the best bid for the held event outcome. A Kalshi NO bid is derived from the YES book. Polymarket uses the native book for the held token.
 * **Stale** means the recorded observation has passed the allowed age. The default is five minutes. The maximum age in global paper loss settings also applies here.
-* **Unknown** means an observation or holding could not be verified. A missing bid, a crossed book, a price off the market grid or a wallet mismatch can cause this state.
+* **Unknown** means an observation or holding could not be verified. A missing bid, a crossed book, a price off the market grid, a book under a different outcome token or a wallet mismatch can cause this state.
 
 Open value is the sum of each verified quantity times its observed price in one pool. The paper result combines realized proceeds less their costs, open value less remaining cost, and recorded fees. An expired or unknown input removes the estimates. It does not erase balances, positions or open cost. The best bid does not guarantee the full position could sell there.
 
