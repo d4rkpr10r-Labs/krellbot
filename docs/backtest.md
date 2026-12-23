@@ -3,6 +3,14 @@
 Run a DSL pack against a candle series and emit a receipt. No orders are
 sent. No network is touched.
 
+## Price and signals
+
+In Research, triangles mark entry and exit signals at the bar close. A
+signal can occur without a fill. If a receipt includes dated trade rows,
+diamonds mark their bars at the closing price. A hollow diamond surrounds
+a signal on the same bar. Both count in the chart summary. Check the fill details for
+simulated execution prices.
+
 ## CLI
 
 ```
@@ -38,6 +46,60 @@ return_to_dd, per_year, trade_count, exposure_pct, buy_and_hold`. The
   stop, the position is stopped on the same bar it was bought.
 * A flat-price, zero-cost round trip changes equity by exactly 0.
 * `cash` stays `>= 0` on every bar; `equity == cash + qty * close`.
+
+### Replay a stop rule
+
+Select an active Kraken or Coinbase run in Paper runs. Open **Replay a
+stop rule**, choose a model and select **Run stop replay**. The simulator
+needs a local dataset covering the run. Changed pack bytes or a locked
+holdout block the replay.
+
+* **Static v1** keeps the stop from the entry signal.
+* **Ratcheted v1** raises it when another entry signal sets a higher level
+  while the position is open. The new level protects the next bar.
+
+The 24-bar synthetic ETH example stops at index 11 with the static rule
+and index 10 with the ratchet, counting from zero. Both variants use
+next-open signal fills and the paper venue's modeled fees and slippage.
+Reported simulated P&L marks any open quantity at the final close.
+Executable size stays unknown. No paper state changes. Compare the pack,
+candle and scenario hashes before comparing results across runs.
+
+### Compare timing and costs
+
+Under **Replay a stop rule**, select **Compare timing and costs**. The
+first row is next open with the usual paper costs. The other rows vary
+fill timing and compare zero, normal and double fees and slippage.
+Values are simulated. Each P&L change subtracts the first row’s result.
+
+A changed bar has different fills, stop execution, order funding or
+end-of-bar position direction. Price and quantity changes alone affect
+P&L without adding a changed bar. The first change shows that bar's
+number and time. Missing candles, including gaps in indicator history,
+block the sweep. The bar-close scenario fills each signal at its own
+close, through the last bar of the paper window. New protection starts
+after the fill, so an earlier low cannot stop an entry at that same
+close. When the data has a bar after the window, next open fills the
+window's last signal there. Every row checks stops on that bar, and may
+raise a ratcheted stop there, but no row trades on its signal. Candle
+prices cannot establish tradable size.
+
+### Workstation model receipts
+
+New research results show **Next open v1**, the timeframe, pricing rule
+and **Executable size unknown**. Candle volume does not establish offered
+quantity. Batch, sweep, walk-forward and shared portfolio views group the
+distinct declarations from scored runs. A missing declaration appears as
+unknown. The depth-constrained model requires a recorded order book. A
+bar-only run never uses it.
+
+For an authenticated read, send `X-Krellbot-Fill-Models: 1` to
+`GET /api/v1/jobs/{job_id}/` followed by `result`, `batch`, `sweep`,
+`walk-forward` or `portfolio`. The response adds `fill_models` in scoring
+order, each with `run_id`, `receipt_canonical_sha256` and `model`.
+The shared portfolio uses its run ID alone and a null receipt digest.
+Missing or inconsistent local model evidence returns `fill_models: null`.
+Legacy receipt downloads retain their exact contents.
 
 ## Cache
 

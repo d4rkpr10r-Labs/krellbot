@@ -2,6 +2,10 @@
 
 The cloud lane is an always-on Krellbot on a server you own. It ticks your paper strategies on schedule, and you open it from your own devices over Tailscale. The step-by-step guides are in [`deploy/digitalocean`](../deploy/digitalocean/README.md) and [`deploy/docker`](../deploy/docker/README.md). This page says what the lane is, how it stays private, and how to run it.
 
+The cloud deployment is for crypto paper trading and prediction-market paper trading. Live trading belongs on your own computer after separate venue qualification. Keep Krell and AI keys on your local workstation.
+
+For DigitalOcean, use a release with a published image tag and matching registry digest. Check the [Droplet guide](../deploy/digitalocean/README.md) before creating a server. Both services use the same immutable image. A missing image blocks deployment.
+
 ## What it is not
 
 - **No public port.** The workstation listens on `127.0.0.1:8765`, and no service publishes a port. The image has no `EXPOSE`, and the compose files have no `ports:`.
@@ -33,7 +37,7 @@ The stack in `deploy/docker/compose.yaml` has three services: `tailscale`, `krel
 - **Paper needs none.** It uses public candles and no exchange keys. Never put an exchange key on the server.
 - **The Tailscale auth key is read from a file**, `deploy/docker/secrets/ts_authkey`, which you create with mode 0600. Compose hands it to the container as a Docker secret (`TS_AUTHKEY: "file:/run/secrets/ts_authkey"`). It never goes in `.env`, a compose file or the image. Make it **one-off, pre-approved and expiring**. Tailscale logs in with it once (`TS_AUTH_ONCE`); after that the machine's identity lives in the `tailscale-state` volume.
 - **DigitalOcean user data stays readable** from the droplet's metadata service (`169.254.169.254`) for as long as the droplet exists. A one-off key is spent by its first login, so the copy left there is useless. The setup deletes its own staging copy of the key, and blocks the stack's containers from the metadata service. Put nothing else secret in the user data.
-- **AI keys on a headless host aren't supported yet.** Krell keeps AI keys in the OS keychain, and a container has none. There, Krell's connect wizard says "The OS keychain is not available, so the key was not stored or changed." and stores nothing, and Settings → This computer shows the keychain as not persistent. Set up Krell on a laptop install. How a server should store an AI key is the owner's pending decision, M40.5 in [`milestones/M40.md`](milestones/M40.md).
+- **AI keys on a headless host aren't supported yet.** Krell keeps AI keys in the OS keychain, and a container has none. There, Krell's connect wizard says "The OS keychain is not available, so the key was not stored or changed." and stores nothing, and Settings → This computer shows the keychain as not persistent. Set up Krell on a laptop install. M46 D9 selects local-only storage under M40.5 in [`milestones/M40.md`](milestones/M40.md).
 
 ## The containers
 
@@ -71,7 +75,8 @@ docker compose restart scheduler
 Run these in `deploy/docker` on the host (`/srv/krellbot/src/deploy/docker` on a droplet).
 
 - **Back up.** Everything Krellbot keeps is in `/data`. With Compose, stop the stack and tar the `krellbot_data` volume, as [Data and backups](../deploy/docker/README.md#data-and-backups) shows. On a droplet the data is in `/srv/krellbot/data`: take volume snapshots or droplet backups ([Backups](../deploy/digitalocean/README.md#backups)). A backup holds `remote_access.json`, so a restore keeps the Tailscale setting it was taken with.
-- **Update.** Check out a new release tag, then rebuild:
+- **Update on DigitalOcean.** Follow the [pinned update and rollback steps](../deploy/digitalocean/README.md#update).
+- **Other source installs.** Check out a new release tag, then rebuild:
   ```sh
   git fetch --tags
   git checkout <new-tag>
