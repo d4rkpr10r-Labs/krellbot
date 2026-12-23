@@ -521,6 +521,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - storage/read_only.py `immutable=1` reads can tear if another process checkpoints on close during the read.
 - SpotStopVariant.tsx shows raw `result.pnl` (can read "0E-10") and counts bars from zero beside the sensitivity table's bar numbers from one.
 - The stop replay's `raise_count` includes a raise on the bar after the paper window.
+- The stop replay writes `first_stop.trigger` with `str()`, so a stop below 0.000001 reads like `1.2E-7` and the intrabar form refuses that prefilled stop.
 - `formatMoney` drops the sign below one cent.
 - The forecast registry never consults the paper ledger's stored `market_state`, so an outcome seen before any forecast was registered does not disqualify a later one.
 - Forecast declarations accept market IDs that do not exist, Kalshi case variants, and `input_version` up to 256 characters against the pack schema's 64.
@@ -577,4 +578,4 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - The prediction paper API answers 400 `prediction_paper_refused` for a busy run instead of a 409 conflict.
 - The observation worker never checks a stopped run whose position has settled, so a later amended result is not paid.
 - The public transport drops the raw HTTP status, so a provider 400 or 403 on one request pauses the whole provider.
-- The stop replay writes `first_stop.trigger` with `str()`, so a stop below 0.000001 reads like `1.2E-7` and the intrabar form refuses that prefilled stop.
+- The paper capabilities payload has no observation-worker status, so the estimated next check on a prediction run cannot account for a running worker.

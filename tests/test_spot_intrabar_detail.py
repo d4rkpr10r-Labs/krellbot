@@ -2,9 +2,13 @@
 
 import hashlib
 import json
+from decimal import Decimal
 
 import pytest
 
+from krellbot.application.intrabar_detail import _children
+from krellbot.data.candles import TF_MS
+from krellbot.pack.model import Candle
 from krellbot.research.holdout_locks import HoldoutLockKey, record_holdout_lock
 from tests.test_ns06_api import TEST_PORT, asgi_call
 from tests.test_ns06_jobs import _auth_headers, _bootstrap_session
@@ -43,7 +47,7 @@ def inspect_bar(home):
     csrf, session = _bootstrap_session(app)
     scenario = _get(app, URL + "static_v1", session=session)[1]["scenario_sha256"]
 
-    def inspect(*, token=csrf, change=None, **options):
+    def inspect(*, token=csrf, change=None, query="", edit=None, **options):
         payload = {
             "venue": "coinbase",
             "pair": "ETH-USD",
@@ -63,8 +67,11 @@ def inspect_bar(home):
             sent.pop(name)
             if value is not None:
                 sent[name] = value
-        body = json.dumps(dict(payload, **options)).encode()
-        status, headers, raw, _ = asgi_call(app, method="POST", path=ENDPOINT, body=body, headers=list(sent.items()))
+        text = json.dumps(dict(payload, **options))
+        body = (edit(text) if edit else text).encode()
+        status, headers, raw, _ = asgi_call(
+            app, method="POST", path=ENDPOINT + query, body=body, headers=list(sent.items())
+        )
         if status == 200:
             assert dict(headers)["cache-control"] == "no-store"
         return status, json.loads(raw)
@@ -156,6 +163,51 @@ def test_three_candles_on_the_bar_grid_reconcile(inspect_bar):
     status, row = inspect_bar(csv=_rows(0, 1200000, 2400000), take_profit="3066")
     assert status == 200 and row["interval_ms"] == 1200000
     assert row["first"] == "take_profit" and row["child_ts_ms"] == TS
+
+
+def test_request_is_one_json_object_without_duplicate_keys_other_media_types_or_a_query(inspect_bar):
+    refused = (400, {"code": "invalid_detail_request"})
+    assert inspect_bar()[0] == 200
+    # Both copies are valid levels, so only the duplicate itself can be refused.
+    assert inspect_bar(edit=lambda text: text.replace('"stop": "3050"', '"stop": "3049", "stop": "3050"')) == refused
+    for media in ("text/plain", "application/x-www-form-urlencoded", None):
+        assert inspect_bar(change={"Content-Type": media}) == refused
+    assert inspect_bar(query="?index=10") == refused
+    # Nesting past the parser's recursion limit is a malformed request, not a server error.
+    assert inspect_bar(edit=lambda _: "[" * 100000) == refused
+
+
+def test_a_negative_bar_index_is_stale_and_never_wraps_to_the_last_bar(inspect_bar):
+    ts, open_, high, low, close, volume = J10_ROWS[-1].split(",")
+    # The replay's last bar: its full range in the first half hour, then a rise to its close.
+    last = HEADER + f"{ts},{open_},{high},{low},{open_},{volume}\n"
+    last += f"{int(ts) + 1800000},{open_},{close},{open_},{close},0\n"
+    levels = {"stop": "1800", "take_profit": "1950"}
+    assert inspect_bar(index=len(J10_ROWS) - 1, csv=last, **levels)[1]["first"] == "take_profit"
+    status, body = inspect_bar(index=-1, csv=last, **levels)
+    assert status == 200 and body["unavailable"]["code"] == "stale_scenario" and "first" not in body
+
+
+def test_a_child_count_that_splits_minutes_is_refused(inspect_bar):
+    # Seven candles would each span 514,285.7 ms of the hour, which is not a whole number of minutes.
+    step = 3600000 // 7
+    prices = ["3061.52,3067.64,3051,3063"] + ["3063,3064,3020,3063"] * 5 + ["3063,3064,3009.57,3015.60"]
+    volumes = [100] * 5 + [50, 50]
+    csv = HEADER + "".join(f"{TS + step * i},{p},{v}\n" for i, (p, v) in enumerate(zip(prices, volumes, strict=True)))
+    status, body = inspect_bar(csv=csv)
+    assert status == 200 and body["unavailable"]["code"] == "invalid_detail" and "first" not in body
+
+
+def test_1440_one_minute_volumes_at_the_precision_limit_sum_exactly():
+    # Thirty significant digits each. Their exact sum needs 34, more than Decimal's default 28.
+    volumes = ["999999999999.999999999999999999"] * 1439 + ["999999999999.999999999999999998"]
+    csv = HEADER + "".join(f"{60000 * i},1,1,1,1,{v}\n" for i, v in enumerate(volumes))
+    day = TF_MS["1d"]
+    one = Decimal(1)
+    exact = Candle(0, one, one, one, one, Decimal("1439999999999999.999999999999998559"))
+    assert len(_children(exact, day, csv)) == 1440
+    for wrong in ("1439999999999999.999999999999998558", "1439999999999999.999999999999998560"):
+        assert _children(Candle(0, one, one, one, one, Decimal(wrong)), day, csv) == []
 
 
 def test_holdout_lock_blocks_inspection_without_writes(home, inspect_bar):
