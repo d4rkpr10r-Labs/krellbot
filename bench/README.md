@@ -104,7 +104,8 @@ Read the compute, poll and summary-render entries together. Compute
 contains the nominal backtest and the zero-cost and stressed runs. Each
 backtest retains its own ledger. Only the nominal run builds the visible
 explanation. The poll interval includes the server's retrieval of the
-published result before JSON rendering. Python consumers continue to
+published result, and of its fill-model rows when the browser asks for
+them, before JSON rendering. Python consumers continue to
 receive independent editable copies. A new result rebuilds its charts.
 Selecting a bar retains them and loads its own detail and simulated fills.
 
@@ -118,17 +119,18 @@ records the lifetime rules. These checks measure work removed. The full
 matched benchmark is required to establish latency.
 
 On dense charts the renderer can otherwise mount tens of thousands of
-marker nodes. Above 640 markers it combines paths by side and source
-within four SVG units. Each timestamp and triangle remains present at
-its original close. Within each dense column the color on top can change
-where triangles overlap. This bounds the number of elements touched during
+marker nodes. Above 640 markers it combines paths by side, source and
+symbol within four SVG units, so a hollow diamond around a signal stays
+in its own path. Each timestamp and symbol remains present at its
+original close. Within each dense column the color on top can change
+where symbols overlap. This bounds the number of elements touched during
 selection without changing the trace or timer. On a dense line the
 display retains the first, minimum, maximum and last value per plot column
 in chronological order. Pinned inputs, raw export and source data remain
 complete. The gross and stressed runs each reread the CSV. Identical
 bytes, pack and ordered bar objects allow reuse of their parsed values
 and immutable decisions within this one submission. Each simulation
-executes its own ledger and cost checks.
+executes its own ledger, entry protections and cost checks.
 
 The first matched candidate also exposed repeated scans during detail
 navigation. The workstation now checks once that bar timestamps are
@@ -171,3 +173,45 @@ passed the median, scroll and p95 checks on this computer. The shared CPU
 also ran intermittent low-priority work. These measurements are provisional.
 The fixed self-hosted runner must repeat the full comparison before a
 release claim.
+
+Both P-02 records predate this branch's merge with later main changes,
+including protection evidence in the trace and fill-model rows on the
+result route. The merged tree has not been timed. The figures above
+describe only the revisions they name.
+
+## Public engine tape
+
+Run the separate offline replay from the repository root with a fresh
+output filename. The command refuses to overwrite an existing result.
+
+```sh
+uv run --no-sync python -m bench.tape spot-v1-report.json
+```
+
+The [v1 tape](tapes/spot-v1) is a synthetic MIT-licensed example.
+`hourly.csv` contains 24 hourly bars starting at 2024-01-01 UTC. Prices
+and volumes are invented. The market identifier selects the simulation
+contract. No network or account is involved. The pack uses a two-bar
+simple moving average. A crossing signal at a close orders at the next
+open, with a 10% stop and the costs in `scenario.json`. The trade list
+includes both a buy and a stop on the same bar. Volume does not establish
+executable size.
+
+The report contains 30 independent simulations in one process. Each
+`engine_ns` interval covers `Backtester.run()`, including signals and
+ledger updates. Input parsing and evidence derivation occur outside that
+interval. Each sample carries its machine fingerprint and all reference
+hashes. The public tape uses a different workload from the 100k browser
+test. It cannot establish browser latency or another engine's performance.
+
+The [reference](tapes/spot-v1/reference.json) uses the same compact JSON
+hashing convention as NS20. The workload binds the `pack` and `scenario`
+objects plus `csv_sha256`, the SHA-256 of the LF-terminated CSV bytes.
+The ordered events are the full research trace. Decision rows contain
+timestamp, long target, reason and stop price or null. Cash history rows
+contain timestamp, cash, position and marked equity. The final ledger
+contains the last three amounts without a timestamp. Ledger and stop
+values use Python Decimal strings. The fills hash includes every leg
+under its timestamp. The receipt hash covers the complete v1 receipt.
+[ADR 1102](../docs/adr/1102-public-engine-tape.md) defines when to publish
+a new reference. Any mismatch stops the report before output.

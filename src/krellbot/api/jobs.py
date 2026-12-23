@@ -155,6 +155,7 @@ from krellbot.application.research_walk_forward import (
     walk_forward_size_refusal,
     walk_forward_view,
 )
+from krellbot.domain.spot_fill_models import declaration as fill_model
 from krellbot.paths import atomic_write
 from krellbot.research.holdout import HoldoutOverlap, assert_disjoint
 from krellbot.research.holdout_locks import (
@@ -1221,6 +1222,87 @@ class JobManager:
             holdout_reveal=internal.holdout_reveal,
         )
 
+    def _model_rows(self, internal: _InternalJob) -> list[dict]:
+        """Bind declarations to scored runs, in ledger order. Never label unscored rows."""
+        if internal.kind == JOB_KIND_RESEARCH_PORTFOLIO:
+            doc = self._read_portfolio(internal.id)
+            if not doc or doc.get("status") != STATUS_SCORED:
+                return []
+            inputs = doc["run_inputs"]
+            if compute_portfolio_run_id(inputs) != doc["run_id"]:
+                return []
+            return [
+                {
+                    "run_id": doc["run_id"],
+                    "receipt_canonical_sha256": None,
+                    "model": fill_model("next_open", inputs["packs"][0]["tf"]),
+                }
+            ]
+
+        if internal.kind == JOB_KIND_RESEARCH_BATCH:
+            batch = self._read_batch(internal.id) or {}
+            for member in batch["members"]:
+                if member["status"] == "ok" and (
+                    receipt_canonical_sha256(member["receipt"]) != member["run"]["receipt_canonical_sha256"]
+                ):
+                    return []
+            runs = self._member_runs(batch)
+        elif internal.kind == JOB_KIND_RESEARCH_SWEEP:
+            runs = self._sweep_runs(internal.id)
+        elif internal.kind == JOB_KIND_RESEARCH_WALK_FORWARD:
+            runs = self._walk_forward_runs(internal.id)
+        else:
+            runs = [internal.run]
+        rows = []
+        for run in runs:
+            if not isinstance(run, dict) or run.get("state") != JOB_STATE_SUCCEEDED:
+                continue
+            inputs = run["inputs"]
+            digest = run["receipt_canonical_sha256"]
+            if compute_run_id(**inputs) != run["run_id"]:
+                return []
+            if internal.kind == JOB_KIND_RESEARCH_BACKTEST and (
+                not internal.result or digest != receipt_canonical_sha256(internal.result["legacy_receipt"])
+            ):
+                return []
+            rows.append(
+                {
+                    "run_id": run["run_id"],
+                    "receipt_canonical_sha256": digest,
+                    "model": fill_model("next_open", inputs["tf"]),
+                }
+            )
+        return rows
+
+    def _model_receipt(self, internal: _InternalJob, *, record: bool = False) -> list[dict] | None:
+        """Keep legacy receipt bytes intact. Read only an exact match with the recorded assumptions."""
+        if internal.kind not in SUPPORTED_JOB_KINDS or _SIDE_CAR_JOB_ID.fullmatch(internal.id) is None:
+            return None
+        path = self._home / "research-fill-models" / f"{internal.id}.json"
+        try:
+            rows = self._model_rows(internal)
+            if not rows:
+                return None
+            encoded = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            if record:
+                path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                atomic_write(path, encoded)
+            else:
+                with path.open("rb") as stream:
+                    if stream.read(len(encoded) + 1) != encoded:
+                        return None
+            return rows
+        except (OSError, TypeError, ValueError, IndexError, KeyError, OverflowError, RecursionError):
+            return None
+
+    def fill_models_for(self, job_id: str) -> list[dict] | None:
+        """Terminal records are immutable. Verify outside the manager lock."""
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            if internal is None or internal.job.state not in JOB_STATES_TERMINAL:
+                return None
+        return self._model_receipt(internal)
+
     def _costs_path(self, job_id: str) -> Path | None:
         if _SIDE_CAR_JOB_ID.fullmatch(job_id) is None:
             return None
@@ -1662,11 +1744,15 @@ class JobManager:
                 return None
             return internal.result_snapshot()
 
-    def result_response_for(self, job_id: str) -> JSONResponse | None:
-        """Render directly into response bytes, without copying all trace dictionaries.
+    def result_renderer_for(self, job_id: str) -> Callable[[dict, dict[str, str]], JSONResponse] | None:
+        """Return a renderer for the stored result, or ``None`` exactly when result_for() would.
 
         Completion publishes a new result object under the queue lock. It is never
         mutated in place. Keep a reference while rendering outside the lock.
+        The renderer writes a new top-level object, the result's keys followed by
+        ``extra``, directly into response bytes, without copying all trace
+        dictionaries. It never hands out the reference, so the route can read
+        what it negotiates after it knows a result exists, as it did before.
         Python consumers still use result_for() to get their own mutable copies.
         """
         from fastapi.responses import JSONResponse
@@ -1674,7 +1760,13 @@ class JobManager:
         with self._lock:
             internal = self._jobs.get(job_id)
             result = internal.result if internal else None
-        return None if result is None else JSONResponse(result, status_code=200)
+        if result is None:
+            return None
+
+        def render(extra: dict, headers: dict[str, str]) -> JSONResponse:
+            return JSONResponse({**result, **extra}, status_code=200, headers=headers)
+
+        return render
 
     def fills_for(self, job_id: str) -> dict | None:
         """Return a succeeded job's per-bar fills keyed by ``bar_ts``, or ``None``.
@@ -1780,6 +1872,74 @@ class JobManager:
                 variants = len(packs)
         return {"run": record, "variants_tried": variants}
 
+    def linked_research(self, *, strategy_id: str, pack_sha256: str) -> dict:
+        """Link search and shared-capital jobs separately from individual receipts.
+
+        A sweep can name different variants of the same strategy. A portfolio
+        has a single joint result and must name the exact local pack in its
+        hashed inputs. No outcome is credited to an individual pack. Count
+        missing or inconsistent side-cars across the home because their pack
+        membership cannot be determined reliably.
+        """
+        with self._lock:
+            jobs = sorted(
+                (item.id, item.kind, item.job.state)
+                for item in self._jobs.values()
+                if item.kind in MULTI_RUN_JOB_KINDS
+                and item.kind != JOB_KIND_RESEARCH_BATCH
+                and item.job.state in JOB_STATES_TERMINAL
+            )
+        links = []
+        unknown = 0
+        for job_id, kind, state in jobs:
+            if not _SIDE_CAR_JOB_ID.fullmatch(job_id):
+                unknown += 1
+                continue
+            if kind == JOB_KIND_RESEARCH_PORTFOLIO:
+                doc = self._read_portfolio(job_id) or {}
+                inputs = doc.get("run_inputs")
+                packs = inputs.get("packs") if isinstance(inputs, dict) else None
+                if (
+                    not isinstance(packs, list)
+                    or not packs
+                    or not all(isinstance(p, dict) for p in packs)
+                    or doc.get("run_id") != compute_portfolio_run_id(inputs)
+                ):
+                    unknown += 1
+                    continue
+                if not any(p.get("pack_sha256") == pack_sha256 for p in packs):
+                    continue
+                members = [{"run_id": doc["run_id"], "matches_pack": True, "state": state}]
+            else:
+                records = (
+                    self._sweep_runs(job_id) if kind == JOB_KIND_RESEARCH_SWEEP else self._walk_forward_runs(job_id)
+                )
+                if not records:
+                    unknown += 1
+                    continue
+                members = []
+                incomplete = False
+                for run in records:
+                    try:
+                        run_id = compute_run_id(**run["inputs"])
+                    except (KeyError, TypeError, ValueError, OverflowError):
+                        incomplete = True
+                        continue
+                    if (
+                        run_id != run.get("run_id")
+                        or not isinstance(run.get("state"), str)
+                        or run["state"] not in JOB_STATES_TERMINAL
+                    ):
+                        incomplete = True
+                        continue
+                    same = run["inputs"]["pack_sha256"] == pack_sha256
+                    if same or _record_text(run, "request", "strategy_id") == strategy_id:
+                        members.append({"run_id": run_id, "matches_pack": same, "state": run["state"]})
+                unknown += int(incomplete)
+            if members:
+                links.append({"kind": kind, "job_id": job_id, "state": state, "runs": members})
+        return {"linked_jobs": links, "unverifiable_jobs": unknown}
+
     def run_evidence(self, *, strategy_id: str | None = None, pack_sha256: str | None = None) -> list[dict]:
         """Ended runs' stored evidence, as read-only copies, oldest job first.
 
@@ -1798,6 +1958,7 @@ class JobManager:
         job's stored id, never from a caller's text. The pack evidence
         record (``krellbot.application.pack_evidence``) reads these; nothing
         here is recomputed or written, and no job id or path is handed out.
+        See linked_research for separate multi-run links.
         A research.sweep job is not listed: its own record names no strategy
         or pack bytes, and its trials are not listed here yet. Nor is a
         research.walk_forward job, for the same reasons: its fold runs are
@@ -2579,6 +2740,8 @@ class JobManager:
                         )
                 # A portfolio that did not score keeps no result, with its code and words.
                 self._end_portfolio(internal, outcome)
+                if self._runner is None:
+                    self._model_receipt(internal, record=True)
 
                 if self._running_id == internal.id:
                     self._running_id = None

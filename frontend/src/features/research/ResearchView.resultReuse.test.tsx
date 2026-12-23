@@ -78,6 +78,45 @@ it("keeps every dense signal path and timestamp while bounding SVG nodes", () =>
   }
 });
 
+it("keeps hollow and solid receipt diamonds in separate dense paths at their own bars", () => {
+  const n = 1_200;
+  const series = Array.from({ length: n }, (_, index) => ({
+    index, barTs: 10000 + index, close: index % 2 ? 20 : 10,
+  }));
+  const signals: prices.TradeMarker[] = series.filter(point => point.index % 3 !== 2).map(point => ({
+    ...point, side: point.index % 2 ? "sell" : "buy", source: "trace.target",
+  }));
+  // Receipts at 6k share a signal bar; receipts at 6k + 5 do not, and they
+  // often fall in the same plot column with the same side.
+  const receipts: prices.TradeMarker[] = series
+    .filter(point => point.index % 6 === 0 || point.index % 6 === 5)
+    .map(point => ({ ...point, side: Math.floor(point.index / 6) % 2 ? "sell" : "buy", source: "receipt.trades" }));
+  render(<prices.PriceWithTradesChart series={series} markers={[...signals, ...receipts]} />);
+  const paths = [...screen.getByTestId("research-price-with-trades-svg").querySelectorAll("path[data-side]")];
+  expect(paths.length).toBeLessThan(signals.length + receipts.length);
+  expect(paths.every(path => path.getAttribute("data-dense") === "true")).toBe(true);
+  const isReceipt = (path: Element) => path.querySelector("title")!.textContent!.includes("receipt");
+  const barsOf = (group: Element[]) => group.flatMap(path => path.getAttribute("data-bar-ts")!.split(" ").map(Number));
+  const signalPaths = paths.filter(path => !isReceipt(path));
+  expect(signalPaths.every(path => !path.hasAttribute("data-shared"))).toBe(true);
+  expect(barsOf(signalPaths).sort()).toEqual(signals.map(marker => marker.barTs).sort());
+  const signalBars = new Set(signals.map(marker => marker.barTs));
+  const xAt = (index: number) => 52 + (index / (n - 1)) * 576;
+  const yAt = (close: number) => 16 + ((20 - close) / 10) * 156;
+  for (const side of ["buy", "sell"]) {
+    for (const shared of [true, false]) {
+      const group = paths.filter(path => isReceipt(path) && path.getAttribute("data-side") === side
+        && (path.getAttribute("data-shared") === "true") === shared);
+      const expected = receipts.filter(marker => marker.side === side && signalBars.has(marker.barTs) === shared);
+      expect(expected.length).toBeGreaterThan(0);
+      expect(barsOf(group)).toEqual(expected.map(marker => marker.barTs));
+      expect(group.map(path => path.getAttribute("d")).join(" ")).toBe(expected.map(marker => shared
+        ? `M ${xAt(marker.index)} ${yAt(marker.close) - 11} l 10 11 -10 11 -10 -11 Z`
+        : `M ${xAt(marker.index)} ${yAt(marker.close) - 6} l 5 6 -5 6 -5 -6 Z`).join(" "));
+    }
+  }
+});
+
 
 it("bounds dense chart lines to exact column extrema and endpoints", () => {
   const series = Array.from({ length: 100_000 }, (_, index) => ({

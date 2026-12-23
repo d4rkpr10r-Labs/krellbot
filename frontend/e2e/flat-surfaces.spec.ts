@@ -1,6 +1,7 @@
 /**
- * Flat surfaces on Workspace home and Settings (docs/design-system.md,
- * "Shell composition", contract KRELL-SIGNAL-20261010).
+ * Flat surfaces on Workspace home, Settings, Run, Strategies, Packs, Krell
+ * and Operations (docs/design-system.md, "Shell composition", contract
+ * KRELL-SIGNAL-20261010).
  *
  * At 1440×900 and 390×844 this pins:
  *
@@ -24,10 +25,15 @@
  * 4. Touch targets. On the phone, every control on home and in the
  *    starter chooser is at least 44px tall.
  *
+ * The other views are walked as they first open and again with everything
+ * they fold away opened: Run in its default Guided mode, Strategies fresh,
+ * with a starter open and with its Library open, and every Operations
+ * section expanded.
+ *
  * Fresh guarded workstation per test; the shell suites seed a dismissed
  * wizard, the armed home goes through the real first-run wizard.
  */
-import type { Page } from "@playwright/test";
+import type { Page, Route } from "@playwright/test";
 import { test, expect } from "./journey-harness/journey-harness";
 import { clickNav } from "../journeys/helpers/journey-steps";
 
@@ -69,7 +75,113 @@ const SECTION_READY: Readonly<Record<string, ReadonlyArray<{ testId: string; tex
   about: [{ testId: "app-home-about-version" }],
 };
 
+/** A further state of a view: how to open it, and what shows once it has. */
+type ViewState = { name: string; open: (page: Page) => Promise<void> };
+
+/**
+ * The other views, each opened from the brand bar. `ready` is what shows
+ * once the view has loaded; `states` are walked after its first state, in
+ * order, without leaving the view.
+ */
+const VIEWS: ReadonlyArray<{ nav: string; ready: ReadonlyArray<string>; states: ReadonlyArray<ViewState> }> = [
+  {
+    // A fresh workstation opens Run in Guided mode, on its first step.
+    nav: "Run",
+    ready: ["run-mode-switch", "run-guided"],
+    states: [{ name: "with its sections open", open: openFolded }],
+  },
+  {
+    nav: "Strategies",
+    ready: ["library-toggle", "editor-host", "starter-picker", "strategy-explanation"],
+    states: [
+      {
+        name: "with a starter open",
+        open: async (page) => {
+          await page
+            .locator('[data-testid^="starter-picker-item-"]')
+            .first()
+            .getByRole("button")
+            .click();
+          await expect(page.getByTestId("strategy-explanation-metadata")).toBeVisible();
+          await expect(page.getByTestId("strategy-explanation-indicators")).toBeVisible();
+        },
+      },
+      {
+        name: "with its Library open",
+        open: async (page) => {
+          await page.getByTestId("library-toggle").click();
+          await expect(page.getByTestId("library-toggle")).toHaveAttribute("aria-expanded", "true");
+          await openFolded(page);
+        },
+      },
+    ],
+  },
+  {
+    nav: "Packs",
+    ready: ["packs-view"],
+    states: [
+      {
+        name: "with its sections open",
+        open: async (page) => {
+          await openFolded(page);
+          await expect(page.getByTestId("packs-lanes")).toBeVisible();
+        },
+      },
+    ],
+  },
+  { nav: "Krell", ready: ["krell-view"], states: [] },
+  {
+    nav: "Operations",
+    ready: ["operations-view", "ops-deployments-panel", "ops-alerts-panel"],
+    states: [
+      {
+        name: "with every section open",
+        open: async (page) => {
+          await openFolded(page);
+          for (const testId of ["ops-notifications", "ops-live-authorization", "ops-acknowledged-alerts"]) {
+            await expect(page.getByTestId(testId)).toBeVisible();
+          }
+        },
+      },
+    ],
+  },
+];
+
 type SurfaceDepth = { depth: number; chain: string[]; panelDepth: number; panelChain: string[] };
+
+/** Open every folded disclosure and details under <main>, until none is left. */
+async function openFolded(page: Page): Promise<void> {
+  const folded = page.locator(
+    'main button.kbot-disclosure__summary[aria-expanded="false"]:visible, main details:not([open]) > summary:visible',
+  );
+  for (let opened = 0; (await folded.count()) > 0; opened += 1) {
+    expect(opened, "every folded section opens").toBeLessThan(40);
+    await folded.first().click();
+  }
+}
+
+/**
+ * Packs loads the signed catalogue and the community index on mount, which
+ * the journey network guard would refuse. Fake both, loopback-only, the
+ * way packs-browse-install.spec.ts does.
+ */
+async function stubPackNetwork(page: Page): Promise<void> {
+  const fulfill = (body: unknown) => async (route: Route) => {
+    if (route.request().method() !== "GET") {
+      await route.continue();
+      return;
+    }
+    await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) });
+  };
+  await page.route(
+    "**/api/v1/catalogue",
+    fulfill({ schema_version: "1", catalogue_version: "1", updated: "2026-11-16T00:00:00Z", packs: [] }),
+  );
+  await page.route(
+    "**/api/v1/community/index",
+    fulfill({ schema_version: "1", index_url: "https://raw.githubusercontent.com/", packs: [] }),
+  );
+}
 
 async function settle(page: Page): Promise<void> {
   await page.evaluate(() => document.fonts.ready);
@@ -405,6 +517,33 @@ for (const viewport of VIEWPORTS) {
       }
       await expectFlat(page, `Settings → ${section}`);
       await expectGradientAtBottom(page, `Settings → ${section}`);
+    }
+  });
+
+  test(`Run, Strategies, Packs, Krell and Operations stay two surfaces deep over a full-viewport gradient at ${viewport.name}`, async ({
+    journey,
+  }) => {
+    test.setTimeout(240_000);
+    const page = journey.page;
+    await stubPackNetwork(page);
+    await page.setViewportSize({ width: viewport.width, height: viewport.height });
+    await page.goto(journey.workstation.baseURL);
+    await journey.waitForSessionReady(page);
+
+    for (const view of VIEWS) {
+      await clickNav(page, view.nav);
+      for (const testId of view.ready) {
+        await expect(page.getByTestId(testId), `${view.nav} has loaded`).toBeVisible({
+          timeout: 20_000,
+        });
+      }
+      await expectFlat(page, view.nav);
+      await expectGradientAtBottom(page, view.nav);
+      for (const state of view.states) {
+        await state.open(page);
+        await expectFlat(page, `${view.nav} ${state.name}`);
+        await expectGradientAtBottom(page, `${view.nav} ${state.name}`);
+      }
     }
   });
 }
