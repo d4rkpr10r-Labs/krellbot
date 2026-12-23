@@ -1,5 +1,6 @@
 """A second contract, owner or provider must not bypass a related-event cap."""
 
+import asyncio
 import json
 from decimal import Decimal as D
 
@@ -8,6 +9,8 @@ import pytest
 from krellbot.application.observation_scheduler import ObservationScheduler
 from krellbot.domain import event_prices as ep
 from krellbot.execution import family_risk
+from krellbot.execution.event_contracts import workstation_states
+from krellbot.predictions.fees import FeeSchedule
 from krellbot.storage.database import OperationalStore, StoreBusy
 from krellbot.storage.outbox import Outbox
 from tests import test_prediction_market_workflow as runs
@@ -259,3 +262,232 @@ def test_unreadable_policy_refuses_new_buys_but_cannot_prevent_manual_close(work
     with pytest.raises(ValueError, match="family_risk_unknown"):
         execute(wallet, "second", OTHER, market=market("BINARY-B"))
     assert execute(wallet, "close", intent=ep.SELL_YES, limit_price=D("0.30"), quantity=D("1.75"))["status"] == "filled"
+
+
+def risk(store):
+    with store.transaction() as conn:
+        return family_risk.report(conn, workstation_states(store, conn))
+
+
+def strip_identities(store):
+    """Ledgers written before event identities hold the same rows without them."""
+    with store.transaction() as conn:
+        conn.execute("UPDATE ledger SET payload=json_remove(payload, '$.family') WHERE kind='prediction_paper_v1'")
+
+
+@pytest.mark.parametrize("provider", ["kalshi", "polymarket"])
+def test_a_runs_recorded_checks_supply_the_event_a_fresh_observation_records(workstation, tmp_path, provider):
+    app, headers, venues = workstation
+    pack = runs.config(provider)
+    runs.command(app, headers, "arm", **pack)
+    assert runs.command(app, headers, "tick", run_id=pack["run_id"], request_id="buy")["last_decision"]["status"] == (
+        "filled"
+    )
+    event = "kalshi:KXTEST-26DEC" if provider == "kalshi" else "polymarket:" + str(venues.poly.row["events"][0]["id"])
+    before = call(app, PATH, headers)[2]["families"]
+    assert [row["event"] for row in before] == [event]
+    store = OperationalStore(tmp_path / "ops.sqlite")
+    strip_identities(store)
+    after = call(app, PATH, headers)[2]
+    assert (after["unknown_units"], after["unknown_markets"], after["families"]) == ([], [], before)
+    runs.command(app, headers, "tick", run_id=pack["run_id"], request_id="observe")
+    with store.transaction() as conn:
+        recorded = conn.execute(
+            """SELECT json_extract(payload, '$.family.key') FROM ledger
+               WHERE kind='prediction_paper_v1' AND json_extract(payload, '$.family') IS NOT NULL"""
+        )
+        assert [row[0] for row in recorded] == [event]
+
+
+def test_only_agreeing_recorded_checks_recover_an_event_and_the_report_names_what_stays_unknown(tmp_path, fixture):
+    svc, clock, client, config = fixture
+    svc.command("arm", config)
+    assert svc.command("tick", {"run_id": "forecast", "request_id": "buy"})["last_decision"]["status"] == "filled"
+    client.final = True
+    clock.ms += 61000
+    assert svc.command("tick", {"run_id": "forecast", "request_id": "settle"})["last_decision"]["status"] == "settled"
+    svc.command("stop", {"run_id": "forecast"})
+    store = OperationalStore(tmp_path / "ops.sqlite")
+    strip_identities(store)
+    with store.transaction() as conn:
+        family_risk.change(conn, {"revision": 0, "limits": [limit(usd="100")]})
+        ticks = conn.execute("SELECT decision, request_id FROM prediction_ticks WHERE run_id='forecast'").fetchall()
+    # The observation worker never checks this stopped run again, since it holds nothing.
+    assert risk(store)["unknown_units"] == []
+    client.final = False
+    svc.command("arm", {**config, "run_id": "second", "market_id": "BINARY-B"})
+    assert svc.command("tick", {"run_id": "second", "request_id": "buy"})["last_decision"]["status"] == "filled"
+    client.final = True
+    named = [{"provider": "kalshi", "market": "BINARY", "run": "forecast", "reason": "no_event_identity"}]
+    for damage in (
+        "json_set(decision, '$.comparison.event', 'ELSEWHERE') WHERE request_id='settle' AND",
+        "json_remove(decision, '$.comparison') WHERE",
+        "'{broken' WHERE request_id='buy' AND",
+        "json_set(decision, '$.comparison.version', 2) WHERE request_id='buy' AND",
+    ):
+        with store.transaction() as conn:
+            conn.execute(f"UPDATE prediction_ticks SET decision={damage} run_id='forecast'")
+        result = risk(store)
+        assert (result["unknown_units"], result["unknown_markets"]) == (["USD"], named), damage
+        assert result["usage"] == [{"loss": None, "markets": None, "breach": "family_risk_unknown"}]
+        with store.transaction() as conn:
+            conn.executemany("UPDATE prediction_ticks SET decision=? WHERE run_id='forecast' AND request_id=?", ticks)
+    # A check of another market says nothing about this one.
+    with store.transaction() as conn:
+        conn.execute(
+            """UPDATE prediction_ticks SET decision=json_set(decision, '$.comparison.market_id', 'OTHER',
+               '$.comparison.event', 'ELSEWHERE') WHERE run_id='forecast' AND request_id='settle'"""
+        )
+    assert risk(store)["unknown_markets"] == []
+    # Nor does another run's check of the same market. A position takes the event its own run read.
+    with store.transaction() as conn:
+        conn.execute(
+            """UPDATE prediction_ticks SET decision=json_set(decision, '$.comparison.market_id', 'BINARY',
+               '$.comparison.event', 'ELSEWHERE') WHERE run_id='second' AND request_id='buy'"""
+        )
+    assert risk(store)["unknown_markets"] == []
+    with store.transaction() as conn:
+        conn.execute("UPDATE prediction_ticks SET decision=json_remove(decision, '$.comparison')")
+    assert risk(store)["unknown_markets"] == named
+    # A fresh check of the stopped run records the event its market has now.
+    svc.command("tick", {"run_id": "forecast", "request_id": "check"})
+    assert (risk(store)["unknown_units"], risk(store)["unknown_markets"]) == ([], [])
+
+
+def test_without_a_covering_limit_a_moved_market_is_entered_and_counts_once_toward_each_event(workstation, tmp_path):
+    app, headers, _ = workstation
+    wallet = account(tmp_path)
+    execute(wallet)
+    later = {"limit_price": D("0.55"), "quantity": D(1), "book_observed_ms": NOW + 2, "now_ms": NOW + 2}
+    # The provider moved this market to another event. With no limits set, nothing changes.
+    assert execute(wallet, "moved", market=market(event_ticker="MOVED"), **later)["filled"] == "1"
+    report = save(app, headers, limit(usd="5"), limit("kalshi:MOVED", usd="5"), limit("kalshi:EVENT", "kalshi:MOVED"))
+    assert [(row["loss"], row["markets"]) for row in report["usage"]] == [({"USD": "1.3875"}, 1)] * 3
+    assert report["usage"][2]["breach"] == "family_max_loss"
+    report = save(app, headers, limit("kalshi:THIRD"), revision=report["revision"])
+    with pytest.raises(ValueError, match="family_identity_changed"):
+        execute(
+            wallet,
+            "third",
+            market=market(event_ticker="THIRD"),
+            **{**later, "book_observed_ms": NOW + 3, "now_ms": NOW + 3},
+        )
+    # A limit on an event recorded earlier also refuses an entry under a new one.
+    save(app, headers, limit("kalshi:MOVED", usd="5"), revision=report["revision"])
+    with pytest.raises(ValueError, match="family_identity_changed"):
+        execute(
+            wallet,
+            "fourth",
+            market=market(event_ticker="FOURTH"),
+            **{**later, "book_observed_ms": NOW + 4, "now_ms": NOW + 4},
+        )
+
+
+def test_an_observed_move_counts_a_held_market_toward_both_events(workstation, tmp_path):
+    app, headers, _ = workstation
+    wallet = account(tmp_path)
+    execute(wallet)
+    wallet.observe(market(event_ticker="MOVED"), owner=OWNER)
+    report = save(app, headers, limit(usd="5"), limit("kalshi:MOVED", usd="5"))
+    assert [row["loss"] for row in report["usage"]] == [{"USD": "0.8375"}] * 2
+
+
+def test_external_inventory_never_counts_or_leaves_a_unit_unknown(workstation, tmp_path):
+    app, headers, _ = workstation
+    wallet = account(tmp_path)
+    wallet.record_external(market("HELD"), leg=ep.YES, quantity=D(5))
+    report = save(app, headers, limit(usd="1.060202", count=1))
+    assert (report["unknown_units"], report["unknown_markets"], report["families"]) == ([], [], [])
+    assert report["usage"] == [{"loss": {"USD": "0"}, "markets": 0, "breach": None}]
+    assert execute(wallet)["status"] == "partial"
+
+
+def test_an_entry_exactly_at_both_limits_is_admitted_and_a_pending_sale_adds_nothing(
+    workstation, tmp_path, monkeypatch
+):
+    app, headers, _ = workstation
+    wallet = account(tmp_path)
+    # Its reservation of 1.060202 and its one market equal the limits.
+    save(app, headers, limit(usd="1.060202", count=1))
+    assert execute(wallet)["status"] == "partial"
+    seen = []
+    original = Outbox.dispatch
+
+    def pending(self, *args, **kwargs):
+        seen.append(call(app, PATH, headers)[2]["usage"])
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Outbox, "dispatch", pending)
+    # Fees above the proceeds make this sale reserve cash. It still adds no exposure.
+    sale = execute(
+        wallet, "exit", intent=ep.SELL_YES, limit_price=D("0.30"), quantity=D(1), fees=FeeSchedule("quadratic", D(25))
+    )
+    assert D(sale["cash_change"]) < 0
+    assert seen == [[{"loss": {"USD": "0.8375"}, "markets": 1, "breach": None}]]
+
+
+def test_a_pending_buy_adds_its_reservation_to_the_same_runs_position(workstation, tmp_path, monkeypatch):
+    app, headers, _ = workstation
+    wallet = account(tmp_path)
+    execute(wallet)
+    save(app, headers, limit(usd="5"))
+    seen = []
+    original = Outbox.dispatch
+
+    def pending(self, *args, **kwargs):
+        seen.append(call(app, PATH, headers)[2]["usage"])
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Outbox, "dispatch", pending)
+    more = {"limit_price": D("0.55"), "quantity": D(1), "book_observed_ms": NOW + 2, "now_ms": NOW + 2}
+    assert execute(wallet, "more", **more)["filled"] == "1"
+    # The position's 0.8375 and the purchase's reservation of 0.550303 both count.
+    assert seen == [[{"loss": {"USD": "1.387803"}, "markets": 1, "breach": None}]]
+
+
+def test_a_negative_zero_loss_limit_is_refused(workstation):
+    app, headers, _ = workstation
+    for spelling in ("-0", "-0.00"):
+        save(app, headers, limit(usd=spelling), expected=400)
+    assert save(app, headers, limit(usd="0"))["limits"][0]["max_loss"] == {"USD": "0"}
+
+
+def test_a_deeply_nested_ledger_row_reports_unknown_risk(workstation, tmp_path):
+    app, headers, _ = workstation
+    store = OperationalStore(tmp_path / "ops.sqlite")
+    with store.transaction() as conn:
+        conn.execute(
+            "INSERT INTO ledger(kind,payload) VALUES ('prediction_paper_v1',?)", ("[" * 100000 + "]" * 100000,)
+        )
+    assert call(app, PATH, headers)[:3:2] == (503, {"code": "family_risk_unknown"})
+    assert save(app, headers, limit(), expected=503) == {"code": "family_risk_unknown"}
+    assert family_risk.policy(store.connect()) == (0, [])
+
+
+def test_a_busy_store_refuses_a_policy_change_with_its_own_code(workstation, tmp_path):
+    app, headers, _ = workstation
+    store = OperationalStore(tmp_path / "ops.sqlite")
+    with store.transaction():
+        assert save(app, headers, limit(), expected=503) == {"code": "store_busy"}
+    assert family_risk.policy(store.connect()) == (0, [])
+
+
+def test_a_policy_change_reports_after_its_commit_and_off_the_event_loop(workstation, tmp_path, monkeypatch):
+    app, headers, _ = workstation
+    real = family_risk.report
+    seen = []
+
+    def report(conn, states):
+        try:
+            asyncio.get_running_loop()
+            on_loop = True
+        except RuntimeError:
+            on_loop = False
+        # Another writer can take the store while the report is read.
+        with OperationalStore(tmp_path / "ops.sqlite").transaction():
+            seen.append(on_loop)
+        return real(conn, states)
+
+    monkeypatch.setattr(family_risk, "report", report)
+    assert save(app, headers, limit())["revision"] > 0
+    assert seen and not any(seen)
