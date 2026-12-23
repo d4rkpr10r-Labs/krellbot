@@ -27,9 +27,11 @@ entry or exit signal never fills.
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import ROUND_DOWN, Decimal
 
+from krellbot.data.candles import TF_MS
+from krellbot.domain.protections import Close, assess
 from krellbot.pack.evaluate import run_series
 from krellbot.pack.model import Candle, Target
 
@@ -102,6 +104,8 @@ class LoopState:
     pending: PendingFill | None = None
     trade_count: int = 0
     round_trip_open_qty: Decimal | None = None
+    closed: list[Close] = field(default_factory=list)
+    round_trip_cash: Decimal = ZERO
 
 
 class Backtester:
@@ -136,6 +140,7 @@ class Backtester:
         self.slippage_mult = Decimal(str(slippage_mult))
         self.slip = (Decimal(self.slippage_bps) / TEN_THOUSAND) * self.slippage_mult
         self._targets: tuple[Target, ...] = ()
+        self.protections: list[dict] = []
 
     @property
     def targets(self) -> tuple[Target, ...]:
@@ -193,6 +198,7 @@ class Backtester:
         Bit-identical to per-prefix evaluation because every pack indicator
         is causal (see run_series).
         """
+        self.protections.clear()
         targets = run_series(self.pack, self.candles)
         self._targets = tuple(targets)
         return targets
@@ -244,12 +250,26 @@ class Backtester:
         ):
             state.stop_price = target.stop_price
 
+        rules = self.pack.get("risk", {}).get("protections")
+        held = False
+        if rules:
+            self._record_protection_fills(state, legs, candle)
+            report = assess(
+                rules,
+                state.closed,
+                bar_ms=candle.ts_ms,
+                period_ms=TF_MS[self.pack["timeframe"]],
+                capital=self.starting_cash,
+            )
+            self.protections.append(report)
+            held = report["status"] != "clear"
+
         # Past the decisions, a bar is stepped for its stop and a queued fill alone.
         if t >= self.decision_end:
             return legs
         at_close = self.fill_model == "bar_close"
         if not stop_fired and (at_close or t + 1 < len(self.candles)):
-            if target.reason == "entry" and ledger.qty == ZERO:
+            if target.reason == "entry" and ledger.qty == ZERO and not held:
                 state.stop_price = target.stop_price
                 state.pending = PendingFill(
                     side="buy", base_price=candle.close if at_close else self.candles[t + 1].open
@@ -262,7 +282,24 @@ class Backtester:
             if at_close and state.pending is not None:
                 legs.append(self._signal_leg(state.pending, ledger, state))
                 state.pending = None
+                if rules:
+                    # A signal sale on the close first affects the next entry decision.
+                    self._record_protection_fills(state, [legs[-1]], candle)
         return legs
+
+    @staticmethod
+    def _record_protection_fills(state: LoopState, legs: list[dict], candle: Candle) -> None:
+        for leg in legs:
+            if not leg["qty"]:
+                continue
+            amount = leg["price"] * leg["qty"]
+            if leg["side"] == "buy":
+                state.round_trip_cash -= amount + leg["fee"]
+            else:
+                net = state.round_trip_cash + amount - leg["fee"]
+                state.closed.append(Close(candle.ts_ms, net, leg["is_stop"]))
+                state.closed = state.closed[-100:]
+                state.round_trip_cash = ZERO
 
     def _signal_leg(self, pending: PendingFill, ledger: Ledger, state: LoopState) -> dict:
         fill = self._execute_pending(pending, ledger, pending.base_price)
