@@ -3,7 +3,7 @@
     "name": "kalshi",
     "workload_sha256": "52e9aa86822f17f2cafc2d63c17f67e3a792fb733a98d60ab2d4ccfbd265ca7f",
     "ordered_event_sha256": "678b895561084f80bf67e1c841a9de42a3f39624d9e9a308efdd8c286b035d9e",
-    "final_ledger_sha256": "7c4791036f97d5caebbf83dd78f2ab0724daa6ec6b364405eabd2d16305418cb",
+    "final_ledger_sha256": "a33b107f197cfd755cefc5fee54bfea64fd762c476606e0c0ed7601aaccf90f9",
     "events": 100,
     "filled": "2",
     "fees": "0.035"
@@ -12,7 +12,7 @@
     "name": "polymarket",
     "workload_sha256": "1a1fb5ee648c5b762e959b133b05cbb9cee3c38debbe5e12bb0f95aed658e980",
     "ordered_event_sha256": "12c5577699419de9979973750fafe23ecb13459bd756525f0a3d4ccdcc9ccbb7",
-    "final_ledger_sha256": "ed34a79bd7904cc9d84a7a9dae4260a7e54f8658ea72280ec0f1d07cbe766598",
+    "final_ledger_sha256": "b6009a2939c9f1cea0f588559e817a3916b0e55dd9852b80e036a5289cf46ed4",
     "events": 100,
     "filled": "5",
     "fees": "0.0625"
@@ -22,6 +22,7 @@
     "markets": 10,
     "passes": 90,
     "request_count": 100,
+    "reservations": 100,
     "checks": 10,
     "captures": 60,
     "order_count": 10,
@@ -30,7 +31,7 @@
     "shortfall": 0,
     "gaps": 0,
     "workload_sha256": "e7561fa9c80534bb1a037bb543675fca5b32417ee71033c3c86e63b98f9061f3",
-    "ordered_event_sha256": "1852e4471d0ed2777ca04f3dcada67f9ad05eb192dcf68c51192b7d33e4fdefd",
-    "final_ledger_sha256": "1922f8b90e2db862a1457afbd7c97c822febbc8a2c303e786fd4e7daa31caea7"
+    "ordered_event_sha256": "951813bf509633d19a3e09ed060ea33751357ae63a69518817a78218d404068f",
+    "final_ledger_sha256": "1aa4e25dd8ff5ce1d567e7dac8567d4f32e8b827662cb83dcb24eb60b3e30aa3"
   }
 }
