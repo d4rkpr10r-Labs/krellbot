@@ -8,4 +8,8 @@
 
 **Consequences** This is a depth sensitivity study. It does not establish atomic execution, funding, settlement or profit. Fees are paper estimates, not venue receipts. Cash and fees stay separate in USD and pUSD. The matching time and residual quantities are explicit. A later execution model must take a new version.
 
+Version 1 requires each captured leg to equal the single reviewed term set: the rule text and close time exactly, and Polymarket's resolution source. Real venues word their rules differently and close at different times, so no unedited Kalshi and Polymarket pair can yet produce a recorded-depth result. Results so far come from synthetic or edited captures and are not market evidence.
+
+The book check is stricter than a paper order's. A paper order checks only the levels it fills. Here one malformed level anywhere on the leg's side of the book refuses the whole leg, even a level the sweep would not reach: off the price grid, out of order or outside 0 to 1, bids included. A study can therefore refuse a book that a paper order would still fill.
+
 **Reversal** Remove the read-only simulation route without changing local rule approvals, saved runs or recorded frames.

@@ -574,6 +574,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - `event_contracts.observe` appends a ledger row with no cash change on every newer observation of a held or closed market, and every read replays all rows.
 - After the clock steps back, minute request IDs repeat, so both prediction schedulers replay stored decisions without reading anything until the clock catches up.
 - The rule-review API answers with the generic 400 message, because its own refusal text is missing from the public message list.
+- The paired study's version 1 needs each captured leg to equal the single reviewed term set (rule text and close time exactly, and Polymarket's source), so no unedited Kalshi/Polymarket pair can reach a recorded-depth result yet.
 - A Polymarket signal kept for a second book expires after 60 s, the same as the worker's check period, so many entries need a second try.
 - The prediction paper API answers 400 `prediction_paper_refused` for a busy run instead of a 409 conflict.
 - The observation worker never checks a stopped run whose position has settled, so a later amended result is not paid.

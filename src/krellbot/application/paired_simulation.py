@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from dataclasses import asdict
 from decimal import Context, Decimal, localcontext
 
 from krellbot.application.rule_mapping import VENUES, RuleReview
@@ -17,6 +18,11 @@ CURRENCY = {"kalshi": "USD", "polymarket": "pUSD"}
 
 def _text(value):
     return format(value.normalize(), "f")
+
+
+def _fee_terms(fees):
+    # The record a paper order keeps, so a zero fee shows the waiver behind it.
+    return {k: str(v) for k, v in (fees.terms() if isinstance(fees, FeeSchedule) else asdict(fees)).items()}
 
 
 def _leg(provider, terms, raw, side, at, quantity):
@@ -129,6 +135,7 @@ def _leg(provider, terms, raw, side, at, quantity):
         "levels": levels,
         "currency": market.payoff.currency,
         "fee_model": frame.fees.model_version if isinstance(frame.fees, FeeSchedule) else "polymarket-usdc-taker-v1",
+        "fee_schedule": _fee_terms(frame.fees),
         "depth_ms": frame.book["observed_at_ms"],
     }
 
@@ -141,7 +148,7 @@ def simulate(home, *, contracts, observations, at_ms, quantity, kalshi_side):
         raise ValueError("Two named legs and one direction are required.")
     with localcontext(Context(prec=48)):
         requested = _number("quantity", quantity)
-        if not 0 < requested <= 1_000_000 or type(at_ms) is not int or at_ms < 0:
+        if not 0 < requested <= 1_000_000 or type(at_ms) is not int or not 0 <= at_ms <= 253402300799999:
             raise ValueError("Invalid paired study.")
         legs = {}
         for provider in VENUES:

@@ -152,9 +152,35 @@ After reviewing both sides, submit the same object with top-level `sha256` and `
 
 ### Simulate two legs independently
 
-After approving the two exact snapshots, use the local authenticated POST `/api/v1/research/paired-simulation` with `contracts` from that review, UTC millisecond `at_ms`, decimal-string `quantity`, `kalshi_side` of `yes` or `no` and an `observations` object. Name both `kalshi` and `polymarket`. Each value is a captured frame, null for absent evidence, or a quote object with `quote` and `observed_ms`. The second side is the opposite of the first.
+After approving the two exact snapshots, use the local authenticated POST `/api/v1/research/paired-simulation` with `contracts` from that review, UTC millisecond `at_ms` up to 253402300799999, decimal-string `quantity` up to 1,000,000, `kalshi_side` of `yes` or `no` and an `observations` object. Name both `kalshi` and `polymarket`. Each value is a captured frame, null for absent evidence, or a quote object with `quote` and `observed_ms`. The second side is the opposite of the first. A `quote` is the price of that leg's own side: with `kalshi_side` of `yes`, the Polymarket quote is its NO price.
 
-The study checks rules, close time, Polymarket source and native token identity. Kalshi settlement-source review relies on the operator's declaration. Each leg is one immediate purchase across its recorded levels. Its fees round per fill as one paper order does. Kalshi fee terms must come from a capture that records waivers, and they must still apply at `at_ms`. A waiver that ends, or a known fee change, before then refuses that leg. Each leg must settle in its own venue's cash. Recorded size caps every fill. A quote never supplies size. Check **unmatched** even when both books filled something. Seven simulated contracts on one leg and two on the other would leave five unmatched on the first. USD and pUSD charges stay separate. No account, order or settlement is created.
+Version 1 requires each captured leg to equal the single reviewed term set: the rule text and close time exactly, and Polymarket's resolution source. Real venues word their rules differently and close at different times, so no unedited Kalshi and Polymarket pair can yet produce a recorded-depth result. Results so far come from synthetic or edited captures. They are not market evidence.
+
+For Kalshi, the reviewed `rules` must equal its primary rules, a blank line, then its secondary rules. An empty part is left out, with no blank line. For Polymarket, `rules` must equal its primary rules and `source` its secondary rules, which name the resolution source. The reviewed `cutoff_ms` must equal each venue's close time. The study also checks native token identity. Kalshi settlement-source review relies on the operator's declaration.
+
+Each leg is one immediate purchase across its recorded levels. A capture taken after `at_ms` is refused. The book and the market observation must each be at most 60 seconds older than `at_ms`. A quote must also be at most 60 seconds old, and not dated after `at_ms`. The quantity must suit each venue's captured step and minimum. Kalshi counts in steps of 0.01 contracts with a minimum of 0.01. Polymarket counts in steps of 0.01 with the market's own minimum order size. At each level the fill rounds down to the step, so size below one step is skipped. One malformed level on the leg's side of the book refuses the whole leg, even a level the purchase would not reach: off the price grid, out of order or outside 0 to 1, bids included. A best bid at or above the best ask also refuses it. Fees round per fill as one paper order does. Kalshi fee terms must come from a capture that records waivers, and they must still apply at `at_ms`. A waiver or known fee change that ends at or before `at_ms` refuses that leg. Each leg must settle in its own venue's cash. Recorded size caps every fill. A quote never supplies size. A leg that bought something lists the fee terms it used under `fee_schedule`, as a paper order records them, so a zero fee during a waiver shows its `waiver_until_ms`. Check **unmatched** even when both books filled something. Seven simulated contracts on one leg and two on the other would leave five unmatched on the first. USD and pUSD charges stay separate. No account, order or settlement is created.
+
+A leg's `status` is `filled` or `partial` when it bought something. Otherwise it gives the reason:
+
+- `missing`: the observation is null.
+- `invalid`: the observation cannot be read, or does not match its venue, market, outcome tokens or fee fields. A repeated price or a level without size anywhere in the book is also `invalid`.
+- `quote_only`: a quote without recorded size.
+- `invalid_quote`: a quote outside 0 to 1, more than 60 seconds old or dated after `at_ms`.
+- `source_change`: Polymarket's resolution source differs from the review.
+- `terms_change`: the rule text or close time differs from the review.
+- `ineligible`: the capture is dated after `at_ms`, or at `at_ms` the market is not open (paused or closed, for example), not yet open or past its close time. A combination market, an unsupported payoff or unsupported settlement bounds is also `ineligible`.
+- `currency_mismatch`: the market does not settle in its own venue's cash.
+- `settlement`: a result, settlement value or settlement time is recorded.
+- `no_depth`: no book, no asks on the leg's side, or nothing fills.
+- `stale`: the book or the market observation is more than 60 seconds older than `at_ms`.
+- `fees_unknown`: no fee terms were captured.
+- `fees_unverified`: the Kalshi capture does not record waivers.
+- `fees_expired`: a Kalshi waiver or fee change ends at or before `at_ms`.
+- `quantity_rule`: the quantity does not suit the venue's step or minimum.
+- `invalid_depth`: a malformed level on the leg's side of the book.
+- `crossed`: the best bid is at or above the best ask.
+
+`basis` is `quote_only` when either leg has only a quote. Otherwise it is `recorded_depth` when both legs filled something, and `unmatched` when they did not.
 
 ### Entry freeze
 
