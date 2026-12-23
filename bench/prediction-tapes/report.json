@@ -1,6 +1,6 @@
 {
   "format": "prediction-depth-and-rotation-v1",
-  "revision": "44711e5d6bcd03c98ee1a887b0d2ea20f98f8b69",
+  "revision": "2d6a0acf65eef8aabfeed6b7c261f9906738fa21",
   "machine": {
     "system": "Linux",
     "release": "6.18.44-fc-v5705",
@@ -14,7 +14,7 @@
   "runs": [
     {
       "name": "kalshi",
-      "elapsed_ns": 816770626,
+      "elapsed_ns": 871623137,
       "workload_sha256": "52e9aa86822f17f2cafc2d63c17f67e3a792fb733a98d60ab2d4ccfbd265ca7f",
       "ordered_event_sha256": "678b895561084f80bf67e1c841a9de42a3f39624d9e9a308efdd8c286b035d9e",
       "final_ledger_sha256": "7c4791036f97d5caebbf83dd78f2ab0724daa6ec6b364405eabd2d16305418cb",
@@ -25,7 +25,7 @@
     },
     {
       "name": "polymarket",
-      "elapsed_ns": 794795857,
+      "elapsed_ns": 818904938,
       "workload_sha256": "1a1fb5ee648c5b762e959b133b05cbb9cee3c38debbe5e12bb0f95aed658e980",
       "ordered_event_sha256": "12c5577699419de9979973750fafe23ecb13459bd756525f0a3d4ccdcc9ccbb7",
       "final_ledger_sha256": "ed34a79bd7904cc9d84a7a9dae4260a7e54f8658ea72280ec0f1d07cbe766598",
@@ -36,7 +36,7 @@
     },
     {
       "name": "rotation",
-      "elapsed_ns": 1429693325,
+      "elapsed_ns": 1352585040,
       "markets": 10,
       "passes": 90,
       "request_count": 100,

@@ -53,7 +53,7 @@ investigation before comparing timings. See
 
 [Measured report](report.json) records one run on a single shared
 cloud machine with 4 CPUs. Other work ran on the same machine at the
-time. Kalshi replay took 816.8 ms, Polymarket replay took 794.8 ms and
-the 90-pass synthetic rotation took 1,429.7 ms. These are single elapsed
+time. Kalshi replay took 871.6 ms, Polymarket replay took 818.9 ms and
+the 90-pass synthetic rotation took 1,352.6 ms. These are single elapsed
 observations. They are not a public performance claim. The counts,
 ages and digests do not depend on elapsed time or the machine.
