@@ -199,6 +199,14 @@ stop replaces the template stop, including the breakout's original ATR
 rule. The allocation caps order size. The stop cannot guarantee the sale
 price or bound account losses.
 
+The other rules are copied from the starter unchanged. Two starters use
+absolute thresholds set for SUIUSD on Kraken. Mean reversion buys only
+when the 20-hour standard deviation of the close is above 0.75. Range
+breakout buys only when hourly volume is above 150, and sells when it
+falls to 150 or below. These numbers are not scaled to the market you
+name. On a market with a very different price or volume they may always
+pass or never pass. Check them before you validate.
+
 For custom hourly moving-average lengths, try this sentence.
 
 ```json
@@ -209,8 +217,17 @@ Use a USD or USDT pair in the workstation's hourly paper coverage.
 A different sentence, an ambiguous market, a mixed command or a request
 to run the draft is refused. So is a decimal, a comma, a minus sign or a
 number out of range: nothing is rounded. A refusal says what to change.
-When the sentence does not fit, it shows both forms. It never repeats
-your sentence. English input is limited to 240 ASCII characters. The
-audit record retains the outcome and omits the request sentence. The
-normal pack and prediction pack inputs keep their existing validation
-behavior.
+When the sentence does not fit, it shows both forms. An unknown venue
+gets example venue ids. A known venue without that pair lists its hourly
+pairs. A refusal never repeats your sentence. English input is limited
+to 240 ASCII characters.
+
+A saved draft's label names the template, the pair, the SMA lengths for
+a moving-average draft, the allocation and the stop. The result's `note`
+says the draft is unvalidated and gives the next step: call `validate`
+with its `revision_id`. The audit record keeps the outcome and the saved
+`revision_id`, never the sentence.
+
+A null `english` counts as not sent. So does an empty one beside a pack.
+The normal pack and prediction pack inputs keep their existing
+validation behavior.

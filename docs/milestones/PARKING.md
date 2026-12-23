@@ -577,3 +577,4 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - The prediction paper API answers 400 `prediction_paper_refused` for a busy run instead of a 409 conflict.
 - The observation worker never checks a stopped run whose position has settled, so a later amended result is not paid.
 - The public transport drops the raw HTTP status, so a provider 400 or 403 on one request pauses the whole provider.
+- The shipped starters' thresholds are absolute numbers set for Kraken SUIUSD (`starter-mean-reversion-band` enters only when the 20-hour close stdev is above 0.75; `starter-range-breakout` needs hourly volume above 150 and exits at 150 or below), so a copy on a market with another price or volume scale, from an English draft (`application/english_drafts.py`) or a starter moved to another market, may always or never trade (found in C-10's review).
