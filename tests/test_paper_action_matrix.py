@@ -1,6 +1,8 @@
 """Local run controls compose with a home-wide freeze on every paper surface."""
 
+import functools
 import json
+import threading
 from decimal import Decimal
 
 import pytest
@@ -10,6 +12,7 @@ from krellbot.application import live_gate
 from krellbot.application.markets import prediction_providers
 from krellbot.application.paper import PaperService
 from krellbot.application.prediction_runs import tick_scheduled_predictions
+from krellbot.run.lock import TickLock
 from tests import test_agent_confirm_tickets as tickets
 from tests import test_agent_paper_change_tools as changes
 from tests import test_live_kill_switch_keeps_exits_and_stops as spot
@@ -79,6 +82,7 @@ def test_spot_exits_still_run_after_a_pause_or_cli_stop(home, fresh_keyring, act
 def test_a_command_committed_after_sizing_wins_before_a_spot_buy(home, monkeypatch, method):
     spot._arm(home, mode="paper")
     venue = spot._Venue()
+    venue.mode = "paper"
     original = venue.order_by_coid
 
     def intercept(coid):
@@ -144,9 +148,76 @@ def test_event_settlement_survives_run_controls(workstation, tmp_path, provider,
     assert len(row["account"]["orders"]) == 1
 
 
+@providers
+@pytest.mark.parametrize("action", ["pause", "stop"])
+def test_an_event_pause_or_stop_during_a_check_is_refused_and_changes_nothing(workstation, tmp_path, provider, action):
+    app, headers, _ = workstation
+    cfg = events.config(provider)
+    events.command(app, headers, "arm", **cfg)
+    body = json.dumps({"run_id": cfg["run_id"]}).encode()
+    # A direct, scheduled or observation worker check holds this lock while it reads and commits.
+    with TickLock(tmp_path, "prediction-" + cfg["run_id"]) as checking:
+        assert checking
+        assert call(app, PAPER + action, headers, method="POST", body=body)[0] != 200
+        (row,) = call(app, PAPER + "runs", headers)[2]["runs"]
+        assert row["state"] == "armed"
+    assert call(app, PAPER + action, headers, method="POST", body=body)[0] == 200
+
+
+@pytest.mark.parametrize("method", ["pause_entries", "disarm"])
+def test_a_buy_being_saved_refuses_a_pause_or_stop_and_changes_nothing(home, monkeypatch, method):
+    spot._arm(home, mode="paper")
+    monkeypatch.setattr(live_gate, "home_file_lock", functools.partial(config.home_file_lock, timeout=0.2))
+    holding, done = threading.Event(), threading.Event()
+
+    def buy():
+        with live_gate.entry_commit(home, 0):
+            holding.set()
+            done.wait(10)
+
+    thread = threading.Thread(target=buy)
+    thread.start()
+    try:
+        assert holding.wait(10)
+        result = getattr(PaperService(home), method)(venue=spot.VENUE, pair=spot.PAIR)
+    finally:
+        done.set()
+        thread.join()
+    assert not result.ok
+    assert result.message == "A paper buy or freeze is being saved. Try again in a moment."
+    (armed,) = config.load_config(home).armed
+    assert not armed.entries_paused
+
+
+@pytest.mark.parametrize("command, reason", [("pause", "paused"), ("stop", "paused"), ("freeze", "frozen")])
+def test_a_hold_after_sizing_skips_a_scheduled_buy_with_its_reason(home, fresh_keyring, monkeypatch, command, reason):
+    from krellbot import run
+    from tests import test_recurring_spot_orders as recurring
+
+    recurring.arm(home, recurring.plan(every=1))
+    service = PaperService(home)
+    act = {
+        "pause": lambda: service.pause_entries(**recurring.MARKET).ok,
+        "stop": lambda: service.disarm(**recurring.MARKET).ok,
+        "freeze": lambda: live_gate.engage_kill(home, reason="test", now=1).engaged,
+    }[command]
+    dispatch = run._dispatch_place
+
+    def late(**kwargs):
+        if json.loads(kwargs["body"])["kind"] == "entry":
+            assert act()
+        return dispatch(**kwargs)
+
+    monkeypatch.setattr(run, "_dispatch_place", late)
+    receipt = recurring.step(home, monkeypatch, "10")
+    assert (receipt["outcome"], receipt["reason"], receipt["allocated"]) == ("skipped", reason, "0")
+    assert not recurring.fixture._wallet(home, "kraken").get("recent_fills")
+
+
 def test_a_pause_and_resume_between_signal_and_commit_cannot_revive_that_signal(home, monkeypatch):
     spot._arm(home, mode="paper")
     venue = spot._Venue()
+    venue.mode = "paper"
     original = venue.order_by_coid
 
     def intercept(coid):

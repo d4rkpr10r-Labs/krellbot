@@ -70,6 +70,8 @@ class _JournalSink:
 class _BaseVenue:
     """Minimal in-memory venue."""
 
+    mode = "paper"
+
     def __init__(self):
         self.orders: list[dict] = []
         self.fills: list[dict] = []

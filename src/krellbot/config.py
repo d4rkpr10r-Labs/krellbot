@@ -248,11 +248,11 @@ _RUN_FIELDS = ("mode", "pack_id", "armed_at_ts", "arm_id")
 class ConfigConflict(OSError):
     """Another writer armed, or armed again, a venue and pair this save adds, changes or removes.
 
-    Nothing was written. ``venue`` and ``pair`` name the record.
+    Nothing was written. ``venue`` and ``pair`` name the record, or are empty when no one record is named.
     """
 
     def __init__(self, venue: str, pair: str, what: str) -> None:
-        super().__init__(f"{venue} {pair} {what}")
+        super().__init__(" ".join(part for part in (venue, pair, what) if part))
         self.venue = venue
         self.pair = pair
 
@@ -348,7 +348,7 @@ def save_config(home: Path, config: Config) -> None:
     # Keep the entry lock outside the config lock, in the same order as resume.
     with guard as acquired, _save_lock(home):
         if acquired is False:
-            raise ConfigConflict("", "", "could not acquire paper entry lock")
+            raise ConfigConflict("", "", "A paper buy or freeze is being saved. Try again in a moment.")
         current = _read_file(path)
         numbered = _number_new_arms(home, config, current)
         try:
