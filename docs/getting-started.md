@@ -5,6 +5,19 @@ public release is paper-only and places no live orders. Try a free crypto
 strategy or test a forecast on Kalshi or Polymarket.
 Neither path requires an exchange account or API key.
 
+## Returning to a paper run
+
+If Welcome appears after restarting, choose **Open saved paper runs** to
+see your crypto paper runs that are still on, including ones with new buys
+paused. Opening Run does not start another strategy or place an order. If
+the shortcut is missing, choose **Let’s go**, then **Skip setup** and
+**Run** to check what is saved before starting anything.
+
+The shortcut does not appear for a run you stopped, even if it still holds
+a position, or for a prediction-market paper run on its own. In Run, choose
+**Advanced** and look under **Paper runs** for a stopped run. Prediction
+runs are listed at the top of Run.
+
 ## Install
 
 On Windows, use the [portable ZIP](#windows-x86-64-portable-zip).

@@ -349,6 +349,22 @@ prediction settlement and isolated research continue.
 
 When switching markets, the position chart starts the new read as soon as it displays the market’s loading state. Old responses cannot replace the new chart. A delayed read leaves the market visible with a loading message.
 
+### Freeze new entries in Operations
+
+Enter a reason and choose **Freeze new entries**. The banner on each page
+shows the last confirmed state. A failed refresh shows a warning. Open
+**What continues?** to see the actions that keep running and the local record
+of work committed before the freeze. The summary counts registered paper arms
+and retained buy fills by venue and market. Spot counts include every buy fill
+each paper wallet has recorded; a wallet keeps all of its fills. Event counts
+include earlier runs and settled contracts. Counts span
+generations and do not measure current holdings. The summary omits the freeze
+reason, forecasts and paths. A changed generation invalidates the read.
+
+**Release entry freeze** in Operations allows fresh decisions. It does not
+resume paused runs. A busy or damaged gate reports a control error separately
+from an invalid reason. Check the current state before retrying.
+
 ### Reading the current pause state
 
 On Run, an immediately available market status takes precedence over the fleet summary. A paused run therefore opens with **Paused** even when the earlier list still says **On**. When the status read is pending, the list can provide context. The pause control remains disabled until the current run can be confirmed.
