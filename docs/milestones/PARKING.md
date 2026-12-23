@@ -521,7 +521,6 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - storage/read_only.py `immutable=1` reads can tear if another process checkpoints on close during the read.
 - SpotStopVariant.tsx shows raw `result.pnl` (can read "0E-10") and counts bars from zero beside the sensitivity table's bar numbers from one.
 - The stop replay's `raise_count` includes a raise on the bar after the paper window.
-- The seeded study route reads the trace through `JobManager.result_for`, which deep-copies the whole stored result inside the job manager lock on every request, so a long trace stalls other job reads and job completion.
 - `formatMoney` drops the sign below one cent.
 - The forecast registry never consults the paper ledger's stored `market_state`, so an outcome seen before any forecast was registered does not disqualify a later one.
 - Forecast declarations accept market IDs that do not exist, Kalshi case variants, and `input_version` up to 256 characters against the pack schema's 64.
@@ -539,6 +538,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - A paper loss freeze and the owner's freeze share one switch, so releasing one releases the other.
 - storage/database.py `_Write.__exit__` does not roll back after a failed COMMIT.
 - `OperationalStore.connect()` reads the whole database file to check its header.
+- The seeded study route reads the trace through `JobManager.result_for`, which deep-copies the whole stored result inside the job manager lock on every request, so a long trace stalls other job reads and job completion.
 - The forecast and paper prediction routes answer 500 when the store is busy.
 - Home backup copies the observation archive without its journal, so a backup taken during a write can be torn.
 - `prediction_ticks` and the observation archive have no retention limit.
