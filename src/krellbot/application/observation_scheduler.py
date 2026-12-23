@@ -27,6 +27,7 @@ MIN_READS, MAX_READS, DEFAULT_READS = 1, 100, 10
 WAIT_S = 2.0  # The longest one request waits for a slot. A working clock frees one within a second.
 BUSY_S = 0.05  # The pause before trying a busy request lock again.
 MINUTE_MS = 60_000
+HOUR_MS = 3_600_000  # The platform scheduler's pace, for a run that can never buy again and holds nothing.
 OBSERVE_MS = 240_000  # The usual pace for a run that cannot buy.
 _ENDED = ("not_open", "past_close_time")
 
@@ -113,6 +114,7 @@ class ObservationScheduler:
         }
         clients = providers if providers is not None else {p: _provider(p, w) for p, w in self.windows.items()}
         self.runs = PredictionRuns(home, clients, clock_ms=self.clock, wait=sleep)
+        self._raised = {}  # Run ID to the minute and error class of a check that raised. Never stored.
 
     def _pace(self):
         """How often to check a run that cannot buy, and how long a held price stays fresh, in ms."""
@@ -146,7 +148,12 @@ class ObservationScheduler:
             and decision.get("reason") not in _ENDED
         ):
             return True  # It can still buy.
-        # It can only observe. Each check of a held or closed market adds a ledger row, so check less often.
+        # Only an armed run gets here holding and reserving nothing. Once its position has settled or its
+        # forecast has expired it can never buy again, so check it hourly to still see a later correction.
+        settled = any(pos["status"] == "settled" for pos in positions)
+        if not held and not Decimal(account["reserved"]) and (settled or now >= run["expires_at_ms"]):
+            return now - run["last_check_ms"] >= HOUR_MS
+        # It can only observe. A check of a position or of a market that is not open adds a ledger row.
         observe_ms, age = pace
         if now - run["last_check_ms"] >= observe_ms:
             return True
@@ -163,12 +170,17 @@ class ObservationScheduler:
     def _check(self, budgets, report):
         now = self.clock()
         minute = f"scheduled-{now // MINUTE_MS}"
+        # A run whose check raised waits for the next minute, so it cannot take every slot of its provider.
+        self._raised = {run_id: seen for run_id, seen in self._raised.items() if seen[0] == minute}
         pace = self._pace()
         frozen = live_gate.freeze_state(self.home).engaged
         runs, failed = self.runs.status_each()
         report["failed"].update(failed)
         due = []
         for run in runs:
+            if run["run_id"] in self._raised:  # Still reported, so the pass does not look healthy.
+                report["failed"][run["run_id"]] = self._raised[run["run_id"]][1]
+                continue
             try:
                 if self._due(run, now, minute, pace, frozen):
                     due.append(run)
@@ -185,6 +197,7 @@ class ObservationScheduler:
                 continue
             except Exception as exc:  # noqa: BLE001 - one run's failure never stops the others or captures
                 report["failed"][run["run_id"]] = type(exc).__name__
+                self._raised[run["run_id"]] = (minute, type(exc).__name__)
             else:
                 report["runs"].append(run["run_id"])
             used[provider] += 1
