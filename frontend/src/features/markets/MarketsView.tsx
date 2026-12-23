@@ -67,7 +67,7 @@ function Age({ observed }: { observed: number }) {
   return <>{observationAge(observed, now)}</>;
 }
 
-/** With `aged`, a stale snapshot, or the last list a busy provider left (`busy`), also shows its age. */
+/** Shows the snapshot's age. With `aged`, only when it is stale or is the last list a busy provider left (`busy`). */
 function Source({ snapshot, aged = false, busy = false }: { snapshot: Snapshot; aged?: boolean; busy?: boolean }) {
   return <p className={snapshot.stale ? "market-caution" : "market-source"}>
     {snapshot.origin} · {snapshot.stale ? "Stale snapshot" : "Snapshot"} · <Stamp time={snapshot.observed_at_ms} />

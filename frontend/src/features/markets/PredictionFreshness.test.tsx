@@ -106,3 +106,30 @@ it("does not request a rotation for an idle stopped run and keeps the manual con
   expect(screen.getByText("Replay this pack")).toBeDefined();
   expect(fetch.mock.calls.map(([path]) => path)).toEqual(["/api/v1/prediction-paper/runs"]);
 });
+
+it("does not re-read the schedule in a loop when a wrong clock puts the slot weeks away", async () => {
+  const { EventContract } = await import("../paper/PaperContract");
+  vi.useFakeTimers();
+  vi.setSystemTime(now);
+  // Past 2^31 ms a browser timer fires at once.
+  const fetch = vi.fn(async () => Response.json({
+    schema_version: "1", scheduler: { ...schedule, next_tick_ms: now + 2 ** 31 + 60000 },
+  }));
+  vi.stubGlobal("fetch", fetch);
+  await act(async () => {
+    render(<EventContract provider="kalshi" market="EX" closeTime={new Date(now + 100000).toISOString()} />);
+  });
+  await act(async () => { await vi.advanceTimersByTimeAsync(5000); });
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("says a run is not checked yet and that the estimate leaves out the observation worker", async () => {
+  vi.setSystemTime(now);
+  vi.stubGlobal("fetch", vi.fn(async (path: string) => Response.json(
+    path.endsWith("/runs") ? { runs: [{ ...runs[0], last_check_ms: 0, last_decision: null }] }
+      : { schema_version: "1", scheduler: schedule },
+  )));
+  await act(async () => { render(<PredictionRunsPanel initiallyOpen />); });
+  expect(screen.getByText(/Last checked · not yet/)).toBeDefined();
+  expect(screen.getByText(/Estimated next check/).textContent).toContain("An observation worker, if running, checks sooner.");
+});

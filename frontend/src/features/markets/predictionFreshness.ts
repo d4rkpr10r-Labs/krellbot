@@ -56,7 +56,7 @@ export function forecastWindow(
   // A retained decision can use the first fresh observation in this check.
   const reusable = retained !== undefined && next <= retained + maxAge;
   const earliestBook = reusable ? next : next + 1;
-  if (earliestBook >= expiry) return "The estimated check is too late for a later book before forecast expiry.";
+  if (earliestBook >= expiry) return "The estimated hourly check is too late for a later book before forecast expiry.";
   if (retained !== undefined && !reusable) {
     return "The retained signal expires before this check. A new decision needs fresh quotes.";
   }

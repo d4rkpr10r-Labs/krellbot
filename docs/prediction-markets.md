@@ -50,12 +50,15 @@ A quote’s age starts at its book observation. A run’s last check is when
 the workstation finished checking, even if that check failed. When a
 decision has no book timestamp, its age stays unknown.
 
-**Prediction paper runs** estimates each run’s next turn from the current
-schedule and queue. For example, six eligible runs across both providers
+**Prediction paper runs** estimates each run’s next turn from the hourly
+schedule and queue. It does not know about the optional observation worker,
+which checks runs more often while it is running. See
+[Run continuous observation](#run-continuous-observation). For example, six eligible runs across both providers
 share two checks per hour. The first two get the next slot, the next two
 get the following hour, and a full rotation takes three hours. Paused or
-stopped runs with a position or reservation still use slots. The order can
-change after a manual check, a new run or a busy provider. Refresh the runs
+stopped runs with any position, even a settled one, or a reservation still
+use slots. The order can change after a manual check, a new run or a run
+that is busy with another check. Refresh the runs
 after a slot passes to see what actually happened.
 
 One check can request two books. An entry requires a fresh observation
@@ -63,7 +66,7 @@ later than the decision and before the forecast expires. If a retained
 signal ages past its limit, the simulator requires a new decision. Even
 when time remains, the contract may close first or lack executable depth.
 An open setup with a known close rechecks the local schedule when the
-earliest slot passes. It does not order or fetch new quotes.
+earliest slot passes. It places no order and fetches no quotes.
 
 ## Reuse a paper strategy
 

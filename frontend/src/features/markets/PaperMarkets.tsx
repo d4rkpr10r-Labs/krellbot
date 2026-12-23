@@ -216,12 +216,12 @@ function RunTiming({ run, now, slot }: { run: Run; now: number; slot?: Slot }) {
   const holding = run.account.positions.length > 0;
   const idle = !hasScheduledWork(run);
   return <div className="market-note">
-    <p>Last checked · {run.last_check_ms > 0 && run.last_check_ms <= now
-      ? plainTime(run.last_check_ms).text : "unknown"}</p>
+    <p>Last checked · {run.last_check_ms === 0 ? "not yet"
+      : run.last_check_ms > 0 && run.last_check_ms <= now ? plainTime(run.last_check_ms).text : "unknown"}</p>
     <p>Book observation · {age}{book && now - book > maxAge ? " · stale" : ""}</p>
     {idle ? <p>No scheduled work for this run.</p> : slot ? (
       <p>Estimated next check · {plainTime(slot.nextMs).text} · Rotation up to {cycle} {cycle === 1 ? "hour" : "hours"}
-        {" "}if the queue stays unchanged. Busy providers can delay checks.</p>
+        {" "}if the queue stays unchanged. Busy providers can delay checks. An observation worker, if running, checks sooner.</p>
     ) : <p>Next check unknown. Refresh runs to check scheduling.</p>}
     {holding ? <p>Checks can still observe settlement.</p> : run.state === "armed" && (
       <p>{forecastWindow(now, run.expires_at_ms, slot?.nextMs ?? null, run.signal?.created_ms, maxAge)}</p>
