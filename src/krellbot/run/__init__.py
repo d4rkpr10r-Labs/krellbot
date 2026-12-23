@@ -1414,6 +1414,38 @@ def tick(
                 venue=venue,
                 now=now,
             )
+            if pack.get("risk", {}).get("protections"):
+                from krellbot.domain.protections import unknown
+
+                from .protections import paper_status
+
+                if armed.mode == "paper":
+                    protections = paper_status(
+                        home,
+                        identity,
+                        pack,
+                        # None while the ledger cannot be read: entries wait until it can.
+                        flows=(
+                            kb_daily_loss.cached_cash_flows(loss_updates.get(kb_daily_loss.arm_key(identity)))
+                            if loss_states is not None
+                            else None
+                        ),
+                        starting_cash=armed.starting_cash,
+                        bar_ms=bar_ts,
+                        # Before a repair exit of this tick: like any exit, its record counts it next tick.
+                        owned=owned + exit_qty,
+                        stop_qty=stop_fill_qty,
+                        stop_fill_ids=stop_fill_ids,
+                        fills=snap.recent_fills or [],
+                        fee_bps=_fee_bps_for_venue(venue),
+                    )
+                else:
+                    # Only paper rebuilds the closed trades these rules read. A
+                    # live arm holds new entries rather than buy past them.
+                    protections = unknown()
+                trace_extra["protections"] = protections
+                # As in backtesting, a stopped bar cannot also open a new position.
+                loss_refusal = loss_refusal or protections["reason"] or ("same_bar_stop" if stop_fill_qty else None)
             # Unresolved intents on this venue and mode (or of unknown scope),
             # or an unreadable store, hold new entries. Exits and protection
             # are not gated here.
