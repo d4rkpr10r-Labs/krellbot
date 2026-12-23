@@ -85,7 +85,7 @@ const VIEWS: ReadonlyArray<{ nav: string; title: string; width: Width; says: str
     nav: "Operations",
     title: "Operations",
     width: "power",
-    says: "Live status, kill switch, and deployment controls first.",
+    says: "Live status, entry freeze, and deployment controls first.",
   },
   {
     nav: "Deploy",
