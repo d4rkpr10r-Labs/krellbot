@@ -1599,10 +1599,7 @@ _ENTITLEMENT_RULES: tuple[tuple[str, str, str], ...] = (
     (
         "paid_install_needs_sku_entitlement",
         "records",
-        (
-            "Installing a paid catalogue entry from Packs needs its purchase recorded on this computer as a SKU "
-            "entitlement. Checkout records it; a refund removes it."
-        ),
+        ("Paid packs are not sold individually. A paid catalogue install requires a SKU entitlement on this computer."),
     ),
     (
         "records_can_disagree",
@@ -1712,9 +1709,11 @@ def create_app(
     app.state.krellbot = state
 
     from krellbot.api import predictions as _predictions
+    from krellbot.api import spot_variants as _spot_variants
     from krellbot.api import static as _static
 
     _predictions.register(app)
+    _spot_variants.register(app)
 
     _static.register(
         app,
@@ -2158,7 +2157,9 @@ def create_app(
             # live) on the operator's word, with the pair typed back. The
             # engine runs the tick's exit under the venue's tick lock: it
             # cancels the stop, sells, journals what executed and holds new
-            # entries. A refusal writes nothing.
+            # entries. A refusal sends nothing; on paper it can keep the one
+            # installment record the next tick would have written (see
+            # run.close_position).
             from krellbot.run import ClosePositionResult, close_position
 
             venue = inner.get("venue")

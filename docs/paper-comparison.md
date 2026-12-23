@@ -28,3 +28,33 @@ the newest 1,000 bars. Counts always describe the entire interval.
 
 If the status is unavailable, read the reason in `unavailable`. There
 is no comparison window in that case.
+
+## Read the six categories separately
+
+A matching decision can buy a different amount at a different price.
+For example, in the 24-bar ETH fixture both buy at index 4. Paper buys
+0.10696 ETH at 3048.51. Replay buys 0.10685892 at 3051.5650200. The
+first different decision remains at index 10.
+
+The window includes per-bar `attribution` plus full-interval counts and
+first difference indexes under `comparison.attribution`. Unobserved state
+is never different, so its index marks the first unknown row instead. It
+is null only when `coverage.unobserved_rows` is 0.
+
+| Category | What it measures |
+| --- | --- |
+| Data | Paired timestamps or a missing side. A timestamp cannot verify identical candle values. |
+| Gate | A restriction on one side that explains the difference. |
+| Decision | What the two strategies did on that bar. |
+| Size | Exact quantities of all paired fills, including stops. |
+| Price | Exact fill prices of those same legs. |
+| Unobserved state | Whether missing or ambiguous evidence prevents a comparison. |
+
+No fills on either side makes price and size inapplicable. A missing
+counterpart or an absent price stays unknown. Coverage also counts, in
+`missing_both`, due bars with no row because neither side has them. It
+counts from `window.from_bar_ms`, which can be the bar forming at the
+arm, before the first tick, up to the last paper tick.
+`first_missing_both_ms` names the earliest. Coverage describes the
+recorded comparisons. It cannot establish equal market inputs,
+execution quality or performance.

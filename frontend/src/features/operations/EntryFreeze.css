@@ -1,8 +1,9 @@
+/* A caution surface (KRELL-SIGNAL-20261010): semantic caution roles only, never success colours. */
 .kbot-freeze {
-  background: #352611;
-  color: #ffe4a6;
-  border-block-end: 1px solid #9f773e;
-  font: 500 0.875rem/1.5 var(--font-ui);
+  background: var(--caution-bg);
+  color: var(--caution-text);
+  border-block-end: 1px solid var(--caution-border);
+  font: var(--font-weight-body) var(--font-size-sm)/1.5 var(--font-ui);
   max-height: 42dvh;
   overflow: auto;
   overflow-wrap: anywhere;
@@ -10,14 +11,14 @@
 .kbot-freeze details {
   max-width: 78rem;
   margin: auto;
-  padding-inline: 1rem;
+  padding-inline: var(--space-4);
 }
 .kbot-freeze summary {
   cursor: pointer;
-  padding-block: 0.65rem;
+  padding-block: var(--space-3);
 }
 .kbot-freeze p, .kbot-freeze ul {
-  margin: 0 0 0.65rem;
+  margin: 0 0 var(--space-3);
 }
 .kbot-first-run-wizard .kbot-freeze {
   flex: none;

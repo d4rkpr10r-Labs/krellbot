@@ -4,13 +4,15 @@ import json
 
 import pytest
 
-from krellbot.application import live_gate
+from krellbot.application import global_loss, live_gate
 from tests import test_m3_gui_operations_api as ops
 from tests import test_prediction_market_workflow as events
 from tests.test_markets_read_api import HOST, call
 
 workstation = events.workstation
 PATH = "/api/v1/operations/entry-freeze/committed"
+# The paper loss budget is saved as run/paper-loss-v1.json, beside the venue wallets.
+LOSS_SETTINGS = {"revision": 0, "limits": {"USD": "100"}, "max_age_seconds": 300}
 
 
 @pytest.mark.parametrize("provider", ["kalshi", "polymarket"])
@@ -51,5 +53,42 @@ def test_unreadable_paper_history_never_looks_empty(workstation, tmp_path, broke
     app, headers, _ = workstation
     live_gate.engage_kill(tmp_path, reason="test", now=events.NOW // 1000)
     (tmp_path / "config.json").write_text(broken)
+    status, _, response = call(app, PATH, headers)
+    assert status == 503 and response["code"] == "freeze_report_unavailable"
+
+
+def _spot_buy_beside_loss_settings(home, wallet):
+    ops._seed_paper_record(home)
+    (home / "run").mkdir(exist_ok=True)
+    (home / "run" / "paper-kraken.json").write_text(wallet)
+    global_loss.save(home, LOSS_SETTINGS)
+    assert (home / "run" / "paper-loss-v1.json").is_file()
+    live_gate.engage_kill(home, reason="test", now=events.NOW // 1000)
+
+
+def test_loss_settings_file_is_not_read_as_venue_activity(workstation, tmp_path):
+    app, headers, _ = workstation
+    _spot_buy_beside_loss_settings(tmp_path, json.dumps({"recent_fills": [{"side": "buy", "pair": "SUIUSD"}]}))
+    status, _, body = call(app, PATH, headers)
+    assert status == 200, body
+    assert body["arms"] == 1
+    assert body["markets"] == [{"venue": "kraken", "market": "SUIUSD", "buy_fills": 1}]
+
+
+@pytest.mark.parametrize(
+    "damaged",
+    [
+        "{",
+        "[]",
+        "{}",
+        '{"recent_fills": {}}',
+        '{"recent_fills": ""}',
+        '{"recent_fills": [{"side": "bought", "pair": "SUIUSD"}]}',
+        '{"recent_fills": [{"side": "buy", "pair": ""}]}',
+    ],
+)
+def test_damaged_venue_file_beside_loss_settings_stays_unreadable(workstation, tmp_path, damaged):
+    app, headers, _ = workstation
+    _spot_buy_beside_loss_settings(tmp_path, damaged)
     status, _, response = call(app, PATH, headers)
     assert status == 503 and response["code"] == "freeze_report_unavailable"

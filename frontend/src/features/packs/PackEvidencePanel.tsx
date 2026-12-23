@@ -1,3 +1,4 @@
+import { SpotContract } from "../paper/PaperContract";
 import {
   useCallback,
   useEffect,
@@ -279,6 +280,12 @@ function HistoricalRun({ run }: { run: PackEvidenceHistoricalRun }): JSX.Element
       <p className="kbot-pack-evidence__market" data-testid="pack-evidence-run-market">
         {marketWords([run.market.venue, run.market.pair, run.market.tf])}
       </p>
+      {run.market.venue && run.market.pair && run.market.tf && (
+        <details>
+          <summary>Current paper assumptions for this market</summary>
+          <SpotContract venue={run.market.venue} pair={run.market.pair} timeframe={run.market.tf} />
+        </details>
+      )}
       <dl className="kbot-pack-evidence__metrics">
         <Metric term="Simulated return" testId="pack-evidence-run-return" shown={totalReturn} exact={metrics?.total_return_pct ?? null} />
         <Metric term="Simulated max drawdown" testId="pack-evidence-run-drawdown" shown={drawdown} exact={metrics?.max_drawdown_pct ?? null} />

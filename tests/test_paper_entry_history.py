@@ -498,7 +498,7 @@ def test_paper_order_history_never_holds_a_live_entry(home, live_capable_release
     row = {"coid": "paper-later", "mode": "paper", "venue": t.VENUE, "sent": True, "body": json.dumps(body)}
     with t.OperationalStore(home / "ops.sqlite").transaction() as db:
         db.execute("INSERT INTO ledger(kind,payload) VALUES('outbox',?)", (json.dumps(row),))
-    venue = t._Venue()
+    venue = t._Venue(mode="live")
 
     t._tick(home, venue, t.ENTRY)
 
