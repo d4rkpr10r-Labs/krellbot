@@ -49,8 +49,11 @@ export function PackFacts({ pack }: { pack: PredictionPack }) {
   </>;
 }
 
-export function ImportPredictionPack({ provider, market, canArm, arm }: {
-  provider: Provider; market: string; canArm: boolean; arm: (pack: PredictionPack) => Promise<void>;
+export function ImportPredictionPack({ provider, market, canArm, blockedBy, arm }: {
+  provider: Provider; market: string; canArm: boolean;
+  /** The id of the text saying why no run may start now, such as an entry freeze. The contract can still be eligible. */
+  blockedBy?: string;
+  arm: (pack: PredictionPack) => Promise<void>;
 }) {
   const [pack, setPack] = useState<PredictionPack | null>(null);
   const [error, setError] = useState("");
@@ -71,7 +74,7 @@ export function ImportPredictionPack({ provider, market, canArm, arm }: {
     finally { pending.current = false; setBusy(false); }
   }
   async function start() {
-    if (pending.current || !pack || !canArm) return;
+    if (pending.current || !pack || !canArm || blockedBy !== undefined) return;
     pending.current = true; setBusy(true); setError("");
     try { await arm(pack); }
     catch (cause) { setError(cause instanceof Error ? cause.message : "Unable to confirm the paper run."); }
@@ -86,7 +89,8 @@ export function ImportPredictionPack({ provider, market, canArm, arm }: {
         edge={pack.minimum_edge} risk={pack.risk} canArm={canArm} />}
     {pack && <>
       <PackFacts pack={pack} />
-      <button type="button" className="market-arm--primary" disabled={busy || !canArm} onClick={() => void start()}>{busy ? "Starting…" : "Start paper run from pack"}</button>
+      <button type="button" className="market-arm--primary" disabled={busy || !canArm || blockedBy !== undefined}
+        aria-describedby={blockedBy} onClick={() => void start()}>{busy ? "Starting…" : "Start paper run from pack"}</button>
     </>}
     {error && <p role="alert">{error}</p>}
   </div>;

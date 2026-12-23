@@ -337,14 +337,22 @@ function toStored(raw: unknown): KrellStoredMessage | null {
 export function createKrellClient(): KrellClient {
   return {
     async conversation() {
+      const controller = new AbortController();
+      let deadline: ReturnType<typeof setTimeout> | undefined;
       try {
         // A deep link mounts Krell before the page's session is up: the first read waits for it.
         await whenSessionReady();
-        const response = await fetch(`${BASE}/conversation`, { credentials: "include" });
-        if (!response.ok) return refusalOf(response);
+        // Bound the loopback read, including its body, separately from session startup.
+        // A stalled read must release the loading state so the person can retry.
+        deadline = setTimeout(() => controller.abort(), 10_000);
+        const response = await fetch(`${BASE}/conversation`, {
+          credentials: "include",
+          signal: controller.signal,
+        });
+        if (!response.ok) return await refusalOf(response);
         const body: unknown = await response.json();
         const record = isRecord(body) ? body : {};
-        if (record.ok === false) return refusalOf(response);
+        if (record.ok === false) return await refusalOf(response);
         const rows = Array.isArray(record.messages) ? record.messages : [];
         return {
           ok: true,
@@ -356,6 +364,8 @@ export function createKrellClient(): KrellClient {
         };
       } catch {
         return { ok: false, code: "network_error", message: NETWORK_MESSAGE };
+      } finally {
+        clearTimeout(deadline);
       }
     },
     async clear() {

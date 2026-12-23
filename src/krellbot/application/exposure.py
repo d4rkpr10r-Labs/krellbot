@@ -112,7 +112,14 @@ def _spot(home: Path) -> list[dict]:
     return rows
 
 
-def _events(home: Path) -> list[dict]:
+def event_allocations(home: Path) -> list[tuple[dict, dict]]:
+    """Each prediction run with its funded ledger allocation, read at one SQLite snapshot.
+
+    Damage raises; it never reads as no runs. Once prediction runs are
+    enabled, a missing store or run table raises, and so do ledger
+    allocations without a run record and a run whose funding or market
+    differs from its allocation.
+    """
     store = OperationalStore(home / "ops.sqlite")
     enabled = (home / "run" / "prediction-runs.enabled").is_file()
 
@@ -120,7 +127,7 @@ def _events(home: Path) -> list[dict]:
         tables = {name for (name,) in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "ledger" not in tables and "prediction_runs" not in tables:
             return None
-        rows = []
+        pairs = []
         accounts = {}
         for provider in EVENT_UNITS:
             account = AccountRef(mode=LOCAL_PAPER, provider=provider, account="workstation")
@@ -140,44 +147,51 @@ def _events(home: Path) -> list[dict]:
             market = EventContractId(provider, PRODUCTION, run["market_id"]).instrument_id
             if any(p["market"] != market for p in allocation["positions"] + allocation["orders"]):
                 raise ValueError("allocation_market_mismatch")
-            positions = [
-                {
-                    "market": run["market_id"],
-                    "owner": run_id,
-                    "side": p["leg"],
-                    "quantity": p["quantity"],
-                    "cost_basis": p["cost_basis"],
-                    "status": p["status"],
-                }
-                for p in allocation["positions"]
-                if _amount(p["quantity"])
-            ]
-            rows.append(
-                {
-                    "pool_id": f"event:{provider}:{run_id}",
-                    "venue": provider,
-                    "currency": EVENT_UNITS[provider],
-                    "cash": allocation["cash"],
-                    "reserved": allocation["reserved"],
-                    "available": allocation["available"],
-                    "open_cost": _basis(positions),
-                    "realized_after_fees": format(
-                        Decimal(allocation["realized_pnl"]) - _amount(allocation["fees"]), "f"
-                    ),
-                    "status": "unresolved"
-                    if any(p["status"] == "unresolved" for p in allocation["positions"])
-                    else "recorded",
-                    "positions": positions,
-                }
-            )
+            pairs.append((run, allocation))
         if any(accounts.values()):
             raise ValueError("orphaned_allocation")
-        return rows
+        return pairs
 
     result = read_sqlite_snapshot(store.path, collect, missing=None)
     if result is None and enabled:
         raise ValueError("missing_prediction_store")
     return result or []
+
+
+def _events(home: Path) -> list[dict]:
+    rows = []
+    for run, allocation in event_allocations(home):
+        provider = run["provider"]
+        run_id = run["run_id"]
+        positions = [
+            {
+                "market": run["market_id"],
+                "owner": run_id,
+                "side": p["leg"],
+                "quantity": p["quantity"],
+                "cost_basis": p["cost_basis"],
+                "status": p["status"],
+            }
+            for p in allocation["positions"]
+            if _amount(p["quantity"])
+        ]
+        rows.append(
+            {
+                "pool_id": f"event:{provider}:{run_id}",
+                "venue": provider,
+                "currency": EVENT_UNITS[provider],
+                "cash": allocation["cash"],
+                "reserved": allocation["reserved"],
+                "available": allocation["available"],
+                "open_cost": _basis(positions),
+                "realized_after_fees": format(Decimal(allocation["realized_pnl"]) - _amount(allocation["fees"]), "f"),
+                "status": "unresolved"
+                if any(p["status"] == "unresolved" for p in allocation["positions"])
+                else "recorded",
+                "positions": positions,
+            }
+        )
+    return rows
 
 
 def paper_exposure(home: Path, *, observed: bool = True) -> dict:
