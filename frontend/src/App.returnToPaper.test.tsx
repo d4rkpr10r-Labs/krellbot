@@ -70,3 +70,17 @@ it("ignores a late fleet response once the person has chosen setup", async () =>
   expect(screen.queryByText(label)).toBeNull();
   expect(arm).not.toHaveBeenCalled();
 });
+
+it("ignores a read from an earlier visit to Welcome", async () => {
+  session.mockResolvedValue(true);
+  let finishFirst!: (value: typeof saved) => void;
+  fleet.mockReturnValueOnce(new Promise<typeof saved>((resolve) => { finishFirst = resolve; }));
+  fleet.mockResolvedValueOnce({ armed: false, deployments: [] });
+  await act(async () => { render(<App />); });
+  fireEvent.click(screen.getByTestId("first-run-wizard-primary"));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Back to welcome" })); });
+  expect(fleet).toHaveBeenCalledTimes(2);
+  await act(async () => finishFirst(saved));
+  expect(screen.getByTestId("first-run-wizard").getAttribute("data-wizard-step")).toBe("welcome");
+  expect(screen.queryByText(label)).toBeNull();
+});
