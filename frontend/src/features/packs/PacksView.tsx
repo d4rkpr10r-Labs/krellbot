@@ -107,10 +107,9 @@ export function PacksView({ client, onOpenSettings, onOpenMarkets }: PacksViewPr
             </ul>
             <p className="kbot-packs-view__how-copy" data-testid="pack-catalogue-honesty">
               {PACK_SOURCES.signed_catalogue.exact} One-click install queues a free
-              pack into the local library. Paid packs come with the subscription;
-              Checkout on a paid row starts a local entitlement for that one SKU
-              on its own (fake processor in CI). This lane is not the community
-              index and not starter examples.
+              pack into the local library. Paid packs come with the subscription.
+              Individual pack purchases are unavailable. Tests use a fake processor in CI.
+              This lane is not the community index and not starter examples.
             </p>
           </details>
           <div data-testid="packs-settings-note">
@@ -131,7 +130,6 @@ export function PacksView({ client, onOpenSettings, onOpenMarkets }: PacksViewPr
         <PackCatalogue
           client={client}
           onInstalled={handleInstalled}
-          onCheckoutPaid={handleInstalled}
         />
       </div>
       <CommunityIndex client={client} onInstalled={handleInstalled} />

@@ -1599,10 +1599,7 @@ _ENTITLEMENT_RULES: tuple[tuple[str, str, str], ...] = (
     (
         "paid_install_needs_sku_entitlement",
         "records",
-        (
-            "Installing a paid catalogue entry from Packs needs its purchase recorded on this computer as a SKU "
-            "entitlement. Checkout records it; a refund removes it."
-        ),
+        ("Paid packs are not sold individually. A paid catalogue install requires a SKU entitlement on this computer."),
     ),
     (
         "records_can_disagree",
