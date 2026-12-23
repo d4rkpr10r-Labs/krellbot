@@ -83,19 +83,19 @@ export const STRUGGLE_COPY: Readonly<Record<string, StruggleCopy>> = {
   },
   "mode-dca": {
     id: "mode-dca",
-    title: "DCA",
+    title: "Buy and hold with a stop",
     struggle:
       "Long declines. It buys while flat and then holds without adding more, so a fall runs to the stop before it buys again.",
   },
   "mode-grid": {
     id: "mode-grid",
-    title: "Grid",
+    title: "Range entry and exit",
     struggle:
       "Strong trends. In a steady fall the lows it buys keep falling until the stop sells; in a steady rise it may never buy.",
   },
   "mode-rebalance": {
     id: "mode-rebalance",
-    title: "Rebalance",
+    title: "Moving average switch",
     struggle:
       "Sideways markets near its average. Price crosses back and forth, so it buys and sells often and pays fees each time.",
   },

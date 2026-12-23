@@ -67,7 +67,7 @@ export function ReplayHashes({ evidence, compare }: {
       .every(value => typeof value === "string" && /^[0-9a-f]{64}$/.test(value)) ||
     !evidence.scenario?.changes || !evidence.metadata ||
     (evidence.kind === "variant") !== (evidence.pack_sha256 !== evidence.effective_pack_sha256))
-    return <p>Replay evidence unavailable. Recompute the recording to compare inputs.</p>;
+    return <p>Replay evidence unavailable. Run the replay again to compare inputs.</p>;
   const names = [
     [evidence.kind === "manual" ? "Manual pack" : "Saved pack", evidence.pack_sha256],
     ["Recording", evidence.recording_sha256],
