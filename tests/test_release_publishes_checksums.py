@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 import os
 import re
 import subprocess
@@ -78,70 +79,352 @@ def step_named(text: str, job: str, name: str) -> dict[str, str]:
 
 
 # ---------------------------------------------------------------------------
-# GitHub expressions, translated to Python, to work out what a run takes
+# GitHub expressions, evaluated as the Actions runner evaluates them, to work
+# out what a run takes. A form this reader does not model raises Unmodelled:
+# a guess could read a publishing step as skipped.
 # ---------------------------------------------------------------------------
 
 
-class _Text(str):
-    """A string that compares as GitHub expressions compare strings: ignoring case."""
-
-    def __eq__(self, other: object) -> bool:
-        return isinstance(other, str) and self.casefold() == other.casefold()
-
-    def __ne__(self, other: object) -> bool:
-        return not self == other
-
-    __hash__ = str.__hash__
+class Unmodelled(Exception):
+    """A workflow form these readers do not model. The test fails rather than guess."""
 
 
-class _Context(dict):
-    def __getattr__(self, key: str):
-        value = self.get(key)
-        return _Context(value) if isinstance(value, dict) else _Text(value) if isinstance(value, str) else value
+class _Partial(dict):
+    """An object the simulation knows only in part: a key it lacks is unknown, not missing."""
 
 
+def _partial(value):
+    return _Partial({key: _partial(item) for key, item in value.items()}) if isinstance(value, dict) else value
+
+
+def _kind(value) -> str:
+    if value is None:
+        return "null"
+    for kind, types in (("boolean", bool), ("number", (int, float)), ("string", str), ("array", list)):
+        if isinstance(value, types):
+            return kind
+    return "object"
+
+
+def _number(value) -> float:
+    """GitHub's conversion to a number: null 0, booleans 1 or 0, text parsed (blank is 0), else NaN."""
+
+    if _kind(value) in ("array", "object"):
+        return math.nan
+    if not isinstance(value, str):
+        return float(value or 0)
+    text = value.strip()
+    if text.startswith(("0x", "0o")):
+        raise Unmodelled(f"the number {value!r} is not modelled")
+    if re.fullmatch(r"[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?", text):
+        return float(text)
+    return {"": 0.0, "Infinity": math.inf, "-Infinity": -math.inf}.get(text, math.nan)
+
+
+def _text(value) -> str:
+    """GitHub's conversion to text, as contains(), startsWith(), fromJSON() and ``${{ }}`` use it."""
+
+    kind = _kind(value)
+    if kind in ("array", "object"):
+        raise Unmodelled(f"an {kind} as text is not modelled")
+    if kind == "number":
+        if math.isnan(value) or math.isinf(value):
+            return "NaN" if math.isnan(value) else "Infinity" if value > 0 else "-Infinity"
+        return format(value, ".15G")
+    if kind == "boolean":
+        return "true" if value else "false"
+    return value or ""
+
+
+def _truthy(value) -> bool:
+    """GitHub's falsy values are false, 0, NaN, '' and null; every array and object is truthy."""
+
+    if _kind(value) in ("array", "object"):
+        return True
+    return bool(value) and not (isinstance(value, float) and math.isnan(value))
+
+
+def _coerce(left, right):
+    """Bring two values to one kind as GitHub's == does: like JavaScript, but arrays and objects stay as they are."""
+
+    kinds = _kind(left), _kind(right)
+    if kinds == ("number", "string"):
+        return left, _number(right)
+    if kinds == ("string", "number"):
+        return _number(left), right
+    if kinds[0] != kinds[1] and kinds[0] in ("null", "boolean"):
+        return _coerce(_number(left), right)
+    if kinds[0] != kinds[1] and kinds[1] in ("null", "boolean"):
+        return _coerce(left, _number(right))
+    return left, right
+
+
+def _equal(left, right) -> bool:
+    """GitHub's ==: null == '' == 0 == false, text compared ignoring case, arrays and objects by identity."""
+
+    left, right = _coerce(left, right)
+    if _kind(left) != _kind(right):
+        return False
+    if isinstance(left, str):
+        return left.casefold() == right.casefold()
+    return left is right if isinstance(left, (list, dict)) else left == right
+
+
+def _contains(haystack, needle) -> bool:
+    """An array holds an equal item; any other primitive, read as text, holds the needle ignoring case."""
+
+    if _kind(haystack) == "array":
+        return any(_equal(needle, item) for item in haystack)
+    if {_kind(haystack), _kind(needle)} & {"array", "object"}:
+        return False
+    return _text(needle).casefold() in _text(haystack).casefold()
+
+
+def _starts_with(text, prefix) -> bool:
+    if {_kind(text), _kind(prefix)} & {"array", "object"}:
+        return False
+    return _text(text).casefold().startswith(_text(prefix).casefold())
+
+
+# By lower-cased name, as GitHub matches function names ignoring case: (arity, function).
+# success(), failure() and cancelled() depend on how earlier steps ended, which simulate() does not model.
 _FUNCTIONS = {
-    "always": lambda: True,
-    "startsWith": lambda text, prefix: str(text or "").casefold().startswith(prefix.casefold()),
-    "contains": lambda items, item: any(_Text(entry) == item for entry in items),
-    "fromJSON": json.loads,
+    "always": (0, lambda: True),
+    "contains": (2, _contains),
+    "startswith": (2, _starts_with),
+    "fromjson": (1, lambda text: json.loads(_text(text))),
 }
-_OPERATORS = {"&&": " and ", "||": " or ", "!": " not "}
+_LITERALS = {"true": True, "false": False, "null": None, "NaN": math.nan, "Infinity": math.inf}
+_LEXEME = re.compile(
+    r"\s*(?:'(?P<text>(?:[^']|'')*)'"
+    r"|(?P<number>[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)(?:[eE][+-]?[0-9]+)?)(?![\w.])"
+    r"|(?P<operator>==|!=|<=|>=|&&|\|\||[!<>()\[\].,*])"
+    r"|(?P<word>[A-Za-z_][A-Za-z0-9_-]*))"
+)
 
 
-def evaluate(expression: str, context: dict):
-    """Evaluate the expression forms this workflow uses: literals, ==, !=, &&, ||, !, calls.
+def _dereference(value, key: str):
+    """``value.key`` as GitHub reads it: null off anything but an object, and null for a key it lacks."""
 
-    ``!`` never precedes a comparison here, so Python's looser ``not`` agrees with GitHub.
+    if not isinstance(value, dict):
+        return None
+    if key in value:
+        return value[key]
+    if isinstance(value, _Partial) or any(name.casefold() == key.casefold() for name in value):
+        raise Unmodelled(f"the simulation does not know what {key!r} holds here")
+    return None
+
+
+def _either(left, right):
+    def run(contexts):
+        value = left(contexts)
+        return value if _truthy(value) else right(contexts)
+
+    return run
+
+
+def _both(left, right):
+    def run(contexts):
+        value = left(contexts)
+        return right(contexts) if _truthy(value) else value
+
+    return run
+
+
+class _Expression:
+    """One expression, parsed in GitHub's precedence: || below && below == and != below ! below . and calls.
+
+    A form it does not model raises Unmodelled while parsing. Calling it evaluates it as the runner
+    does, short-circuits included; an unknown context or property raises when evaluation reaches it.
     """
 
-    expression = expression.strip().removeprefix("${{").removesuffix("}}")
-    code = re.sub(
-        r"'(?:[^']|'')*'|&&|\|\||!(?!=)",
-        lambda match: _OPERATORS.get(match[0]) or f"_Text({match[0][1:-1].replace(chr(39) * 2, chr(39))!r})",
-        expression,
-    )
-    names = {"true": True, "false": False, "null": None, **{key: _Context(value) for key, value in context.items()}}
-    return eval(code, {"__builtins__": {}, "_Text": _Text, **_FUNCTIONS}, names)
+    def __init__(self, source: str):
+        self.source, self.tokens, self.position = source, [], 0
+        position, source = 0, source.strip()
+        while position < len(source):
+            match = _LEXEME.match(source, position)
+            if match is None:
+                raise self._unmodelled(f"{source[position:]!r} is not modelled")
+            position, kind = match.end(), match.lastgroup
+            if kind in ("text", "number"):
+                self.tokens.append(("value", match[kind].replace("''", "'") if kind == "text" else float(match[kind])))
+            else:
+                self.tokens.append((kind, match[kind]))
+        self.run = self._or()
+        if self.position < len(self.tokens):
+            raise self._unmodelled(f"{self.tokens[self.position][1]!r} is not modelled there")
+
+    def __call__(self, contexts: dict):
+        try:
+            return self.run(_Partial(contexts))
+        except Unmodelled as error:
+            raise self._unmodelled(str(error)) from None
+
+    def _unmodelled(self, why: str) -> Unmodelled:
+        return Unmodelled(f"cannot evaluate {self.source!r}: {why}")
+
+    def _take(self, *operators: str):
+        """The next token, if there is one and it is one of ``operators`` (when any are given)."""
+
+        token = self.tokens[self.position] if self.position < len(self.tokens) else None
+        if token is None or (operators and token not in [("operator", operator) for operator in operators]):
+            return None
+        self.position += 1
+        return token
+
+    def _or(self):
+        operand = self._and()
+        while self._take("||"):
+            operand = _either(operand, self._and())
+        return operand
+
+    def _and(self):
+        operand = self._comparison()
+        while self._take("&&"):
+            operand = _both(operand, self._comparison())
+        return operand
+
+    def _comparison(self):
+        operand = self._not()
+        while token := self._take("==", "!=", "<", "<=", ">", ">="):
+            if token[1] not in ("==", "!="):
+                raise self._unmodelled(f"the operator {token[1]} is not modelled")
+            operand = self._compare(operand, self._not(), token[1] == "==")
+        return operand
+
+    @staticmethod
+    def _compare(left, right, same: bool):
+        return lambda contexts: _equal(left(contexts), right(contexts)) is same
+
+    def _not(self):
+        if not self._take("!"):
+            return self._dereferences()
+        operand = self._not()
+        return lambda contexts: not _truthy(operand(contexts))
+
+    def _dereferences(self):
+        operand = self._primary()
+        while token := self._take(".", "["):
+            name = self._take() if token[1] == "." else None
+            if name is None or name[0] != "word":
+                raise self._unmodelled("indexing with [] or .* is not modelled")
+            operand = self._property(operand, name[1])
+        return operand
+
+    @staticmethod
+    def _property(parent, key: str):
+        return lambda contexts: _dereference(parent(contexts), key)
+
+    def _primary(self):
+        kind, value = self._take() or ("end", "the end")
+        if kind == "value" or (kind == "word" and value in _LITERALS):
+            literal = _LITERALS[value] if kind == "word" else value
+            return lambda contexts: literal
+        if (kind, value) == ("operator", "("):
+            inner = self._or()
+            if not self._take(")"):
+                raise self._unmodelled("an unclosed ( is not modelled")
+            return inner
+        if kind != "word":
+            raise self._unmodelled(f"{value!r} is not modelled there")
+        if not self._take("("):
+            return self._property(lambda contexts: contexts, value)
+        if value.casefold() not in _FUNCTIONS:
+            raise self._unmodelled(f"the function {value}() is not modelled")
+        arity, function = _FUNCTIONS[value.casefold()]
+        arguments = [] if self._take(")") else [self._or()]
+        while arguments and not self._take(")"):
+            if not self._take(","):
+                raise self._unmodelled(f"an unclosed {value}( is not modelled")
+            arguments.append(self._or())
+        if len(arguments) != arity:
+            raise self._unmodelled(f"{value}() takes {arity} arguments")
+        return lambda contexts: function(*(argument(contexts) for argument in arguments))
 
 
-def render(value: str, context: dict) -> str:
-    def one(match: re.Match) -> str:
-        result = evaluate(match[1], context)
-        return "" if result is None else str(result).lower() if isinstance(result, bool) else str(result)
+def evaluate(expression: str, contexts: dict):
+    """Evaluate an ``if:`` condition or a ``${{ }}`` body as GitHub does. ``${{ }}`` around it is optional."""
 
-    return re.sub(r"\$\{\{(.*?)\}\}", one, value)
+    expression = expression.strip()
+    if expression.startswith("${{") and expression.endswith("}}"):
+        expression = expression[3:-2]
+    return _Expression(expression)(contexts)
+
+
+def render(value: str, contexts: dict) -> str:
+    return re.sub(r"\$\{\{(.*?)\}\}", lambda match: _text(evaluate(match[1], contexts)), value)
 
 
 SIGNING_REQUESTED = {"signing": {"outputs": {"requested": "true"}}}
 
 
+def _dispatch_inputs(text: str, given: dict) -> _Partial:
+    """A dispatch's inputs: those given, and the declared default of each other input. Any other is unknown."""
+
+    declared = keys(keys(keys(text, 0).get("on", ""), 0).get("workflow_dispatch", ""), 0).get("inputs", "")
+    inputs = {}
+    for name, block in keys(declared, 0).items():
+        settings = keys(block, 0)
+        if "default" not in settings:
+            continue
+        default, kind = settings["default"], settings.get("type", "string")
+        if kind == "boolean" and default not in ("true", "false"):
+            raise Unmodelled(f"cannot read the default of the boolean input {name}: {default}")
+        inputs[name] = default == "true" if kind == "boolean" else _number(default) if kind == "number" else default
+    return _Partial({**inputs, **given})
+
+
+def _step_runs(step: dict[str, str], context: dict) -> bool:
+    """Whether a step's ``if:`` holds. Its own ``env:`` is not merged into the env it reads.
+
+    The env context a step's own ``if:`` sees is taken to hold workflow and job env only, which
+    nothing here has verified, so an ``if:`` reading a key the same step's ``env:`` sets raises.
+    """
+
+    if "if" not in step:
+        return True
+    read = re.findall(r"(?<![\w.])env\s*\.\s*([A-Za-z_][\w-]*)", step["if"], flags=re.IGNORECASE)
+    if read and step.get("env", "").strip():
+        own = {key.casefold() for key in keys(step["env"], 0)}
+        if not own:
+            raise Unmodelled(f"cannot read env: {step['env']}")
+        for key in read:
+            if key.casefold() in own:
+                raise Unmodelled(
+                    f"cannot evaluate {step['if']!r}: the step's own env: sets {key}, and whether a step's"
+                    f" env applies to its own if: is not modelled; drop or rename the step-level {key} so the"
+                    " if: reads the workflow or job env"
+                )
+    return _truthy(evaluate(step["if"], context))
+
+
+# A step that names the runner env file can change env for the steps after it.
+_ENV_FILE = re.compile(r"(?<!\w)GITHUB_ENV(?!\w)", re.IGNORECASE)
+
+
 def simulate(text: str, *, event: str, ref: str, inputs=None, variables=None) -> dict[str, list]:
-    """For each job a run takes: each matrix leg with the steps it runs, every step succeeding."""
+    """For each job a run takes: each matrix leg with the steps it runs, every step succeeding.
+
+    The ``github`` and ``steps`` contexts are known only in part, so reading a property they do
+    not hold raises Unmodelled. A dispatch's ``inputs`` hold the inputs given and the declared
+    defaults of the rest, so reading any other input raises too; other events have no inputs, so
+    an input reads as null. ``vars``, ``matrix`` and ``env`` are known whole, so a property
+    missing from them is null, as on GitHub. ``env`` holds the workflow and job ``env:`` only, so
+    a run script that names ``GITHUB_ENV`` raises.
+    """
+
+    for name, job in jobs(text).items():
+        for step in steps(job):
+            if _ENV_FILE.search(step.get("run", "")):
+                raise Unmodelled(
+                    f"cannot simulate {name} step {step.get('name') or step.get('uses')!r}: it names GITHUB_ENV, and"
+                    " this reader models env as the workflow and job env: only; to let a step write the runner env"
+                    " file, extend simulate to apply the write first"
+                )
 
     base = {
-        "github": {"event_name": event, "ref": ref, "ref_name": ref.rsplit("/", 1)[-1], "sha": COMMIT},
-        "inputs": inputs or {},
+        "github": _partial({"event_name": event, "ref": ref, "ref_name": ref.rsplit("/", 1)[-1], "sha": COMMIT}),
+        "inputs": _dispatch_inputs(text, inputs or {}) if event == "workflow_dispatch" else inputs or {},
         "vars": variables or {},
     }
     workflow_env = {key: render(value, base) for key, value in keys(keys(text, 0)["env"], 0).items()}
@@ -150,7 +433,7 @@ def simulate(text: str, *, event: str, ref: str, inputs=None, variables=None) ->
         settings = keys(job, 4)
         if settings.get("needs", name) not in (name, *taken):  # each job here needs at most one other
             continue
-        if "if" in settings and not evaluate(settings["if"], base):
+        if "if" in settings and not _truthy(evaluate(settings["if"], base)):
             continue
         strategy = settings.get("strategy", "")
         legs = [
@@ -162,13 +445,82 @@ def simulate(text: str, *, event: str, ref: str, inputs=None, variables=None) ->
         ]
         taken[name] = []
         for leg in legs or [{}]:
-            context = {**base, "matrix": leg, "steps": SIGNING_REQUESTED}
+            context = {**base, "matrix": leg, "steps": _partial(SIGNING_REQUESTED)}
             job_env = {key: render(value, context) for key, value in keys(settings.get("env", ""), 0).items()}
             context["env"] = {**workflow_env, **job_env}
-            taken[name].append(
-                (leg, [step for step in steps(job) if "if" not in step or evaluate(step["if"], context)])
-            )
+            taken[name].append((leg, [step for step in steps(job) if _step_runs(step, context)]))
     return taken
+
+
+CONTEXTS = {"github": _partial({"ref": "refs/tags/v1.0.0"}), "inputs": {}, "vars": {"CHANNEL": "Restricted"}}
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("contains('Restricted build', 'RESTRICT')", True),
+        ("contains(vars.CHANNEL, 'strict')", True),
+        ("contains(vars.CHANNEL, 'prerelease')", False),
+        ("contains(true, 'RU')", True),
+        ("contains(fromJSON('[\"prerelease\", \"ga\"]'), 'GA')", True),
+        ("contains(fromJSON('[\"prerelease\", \"ga\"]'), 'pre')", False),
+        ("startsWith(github.ref, 'REFS/TAGS/')", True),
+    ],
+)
+def test_contains_finds_text_in_text_ignoring_case_and_items_in_arrays(expression, expected) -> None:
+    assert evaluate(expression, CONTEXTS) is expected
+
+
+@pytest.mark.parametrize(
+    ("expression", "expected"),
+    [
+        ("null == ''", True),
+        ("inputs.release_channel == ''", True),
+        ("vars.UNSET == 0", True),
+        ("null == false", True),
+        ("'' == false", True),
+        ("null != ''", False),
+        ("null == 'null'", False),
+        ("'1' == 1", True),
+        ("'one' == 0", False),
+        ("true == 1", True),
+        ("vars.CHANNEL == 'restricted'", True),
+        ("fromJSON('[]') == fromJSON('[]')", False),
+        ("NaN == NaN", False),
+        ("!'x' == true", False),
+        ("vars.UNSET || inputs.release_channel || 'prerelease'", "prerelease"),
+        ("vars.CHANNEL == 'restricted' && 'restricted' || 'prerelease'", "restricted"),
+        ("fromJSON('[]') && 'an empty array is true'", "an empty array is true"),
+        ("0 || NaN || '' || null", None),
+    ],
+)
+def test_comparison_and_truth_coerce_as_on_github_so_null_equals_empty_text(expression, expected) -> None:
+    result = evaluate(expression, CONTEXTS)
+    assert (result, type(result)) == (expected, type(expected))
+
+
+@pytest.mark.parametrize(
+    ("expression", "why"),
+    [
+        ("failure()", r"failure\(\) is not modelled"),
+        ("success() && vars.CHANNEL != 'restricted'", r"success\(\) is not modelled"),
+        ("endsWith(github.ref, '-rc.1')", r"endsWith\(\) is not modelled"),
+        ("hashFiles('uv.lock') != ''", r"hashFiles\(\) is not modelled"),
+        ("format('{0}', vars.CHANNEL) == 'restricted'", r"format\(\) is not modelled"),
+        ("github.ref > 'refs/tags/v1'", "operator > is not modelled"),
+        ("vars['CHANNEL'] == 'restricted'", "indexing"),
+        ("github.ref_type == 'tag'", "'ref_type'"),
+        ("github.event.release.prerelease", "'event'"),
+        ("needs.build.result == 'success'", "'needs'"),
+        ("secrets.GITHUB_TOKEN != ''", "'secrets'"),
+        ("vars.channel == 'restricted'", "'channel'"),
+        ("0x10 == 16", "'0x10 == 16' is not modelled"),
+        ("${{ github.ref }} == 'refs/tags/v1.0.0'", r"\$\{\{ github\.ref \}\} == 'refs/tags/v1\.0\.0'\" is not"),
+    ],
+)
+def test_an_unmodelled_if_expression_fails_loudly(expression, why) -> None:
+    with pytest.raises(Unmodelled, match=why):
+        evaluate(expression, CONTEXTS)
 
 
 # ---------------------------------------------------------------------------
