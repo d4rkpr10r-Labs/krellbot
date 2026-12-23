@@ -35,6 +35,12 @@ QTY_QUANT = Decimal("0.00000001")
 # arithmetic exact only below 1e20; beyond it the engine refuses instead of
 # rounding or clamping. See ``NumericRangeExceeded``.
 MAX_MONEY = Decimal("1E20")
+STATIC_STOP = "static_v1"
+RATCHETED_STOP = "ratcheted_v1"
+STOP_MODELS = {
+    STATIC_STOP: "Keep the entry signal’s protective stop until the position closes.",
+    RATCHETED_STOP: "After each continuing entry signal, raise the stop if higher. The new level applies from the next bar.",
+}
 
 
 class NumericRangeExceeded(OverflowError):
@@ -98,7 +104,12 @@ class Backtester:
         fee_bps: int = 0,
         slippage_bps: int = 0,
         slippage_mult: float = 1.0,
+        *,
+        stop_model: str = STATIC_STOP,
     ) -> None:
+        if stop_model not in STOP_MODELS:
+            raise ValueError("Unknown stop model")
+        self.stop_model = stop_model
         self.pack = pack
         self.candles = candles
         self.starting_cash = starting_cash
@@ -215,6 +226,16 @@ class Backtester:
                 stop_fired = True
                 legs.append(self._stop_out(state, ledger, candle))
             state.pending = None
+
+        # A stop raised from this close cannot trigger on this candle's earlier low.
+        if (
+            self.stop_model == RATCHETED_STOP
+            and ledger.qty > ZERO
+            and target.reason == "entry"
+            and target.stop_price is not None
+            and (state.stop_price is None or target.stop_price > state.stop_price)
+        ):
+            state.stop_price = target.stop_price
 
         if not stop_fired:
             if target.reason == "entry" and ledger.qty == ZERO and t + 1 < len(self.candles):
