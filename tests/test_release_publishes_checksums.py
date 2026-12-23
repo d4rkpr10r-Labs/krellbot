@@ -699,10 +699,6 @@ def test_ga_notes_need_verified_archives_with_every_signable_platform_signed(tmp
 # The build's inputs: pinned actions, locked dependencies, Python 3.13
 # ---------------------------------------------------------------------------
 
-# Still on a tag: tests/test_f03_release_shell.py pins this reference and the
-# owner has not named that test for edit. Drop the entry once it is pinned.
-AWAITING_OWNER_TEST_EDIT = {"actions/setup-node@v4"}
-
 
 def action_references(text: str) -> list[str]:
     return [step["uses"] for job in jobs(text).values() for step in steps(job) if "uses" in step]
@@ -721,7 +717,7 @@ def unpinned_actions(text: str) -> list[str]:
 def test_every_release_action_is_pinned_to_a_labelled_full_commit_sha() -> None:
     text = workflow_text()
     assert len(action_references(text)) >= 9, "the reader must see the workflow's actions"
-    assert set(unpinned_actions(text)) == AWAITING_OWNER_TEST_EDIT
+    assert unpinned_actions(text) == []
 
 
 def test_a_tag_short_or_unlabelled_action_pin_is_caught() -> None:

@@ -115,7 +115,7 @@ jobs:
         with:
           python-version: "3.13"
 
-      # Pin Node 22 with actions/setup-node@v4 before the freeze step.
+      # Pin Node 22 with actions/setup-node before the freeze step.
       # The Vite build needs the dev toolchain (vite, @vitejs/plugin-react,
       # typescript, vitest) on PATH. ``npm ci`` alone is NOT enough: the
       # github-hosted runners export ``NODE_ENV=production`` by default and
@@ -124,9 +124,9 @@ jobs:
       # ``frontend/dist/index.html`` exists when PyInstaller is invoked —
       # ``scripts/freeze.freeze()`` refuses to start PyInstaller when the
       # built index is missing.
-      # The one action still on a tag: tests/test_f03_release_shell.py pins
-      # this exact reference, and only the owner can allow that test's edit.
-      - uses: actions/setup-node@v4
+      # "(Node 24)" in the pin's label is the runtime the action itself runs
+      # on, as in ci.yml; node-version picks the Node the build installs.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0 (Node 24)
         with:
           node-version: "22"
 
@@ -336,6 +336,11 @@ jobs:
             requested=true
           elif [ "${VAR_SIGN}" = "true" ] || [ "${VAR_SIGN}" = "1" ]; then
             requested=true
+          fi
+          # The restricted channel builds and signs (M46.E9): it never ships unsigned.
+          if [ "${RELEASE_CHANNEL}" = "restricted" ] && [ "${requested}" != "true" ]; then
+            echo "::error::The restricted channel builds and signs, but this run did not request signing. Dispatch with sign_release=true or set the repository variable KRELLBOT_SIGN_RELEASE=true."
+            exit 1
           fi
           echo "requested=${requested}" >> "$GITHUB_OUTPUT"
           if [ "${requested}" = "true" ]; then

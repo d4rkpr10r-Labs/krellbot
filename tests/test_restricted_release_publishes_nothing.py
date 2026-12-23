@@ -470,6 +470,135 @@ def test_no_release_workflow_step_pushes_a_tag_or_an_image() -> None:
 
 
 # ---------------------------------------------------------------------------
+# A restricted run signs: one that does not request signing fails closed
+# ---------------------------------------------------------------------------
+
+_SIGNING_STEP = "Resolve whether platform signing is requested"
+
+
+def resolve_signing(tmp_path, *, channel: str, event: str, inputs=None, variables=None):
+    """Run the signing step's script under bash, its env rendered for one run; return the result and its outputs.
+
+    ``RELEASE_CHANNEL`` comes from the workflow's own expression and must resolve to ``channel``.
+    """
+
+    text = workflow_text()
+    step = step_named(text, "build", _SIGNING_STEP)
+    contexts = {"github": {"event_name": event}, "inputs": inputs or {}, "vars": variables or {}}
+    env = {key: render(value, contexts) for key, value in keys(step["env"], 0).items()}
+    env["RELEASE_CHANNEL"] = render(keys(keys(text, 0)["env"], 0)["RELEASE_CHANNEL"], contexts)
+    assert env["RELEASE_CHANNEL"] == channel
+    result = subprocess.run(
+        [bash(), "-c", step["run"]],
+        cwd=tmp_path,
+        env={**os.environ, **env, "GITHUB_OUTPUT": "github-output"},
+        capture_output=True,
+        encoding="utf-8",
+        check=False,
+        timeout=30,
+    )
+    output = tmp_path / "github-output"
+    return result, output.read_text(encoding="utf-8").splitlines() if output.exists() else []
+
+
+_UNSIGNED_RESTRICTED_RUNS = {
+    "dispatch with the restricted input": {
+        "event": "workflow_dispatch",
+        "inputs": {"release_channel": "restricted", "sign_release": False},
+    },
+    "restricted variable over a prerelease dispatch": {
+        "event": "workflow_dispatch",
+        "inputs": {"release_channel": "prerelease", "sign_release": False},
+        "variables": {"KRELLBOT_RELEASE_CHANNEL": "restricted"},
+    },
+    "tag push with the restricted variable": {"event": "push", "variables": {"KRELLBOT_RELEASE_CHANNEL": "restricted"}},
+    "tag push with KRELLBOT_SIGN_RELEASE=false": {
+        "event": "push",
+        "variables": {"KRELLBOT_RELEASE_CHANNEL": "restricted", "KRELLBOT_SIGN_RELEASE": "false"},
+    },
+}
+_SIGNED_RESTRICTED_RUNS = {
+    "dispatch with sign_release": {
+        "event": "workflow_dispatch",
+        "inputs": {"release_channel": "restricted", "sign_release": True},
+    },
+    "tag push with KRELLBOT_SIGN_RELEASE=true": {
+        "event": "push",
+        "variables": {"KRELLBOT_RELEASE_CHANNEL": "restricted", "KRELLBOT_SIGN_RELEASE": "true"},
+    },
+    "tag push with KRELLBOT_SIGN_RELEASE=1": {
+        "event": "push",
+        "variables": {"KRELLBOT_RELEASE_CHANNEL": "restricted", "KRELLBOT_SIGN_RELEASE": "1"},
+    },
+}
+_UNSIGNED_PUBLISHING_RUNS = {
+    "prerelease tag push": {"channel": "prerelease", "event": "push"},
+    "prerelease dispatch": {
+        "channel": "prerelease",
+        "event": "workflow_dispatch",
+        "inputs": {"release_channel": "prerelease", "sign_release": False},
+    },
+    "ga tag push": {"channel": "ga", "event": "push", "variables": {"KRELLBOT_RELEASE_CHANNEL": "ga"}},
+}
+
+
+@pytest.mark.parametrize("run", _UNSIGNED_RESTRICTED_RUNS.values(), ids=_UNSIGNED_RESTRICTED_RUNS.keys())
+def test_a_restricted_run_that_does_not_request_signing_fails_and_names_the_remedy(tmp_path, run) -> None:
+    result, _ = resolve_signing(tmp_path, channel="restricted", **run)
+    errors = [line for line in result.stdout.splitlines() if line.startswith("::error::")]
+    assert result.returncode != 0 and len(errors) == 1, result.stdout + result.stderr
+    assert "sign_release=true" in errors[0] and "KRELLBOT_SIGN_RELEASE=true" in errors[0], errors
+
+
+@pytest.mark.parametrize("run", _SIGNED_RESTRICTED_RUNS.values(), ids=_SIGNED_RESTRICTED_RUNS.keys())
+def test_a_restricted_run_that_requests_signing_goes_on_to_sign(tmp_path, run) -> None:
+    result, outputs = resolve_signing(tmp_path, channel="restricted", **run)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert outputs == ["requested=true"]
+
+
+@pytest.mark.parametrize("run", _UNSIGNED_PUBLISHING_RUNS.values(), ids=_UNSIGNED_PUBLISHING_RUNS.keys())
+def test_prerelease_and_ga_runs_that_do_not_request_signing_still_build_unsigned(tmp_path, run) -> None:
+    result, outputs = resolve_signing(tmp_path, **run)
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert outputs == ["requested=false"]
+
+
+@pytest.mark.parametrize(
+    "run",
+    [RESTRICTED_RUNS["dispatch with the restricted input"], RESTRICTED_RUNS["tag push with the restricted variable"]],
+)
+def test_the_signing_check_runs_on_every_leg_of_a_restricted_run(run) -> None:
+    legs = simulate(workflow_text(), **run)["build"]
+    assert {leg["platform_tag"]: _SIGNING_STEP in {step.get("name") for step in taken} for leg, taken in legs} == {
+        "macos": True,
+        "linux": True,
+        "windows": True,
+    }
+
+
+def test_a_failed_signing_check_fails_the_run_since_nothing_in_the_build_job_continues_on_error() -> None:
+    build = jobs(workflow_text())["build"]
+    assert "continue-on-error" not in keys(build, 4), "the build job must not continue on error"
+    assert [step.get("name") or step.get("uses") for step in steps(build) if "continue-on-error" in step] == []
+
+
+@pytest.mark.parametrize(
+    ("event", "ref"),
+    [("pull_request", "refs/pull/1/merge"), ("merge_group", "refs/heads/gh-readonly-queue/main/pr-1-abc")],
+)
+def test_pull_requests_and_merge_groups_skip_the_signing_check(event, ref) -> None:
+    # Even with the restricted variable set, which is the case a widened if: would let through.
+    restricted = {"KRELLBOT_RELEASE_CHANNEL": "restricted"}
+    legs = simulate(workflow_text(), event=event, ref=ref, variables=restricted)["build"]
+    assert {leg["platform_tag"]: _SIGNING_STEP in {step.get("name") for step in taken} for leg, taken in legs} == {
+        "macos": False,
+        "linux": False,
+        "windows": False,
+    }
+
+
+# ---------------------------------------------------------------------------
 # Each guard is load-bearing: without it a restricted run would publish
 # ---------------------------------------------------------------------------
 
