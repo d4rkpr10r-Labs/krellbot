@@ -325,6 +325,10 @@ above the current stop — the engine never lowers a stop.
 - Does not lower a stop.
 - Does not sell more base than this pack's journal says it filled.
 
+### Reading the current pause state
+
+On Run, an immediately available market status takes precedence over the fleet summary. A paused run therefore opens with **Paused** even when the earlier list still says **On**. When the status read is pending, the list can provide context. The pause control remains disabled until the current run can be confirmed.
+
 ## Entry freeze generation
 
 The authenticated local read at `GET /api/v1/operations/entry-freeze` reports
