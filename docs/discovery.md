@@ -1,10 +1,23 @@
 # Discover prediction markets
 
-The workstation discovery feed explains each match. A mover changed by at
-least five percentage points in either direction between comparable YES
-midpoints. The feed sorts by absolute movement, then closing time. New means
-the market opened within 24 hours. Closing soon means the market closes
-within 24 hours. A newly saved bookmark is not evidence of a new market.
+The workstation discovery feed explains each match. A mover is a market
+whose best YES bid and best YES ask both moved five percentage points or
+more in the same direction across the window. A move on one side only, such
+as a wider spread, does not count. New means the market opened within 24
+hours. Closing soon means the market closes within 24 hours. A newly saved
+bookmark is not evidence of a new market.
+
+## Read an item
+
+- `bid` and `ask` are the best YES bid and ask in the latest capture.
+  `midpoint` is halfway between them. `at_ms` is the time of that capture.
+- `from_ms` is the time of the oldest capture in the window. `from_bid` and
+  `from_ask` are the best YES bid and ask in that capture. All three stay null
+  until the window holds two comparable captures.
+- `change_points` is the move the bid and the ask both made between those two
+  captures. It is the smaller of the two moves when both went the same way.
+  It is 0 when they did not.
+- The feed sorts by the size of `change_points`, then by closing time.
 
 ## Local evidence
 
@@ -13,9 +26,13 @@ and archive. The CSRF-protected POST to its `/scan` route reads up to five
 named public contracts without changing the watchlist. Pass one provider and
 a list of distinct `market_ids`. The scan shares the local capture lock and
 15-second interval. Repeating it inside that interval reads existing evidence.
-It answers 409 `capture_busy` while the observation worker or another pass
-holds that lock. In offline fixture mode it answers 403 `prediction_offline`
-and reads nothing.
+If the observation worker or another pass holds that lock, the scan waits up
+to two seconds. Then it answers 409 `capture_busy`. In offline fixture mode it
+answers 403 `prediction_offline` and reads nothing.
+
+A malformed request answers 400 `invalid_request`. An unreadable watchlist
+answers 409 `watchlist_unreadable`. An unreadable archive answers 503
+`discovery_unavailable`.
 
 The latest book and market must be no older than 60 seconds. Older
 evidence, or a capture dated after the local clock, reads as `stale`. A
@@ -23,6 +40,10 @@ missing, crossed, repeated or off-grid book, changed rules or fee model, an
 invalid native token mapping or a gap breaks the comparison. The feed uses up
 to twelve consecutive captures and records the actual start and end. Check
 the timestamps before comparing two different windows.
+
+A capture must have exactly the fields the archive writes. A damaged latest
+capture reads as `invalid_observation` for its own market only. A damaged
+older capture ends that market's window. Other markets are not affected.
 
 The window never spans a capture gap. A failed latest read shows only
 `capture_gap`. The first capture after a missed interval still shows its
@@ -32,9 +53,12 @@ later capture can be compared with it.
 ## Try the selected evidence
 
 POST the item's exact `trial` object to `/api/v1/prediction-discovery/trial`
-with the workstation session and CSRF token. A null object means more
-comparable evidence is needed. A 409 means the tape cannot be used as
-selected. Refresh and inspect it again.
+with the workstation session and CSRF token. The object names the market, the
+`sequence` of the latest capture in the window and the digest of the window's
+evidence. Later captures do not change the window it names. It expires once
+that capture is more than 60 seconds old. A null object means more
+comparable evidence is needed. A 409 `evidence_changed` means the evidence
+cannot be used as selected. Refresh and inspect it again.
 
 The paper trial assumes 50% YES, 10 simulated units of capital, up to five
 contracts and at least two cents of after-fee edge per contract. This

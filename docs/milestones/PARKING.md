@@ -577,4 +577,4 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - The prediction paper API answers 400 `prediction_paper_refused` for a busy run instead of a 409 conflict.
 - The observation worker never checks a stopped run whose position has settled, so a later amended result is not paid.
 - The public transport drops the raw HTTP status, so a provider 400 or 403 on one request pauses the whole provider.
-- The manual watchlist capture route reads providers outside the worker's request window and ignores a provider pause after faults.
+- The manual watchlist capture route and the discovery scan route read providers outside the worker's request window and ignore a provider pause after faults.

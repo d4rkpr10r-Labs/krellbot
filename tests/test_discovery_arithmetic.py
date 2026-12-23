@@ -12,7 +12,7 @@ def test_saved_discovery_window_keeps_rank_and_trial_digest(tmp_path, monkeypatc
     (market,) = feed(tmp_path, now)["items"]
     items = [{"provider": "kalshi", "market_id": "ABSENT"}, market["trial"]]
     ranked = feed(tmp_path, now, items=items)["items"]
-    assert ranked[0]["change_points"] == "-16"
+    assert ranked[0]["change_points"] == "-12"
     pin = ranked[0]["trial"]
     assert pin["evidence_sha256"]
     expected = trial(tmp_path, now, pin)["report"]["evidence"]["ordered_decisions_sha256"]
