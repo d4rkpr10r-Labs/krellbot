@@ -5,15 +5,21 @@ import http.client
 import json
 import re
 import time
+import urllib.error
+import urllib.request
 from decimal import Decimal
 
+from krellbot.predictions.public_http import MAX_BODY, _NoRedirect
 from krellbot.tls import ssl_context
 
 DEPTH = 50
-_LIMIT = 4 * 1024 * 1024
+# The one public host each venue's book comes from. No other host is ever asked.
+_HOSTS = {"coinbase": "api.exchange.coinbase.com", "kraken": "api.kraken.com"}
 _SYMBOL = {"coinbase": re.compile("[A-Z0-9]{2,12}-[A-Z0-9]{2,12}"), "kraken": re.compile("[A-Z0-9]{4,20}")}
 _AMOUNT = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,18})?")
-_KRAKEN_ALIAS = {"XBTUSD": "XXBTZUSD", "ETHUSD": "XETHZUSD", "XBTEUR": "XXBTZEUR", "ETHEUR": "XETHZEUR"}
+# Kraken answers under its asset-pair key. For older assets the key puts an X or Z
+# before each three-character code, so XBTUSD arrives as XXBTZUSD.
+_KRAKEN_KEY = re.compile("[XZ]([A-Z0-9]{3})[XZ]([A-Z0-9]{3})")
 
 
 def supported(venue: str, pair: str) -> bool:
@@ -21,18 +27,29 @@ def supported(venue: str, pair: str) -> bool:
 
 
 def _fetch(host: str, path: str) -> bytes:
-    connection = http.client.HTTPSConnection(host, timeout=5, context=ssl_context())
+    """One GET through the same keyless public opener as prediction market reads.
+
+    No redirect is followed, each socket wait times out after 5 seconds and
+    a body over ``MAX_BODY`` is refused. Proxy settings apply as for every
+    other public read.
+    """
+    if host not in _HOSTS.values():
+        raise ValueError("Not a public spot book host")
+    request = urllib.request.Request(
+        f"https://{host}{path}", headers={"Accept": "application/json", "User-Agent": "Krellbot/spot-books"}
+    )
+    opener = urllib.request.build_opener(_NoRedirect(), urllib.request.HTTPSHandler(context=ssl_context()))
     try:
-        connection.request("GET", path, headers={"Accept": "application/json", "User-Agent": "Krellbot/spot-books"})
-        response = connection.getresponse()
-        if response.status != 200:  # Including redirects. Never follow an exchange-supplied URL.
-            raise OSError
-        raw = response.read(_LIMIT + 1)
-        if len(raw) > _LIMIT:
-            raise ValueError
-        return raw
-    finally:
-        connection.close()
+        with opener.open(request, timeout=5) as response:
+            if response.status != 200:
+                raise OSError("Unexpected response status")
+            raw = response.read(MAX_BODY + 1)
+    except urllib.error.HTTPError as exc:
+        exc.close()  # Including redirects. Never follow an exchange-supplied URL.
+        raise OSError("The exchange refused the request") from None
+    if len(raw) > MAX_BODY:
+        raise ValueError("Response exceeds the size limit")
+    return raw
 
 
 def _unique(pairs):
@@ -40,6 +57,16 @@ def _unique(pairs):
     if len(data) != len(pairs):
         raise ValueError
     return data
+
+
+def _finite(constant: str):
+    raise ValueError("Non-finite JSON number")
+
+
+def _kraken_names(key: str, pair: str) -> bool:
+    """Whether Kraken's answer key names the requested pair: the pair itself or its asset-pair key."""
+    legacy = _KRAKEN_KEY.fullmatch(key)
+    return key == pair or (legacy is not None and "".join(legacy.groups()) == pair)
 
 
 def _levels(rows: list, *, asks: bool) -> list[list[str]]:
@@ -62,7 +89,7 @@ def _levels(rows: list, *, asks: bool) -> list[list[str]]:
 
 
 def _decode(venue: str, pair: str, raw: bytes) -> dict:
-    data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
+    data = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique, parse_constant=_finite)
     if not isinstance(data, dict):
         raise TypeError
     sequence = None
@@ -71,7 +98,7 @@ def _decode(venue: str, pair: str, raw: bytes) -> dict:
         if data["error"] != [] or not isinstance(result, dict) or len(result) != 1:
             raise ValueError
         symbol = next(iter(result))
-        if symbol not in (pair, _KRAKEN_ALIAS.get(pair)):
+        if not _kraken_names(symbol, pair):
             raise ValueError
         data = result[symbol]
     else:
@@ -99,9 +126,9 @@ def observe(venue: str, pair: str) -> dict:
         raise ValueError("Unsupported spot market")
     try:
         raw = (
-            _fetch("api.exchange.coinbase.com", f"/products/{pair}/book?level=2")
+            _fetch(_HOSTS["coinbase"], f"/products/{pair}/book?level=2")
             if venue == "coinbase"
-            else _fetch("api.kraken.com", f"/0/public/Depth?pair={pair}&count={DEPTH}")
+            else _fetch(_HOSTS["kraken"], f"/0/public/Depth?pair={pair}&count={DEPTH}")
         )
         result = _decode(venue, pair, raw)
     except (ValueError, KeyError, TypeError, RecursionError):

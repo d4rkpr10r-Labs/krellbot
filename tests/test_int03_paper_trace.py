@@ -105,6 +105,8 @@ class _BaseVenue:
     ``place_exit`` / ``place_stop``. No real network is touched.
     """
 
+    mode = "paper"
+
     def __init__(self):
         self.orders: list[dict] = []
         self.fills: list[dict] = []
@@ -374,6 +376,7 @@ def test_live_tick_does_not_call_paper_decision_trace(home, fresh_keyring, monke
 
     candles = _make_candles()
     venue = _BaseVenue()
+    venue.mode = "live"
     venue.balances["USD"] = Decimal(1000)
     venue.balances["BTC"] = Decimal(0)
     journal = _JournalSink()

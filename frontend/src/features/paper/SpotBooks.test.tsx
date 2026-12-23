@@ -1,6 +1,7 @@
-import { cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LastRunsPanel } from "./LastRunsPanel";
+import { SpotBooks } from "./SpotBooks";
 import type { PaperClient, PaperRunsClient } from "./client";
 
 afterEach(() => {
@@ -59,4 +60,40 @@ it.each([
   await open(row);
   expect((await screen.findByRole("alert")).textContent).toContain("unavailable");
   expect(screen.queryByText(/2\.500/)).toBeNull();
+});
+
+it("lets a keyboard reach the scrolling levels and counts one level in the singular", async () => {
+  await open(book);
+  const levels = await screen.findByRole("region", { name: "Order book levels" });
+  expect(levels.getAttribute("tabindex")).toBe("0");
+  expect(screen.getByText("Bids · 1 level")).toBeTruthy();
+  expect(screen.getByText("Asks · 1 level")).toBeTruthy();
+});
+
+it.each([
+  ["provider_unavailable", /The exchange did not send a book\./],
+  ["invalid_book", /The exchange sent a book that failed the checks\./],
+])("says why there is no depth after a %s gap", async (gap, words) => {
+  const { asks: _asks, bids: _bids, ...rest } = book;
+  await open({ ...rest, status: "gap", gap });
+  expect((await screen.findByRole("alert")).textContent).toMatch(words);
+});
+
+it("never shows a reply that lands after the preview closes", async () => {
+  let reply: (response: Response) => void = () => undefined;
+  const fetch = vi.fn().mockImplementation(() => new Promise<Response>((resolve) => (reply = resolve)));
+  vi.stubGlobal("fetch", fetch);
+  render(<SpotBooks />);
+  fireEvent.click(screen.getByText("Spot order books"));
+  fireEvent.click(await screen.findByRole("button", { name: "Read public book" }));
+  await screen.findByRole("button", { name: "Reading…" });
+  fireEvent.click(screen.getByText("Spot order books"));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Reading…" })).toBeNull());
+  expect((fetch.mock.calls[0][1] as RequestInit).signal?.aborted).toBe(true);
+  reply(Response.json({ ...book, venue: "kraken", pair: "XXBTZUSD" }));
+  fireEvent.click(screen.getByText("Spot order books"));
+  await screen.findByRole("button", { name: "Read public book" });
+  expect(screen.queryByText(/2\.500/)).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(fetch).toHaveBeenCalledTimes(1);
 });

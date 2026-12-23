@@ -46,7 +46,7 @@ const ETH_LEFT: PaperLeftInPlaceRun = {
   pack_id: "eth-breakout",
   left_in_place: { asset: "ETH", qty: "0.16856", stop: "1634.10" },
 };
-const SENTENCE = "Left in place when you stopped this run: 0.16856 ETH, stop at 1634.10. Nothing manages it now.";
+const SENTENCE = "Left in place when you stopped this run: 0.16856 ETH, stop at 1634.10. This record alone cannot confirm whether exits are managed.";
 
 function makeClient(left: PaperLeftInPlaceRun[] | Error | undefined) {
   const listRuns = vi.fn().mockResolvedValue({ schema_version: "1", runs: [ETH, BTC, SOL] });
@@ -100,7 +100,7 @@ describe("LastRunsPanel: a stopped run's leftovers", () => {
     const { client } = makeClient([{ ...ETH_LEFT, left_in_place: { ...ETH_LEFT.left_in_place, stop: null } }]);
     await renderLoaded(client);
     expect((await screen.findByTestId("paper-last-runs-left-coinbase-ETH-USD")).textContent).toBe(
-      "Left in place when you stopped this run: 0.16856 ETH, with no stop. Nothing manages it now.",
+      "Left in place when you stopped this run: 0.16856 ETH, with no stop. This record alone cannot confirm whether exits are managed.",
     );
   });
 

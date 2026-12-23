@@ -31,11 +31,17 @@ function levels(rows: Level[]) {
   );
 }
 
+// Codes only from the workstation. Each names what happened without provider text.
+const GAPS = new Map([
+  ["provider_unavailable", "Depth unavailable. The exchange did not send a book. Check the pair or try again later."],
+  ["invalid_book", "Depth unavailable. The exchange sent a book that failed the checks."],
+]);
+
 function Depth({ label, rows }: { label: string; rows: Level[] }) {
   return (
     <div>
       <strong>
-        {label} · {rows.length} levels
+        {label} · {rows.length} {rows.length === 1 ? "level" : "levels"}
       </strong>
       <ol>
         {rows.map(([price, size]) => (
@@ -77,9 +83,14 @@ function SpotBookPreview() {
     active.current = controller;
     const url = "/api/v1/paper/spot-book?" + new URLSearchParams({ venue, pair });
     try {
-      const row = await readJson<Book>(url, controller.signal);
+      const row = await readJson<Book & { gap?: string }>(url, controller.signal);
       if (controller.signal.aborted) return;
-      if (
+      const gap =
+        row.schema_version === "1" && row.status === "gap" && row.venue === venue && row.pair === pair
+          ? GAPS.get(String(row.gap))
+          : undefined;
+      if (gap !== undefined) setError(gap);
+      else if (
         row.schema_version !== "1" ||
         row.status !== "observed" ||
         row.venue !== venue ||
@@ -152,7 +163,7 @@ function SpotBookPreview() {
             {book.truncated ? "The response included more levels." : "All returned levels are shown."}{" "}
             Deeper liquidity is unknown.
           </p>
-          <div className="kbot-paper-runs__book">
+          <div className="kbot-paper-runs__book" role="region" aria-label="Order book levels" tabIndex={0}>
             <Depth label="Bids" rows={book.bids} />
             <Depth label="Asks" rows={book.asks} />
           </div>

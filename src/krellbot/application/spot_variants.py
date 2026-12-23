@@ -48,6 +48,9 @@ def variant_settings(replay: ReplayInputs, stop_model: str, timing: str, fee: in
         scenario["pricing_note"] = "Only closed bars. Signals fill at their own close. Protection begins next bar."
         scenario["fill_model"]["assumptions"] = scenario["pricing_note"]
         scenario["fill_model"]["execution_variant"] = "closed_bar_next_bar_protection_v1"
+        # Unlike next open, a close fill could act on the last candle, so where decisions stop is an input.
+        end = len(replay.candles) if replay.end is None else replay.end
+        scenario["decisions_to_ms"] = replay.candles[end - 1].ts_ms
     return scenario
 
 
@@ -64,6 +67,7 @@ def _simulate(
         slippage_bps=slip,
         fill_model=timing,
         stop_model=stop_model,
+        decision_end=replay.end,
     )
     targets = engine.prepare_targets()
     state = LoopState()
@@ -149,12 +153,13 @@ def bar_sensitivity(replay: ReplayInputs, stop_model: str) -> dict:
                     changes += 1
                     if first is None:
                         first = {"index": i, "bar_ts": replay.candles[replay.start + i].ts_ms}
+            delta = Decimal(row["pnl"]) - baseline_pnl
             variants.append(
                 {
                     **row,
                     "decision_changes": changes,
                     "first_change": first,
-                    "pnl_delta": str(Decimal(row["pnl"]) - baseline_pnl),
+                    "pnl_delta": f"{delta:f}" if delta else "0",
                 }
             )
     return {

@@ -5,8 +5,10 @@ import json
 
 import pytest
 
-from tests.test_ns06_api import _post_json
+from krellbot.research.holdout_locks import HoldoutLockKey, record_holdout_lock
+from tests.test_ns06_api import TEST_PORT, asgi_call
 from tests.test_ns06_jobs import _auth_headers, _bootstrap_session
+from tests.test_paper_vs_replay_attribution import ETH_BREAKOUT
 from tests.test_spot_stop_variants import (
     J10_BARS,
     J10_ROWS,
@@ -25,6 +27,12 @@ HEADER = "ts_ms,open,high,low,close,volume\n"
 PROFIT = HEADER + f"{TS},3061.52,3067.64,3051,3063,300\n{TS + 1800000},3063,3064,3009.57,3015.60,300\n"
 STOP = HEADER + f"{TS},3061.52,3063,3009.57,3052,400\n{TS + 1800000},3052,3067.64,3012,3015.60,200\n"
 BOTH = PROFIT.replace("3051", "3009.57")
+THIRDS = ["3061.52,3067.64,3051,3063", "3063,3064,3020,3030", "3030,3040,3009.57,3015.60"]
+
+
+def _rows(*starts: int) -> str:
+    """Three candles that reconcile to bar 10 when they start at its 20-minute marks."""
+    return HEADER + "".join(f"{TS + s},{prices},200\n" for s, prices in zip(starts, THIRDS, strict=True))
 
 
 @pytest.fixture
@@ -35,7 +43,7 @@ def inspect_bar(home):
     csrf, session = _bootstrap_session(app)
     scenario = _get(app, URL + "static_v1", session=session)[1]["scenario_sha256"]
 
-    def inspect(*, token=csrf, **options):
+    def inspect(*, token=csrf, change=None, **options):
         payload = {
             "venue": "coinbase",
             "pair": "ETH-USD",
@@ -46,9 +54,17 @@ def inspect_bar(home):
             "take_profit": "3065",
             "csv": PROFIT,
         }
-        status, headers, raw, _ = _post_json(
-            app, ENDPOINT, dict(payload, **options), headers=_auth_headers(token, session)
-        )
+        sent = {
+            "Host": f"127.0.0.1:{TEST_PORT}",
+            "Content-Type": "application/json",
+            **dict(_auth_headers(token, session)),
+        }
+        for name, value in (change or {}).items():
+            sent.pop(name)
+            if value is not None:
+                sent[name] = value
+        body = json.dumps(dict(payload, **options)).encode()
+        status, headers, raw, _ = asgi_call(app, method="POST", path=ENDPOINT, body=body, headers=list(sent.items()))
         if status == 200:
             assert dict(headers)["cache-control"] == "no-store"
         return status, json.loads(raw)
@@ -77,6 +93,11 @@ def test_opening_gaps_precede_extrema_and_no_touch_is_distinct_from_unknown(insp
         ("3062", "3065", "stop"),
         ("3050", "3061.52", "take_profit"),
         ("2999", "3070", "none"),
+        # A level equal to a candle's low or high counts as reached, as a stop at the low does in the engines.
+        ("3009.57", "3100", "stop"),
+        ("3009.56", "3067.64", "take_profit"),
+        ("3009.57", "3067.64", "unknown"),
+        ("3009.56", "3067.65", "none"),
     ]:
         status, row = inspect_bar(stop=stop, take_profit=profit, csv=BOTH)
         assert status == 200 and row["first"] == expected
@@ -96,6 +117,13 @@ def test_declines_stale_replays_partial_or_unrelated_candles_and_invalid_bounds(
         PROFIT.replace("300\n", "NaN\n"),
         PROFIT.replace("3051", "-100"),
         PROFIT.replace("3051", "1e999"),
+        PROFIT.replace("3051", "3051.0000000000000000001"),
+        PROFIT.replace("3067.64", "3067.63"),
+        PROFIT.replace("3015.60", "3015.61"),
+        PROFIT.replace(str(TS + 1800000), str(TS + 1740000)),
+        PROFIT.replace(f"{TS},", f"{TS - 1800000},"),
+        _rows(0, 900000, 2700000),
+        _rows(1200000, 2400000, 3600000),
     ]:
         status, body = inspect_bar(csv=bad)
         assert status == 200 and body["unavailable"]["code"] == "invalid_detail"
@@ -115,3 +143,51 @@ def test_declines_stale_replays_partial_or_unrelated_candles_and_invalid_bounds(
         status, body = inspect_bar(**opts)
         assert status == 400 and "tmp" not in str(body)
     assert inspect_bar(csv="x" * 1048576)[0] == 413
+
+
+def test_engine_stop_with_more_decimals_than_a_candle_price_is_accepted(inspect_bar):
+    # An ATR stop keeps up to 28 significant digits, so a sub-dollar stop can carry over 18 decimals.
+    stop = "3050.0000000000000000000000001"
+    status, row = inspect_bar(stop=stop)
+    assert status == 200 and row["first"] == "take_profit" and row["stop"] == stop
+
+
+def test_three_candles_on_the_bar_grid_reconcile(inspect_bar):
+    status, row = inspect_bar(csv=_rows(0, 1200000, 2400000), take_profit="3066")
+    assert status == 200 and row["interval_ms"] == 1200000
+    assert row["first"] == "take_profit" and row["child_ts_ms"] == TS
+
+
+def test_holdout_lock_blocks_inspection_without_writes(home, inspect_bar):
+    record_holdout_lock(
+        home,
+        HoldoutLockKey(strategy_id=ETH_BREAKOUT["id"], venue="coinbase", pair="ETH-USD", tf="1h"),
+        holdout_from_ms=J10_BARS[10],
+        holdout_to_ms=J10_BARS[12],
+        locked_at="2026-03-01T00:00:00Z",
+        job_id="fixture",
+        run_id=None,
+    )
+    before = _tree(home)
+    status, body = inspect_bar()
+    assert status == 200 and body["unavailable"]["code"] == "holdout_locked" and "first" not in body
+    assert before == _tree(home)
+
+
+@pytest.mark.parametrize(
+    "change, detail",
+    [
+        ({"Cookie": None}, "session required"),
+        ({"Cookie": "krellbot_session=invented"}, "csrf required"),
+        ({"X-Krellbot-CSRF": "wrong"}, "csrf required"),
+        ({"Origin": None}, "origin not loopback"),
+        ({"Origin": "http://evil.example"}, "origin not loopback"),
+        ({"Origin": f"http://127.0.0.1:{TEST_PORT + 1}"}, "origin not loopback"),
+        ({"Host": None}, "loopback only"),
+        ({"Host": "evil.example"}, "loopback only"),
+    ],
+)
+def test_inspection_keeps_the_loopback_session_origin_host_and_csrf_gate(home, inspect_bar, change, detail):
+    before = _tree(home)
+    assert inspect_bar(change=change) == (403, {"detail": detail})
+    assert before == _tree(home)

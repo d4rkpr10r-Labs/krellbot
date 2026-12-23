@@ -3,6 +3,14 @@
 Run a DSL pack against a candle series and emit a receipt. No orders are
 sent. No network is touched.
 
+## Price and signals
+
+In Research, triangles mark entry and exit signals at the bar close. A
+signal can occur without a fill. If a receipt includes dated trade rows,
+diamonds mark their bars at the closing price. A hollow diamond surrounds
+a signal on the same bar. Both count in the chart summary. Check the fill details for
+simulated execution prices.
+
 ## CLI
 
 ```
@@ -66,11 +74,15 @@ Values are simulated. Each P&L change subtracts the first row’s result.
 
 A changed bar has different fills, stop execution, order funding or
 end-of-bar position direction. Price and quantity changes alone affect
-P&L without adding a changed bar. The first change counts from zero.
-Missing candles, including gaps in indicator history, block the sweep.
-The bar-close scenario uses completed bars, including the last bar.
-New protection starts after the fill, so an earlier low cannot stop
-an entry at that same close. Candle prices cannot establish tradable size.
+P&L without adding a changed bar. The first change shows that bar's
+number and time. Missing candles, including gaps in indicator history,
+block the sweep. The bar-close scenario fills each signal at its own
+close, through the last bar of the paper window. New protection starts
+after the fill, so an earlier low cannot stop an entry at that same
+close. When the data has a bar after the window, next open fills the
+window's last signal there. Every row checks stops on that bar, and may
+raise a ratcheted stop there, but no row trades on its signal. Candle
+prices cannot establish tradable size.
 
 ### Check a stop against a take-profit
 
@@ -82,9 +94,11 @@ from the same market for exactly that bar, starting with the header
 and unquoted decimals. Include every interval, each a whole number
 of minutes. The candles must reproduce the complete bar, including volume.
 
-**Check order** shows the earliest touch. An opening gap can settle the
-order immediately. If a shorter candle still spans both levels with its
-open between them, order stays unknown. The local check retains no CSV,
+**Check order** shows the earliest touch. A price equal to a level
+counts as a touch, as a low equal to the stop does in paper and
+backtests. An opening gap can settle the order immediately. If a
+shorter candle still spans both levels with its open between them,
+order stays unknown. The local check retains no CSV,
 changes no fills and treats your input as unverified. Keep the pasted
 text and inspection hash to repeat the check.
 
@@ -92,11 +106,14 @@ text and inspection hash to repeat the check.
 
 In **Paper runs**, open **Spot order books**, select Kraken or Coinbase,
 and enter the exchange pair such as `XXBTZUSD` or `ETH-USD`. **Read public
-book** contacts only that exchange's public service. The preview lists
+book** contacts only that exchange's public host, `api.kraken.com` or
+`api.exchange.coinbase.com`, and follows no redirect. The preview lists
 up to 50 bid and ask prices with their reported quantities. Its time is
 when the workstation observed the snapshot. Coinbase also supplies a
-sequence number. Kraken's sequence stays unknown. A failed or unusable
-response clears the preview. These sizes can change between snapshots.
+sequence number. Kraken's sequence stays unknown. Kraken may name the
+pair by its own key, such as `XXBTZUSD` for `XBTUSD`. If the exchange
+sends no book, or a book that fails the checks, the preview says which
+and shows no depth. These sizes can change between snapshots.
 
 The `truncated` flag describes only levels discarded by the workstation.
 Kraken receives a request for at most 50 levels per side. If it returns
