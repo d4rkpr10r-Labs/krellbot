@@ -1,6 +1,7 @@
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
+import { EventSummary } from "../paper/RunSummary";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 import { PROVIDERS, type Provider } from "./client";
 import { useSnapshot } from "./useSnapshot";
@@ -83,10 +84,12 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh 
   // until the run starts or they leave this contract.
   const [draft, setDraft] = useState<"empty" | "open" | "hidden">("empty");
   const show = draft === "open";
+  const [preview, setPreview] = useState<Record<string, string>>({});
   const [setup, setSetup] = useState("manual");
   const pending = useRef(false);
   const startRun = (runId: string, body: Record<string, unknown>) => armRun(runId, body, () => {
     setDraft("empty");
+    setPreview({});
     setMessage("");
     onStarted();
   });
@@ -141,7 +144,12 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh 
           try { await startRun(pack.id, { pack }); }
           finally { setBusy(false); }
         }} />}
-        <form hidden={setup !== "manual"} className="market-arm" onSubmit={submit}>
+        <form hidden={setup !== "manual"} className="market-arm" onSubmit={submit}
+          onChange={event => {
+            const values = new FormData(event.currentTarget);
+            setPreview(Object.fromEntries(["capital", "quantity", "minimum_edge", "probability_yes"]
+              .map(key => [key, String(values.get(key) ?? "")])));
+          }}>
           <fieldset disabled={busy}><legend>Your estimate</legend>
             <p id={id + "-estimate"} className="market-note">Enter 0.65 for a 65% chance of YES. The minimum edge is the extra value you require per contract after estimated fees.</p>
             <label>YES probability (0 to 1)<input name="probability_yes" aria-describedby={id + "-estimate"} required type="number" min="0" max="1" step="0.000001" inputMode="decimal" /></label>
@@ -157,6 +165,11 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh 
             <label>Paper capital (maximum run loss)<input name="capital" required type="number" inputMode="decimal" min="0.000001" max="1000000" step="0.000001" /></label>
             <label>Maximum contracts per order<input name="quantity" required type="number" inputMode="decimal" min="0.01" max="1000000" step="0.01" /></label>
           </fieldset>
+          {setup === "manual" && <EventSummary provider={provider} market={market} canArm={canArm}
+            probability={preview.probability_yes} edge={preview.minimum_edge} risk={{
+              per_order_contracts: preview.quantity, per_market_capital: preview.capital,
+              per_run_capital: preview.capital, max_loss: preview.capital,
+            }} />}
           {message && <p role="alert">{message}</p>}
           <button className="market-arm--primary" type="submit" disabled={busy || !canArm}>{busy ? "Starting…" : "Start paper run"}</button>
         </form>
