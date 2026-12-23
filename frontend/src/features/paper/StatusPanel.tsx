@@ -1,3 +1,4 @@
+import { SpotStartContract } from "./PaperContract";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type JSX } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { formatMarket, formatVenueName } from "../../components/format/marketName";
@@ -1967,6 +1968,9 @@ function ArmForm({
               ) : null}
             </p>
           ) : null}
+          {selectedDraft && selectedPair && (
+            <SpotStartContract venue={venue} pair={selectedPair} timeframe={selectedDraft.timeframe ?? ""} />
+          )}
           <SizePreviewNote read={sizePreview} testId="paper-arm-size-preview" armForm />
           {!balanceValid ? (
             <p

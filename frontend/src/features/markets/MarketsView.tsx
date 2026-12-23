@@ -296,6 +296,7 @@ function Contract({ provider, market, navigate, onStarted }: { provider: Provide
       </section>
     </div>
     <ArmPredictionRun provider={provider} market={market} onStarted={onStarted} refresh={detail.loading ? undefined : refresh}
+      closeTime={"value" in detail ? detail.value.close_time : null}
       canArm={"value" in detail && unavailable === null} />
     <PredictionReplay provider={provider} market_id={market} />
   </>;
