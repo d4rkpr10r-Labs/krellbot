@@ -3354,9 +3354,9 @@ def test_coinbase_unclassified_sell_is_counted_as_unread_whatever_the_base_hold(
 # ---- Kraken: the resend guard never reads a partial reply as no order --------------------
 
 # Before ``place_entry_with_stop`` or ``place_exit`` sends Add Order, the resend guard reads Get
-# Open Orders, then Get Closed Orders, by the coid's ``userref``. It counts as the coid's order a
-# row whose ``cl_ord_id`` is the coid, else the first on the coid's ``userref``; one it finds is
-# returned, and nothing is sent. A reply without its ``open`` or ``closed`` object, and a row it
+# Open Orders, then Get Closed Orders, by ``cl_ord_id``. Only an unambiguous exact client ID
+# on the expected pair and side can identify a previous order. A shared numeric reference
+# cannot prove ownership. A reply without its ``open`` or ``closed`` object, and a row it
 # cannot read (not an object, or no ``vol``), whatever else the row shows, are evidence it cannot
 # read. When neither list shows a readable order of the coid and either holds such evidence, the
 # send refuses: nothing is sent, and the intent the Outbox committed before the send stays an
@@ -3409,8 +3409,7 @@ def _orders(bucket: str, rows: dict) -> dict:
 def _guard_account(open_reply: object, closed_reply: object) -> _KrakenAccount:
     """A Kraken account whose Get Open Orders and Get Closed Orders answer ``open_reply`` and ``closed_reply``.
 
-    The guard asks both by the coid's ``userref``, and Kraken lists only the orders on it; this
-    account answers the same whatever it is asked.
+    The guard asks both by client ID. This account can also return unrelated rows.
     """
     account = _KrakenAccount()
     account.replies.update(OpenOrders=open_reply, ClosedOrders=closed_reply)
@@ -3537,13 +3536,15 @@ def test_a_kraken_send_goes_out_once_when_its_resend_guard_reads_no_order_of_the
     assert account.requests() == ["OpenOrders", "ClosedOrders", "AddOrder"]
     [add] = [call.form for call in account.calls if call.url.endswith("/AddOrder")]
     coid = _guard_coid(send)
-    assert (add["cl_ord_id"], add["userref"]) == (coid, str(coid_userref(coid)))
+    assert add["cl_ord_id"] == coid
+    assert "userref" not in add
+    assert all(call.form["cl_ord_id"] == coid and "userref" not in call.form for call in account.calls)
 
 
 def _replies_with_the_coids_order_after_a_partial_part(send: str) -> dict[str, tuple[object, object, list[str]]]:
     """Replies to ``send``'s guard that list a readable order of the coid after evidence it cannot read.
 
-    Each comes with the lists the guard reads: it stops at the list that shows the order.
+    Even after an open match the guard checks closed history for contradictory evidence.
     """
     closed = _orders("closed", {K_SENT: _coids_order(send, "closed")})
     both = ["OpenOrders", "ClosedOrders"]
@@ -3557,7 +3558,7 @@ def _replies_with_the_coids_order_after_a_partial_part(send: str) -> dict[str, t
         "an_order_it_cannot_read_then_the_order_in_the_same_list": (
             _orders("open", {K_OTHER: _on_the_userref(send, "open"), K_SENT: _coids_order(send, "open")}),
             _orders("closed", {}),
-            ["OpenOrders"],
+            both,
         ),
     }
 
@@ -3577,3 +3578,4 @@ def test_a_kraken_send_returns_the_coids_order_its_resend_guard_reads_after_a_pa
 
     assert (ref.id, ref.coid, ref.qty) == (K_SENT, _guard_coid(send), Decimal("1.00000000"))
     assert account.requests() == reads, "nothing sent"
+    assert all(call.form["cl_ord_id"] == _guard_coid(send) and "userref" not in call.form for call in account.calls)
