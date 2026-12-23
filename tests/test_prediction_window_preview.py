@@ -2,8 +2,12 @@
 
 import hashlib
 import json
+from datetime import datetime, timezone
 from urllib.parse import urlencode
 
+import pytest
+
+from krellbot.application.price_window import Windows
 from krellbot.data.kalshi_public import BASE_URL
 from krellbot.predictions.public_http import PredictionReadError
 from tests.test_kalshi_market_history import (
@@ -26,21 +30,39 @@ from tests.test_ns06_api import asgi_call
 
 URL = f"{BASE}/{TICKER}/history-window"
 PREVIEW = f"{URL}?start_ts={START}&end_ts={START + 240}&period_minutes=1"
+MARKET = {"market": {"ticker": TICKER, "settlement_ts": iso(START - 86401)}}
+
+
+def at(ident, seconds, ms=0):
+    """A print at a whole second plus some milliseconds."""
+    return trade(ident, seconds, created_time=iso(seconds, ms))
+
+
+def utc(*parts):
+    return int(datetime(*parts, tzinfo=timezone.utc).timestamp())
+
+
+# Midnights in New York around the 2023 clock changes, then plain UTC midnights.
+SPRING = [utc(2023, 3, 11, 5), utc(2023, 3, 12, 5), utc(2023, 3, 13, 4), utc(2023, 3, 14, 4)]
+AUTUMN = [utc(2023, 11, 4, 4), utc(2023, 11, 5, 4), utc(2023, 11, 6, 5), utc(2023, 11, 7, 5)]
+UTC_DAYS = [utc(2023, 11, 4), utc(2023, 11, 5), utc(2023, 11, 6), utc(2023, 11, 7)]
 
 
 def script():
     """Provider replies in request order: candles first, then trades."""
     return (
         cut(),
-        {"market": {"ticker": TICKER, "settlement_ts": iso(START - 86401)}},
-        candles(candle(START + 60, True), candle(START + 120, True), candle(START + 240, True)),
+        MARKET,
+        candles(candle(START, True), candle(START + 60, True), candle(START + 120, True), candle(START + 240, True)),
         cut(),
         page(
-            trade("first", START),
-            trade("boundary", START + 60),
-            trade("gap", START + 150),
-            trade("last", START + 239),
-            trade("edge", START + 240),
+            at("opening", START),
+            at("first", START, 250),
+            at("boundary", START + 60),
+            at("after-boundary", START + 60, 500),
+            at("gap", START + 150),
+            at("edge", START + 240),
+            at("late", START + 240, 500),
         ),
     )
 
@@ -52,6 +74,16 @@ def sourced(home):
     return app, headers
 
 
+def imported(home, start, end, period, ends, prints=()):
+    """Preview and import one window in process. Return its summary and the saved document."""
+    windows = Windows()
+    replies = (cut(), MARKET, candles(*(candle(close, True) for close in ends)), cut(), page(*prints))
+    params = {"start_ts": str(start), "end_ts": str(end), "period_minutes": str(period)}
+    summary = windows.preview(home, TICKER, params, session="s", offline=False, transport=FakeKalshi(*replies))
+    windows.save(home, TICKER, summary["sha256"], "s")
+    return summary, json.loads((home / "prediction-windows" / f"{summary['sha256']}.json").read_bytes())
+
+
 def test_preview_matches_archive_exactly_including_missing_candles_and_boundaries(tmp_path):
     app, headers = sourced(tmp_path)
     fake = app.state.krellbot.prediction_transport
@@ -60,8 +92,11 @@ def test_preview_matches_archive_exactly_including_missing_candles_and_boundarie
     assert fake.calls == []
     status, response, preview = call(app, PREVIEW, headers)
     assert status == 200 and response["cache-control"] == "no-store"
-    assert preview["trade_count"] == 5 and preview["candle_count"] == 3
-    assert preview["unmatched_trades"] == 2 and preview["gap_count"] == 1
+    # The window is (start, end]. The candle ending at the start covers only earlier time, and the
+    # prints at the start and after the end are outside, so no count includes them.
+    assert preview["candle_count"] == 3 and preview["trade_count"] == 5 and preview["outside_trades"] == 2
+    assert preview["aligned_trades"] == 4 and preview["unmatched_trades"] == 1
+    assert preview["uncovered_ms"] == [[(START + 120) * 1000, (START + 180) * 1000]] and preview["gap_count"] == 1
     assert preview["realism"] == "prices_only"
     assert not (tmp_path / "prediction-windows").exists()
     digest = preview["sha256"]
@@ -75,19 +110,64 @@ def test_preview_matches_archive_exactly_including_missing_candles_and_boundarie
     raw = path.read_bytes()
     assert hashlib.sha256(raw).hexdigest() == digest and len(raw) == preview["bytes"]
     data = json.loads(raw)
+    assert data["interval"] == "(start,end]"
+    # A print at a candle's end belongs to that candle. One later in the same second belongs to the next.
     assert data["alignment"] == [
-        {"end_ms": (START + 60) * 1000, "trade_ids": ["first"]},
-        {"end_ms": (START + 120) * 1000, "trade_ids": ["boundary"]},
-        {"end_ms": (START + 240) * 1000, "trade_ids": ["last"]},
+        {"end_ms": (START + 60) * 1000, "trade_ids": ["first", "boundary"]},
+        {"end_ms": (START + 120) * 1000, "trade_ids": ["after-boundary"]},
+        {"end_ms": (START + 240) * 1000, "trade_ids": ["edge"]},
     ]
-    assert data["unmatched"] == ["gap", "edge"]
+    assert data["unmatched"] == ["gap"] and data["outside"] == ["opening", "late"]
+    # The provider's replies are kept whole.
+    assert len(data["candles"]["rows"]) == 4 and len(data["trades"]["rows"]) == 7
     restored = _build_app(tmp_path)
     auth = session(restored)
     assert asgi_call(restored, method="GET", path=f"{URL}/{digest}", headers=auth)[2] == raw
     path.write_text("corrupt")
-    assert call(app, URL, headers, "POST", payload)[0] == 409
     assert call(restored, f"{URL}/{digest}", auth)[0] == 409
-    assert path.read_text() == "corrupt"
+
+
+@pytest.mark.parametrize("ends", [SPRING, AUTUMN, UTC_DAYS], ids=["23-hour day", "25-hour day", "UTC days"])
+def test_daily_ends_a_clock_change_apart_are_adjacent(tmp_path, ends):
+    # Half an hour into the second day. In a 25-hour day, that is before a 24-hour period would start.
+    summary, data = imported(tmp_path, ends[0], ends[-1], 1440, ends, [at("early", ends[1] + 1800)])
+    assert summary["uncovered_ms"] == [] and summary["candle_count"] == 3
+    assert data["alignment"][1] == {"end_ms": ends[2] * 1000, "trade_ids": ["early"]}
+    assert data["unmatched"] == []
+
+
+def test_first_daily_candle_can_start_25_hours_before_its_end(tmp_path):
+    # The window opens in the first hour of the 25-hour day, so the reply holds no earlier end.
+    start = AUTUMN[1] + 1800
+    summary, data = imported(tmp_path, start, AUTUMN[3], 1440, AUTUMN[2:], [at("early", AUTUMN[1] + 2700)])
+    assert summary["uncovered_ms"] == [] and summary["aligned_trades"] == 1
+    assert data["alignment"][0] == {"end_ms": AUTUMN[2] * 1000, "trade_ids": ["early"]}
+
+
+def test_a_missing_day_is_still_reported_as_uncovered(tmp_path):
+    ends = [utc(2023, 11, 3, 4), AUTUMN[1], AUTUMN[2]]
+    summary, data = imported(tmp_path, ends[0], ends[2], 1440, ends, [at("quiet", ends[0] + 12 * 3600)])
+    # The candle after the missing day starts at most 25 hours before its end.
+    assert summary["uncovered_ms"] == [[ends[0] * 1000, (AUTUMN[1] - 25 * 3600) * 1000]]
+    assert data["unmatched"] == ["quiet"]
+
+
+@pytest.mark.parametrize("hours", [22, 23.5])
+def test_daily_ends_less_than_a_day_apart_are_refused_unless_23_hours(tmp_path, hours):
+    first = UTC_DAYS[0]
+    with pytest.raises(PredictionReadError) as refused:
+        imported(tmp_path, first, first + 2 * 86400, 1440, [first, first + int(hours * 3600)])
+    assert refused.value.status == 502
+
+
+def test_overlapping_candles_are_refused(tmp_path):
+    app, headers = sourced(tmp_path)
+    app.state.krellbot.prediction_transport = FakeKalshi(
+        cut(), MARKET, candles(candle(START + 60, True), candle(START + 90, True)), cut(), page()
+    )
+    status, _, body = call(app, PREVIEW, headers)
+    assert status == 502 and body["error"]["code"] == "price_window_unavailable"
+    assert not (tmp_path / "prediction-windows").exists()
 
 
 def test_confirmation_cannot_substitute_a_ticker_digest_or_payload(tmp_path):
@@ -106,10 +186,35 @@ def test_import_requires_csrf_unique_keys_and_current_session(tmp_path):
     payload = json.dumps({"sha256": digest}).encode()
     assert call(app, URL, [(k, v) for k, v in headers if k != "X-Krellbot-CSRF"], "POST", payload)[0] == 403
     assert call(app, URL, headers, "POST", payload[:-1] + b"," + payload[1:])[0] == 400
+    # A second signed-in session on the same workstation cannot import this session's preview.
+    app.state.krellbot.sessions["second-session"] = "second-csrf"
+    second = {"Cookie": "krellbot_session=second-session", "X-Krellbot-CSRF": "second-csrf"}
+    assert call(app, URL, [(k, second.get(k, v)) for k, v in headers], "POST", payload)[0] == 409
     other = _build_app(tmp_path)
     auth = session(other) + [("Content-Type", "application/json")]
     assert call(other, URL, auth, "POST", payload)[0] == 409
     assert not (tmp_path / "prediction-windows").exists()
+    assert call(app, URL, headers, "POST", payload)[0] == 200
+
+
+def test_import_accepts_only_a_json_object_naming_just_the_digest(tmp_path):
+    app, headers = sourced(tmp_path)
+    digest = call(app, PREVIEW, headers)[2]["sha256"]
+    payload = json.dumps({"sha256": digest}).encode()
+    plain = [(k, "text/plain" if k == "Content-Type" else v) for k, v in headers]
+    assert call(app, URL, plain, "POST", payload)[0] == 400
+    assert call(app, URL, headers, "POST", json.dumps({"sha256": digest, "rows": []}).encode())[0] == 400
+    assert call(app, f"{URL}?sha256={digest}", headers, "POST", payload)[0] == 400
+    assert not (tmp_path / "prediction-windows").exists()
+    assert call(app, URL, headers, "POST", payload)[0] == 200
+
+
+def test_download_serves_a_window_only_under_its_own_market(tmp_path):
+    app, headers = sourced(tmp_path)
+    digest = call(app, PREVIEW, headers)[2]["sha256"]
+    assert call(app, URL, headers, "POST", json.dumps({"sha256": digest}).encode())[0] == 200
+    assert call(app, f"{BASE}/KXOTHER/history-window/{digest}", headers)[0] == 409
+    assert call(app, f"{URL}/{digest}", headers)[0] == 200
 
 
 def test_digest_matching_non_object_is_rejected(tmp_path):
@@ -129,23 +234,20 @@ def test_eviction_size_bound_and_missing_data(tmp_path, monkeypatch):
     headers = session(app) + [("Content-Type", "application/json")]
 
     def empty():
-        return FakeKalshi(
-            cut(),
-            {"market": {"ticker": TICKER, "settlement_ts": iso(START - 86401)}},
-            candles(),
-            cut(),
-            page(),
-        )
+        return FakeKalshi(cut(), MARKET, candles(), cut(), page())
 
+    payloads = []
     for i in range(9):
         app.state.krellbot.prediction_transport = empty()
         preview = call(app, PREVIEW.replace(str(START + 240), str(START + 240 + i)), headers)[2]
+        payloads.append(json.dumps({"sha256": preview["sha256"]}).encode())
         if i == 0:
-            payload = json.dumps({"sha256": preview["sha256"]}).encode()
             assert preview["uncovered_ms"] == [[START * 1000, (START + 240) * 1000]]
             assert preview["trade_count"] == preview["candle_count"] == 0
-    assert call(app, URL, headers, "POST", payload)[0] == 409
+    assert call(app, URL, headers, "POST", payloads[0])[0] == 409
     assert not (tmp_path / "prediction-windows").exists()
+    # Exactly eight previews stay: the second oldest can still be imported.
+    assert call(app, URL, headers, "POST", payloads[1])[0] == 200
     monkeypatch.setattr(price_window, "_LIMIT", 1024)
     app.state.krellbot.prediction_transport = empty()
     assert call(app, PREVIEW, headers)[0] == 413
@@ -166,6 +268,65 @@ def test_failed_write_leaves_no_archive_and_a_later_import_succeeds(tmp_path, mo
     monkeypatch.setattr(price_window, "atomic_write", real)
     assert call(app, URL, headers, "POST", payload)[0] == 200
     assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+
+
+def test_a_failure_after_the_rename_never_blocks_a_retry(tmp_path, monkeypatch):
+    from krellbot.application import price_window
+
+    app, headers = sourced(tmp_path)
+    digest = call(app, PREVIEW, headers)[2]["sha256"]
+    payload = json.dumps({"sha256": digest}).encode()
+    path = tmp_path / "prediction-windows" / f"{digest}.json"
+    real = price_window.atomic_write
+
+    def renamed_then_failed(missing):
+        def write(target, raw):
+            real(target, raw[: len(raw) - missing])
+            raise OSError("folder sync failed")
+
+        return write
+
+    # A short file renamed into place before the failure is removed.
+    monkeypatch.setattr(price_window, "atomic_write", renamed_then_failed(1))
+    assert call(app, URL, headers, "POST", payload)[0] == 409
+    assert not path.exists()
+    # A complete one is kept: a good file is never removed.
+    monkeypatch.setattr(price_window, "atomic_write", renamed_then_failed(0))
+    assert call(app, URL, headers, "POST", payload)[0] == 409
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == digest
+    monkeypatch.setattr(price_window, "atomic_write", real)
+    assert call(app, URL, headers, "POST", payload)[0] == 200
+
+
+def test_an_import_replaces_a_file_that_does_not_hash_to_its_name_but_never_a_good_one(tmp_path, monkeypatch):
+    from krellbot.application import price_window
+
+    app, headers = sourced(tmp_path)
+    digest = call(app, PREVIEW, headers)[2]["sha256"]
+    payload = json.dumps({"sha256": digest}).encode()
+    path = tmp_path / "prediction-windows" / f"{digest}.json"
+    path.parent.mkdir()
+    path.write_bytes(b'{"format":')  # As an interrupted earlier import could leave it.
+    assert call(app, URL, headers, "POST", payload)[0] == 200
+    good = path.read_bytes()
+    assert hashlib.sha256(good).hexdigest() == digest
+    # Confirming again verifies the saved file and never writes it.
+    writes = []
+    monkeypatch.setattr(price_window, "atomic_write", lambda *args: writes.append(args))
+    assert call(app, URL, headers, "POST", payload)[0] == 200
+    assert writes == [] and path.read_bytes() == good
+
+
+def test_an_import_never_replaces_or_removes_a_link_to_a_file_outside_the_folder(tmp_path):
+    app, headers = sourced(tmp_path)
+    digest = call(app, PREVIEW, headers)[2]["sha256"]
+    outside = tmp_path / "elsewhere.json"
+    outside.write_bytes(b"not a window")
+    link = tmp_path / "prediction-windows" / f"{digest}.json"
+    link.parent.mkdir()
+    link.symlink_to(outside)
+    assert call(app, URL, headers, "POST", json.dumps({"sha256": digest}).encode())[0] == 409
+    assert link.is_symlink() and outside.read_bytes() == b"not a window"
 
 
 def test_preview_reads_what_the_two_history_requests_read_and_keeps_retry_after(tmp_path):

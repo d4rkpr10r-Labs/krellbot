@@ -84,9 +84,6 @@ for (const provider of ["kalshi", "polymarket"] as const) {
     await page.getByText("Record and replay observations", { exact: true }).click();
     await page.getByLabel("Import recording").setInputFiles(recordingPath);
     await expect(page.getByText(/Imported file.*3 observations ·/)).toBeVisible();
-    const preview = page.getByRole("region", { name: "Recording preview" });
-    await expect(preview).toContainText(readFileSync(recordingPath).byteLength + " bytes");
-    await expect(preview).toContainText("of 3 observations contain a book object");
     const dates = await page.evaluate(([first, last]) => [first - 60_000, last + 60_000].map(at =>
       new Date(at - new Date(at).getTimezoneOffset() * 60_000).toISOString().slice(0, 19)),
       [recording.observations[0].captured_at_ms, recording.observations[2].captured_at_ms]);
@@ -101,6 +98,35 @@ for (const provider of ["kalshi", "polymarket"] as const) {
     await expect(result).toContainText("settled");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.setViewportSize({ width: 320, height: 740 });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    journey.assertGuards();
+  });
+
+  test(provider + " recording preview counts bytes, gaps and order books before replay", async ({ journey }) => {
+    const { page, workstation } = journey;
+    await page.setViewportSize({ width: 390, height: 844 });
+    await page.goto(workstation.baseURL);
+    await journey.waitForSessionReady(page);
+    await clickNav(page, "Markets");
+    await page.getByLabel("Provider").selectOption(provider);
+    await page.locator(".market-list a").first().click();
+    const market = new URL(page.url()).searchParams.get("market");
+    const recordingPath = join(workstation.homeDir, "preview-recording.json");
+    writeFileSync(recordingPath, JSON.stringify({
+      format: "krellbot.prediction-recording.v1", provider, market_id: market, source: "Fixture",
+      observations: [
+        { captured_at_ms: 1_700_000_000_000, book: { yes_bids: [] } },
+        { captured_at_ms: 1_700_000_030_000, book: { yes_bids: [] } },
+        { captured_at_ms: 1_700_000_120_000 },
+      ],
+    }));
+    await page.getByText("Record and replay observations", { exact: true }).click();
+    await page.getByLabel("Import recording").setInputFiles(recordingPath);
+    await expect(page.getByText(/Imported file.*3 observations ·/)).toBeVisible();
+    const preview = page.getByRole("region", { name: "Recording preview" });
+    await expect(preview).toContainText(readFileSync(recordingPath).byteLength + " bytes");
+    await expect(preview).toContainText("1 gap over 60 seconds");
+    await expect(preview).toContainText("2 of 3 observations have an order book");
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     journey.assertGuards();
   });
