@@ -80,6 +80,7 @@ from krellbot import __version__ as ENGINE_VERSION
 from krellbot import config as kb_config
 from krellbot import journal as kb_journal
 from krellbot.api.jobs import DATASET_CATALOG_FILENAME, JOB_STATE_SUCCEEDED
+from krellbot.application.comparison_attribution import attribute
 from krellbot.application.paper import _PAPER_TAKER_BPS, _read_paper_wallet, _tick_mode, _wallet_decimal
 from krellbot.application.research import (
     SOURCE_KIND_USER_CSV,
@@ -1151,6 +1152,7 @@ def _publish_rows(body: dict, rows: list[dict], page: ComparisonPage | None) -> 
             start = min(total, page.start)
         body["comparison"] = {
             "version": "1",
+            "attribution": attribute(rows, TF_MS[body["timeframe"]], body["window"]["from_bar_ms"]),
             "first_divergence": first,
             "first_unknown": unknown,
             "page": {

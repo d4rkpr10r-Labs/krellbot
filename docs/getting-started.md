@@ -103,6 +103,24 @@ read public prices.
 In **Run → Advanced**, look for **Last successful check** under **Paper
 status**. A check can succeed without making a trade.
 
+## Before you start a paper run
+
+Check the exchange, pair and interval. The wizard shows each side’s
+estimated fee and price adjustment as percentages. Run and the strategy
+explanation show basis points, where 100 basis points equal 1%. The
+paper assumptions in pack evidence describe the current model for that
+market. A historical result keeps the costs used in its own simulation.
+
+Public candle support and automatic checks are separate. A scheduler
+must be enabled for hourly checks. File-only markets require a local
+candle file. A candle cannot establish how much would have filled.
+
+On a binary contract, review the public sources and estimated taker
+fees. The first possible automatic check depends on the scheduler.
+Other runs can take the available slots. If the contract will close
+first, use **Check market now** after starting the paper run. The
+simulator can fill only against fresh depth observed after a decision.
+
 ## Run: Guided or Advanced
 
 The **Run** tab has a **Guided** and an **Advanced** switch.

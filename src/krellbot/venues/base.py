@@ -114,6 +114,8 @@ class Truth:
     # an arm's stops hold is judged by these, the rows of the truth it is
     # read from (``CoinbaseVenue.held_by_own_stops``).
     unread: tuple[UnreadOrder, ...] = ()
+    # Last committed scheduled fill per paper arm. Live snapshots leave this empty.
+    installments: dict[str, dict] = field(default_factory=dict)
 
     @property
     def unread_orders(self) -> int:

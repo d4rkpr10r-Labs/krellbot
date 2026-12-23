@@ -195,7 +195,12 @@ def _print_dsl_pack(pack):
     label = kb_sanitize.text(pack.get("label") or pack.get("id") or "pack")
     print(label)
     if pack.get("schema_version") == 1.1:
-        print("  Spot execution plan 1.1. Inspection only. Cannot arm or backtest.")
+        from krellbot.pack.spot_plan import recurring_plan
+
+        if recurring_plan(pack):
+            print("  Spot execution plan 1.1. Recurring paper buys. See Operations for installment receipts.")
+        else:
+            print("  Spot execution plan 1.1. Inspection only. Cannot arm or backtest.")
     timeframe = pack.get("timeframe") or "?"
     author = kb_sanitize.text(pack.get("author") or "")
     markets = pack.get("markets") or []
@@ -996,7 +1001,9 @@ def cmd_arm(args):
         if kb_pack_lint.is_legacy(pack_data):
             print("legacy: not runnable", flush=True)
             return 2
-        errors = kb_pack_lint.check(pack_data)
+        from krellbot.pack.spot_plan import recurring_plan
+
+        errors = kb_pack_lint.check_document(pack_data) if recurring_plan(pack_data) else kb_pack_lint.check(pack_data)
         if errors:
             for err in errors:
                 print(f"{err['field']}: {err['message']}", flush=True)

@@ -888,7 +888,32 @@ type RunningDiffState =
   | { phase: "idle" }
   | { phase: "loading"; runningId: string }
   | { phase: "error"; runningId: string; detail: string }
-  | { phase: "done"; runningId: string; changes: ReadonlyArray<RevisionCompareChange> };
+  | {
+      phase: "done";
+      runningId: string;
+      changes: ReadonlyArray<RevisionCompareChange>;
+      /** The revision to apply buys on a schedule (`buysOnSchedule`). */
+      scheduled: boolean;
+    };
+
+/**
+ * True when `pack` is a spot plan that buys on a schedule (`execution.budget_schedule`).
+ *
+ * The schedule's budget belongs to the arm, so an apply starts a new one, and
+ * a run that holds a position then buys nothing until it sells that position
+ * (`execution.recurring.inherits_position`).
+ */
+function buysOnSchedule(pack: unknown): boolean {
+  if (typeof pack !== "object" || pack === null) {
+    return false;
+  }
+  const execution = (pack as Record<string, unknown>).execution;
+  if (typeof execution !== "object" || execution === null) {
+    return false;
+  }
+  const schedule = (execution as Record<string, unknown>).budget_schedule;
+  return typeof schedule === "object" && schedule !== null;
+}
 
 function reasonText(err: unknown): string {
   return err instanceof Error ? err.message : String(err);
@@ -1002,11 +1027,9 @@ function RunningCompare({
         if (seq !== diffSeq.current) {
           return;
         }
-        const changes = diffRevisionPacks(
-          parseRevisionBytes(running.bytes, runningId),
-          parseRevisionBytes(draft.bytes, draftId),
-        );
-        setDiff({ phase: "done", runningId, changes });
+        const next = parseRevisionBytes(draft.bytes, draftId);
+        const changes = diffRevisionPacks(parseRevisionBytes(running.bytes, runningId), next);
+        setDiff({ phase: "done", runningId, changes, scheduled: buysOnSchedule(next) });
       })
       .catch((err: unknown) => {
         if (seq === diffSeq.current) {
@@ -1222,6 +1245,7 @@ function RunningCompare({
           {canApply && applyState !== null && (applyState.phase === "confirm" || applyState.phase === "pending") ? (
             <ApplyConfirm
               where={runMarket(picked)}
+              scheduled={shown.phase === "done" && shown.scheduled}
               pending={applyState.phase === "pending"}
               onConfirm={confirmApply}
               onCancel={() => {
@@ -1289,14 +1313,22 @@ function RunningCompare({
   );
 }
 
-/** The question before an apply: what it does, what the run keeps, and the two answers. */
+/**
+ * The question before an apply: what it does, what the run keeps, and the two answers.
+ *
+ * `scheduled`: the revision buys on a schedule, so the question also says that
+ * the run starts a new budget, and buys nothing while it holds a position from
+ * before until it sells that position.
+ */
 function ApplyConfirm({
   where,
+  scheduled,
   pending,
   onConfirm,
   onCancel,
 }: {
   where: string;
+  scheduled: boolean;
   pending: boolean;
   onConfirm: () => void;
   onCancel: () => void;
@@ -1304,6 +1336,7 @@ function ApplyConfirm({
   const titleId = useId();
   const effectId = useId();
   const keepsId = useId();
+  const scheduleId = useId();
   const headingRef = useRef<HTMLHeadingElement>(null);
   useEffect(() => {
     headingRef.current?.focus();
@@ -1322,12 +1355,18 @@ function ApplyConfirm({
         cancels nothing, and never lowers a resting stop. Its paper balance, its daily loss limit and any hold on
         new buys stay as they are.
       </p>
+      {scheduled ? (
+        <p className="kbot-revision-compare__note" id={scheduleId} data-testid="revision-compare-apply-schedule">
+          This revision buys on a schedule, with a new budget. If the run holds a position when you apply it, it
+          buys nothing until it sells that position.
+        </p>
+      ) : null}
       <div className="kbot-revision-compare__picks">
         <button
           type="button"
           className="kbot-revision-compare__run"
           data-testid="revision-compare-apply-go"
-          aria-describedby={`${effectId} ${keepsId}`}
+          aria-describedby={scheduled ? `${effectId} ${keepsId} ${scheduleId}` : `${effectId} ${keepsId}`}
           disabled={pending}
           onClick={onConfirm}
         >

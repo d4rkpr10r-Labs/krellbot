@@ -1,5 +1,6 @@
 """Timing and cost scenarios use the same verified window, strategy and initial cash."""
 
+import json
 from decimal import Decimal
 
 import pytest
@@ -14,6 +15,7 @@ from tests.test_paper_vs_replay_attribution import (
     _build_app,
     _eth_engine_run,
     _get,
+    _rewrite_pack,
     _session,
     _store_dataset,
     _tree,
@@ -40,7 +42,9 @@ def test_each_cost_and_fill_combination_reports_decision_and_marked_pnl_delta(ho
     assert base["scenario_sha256"] == body["baseline_sha256"]
     assert base["ordered_decision_sha256"] == "514a67aedf0545d066c76815dec68579f32b63005fc991e2289c57cfe6c428fe"
     assert base["cash_sha256"] == "90fb06e44fe384532b238502b776099084231a6bcad92eac9a6a17ec87995d03"
+    assert base["pnl_delta"] == "0"
     for row in rows:
+        assert "E" not in row["pnl_delta"]
         assert row["fill_model"]["size"] == "unknown"
         assert row["data_manifest_sha256"] == digest
         assert Decimal(row["pnl_delta"]) == Decimal(row["pnl"]) - Decimal(base["pnl"])
@@ -142,3 +146,28 @@ def test_closed_bar_variant_is_machine_readable_and_bound_to_the_scenario(home):
             "pricing_note",
         )
         assert _digest({k: row[k] for k in fields}) == row["scenario_sha256"]
+
+
+def test_a_recurring_plan_is_refused_as_the_stop_replay_refuses_it_and_never_swept(home):
+    # The single-order backtester cannot model recurring installments, so neither timing may price them.
+    plan = {
+        **ETH_BREAKOUT,
+        "schema_version": 1.1,
+        "execution": {
+            "entries": [{"order_type": "market", "time_in_force": "ioc", "weight_bps": 10000}],
+            "budget_schedule": {"every_bars": 2, "installment_quote": "25", "cap_quote": "60"},
+        },
+    }
+    _eth_engine_run(home)
+    _store_dataset(home, J10_ROWS)
+    _rewrite_pack(home, json.dumps(plan).encode())
+    app = _build_app(home)
+    session = _session(app)
+    before = _tree(home)
+    status, body = _get(app, URL, session=session)
+    stop_status, stop_body = _get(app, URL.replace("bar-sensitivity", "stop-variant"), session=session)
+    assert status == stop_status == 200
+    assert body == stop_body
+    assert body["status"] == "unavailable" and set(body) == {"schema_version", "status", "unavailable"}
+    assert (body["unavailable"]["code"], body["unavailable"]["refusal_code"]) == ("replay_refused", "invalid_pack")
+    assert _tree(home) == before
