@@ -52,7 +52,7 @@ describe("PortfolioHistoryPanel: a stopped deployment's leftovers", () => {
     const eth = await card("ETH-USD eth-breakout");
     expect(within(eth).getByTestId("portfolio-deployment-status").textContent).toBe("Stopped, position left in place");
     expect(within(eth).getByTestId("portfolio-deployment-left").textContent).toBe(
-      "Left in place when you stopped this run: 0.16856 ETH, stop at 1634.10. Nothing manages it now.",
+      "Left in place when you stopped this run: 0.16856 ETH, stop at 1634.10. This record alone cannot confirm whether exits are managed.",
     );
     expect(within(eth).getByTestId("portfolio-deployment-pnl-absent").textContent).toBe("P&L unavailable");
     expect(eth.textContent).not.toMatch(/closed/i);
@@ -62,7 +62,7 @@ describe("PortfolioHistoryPanel: a stopped deployment's leftovers", () => {
     render(<PortfolioHistoryPanel client={client([deployment({ left_in_place: { ...LEFT, stop: null } })])} />);
     const eth = await card("ETH-USD eth-breakout");
     expect(within(eth).getByTestId("portfolio-deployment-left").textContent).toBe(
-      "Left in place when you stopped this run: 0.16856 ETH, with no stop. Nothing manages it now.",
+      "Left in place when you stopped this run: 0.16856 ETH, with no stop. This record alone cannot confirm whether exits are managed.",
     );
   });
 

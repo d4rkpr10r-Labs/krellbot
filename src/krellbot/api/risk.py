@@ -15,8 +15,16 @@ from krellbot.storage.read_only import read_sqlite_snapshot
 _NO_STORE = {"Cache-Control": "no-store"}
 
 
+def _register_limits(app: FastAPI) -> None:
+    from krellbot.api import paper_loss
+
+    paper_loss.register(app)
+
+
 def register(app: FastAPI) -> None:
     from krellbot.api.app import _gate_get, _gate_state_change
+
+    _register_limits(app)
 
     @app.get("/api/v1/paper/exposure")
     def exposure(request: Request):
@@ -49,6 +57,10 @@ def register(app: FastAPI) -> None:
         payload = await _payload(request, 65536)
         if not isinstance(payload, dict):
             return payload
+        try:
+            family_risk.validate_change(payload)
+        except (TypeError, ValueError):
+            return JSONResponse({"code": "invalid_family_limits"}, status_code=400, headers=_NO_STORE)
         return _family_response(state.home, payload)
 
 
@@ -67,9 +79,7 @@ def _family_response(home, payload=None):
                 result = read(conn)
         return JSONResponse(result, headers=_NO_STORE)
     except (StoreError, sqlite3.Error, ValueError, TypeError, KeyError, ArithmeticError, OSError) as exc:
-        code, status = "family_risk_unknown", 503
+        # The request was validated before the store was read, so any other fault is local state.
         if isinstance(exc, ValueError) and str(exc) == "family_policy_changed":
-            code, status = "family_policy_changed", 409
-        elif payload is not None and isinstance(exc, (TypeError, ValueError)) and str(exc) != "family_risk_unknown":
-            code, status = "invalid_family_limits", 400
-        return JSONResponse({"code": code}, status_code=status, headers=_NO_STORE)
+            return JSONResponse({"code": "family_policy_changed"}, status_code=409, headers=_NO_STORE)
+        return JSONResponse({"code": "family_risk_unknown"}, status_code=503, headers=_NO_STORE)
