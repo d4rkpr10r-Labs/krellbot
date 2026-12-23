@@ -230,16 +230,18 @@ order, not by time, so a recording captured separately from the paper
 checks differs in timing at every index. Timestamps are compared exactly,
 including the end of each check and every book the strategy read. A paper
 check can consume two books while a replay checks one recorded
-observation. A book read only for a paper loss limit is not evidence,
-because a replay never has a limit. Differences describe evidence and
-cannot establish cause.
+observation. A book read only to value a held position, for its current
+value or a paper loss limit, is not evidence, because the strategy does
+not use it. Differences describe evidence and cannot establish cause.
 
 Data compares the market and each book both checks read, in order. A book
 only one check read, for example while entries are paused, counts as a
 timing difference. Recordings keep 20 levels on each side of a book, so a
 deeper paper book counts as a data difference. Settlement covers the
-market's provider status, lifecycle and result, so a lifecycle change
-counts there rather than under data.
+market's provider status, lifecycle, result, settled time and settlement
+value. It also covers the position's status, settled quantity, payout and
+realized P&L. A lifecycle change counts there rather than under data. A
+holding check paired with a filled one also counts there.
 
 The first difference includes both sides where available, and it can be
 an early timing difference. `first_divergence` gives the first index of
@@ -248,9 +250,10 @@ when there is none. Divide each category count by `total`, the longer
 sequence length.
 Data, timing, gate or decision, fill, cost and settlement can overlap.
 Unmatched includes a different pack revision, provider, event, market or
-native token mapping, extra checks and incomplete evidence, such as older
-paper checks or input a check could not hash. An unchanged ending balance
-cannot hide a reordered decision.
+native token mapping, a decision stored under a different request ID,
+extra checks and incomplete evidence, such as older paper checks or input
+a check could not hash. An unchanged ending balance cannot hide a
+reordered decision.
 
 Add `"rerun_index":1` inside `comparison` to rebuild the first two checks
 in an isolated temporary account and return only index 1 and its balance.

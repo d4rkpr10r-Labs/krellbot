@@ -337,3 +337,41 @@ def test_a_book_read_under_another_token_pair_leaves_its_check_unmatched(tmp_pat
     data, saved = polymarket(tmp_path, monkeypatch, lambda i, frame: Remapped(frame) if i == 0 else frame)
     result = post(tmp_path, request(data, saved))
     assert result["same"] == 1 and result["counts"]["unmatched"] == 1 and result["first_unknown"] == 0
+
+
+def test_a_different_post_intent_book_is_recorded_and_counts_as_data(tmp_path):
+    class Deeper:
+        """The recorded frame, whose second book read in one check returns one more YES bid."""
+
+        def __init__(self, frame):
+            self.frame = frame
+            self.reads = 0
+
+        def __getattr__(self, name):
+            return getattr(self.frame, name)
+
+        def get_book(self, market_id):
+            book = self.frame.get_book(market_id)
+            self.reads += 1
+            if self.reads == 2:
+                book = {**book, "yes_bids": [*book["yes_bids"], {"price": "0.01", "quantity": "1"}]}
+            return book
+
+    identity = EventContractId("kalshi", PRODUCTION, TICKER)
+    frames = [_frame(row, identity) for row in tape()["observations"]]
+    current = frames[0]
+    clients = {"kalshi": current}
+    service = PredictionRuns(tmp_path, clients, clock_ms=lambda: current.at_ms, wait=lambda _: None)
+    service.command("arm", {"pack": exact()["pack"]})
+    for i, current in enumerate(frames):
+        clients["kalshi"] = Deeper(current) if i == 0 else current
+        service.command("tick", {"run_id": "example", "request_id": f"request-{9 - i}"})
+    first = decisions(service)[0]
+    assert first["status"] == "waiting"
+    # The decision book and the post-intent book of the same check, in read order.
+    books = first["comparison"]["books"]
+    assert len(books) == 2 and books[0]["at_ms"] == books[1]["at_ms"] and books[0]["sha256"] != books[1]["sha256"]
+    result = post(tmp_path, request())
+    assert result["counts"]["data"] == 1 and result["first_divergence"]["data"] == 0
+    assert result["first_difference"]["index"] == 0 and result["first_difference"]["categories"] == ["data"]
+    assert result["same"] == 2
