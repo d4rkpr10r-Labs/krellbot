@@ -1,6 +1,6 @@
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getCsrf } from "../../session";
-import { readJson } from "./client";
+import { readJson, TooLarge } from "./client";
 
 type Coverage = {
   first_ms: number | null; last_ms: number | null; sources: string[]; complete: boolean;
@@ -37,13 +37,22 @@ export async function previewWindow(input: Request, signal: AbortSignal) {
   const query = new URLSearchParams({
     start_ts: String(input.start_ts), end_ts: String(input.end_ts), period_minutes: String(input.period_minutes),
   });
-  const summary = await readJson<Preview>(path(input.market_id) + "?" + query, signal);
+  let summary: Preview;
+  try {
+    summary = await readJson<Preview>(path(input.market_id) + "?" + query, signal);
+  } catch (cause) {
+    if (cause instanceof TooLarge) throw new Error("This window is larger than 4 MiB. Choose a shorter range or a longer candle interval.");
+    throw cause;
+  }
   if (!checked(summary, input)) throw new Error("Could not verify this window.");
   return summary;
 }
 
 export function PriceWindow({ preview: p, saving }: { preview: Preview; saving: (active: boolean) => void }) {
   const [status, setStatus] = useState<"ready" | "busy" | "saved" | "failed">("ready");
+  const link = useRef<HTMLAnchorElement>(null);
+  // The link replaces the focused button. Move focus to it so keyboard users keep their place.
+  useEffect(() => { if (status === "saved") link.current?.focus(); }, [status]);
   const endpoint = path(p.market_id);
   async function save() {
     saving(true);
@@ -61,7 +70,7 @@ export function PriceWindow({ preview: p, saving }: { preview: Preview; saving: 
     } catch { setStatus("failed"); }
     finally { saving(false); }
   }
-  return <section className="market-result" aria-label="Data window preview" style={{ overflowWrap: "anywhere" }}>
+  return <section className="market-result" aria-label="Data window preview">
     <h3>{p.market_id} · {p.origin} · {p.bytes} bytes</h3>
     <p>Prices only. Trades and candles cannot establish available depth, order fills or queue position.</p>
     <p>{when(p.start_ts * 1000)} to {when(p.end_ts * 1000)} · {p.period_minutes} minute candles</p>
@@ -85,7 +94,7 @@ export function PriceWindow({ preview: p, saving }: { preview: Preview; saving: 
     {status === "failed" && <p role="alert">Import unconfirmed. Preview again before retrying.</p>}
     {status === "saved" ? <>
       <p role="status">Saved locally in prediction-windows. Keep the SHA-256 to identify this window.</p>
-      <a href={endpoint + "/" + p.sha256} download>Download imported window</a>
+      <a ref={link} href={endpoint + "/" + p.sha256} download>Download imported window</a>
     </> : <button type="button" disabled={status !== "ready"} onClick={() => void save()}>
       {status === "busy" ? "Importing…" : "Import this window"}
     </button>}

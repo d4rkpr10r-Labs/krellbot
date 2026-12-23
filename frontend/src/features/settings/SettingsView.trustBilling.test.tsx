@@ -70,7 +70,7 @@ const RULES: EntitlementDisclosure["rules"] = [
   {
     key: "paid_install_needs_sku_entitlement",
     group: "records",
-    text: "Installing a paid catalogue entry from Packs needs its purchase recorded on this computer as a SKU entitlement. Checkout records it; a refund removes it.",
+    text: "Paid packs are not sold individually. A paid catalogue install requires a SKU entitlement on this computer.",
   },
   {
     key: "records_can_disagree",
@@ -236,6 +236,9 @@ describe("Settings → Trust & billing — what entitlements gate", () => {
     expect(never.textContent).toMatch(/Packs you write and community packs never need a license/);
 
     const records = within(card).getByTestId("entitlements-group-records");
+    expect(within(records).getByTestId("entitlements-rule-paid_install_needs_sku_entitlement").textContent).toBe(
+      "Paid packs are not sold individually. A paid catalogue install requires a pack entitlement on this computer.",
+    );
     expect(
       within(records).getByTestId("entitlements-rule-records_can_disagree").textContent,
     ).toMatch(/separate records on this computer and can disagree/);

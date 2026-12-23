@@ -24,7 +24,8 @@ The workstation serializes the archive once and reports its byte count
 and SHA-256. An authenticated preview can keep at most eight distinct
 entries in process memory across all sessions, each at most 4 MiB.
 Confirmation needs a matching session, ticker, digest and CSRF token.
-A local atomic write saves those bytes. Repeated confirmation will verify
+A local atomic write saves those bytes. A file this import wrote but
+cannot read back exactly is removed. Repeated confirmation will verify
 an existing archive and refuse to overwrite one with different contents.
 Downloads recheck the file size, digest, format and market identity.
 

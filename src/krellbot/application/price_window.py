@@ -125,11 +125,19 @@ class Windows:
             if not pending:
                 raise _error()
             summary, raw = pending
-            if not path.exists():
+            written = not path.exists()
+            if written:
                 path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
                 atomic_write(path, raw)
-            if self.download(home, market, sha) != raw:
-                raise _error()
+            try:
+                if self.download(home, market, sha) != raw:
+                    raise _error()
+            except (PredictionReadError, OSError):
+                # Never keep a file this import wrote but could not verify, so a retry can succeed.
+                # Someone else's file stays: the import refuses to replace it.
+                if written:
+                    path.unlink(missing_ok=True)
+                raise
         return summary
 
     def download(self, home, market, sha):
