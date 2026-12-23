@@ -2,7 +2,31 @@
 
 Choose **Browse markets** on the welcome screen, **Browse prediction markets** in Workspace, or **Prediction markets** in the header. You can also use **More → Markets** or search for either provider with Ctrl+K (⌘K on Mac). No crypto strategy or exchange key is needed.
 
-Choose **Kalshi** or **Polymarket**, open a contract, and inspect its question, resolution rules, close time and YES/NO quotes. Search filters the page you have loaded. Use the page controls to fetch more markets. The URL identifies both the provider and market, so a saved link reopens that contract.
+Choose **Kalshi** or **Polymarket**, open a contract, and inspect its question, resolution rules, close time and YES/NO quotes. The URL identifies both the provider and market, so a saved link reopens that contract.
+
+## Search across pages
+
+Type a question fragment, outcome, group or ID to preview the loaded page.
+Choose a category, series or event where available. You can also limit the
+list to contracts closing within an hour, a day or a week. Press Enter
+or choose **Search across pages** to apply the filters from the start
+of the selected provider's list. **Next page** continues that search.
+**Clear filters** leaves search. Each provider keeps its own filters when
+you open a contract and return.
+
+Each request searches up to eight provider pages and returns up to 20
+matches in the workstation. The status shows how many contracts and pages
+were checked. Missing close times are excluded from time filters and
+counted separately. Results cover only the fields in public list data.
+For example, Kalshi may supply the YES outcome and event ticker without
+the full question. Opening a contract still fetches its details and book.
+The list can change while you page. A busy provider can leave a partial,
+dated list on screen while the workstation retries.
+
+The authenticated list endpoint accepts `q` (case-insensitive substring),
+`group` (case-insensitive exact match) and `closes` (`1h`, `24h` or `7d`).
+The local server applies the filters. Providers receive only ordinary
+public list requests. [Search bounds and evidence](adr/0401-market-search.md)
 
 ## Read the book
 
@@ -51,6 +75,23 @@ The workstation polls public REST endpoints. It supports ordinary binary markets
 
 The versioned [Kalshi fee model](../src/krellbot/predictions/fees.py) and [Polymarket taker model](../src/krellbot/predictions/polymarket_fees.py) document the pricing inputs. The [prediction roadmap](milestones/M43.md) tracks the broader provider-account, export and owner-validation work.
 
+## Kalshi fee estimates
+
+For each open market, the workstation checks the series, event overrides
+and any market waiver. During a waiver the paper order receipt shows when
+it ends. Cash rounding still applies. At $0.50 for five contracts with a
+standard multiplier, the estimated taker fee is $0.0875, or $0 during
+a waiver. The paper account starts a fresh decision when fee terms change.
+An expired quote or an unknown schedule prevents the entry. Open positions
+can still settle.
+
+New recordings identify the model and the deadlines used. Older Kalshi
+recordings lack waiver information and keep their original assumption of
+no waiver. Replay shows the recorded model when available. For older
+recordings it labels the November 2026 model as an assumption. Unknown
+versions and mixed fee models cannot be replayed.
+[Dated schedule and assumptions](adr/0505-kalshi-waivers.md)
+
 ## Kalshi trade and candle history
 
 From a Kalshi market, open its history and choose an exact ticker, an interval and trades or candles. The downloadable JSON includes the requested interval, the first and last returned records, any gaps, the provider cutoffs and the tiers queried. Dates are UTC. A request covers up to seven days and 1,500 candle periods.
@@ -58,6 +99,14 @@ From a Kalshi market, open its history and choose an exact ticker, an interval a
 The workstation reads the current archive cutoffs before each request. For trades, it reads the tiers on either side of the **trade creation** cutoff, overlaps their boundary and deduplicates by trade ID. A continuing cursor after four pages of 500 trades per tier, or a repeated cursor, marks that tier's interval incomplete. Request smaller intervals to retrieve additional records. For candles, **market settlement** determines the tier, regardless of how old the requested bars are. The live and historical candle endpoints use different fields for trade prices and volume. Krellbot normalizes both and preserves missing trade prices. [Kalshi historical data](https://docs.kalshi.com/getting_started/historical_data) · [Historical trades](https://docs.kalshi.com/api-reference/historical/get-historical-trades) · [Historical candles](https://docs.kalshi.com/api-reference/historical/get-historical-market-candlesticks) · [Current candles](https://docs.kalshi.com/api-reference/market/get-market-candlesticks)
 
 A completed response means the available pages were exhausted. A period with no returned prints or bars does not establish provider coverage or inactivity. The export contains neither historical book depth nor queue position. Simulated prediction fills require recorded book observations.
+
+### Review two contracts for research
+
+Read the full resolution rules on both venues. Record the exact wording and settlement source, the source time zone, the UTC millisecond cutoff, the side representing the proposition, the void policy and how settlement pays out. Include ID values from the two contracts. An unknown term blocks equivalence. Identical titles cannot establish it.
+
+For the authenticated, CSRF-protected local POST to `/api/v1/research/rule-review`, provide a `contracts` object containing `kalshi` and `polymarket`. Each contains `market_id`, `rules`, `source`, `timezone`, `cutoff_ms`, `orientation` (yes or no), `void` and `settlement`. Send null for unavailable terms. A preview returns the text and hashes, blocked fields, decision and pair digest without saving.
+
+After reviewing both sides, submit the same object with top-level `sha256` and `decision` of `approve` or `reject`. Even exact terms need approval. A rejection revokes a prior approval. The decision applies to the submitted snapshot only and never enables orders or verifies future rule changes.
 
 ### Entry freeze
 
@@ -67,3 +116,6 @@ resume attempt. Checks can still read resolutions and settle existing positions.
 A signal saved before a freeze is invalid even after release and restart. A check
 that loses the race after reserving cash cancels the order and releases the
 reservation without filling it. Fills committed earlier stand.
+### Save contracts across pages
+
+Choose **Watch** beside a Kalshi or Polymarket search result. **Open watchlist** brings back both providers after a restart. The two counts describe the saved contracts in this workstation home. A title and save time are bookmarks only. Select the contract to check its current rules, quote time and available depth. A missing book remains unknown. **Remove** forgets the bookmark without stopping or changing a paper run.

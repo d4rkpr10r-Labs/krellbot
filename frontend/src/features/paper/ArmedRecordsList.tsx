@@ -1126,8 +1126,7 @@ export function useArmDiffBeforeArm(
 /**
  * What Paper status says when a confirmed stop was followed by a start that
  * was refused or whose outcome is unknown, whichever market it shows: what
- * the stop left in place on that market (read for it), that nothing manages
- * it, and how to manage it again. Never throws.
+ * the stop left in place on that market and how exit management transfers. Never throws.
  */
 export async function replaceNotStartedNotice(
   client: Pick<PaperClient, "getLeftInPlace">,
@@ -1135,8 +1134,8 @@ export async function replaceNotStartedNotice(
   start: { kind: "refused"; label: string } | { kind: "unknown"; detail: string },
 ): Promise<ArmDiffNotice> {
   const where = marketWords(plan.market);
-  const general = `any open paper position on ${where} and its resting stop stay in place, and nothing manages them now.`;
-  const next = `To manage it again, start a revision on ${where}; Close position on that run sells it.`;
+  const general = `the original strategy keeps managing exits on paper ticks for any position on ${where}.`;
+  const next = `Starting a new revision on ${where} transfers exit management to that revision.`;
   if (start.kind === "unknown") {
     return {
       text:
@@ -1154,7 +1153,7 @@ export async function replaceNotStartedNotice(
         (row) => row.venue === plan.market.venue && row.pair === plan.market.pair && row.pack_id === plan.packId,
       );
       if (run !== undefined) {
-        left = leftInPlaceSentence(run.left_in_place);
+        left = leftInPlaceSentence(run.left_in_place, false, "confirmed-stop");
       }
     } catch {
       // Keep the general sentence: it holds whatever the stop left.
@@ -1288,8 +1287,8 @@ function ArmDiffConfirm({
         <>
           <p className="kbot-arm-diff__effect" id={effectId} data-testid="paper-arm-diff-effect">
             Confirming stops the paper run on {where}, then starts this revision there with a{" "}
-            {plan.balance} paper balance. If that start is refused, the open paper position and its
-            resting stop stay in place, unmanaged, until you start a run there again.
+            {plan.balance} paper balance. If that start is refused, the original strategy keeps
+            managing exits on paper ticks until its position is sold.
           </p>
           <p className="kbot-arm-diff__stop-note" id={stopId} data-testid="paper-arm-diff-stop-disclosure">
             {STOP_RUN_DISCLOSURE}

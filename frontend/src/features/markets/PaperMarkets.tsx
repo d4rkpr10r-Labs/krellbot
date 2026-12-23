@@ -8,7 +8,7 @@ import { useSnapshot } from "./useSnapshot";
 import { ImportPredictionPack, ExportPredictionPack } from "./PredictionPack";
 
 type Fill = { price: string; quantity: string; fee: string };
-type Order = { coid: string; status: string; requested: string; filled: string; unfilled: string; fee: string; fee_model: string; intent: string; cash_change: string; fills: Fill[] };
+type Order = { coid: string; status: string; requested: string; filled: string; unfilled: string; fee: string; fee_model: string; fee_schedule?: { waiver_until_ms?: string }; intent: string; cash_change: string; fills: Fill[] };
 type Position = { leg: string; quantity: string; cost_basis: string; realized_pnl: string; status: string; payout: string; settled_quantity: string; reason?: string; evidence?: { result?: string; observed_ms: number } };
 type Account = { cash: string; available: string; reserved: string; fees: string; realized_pnl: string; positions: Position[]; orders: Order[] };
 type Run = {
@@ -237,6 +237,9 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
     {run.account.orders.length > 0 && <details><summary>Paper order receipts ({run.account.orders.length})</summary>
       {run.account.orders.map(order => <div key={order.coid}>
         <h4>{order.coid}</h4><p>{order.intent} · {order.status} · Filled {order.filled} of {order.requested} · Unfilled {order.unfilled} · Estimated fee {order.fee} ({order.fee_model}) · Cash change {order.cash_change}</p>
+        {run.provider === "kalshi" && order.fee_schedule?.waiver_until_ms && <p className="market-note">
+          Kalshi waived the trade fee until {plainTime(Number(order.fee_schedule.waiver_until_ms)).text}. Cash rounding still applies.
+        </p>}
         <ul>{order.fills.map((fill, i) => <li key={i}>{fill.quantity} at {formatPrice(fill.price)} · Fee {fill.fee}</li>)}</ul>
       </div>)}
     </details>}
