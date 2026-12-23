@@ -9,6 +9,18 @@ from krellbot.pack import lint
 from krellbot.packs.catalogue import list_examples
 
 EXAMPLE = "Mean reversion for ETH/USD on Coinbase with 8% allocation and a 4% stop"
+CROSS_EXAMPLE = (
+    "Buy BTC/USD on Coinbase when the 9-hour SMA crosses above the 23-hour SMA and sell on the reverse. "
+    "Use 5% allocation and a 3% stop."
+)
+# Refusals never repeat the request: it may hold text the person did not mean to keep.
+_EXAMPLES = f"Example: {EXAMPLE}. Or: {CROSS_EXAMPLE}"
+GUIDANCE = (
+    "Not saved. Name mean reversion, range breakout or dual moving average, or two SMA lengths in hours. "
+    "Add a USD or USDT pair, a venue, a whole allocation from 1 to 100% and a whole stop from 1 to 99%. " + _EXAMPLES
+)
+_NO_MARKET = "Not saved. That venue has no hourly paper data for that pair. " + _EXAMPLES
+_BAD_LENGTHS = "Not saved. The first SMA must be at least 2 hours and shorter than the second."
 _STARTERS = {
     "mean reversion": "starter-mean-reversion-band",
     "range breakout": "starter-range-breakout",
@@ -34,13 +46,16 @@ def _pair(name: str) -> str | None:
 
 
 def draft_pack(sentence: object) -> dict:
-    """Resolve every word before constructing a strategy. The draft service assigns its own ID."""
+    """Resolve every word before constructing a strategy. The draft service assigns its own ID.
+
+    Raises ``ValueError`` with guidance the caller may show as it is.
+    """
     if not isinstance(sentence, str) or len(sentence) > 240 or not sentence.isascii():
-        raise ValueError
+        raise ValueError(GUIDANCE)
     text = " ".join(sentence.lower().split())
     match = _STARTER.fullmatch(text) or _CROSS.fullmatch(text)
     if not match:
-        raise ValueError
+        raise ValueError(GUIDANCE)
     options = match.groupdict()
     venue = options["venue"]
     symbol = options["symbol"].upper()
@@ -50,14 +65,14 @@ def draft_pack(sentence: object) -> dict:
         None,
     )
     if not market:
-        raise ValueError
+        raise ValueError(_NO_MARKET)
     rule = options.get("name", "dual moving average")
     origin = next(example for example in list_examples() if example["id"] == _STARTERS[rule])
     pack = origin["pack"]
     if "fast" in options:
         fast, slow = int(options["fast"]), int(options["slow"])
         if not 2 <= fast < slow:
-            raise ValueError
+            raise ValueError(_BAD_LENGTHS)
         pack["indicators"]["fast_sma"]["len"] = fast
         pack["indicators"]["slow_sma"]["len"] = slow
     pack.update(
@@ -67,7 +82,9 @@ def draft_pack(sentence: object) -> dict:
         markets=[{"venue": venue, "pair": market}],
         risk={"max_account_pct": int(options["size"]), "stop": {"type": "pct", "pct": int(options["stop"])}},
     )
-    if pack["timeframe"] != "1h" or lint.check(pack):
-        raise ValueError
+    if pack["timeframe"] != "1h":
+        raise ValueError(GUIDANCE)
+    if errors := lint.check(pack):
+        raise ValueError(f"Not saved. {errors[0]['field']}: {errors[0]['message']}")
     del pack["id"]
     return pack

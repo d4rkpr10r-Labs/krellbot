@@ -123,7 +123,7 @@ strategies only. Cost `heavy` work can take a while.
 | `catalogue` | read | `not_advice` | light | Installed packs and the cached catalogue with each pack's disclosures |
 | `explain_bar` | read | `simulated` | light | Why one bar decided what it did, for a stored backtest job or the armed paper strategy |
 | `tour_step` | read | none | light | One step of Krell's curated tour, or the list of steps |
-| `draft` | research | none | light | Save a strategy pack as a draft revision, or edit one (one of `pack` or `prediction_pack`, optional `parent_revision_id`); a draft never trades |
+| `draft` | research | none | light | Save a strategy pack as a draft revision, or edit one (one of `pack` or `prediction_pack`, optional `parent_revision_id`), or save one English sentence alone as an unvalidated draft (`english`); a draft never trades |
 | `validate` | research | none | light | Lint a draft revision (`revision_id`); a clean pack becomes runnable on paper |
 | `backtest` | research | `simulated` | heavy | Offline backtest of a pack or draft revision against a local `dataset_csv`; returns the receipt and run identity |
 | `compare` | research | `simulated` | heavy | Backtest 2 to 4 draft revisions on one local dataset, side by side |
@@ -131,7 +131,7 @@ strategies only. Cost `heavy` work can take a while.
 | `paper_arm` | change | `paper` | heavy | Arm a validated draft or pack on paper within the agent limits (`mode` must be `paper`) |
 | `pause_entries` | change | `paper` | light | Pause new entries on an armed paper strategy; off for MCP agents unless the operator allows it |
 | `resume_entries` | change | `paper` | light | Resume entries on a paused paper strategy (also lifts a close-by-operator entry hold); off for MCP agents unless the operator allows it |
-| `disarm` | change | `paper` | light | Disarm a paper strategy without selling its holdings; off for MCP agents unless the operator allows it |
+| `disarm` | change | `paper` | light | End new buys and keep paper exits managed on ticks until flat. Off by default for MCP agents |
 
 A change tool aimed at a live (or non-paper) strategy refuses with
 `agent_live_change_refused` before anything changes. The full parameter
@@ -207,7 +207,10 @@ For custom hourly moving-average lengths, try this sentence.
 
 Use a USD or USDT pair in the workstation's hourly paper coverage.
 A different sentence, an ambiguous market, a mixed command or a request
-to run the draft is refused. English input is limited to 240 ASCII
-characters. The audit record retains the outcome and omits the request
-sentence. The normal pack and prediction pack inputs keep their existing
-validation behavior.
+to run the draft is refused. So is a decimal, a comma, a minus sign or a
+number out of range: nothing is rounded. A refusal says what to change.
+When the sentence does not fit, it shows both forms. It never repeats
+your sentence. English input is limited to 240 ASCII characters. The
+audit record retains the outcome and omits the request sentence. The
+normal pack and prediction pack inputs keep their existing validation
+behavior.

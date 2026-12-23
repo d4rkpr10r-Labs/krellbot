@@ -19,7 +19,10 @@ revision in draft state. Omit the sentence from audit parameters.
 ## Consequences
 
 This is a deterministic subset of English. Unsupported requests fail
-closed. Neither arbitrary code nor an external inference service is
-needed. Equivalent requests reuse their draft. A previously reviewed
-revision cannot be demoted. A future parser can add tested forms without
-changing pack bytes, authority boundaries or the tool allowlist.
+closed. The draft tool listing is at its byte budget, so the field has
+no description. A sentence that does not fit is refused with the
+templates and both sentence forms instead. Neither arbitrary code nor an
+external inference service is needed. Equivalent requests reuse their
+draft. A previously reviewed revision cannot be demoted. A future parser
+can add tested forms without changing pack bytes, authority boundaries
+or the tool allowlist.

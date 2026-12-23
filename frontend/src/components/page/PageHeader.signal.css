@@ -1,0 +1,75 @@
+/*
+ * The one page header (docs/design-system.md, "Amendment 2026-11-30":
+ * Type, Gradient text and Width; KRELL-SIGNAL-20261010).
+ *
+ * The title, a one-line subtitle under it and the page's actions on the
+ * right. It is page, not panel: no fill, border or radius, so the page
+ * gradient runs behind it. Titles read in --text; gradient text is Home's
+ * title alone (signal-night.css).
+ */
+
+.kbot-shell__pagehead {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: var(--space-3) var(--space-4);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  background: none;
+  border: 0;
+  border-radius: 0;
+  box-shadow: none;
+}
+
+.kbot-shell__pagehead-copy {
+  display: grid;
+  gap: var(--space-2);
+  flex: 1 1 24rem;
+  min-width: 0;
+}
+
+.kbot-shell__heading {
+  margin: 0;
+  font-size: var(--font-size-2xl);
+  font-weight: var(--font-weight-title);
+  line-height: 1.12;
+  letter-spacing: -0.04em;
+  color: var(--text);
+}
+
+.kbot-shell__pagesub {
+  margin: 0;
+  max-width: 66ch;
+  color: var(--muted);
+  font-size: var(--font-size-md);
+  line-height: 1.5;
+}
+
+.kbot-shell__pagehead-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2);
+  min-width: 0;
+}
+
+/* A phone keeps its first viewport for the page: the title steps down one
+   step of the scale, and the actions wrap under the copy. */
+@media (max-width: 640px) {
+  .kbot-shell__heading {
+    font-size: var(--font-size-xl);
+  }
+
+  .kbot-shell__pagehead-actions {
+    flex: 1 1 100%;
+  }
+}
+
+@media (forced-colors: active) {
+  .kbot-shell__heading {
+    color: CanvasText;
+    background: none;
+  }
+}

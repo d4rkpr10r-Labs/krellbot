@@ -2102,6 +2102,7 @@ export type PaperSizePreviewRequest =
  */
 export type PaperSizePreviewState =
   | "sized"
+  | "scheduled"
   | "holding"
   | "no_price"
   | "no_rules"
@@ -2176,6 +2177,7 @@ export type PaperSizePreviewClient = {
 
 const SIZE_PREVIEW_STATES: readonly PaperSizePreviewState[] = [
   "sized",
+  "scheduled",
   "holding",
   "no_price",
   "no_rules",

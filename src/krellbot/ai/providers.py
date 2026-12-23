@@ -28,6 +28,9 @@ class ProviderPreset:
     lists_models: bool
     # Only OpenAI's own API wants ``max_completion_tokens``; compatible servers expect ``max_tokens``.
     token_limit_field: TokenLimitField = "max_tokens"
+    # A built-in preset that takes no key at all (a model server next to Krellbot): its connections
+    # are stored as ``auth: "none"``, and a key sent with it is refused (``ai_credential_not_needed``).
+    keyless: bool = False
 
     @property
     def custom(self) -> bool:
@@ -65,6 +68,11 @@ PRESETS: dict[str, ProviderPreset] = {
         ),
         ProviderPreset(
             "openrouter", "OpenRouter", "openai_compatible", "https://openrouter.ai/api/v1", "openrouter", True
+        ),
+        # Ollama on the computer running Krellbot, at its default address (M42 decision 6). Other local
+        # servers, or Ollama elsewhere, stay reachable through the custom OpenAI-compatible preset.
+        ProviderPreset(
+            "ollama", "Ollama (local)", "openai_compatible", "http://127.0.0.1:11434/v1", "none", True, keyless=True
         ),
         ProviderPreset("custom_openai", "Custom OpenAI-compatible endpoint", "openai_compatible", "", "none", True),
         # Anthropic-compatible gateways rarely serve a model list; the user types the model name.
