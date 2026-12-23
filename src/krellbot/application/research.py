@@ -638,7 +638,9 @@ class ResearchService:
                 slippage_bps=slippage_bps,
                 slippage_mult=slippage_mult,
             )
-            if _reuse is not None and isinstance(runner, backtest_engine.Backtester):
+            # Only the engine's own class reuses signals. A stand-in, subclass or
+            # not, evaluates every cost scenario itself.
+            if _reuse is not None and type(runner) is backtest_engine.Backtester:
                 if _reuse.nominal is None:
                     _reuse.nominal = runner
                 else:

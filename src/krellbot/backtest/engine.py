@@ -196,13 +196,16 @@ class Backtester:
     _cost_signals: tuple[Target, ...] | None = None
 
     def _reuse_cost_signals(self, source: Backtester) -> None:
-        """Reuse immutable decisions once for identical packs and frozen candle objects."""
+        """Reuse immutable decisions once for identical packs and frozen candle objects.
+
+        They are the signals ``source.run()`` traded on, never its overridable ``targets`` view.
+        """
         if (
-            len(source.targets) == len(source.candles) == len(self.candles)
+            len(source._targets) == len(source.candles) == len(self.candles)
             and json.dumps(source.pack, sort_keys=True) == json.dumps(self.pack, sort_keys=True)
             and all(a is b for a, b in zip(source.candles, self.candles, strict=True))
         ):
-            self._cost_signals = source.targets
+            self._cost_signals = source._targets
 
     def prepare_targets(self) -> list[Target]:
         """Evaluate every bar's Target once and keep them for ``targets``.

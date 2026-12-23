@@ -169,15 +169,17 @@ the corresponding control median.
 All four hashes match across the 120 submissions. Each navigation
 selected bar 50,000 and displayed 69.6489. Each candidate stage total
 reconciles to its first visible summary within 0.01 ms. Both populations
-passed the median, scroll and p95 checks on this computer. The shared CPU
-also ran intermittent low-priority work. These measurements are provisional.
-The fixed self-hosted runner must repeat the full comparison before a
-release claim.
+passed the median, scroll and p95 checks on this computer. Neither
+measured revision, `2f5530cf` or `cad0f36`, is in this repository. A
+later separate run of 30 selections missed the 250 ms detail target at
+1,011 ms. Its record is not in `bench/`. The current code has not been
+timed. The shared CPU also ran intermittent low-priority work. These
+measurements are provisional. The fixed self-hosted runner must repeat
+the full comparison before a release claim.
 
 Both P-02 records predate this branch's merge with later main changes,
 including protection evidence in the trace and fill-model rows on the
-result route. The merged tree has not been timed. The figures above
-describe only the revisions they name.
+result route. The figures above describe only the revisions they name.
 
 ## Public engine tape
 

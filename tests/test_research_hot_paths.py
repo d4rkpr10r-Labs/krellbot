@@ -275,6 +275,62 @@ def test_a_seeded_runner_evaluates_again_unless_pack_and_candle_objects_match():
         assert (fresh.targets == nominal.targets) is (name == "same pack and candle objects"), name
 
 
+def _reports_flat_targets():
+    """A stand-in engine whose public ``targets`` view differs from what its run() traded on."""
+    from krellbot.backtest.engine import Backtester
+    from krellbot.pack.model import Target
+
+    class ReportsFlatTargets(Backtester):
+        @property
+        def targets(self):
+            return tuple(Target(long=False, stop_price=None, reason="flat") for _ in super().targets)
+
+    return ReportsFlatTargets
+
+
+def test_a_seeded_runner_takes_the_signals_its_source_traded_on_not_its_targets_view():
+    from krellbot.backtest.engine import Backtester
+    from tests.test_research_cost_assumptions import ROUND_TRIP_THEN_ENTRY_STOP_BARS, _candles, _pack
+
+    candles = _candles(ROUND_TRIP_THEN_ENTRY_STOP_BARS)
+    pack = _pack()
+    source = _reports_flat_targets()(pack, candles, Decimal(10000), 10, 20)
+    source.run()
+    fresh = Backtester(pack, candles, Decimal(10000), 0, 0)
+    seeded = Backtester(pack, candles, Decimal(10000), 0, 0)
+    seeded._reuse_cost_signals(source)
+    assert seeded.run() == fresh.run()
+    assert seeded.targets == fresh.targets != source.targets
+
+
+def test_a_stand_in_engine_evaluates_and_scores_each_cost_scenario_itself(home, monkeypatch):
+    from krellbot.application import research
+    from krellbot.backtest import engine
+    from tests.test_research_cost_assumptions import ROUND_TRIP_THEN_ENTRY_STOP_BARS
+
+    request = _request(
+        home, ROUND_TRIP_THEN_ENTRY_STOP_BARS, starting_cash=Decimal("10030.02"), fee_bps=10, slippage_bps=20
+    )
+    evaluations = []
+    build = engine.run_series
+
+    def evaluate(pack, bars):
+        evaluations.append(pack)
+        return build(pack, bars)
+
+    monkeypatch.setattr(research, "Backtester", _reports_flat_targets())
+    monkeypatch.setattr(engine, "run_series", evaluate)
+    service = ResearchService(home)
+    result = service.run_with_cost_reruns(request)
+    assert result.ok
+    assert len(evaluations) == 3
+    stressed = result.costs["stressed"]
+    gross_run = service.cost_rerun(request, fee_bps=0, slippage_bps=0)
+    stressed_run = service.cost_rerun(request, fee_bps=stressed["fee_bps"], slippage_bps=stressed["slippage_bps"])
+    assert result.costs["gross_return_pct"] == gross_run.costs["net_return_pct"]
+    assert stressed["return_pct"] == stressed_run.costs["net_return_pct"]
+
+
 def test_negotiated_fill_model_rows_never_change_the_published_result(home, monkeypatch):
     import json
 
@@ -318,10 +374,13 @@ def test_negotiated_fill_model_rows_never_change_the_published_result(home, monk
         return json.loads(body)
 
     negotiated = get(("X-Krellbot-Fill-Models", "1"))
+    # The response lists the result's own keys in order, then the negotiated rows.
+    assert list(negotiated) == [*stored, "fill_models"]
     (row,) = negotiated.pop("fill_models")
     assert row["model"]["id"] == "next_open"
     assert negotiated == stored
-    assert get() == stored
+    plain = get()
+    assert plain == stored and list(plain) == list(stored)
     assert snapshots == []
     assert app.state.krellbot.jobs.result_for(job_id) == stored
 
@@ -340,7 +399,8 @@ def test_initial_population_is_preserved_as_a_failed_attempt():
         verify(initial, control)
 
 
-def test_measured_indexed_workstation_matches_control_and_beats_both_targets():
+def test_recorded_indexed_candidate_matches_control_and_passes_both_targets():
+    """Checks the stored record only: its revision is not in this repository and the current code is untimed."""
     import json
     from math import isfinite
 

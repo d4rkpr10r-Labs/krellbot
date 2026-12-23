@@ -578,4 +578,4 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - The observation worker never checks a stopped run whose position has settled, so a later amended result is not paid.
 - The public transport drops the raw HTTP status, so a provider 400 or 403 on one request pauses the whole provider.
 - A backtest with starting cash of 5E+19 or more at 100% of the account raises `AssertionError: cash negative` instead of refusing.
-- The price chart spreads every close into `Math.min` and `Math.max`, which throws on a result of about 200,000 bars.
+- The price chart spreads every close into `Math.min` and `Math.max`, and `axisDecimals` in `frontend/src/components/format/decimalFormat.ts` spreads the price and equity chart series the same way, so either chart throws `RangeError` on a series longer than Node 22's limit of about 125,000 spread values (a research receipt's equity curve holds at most 64 points).
