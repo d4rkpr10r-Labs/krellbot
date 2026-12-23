@@ -291,8 +291,8 @@ class PaperVenue:
         here, before anything is written. An entry this wallet already holds
         reads nothing, as ``place_entry_with_stop`` returns it unpriced.
         """
-        fills = self._state.get("recent_fills", [])
-        if self.order_by_coid(coid) is not None or any(fill.get("coid") == coid for fill in fills):
+        held = [*self._state.get("open_orders", []), *self._state.get("recent_fills", [])]
+        if any(row.get("coid") == coid for row in held):
             yield
             return
         stops = {str(o.get("pair", "")) for o in self._state.get("open_orders", []) if o.get("stop_price") is not None}
