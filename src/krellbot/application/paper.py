@@ -4191,6 +4191,12 @@ def _apply_would_buy_again(
     (``_a_later_bar_is_journaled``). A revision of the same version applies.
     ``journal_unreadable`` when the journal holds what the tick cannot read
     either.
+
+    A recurring plan's installment is such an entry: its order id hashes the
+    version and the bar the same way. The switch gives the run a new arm
+    number, which buys no installment while the run holds a position
+    (``execution.recurring.inherits_position``), so, as for a v1 run, the
+    bar could be bought again only once the position is gone.
     """
     from krellbot import run as kb_run
 
@@ -4690,7 +4696,15 @@ class PaperService:
         next tick could decide that bar again under the new version's order
         ids (``_apply_would_buy_again``). The switch sends, places and
         cancels no order and changes no wallet: the next tick does what a
-        re-armed run does, and never lowers a resting stop.
+        re-armed run does, and never lowers a resting stop. A recurring
+        plan's installment budget belongs to the arm number, so it is not
+        carried: the new arm starts a new budget, and only from a flat
+        position. While the run holds what it bought before the switch, it
+        buys no installment (``execution.recurring.inherits_position``), as a
+        re-armed run holding a position buys nothing, and its exits and stop
+        run as before. The next check journals a last installment whose tick
+        record was lost from the old arm's receipt
+        (``run._journal_unrecorded_installment``).
 
         Refuses, changing no config byte and leaving no receipt: with
         ``unknown_venue`` before any lock; ``config_busy`` and
@@ -5566,7 +5580,10 @@ def build_paper_rules_provider(home, venue: str):
 # What the preview could say. ``sized`` carries a size; the others say why not.
 SIZE_PREVIEW_SIZED = "sized"
 # The run holds a position: the tick buys nothing until it sells (``owned == 0``).
+# A scheduled run holding what its own installments bought is ``scheduled``.
 SIZE_PREVIEW_HOLDING = "holding"
+# A recurring plan, flat or holding only what its own installments bought: it can add to that position.
+SIZE_PREVIEW_SCHEDULED = "scheduled"
 SIZE_PREVIEW_NO_PRICE = "no_price"
 SIZE_PREVIEW_NO_RULES = "no_rules"
 # The saved instrument rules are past ``usable_until``; a scheduled tick refreshes them first.
@@ -5606,7 +5623,9 @@ class _PreviewRun:
     """One paper run on a venue as the next tick sizes it.
 
     ``entries_held``: the arm's ``entries_paused`` or ``closed_by_operator_at``,
-    which the tick reads to suppress the run's new entries.
+    which the tick reads to suppress the run's new entries. ``arm_id``: the
+    arm's number, which names its installment budget; ``None`` for a pack
+    not armed yet.
     """
 
     pack_id: str
@@ -5616,6 +5635,7 @@ class _PreviewRun:
     entries_held: bool = False
     scheduled: bool = False
     scheduled_budget: Decimal | None = None
+    arm_id: str | None = None
 
 
 def _plain(value: Decimal | None) -> str | None:
@@ -5643,6 +5663,7 @@ def _preview_run(armed: kb_config.ArmedPack) -> _PreviewRun:
         entries_held=bool(armed.entries_paused) or armed.closed_by_operator_at is not None,
         scheduled=schedule,
         scheduled_budget=_finite_positive(amount),
+        arm_id=armed.arm_id,
     )
 
 
@@ -5813,6 +5834,22 @@ def _held_qty(home: Path, venue: str, run: _PreviewRun, balances: dict[str, Deci
     return reconcile_owned_qty(home, identity, venue_owned_qty=_positive(balances.get(base)))
 
 
+def _scheduled_run_inherits(home: Path, venue: str, run: _PreviewRun, held: Decimal) -> bool:
+    """True when a scheduled run holds what none of its own installments bought: the tick then buys it nothing.
+
+    ``execution.recurring.inherits_position`` over ``held`` (``_held_qty``)
+    and what the run's budget has allocated, read from the paper wallet's
+    receipt for its arm number as the tick reads it. A pack not armed yet has
+    no arm number, so it has allocated nothing.
+    """
+    from krellbot.execution.recurring import inherits_position
+
+    receipts = _read_paper_wallet(home, venue).get("installments") if run.arm_id else None
+    receipt = receipts.get(run.arm_id) if isinstance(receipts, dict) else None
+    allocated = _wallet_decimal(receipt.get("allocated")) if isinstance(receipt, dict) else None
+    return inherits_position(held, allocated if allocated is not None else Decimal(0))
+
+
 def _earlier_runs_buy_first(
     home: Path, venue: str, earlier: list[_PreviewRun], balances: dict[str, Decimal], now_ms: int
 ) -> tuple[list[dict], dict[str, Decimal]]:
@@ -5824,7 +5861,10 @@ def _earlier_runs_buy_first(
     wallet takes for that entry, at the price the wallet fills it (a bar
     still forming, when the cache holds one). A run that holds a position,
     or whose new buys are paused or held after Close position, cannot buy
-    and spends nothing, as the tick suppresses it. A run with no usable saved
+    and spends nothing, as the tick suppresses it. A scheduled run that is
+    flat, or holds only what its own installments bought, can add to it and
+    counts at one whole installment; one holding anything else buys nothing
+    until it is flat (``_scheduled_run_inherits``). A run with no usable saved
     close or rules counts at its whole budget at its last saved close; that
     is an estimate, not a bound, since a fill on a rising bar can take a
     little more. Returns one row per earlier run, with the quote it spends,
@@ -5838,12 +5878,13 @@ def _earlier_runs_buy_first(
         _base, quote = base_quote(run.pair)
         cash = _positive(after.get(quote))
         spend = Decimal(0)
-        if run.scheduled and not run.entries_held:
+        held = _held_qty(home, venue, run, balances)
+        if run.scheduled and not run.entries_held and not _scheduled_run_inherits(home, venue, run, held):
             # The exact remaining allocation belongs to the wallet at tick
             # time. Reserve a full installment in this worst-case projection.
             sizing = EARLIER_RUN_UNPRICED
             spend = min(cash, run.scheduled_budget or cash)
-        elif _held_qty(home, venue, run, balances) > 0:
+        elif held > 0:
             sizing = EARLIER_RUN_HOLDS
         elif run.entries_held:
             sizing = EARLIER_RUN_PAUSED
@@ -5889,12 +5930,15 @@ def _size_preview(
     now_ms = int(now * 1000)
     body = _preview_body(venue=venue, pair=run.pair, pack_id=run.pack_id, state=SIZE_PREVIEW_SIZED)
     body["cap_pct"] = _plain(run.cap)
-    if run.scheduled:
-        body["state"] = "scheduled"
-        return body
     balances = _paper_wallet(home, venue, seed)
     if balances is None:
         body["state"] = SIZE_PREVIEW_WALLET_UNREADABLE
+        return body
+    if run.scheduled:
+        # Its installments add to what its own installments bought. Holding
+        # anything else, it buys nothing until it sells, as a v1 run does.
+        inherits = _scheduled_run_inherits(home, venue, run, _held_qty(home, venue, run, balances))
+        body["state"] = SIZE_PREVIEW_HOLDING if inherits else SIZE_PREVIEW_SCHEDULED
         return body
 
     rules, rules_code = _pair_rules(home, venue, run.pair)

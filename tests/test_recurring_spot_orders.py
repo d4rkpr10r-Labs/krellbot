@@ -8,7 +8,7 @@ import pytest
 
 from krellbot import config, journal
 from krellbot.application import live_gate
-from krellbot.application.paper import PaperService, project_armed_size_preview
+from krellbot.application.paper import PaperService, project_armed_size_preview, project_pack_size_preview
 from krellbot.application.strategy import StrategyDraftService
 from krellbot.run.reconcile import OwnershipIdentity, project_ownership
 from tests import test_entry_size_preview_matches_tick_sizing as fixture
@@ -414,3 +414,177 @@ def test_a_plan_failing_the_tick_check_holds_entries_while_exits_and_later_runs_
     assert (flat_tick["detail"]["reason"], flat_tick["detail"]["intent_refused"]) == ("entry", "plan_refused")
     assert Decimal(flat_tick["detail"]["entry_qty"]) == 0
     assert Decimal(fixture._wallet(home, "kraken")["balances"]["SUI"]) == 0
+
+
+# ---- a new arm buys its first installment only from a flat position ----------------
+#
+# The budget belongs to the arm number. An apply, a stop and a start, or a plan
+# armed over a v1 run's position makes a new arm that owns what the strategy
+# holds, so it waits until the strategy is flat before it buys, as a v1 entry does.
+
+
+def v1(*, risk="50"):
+    """The plan's strategy as a v1 pack: one signal entry while flat, and no schedule."""
+    return {
+        **fixture._pack(**MARKET, cap=risk, pack_id="scheduled-sui"),
+        "entry": ["close", ">", 9],
+        "exit": ["sma2", "<", 1],
+    }
+
+
+def check(home, monkeypatch, *closes):
+    """``step`` for any run on the market: the last tick record's detail."""
+    candles = fixture._cache(home, "kraken", "SUIUSD", "10", *closes)
+    fixture._real_tick(home, "kraken", candles, monkeypatch, now=fixture.NOW_S + (len(closes) - 1) * 3600)
+    return fixture._tick_records(home)[-1]["detail"]
+
+
+def apply(home, pack):
+    """Save ``pack`` as a revision, validate it and apply it to the paper run on the market in one step."""
+    drafts = StrategyDraftService(home)
+    revision = drafts.create(pack)["revision_id"]
+    assert drafts.validate(revision)["runnable"]
+    path, _data = drafts.pack_for_arm(revision)
+    running = config.find_armed(config.load_config(home), "kraken", "SUIUSD")
+    result = PaperService(home=home).apply_revision(
+        path, venue="kraken", pair="SUIUSD", running_revision_id=running.pack_sha256
+    )
+    assert (result.ok, result.code) == (True, "revision_applied"), result.message
+    applied = config.find_armed(config.load_config(home), "kraken", "SUIUSD")
+    assert applied.arm_id != running.arm_id and applied.owned_qty == running.owned_qty
+
+
+def spent(home):
+    return 1000 - Decimal(fixture._wallet(home, "kraken")["balances"]["USD"])
+
+
+def test_an_applied_revision_buys_no_installment_until_the_run_is_flat(home, monkeypatch):
+    arm(home, plan(every=1))
+    assert [step(home, monkeypatch, *(["10"] * n))["budget"] for n in (1, 2, 3)] == ["25", "25", "10"]
+    assert step(home, monkeypatch, *(["10"] * 4))["reason"] == "cap_reached"
+    before = spent(home)
+    apply(home, {**plan(every=1), "label": "Scheduled SUI, renamed"})
+
+    held = [step(home, monkeypatch, *(["10"] * n)) for n in (5, 6)]
+    assert [(row["outcome"], row["reason"], row["allocated"]) for row in held] == [("skipped", "holding", "0")] * 2
+    assert "installment skipped (holding)" in journal.summarize_record(fixture._tick_records(home)[-1])
+    assert [fill["side"] for fill in fixture._wallet(home, "kraken")["recent_fills"]] == ["buy"] * 3
+    assert spent(home) == before <= 60
+    assert project_armed_size_preview(home, **MARKET, now=fixture.NOW_S)["state"] == "holding"
+
+    check(home, monkeypatch, *(["10"] * 6), "8")  # The bar's low reaches the stop: it sells the whole position.
+    assert Decimal(fixture._wallet(home, "kraken")["balances"]["SUI"]) == 0
+    restart = step(home, monkeypatch, *(["10"] * 6), "8", "10")
+    assert (restart["outcome"], restart["budget"], restart["allocated"], restart["cap"]) == ("filled", "25", "25", "60")
+
+
+def test_a_plan_applied_over_a_v1_position_buys_nothing_until_flat(home, monkeypatch):
+    arm(home, v1())
+    assert Decimal(check(home, monkeypatch, "10")["entry_qty"]) > 0  # The v1 entry buys with half the account.
+    before = spent(home)
+    assert 490 < before <= 500
+    apply(home, plan(every=1))
+
+    held = [step(home, monkeypatch, *(["10"] * n)) for n in (2, 3, 4)]
+    assert [(row["outcome"], row["reason"]) for row in held] == [("skipped", "holding")] * 3
+    assert [fill["side"] for fill in fixture._wallet(home, "kraken")["recent_fills"]] == ["buy"]
+    assert spent(home) == before  # Never more than the 50% the run reserved.
+
+    check(home, monkeypatch, "10", "10", "10", "10", "8")  # The stop sells the v1 position.
+    restart = step(home, monkeypatch, "10", "10", "10", "10", "8", "10")
+    assert (restart["outcome"], restart["allocated"], restart["cap"]) == ("filled", "25", "60")
+
+
+def test_a_plan_armed_again_while_its_position_is_held_buys_nothing_until_flat(home, monkeypatch):
+    arm(home, plan(every=1))
+    assert step(home, monkeypatch, "10")["outcome"] == "filled"
+    assert PaperService(home=home).disarm(venue="kraken", pair="SUIUSD").ok
+    # Stopped, the run's exits and stop are still managed, and it buys nothing.
+    assert step(home, monkeypatch, "10", "10")["reason"] == "paused"
+    shown = project_pack_size_preview(
+        home, venue="kraken", pack=plan(every=1), paper_balance=Decimal(1000), now=fixture.NOW_S
+    )
+    assert shown["state"] == "holding"
+
+    arm(home, plan(every=1))  # The same plan again: a new arm that owns what the stopped run left.
+    held = [step(home, monkeypatch, *(["10"] * n)) for n in (3, 4)]
+    assert [(row["outcome"], row["reason"]) for row in held] == [("skipped", "holding")] * 2
+    assert [fill["side"] for fill in fixture._wallet(home, "kraken")["recent_fills"]] == ["buy"]
+    assert project_armed_size_preview(home, **MARKET, now=fixture.NOW_S)["state"] == "holding"
+
+
+def test_a_plan_started_again_from_flat_buys_its_whole_schedule_again(home, monkeypatch):
+    arm(home, plan(every=1))
+    assert step(home, monkeypatch, "10")["outcome"] == "filled"
+    check(home, monkeypatch, "10", "8")  # The stop sells it: flat.
+    assert PaperService(home=home).disarm(venue="kraken", pair="SUIUSD").ok
+    arm(home, plan(every=1))
+
+    receipts = [step(home, monkeypatch, "10", "8", *(["10"] * n)) for n in (1, 2, 3, 4)]
+    # Its second and third installments add to the position its own first one bought.
+    assert [(row["outcome"], row["budget"]) for row in receipts[:3]] == [
+        ("filled", "25"),
+        ("filled", "25"),
+        ("filled", "10"),
+    ]
+    assert receipts[3]["reason"] == "cap_reached"
+    wallet = fixture._wallet(home, "kraken")
+    (stop,) = wallet["open_orders"]
+    assert Decimal(stop["qty"]) == Decimal(wallet["balances"]["SUI"]) > 0
+
+
+@pytest.mark.parametrize("switch", ["apply", "stop_and_start"])
+def test_an_installment_whose_tick_record_was_lost_before_a_new_arm_is_journaled_once_from_its_receipt(
+    home, monkeypatch, switch
+):
+    lost = second_installment_with_its_tick_record_lost(home, monkeypatch)
+    # Before the run's next check, a new arm number takes the run over. The
+    # wallet's receipt still names the arm that bought.
+    if switch == "apply":
+        apply(home, {**plan(every=2), "label": "Scheduled SUI, renamed"})
+    else:
+        assert PaperService(home=home).disarm(venue="kraken", pair="SUIUSD").ok
+        arm(home, plan(every=2))
+
+    assert step(home, monkeypatch, *(["10"] * 4))["reason"] == "holding"
+    records = fixture._tick_records(home)
+    step(home, monkeypatch, *(["10"] * 4))
+    assert fixture._tick_records(home) == records
+    named = [row["detail"] for row in records if row["detail"].get("entry_coid") == lost["coid"]]
+    assert [Decimal(detail["entry_qty"]) for detail in named] == [Decimal(lost["qty"])]
+    assert project_ownership(home, IDENTITY).attributable_qty == bought(fixture._wallet(home, "kraken"))
+    check(home, monkeypatch, *(["10"] * 4), "8")  # The one stop covering both installments sells them.
+    assert Decimal(fixture._wallet(home, "kraken")["balances"]["SUI"]) == 0
+    assert project_ownership(home, IDENTITY).attributable_qty == 0
+
+
+def test_a_run_holding_a_position_it_did_not_buy_still_raises_its_stop_and_exits(home, monkeypatch):
+    pack = {**plan(every=1), "exit": ["close", "<", "sma2"]}
+    arm(home, pack)
+    assert step(home, monkeypatch, "10")["outcome"] == "filled"
+    apply(home, {**pack, "label": "Scheduled SUI, renamed"})
+
+    assert step(home, monkeypatch, "10", "11")["reason"] == "holding"
+    (stop,) = fixture._wallet(home, "kraken")["open_orders"]
+    assert Decimal(stop["stop_price"]) == Decimal(11) * Decimal("0.95")
+    exit_tick = check(home, monkeypatch, "10", "11", "10.5")  # Below its two-bar average: exit.
+    assert (exit_tick["reason"], Decimal(exit_tick["exit_qty"])) == ("exit", Decimal(stop["qty"]))
+    wallet = fixture._wallet(home, "kraken")
+    assert Decimal(wallet["balances"]["SUI"]) == 0 and not wallet["open_orders"]
+
+
+def test_a_later_runs_preview_counts_no_installment_for_a_plan_holding_what_it_did_not_buy(home, monkeypatch):
+    arm(home, plan(every=1))
+    fixture._sol_like_rules(home, "kraken", "SOLUSD")
+    fixture._arm(home, "kraken", "SOLUSD", balance="1000", cap="10", pack_id="later-run")
+    (first,) = [r for r in tick_on(home, monkeypatch, "10", "10") if r["pack"] == "scheduled-sui"]
+    assert first["detail"]["installment"]["outcome"] == "filled"
+
+    def earlier():
+        shown = project_armed_size_preview(home, venue="kraken", pair="SOLUSD", now=fixture.NOW_S)
+        return [(row["pack_id"], row["sizing"], row["spend"]) for row in shown["earlier_runs"]]
+
+    # Holding what its own installment bought, the plan can buy again first.
+    assert earlier() == [("scheduled-sui", "unpriced", "25")]
+    apply(home, {**plan(every=1), "label": "Scheduled SUI, renamed"})
+    assert earlier() == []

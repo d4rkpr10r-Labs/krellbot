@@ -7,6 +7,22 @@ from decimal import Decimal
 
 from krellbot.data.candles import TF_MS
 
+# A due installment held while the arm holds a position its own installments did not buy.
+HOLDING = "holding"
+
+
+def inherits_position(owned: Decimal, allocated: Decimal) -> bool:
+    """True when the arm holds a position that none of its own installments bought.
+
+    The budget belongs to the arm number (``Installment.arm_id``). An applied
+    revision, a stop and a start while holding, or a plan armed over a v1
+    run's position makes a new arm that owns what the strategy holds, with
+    nothing allocated yet. Like a v1 entry, its first installment waits until
+    the strategy is flat. Once it has bought, later installments add to the
+    position its own installments built.
+    """
+    return owned > 0 and allocated <= 0
+
 
 @dataclass
 class Installment:
@@ -85,6 +101,8 @@ def installment(armed, pack: dict, prior: dict, *, bar_ts: int, owned: Decimal, 
         reason = "not_due"
     elif blocked:
         reason = blocked
+    elif inherits_position(owned, allocated):
+        reason = HOLDING
     elif budget == 0:
         reason = "cap_reached"
     else:

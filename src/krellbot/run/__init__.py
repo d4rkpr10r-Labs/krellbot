@@ -5349,17 +5349,17 @@ def _journal_unrecorded_installment(
     identity: OwnershipIdentity,
     snap: Any,
 ) -> bool:
-    """Journal the arm's last scheduled paper fill when no journal record names its order.
+    """Journal the run's last scheduled paper fill of each arm number when no journal record names its order.
 
     The paper wallet commits a scheduled fill, its receipt
-    (``Truth.installments``) and the one stop covering the whole position
-    together, under the fill's coid, before the Outbox marks the order sent.
-    A run that stops after that, or a journal write that fails, before the
-    tick's record leaves a receipt no record names. Nothing buys that bar
-    again: the receipt marks it processed and the Outbox holds its coid. But
-    the stop's later fill would name an order this identity never journaled,
-    so it would never be debited, and the journal would keep units the
-    wallet no longer holds.
+    (``Truth.installments``, keyed by the arm number that bought) and the one
+    stop covering the whole position together, under the fill's coid, before
+    the Outbox marks the order sent. A run that stops after that, or a
+    journal write that fails, before the tick's record leaves a receipt no
+    record names. Nothing buys that bar again: the receipt marks it
+    processed and the Outbox holds its coid. But the stop's later fill would
+    name an order this identity never journaled, so it would never be
+    debited, and the journal would keep units the wallet no longer holds.
 
     It is journaled here, once, before the tick reads the arm's journal: a
     reconciled entry of what the wallet's fills under the receipt's coid
@@ -5369,6 +5369,16 @@ def _journal_unrecorded_installment(
     order again. A receipt is left alone when the journal names its coid, or
     when its bar has a tick record: that record already counted the fill.
     Nothing is sent.
+
+    An applied revision, or a stop and a start, gives the run a new arm
+    number before its next check can journal the last arm's receipt. That
+    arm holds the position without buying (``execution.recurring.
+    inherits_position``), so the stop keeps resting under the receipt's coid.
+    So the receipt of another arm number is journaled too when its coid is
+    this strategy's entry on this market at the run's version for the
+    receipt's bar (``coid_for``): an order of this run that only that
+    version's ids name. A receipt of another strategy, market or version is
+    left alone.
 
     Close position runs it too, on its own snapshot, before it works out
     what the arm owns (``_close_locked``). Otherwise a fill of the stop that
@@ -5384,44 +5394,60 @@ def _journal_unrecorded_installment(
     Returns True when it journaled a fill.
     """
     receipts = getattr(snap, "installments", None)
-    receipt = receipts.get(armed.arm_id) if isinstance(receipts, dict) and armed.arm_id else None
-    if not isinstance(receipt, dict):
+    if not isinstance(receipts, dict):
         return False
-    coid = receipt.get("coid")
-    bar_ms = receipt.get("bar_ms")
-    if not isinstance(coid, str) or not coid or type(bar_ms) is not int:
-        return False
-    if coid in stop_fill_history(home, identity)[0]:
-        return False
-    if _already_journaled(home, armed.pack_id, bar_ms, venue=venue, pair=armed.pair):
-        return False
-    qty = sum(
-        (
-            Decimal(str(fill.qty))
-            for fill in getattr(snap, "recent_fills", None) or []
-            if fill.coid == coid and fill.side == "buy" and fill.pair == armed.pair
-        ),
-        Decimal(0),
-    )
-    _record_tick(
-        journal,
-        now=int(now),
-        venue=venue,
-        pack=armed.pack_id,
-        bar_ts=bar_ms,
-        detail={
-            "pair": armed.pair,
-            "mode": armed.mode,
-            "reason": RECONCILED_REASON,
-            "resolved_coid": coid,
-            "entry_qty": str(qty),
-            "exit_qty": "0",
-            "stop_qty": "0",
-            "entry_coid": coid,
-            "installment": receipt,
-        },
-    )
-    return True
+    journaled: set[str] = set()
+    named: set[str] | None = None  # the order coids the journal names, read once
+    for arm_id, receipt in receipts.items():
+        if not isinstance(receipt, dict):
+            continue
+        coid = receipt.get("coid")
+        bar_ms = receipt.get("bar_ms")
+        if not isinstance(coid, str) or not coid or type(bar_ms) is not int or coid in journaled:
+            continue
+        if not (armed.arm_id and arm_id == armed.arm_id) and coid != coid_for(
+            pack_id=armed.pack_id,
+            pack_version=armed.pack_version,
+            venue=venue,
+            pair=armed.pair,
+            bar_ts=bar_ms,
+            intent="entry",
+        ):
+            continue
+        if named is None:
+            named = stop_fill_history(home, identity)[0]
+        if coid in named:
+            continue
+        if _already_journaled(home, armed.pack_id, bar_ms, venue=venue, pair=armed.pair):
+            continue
+        qty = sum(
+            (
+                Decimal(str(fill.qty))
+                for fill in getattr(snap, "recent_fills", None) or []
+                if fill.coid == coid and fill.side == "buy" and fill.pair == armed.pair
+            ),
+            Decimal(0),
+        )
+        _record_tick(
+            journal,
+            now=int(now),
+            venue=venue,
+            pack=armed.pack_id,
+            bar_ts=bar_ms,
+            detail={
+                "pair": armed.pair,
+                "mode": armed.mode,
+                "reason": RECONCILED_REASON,
+                "resolved_coid": coid,
+                "entry_qty": str(qty),
+                "exit_qty": "0",
+                "stop_qty": "0",
+                "entry_coid": coid,
+                "installment": receipt,
+            },
+        )
+        journaled.add(coid)
+    return bool(journaled)
 
 
 def _record_tick(

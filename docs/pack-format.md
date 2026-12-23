@@ -32,7 +32,10 @@ This example specifies 12.50 quote units every six bars up to 100 total.
 The entry rule gates the installment. The plan allocates 60% to an immediate
 market order and 40% to a limit order expiring after four bars. Its targets
 sell 30% at a 5% gain and 70% at a 10% gain. The trailing stop distance is
-1.2% from the high since entry. The existing risk limits still apply.
+1.2% from the high since entry. The existing risk limits still apply. The
+total is per arm. A new arm, such as after an applied revision or a stop and
+a start, begins its budget only from a flat position: it buys nothing while
+the run holds a position bought before it.
 
 - `entries` is required. Each list contains 1–50 rows whose integer
   `weight_bps` total exactly 10,000. Rows keep their order.
