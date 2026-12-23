@@ -30,9 +30,10 @@ jobs:
           - os: windows-latest
             image: windows-2025
     runs-on: ${{ matrix.image }}
-    # Windows 3.10 now takes 16-20 min (about 7,100 tests); 20 min cancelled
-    # healthy runs at 86-96% on slower runners, so the cap leaves headroom.
-    timeout-minutes: 35
+    # Windows now takes about 27-35 min (over 11,000 tests); 35 min cancelled
+    # merge-queue runs that had finished all tests at 34:41-34:43, so 50 min
+    # leaves headroom.
+    timeout-minutes: 50
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (Node 24)
       - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0 (Node 24)
@@ -179,3 +180,46 @@ jobs:
             frontend/test-results/
           retention-days: 7
           if-no-files-found: warn
+
+  research-smoke:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    env:
+      KRELLBOT_ENABLE_LIVE: "0"
+      PYTHON_KEYRING_BACKEND: tests.fakes.fake_keyring.FakeKeyring
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.base.sha }}
+          path: control
+          persist-credentials: false
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          path: candidate
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884
+        with:
+          python-version: "3.13"
+          enable-cache: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1
+        with:
+          node-version: "24"
+      - name: Prepare the same workload on both checkouts
+        run: |
+          mkdir -p control/bench
+          cp candidate/bench/*.py control/bench/
+          cp candidate/frontend/e2e/ns20-100k-rows.spec.ts control/frontend/e2e/
+          for checkout in control candidate; do
+            (cd "$checkout" && uv sync --frozen --group dev && cd frontend && npm ci --include=dev)
+          done
+          cd candidate/frontend
+          npx playwright install --with-deps chromium
+      - name: Compare cold and warm 100k smoke on the same machine
+        run: |
+          (cd control && uv run --no-sync python -m bench.runner "$RUNNER_TEMP/control.json" --smoke)
+          cd candidate
+          uv run --no-sync python -m bench.runner "$RUNNER_TEMP/candidate.json" --smoke --against "$RUNNER_TEMP/control.json"

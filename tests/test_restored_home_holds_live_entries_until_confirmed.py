@@ -99,7 +99,9 @@ KRAKEN_KEY = "FAKE_KEY_FOR_KRAKEN_TESTS"
 KRAKEN_SECRET = "kQH5HW/8p1uGOVjbgWA7FunAmGO8lsSUXNsu3eow76sz84Q18fWxnyRzBHCd3pd5nE9qa99HAZtuZuj6F1huXg=="
 COINBASE_KEY = "organizations/fake-org/apiKeys/fake-coinbase-key-001"
 COINBASE_SECRET = "AQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQEBAQGKiOPddAnxlf1S2y08ul1yymcJvx2UEhvzdIgBtA9vXA=="
-TRADE_ONLY = {"permissions": ["query-funds", "query-open-trades", "modify-trades", "close-trades"]}
+TRADE_ONLY = {
+    "permissions": ["query-funds", "query-open-trades", "query-closed-trades", "modify-trades", "close-trades"]
+}
 
 # The pack enters when close crosses above sma2 and exits when it crosses below.
 ENTRY = ("10", "10", "12")  # entry signal on bar 2
@@ -422,6 +424,7 @@ class _Exchange:
         same_pair: bool | None = True,
     ) -> None:
         self.pair = pair
+        self.mode = "live"
         self.base = base
         self.stops = list(stops)
         self.others = list(others)
@@ -561,6 +564,7 @@ def test_restoring_a_home_without_a_live_arm_holds_nothing(tmp_path_factory, mon
 
     live_gate.release_kill(restored)
     venue = _Exchange(pair=COINBASE_PAIR)
+    venue.mode = "paper"
     assert _tick(restored, COINBASE, venue, ENTRY) == 0
     assert [c[:2] for c in venue.sent()] == [("entry", _coid("entry", ENTRY_BAR, venue=COINBASE, pair=COINBASE_PAIR))]
     assert "restore_hold" not in _ticks(restored, bar_ts=ENTRY_BAR)[0]["detail"]
@@ -2415,14 +2419,14 @@ def test_paper_arms_and_homes_never_restored_are_not_held(home, tmp_path_factory
     restored = _restore(source, tmp_path_factory, monkeypatch)
     live_gate.release_kill(restored)
     paper = _Exchange(pair=COINBASE_PAIR)
+    paper.mode = "paper"
     assert _tick(restored, COINBASE, paper, ENTRY) == 0
     assert [c[:2] for c in paper.sent()] == [("entry", _coid("entry", ENTRY_BAR, venue=COINBASE, pair=COINBASE_PAIR))]
     assert _hold(restored, KRAKEN) is not None
 
 
 def test_a_paper_arm_on_the_venue_of_a_held_live_arm_is_not_held(tmp_path_factory, monkeypatch):
-    # The scheduler never ticks paper and live arms of one venue together;
-    # the tick itself still keeps the hold to the live arm.
+    # A legacy restore can still contain both modes on the same venue.
     source = _saved_home(
         tmp_path_factory,
         monkeypatch,
@@ -2431,14 +2435,31 @@ def test_a_paper_arm_on_the_venue_of_a_held_live_arm_is_not_held(tmp_path_factor
     restored = _restore(source, tmp_path_factory, monkeypatch)
     live_gate.release_kill(restored)
     _live(restored, monkeypatch, venue=KRAKEN)
-    venue = _Exchange(pair=KRAKEN_PAIR)
+    live = _Exchange(pair=KRAKEN_PAIR)
+    paper = _Exchange(pair="ETHUSD")
+    paper.mode = "paper"
 
-    assert _tick(restored, KRAKEN, venue, ENTRY) == 0
+    # A direct mixed tick returns a no-op before any venue evidence or send.
+    for adapter in (live, paper):
+        assert _tick(restored, KRAKEN, adapter, ENTRY) == 0
+        assert adapter.calls == []
+        assert _ticks(restored, bar_ts=ENTRY_BAR) == []
+        assert _hold(restored, KRAKEN) is not None
+
+    # Exercise each mode separately in the same home with the hold still present.
+    config = load_config(restored)
+    live_arm, paper_arm = config.armed
+    save_config(restored, replace(config, armed=[live_arm]))
+    assert _tick(restored, KRAKEN, live, ENTRY) == 0
+    assert live.sent() == []
+    save_config(restored, replace(load_config(restored), armed=[paper_arm]))
+    assert _tick(restored, KRAKEN, paper, ENTRY) == 0
+    assert _hold(restored, KRAKEN) is not None
 
     details = {r["detail"]["pair"]: r["detail"] for r in _ticks(restored, bar_ts=ENTRY_BAR)}
     assert details[KRAKEN_PAIR]["restore_hold"] == "unconfirmed"
     assert "restore_hold" not in details["ETHUSD"]
-    assert [c[:2] for c in venue.sent()] == [("entry", _coid("entry", ENTRY_BAR, venue=KRAKEN, pair="ETHUSD"))]
+    assert [c[:2] for c in paper.sent()] == [("entry", _coid("entry", ENTRY_BAR, venue=KRAKEN, pair="ETHUSD"))]
 
 
 # ---- the workstation ----------------------------------------------------------------------
@@ -2633,3 +2654,27 @@ def test_a_confirmation_naming_a_venue_utf8_cannot_spell_is_refused_as_malformed
     )
     assert confirmed.code == restored_home.CODE_BAD_INPUT
     assert (home / "config.json").read_bytes() == saved
+
+
+def test_release_cannot_overtake_restore_holds(home, monkeypatch):
+    save_config(home, Config(armed=[_arm(home, venue=KRAKEN)]))
+    before = live_gate.freeze_state(home)
+    lock = live_gate.home_file_lock
+    record = live_gate._record_restore_holds
+    monkeypatch.setattr(live_gate, "home_file_lock", lambda path, name: lock(path, name, timeout=0))
+
+    def during_restore(path, *, now):
+        assert live_gate.restore_fence_path(path).exists()
+        with pytest.raises(live_gate.EntryFrozen, match="freeze_lock_busy"):
+            live_gate.release_kill(path)
+        assert live_gate.freeze_state(path).engaged
+        assert live_gate.restore_fence_path(path).exists()
+        record(path, now=now)
+
+    monkeypatch.setattr(live_gate, "_record_restore_holds", during_restore)
+    live_gate.engage_restore_fence(home, now=NOW)
+    held = _hold(home, KRAKEN)
+    assert held is not None
+    live_gate.release_kill(home)
+    assert _hold(home, KRAKEN) == held
+    assert live_gate.freeze_state(home) == live_gate.FreezeState(before.generation + 2, False)
