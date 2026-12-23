@@ -11,6 +11,7 @@ import pytest
 from krellbot.application import global_loss, observation_scheduler
 from krellbot.application.observation_scheduler import (
     BUSY_S,
+    HOUR_MS,
     OBSERVE_MS,
     WAIT_S,
     ObservationScheduler,
@@ -311,12 +312,12 @@ def test_runs_that_cannot_be_listed_never_stop_captures_or_the_reverse(tmp_path,
     assert report["runs_error"] == "DatabaseError" and report["capture"]["captured"] == 1
 
 
-@pytest.mark.parametrize("reason", ["open", "frozen", "closed", "expired"])
+@pytest.mark.parametrize("reason", ["open", "frozen", "closed"])
 def test_an_armed_run_that_cannot_buy_now_is_checked_every_four_minutes(tmp_path, venues, reason):
     from krellbot.application import live_gate
 
     work = observer(tmp_path, venues)
-    expires = venues.ms + (60_000 if reason == "expired" else 600_000)
+    expires = venues.ms + 600_000
     work.runs.command("arm", config("kalshi", probability_yes="0.5", expires_at_ms=expires))
     if reason == "frozen":
         live_gate.engage_kill(tmp_path, reason="testing", now=1)
@@ -340,22 +341,127 @@ def test_a_holding_is_checked_every_four_minutes_until_a_correction_settles(tmp_
         venues.ms = start + minute * 60_000
         checked += [minute] if work.step()["runs"] else []
     assert checked == [4, 8]
-    # The settled market is amended, and the run is stopped. Its unresolved position is still checked.
-    for status, result, position in (
-        ("finalized", "yes", "settled"),
-        ("amended", "yes", "unresolved"),
-        ("stop", None, "unresolved"),
-        ("finalized", "no", "settled"),
+    # The settled market is amended, and the hourly check sees it. Then the run is stopped, and its
+    # unresolved position is still checked.
+    for status, result, position, wait in (
+        ("finalized", "yes", "settled", OBSERVE_MS),
+        ("amended", "yes", "unresolved", HOUR_MS),
+        ("stop", None, "unresolved", OBSERVE_MS),
+        ("finalized", "no", "settled", OBSERVE_MS),
     ):
         if status == "stop":
             work.runs.command("stop", {"run_id": RUN})
         else:
             venues.kalshi = {**venues.kalshi, "status": status, "result": result}
-        venues.ms += OBSERVE_MS
+        venues.ms += wait
         assert work.step()["runs"] == [RUN]
         assert work.runs.status()["runs"][0]["account"]["positions"][0]["status"] == position
     venues.ms += OBSERVE_MS
     assert work.step()["runs"] == []
+
+
+@pytest.mark.parametrize(
+    ("case", "pace"),
+    [("settled", 3600), ("expired", 3600), ("held after expiry", 240), ("not yet open", 240)],
+)
+def test_an_armed_run_that_can_never_buy_again_and_holds_nothing_is_checked_hourly(tmp_path, venues, case, pace):
+    work = observer(tmp_path, venues)
+    expires = venues.ms + (10 * HOUR_MS if case in ("settled", "not yet open") else 60_000)
+    probability = "0.5" if case == "expired" else "0.9"
+    work.runs.command("arm", config("kalshi", probability_yes=probability, expires_at_ms=expires))
+    if case == "not yet open":
+        venues.kalshi = {**venues.kalshi, "status": "initialized"}
+    assert work.step()["runs"] == [RUN]
+    if case == "settled":
+        venues.kalshi = {**venues.kalshi, "status": "finalized", "result": "yes"}
+        venues.ms += OBSERVE_MS
+        assert work.step()["runs"] == [RUN]
+    run = work.runs.status()["runs"][0]
+    positions = [(p["status"], p["quantity"] != "0") for p in run["account"]["positions"]]
+    expected = {"settled": [("settled", False)], "held after expiry": [("open", True)]}
+    assert positions == expected.get(case, []) and run["account"]["reserved"] == "0"
+    venues.ms = run["last_check_ms"] + pace * 1000 - 1000
+    assert work.step()["runs"] == []
+    venues.ms = run["last_check_ms"] + pace * 1000
+    assert work.step()["runs"] == [RUN]
+
+
+def test_a_frozen_run_turns_hourly_the_moment_its_forecast_expires(tmp_path, venues):
+    from krellbot.application import live_gate
+
+    work = observer(tmp_path, venues)
+    start = venues.ms
+    work.runs.command("arm", config("kalshi", expires_at_ms=start + OBSERVE_MS))
+    live_gate.engage_kill(tmp_path, reason="testing", now=1)
+    assert work.step()["runs"] == [RUN]
+    assert work.runs.status()["runs"][0]["last_check_ms"] == start
+    # The four-minute pace of a frozen run would check it now, but its forecast expires this millisecond.
+    venues.ms = start + OBSERVE_MS
+    assert work.step()["runs"] == []
+    venues.ms = start + 3_600_000
+    assert work.step()["runs"] == [RUN]
+
+
+def test_an_expired_run_that_still_reserves_cash_keeps_the_four_minute_pace(tmp_path, venues, monkeypatch):
+    work = observer(tmp_path, venues)
+    start = venues.ms
+    work.runs.command("arm", config("kalshi", expires_at_ms=start + 120_000))
+    venues.errors = {"/orderbook": PredictionReadError(503, "prediction_unavailable", "Unavailable")}
+    assert work.step()["runs"] == [RUN]  # A refused check sets the last check time.
+    venues.errors = {}
+    dispatch = Outbox.dispatch
+
+    def power_loss(box, coid, body, send, **kwargs):
+        def lost(*_args):
+            raise RuntimeError("interrupted")
+
+        return dispatch(box, coid, body, lost, **kwargs)
+
+    monkeypatch.setattr(Outbox, "dispatch", power_loss)
+    venues.ms = start + 60_000
+    assert work.step()["failed"] == {RUN: "RuntimeError"}
+    monkeypatch.setattr(Outbox, "dispatch", dispatch)
+    assert work.runs.status()["runs"][0]["account"]["reserved"] != "0"
+    # The forecast expires at two minutes, but the reserved cash keeps the four-minute pace.
+    venues.ms = start + OBSERVE_MS - 1000
+    assert work.step()["runs"] == []
+    venues.ms = start + OBSERVE_MS
+    assert work.step()["runs"] == [RUN]
+    assert work.runs.status()["runs"][0]["account"]["reserved"] == "0"
+
+
+def test_a_failed_check_still_uses_its_slot_in_the_pass(tmp_path, venues):
+    work = observer(tmp_path, venues)
+    work.runs.command("arm", config("kalshi", run_id="odd", market_id="KXODD-26DEC-T1"))
+    work.runs.command("arm", config("kalshi"))
+    venues.errors = {"KXODD": RuntimeError("unexpected reply")}
+    # The failed check spent provider requests, so the next run waits for a later pass.
+    report = work.step(check_budgets={"kalshi": 1}, capture_budgets={})
+    assert report["failed"] == {"odd": "RuntimeError"} and report["runs"] == []
+
+
+def test_runs_whose_check_raises_wait_for_the_next_minute_so_a_healthy_run_is_checked(tmp_path, venues):
+    work = observer(tmp_path, venues)
+    for run_id in ("odd-a", "odd-b"):
+        work.runs.command("arm", config("kalshi", run_id=run_id, market_id="KXODD-26DEC-T1"))
+    work.runs.command("arm", config("kalshi"))
+    venues.errors = {"KXODD": RuntimeError("unexpected reply")}
+    tried, command = [], work.runs.command
+    work.runs.command = lambda action, body: tried.append(body["run_id"]) or command(action, body)
+    failing, start = {"odd-a": "RuntimeError", "odd-b": "RuntimeError"}, venues.ms
+    # The failing runs sort first and take both check slots.
+    report = work.step(check_budgets={"kalshi": 2}, capture_budgets={})
+    assert tried == ["odd-a", "odd-b"] and report["runs"] == [] and report["failed"] == failing
+    # For the rest of the minute they are left out but still reported, so the healthy run gets a slot.
+    tried.clear()
+    report = work.step(check_budgets={"kalshi": 2}, capture_budgets={})
+    assert tried == [RUN] and report["runs"] == [RUN] and report["failed"] == failing
+    assert venues.ms // 60_000 == start // 60_000
+    # The next minute tries them again.
+    tried.clear()
+    venues.ms = start + 60_000
+    report = work.step(check_budgets={"kalshi": 2}, capture_budgets={})
+    assert tried == ["odd-a", "odd-b"] and report["runs"] == [] and report["failed"] == failing
 
 
 @pytest.mark.parametrize(("age", "pace"), [(None, 240), (600, 240), (150, 90), (61, 60), ("corrupt", 60)])

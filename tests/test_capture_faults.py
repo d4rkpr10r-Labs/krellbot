@@ -319,6 +319,50 @@ def test_a_scanner_holding_the_pause_record_never_costs_a_reply_or_the_pass(tmp_
     assert not window.paused() and window.get_json("after") == "ok"
 
 
+def hold_pause_records(monkeypatch):
+    """A pause record can still be read, but not replaced."""
+    write = paths.atomic_write
+
+    def held_write(path, data, *args):
+        if path.name.startswith("observation-backoff"):
+            raise PermissionError("The file cannot be replaced.")
+        return write(path, data, *args)
+
+    monkeypatch.setattr(paths, "atomic_write", held_write)
+
+
+@pytest.mark.parametrize("record", ["directory", "held far future"])
+def test_a_pause_record_that_cannot_be_replaced_never_holds_the_provider(tmp_path, monkeypatch, record):
+    if record == "directory":
+        pause_record(tmp_path).mkdir(parents=True)  # It can be neither read nor replaced.
+    else:
+        pause_record(tmp_path).parent.mkdir()
+        pause_record(tmp_path).write_text(json.dumps([2, NOW + 3_600_000]))  # Left by a clock step back.
+        hold_pause_records(monkeypatch)
+    source = Replies(TimeoutError())
+    window = RequestWindow(tmp_path, "kalshi", source, limit=10, clock_ms=lambda: NOW)
+    assert not window.paused()
+    with pytest.raises(TimeoutError):
+        window.get_json("fails")
+    # The failure's pause cannot be saved either, so the provider keeps working.
+    assert not window.paused() and window.get_json("works") == "ok"
+    assert source.urls == ["fails", "works"]
+    # The success removes a record it can remove. A directory stays and holds nothing.
+    assert pause_record(tmp_path).exists() is (record == "directory")
+
+
+def test_a_full_pause_holds_while_a_scanner_holds_its_record(tmp_path, monkeypatch):
+    clock = NOW
+    pause_record(tmp_path).parent.mkdir()
+    pause_record(tmp_path).write_text(json.dumps([6, NOW + 64_000]))  # Six failures in a row, just now.
+    hold_pause_records(monkeypatch)
+    window = RequestWindow(tmp_path, "kalshi", Replies(), limit=10, clock_ms=lambda: clock)
+    # A pause within 64 seconds is never rewritten, so a held record cannot end it early.
+    assert window.paused()
+    clock += 64_000
+    assert not window.paused()
+
+
 def test_a_paused_provider_starts_no_check_or_capture_while_the_other_goes_on(tmp_path, fixture):
     svc, clock, _, config = fixture
     svc.command("arm", config)
