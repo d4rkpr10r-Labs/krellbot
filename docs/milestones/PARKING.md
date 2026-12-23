@@ -503,3 +503,37 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - Recurring budgets are keyed by arm number, but `config._last_arm_id` returns 0 when `last-arm-id` is missing and no armed record has a number, while wallet receipts are kept forever; a reused number would read an old allocation.
 - The Status panel "holding" sentence ("Its next buy is sized after it sells, from the cash free then") also shows for a recurring plan holding a position it did not buy, whose next buy is its fixed installment.
 - The size preview's `_held_qty` ignores the run's own resting stop that the tick counts; if every record of a position is lost the preview says `scheduled` while the tick holds.
+- application/freeze_report.py:44 `path.exists()` reads a dangling or looping paper wallet symlink as no buys; `os.path.lexists` would fail the report (#914 re-review).
+- PaperMarkets.tsx:83,212 and ArmedRecordsList.tsx:96 leave Start and Resume enabled while the entry freeze status is unknown; the server still refuses (#914 re-review).
+- EntryFreeze.tsx keeps `open` after the disclosure unmounts, so a later freeze can show receipts read under the earlier one (#914 re-review).
+- "Kill switch" wording remains in OperationsView.tsx:78,241,619, ArmedRecordsList.tsx:902, ToolResultCard.tsx:382 and RevisionCompare.tsx:820 beside the renamed entry freeze.
+- A pipe at config.json blocks load_config, and a deeply nested one raises RecursionError as a 500.
+- storage/read_only.py `immutable=1` reads can tear if another process checkpoints on close during the read.
+- SpotStopVariant.tsx shows raw `result.pnl` (can read "0E-10") and counts bars from zero beside the sensitivity table's bar numbers from one.
+- The stop replay's `raise_count` includes a raise on the bar after the paper window.
+- `formatMoney` drops the sign below one cent.
+- The forecast registry never consults the paper ledger's stored `market_state`, so an outcome seen before any forecast was registered does not disqualify a later one.
+- Forecast declarations accept market IDs that do not exist, Kalshi case variants, and `input_version` up to 256 characters against the pack schema's 64.
+- Text matching a private key or `kb_live_` pattern in a forecast or prediction run `source` blocks home backup with no way to delete it.
+- `e2e/shell-header-fit.spec.ts:303` failed once in CI on #956, which changes no frontend file: after scrolling to the end the strip still read `data-fade="both"`; it sets `scrollLeft` once, so a strip that widens afterwards never reaches the end.
+- capture.py:94 records `read_failed` without logging or storing the cause, so a local bug looks like a provider outage.
+- A `file:` URI for a Krellbot home on a Windows UNC path fails with "invalid uri authority" (observation_store.py and storage/database.py).
+- `CaptureService.recording()` has no caller outside tests.
+- application/global_loss.py traps `Inexact` while it totals loss, so an amount past 128 digits reads as unknown and stops buys.
+- live_gate.py holds the entry freeze lock while it rereads the journal, so a long journal delays a stop of new buys.
+- A Coinbase `stop_records` row with a blank or foreign id is not refused by name.
+- `read_obligations` and `read_resolution` leave their Outbox connection open outside a tick.
+- The ns07 packaging tests run `npm ci` in `frontend/`, so they cannot run beside vitest in one checkout.
+- `ResearchView.traceVirtualKeyboard`, `StatusPanel.position.marketScope` and the `KrellCards` highlight test can time out on a loaded machine.
+- A paper loss freeze and the owner's freeze share one switch, so releasing one releases the other.
+- storage/database.py `_Write.__exit__` does not roll back after a failed COMMIT.
+- `OperationalStore.connect()` reads the whole database file to check its header.
+- The forecast and paper prediction routes answer 500 when the store is busy.
+- Home backup copies the observation archive without its journal, so a backup taken during a write can be torn.
+- `prediction_ticks` and the observation archive have no retention limit.
+- `replay()` and `capture()` let a RecursionError from a deeply nested provider body reach `/observation` as a 500.
+- A clock set ahead and then corrected suspends watched capture until it catches up.
+- Paper wallet reads in application/paper.py block on a named pipe.
+- docs/live-trading.md still says "Release kill switch", and docs/paper.md has two "Reading the current pause state" headings.
+- docs/paper.md says the exposure read implies no current price, but it now carries observed prices; it should link docs/observed-paper-prices.md.
+- `frontend/playwright-journey-report/` is not ignored by git.
