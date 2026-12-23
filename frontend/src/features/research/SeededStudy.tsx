@@ -51,7 +51,8 @@ function matchesProbability(p: string, extreme: number, shifts: number): boolean
   return places >= 5 && (twice < BigInt(shifts) || (twice === BigInt(shifts) && value % 2n === 0n));
 }
 
-function matches(s: Study, job: string, seed: number) {
+function matches(s: Study | null, job: string, seed: number) {
+  if (!s) return false;
   const { monte_carlo: m, bootstrap: b, entry_rule: r } = s;
   return (
     s.model === "backtest_resampling_v1" &&
@@ -76,6 +77,8 @@ function matches(s: Study, job: string, seed: number) {
         r.shifts === Math.min(r.observations, s.draws) &&
         r.extreme > 0 &&
         r.extreme <= r.shifts &&
+        // Every shift has at least zero hits, so zero observed hits means every shift counts.
+        (r.hits > 0 || r.extreme === r.shifts) &&
         matchesProbability(r.p, r.extreme, r.shifts)))
   );
 }
@@ -147,19 +150,22 @@ export function SeededStudy({ jobId }: { jobId: string }) {
     setState("Sampling…");
     setResult(null);
     try {
-      const data = await readJson<Study>(
+      const data = await readJson<Study | null>(
         "/api/v1/jobs/" + encodeURIComponent(jobId) + "/statistics/" + seed,
         request.signal,
       );
       if (request.signal.aborted) return;
-      if (!matches(data, jobId, Number(seed))) throw new Error();
+      if (!matches(data, jobId, Number(seed))) {
+        setState("Study unavailable. The response contradicts itself or does not match this run and seed.");
+        return;
+      }
       setState("");
       setResult(data);
     } catch {
       if (!request.signal.aborted)
         setState(
-          "Study unavailable. Check your connection and this run’s trade and trace evidence. " +
-          "For older runs without verification, start a new development backtest.",
+          "Study unavailable. Check your connection. If this run is from an earlier version or its saved files " +
+            "changed, start a new development backtest.",
         );
     }
   }

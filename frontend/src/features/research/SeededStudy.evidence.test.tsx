@@ -22,6 +22,13 @@ function run(body: unknown) {
   fireEvent.click(screen.getByRole("button", { name: "Run study" }));
 }
 
+it("shows the unchanged base study that each case below breaks", async () => {
+  run(report);
+  expect((await screen.findByText(/Monte Carlo drawdown/)).title).toBe("3 / 2");
+  expect(screen.getByText(/3 of 6 shifts/)).toBeDefined();
+  expect(screen.queryByText(/Study unavailable/)).toBeNull();
+});
+
 it.each([
   ["negative loss", { monte_carlo: { observed_loss: "-0.00001", p95_loss: "2" } }],
   ["crossed interval", { bootstrap: { lower_pct: "1.00000000000000000001", upper_pct: "1.00000000000000000000" } }],
@@ -31,10 +38,11 @@ it.each([
   ["constant outcomes", { entry_rule: { ...rule, up_bars: 6, hits: 3 } }],
   ["wrong number of shifts", { entry_rule: { ...rule, shifts: 4, extreme: 2 } }],
   ["probability inconsistent with shift count", { entry_rule: { ...rule, p: "0.125" } }],
+  ["zero hits that some shifts miss", { entry_rule: { ...rule, hits: 0 } }],
   ["probability outside the unit interval", { entry_rule: { ...rule, p: "1.00000000000000001" } }],
 ])("withholds a study with %s", async (_, replacements) => {
   run({ ...report, ...replacements });
-  await screen.findByText(/Study unavailable/);
+  await screen.findByText("Study unavailable. The response contradicts itself or does not match this run and seed.");
   expect(screen.queryByText(/Monte Carlo drawdown/)).toBeNull();
   expect(screen.queryByText(/one-sided p/)).toBeNull();
 });
@@ -52,4 +60,17 @@ it("distinguishes missing completed trades from a known short sample", async () 
   run({ ...report, trade_count: null, monte_carlo: null, bootstrap: null });
   await screen.findByText(/completed-trade records are unavailable/i);
   expect(screen.queryByText(/at least two completed trades/i)).toBeNull();
+});
+
+it("names the connection only when no study arrives", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockRejectedValue(new TypeError("Failed to fetch")));
+  render(<SeededStudy jobId="stored" />);
+  fireEvent.click(screen.getByText("Seeded backtest study"));
+  fireEvent.click(screen.getByRole("button", { name: "Run study" }));
+  await screen.findByText(/Check your connection/);
+});
+
+it("says an empty response does not match instead of blaming the connection", async () => {
+  run(null);
+  await screen.findByText(/does not match this run and seed/);
 });

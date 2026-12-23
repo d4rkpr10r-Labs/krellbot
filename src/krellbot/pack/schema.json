@@ -267,11 +267,55 @@
         }
       }
     },
+    "lockBars": { "type": "integer", "minimum": 1, "maximum": 1000 },
+    "tradeWindow": { "type": "integer", "minimum": 1, "maximum": 100 },
+    "protections": {
+      "type": "object",
+      "minProperties": 2,
+      "additionalProperties": false,
+      "required": ["version"],
+      "properties": {
+        "version": { "const": 1 },
+        "cooldown": {
+          "type": "object", "additionalProperties": false,
+          "required": ["lock_bars"],
+          "properties": { "lock_bars": { "$ref": "#/$defs/lockBars" } }
+        },
+        "stoploss_guard": {
+          "type": "object", "additionalProperties": false,
+          "required": ["lock_bars", "trades", "stops"],
+          "properties": {
+            "lock_bars": { "$ref": "#/$defs/lockBars" },
+            "trades": { "$ref": "#/$defs/tradeWindow" },
+            "stops": { "$ref": "#/$defs/tradeWindow" }
+          }
+        },
+        "drawdown_lock": {
+          "type": "object", "additionalProperties": false,
+          "required": ["lock_bars", "trades", "max_drawdown_bps"],
+          "properties": {
+            "lock_bars": { "$ref": "#/$defs/lockBars" },
+            "trades": { "$ref": "#/$defs/tradeWindow" },
+            "max_drawdown_bps": { "type": "integer", "minimum": 1, "maximum": 10000 }
+          }
+        },
+        "low_profit_lock": {
+          "type": "object", "additionalProperties": false,
+          "required": ["lock_bars", "trades", "min_profit_bps"],
+          "properties": {
+            "lock_bars": { "$ref": "#/$defs/lockBars" },
+            "trades": { "$ref": "#/$defs/tradeWindow" },
+            "min_profit_bps": { "type": "integer", "minimum": -10000, "maximum": 10000 }
+          }
+        }
+      }
+    },
     "risk": {
       "type": "object",
       "additionalProperties": false,
       "required": ["max_account_pct", "stop"],
       "properties": {
+        "protections": { "$ref": "#/$defs/protections" },
         "max_account_pct": { "type": "integer", "minimum": 1, "maximum": 100 },
         "stop": {
           "oneOf": [

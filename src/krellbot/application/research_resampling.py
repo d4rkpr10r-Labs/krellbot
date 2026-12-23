@@ -98,7 +98,7 @@ def completed_inputs(outcome: object) -> str | None:
     try:
         trades = analytics["trades"]
         return inputs_sha256(trades, trace) if trades is None or isinstance(trades, list) else None
-    except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError):
+    except Exception:  # noqa: BLE001 — without a digest only the study is withheld
         return None
 
 

@@ -130,7 +130,8 @@ def _stored(home: Path, venue: str = VENUE, pair: str = PAIR) -> ArmedPack | Non
 class _Venue:
     """In-memory venue: the entry fills in full and rests its stop; nothing else moves."""
 
-    def __init__(self) -> None:
+    def __init__(self, *, mode: str = "paper") -> None:
+        self.mode = mode
         self.base = Decimal(0)
         self.orders: list[OpenOrder] = []
         self.entries: list[Decimal] = []
@@ -267,7 +268,7 @@ def test_a_daily_loss_limit_saved_while_a_tick_runs_survives_it(home, monkeypatc
         monkeypatch, lambda: PaperService(home=home).set_daily_loss_limit(venue=VENUE, pair=PAIR, pct="2.5")
     )
 
-    assert _tick(home, _Venue(), FLAT, race) == 0
+    assert _tick(home, _Venue(mode=mode), FLAT, race) == 0
     assert race.outcome() == "changed"
 
     assert _stored(home).daily_loss_limit_pct == Decimal("2.5")
@@ -299,7 +300,7 @@ def test_a_paper_arms_command_saved_while_a_live_tick_runs_on_another_venue_surv
     }
     race = _DuringTheSave(monkeypatch, commands[command])
 
-    assert _tick(home, _Venue(), FLAT, race) == 0
+    assert _tick(home, _Venue(mode="live"), FLAT, race) == 0
     result = race.outcome()
     assert result == "changed" if command == "daily_loss" else result.ok
 
@@ -318,11 +319,11 @@ def test_the_kill_switch_engaged_while_a_tick_runs_stays_engaged(home, monkeypat
     _arm(home, monkeypatch, _record(home, mode=mode))
     race = _DuringTheSave(monkeypatch, lambda: live_gate.engage_kill(home, reason="operator halt", now=1_700_000_000))
 
-    assert _tick(home, _Venue(), FLAT, race) == 0
+    assert _tick(home, _Venue(mode=mode), FLAT, race) == 0
     assert race.outcome().engaged
 
     assert live_gate.kill_state(home).engaged
-    venue = _Venue()
+    venue = _Venue(mode=mode)
     assert _tick(home, venue, ENTRY) == 0
     assert venue.entries == [], "the next tick sends no entry"
 

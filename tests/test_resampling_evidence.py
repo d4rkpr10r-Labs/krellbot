@@ -12,7 +12,7 @@ from tests.test_ns06_jobs import _auth_headers, _bootstrap_session, _build_app, 
 UNAVAILABLE = (404, {"code": "statistics_unavailable"})
 
 
-def _completed(home):
+def _completed(home, app=None):
     csv = home / "prices.csv"
     csv.write_text(
         "ts_ms,open,high,low,close,volume\n"
@@ -21,7 +21,8 @@ def _completed(home):
             for i, p in enumerate([10, 8, 11, 13, 10, 9, 11, 12] * 9)
         )
     )
-    app = _build_app(home)
+    if app is None:
+        app = _build_app(home)
     auth = _bootstrap_session(app)
     _, job = _submit_job(
         app,
@@ -125,6 +126,69 @@ def test_study_evidence_write_failure_preserves_the_receipt_and_analytics(tmp_pa
     assert _read(app, auth, job_id) == UNAVAILABLE
 
 
+def test_hashing_failure_keeps_the_completed_backtest_and_withholds_its_study(tmp_path, monkeypatch):
+    from krellbot.application import research_resampling
+
+    def exhausted(trades, trace):
+        raise MemoryError
+
+    monkeypatch.setattr(research_resampling, "inputs_sha256", exhausted)
+    app, auth, job_id = _completed(tmp_path)
+    jobs = app.state.krellbot.jobs
+    assert jobs.result_for(job_id)["legacy_receipt"]
+    assert jobs.analytics_for(job_id)["trades"]
+    assert not (tmp_path / "research-statistics").exists()
+    monkeypatch.undo()
+    assert _read(app, auth, job_id) == UNAVAILABLE
+
+
+def test_study_inputs_are_hashed_outside_the_job_lock_and_the_event_loop(tmp_path, monkeypatch):
+    import asyncio
+
+    from krellbot.application import research_resampling
+
+    app = _build_app(tmp_path)
+    lock = app.state.krellbot.jobs._lock
+    original = research_resampling.inputs_sha256
+    seen = []
+
+    def watched(trades, trace):
+        # The lock is not reentrant: a thread that already holds it waits out the timeout.
+        free = lock.acquire(timeout=2)
+        if free:
+            lock.release()
+        try:
+            asyncio.get_running_loop()
+            on_loop = True
+        except RuntimeError:
+            on_loop = False
+        seen.append((free, on_loop))
+        return original(trades, trace)
+
+    monkeypatch.setattr(research_resampling, "inputs_sha256", watched)
+    app, auth, job_id = _completed(tmp_path, app)
+    assert _read(app, auth, job_id)[0] == 200
+    # Once when the job completes and once for the study request.
+    assert seen == [(True, False), (True, False)]
+
+
+def test_a_restored_home_backup_keeps_the_same_study(tmp_path):
+    from krellbot.storage import home_backup
+
+    home = tmp_path / "home"
+    home.mkdir()
+    app, auth, job_id = _completed(home)
+    expected = _read(app, auth, job_id)
+    assert expected[0] == 200
+    archive = tmp_path / "home.tar.gz"
+    home_backup.create(home, archive, now=1_700_000_000)
+    restored = tmp_path / "restored"
+    home_backup.restore(archive, restored)
+    proof = f"research-statistics/{job_id}.sha256"
+    assert (restored / proof).read_bytes() == (home / proof).read_bytes()
+    assert _reopen(restored, job_id) == expected
+
+
 def test_another_job_with_identical_inputs_cannot_supply_missing_evidence(tmp_path):
     first = tmp_path / "first"
     second = tmp_path / "second"
@@ -141,12 +205,19 @@ def test_another_job_with_identical_inputs_cannot_supply_missing_evidence(tmp_pa
     assert _read(app, auth, job_id) == UNAVAILABLE
 
 
+@pytest.mark.parametrize("trade_count", [None, 1, 513])
 @pytest.mark.parametrize("size", [0, 512, 1025])
-def test_ordered_study_digest_remains_byte_identical_across_large_windows(size):
-    from krellbot.application.research_resampling import resample
+def test_ordered_study_digest_remains_byte_identical_across_large_windows(size, trade_count):
+    from krellbot.application.research_resampling import inputs_sha256, resample
 
     row = {"warmup": True, "target": {"reason": "entry"}, "label": "Δ", "input": {"open": 2.3}}
-    trades = [{"net_pnl": "0", "return_pct": "0"}]
+    trades = (
+        None if trade_count is None else [{"net_pnl": f"-{n}.000000001", "return_pct": "0"} for n in range(trade_count)]
+    )
     trace = [{**row, "bar_ts": n} for n in range(size)]
     canonical = json.dumps([trades, trace], sort_keys=True, separators=(",", ":"), allow_nan=False)
-    assert resample(trades, trace, 123)["inputs_sha256"] == hashlib.sha256(canonical.encode()).hexdigest()
+    expected = hashlib.sha256(canonical.encode()).hexdigest()
+    assert inputs_sha256(trades, trace) == expected
+    if trade_count is None or trade_count < 2:
+        # The study response carries the same digest. Longer trade lists only cost draws here.
+        assert resample(trades, trace, 123)["inputs_sha256"] == expected

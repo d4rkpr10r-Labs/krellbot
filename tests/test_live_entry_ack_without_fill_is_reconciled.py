@@ -268,8 +268,8 @@ def test_entry_kraken_cannot_find_keeps_the_hold_and_is_never_resent(live):
     _tick(live, transport, NEXT_ENTRY_BARS)  # the pack wants a new entry on a later bar
 
     assert len(_add_orders(transport)) == 1
-    lookups = [c for c in transport.calls if c.url.endswith(("/OpenOrders", "/ClosedOrders")) and "userref" in c.form]
-    assert {c.form["userref"] for c in lookups} == {str(coid_userref(ENTRY_COID))}
+    lookups = [c for c in transport.calls if c.url.endswith(("/OpenOrders", "/ClosedOrders")) and "cl_ord_id" in c.form]
+    assert {c.form["cl_ord_id"] for c in lookups} == {ENTRY_COID}
     assert _held(live)
     assert _marked(live) == [ENTRY_COID]  # audited once, not per tick
     assert _resolutions(live) == []
@@ -357,7 +357,7 @@ def test_kraken_order_outcome_reads_executed_volume_and_never_sends(
 
     assert (outcome.status, outcome.filled_qty, outcome.authoritative) == (status, Decimal(filled), authoritative)
     assert {c.url.rsplit("/", 1)[-1] for c in transport.calls} <= {"OpenOrders", "ClosedOrders"}
-    assert all(c.form["userref"] == str(_REF) for c in transport.calls)
+    assert all(c.form["cl_ord_id"] == _COID and "userref" not in c.form for c in transport.calls)
 
 
 @pytest.mark.parametrize(
@@ -365,11 +365,15 @@ def test_kraken_order_outcome_reads_executed_volume_and_never_sends(
     [
         (_own(vol="1.25", vol_exec="0.00000000", status="open"), {}, "OWN", "0"),
         ({}, _own(vol="1.25", vol_exec="0.50000000", status="canceled"), "OWN", "0.5"),
-        # Resend suppression stays broad: any order on the coid's userref
-        # blocks a second send, though only the coid's own order is an outcome.
-        ({"CHILD": _OTHERS_ON_THE_USERREF["CHILD"]}, {}, "CHILD", "0"),
+        # A conditional close cannot stand in for its parent, even if listed first.
+        (
+            {"CHILD": _OTHERS_ON_THE_USERREF["CHILD"]},
+            _own(vol="1.25", vol_exec="0.75000000", status="closed"),
+            "OWN",
+            "0.75",
+        ),
     ],
-    ids=["resting-unexecuted", "closed-partly-executed", "only-a-conditional-close-on-the-userref"],
+    ids=["resting-unexecuted", "closed-partly-executed", "parent-beside-a-conditional-close-on-the-userref"],
 )
 def test_kraken_entry_it_already_holds_reports_executed_not_requested_volume(
     home, open_rows, closed_rows, order_id, filled
@@ -395,14 +399,14 @@ def _unreadable(**kw) -> dict:
         (
             {
                 "UNREADABLE": _unreadable(),
-                "READABLE": order_info(vol="1.25", vol_exec="0", status="open", pair=PAIR, userref=_REF),
+                "READABLE": order_info(vol="1.25", vol_exec="0", status="open", pair=PAIR, cl_ord_id=_COID),
             },
             {},
             "READABLE",
             "0",
         ),
         (
-            {"UNREADABLE": _unreadable(cl_ord_id=_COID)},
+            {"UNREADABLE": _unreadable(cl_ord_id="someone-else")},
             {"OWN": order_info(vol="1.25", vol_exec="1.25", status="closed", pair=PAIR, cl_ord_id=_COID, userref=_REF)},
             "OWN",
             "1.25",
@@ -416,6 +420,33 @@ def test_kraken_resend_guard_skips_unreadable_rows_and_keeps_scanning(home, open
 
     ref = _venue(home, transport).place_entry_with_stop(_COID, Decimal("1.25"), Decimal(6), pair=PAIR)
 
-    assert _add_orders(transport) == []  # an order on the coid's userref is listed: never send again
+    assert _add_orders(transport) == []  # A readable exact client ID prevents a second send.
     assert ref.id == order_id
     assert ref.filled_qty == Decimal(filled)
+
+
+def test_kraken_conditional_close_alone_cannot_settle_the_entry(home):
+    transport = FakeKrakenTransport()
+    transport.set_order_books(open_rows={"CHILD": _OTHERS_ON_THE_USERREF["CHILD"]})
+
+    outcome = _venue(home, transport).order_outcome(_COID, pair=PAIR)
+
+    assert (outcome.status, outcome.filled_qty, outcome.authoritative) == ("unknown", Decimal(0), False)
+    assert _add_orders(transport) == []
+
+
+def test_kraken_unreadable_exact_id_conflicts_with_another_closed_order_using_that_id(home):
+    transport = FakeKrakenTransport()
+    transport.set_order_books(
+        open_rows={"UNREADABLE": _unreadable(cl_ord_id=_COID)},
+        closed_rows=_own(vol="1.25", vol_exec="1.25", status="closed"),
+    )
+    venue = _venue(home, transport)
+    outcome = venue.order_outcome(_COID, pair=PAIR)
+    assert (outcome.status, outcome.filled_qty, outcome.authoritative) == ("unknown", Decimal(0), False)
+    with pytest.raises(RuntimeError, match="kraken listed an open order it cannot read"):
+        venue.place_entry_with_stop(_COID, Decimal("1.25"), Decimal(6), pair=PAIR)
+
+    assert _add_orders(transport) == []
+    assert [c.url.rsplit("/", 1)[-1] for c in transport.calls] == ["OpenOrders", "ClosedOrders"] * 2
+    assert all(c.form["cl_ord_id"] == _COID and "userref" not in c.form for c in transport.calls)
