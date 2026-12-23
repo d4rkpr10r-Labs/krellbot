@@ -543,6 +543,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - `prediction_ticks` and the observation archive have no retention limit.
 - `replay()` and `capture()` let a RecursionError from a deeply nested provider body reach `/observation` as a 500.
 - A clock set ahead and then corrected suspends watched capture until it catches up.
+- The manual watchlist capture route and the discovery scan route read providers outside the worker's request window and ignore a provider pause after faults.
 - Paper wallet reads in application/paper.py block on a named pipe.
 - docs/live-trading.md still says "Release kill switch", and docs/paper.md has two "Reading the current pause state" headings.
 - `frontend/playwright-journey-report/` is not ignored by git.
@@ -573,7 +574,6 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - `tick_scheduled_predictions` does not catch the `ValueError` one inconsistent stored run raises, so `krellbot tick` skips every prediction run.
 - `event_contracts.observe` appends a ledger row with no cash change on every newer observation of a held or closed market, and every read replays all rows.
 - After the clock steps back, minute request IDs repeat, so both prediction schedulers replay stored decisions without reading anything until the clock catches up.
-- The manual watchlist capture route and the discovery scan route read providers outside the worker's request window and ignore a provider pause after faults.
 - A Polymarket signal kept for a second book expires after 60 s, the same as the worker's check period, so many entries need a second try.
 - The prediction paper API answers 400 `prediction_paper_refused` for a busy run instead of a 409 conflict.
 - The observation worker never checks a stopped run whose position has settled, so a later amended result is not paid.
