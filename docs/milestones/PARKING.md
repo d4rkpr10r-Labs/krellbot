@@ -563,6 +563,8 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - `refusalWords.ts` has no plain words for `closed_trade_unverified`, `protection_state_unreadable` and `protection_unavailable`, and shows no resume time.
 - A paper arm from an old config without `starting_cash` holds every entry as `protection_unavailable`, even with a cooldown alone; docs/pack-format.md does not say so.
 - A stop that fills in the bar still forming is dated at the bar being decided, so paper lets go one bar before the backtest.
+- A damaged event family policy also makes the family-risk PUT answer 503, so the workstation cannot replace it.
+- The paper protection report reads the whole journal each time the risk dashboard opens or refreshes.
 - A lost exit record in a wallet that also holds the same asset from outside makes the arm count, and later sell, that inventory as its own.
 - With a paper loss limit on and the default 300 s price age, an event position held through market close goes stale and engages the entry freeze, which stays on after settlement.
 - CapitalPools tells the user to run a market check to refresh the stale bid of a pending position, but a pending market is not read again before it settles.
@@ -577,5 +579,4 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - The prediction paper API answers 400 `prediction_paper_refused` for a busy run instead of a 409 conflict.
 - The observation worker never checks a stopped run whose position has settled, so a later amended result is not paid.
 - The public transport drops the raw HTTP status, so a provider 400 or 403 on one request pauses the whole provider.
-- A damaged event family policy also makes the family-risk PUT answer 503, so the workstation cannot replace it.
-- The paper protection report reads the whole journal each time the risk dashboard opens or refreshes.
+- The paper capabilities payload has no observation-worker status, so the estimated next check on a prediction run cannot account for a running worker.
