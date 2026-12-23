@@ -22,45 +22,21 @@ def _spots(home, now, first):
     records = journal.read_records_lenient(home) if paper_arms else []
     rows = []
     for arm in paper_arms:
-        latest = next(
-            (
-                tick
-                for tick in reversed(alerts.current_arm_ticks(records, arm))
-                if tick["detail"].get("mode") == "paper"
-            ),
-            None,
+        ticks = alerts.current_arm_ticks(records, arm)
+        # Paper health's own rule, so Run and Operations never read one run two ways.
+        health, _ = alerts.paper_health_state(
+            arm, ticks, timeframe_seconds=alerts.pack_timeframe_seconds(arm.pack_path), now=now
         )
-        stamp = latest["ts"] if latest else None
-        health = "waiting"
-        if stamp is not None:
-            detail = latest["detail"]
-            reason = detail.get("reason")
-            seconds = alerts.pack_timeframe_seconds(arm.pack_path)
-            if stamp > now:
-                health, stamp = "clock_error", None
-            elif reason == "fetch_error":
-                health = "feed_error"
-            elif reason in ("check_incomplete", "no_candles"):
-                health = reason
-            elif detail.get("ensure_stop_failed"):
-                health = "stop_error"
-            elif not seconds:
-                health = "unknown"
-            elif not alerts.candle_is_fresh(bar_ts_ms=latest.get("bar_ts"), read_at=now, timeframe_seconds=seconds):
-                health = "stale"
-            elif detail.get("intent_refused") or detail.get("entries_blocked"):
-                health = "held"
-            else:
-                health = "checked"
+        # A check dated after now means the clock moved. Nothing about the run can be trusted.
+        future = bool(ticks) and ticks[-1]["ts"] > now
         scheduled = arm.venue in PUBLIC_CANDLE_HOSTS
         rows.append(
             {
                 "venue": arm.venue,
                 "market": arm.pair,
-                "health": health,
+                "health": "clock_error" if future else health,
                 "file_only": not scheduled,
-                "last_ms": int(1000 * stamp) if stamp else None,
-                "next_ms": first if scheduled else None,
+                "next_ms": first if scheduled and not future else None,
             }
         )
     return rows
@@ -72,9 +48,8 @@ def _events(home, now_ms, first, period, capacity):
     store = OperationalStore(home / "ops.sqlite")
 
     def project(db):
-        # Read each account once and skip exactly the paused or stopped
-        # allocations with no remaining position or reservation.
-        states = {}
+        # Read each provider's allocations once, at one snapshot.
+        accounts = {}
         rows = []
         query = "SELECT id,payload FROM prediction_runs ORDER BY id"
         for key, raw in db.execute(query):
@@ -82,17 +57,11 @@ def _events(home, now_ms, first, period, capacity):
             venue = run["provider"]
             if run["run_id"] != key or run["state"] not in ("paused", "armed", "stopped"):
                 raise ValueError
-            if venue not in states:
-                states[venue] = prediction_runs._ledger(store, run)._read(db)
-            owner = strategy_owner(key)
-            account = states[venue]
-            if owner not in account.funding:
-                raise ValueError
-            eligible = (
-                run["state"] == "armed"
-                or any(who == owner for who, _ in account.positions)
-                or any(Decimal(o["reservation"]) for o in account.pending(owner))
-            )
+            if venue not in accounts:
+                accounts[venue] = prediction_runs._ledger(store, run).allocations(db)
+            allocation = accounts[venue][strategy_owner(key)]
+            # The scheduler's own test: armed, or holding a position or a reservation.
+            eligible = run["state"] == "armed" or bool(allocation["positions"]) or bool(Decimal(allocation["reserved"]))
             ts = run["last_check_ms"]
             if type(ts) is not int or ts < 0:
                 raise ValueError
@@ -155,7 +124,7 @@ def snapshot(home, *, now_ms, scheduler):
         },
     }
     for domain, project in (
-        ("spot", lambda: _spots(home, now_ms / 1000, first)),
+        ("spot", lambda: _spots(home, now_ms // 1000, first)),
         ("events", lambda: _events(home, now_ms, None if offline else first, period, capacity)),
     ):
         try:
