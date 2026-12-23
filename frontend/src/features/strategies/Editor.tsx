@@ -614,8 +614,10 @@ export function Editor({
     document.body.removeChild(anchor);
   };
 
+  const isPlan = lastSummary?.pack.schema_version === 1.1;
+  const planOnly = isPlan && !lastSummary?.runnable;
   const canOpenInRun =
-    lastSummary !== null && lastSummary.state === "validated";
+    lastSummary !== null && lastSummary.state === "validated" && !planOnly;
   const editedSinceSave = lastSummary !== null && rawJson !== savedBytes;
   const hasDraft = rawJson.trim() !== "";
   const nextStep = !hasDraft && !lastSummary ? "create"
@@ -972,7 +974,11 @@ export function Editor({
             </header>
             <div className="kbot-strategy-editor__group-body">
               <p className="kbot-strategy-editor__hint">
-                {canOpenInRun
+                {planOnly
+                  ? "Spot plan 1.1. Validate to check whether the paper engine supports every instruction."
+                  : isPlan && canOpenInRun
+                  ? "Recurring paper buys can add to the position they build. A run started while this strategy holds a position buys nothing until it sells. Each installment and skip is recorded in Operations. Backtesting is unavailable for this plan."
+                  : canOpenInRun
                   ? "Choose a market and simulated balance in Run. Review both before you start."
                   : "Needs a validated revision"}
               </p>
@@ -986,7 +992,7 @@ export function Editor({
                 >
                   Open in Run →
                 </button>
-                {onOpenResearch && canOpenInRun ? (
+                {onOpenResearch && canOpenInRun && !isPlan ? (
                   <button
                     type="button"
                     className="kbot-strategy-editor__action"

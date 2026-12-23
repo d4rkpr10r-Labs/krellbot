@@ -56,6 +56,8 @@ import { SpotStartContract } from "../paper/PaperContract";
  * again (each open has its own token). The connect wizard removes any
  * connection it stored but did not finish.
  */
+import { SavedRunSummary } from "../paper/RunSummary";
+import type { OwnedRevisionBytes } from "../strategies/libraryClient";
 import {
   useCallback,
   useEffect,
@@ -562,7 +564,7 @@ async function validateStarter(
   loadStarters: () => Promise<StarterCatalogue>,
   starterId: string,
   venue: keyof typeof WIZARD_MARKETS,
-): Promise<{ revisionId: string } | { message: string }> {
+): Promise<{ revisionId: string; revision: OwnedRevisionBytes } | { message: string }> {
   let catalogue: StarterCatalogue;
   try {
     catalogue = await loadStarters();
@@ -589,7 +591,10 @@ async function validateStarter(
           .join("; ") || `validation left state ${validated.state}`;
       return { message: `Could not save that strategy: ${detail}` };
     }
-    return { revisionId: validated.revision_id };
+    return {
+      revisionId: validated.revision_id,
+      revision: { revision_id: validated.revision_id, state: validated.state, bytes: JSON.stringify(validated.pack) },
+    };
   } catch (error) {
     return { message: `Could not save that strategy: ${errorText(error)}` };
   }
@@ -754,6 +759,7 @@ export function FirstRunWizard({
   const [enterKey, setEnterKey] = useState(0);
   const [chooseBusyId, setChooseBusyId] = useState<string | null>(null);
   const [chooseError, setChooseError] = useState<string | null>(null);
+  const [validated, setValidated] = useState<OwnedRevisionBytes>();
   const [armBusy, setArmBusy] = useState(false);
   const [armError, setArmError] = useState<string | null>(null);
   // The last arm's outcome is unknown: offer Check status, and check
@@ -782,6 +788,11 @@ export function FirstRunWizard({
   const dialog = useRef<HTMLDivElement>(null);
   const stepPrompt = useRef<HTMLHeadingElement>(null);
   const session = useRef(sessionReady);
+  const readSummary = useCallback(async (revisionId: string) => {
+    if (sessionReady && !await sessionReady) throw new Error("Local session unavailable");
+    if (!paperClient?.readRunSummary) throw new Error("Revision unavailable");
+    return paperClient.readRunSummary(revisionId);
+  }, [paperClient, sessionReady]);
   const assumptionsLoader = useRef(loadPaperAssumptions ?? fetchPaperAssumptions);
 
   useEffect(() => {
@@ -1136,6 +1147,7 @@ export function FirstRunWizard({
         setChooseError(saved.message);
         return;
       }
+      setValidated(saved.revision);
       persist({ ...persisted("active", "start_paper", starterId, saved.revisionId), marketVenue: state.marketVenue ?? "kraken" });
     } finally {
       inFlight.current = false;
@@ -1241,6 +1253,7 @@ export function FirstRunWizard({
           setArmError(saved.message);
           return;
         }
+        setValidated(saved.revision);
         revisionId = saved.revisionId;
         persist(
           persisted(
@@ -1250,6 +1263,9 @@ export function FirstRunWizard({
             revisionId,
           ),
         );
+        // A resumed choice without a revision has never shown the validated
+        // rules. Return to the review before a separate Start press.
+        return;
       }
       const arm = paperClient.arm;
       if (arm === undefined) {
@@ -1411,7 +1427,9 @@ export function FirstRunWizard({
   const primaryLabel =
     activeStep.id === "start_paper" && armBusy
       ? "Starting…"
-      : activeStep.primaryLabel;
+      : activeStep.id === "start_paper" && paperClient && strategyClient && !state.revisionId
+        ? "Review paper setup"
+        : activeStep.primaryLabel;
 
   const isChoose = activeStep.id === "choose";
   const wizardClassName = isWin
@@ -1726,6 +1744,10 @@ export function FirstRunWizard({
                 <SpotStartContract wizard venue={state.marketVenue} pair={WIZARD_MARKETS[state.marketVenue]} timeframe="1h" />
               </div>
             ) : null}
+            {activeStep.id === "start_paper" && state.revisionId && (
+              <SavedRunSummary read={paperClient?.readRunSummary ? readSummary : undefined} revisionId={state.revisionId} validated={validated}
+                market={{ venue: state.marketVenue ?? "kraken", pair: WIZARD_MARKETS[state.marketVenue ?? "kraken"] }} />
+            )}
           </WizardScrollBody>
 
           <div className="kbot-first-run-wizard__actions" data-testid="first-run-wizard-actions">
