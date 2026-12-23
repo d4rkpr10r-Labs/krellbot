@@ -99,7 +99,8 @@ def _book(provider, run, now, trace):
         return EventContractBook.from_yes_coordinate(bids=levels("bids"), asks=levels("asks"))
 
     yes = native("yes")
-    observe_book(trace, raw, native_ids)
+    if trace is not None:
+        observe_book(trace, raw, native_ids)
     return (OutcomeBooks(yes, native("no")) if run["provider"] == "polymarket" else yes), stamp
 
 
@@ -291,7 +292,8 @@ class PredictionRuns:
         if position["status"] != "no_position":
             status = position["status"]
             if status == "open" and global_loss.enabled(self.home):
-                current, stamp = _book(client, run, self.now, trace)
+                # A loss mark serves the workstation limit, not this strategy. Replay homes have no limit.
+                current, stamp = _book(client, run, self.now, None)
                 _record_bid(self.home, run, market, current, stamp, position["leg"])
             return {
                 "status": "holding" if status == "open" else status,

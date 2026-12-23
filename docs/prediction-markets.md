@@ -207,17 +207,32 @@ Send the saved pack and recording to the authenticated replay endpoint again
 with the replay's `recording_sha256` and
 `"comparison":{"scenario_sha256":"<scenario digest>"}`. The workstation
 reads local paper checks for this pack ID in insertion order. It compares
-each with the replay check at the same zero-based index. Timestamps are
-compared exactly, including the end of each check and every book read.
-A paper check can consume two books while a replay checks one recorded
-observation. Differences describe evidence and cannot establish cause.
+each with the replay check at the same zero-based index. Checks pair by
+order, not by time, so a recording captured separately from the paper
+checks differs in timing at every index. Timestamps are compared exactly,
+including the end of each check and every book the strategy read. A paper
+check can consume two books while a replay checks one recorded
+observation. A book read only for a paper loss limit is not evidence,
+because a replay never has a limit. Differences describe evidence and
+cannot establish cause.
 
-The first difference includes both sides where available. Divide each
-category count by `total`, the longer sequence length. Data, timing, gate
-or decision, fill, cost and settlement can overlap. Unmatched includes a
-different pack revision, provider, event, market or native token mapping,
-extra checks and incomplete evidence, including older paper checks. An
-unchanged ending balance cannot hide a reordered decision.
+Data compares the market and each book both checks read, in order. A book
+only one check read, for example while entries are paused, counts as a
+timing difference. Recordings keep 20 levels on each side of a book, so a
+deeper paper book counts as a data difference. Settlement covers the
+market's provider status, lifecycle and result, so a lifecycle change
+counts there rather than under data.
+
+The first difference includes both sides where available, and it can be
+an early timing difference. `first_divergence` gives the first index of
+each category and `first_unknown` the first unmatched index, each null
+when there is none. Divide each category count by `total`, the longer
+sequence length.
+Data, timing, gate or decision, fill, cost and settlement can overlap.
+Unmatched includes a different pack revision, provider, event, market or
+native token mapping, extra checks and incomplete evidence, such as older
+paper checks or input a check could not hash. An unchanged ending balance
+cannot hide a reordered decision.
 
 Add `"rerun_index":1` inside `comparison` to rebuild the first two checks
 in an isolated temporary account and return only index 1 and its balance.
