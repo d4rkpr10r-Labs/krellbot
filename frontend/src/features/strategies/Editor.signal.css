@@ -402,14 +402,14 @@
   overflow-wrap: anywhere;
 }
 
-/* Errors/refusals stay coral-derived, never success-colored. */
+/* Errors/refusals stay coral-derived, never success-colored. Inside a
+   step's panel they are callouts with a rule on the left, not boxes
+   (docs/design-system.md, Surfaces). */
 .kbot-strategy-editor .kbot-strategy-editor__error {
-  padding: 10px 12px;
-  border-radius: 8px;
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
   font-size: var(--font-size-md);
   line-height: 1.55;
-  background: color-mix(in srgb, var(--coral, #cc9689) 10%, var(--navy, #0e1c29));
-  border: 1px solid color-mix(in srgb, var(--coral, #cc9689) 45%, var(--line, #22465d));
+  border-left: 3px solid color-mix(in srgb, var(--coral, #cc9689) 70%, var(--line, #22465d));
   color: var(--danger-text, #e0a296);
   overflow-wrap: anywhere;
 }
@@ -496,12 +496,10 @@
 
 .kbot-strategy-editor .kbot-owned-strategy-form__problems {
   margin: 0;
-  padding: 10px 12px 10px 28px;
-  border-radius: 8px;
+  padding: var(--space-1) 0 var(--space-1) calc(var(--space-3) + var(--space-4));
   font-size: var(--font-size-md);
   line-height: 1.6;
-  background: color-mix(in srgb, var(--coral, #cc9689) 10%, var(--navy, #0e1c29));
-  border: 1px solid color-mix(in srgb, var(--coral, #cc9689) 45%, var(--line, #22465d));
+  border-left: 3px solid color-mix(in srgb, var(--coral, #cc9689) 70%, var(--line, #22465d));
   color: var(--danger-text, #e0a296);
   overflow-wrap: anywhere;
 }
@@ -537,11 +535,9 @@
 }
 
 .kbot-strategy-editor .kbot-starter-picker__error {
-  padding: 9px 11px;
-  border-radius: 8px;
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
   font-size: var(--font-size-md);
-  background: color-mix(in srgb, var(--coral, #cc9689) 10%, var(--navy, #0e1c29));
-  border: 1px solid color-mix(in srgb, var(--coral, #cc9689) 45%, var(--line, #22465d));
+  border-left: 3px solid color-mix(in srgb, var(--coral, #cc9689) 70%, var(--line, #22465d));
   color: var(--danger-text, #e0a296);
 }
 
