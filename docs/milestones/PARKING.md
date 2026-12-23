@@ -574,6 +574,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - `tick_scheduled_predictions` does not catch the `ValueError` one inconsistent stored run raises, so `krellbot tick` skips every prediction run.
 - `event_contracts.observe` appends a ledger row with no cash change on every newer observation of a held or closed market, and every read replays all rows.
 - After the clock steps back, minute request IDs repeat, so both prediction schedulers replay stored decisions without reading anything until the clock catches up.
+- Refreshing prediction paper runs, including after Check market now, unmounts every run card, so an open replay and its comparison are lost.
 - A Polymarket signal kept for a second book expires after 60 s, the same as the worker's check period, so many entries need a second try.
 - The prediction paper API answers 400 `prediction_paper_refused` for a busy run instead of a 409 conflict.
 - The observation worker never checks a stopped run whose position has settled, so a later amended result is not paid.
