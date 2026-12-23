@@ -144,12 +144,13 @@ def bar_sensitivity(replay: ReplayInputs, stop_model: str) -> dict:
                     changes += 1
                     if first is None:
                         first = {"index": i, "bar_ts": replay.candles[replay.start + i].ts_ms}
+            delta = Decimal(row["pnl"]) - baseline_pnl
             variants.append(
                 {
                     **row,
                     "decision_changes": changes,
                     "first_change": first,
-                    "pnl_delta": str(Decimal(row["pnl"]) - baseline_pnl),
+                    "pnl_delta": f"{delta:f}" if delta else "0",
                 }
             )
     return {

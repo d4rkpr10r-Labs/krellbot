@@ -1,0 +1,86 @@
+import { useEffect, useRef, useState } from "react";
+import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { useDisclosureOpen } from "./AssetExposurePanel";
+import "./CapitalPools.css";
+
+type Position = { owner: string; market: string; quantity: string | null; side: string; status: string };
+type Pool = {
+  pool_id: string; currency: string; venue: string; status: string;
+  available: string | null; open_cost: string | null; reserved: string | null;
+  positions: Position[];
+};
+type Exposure = { sources: { spot: string; events: string }; pools: Pool[] };
+
+function amount(value: string | null, unit: string) {
+  return typeof value === "string" && /^\d+(\.\d+)?$/.test(value) ? value + " " + unit : "Unknown";
+}
+
+function PoolRow({ pool }: { pool: Pool }) {
+  const spot = pool.pool_id.startsWith("spot:");
+  const label = spot ? pool.venue + " wallet" : pool.venue + " · " + pool.pool_id.split(":").slice(2).join(":");
+  return <article className="kbot-pools__row" aria-label={label + " · " + pool.currency}>
+    <h3>{label} · {pool.currency}</h3>
+    <dl>
+      <div><dt>Available</dt><dd>{amount(pool.available, pool.currency)}</dd></div>
+      {!spot && <div><dt>Reserved for orders</dt><dd>{amount(pool.reserved, pool.currency)}</dd></div>}
+      <div><dt>Open cost</dt><dd>{amount(pool.open_cost, pool.currency)}</dd></div>
+    </dl>
+    {pool.status === "mismatch" && <p>Wallet and ledger differ. Review this pool before relying on it.</p>}
+    {pool.status === "unchecked" && <p>Some holdings could not be verified.</p>}
+    {pool.status === "unresolved" && <p>Waiting for a confirmed outcome.</p>}
+    {pool.positions.length > 0 && <ul>
+      {pool.positions.map((p, index) => <li key={index}>
+        {p.market} · {p.owner} · {amount(p.quantity, p.side)}
+      </li>)}
+    </ul>}
+  </article>;
+}
+
+export function CapitalPools({ refreshKey }: { refreshKey: number }) {
+  const ref = useRef<HTMLDivElement>(null);
+  const open = useDisclosureOpen(ref);
+  const [report, setReport] = useState<Exposure | null>();
+  const [retry, setRetry] = useState(0);
+  useEffect(() => {
+    if (!open) return;
+    setReport(undefined);
+    const controller = new AbortController();
+    let active = true;
+    const deadline = window.setTimeout(() => controller.abort(), 10_000);
+    void fetch("/api/v1/paper/exposure", {
+      credentials: "same-origin", cache: "no-store", redirect: "error", signal: controller.signal,
+    }).then(async response => {
+      if (!response.ok) throw new Error("Request failed");
+      const body = await response.json();
+      if (body?.schema_version !== "1" || body.mode !== "paper" || !body.sources ||
+          !Array.isArray(body.pools) || !body.pools.every((p: Pool) =>
+            typeof p?.pool_id === "string" && typeof p.venue === "string" &&
+            typeof p.currency === "string" && Array.isArray(p.positions) &&
+            p.positions.every((row: Position) => typeof row?.owner === "string" &&
+              typeof row.market === "string" && typeof row.side === "string"))) {
+        throw new Error("Invalid exposure");
+      }
+      if (active) setReport(body);
+    }).catch(() => { if (active) setReport(null); })
+      .finally(() => window.clearTimeout(deadline));
+    return () => { active = false; controller.abort(); window.clearTimeout(deadline); };
+  }, [open, refreshKey, retry]);
+
+  return <DisclosureSection title="Paper exposure by capital pool"
+    badge="Advanced" badgeTone="advanced" data-testid="capital-pools"
+    summary="Check available cash and open cost in each spot wallet and prediction run.">
+    <div ref={ref} className="kbot-pools">
+      <p>Each spot wallet shares cash across its runs. Each prediction run has its own allocation.
+        Open cost excludes fees and reflects what was paid for remaining holdings. Currencies stay separate.</p>
+      <button type="button" disabled={report === undefined} onClick={() => setRetry(n => n + 1)}>Refresh pools</button>
+      {report === undefined ? <p role="status">Reading paper accounts…</p> : !report ?
+        <p role="alert">Paper exposure unavailable.</p> : <>
+          {report.sources.spot !== "available" && <p role="alert">Spot wallets unavailable.</p>}
+          {report.sources.events !== "available" && <p role="alert">Event accounts unavailable.</p>}
+          {!report.pools.length && report.sources.spot === "available" && report.sources.events === "available" &&
+            <p>No paper accounts found.</p>}
+          {report.pools.map(pool => <PoolRow key={pool.pool_id + "/" + pool.currency} pool={pool} />)}
+        </>}
+    </div>
+  </DisclosureSection>;
+}

@@ -431,7 +431,7 @@ def test_probe_lists_models_best_effort_and_only_a_ping_call_counts(home, fresh_
 def test_only_the_openai_preset_uses_max_completion_tokens(home, fresh_keyring):
     store = _store(home)
     for preset in PRESETS.values():
-        if preset.format != "openai_compatible":
+        if preset.format != "openai_compatible" or preset.keyless:
             continue
         base_url = "https://gateway.example/v1" if not preset.base_url else None
         conn = store.add(preset.id, model="m", credential=SECRET, base_url=base_url)
@@ -456,6 +456,7 @@ def test_providers_route_lists_every_preset_with_its_base_url(home):
         "zai": "https://api.z.ai/api/paas/v4",
         "moonshot": "https://api.moonshot.ai/v1",
         "openrouter": "https://openrouter.ai/api/v1",
+        "ollama": "http://127.0.0.1:11434/v1",
         "custom_openai": None,
         "custom_anthropic": None,
     }

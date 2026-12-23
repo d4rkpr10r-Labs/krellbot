@@ -81,6 +81,7 @@ REFUSAL_MESSAGES: dict[str, str] = {
     "ai_label_invalid": "Use a label of at most 80 characters with no control characters.",
     "ai_auth_invalid": "This sign-in method is not available for this provider.",
     "ai_credential_required": "This provider needs an API key.",
+    "ai_credential_not_needed": "This provider does not use an API key. Connect it without one.",
     "ai_credential_invalid": "That API key contains characters an API key cannot have.",
     "ai_credential_missing": "This connection's key is missing from the keychain. Remove the connection and add it again.",
     "ai_capability_invalid": "Unknown capability.",
@@ -179,6 +180,8 @@ def check_endpoint(conn: Connection) -> ProviderPreset:
         raise ConnectionRefused("ai_preset_unknown")
     if not preset.custom and conn.base_url != preset.base_url:
         raise ConnectionRefused("ai_endpoint_fixed")
+    if preset.keyless and conn.auth != "none":
+        raise ConnectionRefused("ai_auth_invalid")
     return preset
 
 
@@ -515,7 +518,10 @@ class ConnectionStore:
         """Store a new connection, unprobed and inactive.
 
         On a custom endpoint a missing key means ``auth="none"`` (a local
-        model needs none). Built-in providers always need a credential.
+        model needs none). A keyless built-in preset (Ollama) is always
+        ``auth="none"`` and refuses a key with ``ai_credential_not_needed``;
+        a blank key counts as none. Every other built-in provider needs a
+        credential.
         """
 
         with self._lock:
@@ -553,18 +559,21 @@ class ConnectionStore:
         clean_label = _clean_text(clean_label, _MAX_LABEL)
         if clean_label is None:
             raise ConnectionRefused("ai_label_invalid")
+        if spec.keyless and credential is not None and (not isinstance(credential, str) or credential.strip()):
+            # Any key at all, well-formed or not: it is refused before it is cleaned, stored or echoed.
+            raise ConnectionRefused("ai_credential_not_needed")
         secret = self._clean_credential(credential)
         if auth not in get_args(Auth):
             raise ConnectionRefused("ai_auth_invalid")
         if auth == "oauth" and spec.signin == "none":
             raise ConnectionRefused("ai_auth_invalid")
-        if auth == "api_key" and secret is None and spec.custom:
+        if auth == "api_key" and secret is None and (spec.custom or spec.keyless):
             auth = "none"
         if auth == "none" and secret is not None:
             raise ConnectionRefused("ai_auth_invalid")
         if auth != "none" and secret is None:
             raise ConnectionRefused("ai_credential_required")
-        if auth == "none" and not spec.custom:
+        if auth == "none" and not spec.custom and not spec.keyless:
             raise ConnectionRefused("ai_credential_required")
 
         taken = {c.id for c in conns}
@@ -587,7 +596,8 @@ class ConnectionStore:
         try:
             self._save([*conns, conn], active)
         except BaseException:
-            self._forget_secret(conn_id, strict=False)
+            if not spec.keyless:  # a keyless preset stored nothing and never reaches the keychain
+                self._forget_secret(conn_id, strict=False)
             raise
         return conn
 
@@ -662,9 +672,11 @@ class ConnectionStore:
     def remove(self, conn_id: str) -> None:
         """Delete the keychain entry first, so a failure leaves a keyed connection listed and removable.
 
-        A keyless connection still gets a best-effort delete (the record's
-        ``auth`` is not proof that no entry exists), but a keychain failure
-        never blocks its removal.
+        A custom endpoint's connection with no key still gets a best-effort
+        delete (the record's ``auth`` is not proof that no entry exists), but a
+        keychain failure never blocks its removal. A keyless preset's
+        connection (Ollama) never reaches the keychain: ``add`` refuses a key
+        for it and loading drops a record that claims one.
         """
 
         with self._lock:
@@ -672,7 +684,9 @@ class ConnectionStore:
             found = next((c for c in conns if c.id == conn_id), None) if is_connection_id(conn_id) else None
             if found is None:
                 raise ConnectionRefused("ai_connection_not_found")
-            self._forget_secret(conn_id, strict=found.auth != "none")
+            spec = PRESETS.get(found.preset)
+            if spec is None or not spec.keyless:
+                self._forget_secret(conn_id, strict=found.auth != "none")
             self._save([c for c in conns if c.id != conn_id], None if active == conn_id else active)
 
     def activate(self, conn_id: str) -> Connection:
@@ -684,7 +698,37 @@ class ConnectionStore:
             self._save(conns, conn_id)
             return found
 
-    def set_capability(self, conn_id: str, cap: Capability) -> Connection:
+    def set_model(self, conn_id: str, model: object) -> Connection:
+        """Point a connection at another model, cleaned as ``add`` cleans it, and mark it unprobed.
+
+        Only the metadata file changes: the keychain entry is never read,
+        written or deleted, so the key or sign-in record stays exactly as it
+        was. The connection stays active or inactive as it was. The old
+        model's capability says nothing about the new one, so it becomes
+        ``unprobed`` until a probe of the new model records one.
+        """
+
+        with self._lock:
+            conns, active = self._load()
+            found = next((c for c in conns if c.id == conn_id), None) if is_connection_id(conn_id) else None
+            if found is None:
+                raise ConnectionRefused("ai_connection_not_found")
+            clean_model = _clean_text(model, _MAX_MODEL)
+            if clean_model is None:
+                raise ConnectionRefused("ai_model_invalid")
+            updated = replace(found, model=clean_model, capability="unprobed")
+            self._save([updated if c.id == conn_id else c for c in conns], active)
+            return updated
+
+    def set_capability(self, conn_id: str, cap: Capability, *, probed_model: str | None = None) -> Connection:
+        """Record a probe's capability.
+
+        With ``probed_model``, the result is recorded only while the
+        connection still uses that model: when the model changed while the
+        probe ran, the result describes a model the connection no longer
+        uses, so nothing is written and the current record is returned.
+        """
+
         if cap not in get_args(Capability):
             raise ConnectionRefused("ai_capability_invalid")
         with self._lock:
@@ -692,6 +736,8 @@ class ConnectionStore:
             found = next((c for c in conns if c.id == conn_id), None) if is_connection_id(conn_id) else None
             if found is None:
                 raise ConnectionRefused("ai_connection_not_found")
+            if probed_model is not None and found.model != probed_model:
+                return found
             updated = replace(found, capability=cap)
             self._save([updated if c.id == conn_id else c for c in conns], active)
             return updated
@@ -855,6 +901,8 @@ def _connection_from_record(record: object) -> Connection | None:
         or _clean_text(conn.label, _MAX_LABEL) != conn.label
         or not isinstance(conn.created_at, str)
         or (not spec.custom and conn.base_url != spec.base_url)
+        # A keyless preset never has a key: a record claiming one is hand-edited or corrupt.
+        or (spec.keyless and conn.auth != "none")
     ):
         return None
     try:
