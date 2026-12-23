@@ -641,6 +641,28 @@ def _replay(
 # ---- datasets ----------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class ReplayInputs:
+    """A validated paper replay window. Earlier candles supply indicator history only.
+
+    A candle from ``end`` on comes after the window: it lets the window's
+    last decision fill and a resting stop trigger or rise, but no trade
+    starts from its own signal.
+    ``None`` means the window runs to the last candle.
+    """
+
+    venue: str
+    pair: str
+    pack: dict
+    pack_sha256: str
+    data_manifest_sha256: str
+    candles: list[Candle]
+    start: int
+    starting_cash: Decimal
+    fee_bps: int
+    end: int | None = None
+
+
 @dataclass
 class _Dataset:
     path: Path
@@ -1139,7 +1161,7 @@ def _publish_rows(body: dict, rows: list[dict], page: ComparisonPage | None) -> 
             start = min(total, page.start)
         body["comparison"] = {
             "version": "1",
-            "attribution": attribute(rows, TF_MS[body["timeframe"]]),
+            "attribution": attribute(rows, TF_MS[body["timeframe"]], body["window"]["from_bar_ms"]),
             "first_divergence": first,
             "first_unknown": unknown,
             "page": {
@@ -1160,6 +1182,7 @@ def project_replay_compare(
     pair: str,
     page: ComparisonPage | None = None,
     read_runs: RunReader | None = None,
+    variant: Callable[[ReplayInputs], dict] | None = None,
 ) -> dict | None:
     """Classify every bar the paper run armed on ``(venue, pair)`` evaluated since arm; ``None`` for no paper arm.
 
@@ -1241,6 +1264,13 @@ def project_replay_compare(
         body["notes"].append(NOTE_DEFAULT_CASH)
     fee_bps = _PAPER_TAKER_BPS[armed.venue]
     try:
+        # A variant must pass every original pack, data and holdout check.
+        if variant is not None:
+            end = next((index for index, c in enumerate(candles) if c.ts_ms > window[1]), len(candles))
+            inputs = ReplayInputs(
+                venue, pair, strip_editor(pack), identity, chosen.digest, candles, start, starting_cash, fee_bps, end
+            )
+            return variant(inputs)
         replayed = _replay(strip_editor(pack), candles, start, starting_cash=starting_cash, fee_bps=fee_bps)
     except (ArithmeticError, OverflowError):
         return _unavailable(body, CODE_REPLAY_REFUSED, refusal_code="numeric_out_of_range")

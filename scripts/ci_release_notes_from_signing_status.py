@@ -54,7 +54,6 @@ def verified_markers(root: Path, sha: str) -> list[dict]:
 def build_notes(*, root: Path, sha: str, verify_archives: bool = False) -> str:
     macos_signed = False
     windows_signed = False
-    linux_policy = "checksum_pinned_policy"
     markers = (
         verified_markers(root, sha)
         if verify_archives
@@ -63,20 +62,16 @@ def build_notes(*, root: Path, sha: str, verify_archives: bool = False) -> str:
     for data in markers:
         platform = data.get("platform")
         signed = data.get("signed") is True and data.get("sha") == sha
-        detail = str(data.get("detail") or "")
         if platform == "macos" and signed:
             macos_signed = True
         elif platform == "windows" and signed:
             windows_signed = True
-        elif platform == "linux":
-            linux_policy = detail or linux_policy
 
     base = f"Checksum-pinned build from {sha}."
     if macos_signed and windows_signed:
         return (
             f"{base} macOS: Developer ID-signed, notarized, stapled Krellbot.app. "
-            f"Windows: Authenticode-signed. Linux: checksum-pinned ({linux_policy}); "
-            "no platform code signature. Still a prerelease — not GA."
+            "Windows: Authenticode-signed. Still a prerelease — not GA."
         )
     return (
         f"{base} Unsigned checksum-pinned build. Not notarized. "

@@ -13,11 +13,24 @@ _DIR = "paper-ticks-v1"
 
 
 def _encode(value: dict) -> bytes:
-    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False).encode("utf-8")
+    return json.dumps(value, ensure_ascii=False, separators=(",", ":"), allow_nan=False, sort_keys=True).encode("utf-8")
 
 
 def _digest(value: dict) -> str:
     return hashlib.sha256(_encode(value)).hexdigest()
+
+
+def _tick_key(tick: dict) -> str:
+    """Digest of a journaled tick, stable across the fill-model sidecar.
+
+    The journal stores a paper tick without ``detail.fill_model`` and the lenient reader appends it again
+    only when its sidecar verifies, at a different position. That field is bound by its own digest, so it
+    is left out here and key order never matters.
+    """
+    detail = tick.get("detail")
+    if isinstance(detail, dict):
+        tick = {**tick, "detail": {key: value for key, value in detail.items() if key != "fill_model"}}
+    return _digest(tick)
 
 
 def save(home: Path, tick: dict, pack_sha256: str, *, blocked: bool, reference: str | None) -> None:
@@ -25,7 +38,7 @@ def save(home: Path, tick: dict, pack_sha256: str, *, blocked: bool, reference: 
     if tick["detail"].get("mode") != "paper":
         return
     try:
-        key = _digest(sanitize.redact(tick))
+        key = _tick_key(sanitize.redact(tick))
         body = {"tick": key, "pack": pack_sha256, "reconcile_blocked": blocked, "modeled_px": reference}
         path = home / "evidence" / _DIR / (key + ".json")
         path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
@@ -39,7 +52,7 @@ def read(home: Path, tick: dict, pack_sha256: str) -> dict:
     if tick["detail"].get("mode") != "paper":
         return {}
     try:
-        key = _digest(tick)
+        key = _tick_key(tick)
         path = home / "evidence" / _DIR / (key + ".json")
         with path.open("rb") as stream:
             data = stream.read(4097)

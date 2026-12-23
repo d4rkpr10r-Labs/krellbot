@@ -104,3 +104,20 @@ def test_sidecar_write_failure_cannot_change_a_tick(home: Path) -> None:
     result = _read(home)
     assert result["counts"]["match"] == 23
     assert result["bars"][4]["paper"]["modeled_px"] is None
+
+
+def test_references_are_found_whether_or_not_the_fill_model_sidecar_is_readable(home: Path) -> None:
+    """The reader re-adds ``fill_model`` last and only when its sidecar verifies. The evidence key ignores both."""
+    _eth_engine_run(home)
+    _store_dataset(home, J10_ROWS)
+    with_model = _record(home, 4)
+    assert "fill_model" in with_model
+    for path in (home / "paper-fill-models").rglob("*"):
+        if path.is_file():
+            path.unlink()
+    without_model = _record(home, 4)
+    assert "fill_model" not in without_model
+    assert {key: without_model[key] for key in ("reconcile_blocked", "modeled_px")} == {
+        key: with_model[key] for key in ("reconcile_blocked", "modeled_px")
+    }
+    assert without_model["modeled_px"] is not None
