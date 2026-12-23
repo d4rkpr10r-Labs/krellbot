@@ -118,9 +118,13 @@ The workstation reads the current archive cutoffs before each request. For trade
 
 A completed response means the available pages were exhausted. A period with no returned prints or bars does not establish provider coverage or inactivity. The export contains neither historical book depth nor queue position. Simulated prediction fills require recorded book observations.
 
-### Save contracts across pages
+### Review two contracts for research
 
-Choose **Watch** beside a Kalshi or Polymarket search result. **Open watchlist** brings back both providers after a restart. The two counts describe the saved contracts in this workstation home. A title and save time are bookmarks only. Select the contract to check its current rules, quote time and available depth. A missing book remains unknown. **Remove** forgets the bookmark without stopping or changing a paper run.
+Read the full resolution rules on both venues. Record the exact wording and settlement source, the source time zone, the UTC millisecond cutoff, the side representing the proposition, the void policy and how settlement pays out. Include ID values from the two contracts. An unknown term blocks equivalence. Identical titles cannot establish it.
+
+For the authenticated, CSRF-protected local POST to `/api/v1/research/rule-review`, provide a `contracts` object containing `kalshi` and `polymarket`. Each contains `market_id`, `rules`, `source`, `timezone`, `cutoff_ms`, `orientation` (yes or no), `void` and `settlement`. Send null for unavailable terms. A preview returns the text and hashes, blocked fields, decision and pair digest without saving.
+
+After reviewing both sides, submit the same object with top-level `sha256` and `decision` of `approve` or `reject`. Even exact terms need approval. A rejection revokes a prior approval. The decision applies to the submitted snapshot only and never enables orders or verifies future rule changes.
 
 ### Entry freeze
 
@@ -130,6 +134,9 @@ resume attempt. Checks can still read resolutions and settle existing positions.
 A signal saved before a freeze is invalid even after release and restart. A check
 that loses the race after reserving cash cancels the order and releases the
 reservation without filling it. Fills committed earlier stand.
+### Save contracts across pages
+
+Choose **Watch** beside a Kalshi or Polymarket search result. **Open watchlist** brings back both providers after a restart. The two counts describe the saved contracts in this workstation home. A title and save time are bookmarks only. Select the contract to check its current rules, quote time and available depth. A missing book remains unknown. **Remove** forgets the bookmark without stopping or changing a paper run.
 
 ### Capture watched observations
 
