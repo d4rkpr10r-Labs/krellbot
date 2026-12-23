@@ -247,9 +247,10 @@ zero or one trade. Both withhold drawdown and bootstrap estimates. The
 workspace can still show entry timing when the trace supports it.
 If a response contradicts itself, the workspace withholds the report.
 It checks that losses are nonnegative, interval endpoints are in order,
-and event counts fit the eligible observations. The p-value must agree
-with the reported shift count. These checks use the recorded digits
-before display rounding.
+and event counts fit the eligible observations. The p-value must equal
+the extreme count divided by the shift count, exactly or rounded to at
+least five decimal places. These checks use the recorded digits before
+display rounding.
 
 Study inputs bind the complete trade list and decision trace to a digest.
 This identifies local inputs without authenticating their origin. A changed
