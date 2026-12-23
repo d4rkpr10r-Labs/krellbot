@@ -3457,6 +3457,25 @@ def create_app(
         headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
         return StreamingResponse(_emit(), media_type="text/event-stream", headers=headers)
 
+    @app.get("/api/v1/operations/entry-freeze/committed")
+    def entry_freeze_committed(request: Request) -> Response:
+        import sqlite3
+
+        from krellbot.application.freeze_report import committed
+        from krellbot.storage.database import StoreError
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        try:
+            summary = committed(s.home)
+        except live_gate.EntryFrozen:
+            return JSONResponse({"code": "freeze_changed"}, status_code=409)
+        except (OSError, ValueError, ArithmeticError, TypeError, KeyError, AttributeError, sqlite3.Error, StoreError):
+            return JSONResponse({"code": "freeze_report_unavailable"}, status_code=503)
+        return JSONResponse(summary, headers={"Cache-Control": "no-store"})
+
     @app.get("/api/v1/operations/entry-freeze")
     def entry_freeze(request: Request) -> Response:
         """Report the local freeze without disclosing the operator's private reason."""
