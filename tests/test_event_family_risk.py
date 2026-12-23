@@ -5,13 +5,18 @@ from decimal import Decimal as D
 
 import pytest
 
+from krellbot.application.observation_scheduler import ObservationScheduler
 from krellbot.domain import event_prices as ep
+from krellbot.execution import family_risk
+from krellbot.storage.database import OperationalStore, StoreBusy
 from krellbot.storage.outbox import Outbox
 from tests import test_prediction_market_workflow as runs
+from tests import test_prediction_run_recovery as recovery
 from tests.test_event_paper_ledger import NOW, OTHER, OWNER, execute, ledger, market
 from tests.test_markets_read_api import HOST, call
 
 workstation = runs.workstation
+fixture = recovery.fixture  # Its public data puts every market in one event.
 PATH = "/api/v1/paper/family-risk"
 
 
@@ -92,6 +97,44 @@ def test_pending_reserve_counts_and_tighter_cap_before_commit_releases_cash(work
     assert wallet.snapshot(OTHER)["orders"] == []
 
 
+def test_a_concurrent_entry_cannot_slip_between_the_family_check_and_its_reservation(
+    workstation, tmp_path, monkeypatch
+):
+    app, headers, _ = workstation
+    wallet = account(tmp_path)
+    save(app, headers, limit())
+    real = family_risk.check
+    raced = []
+
+    def check(conn, states, key):
+        real(conn, states, key)
+        if not raced:
+            # Another run or the observation worker enters the same family right after this check.
+            raced.append(key)
+            with pytest.raises(StoreBusy):
+                execute(ledger(tmp_path, account="workstation"), "second", OTHER, market=market("BINARY-B"))
+
+    monkeypatch.setattr(family_risk, "check", check)
+    assert execute(wallet)["status"] == "partial"
+    with pytest.raises(ValueError, match="family_max_loss"):
+        execute(wallet, "second", OTHER, market=market("BINARY-B"))
+    assert raced == ["kalshi:EVENT"] and wallet.snapshot(OTHER)["orders"] == []
+
+
+def test_observation_worker_admits_one_of_two_runs_entering_a_one_market_family(tmp_path, fixture, monkeypatch):
+    monkeypatch.delenv("KRELLBOT_PREDICTIONS_OFFLINE", raising=False)
+    svc, clock, _, config = fixture
+    with OperationalStore(tmp_path / "ops.sqlite").transaction() as conn:
+        family_risk.change(conn, {"revision": 0, "limits": [limit(usd="100", count=1)]})
+    for run_id in ("first", "second"):
+        svc.command("arm", {**config, "run_id": run_id, "market_id": "BINARY-" + run_id.upper()})
+    worker = ObservationScheduler(tmp_path, providers=svc.providers, clock_ms=clock)
+    assert worker.step(check_budgets={"kalshi": 2}, capture_budgets={})["runs"] == ["first", "second"]
+    first, second = (run["last_decision"] for run in svc.status()["runs"])
+    assert first["status"] == "filled"
+    assert (second["status"], second["reason"]) == ("refused", "family_max_markets")
+
+
 @pytest.mark.parametrize("provider", ["kalshi", "polymarket"])
 def test_workstation_distinct_settlement_units_shared_market_count(workstation, provider):
     app, headers, venues = workstation
@@ -117,8 +160,19 @@ def test_workstation_distinct_settlement_units_shared_market_count(workstation, 
 
 def test_policy_is_authenticated_bounded_and_revision_checked(workstation):
     app, headers, _ = workstation
+    host, origin, cookie, csrf = headers
+    foreign_origin = ("Origin", "http://attacker.example")
     assert call(app, PATH, [HOST])[0] == 403
-    save(app, headers[:-1], limit(), expected=403)
+    assert call(app, PATH, [host, foreign_origin, cookie])[0] == 403
+    assert call(app, PATH, [("Host", "attacker.example"), cookie])[0] == 403
+    for denied in (
+        [host, origin, cookie],
+        [host, origin, csrf],
+        [host, foreign_origin, cookie, csrf],
+        [("Host", "attacker.example"), origin, cookie, csrf],
+    ):
+        save(app, denied, limit(), expected=403)
+    assert call(app, PATH, headers)[2]["revision"] == 0
     for invalid in (
         limit(usd="NaN"),
         limit(usd=1),
@@ -136,6 +190,17 @@ def test_policy_is_authenticated_bounded_and_revision_checked(workstation):
     assert save(app, headers, revision=result["revision"])["limits"] == []
 
 
+def test_damaged_ledger_reports_unknown_risk_instead_of_rejecting_a_valid_policy(workstation, tmp_path):
+    app, headers, _ = workstation
+    wallet = account(tmp_path)
+    with wallet.store.transaction() as conn:
+        conn.execute("UPDATE ledger SET payload='{broken' WHERE kind='prediction_paper_v1'")
+    assert save(app, headers, limit(), expected=503) == {"code": "family_risk_unknown"}
+    assert call(app, PATH, headers)[0] == 503
+    with wallet.store.transaction() as conn:
+        assert conn.execute("SELECT count(*) FROM ledger WHERE kind='event_family_policy_v1'").fetchone()[0] == 0
+
+
 def test_earlier_unknown_positions_block_related_entries_until_observed(workstation, tmp_path):
     app, headers, _ = workstation
     wallet = account(tmp_path)
@@ -149,6 +214,26 @@ def test_earlier_unknown_positions_block_related_entries_until_observed(workstat
     wallet.observe(market(), owner=OWNER)
     assert call(app, PATH, headers)[2]["unknown_units"] == []
     assert execute(wallet, "second", OTHER, market=market("BINARY-B"))["status"] == "partial"
+
+
+def test_unresolved_settlement_leaves_only_limits_on_its_own_family_unknown(workstation, tmp_path):
+    app, headers, _ = workstation
+    wallet = account(tmp_path)
+    execute(wallet)
+    void = market(lifecycle="finalized", provider_status="finalized", result="void", observed_at_ms=NOW + 1)
+    assert wallet.observe(void, owner=OWNER)["status"] == "unresolved"
+    report = save(app, headers, limit("kalshi:OTHER", usd="5"), limit("kalshi:EVENT", usd="5"))
+    assert report["unknown_units"] == []
+    assert report["families"] == [{"event": "kalshi:EVENT", "unit": "USD", "loss": None, "markets": None}]
+    assert [row["breach"] for row in report["usage"]] == [None, "family_risk_unknown"]
+    with pytest.raises(ValueError, match="family_risk_unknown"):
+        execute(wallet, "second", OTHER, market=market("BINARY-B"))
+    assert execute(wallet, "third", OTHER, market=market("BINARY-C", event_ticker="OTHER"))["status"] == "partial"
+    corrected = market(
+        lifecycle="finalized", provider_status="finalized", result="no", settlement_value=D(0), observed_at_ms=NOW + 2
+    )
+    assert wallet.observe(corrected, owner=OWNER)["status"] == "settled"
+    assert call(app, PATH, headers)[2]["usage"][1] == {"loss": {"USD": "0.8375"}, "markets": 0, "breach": None}
 
 
 def test_invalid_group_identity_cannot_shift_spending_to_another_provider(workstation, tmp_path):
