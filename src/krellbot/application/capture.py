@@ -9,7 +9,15 @@ from pathlib import Path
 from krellbot.application.markets import PROVIDERS, prediction_offline
 from krellbot.application.observation_store import ObservationStore
 from krellbot.application.watchlist import saved_markets
-from krellbot.domain.event_contract import PRODUCTION, EventContractId
+from krellbot.domain.event_contract import (
+    AMENDED,
+    CLOSED,
+    DETERMINED,
+    DISPUTED,
+    FINALIZED,
+    PRODUCTION,
+    EventContractId,
+)
 from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.public_http import PredictionReadError
 from krellbot.predictions.replay import _digest, _frame, capture
@@ -18,6 +26,8 @@ from krellbot.run.lock import TickLock
 INTERVAL_MS = 15_000
 # A contract this far past due goes ahead of contracts that close sooner, so none waits indefinitely.
 OVERDUE_MS = 4 * INTERVAL_MS
+# Trading has ended, so capture reads no book. These stay out of the age denominator.
+_ENDED = frozenset({CLOSED, DETERMINED, DISPUTED, AMENDED, FINALIZED})
 
 
 def _terms(sample, key):
@@ -26,8 +36,6 @@ def _terms(sample, key):
         raise ValueError("Capture identity mismatch.")
     (raw,) = sample["observations"]
     frame = _frame(raw, EventContractId(provider, PRODUCTION, market_id))
-    if frame.book is not None and frame.at_ms - frame.book["observed_at_ms"] > MAX_AGE_MS:
-        raise ValueError("Stale depth.")
     # Observations, resolutions and status updates do not change contract terms.
     rules = {
         k: v
@@ -136,9 +144,9 @@ def capture_coverage(home):
 
 
 def observation_age(home, store, now_ms):
-    """Snapshot p95 for all watched contracts. No partial-denominator success."""
+    """Snapshot p95 for all watched contracts still trading. No partial-denominator success."""
     keys = [(row["provider"], row["market_id"]) for row in saved_markets(home)["items"]]
-    ages = []
+    ages, closed = [], 0
     for key, captured, sample in store.latest_samples(keys):
         if sample is None:
             continue
@@ -146,19 +154,23 @@ def observation_age(home, store, now_ms):
             timestamp, _, _ = _terms(sample, key)
         except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError, RecursionError):
             continue
-        if timestamp != captured:
-            continue
         raw = sample["observations"][0]
-        book = raw["book"]
-        if book is None or raw["captured_at_ms"] > now_ms:
+        if timestamp != captured or raw["captured_at_ms"] > now_ms:
             continue
-        oldest = min(raw["market"]["observed_at_ms"], book["observed_at_ms"])
-        if oldest <= now_ms:
-            ages.append(now_ms - oldest)
+        if raw["market"]["lifecycle"] in _ENDED:
+            closed += 1
+            continue
+        book = raw["book"]
+        # A book older than the engine's freshness limit cannot show a fresh observation.
+        if book is None or raw["captured_at_ms"] - book["observed_at_ms"] > MAX_AGE_MS:
+            continue
+        # The recording check keeps both times at or before the capture, which is not after now.
+        ages.append(now_ms - min(raw["market"]["observed_at_ms"], book["observed_at_ms"]))
     ages.sort()
-    unknown = len(keys) - len(ages)
+    unknown = len(keys) - closed - len(ages)
     return {
         "watched": len(keys),
+        "closed": closed,
         "ages_ms": ages,
         "unknown": unknown,
         "p95_ms": ages[math.ceil(0.95 * len(ages)) - 1] if ages and not unknown else None,
