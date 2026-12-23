@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
+import stat
 from pathlib import Path
 
 from krellbot import paths, sanitize
@@ -33,6 +35,19 @@ def _tick_key(tick: dict) -> str:
     return _digest(tick)
 
 
+def _read_small_regular_file(path: Path) -> bytes | None:
+    """At most 4096 bytes of a regular file. A named pipe, device or directory is never opened for waiting."""
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode) or info.st_size > 4096:
+            return None
+        data = os.read(fd, 4097)
+    finally:
+        os.close(fd)
+    return data if len(data) <= 4096 else None
+
+
 def save(home: Path, tick: dict, pack_sha256: str, *, blocked: bool, reference: str | None) -> None:
     """Persist only after the original journal append. No evidence failure can hold a run."""
     if tick["detail"].get("mode") != "paper":
@@ -54,9 +69,8 @@ def read(home: Path, tick: dict, pack_sha256: str) -> dict:
     try:
         key = _tick_key(tick)
         path = home / "evidence" / _DIR / (key + ".json")
-        with path.open("rb") as stream:
-            data = stream.read(4097)
-        if len(data) > 4096:
+        data = _read_small_regular_file(path)
+        if data is None:
             return {}
         item = json.loads(data)
         body = item["body"]
