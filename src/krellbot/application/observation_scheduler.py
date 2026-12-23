@@ -13,7 +13,7 @@ from pathlib import Path
 
 from krellbot import paths
 from krellbot.application import global_loss, live_gate
-from krellbot.application.capture import CaptureService
+from krellbot.application.capture import CaptureService, observation_age
 from krellbot.application.markets import PROVIDERS, _provider, prediction_offline
 from krellbot.application.prediction_runs import PredictionRuns, _RunBusy
 from krellbot.predictions.public_http import PredictionReadError, PublicPredictionTransport
@@ -29,11 +29,19 @@ BUSY_S = 0.05  # The pause before trying a busy request lock again.
 MINUTE_MS = 60_000
 HOUR_MS = 3_600_000  # The platform scheduler's pace, for a run that can never buy again and holds nothing.
 OBSERVE_MS = 240_000  # The usual pace for a run that cannot buy.
+MAX_PAUSE_S = 64  # The longest pause after provider failures, even for a longer Retry-After.
 _ENDED = ("not_open", "past_close_time")
 
 
 class WorkerBusy(RuntimeError):
     """Another observation worker holds this home's worker lock."""
+
+
+def _provider_failure(exc):
+    """A rate limit, a provider error or a transport failure. Not a missing market or a malformed reply."""
+    if isinstance(exc, PredictionReadError):
+        return exc.status == 429 or (exc.status >= 500 and exc.code != "prediction_bad_response")
+    return isinstance(exc, OSError)
 
 
 class RequestWindow:
@@ -45,6 +53,7 @@ class RequestWindow:
         if type(limit) is not int or not MIN_READS <= limit <= MAX_READS:
             raise ValueError(f"Use {MIN_READS} to {MAX_READS} public requests per second for each provider.")
         self.path = Path(home) / "run" / f"observation-requests-{provider}.json"
+        self.backoff = self.path.with_name(f"observation-backoff-{provider}.json")
         self.home, self.provider, self.limit = home, provider, limit
         self.transport, self.clock, self.sleep = transport, clock_ms, sleep
 
@@ -70,33 +79,87 @@ class RequestWindow:
         paths.atomic_write(self.path, json.dumps(stamps).encode())
         return stamps
 
+    def _pause(self, now):
+        """Provider failures in a row and the end of their pause."""
+        try:
+            with open(self.backoff, "rb") as f:
+                count, until = json.loads(f.read(256))
+            if type(count) is not int or type(until) is not int or count < 0 or until < 0:
+                raise ValueError("Unreadable provider retry state.")
+        except FileNotFoundError:
+            return 0, 0
+        except (OSError, ValueError, TypeError, RecursionError):
+            count, until = 1, now + 1000  # An unreadable record pauses one second once it is replaced.
+        else:
+            if until <= now + MAX_PAUSE_S * 1000:
+                return count, until
+            until = now + MAX_PAUSE_S * 1000  # A deadline from before the clock stepped back.
+        # A replacement that cannot be saved would pause again at every read, so it pauses nothing.
+        return (count, until) if self._save_pause(count, until) else (0, 0)
+
+    def _save_pause(self, count, until):
+        """Whether the record was saved. A scanner can hold the file: a pause that cannot be written is skipped."""
+        try:
+            paths.atomic_write(self.backoff, json.dumps([count, until]).encode())
+        except OSError:
+            return False
+        return True
+
+    def paused(self):
+        """Whether recent provider failures hold new requests now."""
+        with TickLock(self.home, "observation-requests-" + self.provider) as locked:
+            now = self.clock()
+            return bool(locked) and self._pause(now)[1] > now
+
     def _reserve(self):
-        """Wait for a free slot without holding the lock. Refuse after WAIT_S of waiting in all."""
+        """Wait for a free slot and the end of a short pause, without holding the lock. Refuse after WAIT_S."""
         waited = 0.0
         while True:
-            delay = BUSY_S
+            delay, now, until = BUSY_S, 0, 0
             with TickLock(self.home, "observation-requests-" + self.provider) as locked:
                 if locked:
                     now = self.clock()
                     stamps = self._window(now)
-                    if len(stamps) < self.limit:
+                    until = self._pause(now)[1]
+                    if len(stamps) < self.limit and until <= now:
                         paths.atomic_write(self.path, json.dumps([*stamps, now]).encode())
                         return
-                    delay = (stamps[-self.limit] + 1000 - now) / 1000
+                    free = stamps[-self.limit] + 1000 if len(stamps) >= self.limit else now
+                    delay = (max(free, until) - now) / 1000
             if waited + delay > WAIT_S:
+                if until > now:
+                    raise PredictionReadError(429, "provider_backoff", "The provider is paused after failures.")
                 raise PredictionReadError(
                     429, "local_read_budget", "No local provider request slot became free.", retry_after=1
                 )
             self.sleep(delay)
             waited += delay
 
+    def _read(self, method, url):
+        self._reserve()  # A local refusal is not a provider failure.
+        try:
+            data = method(url)
+        except (PredictionReadError, OSError) as exc:
+            if _provider_failure(exc):
+                # One worker per home sends these requests one at a time, so this update needs no lock.
+                now = self.clock()
+                count, _ = self._pause(now)
+                retry = exc.retry_after if isinstance(exc, PredictionReadError) else None
+                # Double from one second to 2**6 = MAX_PAUSE_S per failure in a row, or wait out a longer Retry-After.
+                delay = max(2 ** min(count, 6), min(retry or 0, MAX_PAUSE_S))
+                self._save_pause(count + 1, now + int(delay * 1000))
+            raise
+        try:
+            self.backoff.unlink(missing_ok=True)
+        except OSError:
+            pass  # Keep the reply. A record a scanner holds is removed after a later success.
+        return data
+
     def get_json(self, url):
-        self._reserve()
-        return self.transport.get_json(url)
+        return self._read(self.transport.get_json, url)
 
     def get_json_with_metadata(self, url):
-        self._reserve()
-        return self.transport.get_json_with_metadata(url)
+        return self._read(self.transport.get_json_with_metadata, url)
 
 
 class ObservationScheduler:
@@ -189,7 +252,8 @@ class ObservationScheduler:
         used = dict.fromkeys(PROVIDERS, 0)
         for run in sorted(due, key=lambda r: (r["last_check_ms"], r["expires_at_ms"], r["run_id"])):
             provider = run["provider"]
-            if used[provider] >= budgets.get(provider, 0):
+            # A paused provider's check would only record a refusal. It stays due for a later pass.
+            if used[provider] >= budgets.get(provider, 0) or self.windows[provider].paused():
                 continue
             try:
                 self.runs.command("tick", {"run_id": run["run_id"], "request_id": minute})
@@ -222,8 +286,11 @@ class ObservationScheduler:
             except Exception as exc:  # noqa: BLE001 - runs that cannot be listed never stop captures
                 report["runs_error"] = type(exc).__name__
             try:
+                # A paused provider's captures would only record gaps. The other provider still captures.
+                paused = report["paused"] = [p for p in PROVIDERS if self.windows[p].paused()]
                 service = CaptureService(self.home, reader=self._capture, clock_ms=self.clock)
-                report["capture"] = service.run_once(captures)
+                report["capture"] = service.run_once({p: 0 if p in paused else n for p, n in captures.items()})
+                report["age"] = observation_age(self.home, service.store, self.clock())
             except Exception as exc:  # noqa: BLE001 - the checks above stay reported
                 report["capture_error"] = type(exc).__name__
             return report
