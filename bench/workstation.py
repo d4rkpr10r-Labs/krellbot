@@ -8,6 +8,9 @@ from krellbot.backtest.engine import Backtester
 from krellbot.cli import entry
 
 if __name__ == "__main__":
+    from bench.stages import install
+
+    install(Path(os.environ["KRELLBOT_HOME"]))
     run = Backtester.run
 
     def observe(engine):

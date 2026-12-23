@@ -32,7 +32,10 @@ This example specifies 12.50 quote units every six bars up to 100 total.
 The entry rule gates the installment. The plan allocates 60% to an immediate
 market order and 40% to a limit order expiring after four bars. Its targets
 sell 30% at a 5% gain and 70% at a 10% gain. The trailing stop distance is
-1.2% from the high since entry. The existing risk limits still apply.
+1.2% from the high since entry. The existing risk limits still apply. The
+total is per arm. A new arm, such as after an applied revision or a stop and
+a start, begins its budget only from a flat position: it buys nothing while
+the run holds a position bought before it.
 
 - `entries` is required. Each list contains 1–50 rows whose integer
   `weight_bps` total exactly 10,000. Rows keep their order.
@@ -46,9 +49,11 @@ sell 30% at a 5% gain and 70% at a 10% gain. The trailing stop distance is
   Prices and amounts are positive fixed-point strings with at most 12 digits
   on each side of the decimal point. One installment must fit within the cap.
 
-**Validate** checks both the signal and order instructions. The current
-single-order simulator refuses execution plans. Saving or importing a bundle
-creates drafts only. A changed instruction changes the pack digest and
+**Validate** checks the signals and order instructions. The paper engine
+accepts [recurring market buys](trading-modes.md#recurring-paper-buys-in-11).
+A plan with any unsupported instruction, including the combined illustration
+above, stays inspection-only. The v1 backtester refuses execution plans.
+Saving or importing a bundle creates drafts only. A changed instruction changes the pack digest and
 invalidates the previous evidence binding. The original v1 document and its
 digest stay unchanged. See the [execution schema](../src/krellbot/pack/schema-execution-v1.1.json).
 
