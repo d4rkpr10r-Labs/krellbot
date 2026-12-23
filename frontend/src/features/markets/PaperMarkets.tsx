@@ -144,7 +144,8 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh,
             <option value="manual">Enter a forecast</option><option value="pack">Import a strategy pack</option>
           </select>
         </label>
-        {setup === "pack" && <ImportPredictionPack provider={provider} market={market} canArm={canArm && !frozen} arm={async pack => {
+        {setup === "pack" && <ImportPredictionPack provider={provider} market={market} canArm={canArm}
+          blockedBy={frozen ? id + "-frozen" : undefined} arm={async pack => {
           setBusy(true);
           try { await startRun(pack.id, { pack }); }
           finally { setBusy(false); }
@@ -176,8 +177,10 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh,
               per_run_capital: preview.capital, max_loss: preview.capital,
             }} />}
           {message && <p role="alert">{message}</p>}
-          <button className="market-arm--primary" type="submit" disabled={busy || frozen || !canArm}>{busy ? "Starting…" : "Start paper run"}</button>
+          <button className="market-arm--primary" type="submit" disabled={busy || frozen || !canArm}
+            aria-describedby={frozen ? id + "-frozen" : undefined}>{busy ? "Starting…" : "Start paper run"}</button>
         </form>
+        {frozen && <p id={id + "-frozen"} className="market-caution">New entries are frozen. Release the freeze in Operations to start a paper run.</p>}
         {!canArm && <div className="market-controls">
           <p className="market-caution" role="status">Refresh the market to confirm it is open and eligible. Your inputs are kept here.</p>
           {refresh && <button type="button" onClick={refresh} disabled={busy}>Refresh contract details</button>}

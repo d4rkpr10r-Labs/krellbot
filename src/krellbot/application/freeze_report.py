@@ -8,9 +8,11 @@ from pathlib import Path
 
 from krellbot import secrets
 from krellbot.config import load_config
+from krellbot.domain.event_prices import intent_is_buy
 
-from . import live_gate
-from .prediction_runs import PredictionRuns
+from . import live_gate, paper
+from .exposure import event_allocations
+from .strategy import _read_regular_file
 
 
 def committed(home: Path) -> dict:
@@ -34,12 +36,20 @@ def committed(home: Path) -> dict:
             arms += 1
     # Only a known venue names a paper wallet. Other run/paper-*.json files, such
     # as the paper loss settings, are not venue state. A wallet that exists but
-    # cannot be read fails the report: it never counts as no activity.
+    # cannot be read fails the report: it never counts as no activity. It is
+    # read as the tick reads it: a regular file within the tick's size limit,
+    # never waiting on a pipe or a device.
     for venue in sorted(secrets.VENUES):
-        try:
-            state = json.loads((home / "run" / f"paper-{venue}.json").read_bytes())
-        except FileNotFoundError:
+        path = home / "run" / f"paper-{venue}.json"
+        if not path.exists():
             continue
+        raw = _read_regular_file(path, paper._MAX_PAPER_WALLET_BYTES)
+        if raw is None:
+            raise ValueError("unreadable_paper_wallet")
+        try:
+            state = json.loads(raw.decode("utf-8"))
+        except RecursionError as exc:
+            raise ValueError("unreadable_paper_wallet") from exc
         fills = state["recent_fills"]
         if not isinstance(fills, list):
             raise TypeError("unreadable_paper_fills")
@@ -48,11 +58,13 @@ def committed(home: Path) -> dict:
                 counts[venue, fill["pair"]] += 1
             elif fill["side"] != "sell":
                 raise ValueError("unreadable_paper_fills")
-    for run in PredictionRuns(home, {}).status()["runs"]:
-        if run["state"] != "stopped":
-            arms += 1
-        buys = sum(len(order["fills"]) for order in run["account"]["orders"] if order["intent"].startswith("buy_"))
-        if buys or run["state"] != "stopped":
+    # Prediction history is read the way exposure reads it, so a lost store, a
+    # lost run table or ledger buys without their run fail the report.
+    for run, allocation in event_allocations(home):
+        active = run["state"] != "stopped"
+        arms += active
+        buys = sum(len(order["fills"]) for order in allocation["orders"] if intent_is_buy(order["intent"]))
+        if buys or active:
             counts[run["provider"], run["market_id"]] += buys
     if live_gate.freeze_state(home) != freeze:
         raise live_gate.EntryFrozen("freeze_changed")

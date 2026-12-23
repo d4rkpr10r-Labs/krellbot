@@ -355,8 +355,9 @@ Enter a reason and choose **Freeze new entries**. The banner on each page
 shows the last confirmed state. A failed refresh shows a warning. Open
 **What continues?** to see the actions that keep running and the local record
 of work committed before the freeze. The summary counts registered paper arms
-and retained buy fills by venue and market. Spot evidence is limited to recent
-fills. Event counts include earlier runs and settled contracts. Counts span
+and retained buy fills by venue and market. Spot counts include every buy fill
+each paper wallet has recorded; a wallet keeps all of its fills. Event counts
+include earlier runs and settled contracts. Counts span
 generations and do not measure current holdings. The summary omits the freeze
 reason, forecasts and paths. A changed generation invalidates the read.
 
