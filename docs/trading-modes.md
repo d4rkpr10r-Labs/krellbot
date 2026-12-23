@@ -8,6 +8,17 @@ pinned data.
 
 See also: [Pack format](pack-format.md).
 
+## Names in Studio
+
+Studio names each example for the rule it runs. The original labels remain in the
+pack files so previously saved revisions and receipts keep their identities.
+
+| Studio example | Stored label | What happens |
+| --- | --- | --- |
+| Buy and hold with a stop | DCA | Buys while flat and holds until stopped. No recurring adds. |
+| Range entry and exit | Grid | Buys at the low band and exits at the high band or stop. No order ladder. |
+| Moving average switch | Rebalance | Trades a single pair above and below its moving average. No basket allocation. |
+
 ## Reserved mode ids
 
 | Mode       | Pack `id`         | `mode.kind`  | Default label   |
@@ -71,7 +82,16 @@ Each buy adds to one protected position. A lower price cannot lower its stop.
 See **Operations → Journal** for each installment or skip. Missed intervals,
 paused or frozen entries, insufficient cash, minimums and false signals
 never queue delayed buys. The next tick records how many scheduled slots
-were missed. A restart keeps the budget. A new arm starts a new schedule.
+were missed. A restart keeps the budget.
+
+Applying a revision, or stopping and starting the run, makes a new arm with
+a new schedule and budget. A new arm starts its budget only from a flat
+position. While the run still holds anything bought before the new arm, by
+earlier installments or by a v1 run of the same strategy, the plan buys
+nothing, as a v1 run does, and the journal shows each due bar as skipped
+(holding). Its exits and stop still work. Once the exit or the stop sells
+that position, the next due bar buys from the new budget. Close position
+sells it too, but then holds new buys until you resume them.
 
 #### Weighted entries and profit sales
 
@@ -108,7 +128,7 @@ after that bar. A pack exit or a triggered stop can sell sooner.
 **Operations → Journal** shows the amount sold and the remaining quantity.
 The installment receipt records the skipped buy and the target numbers sold.
 A mismatched stop identifier, side or quantity holds scheduled changes until
-protection can be verified.
+protection can be verified. The pack's exit and the stop still sell.
 A newly armed position with no recorded average cost waits for an ordinary
 exit or manual close before using profit targets.
 
@@ -138,8 +158,7 @@ Requires:
 - `mode.targets`: 1–8 `{ "symbol": "...", "weight_pct": N }` rows
 - `mode.threshold_pct`: drift band (exclusive of 0, ≤ 100)
 
-Target weights must sum to 100 (±0.01). Thresholds and targets are pack fields
-the engine can evaluate; strategy-owned versus external inventory separation is
+Target weights must sum to 100 (±0.01). The pack validator checks thresholds and targets. The built-in execution rule uses the moving average; strategy-owned versus external inventory separation is
 unchanged. Entry/exit still express when a rebalance decision is eligible.
 
 ```json

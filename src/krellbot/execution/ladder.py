@@ -45,10 +45,16 @@ class Ladder:
         """Signal exits precede profit targets. Continuing protection precedes new buys."""
         if target.reason == "exit" or order.reason == "already_processed":
             return target
+
+        def hold(reason: str) -> None:
+            # Says why a due installment buys nothing. Any other bar keeps its reason.
+            if order.ready:
+                order.reason = reason
+
         owned = order.owned
         if owned and self.average <= 0 and plan.get("take_profits"):
             # A re-arm with an existing position may lack its original basis.
-            order.reason = "basis_unknown"
+            hold("basis_unknown")
             return target
         trailing = plan.get("trailing_stop_bps")
         if trailing:
@@ -64,14 +70,14 @@ class Ladder:
         if not remaining:
             return target
         if self.completed:
-            order.reason = "scaling_out"
+            hold("scaling_out")
         crossed = []
         for row in remaining:
             threshold = self.average * (10000 + row["gain_bps"]) / 10000
             if Decimal(str(latest.close)) < threshold:
                 break
             if exit_price is None or exit_price < threshold:
-                order.reason = "profit_price_not_met"
+                hold("profit_price_not_met")
                 break
             crossed.append(row)
             self.minimum = threshold
@@ -88,7 +94,7 @@ class Ladder:
             or quantity * self.minimum < rules.costmin
             or (rest and (rest < rules.ordermin or rest * self.minimum < rules.costmin))
         ):
-            order.reason = "profit_below_minimum"
+            hold("profit_below_minimum")
             return target
         self.sell = quantity
         self.targets = list(range(self.completed + 1, self.completed + len(crossed) + 1))

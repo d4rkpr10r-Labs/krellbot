@@ -8,6 +8,24 @@ from decimal import Decimal
 from krellbot.data.candles import TF_MS
 from krellbot.execution.ladder import Ladder, progress
 
+# A due installment held while the arm holds a position its own installments did not buy.
+HOLDING = "holding"
+# The receipt of a take-profit sale the paper wallet filled (``execution.ladder``).
+TAKE_PROFIT = "take_profit"
+
+
+def inherits_position(owned: Decimal, allocated: Decimal) -> bool:
+    """True when the arm holds a position that none of its own installments bought.
+
+    The budget belongs to the arm number (``Installment.arm_id``). An applied
+    revision, a stop and a start while holding, or a plan armed over a v1
+    run's position makes a new arm that owns what the strategy holds, with
+    nothing allocated yet. Like a v1 entry, its first installment waits until
+    the strategy is flat. Once it has bought, later installments add to the
+    position its own installments built.
+    """
+    return owned > 0 and allocated <= 0
+
 
 @dataclass
 class Installment:
@@ -41,7 +59,7 @@ class Installment:
         if self.ready:
             self.reason = refusal or "not_filled"
         outcome = {"filled": "filled", "not_due": "waiting"}.get(self.reason, "skipped")
-        return {
+        receipt = {
             **({"ladder": self.ladder.receipt()} if self.ladder else {}),
             "version": 1,
             "arm_id": self.arm_id,
@@ -57,6 +75,12 @@ class Installment:
             "allocated": format(self.allocated, "f"),
             "debit": format(self.debit, "f"),
         }
+        if self.reason in ("filled", TAKE_PROFIT):
+            # The order the wallet filled: a buy, or a take-profit sale. The tick
+            # journals it from the receipt when the record that should name it
+            # was never written.
+            receipt["coid"] = self.coid
+        return receipt
 
 
 def previous_installment(wallet: dict, records: list[dict], armed) -> dict:
@@ -116,6 +140,8 @@ def installment(armed, pack: dict, prior: dict, *, bar_ts: int, owned: Decimal, 
         reason = "not_due"
     elif blocked:
         reason = blocked
+    elif inherits_position(owned, allocated):
+        reason = HOLDING
     elif budget == 0:
         reason = "cap_reached"
     else:

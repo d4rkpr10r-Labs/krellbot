@@ -130,6 +130,16 @@ function readLabel(pack: Pack | null): string {
   return typeof value === "string" ? value : "";
 }
 
+/** A scheduled plan with weighted entries, profit targets or a trailing stop. */
+function scalesPosition(pack: Pack | undefined): boolean {
+  const plan = pack?.execution;
+  if (typeof plan !== "object" || plan === null) {
+    return false;
+  }
+  const { entries, take_profits: targets, trailing_stop_bps: trail } = plan as Record<string, unknown>;
+  return (Array.isArray(entries) && entries.length > 1) || targets !== undefined || trail !== undefined;
+}
+
 export function Editor({
   client,
   initial,
@@ -977,7 +987,9 @@ export function Editor({
                 {planOnly
                   ? "Spot plan 1.1. Validate to check whether the paper engine supports every instruction."
                   : isPlan && canOpenInRun
-                  ? "Recurring paper buys can add to a position. Entry weights split each cycle. Take-profit sales keep the remaining units protected. See Operations for each fill or skip. Backtesting is unavailable for this plan."
+                  ? scalesPosition(lastSummary?.pack)
+                    ? "Recurring paper buys can add to the position they build. A run started while this strategy holds a position buys nothing until it sells. Entry weights split each cycle. Profit targets sell part of the position, and one stop covers the rest. Each installment, sale and skip is recorded in Operations. Backtesting is unavailable for this plan."
+                    : "Recurring paper buys can add to the position they build. A run started while this strategy holds a position buys nothing until it sells. Each installment and skip is recorded in Operations. Backtesting is unavailable for this plan."
                   : canOpenInRun
                   ? "Choose a market and simulated balance in Run. Review both before you start."
                   : "Needs a validated revision"}
