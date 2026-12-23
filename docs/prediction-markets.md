@@ -57,6 +57,24 @@ with the workstation CSRF token. The simple strategy form still accepts its exis
 To export, read `pack` and `pack_revision` from `GET /api/v1/prediction-paper/runs/{run_id}`.
 This local read also works offline. An expired pack remains available for inspection.
 
+### Replay this pack
+
+In **Prediction paper runs**, expand **Replay this pack** on an armed, paused or
+stopped run. Check its saved revision, forecast input version, dates, order size,
+market and run limits, and maximum loss. Import observations for the same
+contract or capture them there, then select **Replay recording**. The first
+observation must fall inside the forecast window. A forecast that expired
+yesterday can still replay observations from when it was current. Each replay
+starts with the tightest saved cap and no positions. It never resumes or
+changes the saved run.
+
+An authenticated client can post the recording and
+`"strategy": {"pack": <saved pack>, "pack_revision": "<saved SHA-256>"}` to
+`/api/v1/prediction-replay` with the workstation CSRF token. The handler
+recomputes the canonical revision and checks the instrument before simulation.
+Each event identifies its pack revision. A matching digest checks consistency
+only. It does not authenticate the sender.
+
 ## Share a strategy or replay observations
 
 A version 2 event-contract pack pins one provider and one immutable market ID. It carries the forecast, input version, timestamps, minimum edge, quantity limit and separate capital and loss limits. The tightest capital or loss limit caps the simulated account. Import the pack on its contract page, review it and explicitly arm it. The Run view exports the strategy that actually funded a run. Its SHA-256 identifies the version recorded on decisions and orders. [Prediction pack format](pack-format.md)
@@ -124,4 +142,69 @@ Choose **Watch** beside a Kalshi or Polymarket search result. **Open watchlist**
 
 A new paper run registers its first prediction for that contract at the resolution horizon, even if it never buys. A new strategy name, update or retry cannot replace it. The workstation also accepts research declarations without arming. Use the authenticated session and CSRF header to POST to `/api/v1/prediction-forecasts`. Include provider, market_id, horizon, source, input_version, probability_yes as a decimal string, as_of_ms and expires_at_ms. For an explicit skip send a null probability and a short lowercase skip_reason such as `insufficient_history`. A reply of `registered: false` preserves the earlier record.
 
-Horizons are `resolution`, `1h`, `24h` and `7d`. The last three require at least that much time between registration and cutoff. GET the same path to inspect pending, skipped and resolved records. POST only provider and market_id to `/api/v1/prediction-forecasts/observe` to check the public outcome. Missing results, conflicting outcomes, late declarations and voids have no binary target. The registry does not report trading returns.
+Horizons are `resolution`, `1h`, `24h` and `7d`. GET the same path to inspect pending, skipped and resolved records. POST only provider and market_id to `/api/v1/prediction-forecasts/observe` to check the public outcome. Missing results, conflicting outcomes, late declarations and voids have no binary target. The registry does not report trading returns.
+
+A settled forecast is scored only if the workstation saw the market still open, with no result, after you registered it. For `1h`, `24h` and `7d` that reading must come at least that long after registration. For `resolution` any later reading counts. The record shows the latest such reading as `undecided_ms`. A paused, closed or determined market proves nothing, and once the workstation sees one, later open readings no longer count. The provider's close and settlement times never count, because a result can be public before them. Without that proof the forecast is marked `late`, even if it was registered before the provider's settlement time. Each check of a paper run records a reading. For a research declaration with no paper run on the contract, check the outcome while the market is still open.
+
+## Compare and export replay evidence
+
+Under **Replay this pack**, load a recording and select **Try a variant** to
+change the YES probability, minimum edge, contracts per order or any of the
+three capital and loss limits. **Replay variant** runs an isolated copy.
+Changing decimal precision changes the effective revision. Clearing the
+checkbox restores the saved pack. The manual replay form has its own label.
+
+**Export replay evidence** downloads a local JSON manifest. Its seven SHA-256
+values cover canonical JSON, using the same encoding as pack revisions.
+
+| Name | What the digest covers |
+| --- | --- |
+| Pack | Original saved pack, or generated manual pack |
+| Effective pack | Full v2 pack used by the simulator after edits |
+| Recording | Entire recording, including observation order |
+| Scenario | Both pack digests, recording digest, input mode, model versions and validated changes |
+| Ordered decisions | Replay response's events array in recorded order, including the effective pack revision on every event |
+| Cash ledger | Final isolated account, including positions, fees, funding and orders, each with the pack revision that placed it |
+| Metadata | Provider, contract, declared data source, first and last timestamps, count and gap count |
+
+The replay API returns this manifest under `evidence`. For a variant, include
+`changes` beside the saved pack and its revision in the strategy, for example
+`{"risk.max_loss":"2.00","minimum_edge":"0.03"}`. The response's top-level
+`pack_sha256` always names the effective pack. Legacy `strategy_sha256` on
+manual requests still names the original form configuration.
+
+The manifest excludes raw recordings, forecast source text and account data.
+It identifies inputs for a separate reproduction. Compare the saved pack,
+effective pack, recording and scenario first. Compare decisions and cash
+only after matching those inputs. A matching final balance alone says
+nothing about the order of decisions.
+
+Every event records the effective pack revision, and so does every order. A
+variant's decision digest therefore never matches a replay of the exact saved
+pack, and its cash digest differs whenever the variant placed an order, even
+when no decision or amount changed. An account without orders records no
+revision. Matching decision digests mean the same effective pack made the
+same decisions. Matching cash digests mean the same final account. To see
+whether a variant changed a decision or an amount, compare the listed events
+and the ending cash, fees and P&L.
+
+## Check a recording before relying on a replay
+
+If you have earlier evidence, paste its **Recording SHA-256** into
+**Expected recording SHA-256** before replay. The authenticated API accepts
+the same optional value as `recording_sha256` beside `recording` and
+`strategy`. A mismatch refuses the replay. With no independent digest,
+structural checks cannot prove that the observations are original.
+
+Polymarket captures keep the condition ID and both outcome token IDs with
+each market and book. A changed token, mixed event or inconsistent market
+stops replay. Older files missing those IDs cannot establish which
+token supplied each ladder. Keep the original for inspection and capture
+fresh observations for new simulations. Only locally captured recordings
+can be exported from the recording panel.
+
+Capture times must strictly increase. A forecast already expired at the
+first observation is refused. If it expires during replay, an earlier
+pending decision cannot fill. A repeated, absent or empty later book cannot
+supply fills. Check the decision list for the reason. Local replay under an
+entry freeze remains available in its own temporary ledger.

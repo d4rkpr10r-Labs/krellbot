@@ -282,6 +282,10 @@ class PredictionRuns:
             raise ValueError("market_identity_mismatch")
         if not 0 <= self.now() - market.observed_at_ms <= MAX_AGE_MS:
             raise ValueError("stale_market")
+        from krellbot.application.forecasts import note_market
+
+        # Best effort. Evidence that the event was undecided never changes this tick.
+        note_market(ledger.store, market, self.now())
         position = ledger.observe(market, owner=owner)
         if position["status"] != "no_position":
             status = position["status"]

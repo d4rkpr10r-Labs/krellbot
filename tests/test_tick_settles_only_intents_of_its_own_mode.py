@@ -310,6 +310,8 @@ class _LiveVenue:
     answer that retires whatever it is asked about.
     """
 
+    mode = "live"
+
     def __init__(self) -> None:
         self.calls: list[tuple] = []
 
@@ -793,3 +795,34 @@ def test_direct_calls_refuse_disagreeing_or_invalid_adapter_modes(home, mode):
     assert obj.calls == []
     assert _rows_naming(home, lost) == before
     assert _unresolved(home) == {lost: "paper"}
+
+
+@pytest.mark.parametrize("mode,pack", [("paper", PAPER_PACK), ("live", LIVE_PACK)])
+@pytest.mark.parametrize("operation", ["tick", "reconcile"])
+@pytest.mark.parametrize("declared", [False, True], ids=["untyped", "matching"])
+def test_direct_adapter_must_declare_its_own_mode(home, monkeypatch, mode, pack, operation, declared):
+    _arm(home, _armed(home, mode=mode, pack=pack))
+    if mode == "live":
+        _authorize_live(home, monkeypatch)
+    lost = _lose(home, mode=mode, pack=pack)
+    before = _rows_naming(home, lost)
+    monkeypatch.delattr(_LiveVenue, "mode")
+    obj = _LiveVenue()
+    if declared:
+        obj.mode = mode
+    else:
+        monkeypatch.setattr(obj, "snapshot", lambda: pytest.fail("read evidence from an untyped adapter"))
+
+    if operation == "tick":
+        assert _tick(home, obj) == (0 if declared else 1)
+    else:
+        assert run.reconcile_intents(venue=VENUE, venue_obj=obj, home=home, clock=lambda: NOW) == "done"
+
+    if declared:
+        assert ("snapshot",) in obj.calls
+        assert ("order_outcome", lost, PAIR) in obj.calls
+        assert _resolution(home, lost) == ("absent", "venue_record_complete")
+    else:
+        assert obj.calls == []
+        assert _rows_naming(home, lost) == before
+        assert _unresolved(home) == {lost: mode}
