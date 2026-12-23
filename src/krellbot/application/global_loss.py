@@ -92,7 +92,9 @@ def read_mark(home, venue, market, side, *, now_ms, age):
     key = [venue, market, side]
     try:
         row = json.loads(_mark_path(home, key).read_bytes())
-        price = Decimal(row["price"])
+        if not isinstance(row["price"], str) or len(row["price"]) > 64:
+            raise ValueError
+        price = parse_fixed_point("observation", row["price"], max_places=32)
         stamp = row["at_ms"]
         if (
             row["key"] != key
@@ -111,24 +113,73 @@ def read_mark(home, venue, market, side, *, now_ms, age):
         return "unknown", None, None
 
 
+def _valuation(home, pool, now_ms, age):
+    """One observed-price rule for the dashboard and automatic loss gate."""
+    spot = pool["pool_id"].startswith("spot:")
+    complete = (
+        age is not None
+        and pool["status"] in ("recorded", "matches")
+        and pool["realized_after_fees"] is not None
+        and pool["open_cost"] is not None
+    )
+    state = "fresh" if complete else "unknown"
+    total = Decimal(0)
+    for position in pool["positions"]:
+        price = stamp = None
+        mark = "unknown"
+        # A paused, closed or determined market stays pending until it settles. Its last mark ages out.
+        if complete and position["quantity"] is not None and position["status"] in ("open", "pending"):
+            mark, price, stamp = read_mark(
+                home, pool["venue"], position["market"], "spot" if spot else position["side"], now_ms=now_ms, age=age
+            )
+        position["valuation"] = {
+            "source": "closed_candle" if spot else "held_bid",
+            "state": mark,
+            "observed_ms": stamp,
+            "price": format(price, "f") if price is not None else None,
+            "fresh_for_ms": stamp + age * 1000 - now_ms if price is not None else 0,
+        }
+        if price is None:
+            if state != "unknown":
+                state = mark
+        else:
+            total += Decimal(position["quantity"]) * price
+    if state != "fresh":
+        return {"state": state, "open_value": None, "net_after_fees": None}
+    net = Decimal(pool["realized_after_fees"]) + total - Decimal(pool["open_cost"])
+    return {"state": state, "open_value": format(total, "f"), "net_after_fees": format(net, "f")}
+
+
+def value_pools(home, pools):
+    """Attach current observed prices to the newly projected pools. Never write on a read."""
+    try:
+        age = _policy(home)["max_age_seconds"]
+    except (ValueError, OSError):
+        age = None
+    now = time.time_ns() // 1_000_000
+    with localcontext() as ctx:
+        ctx.prec = 128
+        ctx.traps[Inexact] = True
+        for pool in pools:
+            try:
+                pool["valuation"] = _valuation(home, pool, now, age)
+            except (ArithmeticError, TypeError, ValueError):
+                pool["valuation"] = _valuation(home, pool, now, None)
+
+
 def _usage(home, pools, unit, limit, now_ms, age):
     pnl = Decimal(0)
     status = "clear"
     for pool in pools:
         if pool["currency"] != unit:
             continue
-        if pool["status"] not in ("recorded", "matches") or pool["realized_after_fees"] is None:
+        valuation = _valuation(home, pool, now_ms, age)
+        if valuation["state"] == "unknown":
             return {"state": "unknown", "loss": None}
-        pnl += Decimal(pool["realized_after_fees"])
-        for position in pool["positions"]:
-            side = "spot" if pool["pool_id"].startswith("spot:") else position["side"]
-            state, price, _ = read_mark(home, pool["venue"], position["market"], side, now_ms=now_ms, age=age)
-            if state == "unknown" or position["cost_basis"] is None or position["quantity"] is None:
-                return {"state": "unknown", "loss": None}
-            if state == "stale":
-                status = "stale"
-            else:
-                pnl += Decimal(position["quantity"]) * price - Decimal(position["cost_basis"])
+        if valuation["state"] == "stale":
+            status = "stale"
+        else:
+            pnl += Decimal(valuation["net_after_fees"])
     if status != "clear":
         return {"state": status, "loss": None}
     loss = max(Decimal(0), -pnl)
@@ -144,7 +195,7 @@ def report(home):
         with localcontext() as ctx:
             ctx.prec = 128
             ctx.traps[Inexact] = True
-            snapshot = paper_exposure(home)
+            snapshot = paper_exposure(home, observed=False)
             now_ms = time.time_ns() // 1_000_000
             for unit, limit in policy["limits"].items():
                 if "unavailable" in snapshot["sources"].values():
