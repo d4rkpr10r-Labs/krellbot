@@ -8,7 +8,7 @@ from contextlib import closing
 from pathlib import Path
 
 from krellbot.application.forecasts import EVIDENCE, HORIZONS, _decided_ms, _records
-from krellbot.execution.family_risk import policy
+from krellbot.execution.family_risk import _KIND, FamilyRefused, _validate
 from krellbot.storage.database import OperationalStore
 
 # Everything a market reading added to a record. While the holdout is sealed, a
@@ -39,6 +39,24 @@ def _groups(links):
             for key in keys - {leader}:
                 parent[key] = leader
     return root
+
+
+def _family_links(db):
+    """The newest family-limits revision and the events every stored revision links.
+
+    A link removed later must not let related events straddle the split, and
+    linking too much only purges more records. Any damaged revision refuses.
+    """
+    revision, links = 0, []
+    for row_id, payload in db.execute("SELECT id,payload FROM ledger WHERE kind=? ORDER BY id", (_KIND,)):
+        try:
+            limits = json.loads(payload)
+            _validate(limits)
+        except (ValueError, TypeError, RecursionError) as exc:
+            raise FamilyRefused("family_risk_unknown") from exc
+        revision = row_id
+        links.extend(group["events"] for group in limits)
+    return revision, links
 
 
 def _scorable(row):
@@ -183,11 +201,9 @@ class FrozenSplit:
                 if revealed or (data["cutoff_ms"], data["embargo_ms"]) != (cutoff_ms, embargo_ms):
                     raise ValueError("Forecast holdout already locked.")
             else:
-                revision, limits = policy(db)
+                revision, links = _family_links(db)
                 try:
-                    split = grouped_split(
-                        _records(db), cutoff_ms=cutoff_ms, embargo_ms=embargo_ms, links=[g["events"] for g in limits]
-                    )
+                    split = grouped_split(_records(db), cutoff_ms=cutoff_ms, embargo_ms=embargo_ms, links=links)
                 except (KeyError, TypeError, AttributeError, RecursionError) as exc:
                     raise ValueError("Unreadable forecast registry.") from exc
                 # The refusal can say that no later forecast was scorable, but nothing more.

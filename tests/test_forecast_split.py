@@ -20,13 +20,37 @@ from tests.test_markets_read_api import call, session
 from tests.test_ns06_api import _build_app
 
 fixture = recovery.fixture
-SPLIT = "/api/v1/prediction-forecasts/split"
+LIST = "/api/v1/prediction-forecasts"
+OBSERVE = LIST + "/observe"
+SPLIT = LIST + "/split"
 FINAL = {"provider_status": "finalized", "lifecycle": "finalized", "result": "yes", "settlement_value": Decimal(1)}
 VOID = {"result": "void", "settlement_value": None}
 # A record outside training while sealed, and everything a market reading adds.
 WITHHELD = dict.fromkeys(("outcome_ms", "target_yes", "undecided_ms", "not_open_ms", "decided_ms"), None)
 WITHHELD["outcome"] = "withheld"
 OBSERVED = {*WITHHELD, "close_ms", "event_ticker"}
+LINK = {"events": ["kalshi:EARLY", "kalshi:LATER"], "max_loss": {"USD": "1"}, "max_markets": 1}
+UNREADABLE = {"error": {"code": "forecasts_unavailable", "message": "The local forecast records could not be read."}}
+BUSY = {"error": {"code": "holdout_busy", "message": "The local store is busy. Try again shortly."}}
+REFUSED = {"error": {"code": "holdout_unavailable", "message": "Check the frozen split or eligible event coverage."}}
+# Damage to a sealed home that leaves the holdout record unreadable.
+DAMAGED_HOLDOUT = {
+    "digest": "UPDATE forecast_holdout_v1 SET digest='0'",
+    "shape": "DROP TABLE forecast_holdout_v1; CREATE TABLE forecast_holdout_v1(unexpected)",
+}
+# ... or a registry record, with or without the holdout.
+DAMAGED = {
+    **DAMAGED_HOLDOUT,
+    "no holdout record": "DELETE FROM forecast_holdout_v1",
+    "record not an object": "UPDATE forecast_v1 SET outcome='[]' WHERE market='TEST'",
+    "record unreadable": "UPDATE forecast_v1 SET declaration='{' WHERE market='TRAIN'",
+    "record not plain JSON": """UPDATE forecast_v1 SET outcome='{"outcome": NaN}' WHERE market='TRAIN'""",
+    "record without identity": (
+        "UPDATE forecast_v1 SET declaration=json_remove(declaration,'$.provider') WHERE market='TEST'"
+    ),
+    "registry shape": "DROP TABLE forecast_v1; CREATE TABLE forecast_v1(unexpected)",
+    "registry record, no holdout": "DROP TABLE forecast_holdout_v1; UPDATE forecast_v1 SET outcome='[]'",
+}
 
 
 def event(key, start, end, group=None, provider="kalshi"):
@@ -70,6 +94,33 @@ def holdout(path, payload, revealed=0):
             "INSERT INTO forecast_holdout_v1 VALUES (1,?,?,?)",
             (payload, hashlib.sha256(payload.encode()).hexdigest(), revealed),
         )
+
+
+def locked_registry(home, client, clock):
+    """One training and one test forecast, locked at the cutoff between them."""
+    registry = ForecastRegistry(home, clock_ms=clock)
+    resolve(registry, client, clock, "TRAIN")
+    cutoff = clock.ms
+    resolve(registry, client, clock, "TEST")
+    return registry, cutoff, FrozenSplit(home).lock(cutoff, embargo_ms=0)
+
+
+def save_family_limits(home, revision, limits):
+    """Save a new revision of the event family limits and return its number."""
+    store = OperationalStore(home / "ops.sqlite")
+    with closing(store.connect()), store.transaction() as db:
+        family_risk.change(db, {"revision": revision, "limits": limits})
+        return family_risk.policy(db)[0]
+
+
+def damage(home, script):
+    with closing(sqlite3.connect(home / "ops.sqlite")) as db:
+        db.executescript(script)
+
+
+def has_holdout(home):
+    with closing(sqlite3.connect(home / "ops.sqlite")) as db:
+        return bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='forecast_holdout_v1'").fetchone())
 
 
 def test_group_before_boundary_and_transitive_family_purge():
@@ -170,9 +221,11 @@ def test_frozen_test_set_no_peeking_refit_or_cohort_drift(tmp_path, fixture):
     for plan in ((first + 50, 0), (cutoff, False), (cutoff + 0.0, 0)):
         with pytest.raises(ValueError):
             frozen.lock(plan[0], embargo_ms=plan[1])
-    for digest in ("0" * 64, None, [sealed["sha256"]]):
+    # Only the whole digest opens it: not a prefix, an empty string or another spelling.
+    for digest in ("0" * 64, None, [sealed["sha256"]], "", sealed["sha256"][:63], sealed["sha256"].upper()):
         with pytest.raises(ValueError):
             frozen.reveal(digest)
+    assert registry.rows()[1]["outcome"] == "withheld"
     registry.declare(declared(market_id="LATE"))
     result = frozen.reveal(sealed["sha256"])
     assert len(result["test"]) == 1 and result["test"][0]["market_id"] == "KX-1"
@@ -265,8 +318,14 @@ def test_damaged_family_policy_or_holdout_record_fails_closed(tmp_path, fixture)
         FrozenSplit(tmp_path).lock(cutoff, embargo_ms=0)
     with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db:
         assert not db.execute("SELECT 1 FROM sqlite_master WHERE name='forecast_holdout_v1'").fetchone()
-    # A payload that matches its digest but is not a sealed cohort.
-    for payload in ('{"version":1}', "[]", '{"version":1,"cutoff_ms":1,"embargo_ms":0,"train":[{}]}'):
+    # A payload that matches its digest but is not a sealed cohort, the last
+    # one only for want of its family revision.
+    for payload in (
+        '{"version":1}',
+        "[]",
+        '{"version":1,"cutoff_ms":1,"embargo_ms":0,"train":[{}]}',
+        '{"cutoff_ms":1,"embargo_ms":0,"purged":[],"test":[],"train":[],"version":1}',
+    ):
         holdout(tmp_path, payload)
         with pytest.raises(ValueError):
             registry.rows()
@@ -282,10 +341,10 @@ def test_source_before_cutoff_is_not_an_independent_test_prediction():
     assert not plan["train"] and not plan["test"] and len(plan["purged"]) == 1
 
 
-def post(app, headers, fields):
+def post(app, headers, fields, path=SPLIT):
     body = json.dumps(fields).encode()
     extra = [("Content-Type", "application/json"), ("Content-Length", str(len(body)))]
-    return call(app, SPLIT, [*headers, *extra], "POST", body)
+    return call(app, path, [*headers, *extra], "POST", body)
 
 
 def test_http_lock_and_reveal_require_session_csrf_origin_host_and_exact_digest(tmp_path, fixture):
@@ -318,7 +377,7 @@ def test_http_lock_and_reveal_require_session_csrf_origin_host_and_exact_digest(
     assert post(app, headers, plan)[0] == 409
 
 
-def test_split_route_fails_closed_with_one_generic_error(tmp_path, fixture):
+def test_split_route_answers_a_busy_store_apart_from_a_refusal(tmp_path, fixture):
     _, clock, client, _ = fixture
     app = _build_app(tmp_path)
     headers = session(app)
@@ -326,20 +385,31 @@ def test_split_route_fails_closed_with_one_generic_error(tmp_path, fixture):
     resolve(registry, client, clock, "TRAIN")
     plan = {"cutoff_ms": clock.ms, "embargo_ms": 0}
     resolve(registry, client, clock, "TEST")
-    refusals = []
-    with closing(sqlite3.connect(tmp_path / "ops.sqlite", isolation_level=None)) as other:
-        other.execute("BEGIN IMMEDIATE")
-        refusals.append(post(app, headers, plan))
-        other.execute("ROLLBACK")
-    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db, db:
-        db.execute("CREATE TABLE forecast_holdout_v1(unexpected)")
-    refusals.append(post(app, headers, plan))
+
+    def while_another_writer_holds_the_store(fields):
+        with closing(sqlite3.connect(tmp_path / "ops.sqlite", isolation_level=None)) as other:
+            other.execute("BEGIN IMMEDIATE")
+            try:
+                return post(app, headers, fields)
+            finally:
+                other.execute("ROLLBACK")
+
+    busy = [while_another_writer_holds_the_store(plan)]
+    assert not has_holdout(tmp_path)
+    # A damaged store and every other refusal share one permanent error.
+    damage(tmp_path, "CREATE TABLE forecast_holdout_v1(unexpected)")
+    refusals = [post(app, headers, plan), post(app, headers, {"reveal": "0" * 64})]
+    damage(tmp_path, "DROP TABLE forecast_holdout_v1")
+    sealed = post(app, headers, plan)[2]
     refusals.append(post(app, headers, {"reveal": "0" * 64}))
+    busy.append(while_another_writer_holds_the_store({"reveal": sealed["sha256"]}))
+    assert {row["market_id"]: row["outcome"] for row in registry.rows()}["TEST"] == "withheld"
+    for status, extra, body in busy:
+        assert (status, extra["retry-after"], body) == (409, "1", BUSY)
     for status, _, body in refusals:
-        assert status == 409
-        assert body == {
-            "error": {"code": "holdout_unavailable", "message": "Check the frozen split or eligible event coverage."}
-        }
+        assert (status, body) == (409, REFUSED)
+    # A busy reveal opened nothing, and trying again opens the test set.
+    assert post(app, headers, {"reveal": sealed["sha256"]})[2]["test"][0]["market_id"] == "TEST"
 
 
 def test_earlier_sibling_never_trains_when_family_settles_across_split():
@@ -354,3 +424,140 @@ def test_damaged_reveal_flag_cannot_unmask_targets():
         db.execute("INSERT INTO forecast_holdout_v1 VALUES (1,?,?,?)", ("{}", hashlib.sha256(b"{}").hexdigest(), "bad"))
         with pytest.raises(ValueError):
             _read(db)
+
+
+@pytest.mark.parametrize("unlinked_later", [False, True], ids=["linked", "link removed before the lock"])
+def test_events_linked_in_any_saved_family_revision_stay_on_one_side(tmp_path, fixture, unlinked_later):
+    _, clock, client, _ = fixture
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    resolve(registry, client, clock, "ALONE")
+    resolve(registry, client, clock, "EARLY")
+    cutoff = clock.ms
+    resolve(registry, client, clock, "LATER")
+    revision = save_family_limits(tmp_path, 0, [LINK])
+    if unlinked_later:
+        # For example, tidying the limits once both markets have settled.
+        revision = save_family_limits(tmp_path, revision, [])
+    sealed = FrozenSplit(tmp_path).lock(cutoff, embargo_ms=0)
+    assert [row["market_id"] for row in sealed["train"]] == ["ALONE"]
+    assert sealed["counts"] == {"train": 1, "held": 2}
+    revealed = FrozenSplit(tmp_path).reveal(sealed["sha256"])
+    assert [row["market_id"] for row in revealed["test"]] == ["LATER"]
+    assert [row["market_id"] for row in revealed["purged"]] == ["EARLY"]
+    assert revealed["family_revision"] == revision
+
+
+@pytest.mark.parametrize("payload", ["[{}]", "not json"])
+def test_damaged_earlier_family_revision_refuses_the_lock(tmp_path, fixture, payload):
+    _, clock, client, _ = fixture
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    resolve(registry, client, clock, "TRAIN")
+    cutoff = clock.ms
+    resolve(registry, client, clock, "TEST")
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db, db:
+        rows = [(payload,), ("[]",)]
+        db.executemany("INSERT INTO ledger(kind,payload) VALUES ('event_family_policy_v1',?)", rows)
+    with pytest.raises(family_risk.FamilyRefused):
+        FrozenSplit(tmp_path).lock(cutoff, embargo_ms=0)
+    assert not has_holdout(tmp_path)
+
+
+@pytest.mark.parametrize("script", DAMAGED_HOLDOUT.values(), ids=DAMAGED_HOLDOUT)
+def test_outcome_check_keeps_an_open_reading_while_the_holdout_is_damaged(tmp_path, fixture, monkeypatch, script):
+    _, clock, client, _ = fixture
+    app = _build_app(tmp_path)
+    headers = session(app)
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    resolve(registry, client, clock, "TRAIN")
+    cutoff = clock.ms
+    resolve(registry, client, clock, "TEST")
+    registry.declare(declared(market_id="OPEN", as_of_ms=clock.ms))
+    FrozenSplit(tmp_path).lock(cutoff, embargo_ms=0)
+    monkeypatch.setattr("time.time_ns", lambda: clock.ms * 1_000_000)
+    monkeypatch.setattr("krellbot.api.predictions.prediction_providers", lambda **kw: {"kalshi": client})
+
+    def check(market):
+        return post(app, headers, {"provider": "kalshi", "market_id": market}, OBSERVE)[::2]
+
+    clock.ms += 1
+    # Checking a withheld result answers the same as checking a pending forecast.
+    assert check("TEST") == check("OPEN") == (200, {"checked": True})
+    damage(tmp_path, script)
+    clock.ms += 1
+    assert check("OPEN") == (200, {"checked": True})
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db:
+        (outcome,) = db.execute("SELECT outcome FROM forecast_v1 WHERE market='OPEN'").fetchone()
+    assert json.loads(outcome)["undecided_ms"] == clock.ms
+
+
+@pytest.mark.parametrize("script", DAMAGED.values(), ids=DAMAGED)
+def test_forecast_list_answers_a_coded_503_and_no_rows_when_a_record_is_damaged(tmp_path, fixture, script):
+    _, clock, client, _ = fixture
+    app = _build_app(tmp_path)
+    host, origin, cookie, _ = session(app)
+    locked_registry(tmp_path, client, clock)
+    damage(tmp_path, script)
+    status, headers, body = call(app, LIST, [host, origin, cookie])
+    assert (status, headers["cache-control"], body) == (503, "no-store", UNREADABLE)
+
+
+def test_lock_refuses_a_split_without_training_or_test_rows(tmp_path, fixture):
+    _, clock, client, _ = fixture
+    for name, before, after in (("no training", [], ["TEST"]), ("no test", ["TRAIN"], [])):
+        home = tmp_path / name
+        registry = ForecastRegistry(home, clock_ms=clock)
+        for key in before:
+            resolve(registry, client, clock, key)
+        cutoff = clock.ms
+        for key in after:
+            resolve(registry, client, clock, key)
+        with pytest.raises(ValueError):
+            FrozenSplit(home).lock(cutoff, embargo_ms=0)
+        assert not has_holdout(home)
+        assert {row["outcome"] for row in registry.rows()} == {"settled"}
+
+
+def test_a_sibling_closing_or_ending_on_the_embargo_holds_its_whole_group():
+    # A and C would train alone. B's outcome was recorded early, but its market
+    # closes after the embargo starts. D's outcome is recorded as it starts.
+    rows = [
+        event("A", 10, 20, "CLOSES"),
+        {**event("B", 10, 20, "CLOSES"), "close_ms": 46},
+        event("C", 10, 20, "ENDS"),
+        event("D", 10, 45, "ENDS"),
+        event("E", 10, 44),
+    ]
+    split = grouped_split(rows, cutoff_ms=50, embargo_ms=5)
+    assert [r["market_id"] for r in split["train"]] == ["E"]
+    assert [r["market_id"] for r in split["purged"]] == ["A", "B", "C", "D"]
+
+
+def test_features_exclude_a_settlement_time_and_ticks_from_the_close_on():
+    # The market closed before the forecast's source time.
+    row = {**event("A", 20, 40), "as_of_ms": 19, "close_ms": 13}
+    inputs = [
+        {"captured_at_ms": n, "market": {"lifecycle": "open", "observed_at_ms": n}, "book": {"observed_at_ms": n}}
+        for n in range(1, 20)
+    ]
+    inputs[4]["market"]["settled_ts_ms"] = 5
+    assert [o["captured_at_ms"] for o in past_inputs(row, inputs)] == [1, 2, 3, 4, 6, 7, 8, 9, 10, 11, 12]
+
+
+def test_holdout_edited_after_the_lock_is_refused_everywhere(tmp_path, fixture):
+    _, clock, client, _ = fixture
+    registry, cutoff, sealed = locked_registry(tmp_path, client, clock)
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db, db:
+        (payload,) = db.execute("SELECT payload FROM forecast_holdout_v1").fetchone()
+        data = json.loads(payload)
+        # Move the test row into training and keep the digest of the sealed cohort.
+        data["train"], data["test"] = data["train"] + data["test"], []
+        edited = json.dumps(data, sort_keys=True, separators=(",", ":"))
+        db.execute("UPDATE forecast_holdout_v1 SET payload=?", (edited,))
+    with pytest.raises(ValueError):
+        registry.rows()
+    with pytest.raises(ValueError):
+        FrozenSplit(tmp_path).lock(cutoff, embargo_ms=0)
+    with pytest.raises(ValueError):
+        FrozenSplit(tmp_path).reveal(sealed["sha256"])
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db:
+        assert db.execute("SELECT revealed FROM forecast_holdout_v1").fetchone() == (0,)

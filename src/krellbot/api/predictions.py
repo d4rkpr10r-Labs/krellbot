@@ -61,6 +61,8 @@ _PUBLIC_MESSAGES = (
     "Capture requires public provider data.",
     "Another capture pass is still running.",
     "The local capture archive could not be read or written.",
+    "The local forecast records could not be read.",
+    "The local store is busy. Try again shortly.",
 )
 _FALLBACK_MESSAGES = {
     400: "Check the market, strategy and request fields.",
@@ -404,13 +406,21 @@ def register(app: FastAPI) -> None:
 
     @app.get("/api/v1/prediction-forecasts")
     def forecast_registry(request: Request):
+        import sqlite3
+
         from krellbot.application.forecasts import ForecastRegistry
 
         state = request.app.state.krellbot
         denied = _gate_get(request, state)
         if denied is not None:
             return denied
-        return JSONResponse({"forecasts": ForecastRegistry(state.home).rows()}, headers=_NO_STORE)
+        try:
+            return JSONResponse({"forecasts": ForecastRegistry(state.home).rows()}, headers=_NO_STORE)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError, sqlite3.Error, OSError):
+            # A damaged registry or holdout record shows no records at all, never unmasked ones.
+            return _error(
+                PredictionReadError(503, "forecasts_unavailable", "The local forecast records could not be read.")
+            )
 
     @app.post("/api/v1/prediction-forecasts")
     async def declare_forecast(request: Request):
@@ -452,7 +462,7 @@ def register(app: FastAPI) -> None:
     @app.post("/api/v1/prediction-forecasts/split")
     async def forecast_split(request: Request):
         from krellbot.application.forecast_split import FrozenSplit
-        from krellbot.storage.database import StoreError
+        from krellbot.storage.database import StoreBusy, StoreError
 
         state = request.app.state.krellbot
         denied = _gate_state_change(request, state)
@@ -470,8 +480,13 @@ def register(app: FastAPI) -> None:
             else:
                 return _error(PredictionReadError(400, "invalid_split", "Invalid holdout request."))
             return JSONResponse(data, headers=_NO_STORE)
+        except StoreBusy:
+            # Another writer holds the store. Nothing was locked or revealed, so it can be retried.
+            return _error(
+                PredictionReadError(409, "holdout_busy", "The local store is busy. Try again shortly.", retry_after=1)
+            )
         except (ValueError, StoreError):
-            # One answer for every refusal, a busy or damaged store included.
+            # One answer for every other refusal, a damaged store included.
             return JSONResponse(
                 {
                     "error": {

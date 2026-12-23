@@ -221,6 +221,14 @@ def note_market(store, market, now):
                 db.execute("ROLLBACK")
 
 
+def _declared(db, provider, market):
+    """A forecast is stored for this contract, whatever the holdout may withhold."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forecast_v1'").fetchone():
+        return False
+    found = db.execute("SELECT 1 FROM forecast_v1 WHERE provider=? AND market=?", (provider, market)).fetchone()
+    return found is not None
+
+
 def _records(db):
     """Every registry record as stored, with evidence fields that older rows lack."""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forecast_v1'").fetchone():
@@ -256,7 +264,13 @@ class ForecastRegistry:
         if set(body) != {"provider", "market_id"}:
             raise ValueError("Outcome inputs are not accepted.")
         provider, market = body["provider"], body["market_id"]
-        if not any(row["provider"] == provider and row["market_id"] == market for row in self.rows()):
+        # The holdout masks only the list. A damaged holdout record must not
+        # stop an open reading from being recorded, so look the record up as stored.
+        if not (
+            isinstance(provider, str)
+            and isinstance(market, str)
+            and read_sqlite_snapshot(self.path, lambda db: _declared(db, provider, market), missing=False)
+        ):
             raise ValueError("Unknown forecast.")
         client = providers[provider]
         try:
