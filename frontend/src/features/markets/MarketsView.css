@@ -296,6 +296,17 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
   }
 }
 
+.market-watch-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.market-watch-row button { min-height: 44px; }
+
 .market-arm label.market-replay-variant {
   display: flex;
   align-items: center;

@@ -835,7 +835,7 @@ def test_coinbase_links_a_stop_fill_through_order_id_and_client_order_id():
 def test_coinbase_fill_order_lookup_reads_at_most_five_pages():
     class _Endless(_CoinbaseBook):
         def get(self, url: str, headers: dict[str, str]) -> dict:
-            if "orders/historical/batch" in url:
+            if "orders/historical/batch" in url and "order_ids=" in url:
                 self.calls.append(CoinbaseCall(method="GET", url=url, headers=dict(headers)))
                 return {"orders": [], "has_next": True, "cursor": f"c{len(self.calls)}"}
             return super().get(url, headers)

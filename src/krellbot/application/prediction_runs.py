@@ -12,7 +12,7 @@ from dataclasses import asdict
 from decimal import Decimal
 from pathlib import Path
 
-from krellbot.application import live_gate
+from krellbot.application import global_loss, live_gate
 from krellbot.domain.event_contract import (
     LOCAL_PAPER,
     PRODUCTION,
@@ -26,12 +26,13 @@ from krellbot.domain.event_prices import EventContractBook
 from krellbot.execution.event_contracts import OutcomeBooks, PredictionPaperLedger
 from krellbot.pack.event_contract import RUN_FIELDS, pack_from_run
 from krellbot.predictions.edge import MAX_AGE_MS, decide, prepare_arm, require_current_forecast
-from krellbot.predictions.fees import FeeUnavailable
+from krellbot.predictions.fees import FeeSchedule, FeeUnavailable
 from krellbot.predictions.public_http import PredictionReadError
 from krellbot.run.lock import TickLock
 from krellbot.storage.database import OperationalStore, StoreError
 from krellbot.storage.read_only import read_sqlite_snapshot
 
+MAX_SCHEDULED_RUNS = 2
 _REQUEST = re.compile(r"[A-Za-z0-9][A-Za-z0-9._:-]{0,127}")
 
 
@@ -95,6 +96,20 @@ def _book(provider, run, now):
 
     yes = native("yes")
     return (OutcomeBooks(yes, native("no")) if run["provider"] == "polymarket" else yes), stamp
+
+
+def _record_bid(home, run, market, book, stamp, side):
+    levels = book.executable("sell_" + side)
+    native = getattr(book, side) if isinstance(book, OutcomeBooks) else book
+    price = levels[0].price if levels and not native.crossed else None
+    if price is not None:
+        coordinate = native.payout - price if run["provider"] == "kalshi" and side == "no" else price
+        if not market.price_grid.check(coordinate).ok:
+            price = None
+    try:
+        global_loss.record_mark(home, run["provider"], run["market_id"], side, price, stamp)
+    except OSError as exc:
+        raise ValueError("paper_mark_unavailable") from exc
 
 
 class _RunBusy(ValueError):
@@ -250,6 +265,7 @@ class PredictionRuns:
                 "UPDATE prediction_ticks SET decision=? WHERE run_id=? AND request_id=?", (_json(decision), *params)
             )
             self._save(tx, run)
+        live_gate.check_paper_loss(self.home)
         return self._view(run, store)
 
     def _decide(self, run, ledger, owner, request_id, freeze):
@@ -262,6 +278,9 @@ class PredictionRuns:
         position = ledger.observe(market, owner=owner)
         if position["status"] != "no_position":
             status = position["status"]
+            if status == "open" and global_loss.enabled(self.home):
+                current, stamp = _book(client, run, self.now)
+                _record_bid(self.home, run, market, current, stamp, position["leg"])
             return {
                 "status": "holding" if status == "open" else status,
                 "reason": "observe_position",
@@ -285,11 +304,16 @@ class PredictionRuns:
             return {"status": "refused", "reason": "forecast_expired"}
         fees = client.get_paper_fees(run["market_id"])
         if isinstance(fees, FeeUnavailable):
-            return {"status": "refused", "reason": "fee_schedule_unavailable"}
+            run.pop("signal", None)
+            return {"status": "refused", "reason": "fee_schedule_unavailable", "fee_reason": fees.reason}
         # A venue can return the same book again. Retain the first decision
         # briefly so the next tick can execute only on genuinely newer depth.
         signal = run.get("signal")
-        fee_key = {k: str(v) for k, v in asdict(fees).items()}
+        terms = fees.terms() if isinstance(fees, FeeSchedule) else asdict(fees)
+        fee_key = {k: str(v) for k, v in terms.items()}
+        if isinstance(fees, FeeSchedule) and signal and signal["choice"].get("fee_model") != fees.model_version:
+            run.pop("signal")
+            signal = None
         if signal and (signal["fee_schedule"] != fee_key or self.now() - signal["created_ms"] > MAX_AGE_MS):
             run.pop("signal")
             signal = None
@@ -337,6 +361,8 @@ class PredictionRuns:
         now = self.now()
         if now >= run["expires_at_ms"]:
             return {"status": "refused", "reason": "forecast_expired"}
+        if global_loss.enabled(self.home):
+            _record_bid(self.home, run, market, fresh, when, choice["intent"].removeprefix("buy_"))
         order = ledger.execute(
             market=market,
             book=fresh,
@@ -391,6 +417,6 @@ def tick_scheduled_predictions(home, *, providers=None, clock_ms=None):
         except (ValueError, sqlite3.Error, StoreError, OSError, PredictionReadError):
             rc = 1
         attempted += 1
-        if attempted == 2:
+        if attempted == MAX_SCHEDULED_RUNS:
             break
     return rc
