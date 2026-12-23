@@ -234,8 +234,22 @@ entry that needs an event waits for a new crossing.
   signal counts, and a stop on the bar still forming can be followed by a
   buy during that bar.
 
-**Entry protections.** The default behavior above applies when the pack
-omits `risk.protections`. Add one or more rules in Technical JSON, save and
+For a pack without `risk.protections`, the backtest and paper differ here:
+paper can buy on the stop bar's own entry signal, and the backtest only
+from the next bar's (`docs/milestones/PARKING.md` records the difference).
+A protected pack waits through the stop bar in both (below).
+
+**Without protections, no cooldown.** When the pack omits
+`risk.protections`, nothing makes a strategy wait after an exit or a stop:
+neither the backtest nor the paper tick counts bars since the last exit. A
+strategy whose entry still holds can buy again on the first bar the rules
+above allow. On paper, controls outside the pack can still hold that buy,
+the same-tick buy after a stop included: Pause new buys, a daily loss
+limit, Close position (which pauses new buys until you resume them), the
+kill switch, and a lapsed license for a pack that needs one. They hold a
+protected pack's buys too.
+
+**Entry protections.** Add one or more rules in Technical JSON, save and
 validate the pack. A block inside `risk` can look like this.
 
 ```json
@@ -269,16 +283,49 @@ protective stops continue.
 
 Windows hold 1 to 100 trades. Both money thresholds are in basis points of
 starting capital after accounting for fees. A drawdown of 500 means 5%.
-Paper uses the attributed history of this pack ID, venue, pair and mode.
-Missing fill evidence holds new entries and shows an unknown status.
-A recurring 1.1 plan skips each installment that falls due while entries
-are held this way and never buys it later. Its stop and exits keep working.
+
+Paper uses the attributed history of this pack ID, venue, pair and mode. A
+trade closes at the journal record after which the tick recorded the run
+owning none of the pair, an amount the tick bounds by what the paper wallet
+holds. So a journal record that was lost, cut off or written twice cannot
+hide a close or invent one. A close counts as a clean trade only when the
+trade sold what it bought, and every journal record of it can be read, is
+priced from its fills and is in date order. Any other close is unverified:
+each configured rule holds new entries for its own `lock_bars` from that
+close, with the reason `closed_trade_unverified`, and then lets go. An
+unverified close never joins a rule's window of trades, so later clean
+trades count as usual. A close that no journal record dates, because the
+record of the tick that sold was lost or cut off, is dated by the first
+later tick whose own record survives. Until that record exists, the tick
+being decided dates it.
+
+When the run cannot read this evidence at all, new entries wait, with an
+unknown status and the reason `protection_state_unreadable`, until it can:
+the daily-loss ledger `run/daily-loss-<venue>.json` in the Krellbot home,
+or a file under `journal/`. Krellbot never rewrites or deletes either. To
+recover from a damaged ledger, rename it, for example to
+`daily-loss-<venue>.json.damaged`. The next tick prices the journal again
+from the paper wallet's fills and writes a new ledger. The daily loss limit
+then measures the day from the equity at that tick, so a loss earlier that
+day no longer counts toward it. A journal file that cannot be read holds
+new entries until it can be read again, for example once its permissions
+are restored. Exits and protective stops never wait for any of this.
+
+A recurring 1.1 plan skips each installment that falls due while
+protections hold new entries, and never buys it later. Its stop and exits
+keep working.
 Only paper rebuilds this history, so a live run of a protected pack holds
 every new entry.
-Research starts with its own simulated history. Different fill timing and
-prices can change the start of a lock. The paper journal and Research trace
-record each active lock and its earliest eligible bar in milliseconds.
-Select a Research bar to see why a signal stayed flat.
+
+Research starts with its own simulated history, and its fill model decides
+when a trade closes. With the default next-open fills, an exit fills at the
+open of the bar after its signal, so its lock starts one bar later than on
+paper, where the tick sells on the signal's own bar. With bar-close fills,
+Research and paper lock the same bars. A stop locks from its stop bar in
+both. Different fill prices can also change whether a money threshold is
+met. The paper journal and Research trace record each active lock and its
+earliest eligible bar in milliseconds. Select a Research bar to see why a
+signal stayed flat.
 
 **Exit precedence.** On one closed bar the evaluator decides in this order:
 

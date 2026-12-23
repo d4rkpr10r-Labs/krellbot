@@ -1424,10 +1424,18 @@ def tick(
                         home,
                         identity,
                         pack,
-                        state=loss_updates.get(kb_daily_loss.arm_key(identity)) if loss_states is not None else None,
+                        # None while the ledger cannot be read: entries wait until it can.
+                        flows=(
+                            kb_daily_loss.cached_cash_flows(loss_updates.get(kb_daily_loss.arm_key(identity)))
+                            if loss_states is not None
+                            else None
+                        ),
                         starting_cash=armed.starting_cash,
                         bar_ms=bar_ts,
+                        # Before a repair exit of this tick: like any exit, its record counts it next tick.
+                        owned=owned + exit_qty,
                         stop_qty=stop_fill_qty,
+                        stop_fill_ids=stop_fill_ids,
                         fills=snap.recent_fills or [],
                         fee_bps=_fee_bps_for_venue(venue),
                     )
