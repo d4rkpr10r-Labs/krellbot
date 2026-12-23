@@ -2157,7 +2157,9 @@ def create_app(
             # live) on the operator's word, with the pair typed back. The
             # engine runs the tick's exit under the venue's tick lock: it
             # cancels the stop, sells, journals what executed and holds new
-            # entries. A refusal writes nothing.
+            # entries. A refusal sends nothing; on paper it can keep the one
+            # installment record the next tick would have written (see
+            # run.close_position).
             from krellbot.run import ClosePositionResult, close_position
 
             venue = inner.get("venue")
