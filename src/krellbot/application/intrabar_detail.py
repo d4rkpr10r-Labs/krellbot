@@ -11,6 +11,8 @@ from krellbot.pack.model import Candle
 from krellbot.venues.paper import SLIPPAGE_BPS
 
 NUMBER = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,18})?")
+# Engine stops keep up to 28 significant digits, so a sub-dollar stop can carry more decimals than a candle.
+LEVEL = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,40})?")
 
 
 def _children(parent: Candle, period: int, csv: str) -> list[Candle]:

@@ -13,8 +13,13 @@ Run the same verified window, pack, stop rule and initial cash six times.
 Cross next-open and completed-bar-close fills with normal costs, zero costs
 and twice the normal fee and slippage. The next-open run at normal costs
 is the reference. Each variant starts on a fresh Decimal ledger and binds
-its own assumptions and hashes. The close scenario can fill the final
-signal. New protection starts after that close.
+its own assumptions and hashes. The close scenario fills each window bar's
+signal at that bar's close, the last bar's included. New protection starts
+after that close. The replay keeps one bar after the window, when the data
+has it, so the next-open run can fill the window's last signal. Every
+scenario checks stops on that bar, and none trades on its signal. A
+ratcheted stop may still rise there, in every scenario alike. The close
+scenario's hash binds the window's last bar.
 
 A changed bar has different ordered fill actions, stop or funding outcomes,
 or a different end-of-bar position direction. A price or size change alone

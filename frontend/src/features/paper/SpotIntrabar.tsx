@@ -125,7 +125,7 @@ export function SpotIntrabar({ replay }: { replay: Replay }) {
         Paste all shorter candles for one bar with the header <code>ts_ms,open,high,low,close,volume</code>.
         Use opening times in milliseconds, equal whole-minute intervals and no gaps.
       </p>
-      <fieldset onChange={clear} disabled={busy}>
+      <fieldset className="kbot-paper-runs__intrabar" onChange={clear} disabled={busy}>
         <legend>Hypothetical levels</legend>
         <label>
           Bar index (0–{replay.bar_count - 1}){" "}

@@ -9,7 +9,7 @@ from functools import partial
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from krellbot.application.intrabar_detail import NUMBER, inspect_bar
+from krellbot.application.intrabar_detail import LEVEL, inspect_bar
 from krellbot.application.paper_replay_compare import REPLAY_VENUES, project_replay_compare
 from krellbot.application.spot_variants import bar_sensitivity, stop_variant
 from krellbot.backtest.engine import STOP_MODELS
@@ -45,7 +45,7 @@ def register(app: FastAPI) -> None:
                 or data["venue"] not in REPLAY_VENUES
                 or not _PAPER_FILLS_PAIR.fullmatch(data["pair"])
                 or data["stop_model"] not in STOP_MODELS
-                or not all(NUMBER.fullmatch(data[k]) for k in ("stop", "take_profit"))
+                or not all(LEVEL.fullmatch(data[k]) for k in ("stop", "take_profit"))
                 or not 0 < Decimal(data["stop"]) < Decimal(data["take_profit"])
             ):
                 raise ValueError
