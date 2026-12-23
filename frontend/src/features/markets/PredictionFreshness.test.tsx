@@ -94,3 +94,15 @@ it("updates the open setup estimate when its earliest slot elapses", async () =>
   expect(screen.getByText(/closes before or at/)).toBeDefined();
   expect(fetch).toHaveBeenCalledTimes(2);
 });
+
+it("does not request a rotation for an idle stopped run and keeps the manual controls", async () => {
+  const fetch = vi.fn(async (path: string) => Response.json(
+    path.endsWith("/runs") ? { runs: [{ ...runs[0], state: "stopped" }] } : { schema_version: "1", scheduler: schedule },
+  ));
+  vi.stubGlobal("fetch", fetch);
+  await act(async () => { render(<PredictionRunsPanel initiallyOpen />); });
+  expect(screen.getByText("No scheduled work for this run.")).toBeDefined();
+  expect(screen.getByRole("button", {name: "Check market now"})).toBeDefined();
+  expect(screen.getByText("Replay this pack")).toBeDefined();
+  expect(fetch.mock.calls.map(([path]) => path)).toEqual(["/api/v1/prediction-paper/runs"]);
+});
