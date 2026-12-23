@@ -535,5 +535,22 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - A clock set ahead and then corrected suspends watched capture until it catches up.
 - Paper wallet reads in application/paper.py block on a named pipe.
 - docs/live-trading.md still says "Release kill switch", and docs/paper.md has two "Reading the current pause state" headings.
-- docs/paper.md says the exposure read implies no current price, but it now carries observed prices; it should link docs/observed-paper-prices.md.
 - `frontend/playwright-journey-report/` is not ignored by git.
+- application/global_loss.py `read_mark` reads the whole file at a mark path, so a FIFO, a symlink to a device or a huge file there can block or exhaust mark reads.
+- Closed-candle freshness ignores the bar timeframe, so a 1h strategy reads Stale for most of each hour at the default five-minute age.
+- A held Polymarket check fetches the Gamma market row twice: once for the market and again inside the valuation book read.
+- `global_loss.record_close` rewrites an identical closed-candle mark, with two fsyncs, on every paper tick.
+- An event market already determined against a held position keeps its pre-close bid as the mark until that bid expires.
+- AssetExposurePanel and PaperPnlLedger still value holdings at the last paper fill, labelled as history.
+- journal.append does not repair a torn last line, so the next record is joined to the half line and lost with it.
+- `run._already_journaled` raises on a non-integer `bar_ts`, and it and `reconcile._tick_records` let UnicodeDecodeError through; either stops every tick of that venue.
+- `daily_loss._exit_coids` finds an exit by its record's bar, so a record with a damaged bar can never be priced again.
+- Reconciled journal records carry no `owned_qty_after` and name the intent's bar.
+- The `already_sent` installment path sets `owned` without `order.owned`, so `owned_qty_after` understates what the arm owns.
+- A damaged daily-loss ledger has no documented recovery outside packs with protections, and recovery restarts the day's open.
+- run/protections.py: if the clock steps back across a month, closes in the later journal file are dated at the newest record's bar, so a protection keeps holding buys and its resume time keeps moving until the clock passes the boundary again.
+- `paper_replay_compare._replay` labels a bar whose entry a protection held as `dataset_ends`.
+- `refusalWords.ts` has no plain words for `closed_trade_unverified`, `protection_state_unreadable` and `protection_unavailable`, and shows no resume time.
+- A paper arm from an old config without `starting_cash` holds every entry as `protection_unavailable`, even with a cooldown alone; docs/pack-format.md does not say so.
+- A stop that fills in the bar still forming is dated at the bar being decided, so paper lets go one bar before the backtest.
+- A lost exit record in a wallet that also holds the same asset from outside makes the arm count, and later sell, that inventory as its own.

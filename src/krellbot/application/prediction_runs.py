@@ -114,14 +114,15 @@ def _record_bid(home, run, market, book, stamp, side, trace=None):
         coordinate = native.payout - price if run["provider"] == "kalshi" and side == "no" else price
         if not market.price_grid.check(coordinate).ok:
             price = None
-    _store_bid(home, run, side, price, stamp)
-
-
-def _store_bid(home, run, side, price, stamp):
+    # Without a loss limit the mark only values the display, which then reads stale or unknown.
     try:
         global_loss.record_mark(home, run["provider"], run["market_id"], side, price, stamp)
     except OSError as exc:
-        raise ValueError("paper_mark_unavailable") from exc
+        if global_loss.enabled(home):
+            raise ValueError("paper_mark_unavailable") from exc
+    except ValueError:
+        if global_loss.enabled(home):
+            raise
 
 
 class _RunBusy(ValueError):
@@ -307,9 +308,10 @@ class PredictionRuns:
                 try:
                     current, stamp = _book(client, run, self.now, check)
                 except (PredictionReadError, ValueError, KeyError, ArithmeticError, TypeError):
-                    # Missing depth is a valuation gap. The position is still open.
-                    _store_bid(self.home, run, position["leg"], None, self.now())
+                    # A failed, stale or malformed read observed nothing. The last bid stays and ages out.
+                    pass
                 else:
+                    # A book that was read without a usable bid records an unknown price.
                     _record_bid(self.home, run, market, current, stamp, position["leg"], check)
             return {
                 "status": "holding" if status == "open" else status,
