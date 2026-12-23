@@ -10,6 +10,7 @@ export type ReplayEvidence = {
   ordered_decisions_sha256: string;
   cash_sha256: string;
   metadata_sha256: string;
+  metadata: Record<string, unknown>;
   scenario: {changes: Record<string, string>};
 };
 
@@ -57,7 +58,13 @@ function download(evidence: ReplayEvidence) {
 }
 
 export function ReplayHashes({ evidence }: { evidence?: ReplayEvidence }) {
-  if (evidence?.format !== "krellbot.prediction-evidence.v1")
+  if (evidence?.format !== "krellbot.prediction-evidence.v1" ||
+    !["exact", "manual", "variant"].includes(evidence.kind) ||
+    ![evidence.pack_sha256, evidence.effective_pack_sha256, evidence.recording_sha256, evidence.scenario_sha256,
+      evidence.ordered_decisions_sha256, evidence.cash_sha256, evidence.metadata_sha256]
+      .every(value => typeof value === "string" && /^[0-9a-f]{64}$/.test(value)) ||
+    !evidence.scenario?.changes || !evidence.metadata ||
+    (evidence.kind === "variant") !== (evidence.pack_sha256 !== evidence.effective_pack_sha256))
     return <p>Replay evidence unavailable. Run the replay again to compare inputs.</p>;
   const names = [
     [evidence.kind === "manual" ? "Manual pack" : "Saved pack", evidence.pack_sha256],
