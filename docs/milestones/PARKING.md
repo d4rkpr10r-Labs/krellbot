@@ -577,3 +577,4 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - The prediction paper API answers 400 `prediction_paper_refused` for a busy run instead of a 409 conflict.
 - The observation worker never checks a stopped run whose position has settled, so a later amended result is not paid.
 - The public transport drops the raw HTTP status, so a provider 400 or 403 on one request pauses the whole provider.
+- The paper capabilities payload has no observation-worker status, so the estimated next check on a prediction run cannot account for a running worker.
