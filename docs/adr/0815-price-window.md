@@ -19,15 +19,18 @@ including its own cutoffs, completeness flag and source notes. Kalshi's
 (previous end, end] and a print exactly at its end belongs to it. Times
 compare to the millisecond, so a print later in that second belongs to
 the next candle. Associate a trade with an observed candle only when its
-timestamp falls within that candle's period.
+timestamp falls within that candle's period, as set out below.
 
-A 1- or 60-minute candle starts one period before its end. Daily ends can
-fall at UTC or US Eastern midnight, so a daily candle starts at the
-previous end when that is at most 25 hours earlier. Otherwise, as for the
-first candle, it starts 25 hours before its end: a clock change never
-invents a gap, though a missing day can be reported up to two hours short.
-Reject ends closer than one period, except daily ends exactly 23 hours
-apart.
+A 1- or 60-minute candle starts one period before its end. A daily candle
+that ends at midnight UTC starts exactly 24 hours before its end. Any
+other daily end is taken as US Eastern midnight, where a day lasts 23, 24
+or 25 hours, so that candle starts at the previous end when that is at
+most 25 hours earlier. Otherwise, as for the first candle, it starts 25
+hours before its end, so a clock change never invents a gap. The cost is
+that after a missing Eastern day, prints in up to its last two hours are
+associated with the next candle, and those hours are not reported as
+uncovered. Reject ends closer than one period, except an Eastern daily end
+exactly 23 hours after the previous one.
 
 A window covers (start, end], like each candle. The provider also returns
 a candle ending at the start and prints from the whole start and end

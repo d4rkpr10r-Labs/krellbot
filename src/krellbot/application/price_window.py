@@ -6,13 +6,13 @@ import json
 import os
 import re
 import stat
+import tempfile
 import threading
 from bisect import bisect_left
 from collections import OrderedDict
 from pathlib import Path
 
 from krellbot.data.kalshi_history import read_history
-from krellbot.paths import atomic_write
 from krellbot.predictions.public_http import PredictionReadError
 
 _FORMAT = "kalshi-price-window-v1"
@@ -29,16 +29,19 @@ def _error(status=409):
 def _periods(candles):
     """Return each candle's period as (start_ms, end_ms]. Kalshi's end_period_ts is the inclusive end.
 
-    Daily ends can fall at UTC or US Eastern midnight, so a daily candle starts at the previous end
-    when that is at most 25 hours earlier, and otherwise 25 hours before its own end: a clock change
-    never invents a gap. Other candles start one period before their end.
+    A daily candle that ends at midnight UTC covers exactly the 24 hours before its end. Any other
+    daily end is taken as a New York midnight, where a day lasts 23, 24 or 25 hours: that candle
+    starts at the previous end when that is at most 25 hours earlier, and otherwise 25 hours before
+    its own end, so a clock change never invents a gap. Other candles start one period before their end.
     """
     step = candles["period_minutes"] * 60_000
-    shortest, longest = (step - _HOUR_MS, step + _HOUR_MS) if step == _DAY_MS else (step, step)
     periods = []
     previous = None
     for row in candles["rows"]:
         end = row["at_ms"]
+        # New York midnight is never midnight UTC, so a UTC day is never stretched or shortened.
+        new_york = step == _DAY_MS and end % _DAY_MS != 0
+        shortest, longest = (step - _HOUR_MS, step + _HOUR_MS) if new_york else (step, step)
         # Overlapping or closer ends cannot be aligned. Only the spring clock change shortens a day.
         if previous is not None and end - previous < step and end - previous != shortest:
             raise _error(502)
@@ -94,6 +97,34 @@ def _replaceable(path: Path, sha: str) -> bool:
     with os.fdopen(descriptor, "rb") as stream:
         raw = stream.read(_LIMIT + 1)
     return hashlib.sha256(raw).hexdigest() != sha
+
+
+def atomic_write(path: Path, data: bytes) -> None:
+    """Write data to a new temporary file beside path, then rename it over path.
+
+    The temporary file gets a fresh random name and is created exclusively without following a link,
+    so nothing planted in the folder can redirect the write. krellbot.paths.atomic_write reuses one
+    fixed name, which a link could redirect outside the folder.
+    """
+    descriptor, temporary = tempfile.mkstemp(prefix=path.name + ".", suffix=".tmp", dir=path.parent)
+    try:
+        with os.fdopen(descriptor, "wb") as stream:
+            if os.name != "nt":
+                os.fchmod(descriptor, 0o600)
+            stream.write(data)
+            stream.flush()
+            os.fsync(descriptor)
+        os.replace(temporary, path)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(temporary)
+        raise
+    if os.name != "nt":
+        folder = os.open(path.parent, os.O_RDONLY)
+        try:
+            os.fsync(folder)
+        finally:
+            os.close(folder)
 
 
 class Windows:
@@ -194,11 +225,21 @@ class Windows:
 
     def download(self, home, market, sha):
         path = self._path(home, sha)
-        if not path.is_file() or path.stat().st_size > _LIMIT:
+        # Never follow a link or wait on a named pipe: open first, then check what was opened.
+        if not hasattr(os, "O_NOFOLLOW") and path.is_symlink():
             raise _error()
-        with path.open("rb") as stream:
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+        try:
+            descriptor = os.open(path, flags)
+        except OSError:
+            raise _error() from None
+        with os.fdopen(descriptor, "rb") as stream:
+            info = os.fstat(descriptor)
+            if not stat.S_ISREG(info.st_mode) or info.st_size > _LIMIT:
+                raise _error()
             raw = stream.read(_LIMIT + 1)
-        if len(raw) > _LIMIT or hashlib.sha256(raw).hexdigest() != sha:
+        # A file that changed while it was read is refused.
+        if len(raw) != info.st_size or hashlib.sha256(raw).hexdigest() != sha:
             raise _error()
         try:
             data = json.loads(raw)

@@ -2,6 +2,9 @@
 
 import hashlib
 import json
+import os
+import stat
+import threading
 from datetime import datetime, timezone
 from urllib.parse import urlencode
 
@@ -84,6 +87,22 @@ def imported(home, start, end, period, ends, prints=()):
     return summary, json.loads((home / "prediction-windows" / f"{summary['sha256']}.json").read_bytes())
 
 
+def previewed(home):
+    """Preview the scripted window in process without importing it. Return the store and the digest."""
+    windows = Windows()
+    params = {"start_ts": str(START), "end_ts": str(START + 240), "period_minutes": "1"}
+    summary = windows.preview(home, TICKER, params, session="s", offline=False, transport=FakeKalshi(*script()))
+    return windows, summary["sha256"]
+
+
+def make_link(path, target):
+    """Make path a link to target, or skip where this file system cannot."""
+    try:
+        path.symlink_to(target)
+    except (OSError, NotImplementedError) as exc:
+        pytest.skip(f"symlinks unsupported on this fs: {exc}")
+
+
 def test_preview_matches_archive_exactly_including_missing_candles_and_boundaries(tmp_path):
     app, headers = sourced(tmp_path)
     fake = app.state.krellbot.prediction_transport
@@ -157,6 +176,43 @@ def test_daily_ends_less_than_a_day_apart_are_refused_unless_23_hours(tmp_path, 
     first = UTC_DAYS[0]
     with pytest.raises(PredictionReadError) as refused:
         imported(tmp_path, first, first + 2 * 86400, 1440, [first, first + int(hours * 3600)])
+    assert refused.value.status == 502
+
+
+@pytest.mark.parametrize(
+    ("start", "ends", "late", "uncovered"),
+    [
+        # The candle ending at midnight on Nov 5 is missing, so its last half hour has no candle.
+        (UTC_DAYS[0], [UTC_DAYS[0], UTC_DAYS[2]], UTC_DAYS[1] - 1800, [UTC_DAYS[0], UTC_DAYS[1]]),
+        # The window opens at 23:30 on Nov 3, and the candle ending at midnight is missing.
+        (UTC_DAYS[0] - 1800, [UTC_DAYS[1]], UTC_DAYS[0] - 900, [UTC_DAYS[0] - 1800, UTC_DAYS[0]]),
+    ],
+    ids=["between candles", "at the window start"],
+)
+def test_a_missing_utc_day_stays_unmatched_and_uncovered_to_its_end(tmp_path, start, ends, late, uncovered):
+    # A daily candle ending at midnight UTC covers exactly the 24 hours before its end.
+    summary, data = imported(tmp_path, start, ends[-1], 1440, ends, [at("late", late)])
+    assert summary["uncovered_ms"] == [[uncovered[0] * 1000, uncovered[1] * 1000]]
+    assert data["unmatched"] == ["late"] and summary["aligned_trades"] == 0
+
+
+@pytest.mark.parametrize(
+    "ends", [[utc(2023, 11, 8, 5), utc(2023, 11, 10, 5)], SPRING[::2]], ids=["24-hour day", "23-hour day"]
+)
+def test_after_a_missing_new_york_day_its_last_hours_count_toward_the_next_candle(tmp_path, ends):
+    # With no end in the 25 hours before it, a candle ending at New York midnight starts 25 hours
+    # before its end. That reaches one hour back into the missing day before a 24-hour day, two before a 23-hour day.
+    start = ends[1] - 25 * 3600
+    summary, data = imported(tmp_path, ends[0], ends[1], 1440, ends, [at("late", start + 1800)])
+    assert summary["uncovered_ms"] == [[ends[0] * 1000, start * 1000]]
+    assert data["alignment"] == [{"end_ms": ends[1] * 1000, "trade_ids": ["late"]}]
+    assert data["unmatched"] == []
+
+
+def test_a_utc_midnight_end_is_never_read_as_the_end_of_a_23_hour_day(tmp_path):
+    first = UTC_DAYS[1] - 23 * 3600
+    with pytest.raises(PredictionReadError) as refused:
+        imported(tmp_path, first, UTC_DAYS[2], 1440, [first, UTC_DAYS[1]])
     assert refused.value.status == 502
 
 
@@ -324,9 +380,115 @@ def test_an_import_never_replaces_or_removes_a_link_to_a_file_outside_the_folder
     outside.write_bytes(b"not a window")
     link = tmp_path / "prediction-windows" / f"{digest}.json"
     link.parent.mkdir()
-    link.symlink_to(outside)
+    make_link(link, outside)
     assert call(app, URL, headers, "POST", json.dumps({"sha256": digest}).encode())[0] == 409
     assert link.is_symlink() and outside.read_bytes() == b"not a window"
+
+
+def test_an_import_never_writes_through_a_link_planted_beside_the_file(tmp_path):
+    app, headers = sourced(tmp_path)
+    digest = call(app, PREVIEW, headers)[2]["sha256"]
+    outside = tmp_path / "elsewhere.json"
+    outside.write_bytes(b"not a window")
+    folder = tmp_path / "prediction-windows"
+    folder.mkdir()
+    planted = folder / f"{digest}.json.tmp"  # The name a fixed temporary file would take.
+    make_link(planted, outside)
+    assert call(app, URL, headers, "POST", json.dumps({"sha256": digest}).encode())[0] == 200
+    saved = folder / f"{digest}.json"
+    assert outside.read_bytes() == b"not a window" and planted.is_symlink()
+    assert not saved.is_symlink() and hashlib.sha256(saved.read_bytes()).hexdigest() == digest
+    assert sorted(path.name for path in folder.iterdir()) == [saved.name, planted.name]
+    if os.name != "nt":
+        assert stat.S_IMODE(saved.stat().st_mode) == 0o600
+
+
+def test_a_failed_write_leaves_no_temporary_file_and_a_retry_succeeds(tmp_path, monkeypatch):
+    windows, digest = previewed(tmp_path)
+    folder = tmp_path / "prediction-windows"
+
+    def interrupted(source, target):
+        raise OSError("rename failed")
+
+    monkeypatch.setattr(os, "replace", interrupted)
+    with pytest.raises(OSError):
+        windows.save(tmp_path, TICKER, digest, "s")
+    monkeypatch.undo()
+    assert list(folder.iterdir()) == []
+    windows.save(tmp_path, TICKER, digest, "s")
+    assert [path.name for path in folder.iterdir()] == [f"{digest}.json"]
+
+
+def test_an_import_and_a_download_refuse_a_link_even_to_the_exact_window(tmp_path):
+    app, headers = sourced(tmp_path)
+    digest = call(app, PREVIEW, headers)[2]["sha256"]
+    payload = json.dumps({"sha256": digest}).encode()
+    assert call(app, URL, headers, "POST", payload)[0] == 200
+    saved = tmp_path / "prediction-windows" / f"{digest}.json"
+    outside = saved.rename(tmp_path / "elsewhere.json")
+    make_link(saved, outside)
+    assert call(app, f"{URL}/{digest}", headers)[0] == 409
+    assert call(app, URL, headers, "POST", payload)[0] == 409
+    assert saved.is_symlink() and hashlib.sha256(outside.read_bytes()).hexdigest() == digest
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes need POSIX")
+def test_a_download_refuses_a_named_pipe_without_waiting_for_a_writer(tmp_path):
+    digest = "a" * 64
+    pipe = tmp_path / "prediction-windows" / f"{digest}.json"
+    pipe.parent.mkdir()
+    os.mkfifo(pipe)
+    refusals = []
+
+    def download():
+        with pytest.raises(PredictionReadError) as refused:
+            Windows().download(tmp_path, TICKER, digest)
+        refusals.append(refused.value.status)
+
+    reader = threading.Thread(target=download, daemon=True)
+    reader.start()
+    reader.join(5)
+    assert not reader.is_alive() and refusals == [409]
+
+
+def test_a_download_refuses_a_saved_window_over_the_size_limit(tmp_path, monkeypatch):
+    from krellbot.application import price_window
+
+    app, headers = sourced(tmp_path)
+    preview = call(app, PREVIEW, headers)[2]
+    assert call(app, URL, headers, "POST", json.dumps({"sha256": preview["sha256"]}).encode())[0] == 200
+    # One byte under the file's size, so a bounded read still takes in the whole file.
+    monkeypatch.setattr(price_window, "_LIMIT", preview["bytes"] - 1)
+    assert call(app, f"{URL}/{preview['sha256']}", headers)[0] == 409
+
+
+def test_two_imports_of_one_window_at_once_write_it_once(tmp_path, monkeypatch):
+    from krellbot.application import price_window
+
+    windows, digest = previewed(tmp_path)
+    real = price_window.atomic_write
+    writes, saved = [], []
+    entered, release = threading.Event(), threading.Event()
+
+    def slow(target, raw):
+        writes.append(target)
+        entered.set()
+        assert release.wait(5)
+        real(target, raw)
+
+    def save():
+        saved.append(windows.save(tmp_path, TICKER, digest, "s")["sha256"])
+
+    monkeypatch.setattr(price_window, "atomic_write", slow)
+    imports = [threading.Thread(target=save), threading.Thread(target=save)]
+    imports[0].start()
+    assert entered.wait(5)
+    imports[1].start()
+    imports[1].join(0.5)  # Unless the first import holds the lock, the second reaches the write by now.
+    release.set()
+    for thread in imports:
+        thread.join(5)
+    assert saved == [digest, digest] and len(writes) == 1
 
 
 def test_preview_reads_what_the_two_history_requests_read_and_keeps_retry_after(tmp_path):
