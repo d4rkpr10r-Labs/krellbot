@@ -161,6 +161,7 @@ def _trade_only_transport() -> FakeKrakenTransport:
                 "query-open-trades",
                 "modify-trades",
                 "close-trades",
+                "query-closed-trades",
             ]
         },
     )

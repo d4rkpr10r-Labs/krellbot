@@ -651,7 +651,7 @@ MAIN_BASELINE = {
         0,
         "9bc4dca7bf419fd3f2b3a40e3c1d7e1880fbd58ff57cb9a4dcc02c86d80df1d2",
     ),
-    "src/krellbot/packs/launch/paid-launch-dca.json": (
+    "tests/fixtures/packs/paid-launch-dca.json": (
         NO_ERRORS,
         0,
         "827cd73891e1d357bd0cbe36009b87684c11c9b18d7ac56f7b80fcf8bd9731f0",
@@ -780,7 +780,6 @@ def test_the_fixture_set_is_every_shipped_and_fixture_pack() -> None:
             "tests/fixtures/packs/*.json",
             "src/krellbot/packs/examples/starter-*.json",
             "src/krellbot/packs/modes/*.json",
-            "src/krellbot/packs/launch/*.json",
         )
         for path in REPO.glob(pattern)
     }

@@ -76,8 +76,7 @@ class KalshiPublic:
 
     def get_paper_fees(self, market_id: str) -> FeeSchedule | FeeUnavailable:
         try:
-            market = self.client.get_market(market_id).value
-            return self.client.fee_schedule(market.event_ticker)
+            return self.client.market_fees(market_id)
         except MalformedKalshiData:
             return FeeUnavailable("malformed_fee_schedule")
 
