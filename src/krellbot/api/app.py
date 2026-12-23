@@ -253,6 +253,20 @@ def _live_transport(s: _AppState, *, venue: str = "kraken"):
     return build_venue_preflight_transport(venue=venue, http_transport=s.keys_transport)
 
 
+def _freeze_refusal(exc: live_gate.EntryFrozen, message: str) -> JSONResponse:
+    # Only the known lock contention case is retryable. Never expose exception text.
+    code = "freeze_lock_busy" if exc.args == ("freeze_lock_busy",) else "freeze_generation_unavailable"
+    return JSONResponse(
+        {
+            "schema_version": SCHEMA_VERSION,
+            "code": code,
+            "ok": False,
+            "effect": "refused",
+            "message": message,
+        }
+    )
+
+
 def _live_arm_gate_refusal(
     result: live_gate.LiveGateResult,
     *,
@@ -1585,10 +1599,7 @@ _ENTITLEMENT_RULES: tuple[tuple[str, str, str], ...] = (
     (
         "paid_install_needs_sku_entitlement",
         "records",
-        (
-            "Installing a paid catalogue entry from Packs needs its purchase recorded on this computer as a SKU "
-            "entitlement. Checkout records it; a refund removes it."
-        ),
+        ("Paid packs are not sold individually. A paid catalogue install requires a SKU entitlement on this computer."),
     ),
     (
         "records_can_disagree",
@@ -1698,9 +1709,11 @@ def create_app(
     app.state.krellbot = state
 
     from krellbot.api import predictions as _predictions
+    from krellbot.api import spot_variants as _spot_variants
     from krellbot.api import static as _static
 
     _predictions.register(app)
+    _spot_variants.register(app)
 
     _static.register(
         app,
@@ -2025,6 +2038,8 @@ def create_app(
                 )
             try:
                 state = live_gate.engage_kill(s.home, reason=reason, now=_now_seconds())
+            except live_gate.EntryFrozen as exc:
+                return _freeze_refusal(exc, "Cannot confirm the freeze. Check the workstation state.")
             except ValueError as exc:
                 return JSONResponse(
                     {
@@ -2047,7 +2062,10 @@ def create_app(
                 status_code=200,
             )
         if command == "operations.release_kill":
-            state = live_gate.release_kill(s.home)
+            try:
+                state = live_gate.release_kill(s.home)
+            except live_gate.EntryFrozen as exc:
+                return _freeze_refusal(exc, "Cannot safely release the freeze. Check the workstation state.")
             return JSONResponse(
                 {
                     "schema_version": SCHEMA_VERSION,
@@ -2139,7 +2157,9 @@ def create_app(
             # live) on the operator's word, with the pair typed back. The
             # engine runs the tick's exit under the venue's tick lock: it
             # cancels the stop, sells, journals what executed and holds new
-            # entries. A refusal writes nothing.
+            # entries. A refusal sends nothing; on paper it can keep the one
+            # installment record the next tick would have written (see
+            # run.close_position).
             from krellbot.run import ClosePositionResult, close_position
 
             venue = inner.get("venue")
@@ -3436,6 +3456,38 @@ def create_app(
 
         headers = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
         return StreamingResponse(_emit(), media_type="text/event-stream", headers=headers)
+
+    @app.get("/api/v1/operations/entry-freeze/committed")
+    def entry_freeze_committed(request: Request) -> Response:
+        import sqlite3
+
+        from krellbot.application.freeze_report import committed
+        from krellbot.storage.database import StoreError
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        try:
+            summary = committed(s.home)
+        except live_gate.EntryFrozen:
+            return JSONResponse({"code": "freeze_changed"}, status_code=409)
+        except (OSError, ValueError, ArithmeticError, TypeError, KeyError, AttributeError, sqlite3.Error, StoreError):
+            return JSONResponse({"code": "freeze_report_unavailable"}, status_code=503)
+        return JSONResponse(summary, headers={"Cache-Control": "no-store"})
+
+    @app.get("/api/v1/operations/entry-freeze")
+    def entry_freeze(request: Request) -> Response:
+        """Report the local freeze without disclosing the operator's private reason."""
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        snapshot = live_gate.freeze_state(s.home)
+        return JSONResponse(
+            {"schema_version": "1", "generation": snapshot.generation, "engaged": snapshot.engaged},
+            headers={"Cache-Control": "no-store"},
+        )
 
     @app.get("/api/v1/operations")
     async def operations(request: Request) -> Response:
@@ -4852,6 +4904,25 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    @app.get("/api/v1/paper/capabilities")
+    def paper_capabilities(request: Request) -> Response:
+        """Local paper coverage, operating schedule and observed checks, without account data."""
+        from krellbot.application.venue_capabilities import capabilities
+        from krellbot.service.supervise import effective_scheduler_status
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        now = _app_now(s)
+        try:
+            scheduler = effective_scheduler_status(
+                s.home, write_root=_scheduler_write_root(s), supervisor=_scheduler_supervisor(s), now=now
+            )
+        except (OSError, RuntimeError, ValueError):  # Unknown schedule.
+            scheduler = None
+        return JSONResponse(capabilities(s.home, now=now, scheduler=scheduler), headers={"Cache-Control": "no-store"})
+
     @app.get("/api/v1/paper/assumptions")
     async def paper_assumptions(request: Request) -> Response:
         """What a paper run on one venue assumes, as the paper engine uses it.
@@ -5056,7 +5127,7 @@ def create_app(
         holds a strategy-owned position: its ``venue``, ``pair`` and
         ``pack_id`` (as Paper runs keys a run) and ``left_in_place`` with
         the ``asset``, ``qty`` and resting ``stop`` (null when none rests)
-        as exact Decimal strings. Stop paper run leaves these unmanaged.
+        as exact Decimal strings. New stops keep exits managed on paper ticks.
         Its own route, so ``/api/v1/paper/history`` keeps quantities and
         stops off its closed shape. A live run is never read. Read-only:
         never constructs a venue, writes, or reaches the network.
@@ -5623,6 +5694,10 @@ def create_app(
             headers={"Cache-Control": "no-store"},
         )
 
+    from krellbot.api import risk as _risk
+
+    _risk.register(app)
+
     # ---- M30.9: account-wide exposure by asset (read-only) ----
 
     @app.get("/api/v1/portfolio/exposure")
@@ -5701,7 +5776,7 @@ def create_app(
         """
 
         from krellbot import secrets as kb_secrets
-        from krellbot.application.paper_replay_compare import project_replay_compare
+        from krellbot.application.paper_replay_compare import comparison_page, project_replay_compare
 
         s = _state(request.app)
         denied = _gate_get(request, s)
@@ -5721,11 +5796,17 @@ def create_app(
             return refused(400, "invalid_venue", "venue must be a known venue id, e.g. coinbase")
         if _PAPER_FILLS_PAIR.fullmatch(pair) is None:
             return refused(400, "invalid_pair", "pair must be a pair id such as ETH-USD or BTCUSDT")
+        try:
+            page = comparison_page(request.query_params.getlist("start"), request.query_params.getlist("limit"))
+        except ValueError:
+            return refused(400, "invalid_comparison_page", "Use first or a zero-based start and a limit of 1 to 1000.")
         jobs = getattr(s, "jobs", None)
         read_runs = jobs.run_evidence if jobs is not None else None
         try:
             # It reads the journal, the wallet, datasets and stored research runs, and replays a backtest.
-            body = await asyncio.to_thread(project_replay_compare, s.home, venue=venue, pair=pair, read_runs=read_runs)
+            body = await asyncio.to_thread(
+                project_replay_compare, s.home, venue=venue, pair=pair, page=page, read_runs=read_runs
+            )
         except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
             return refused(500, "replay_compare_unavailable", "Krellbot could not compare this paper run.")
         if body is None:
@@ -6464,7 +6545,8 @@ def create_app(
             return _ai_refused(exc)
         result = await asyncio.to_thread(probe, conn, adapter, list_models=list_models)
         try:
-            updated = await asyncio.to_thread(store.set_capability, conn.id, result.capability)
+            # Recorded only while the connection still uses the probed model (a PATCH may have changed it).
+            updated = await asyncio.to_thread(store.set_capability, conn.id, result.capability, probed_model=conn.model)
             active = store.active()
         except ConnectionRefused as exc:
             return _ai_refused(exc)
@@ -6484,7 +6566,11 @@ def create_app(
 
     @app.get("/api/v1/ai/providers")
     async def ai_providers(request: Request) -> Response:
-        """List the AI provider presets a connection can start from."""
+        """List the AI provider presets a connection can start from.
+
+        ``credential`` is ``required``, ``optional`` (custom endpoints) or
+        ``not_needed`` (a keyless preset such as Ollama, which refuses a key).
+        """
 
         from krellbot.ai.providers import PRESETS
 
@@ -6501,7 +6587,7 @@ def create_app(
                 "custom": p.custom,
                 "signin": p.signin,
                 "lists_models": p.lists_models,
-                "credential": "optional" if p.custom else "required",
+                "credential": "not_needed" if p.keyless else ("optional" if p.custom else "required"),
             }
             for p in PRESETS.values()
         ]
@@ -6558,6 +6644,38 @@ def create_app(
             )
         return _ai_json({"ok": True, "effect": "unchanged", "models": [m.as_dict() for m in pick.models]})
 
+    @app.get("/api/v1/ai/local/ollama")
+    async def ai_local_ollama(request: Request) -> Response:
+        """Whether Ollama runs on the computer running Krellbot, what it has, and the model to suggest (M42.3).
+
+        Read only when the person picks the local choice: nothing asks Ollama at
+        startup or in the background. Reads Ollama's ``/api/version``,
+        ``/api/tags`` and ``/api/ps`` at the fixed loopback address
+        ``127.0.0.1:11434`` only (no host, port or URL comes from the request),
+        with no key, no redirect, no proxy and a capped body
+        (``local_ollama.OllamaReader``). With Tailscale remote access on, that
+        is still the computer running Krellbot, not the browser's device.
+
+        Always 200. ``running``; ``version`` and ``too_old`` (below 0.8.0, no
+        streamed tool calls); ``models``, the installed ones (``name`` and
+        ``size`` in bytes; Ollama Cloud models are left out, and so are models
+        the model-listing route drops as not chat models, such as embedding
+        models); ``total_memory_bytes``; ``recommended``, a guide tag whether
+        or not it is installed; ``context_length``, the smallest window Ollama
+        reports for its loaded chat models. ``null`` means unknown (not
+        running, an unreadable answer, or no chat model loaded); Ollama's body
+        is never echoed.
+        """
+
+        from krellbot.ai import local_ollama
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        found = await asyncio.to_thread(local_ollama.detect_ollama, s.ai_transport or local_ollama.OllamaReader())
+        return _ai_json({"ok": True, "effect": "unchanged", **found.as_dict()})
+
     @app.get("/api/v1/ai/connections")
     async def ai_connections(request: Request) -> Response:
         """List AI connections and the active one. Never returns or reads a credential."""
@@ -6590,7 +6708,9 @@ def create_app(
 
         Body: ``preset``, ``model``, and optionally ``credential``,
         ``base_url`` (custom presets only) and ``label``. A custom endpoint
-        with no key is stored as ``auth: "none"``.
+        with no key is stored as ``auth: "none"``, as a keyless preset
+        (Ollama) always is; a key sent with a keyless preset is refused with
+        ``ai_credential_not_needed``.
         """
 
         from krellbot.ai.connections import ConnectionRefused
@@ -6660,6 +6780,55 @@ def create_app(
             return _ai_refused(exc)
         forget_connection(s.home, conn_id)
         return _ai_json({"ok": True, "effect": "changed", "removed": conn_id})
+
+    @app.patch("/api/v1/ai/connections/{conn_id}")
+    async def ai_connections_change_model(conn_id: str, request: Request) -> Response:
+        """Change a connection's model, then probe it (M42.2). Answers as the add route does.
+
+        Body: exactly ``{"model": "<id>"}``; any other field is
+        ``ai_body_invalid``. The model id is cleaned as the add route cleans
+        it; an invalid one is ``ai_model_invalid`` and changes nothing.
+        The model change itself never reads, writes or deletes the keychain
+        entry, and the credential is never returned. The probe that follows
+        uses the credential as the probe route does: a ChatGPT sign-in
+        within 300 seconds of expiry is renewed first (a refresh grant to
+        auth.openai.com rotates its keychain record before the probe asks
+        api.openai.com), and a sign-in OpenAI reports ended is cleared and
+        answered 409 ``ai_chatgpt_signin_required``.
+
+        The new model is kept even when its probe fails, as an added
+        connection is kept when its first probe fails: the answer is 200
+        with ``capability: "failed"`` and the probe's error code, so the
+        caller can try the next model. When the probe cannot run (for
+        example the key is missing from the keychain, or the sign-in has
+        ended), the answer is that refusal and the new model stays
+        ``unprobed``. Which connection is active does not change. If
+        another change lands while the probe runs, ``connection`` shows the
+        newer model, with no capability taken from this probe, while
+        ``probe`` still describes the model this request set.
+        """
+
+        from krellbot.ai.connections import ConnectionRefused, is_connection_id
+
+        s = _state(request.app)
+        denied = _gate_state_change(request, s)
+        if denied is not None:
+            return denied
+        if not is_connection_id(conn_id):
+            return _ai_not_found()
+        try:
+            payload = await request.json()
+        except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+            return _ai_invalid_body()
+        if not isinstance(payload, dict) or set(payload) != {"model"}:
+            return _ai_invalid_body()
+
+        store = _ai_store(s)
+        try:
+            conn = await asyncio.to_thread(store.set_model, conn_id, payload["model"])
+        except ConnectionRefused as exc:
+            return _ai_refused(exc)
+        return await _ai_probe_and_record(s, store, conn)
 
     @app.post("/api/v1/ai/connections/{conn_id}/signout")
     async def ai_connections_signout(conn_id: str, request: Request) -> Response:
@@ -6824,8 +6993,14 @@ def create_app(
                     if base_url is not None and base_url.rstrip("/") != preset.base_url:
                         raise ConnectionRefused("ai_endpoint_fixed")
                     url = preset.base_url
-                key = ConnectionStore._clean_credential(api_key)
-                if key is None and not preset.custom:
+                if preset.keyless:
+                    # A keyless preset (Ollama) lists with no key; a key sent with it is refused, unread.
+                    if api_key is not None and api_key.strip():
+                        raise ConnectionRefused("ai_credential_not_needed")
+                    key = None
+                else:
+                    key = ConnectionStore._clean_credential(api_key)
+                if key is None and not preset.custom and not preset.keyless:
                     raise ConnectionRefused("ai_credential_required")
                 if not preset.lists_models:
                     from krellbot.ai.models import REASON_NO_MODEL_LIST

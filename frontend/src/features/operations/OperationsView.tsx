@@ -6,15 +6,22 @@ import {
   useState,
   type JSX,
 } from "react";
+import { useEntryFreeze } from "./EntryFreeze";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { PageHeader } from "../../components/page/PageHeader";
 import { formatMarket } from "../../components/format/marketName";
 import { NameDetails } from "../../components/format/NameDetails";
-import { formatStrategyName } from "../../components/format/strategyName";
+import {
+  savedStrategyName,
+  useSavedStrategies,
+  type SavedStrategiesReader,
+} from "../../components/format/savedStrategyNames";
 import { releaseCopy, type ReleaseCopy } from "../../release/releaseCopy";
 import { ReleasePolicyScope, useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import "./OperationsView.signal.css";
 import { ALERTS_FILTER_STORAGE_KEY, AlertsFilter, unreadAlertCount } from "./AlertsFilter";
 import { DeploymentHistory } from "./DeploymentHistory";
+import { DeploymentLastCheck, type PaperHealthReader } from "./DeploymentLastCheck";
 import { summarizeOperationMode } from "./operationModeLabel";
 import { summarizeDeploymentRefused } from "./deploymentRefusedSummary";
 import { DeploymentsCsvExport } from "./DeploymentsCsvExport";
@@ -86,8 +93,8 @@ const UNKNOWN_OUTCOME_TEXT =
 const LAST_READ_NEVER_TEXT =
   "Last successful read from this dashboard server: never — nothing has been read yet";
 const LAST_READ_PREFIX = "Last successful read from this dashboard server:";
-const LAST_READ_QUALIFIER =
-  "local server read age only — not exchange-candle freshness and not proof the bot is trading";
+// Each paper run's last check, on its row, is what shows it is working (M41.17).
+const LAST_READ_QUALIFIER = "local server read age only — not exchange-candle freshness";
 const MANUAL_REFRESH_LABEL = "Refresh now";
 const MANUAL_REFRESH_BUSY_LABEL = "Refreshing…";
 const LOADING_TEXT = "Loading operations…";
@@ -95,16 +102,24 @@ const LOAD_FAILURE_PREFIX = "Failed to load operations view: ";
 const PACK_LABEL = "Strategy";
 const MARKET_LABEL = "Market";
 const MODE_LABEL = "Mode";
-const ENTRIES_LABEL = "Entries";
-const PAGE_SUB_LIVE_IN_PLACE =
-  "Live status, kill switch, and deployment controls first. Scheduler, notifications, journal, and live authorization stay under Advanced.";
-const PAGE_SUB_LIVE_GROUPED =
-  "Live status, kill switch, and deployment controls first. Scheduler, notifications, and journal stay under Advanced.";
+// The row's new-buys state, in words. With no state read, only Pause, the
+// protective control, is offered: pausing again changes nothing.
+const ENTRIES_ACTIVE_WORD = "active";
+const ENTRIES_PAUSED_WORD = "paused";
+const ENTRIES_UNKNOWN_TEXT =
+  "Krellbot could not read whether new buys are on. Pause is still offered; Resume stays off until it can. Refresh to read it again.";
+function operationsSubtitle(liveInPlace: boolean, hasFreezeControl: boolean): string {
+  const control = hasFreezeControl ? "entry freeze" : "kill switch";
+  const advanced = liveInPlace ? "journal, and live authorization" : "and journal";
+  return `Live status, ${control}, and deployment controls first. Scheduler, notifications, ${advanced} stay under Advanced.`;
+}
 const PROMOTE_LABEL = "Promote to live candidate";
 // What the live section holds, named as the person sees it (M46.A3).
 const LIVE_SECTION_CONTENTS = "Promote to live candidate, Live authorization and the link to Deploy.";
 const LIVE_SECTION_CONTENTS_WITHOUT_DEPLOY = "Promote to live candidate and Live authorization.";
 const NO_PROMOTE_ROWS_TEXT = "No deployments to promote.";
+/** The deployments before the first operations read: none, so nothing names them yet. */
+const NO_DEPLOYMENTS: readonly DeploymentRow[] = [];
 
 export type { OperationsClient } from "./client";
 export type OperationsViewProps = {
@@ -121,6 +136,13 @@ export type OperationsViewProps = {
   onOpenDeploy?: () => void;
   /** Opens Run for setup without arming a strategy. */
   onOpenRun?: () => void;
+  /**
+   * Reads the saved strategies (`listOwnedDrafts`), so each deployment's
+   * strategy reads by the name Run gives it (M41.15); without it, by its id
+   * alone. Its paper health read (`getHealth`) gives each paper run's last
+   * check (M41.17); without it, no row says one.
+   */
+  paperClient?: SavedStrategiesReader & PaperHealthReader;
 };
 
 function rowId(venue: string, pair: string): string {
@@ -145,6 +167,14 @@ function pauseButtonId(venue: string, pair: string): string {
 
 function resumeButtonId(venue: string, pair: string): string {
   return `ops-resume-${venue}-${pair}`.replace(/\//g, "-");
+}
+
+function entriesStateId(venue: string, pair: string): string {
+  return `ops-entries-state-${venue}-${pair}`.replace(/\//g, "-");
+}
+
+function lastCheckId(venue: string, pair: string): string {
+  return `ops-last-check-${venue}-${pair}`.replace(/\//g, "-");
 }
 
 function pauseResultId(venue: string, pair: string): string {
@@ -359,6 +389,7 @@ export function OperationsView({
   agentActivityClient,
   onOpenDeploy,
   onOpenRun,
+  paperClient,
 }: OperationsViewProps): JSX.Element {
   const defaultNotificationsClient = useMemo(
     () => createNotificationsHttpClient(),
@@ -376,6 +407,8 @@ export function OperationsView({
   const agentActivity = agentActivityClient ?? defaultAgentActivityClient;
   const outerRelease = useReleasePolicy();
   const alertsHeading = useRef<HTMLHeadingElement>(null);
+  const freeze = useEntryFreeze();
+  const refreshFreeze = freeze?.refresh;
   const [killReason, setKillReason] = useState<string>("");
   const killInFlight = useRef(false);
   const [killPending, setKillPending] = useState(false);
@@ -410,6 +443,9 @@ export function OperationsView({
 
   const { view, viewSession, fetchError, refreshing, lastSuccessAgeMs, refresh } =
     useOperationsRefresh(client, { session: outerRelease.session });
+  // Each deployment's strategy by the name Run gives it (M41.15): the label
+  // it was saved with, read again only when another strategy is deployed.
+  const savedStrategies = useSavedStrategies(paperClient, view?.deployments ?? NO_DEPLOYMENTS);
 
   // Check the stop (M46.K7) can leave a stop that sold before it left the
   // book held in Unresolved orders: that list reads again whenever the answer
@@ -435,6 +471,17 @@ export function OperationsView({
     },
     [refresh],
   );
+
+  // A scheduler or another tab can change the gate between Operations polls.
+  // Refresh the reason and age too, even if a freeze was released and re-engaged.
+  const generation = freeze?.state?.generation;
+  const previousGeneration = useRef(generation);
+  useEffect(() => {
+    if (previousGeneration.current !== generation) {
+      previousGeneration.current = generation;
+      void refresh();
+    }
+  }, [generation, refresh]);
 
   const handlePromote = useCallback(
     async (venue: string, pair: string): Promise<void> => {
@@ -579,10 +626,11 @@ export function OperationsView({
         err instanceof Error ? err.message : String(err)
       } — ${UNKNOWN_OUTCOME_TEXT}`);
     } finally {
+      refreshFreeze?.();
       killInFlight.current = false;
       setKillPending(false);
     }
-  }, [client, killReason, refresh]);
+  }, [client, killReason, refresh, refreshFreeze]);
 
   const handleAck = useCallback(
     async (alertId: string): Promise<void> => {
@@ -606,7 +654,7 @@ export function OperationsView({
   if (view === null && fetchError === null) {
     return (
       <section className="kbot-ops" data-testid="operations-view">
-        <h1 className="kbot-shell__heading">Operations</h1>
+        <PageHeader title="Operations" />
         <p className="kbot-ops__empty" role="status">{LOADING_TEXT}</p>
       </section>
     );
@@ -615,7 +663,7 @@ export function OperationsView({
   if (view === null) {
     return (
       <section className="kbot-ops" data-testid="operations-view">
-        <h1 className="kbot-shell__heading">Operations</h1>
+        <PageHeader title="Operations" />
         <p className="kbot-ops__empty" role="alert">
           {LOAD_FAILURE_PREFIX}
           {fetchError}
@@ -734,18 +782,11 @@ export function OperationsView({
 
   return (
     <section className="kbot-ops" data-testid="operations-view">
-      <header className="kbot-shell__pagehead kbot-ops__head">
-        <div className="kbot-shell__pagehead-copy kbot-ops__head-titles">
-          <h1 className="kbot-shell__heading">Operations</h1>
-          <p className="kbot-shell__pagesub kbot-ops__pagesub">
-            {liveInPlace ? PAGE_SUB_LIVE_IN_PLACE : PAGE_SUB_LIVE_GROUPED}
-          </p>
-          <p className="kbot-ops__read-age" data-testid="ops-last-read-age">
-            {lastSuccessAgeMs === null
-              ? LAST_READ_NEVER_TEXT
-              : `${LAST_READ_PREFIX} ${formatReadAge(lastSuccessAgeMs)} (${LAST_READ_QUALIFIER})`}
-          </p>
-        </div>
+      <PageHeader
+        title="Operations"
+        subtitle={operationsSubtitle(liveInPlace, Boolean(freeze))}
+        subtitleClassName="kbot-ops__pagesub"
+        actions={
         <div className="kbot-ops__head-actions">
           <button
             type="button"
@@ -770,7 +811,14 @@ export function OperationsView({
             {fetchError === null ? `Alerts · ${unreadAlertCount(view.alerts)} unread` : "View alerts"}
           </button>
         </div>
-      </header>
+        }
+      >
+        <p className="kbot-ops__read-age" data-testid="ops-last-read-age">
+          {lastSuccessAgeMs === null
+            ? LAST_READ_NEVER_TEXT
+            : `${LAST_READ_PREFIX} ${formatReadAge(lastSuccessAgeMs)} (${LAST_READ_QUALIFIER})`}
+        </p>
+      </PageHeader>
       {fetchError !== null ? (
         <p className="kbot-ops__stale" role="alert" data-testid="ops-stale-warning">
           {STALE_PREFIX} — refresh failed: {fetchError}; {STALE_SUFFIX}.
@@ -793,10 +841,10 @@ export function OperationsView({
 
           <section
             className="kbot-ops__panel kbot-ops__panel--kill"
-            aria-label="Kill switch"
+            aria-label={freeze ? "Freeze new entries" : "Kill switch"}
             data-testid="ops-kill"
           >
-            <h2 className="kbot-ops__panel-title">Kill switch</h2>
+            <h2 className="kbot-ops__panel-title">{freeze ? "Freeze new entries" : "Kill switch"}</h2>
             <p className="kbot-ops__kill-state" data-testid="ops-kill-state">
               {killStateText(view.live.kill_switch.engaged, view.live.kill_switch.reason)}
             </p>
@@ -829,7 +877,7 @@ export function OperationsView({
                   void handleKill("engage");
                 }}
               >
-                Engage kill switch
+                {freeze ? "Freeze new entries" : "Engage kill switch"}
               </button>
               {killEngaged ? (
                 <button
@@ -841,7 +889,7 @@ export function OperationsView({
                     void handleKill("release");
                   }}
                 >
-                  Release kill switch
+                  {freeze ? "Release entry freeze" : "Release kill switch"}
                 </button>
               ) : null}
             </div>
@@ -850,7 +898,9 @@ export function OperationsView({
                 {killFeedback}
               </p>
             ) : null}
-            <p className="kbot-ops__kill-helper">{KILL_HELPER}</p>
+            <p className="kbot-ops__kill-helper">{freeze
+              ? "Blocks arms, resumes and buys across spot, Kalshi and Polymarket. Protective exits, manual close, settlement, reconciliation, recording and research continue. Earlier fills stand."
+              : KILL_HELPER}</p>
           </section>
         </div>
 
@@ -892,7 +942,10 @@ export function OperationsView({
                   const resumeResult = resumeResults[resumeKey];
                   const pausePending = pending.has(pauseKey);
                   const resumePending = pending.has(resumeKey);
-                  const strategyName = formatStrategyName(deployment.pack_id);
+                  // Only the control that changes the state the engine reported is offered.
+                  const entriesPaused = deployment.entries_paused;
+                  const stateId = entriesStateId(deployment.venue, deployment.pair);
+                  const strategyName = savedStrategyName(savedStrategies, deployment);
                   // With no name but its slug, the slug is shown once, as the name.
                   const slugOnly = strategyName === deployment.pack_id;
                   return (
@@ -926,30 +979,48 @@ export function OperationsView({
                         />
                       </div>
                       <div className="kbot-ops__deployment-facts">
-                        <div className="kbot-ops__deployment-fact">
-                          <span className="kbot-ops__fact-label">{MODE_LABEL}</span>
-                          <span className="kbot-ops__deployment-mode">
-                            {summarizeOperationMode(deployment.mode).label}
-                          </span>
-                        </div>
-                        <div className="kbot-ops__deployment-fact">
-                          <span className="kbot-ops__fact-label">{ENTRIES_LABEL}</span>
-                          <span
-                            className={`kbot-ops__deployment-entries${
-                              deployment.entries_paused
-                                ? " kbot-ops__deployment-entries--paused"
-                                : ""
-                            }`}
-                          >
-                            {deployment.entries_paused ? "paused" : "active"}
-                          </span>
-                        </div>
+                        {/* The mode badge above names one mode for every row (M41.17). */}
+                        {modes.length > 1 ? (
+                          <div className="kbot-ops__deployment-fact">
+                            <span className="kbot-ops__fact-label">{MODE_LABEL}</span>
+                            <span className="kbot-ops__deployment-mode">
+                              {summarizeOperationMode(deployment.mode).label}
+                            </span>
+                          </div>
+                        ) : null}
+                        <p className="kbot-ops__entries-state" id={stateId} data-testid={stateId}>
+                          {entriesPaused === null ? (
+                            ENTRIES_UNKNOWN_TEXT
+                          ) : (
+                            <>
+                              New buys are{" "}
+                              <span
+                                className={`kbot-ops__deployment-entries${
+                                  entriesPaused ? " kbot-ops__deployment-entries--paused" : ""
+                                }`}
+                              >
+                                {entriesPaused ? ENTRIES_PAUSED_WORD : ENTRIES_ACTIVE_WORD}
+                              </span>
+                              .
+                            </>
+                          )}
+                        </p>
+                        {deployment.mode === "paper" ? (
+                          <DeploymentLastCheck
+                            reader={paperClient}
+                            venue={deployment.venue}
+                            pair={deployment.pair}
+                            onOpenRun={onOpenRun}
+                            testId={lastCheckId(deployment.venue, deployment.pair)}
+                          />
+                        ) : null}
                       </div>
                       <div className="kbot-ops__row-actions">
                         <button
                           type="button"
                           data-testid={pauseButtonId(deployment.venue, deployment.pair)}
-                          disabled={pausePending}
+                          disabled={pausePending || entriesPaused === true}
+                          aria-describedby={stateId}
                           onClick={() => {
                             void handlePause(deployment.venue, deployment.pair);
                           }}
@@ -959,7 +1030,8 @@ export function OperationsView({
                         <button
                           type="button"
                           data-testid={resumeButtonId(deployment.venue, deployment.pair)}
-                          disabled={resumePending}
+                          disabled={resumePending || entriesPaused !== true || killEngaged}
+                          aria-describedby={stateId}
                           onClick={() => {
                             void handleResume(deployment.venue, deployment.pair);
                           }}

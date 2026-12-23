@@ -1,4 +1,5 @@
-"""Brain guide: which providers suit Krell, plain-words notes on model types, and free-model picks.
+"""Brain guide: which providers suit Krell, plain-words notes on model types, free-model picks
+and local-model picks.
 
 The data lives in ``brain_guide.json`` next to this file and ships as package data.
 It may hold operating thresholds (a context floor, memory needs), but still no prices,
@@ -79,11 +80,54 @@ class FreeModelsGuide:
 
 
 @dataclass(frozen=True)
+class LocalModel:
+    """A model Krellbot may recommend for Ollama next to Krellbot.
+
+    ``tag`` is the Ollama library tag, checked against ``source_url`` on
+    ``as_of``. ``memory_gb`` is Krellbot's operating threshold for the
+    computer's total memory, in GB of 1,000,000,000 bytes (a computer sold as
+    16 GB reports a little less than 16 GiB and still counts); the source
+    lists the model's size, not this threshold.
+    """
+
+    label: str
+    tag: str
+    memory_gb: int
+    as_of: str
+    source_url: str
+
+
+@dataclass(frozen=True)
+class LocalContextGuide:
+    """Ollama's default context window and how to raise it (``env_var``), from ``source_url`` on ``as_of``.
+
+    ``min_context`` is Krellbot's floor, the free models' floor.
+    """
+
+    default_context: int
+    default_text: str
+    min_context: int
+    env_var: str
+    how_to_raise: str
+    as_of: str
+    source_url: str
+
+
+@dataclass(frozen=True)
+class LocalModelsGuide:
+    """Local models, smallest memory need first, and the context how-to."""
+
+    models: tuple[LocalModel, ...]
+    context: LocalContextGuide
+
+
+@dataclass(frozen=True)
 class Guide:
     raw: dict[str, Any]
     variants: tuple[Variant, ...]
     tier_by_provider: dict[str, str]
     free_models: FreeModelsGuide
+    local_models: LocalModelsGuide
 
 
 def _require_str(obj: Any, key: str, where: str) -> str:
@@ -133,6 +177,77 @@ def _validate_free_models(section: Any) -> FreeModelsGuide:
         as_of=_require_str(section, "as_of", where),
         source_url=_require_https(section, where),
         _prefer_regexes=tuple(r for r in (_compile((p,)) for p in patterns) if r is not None),
+    )
+
+
+# name:tag, optionally namespace/name:tag, with an explicit tag. These characters only: the tag is
+# shown in an ``ollama pull`` command, so nothing in it can read as shell syntax.
+_OLLAMA_TAG = re.compile(r"[a-z0-9][a-z0-9._-]*(?:/[a-z0-9][a-z0-9._-]*)?:[a-z0-9][a-z0-9._-]*")
+_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_ENV_VAR = re.compile(r"[A-Z][A-Z0-9_]*")
+
+
+def _require_positive_int(obj: dict, key: str, where: str) -> int:
+    value = obj.get(key)
+    if type(value) is not int or value <= 0:
+        raise GuideError(f"{where}: {key} must be a positive integer")
+    return value
+
+
+def _require_date(obj: dict, key: str, where: str) -> str:
+    value = _require_str(obj, key, where)
+    if _DATE.fullmatch(value) is None:
+        raise GuideError(f"{where}: {key} must be a YYYY-MM-DD date")
+    return value
+
+
+def _validate_local_models(section: Any) -> LocalModelsGuide:
+    where = "local_models"
+    if not isinstance(section, dict):
+        raise GuideError(f"{where}: missing or not an object")
+    entries = section.get("models")
+    if not isinstance(entries, list) or not entries:
+        raise GuideError(f"{where}: models must be a non-empty list")
+    models: list[LocalModel] = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            raise GuideError(f"{where}: each model must be an object")
+        tag = _require_str(entry, "tag", f"{where} model")
+        if _OLLAMA_TAG.fullmatch(tag) is None:
+            raise GuideError(f"{where}: tag {tag!r} is not an Ollama name:tag")
+        model = LocalModel(
+            label=_require_str(entry, "label", f"{where} {tag}"),
+            tag=tag,
+            memory_gb=_require_positive_int(entry, "memory_gb", f"{where} {tag}"),
+            as_of=_require_date(entry, "as_of", f"{where} {tag}"),
+            source_url=_require_https(entry, f"{where} {tag}"),
+        )
+        if models and (model.memory_gb <= models[-1].memory_gb or any(m.tag == tag for m in models)):
+            raise GuideError(f"{where}: models must be distinct and ordered by memory need, smallest first")
+        models.append(model)
+
+    context = section.get("context")
+    if not isinstance(context, dict):
+        raise GuideError(f"{where}: context missing or not an object")
+    cwhere = f"{where} context"
+    env_var = _require_str(context, "env_var", cwhere)
+    if _ENV_VAR.fullmatch(env_var) is None:
+        raise GuideError(f"{cwhere}: env_var must be an environment variable name")
+    min_context = _require_positive_int(context, "min_context", cwhere)
+    how_to_raise = _require_str(context, "how_to_raise", cwhere)
+    if f"{env_var}={min_context}" not in how_to_raise:
+        raise GuideError(f"{cwhere}: how_to_raise must show {env_var}={min_context}")
+    return LocalModelsGuide(
+        models=tuple(models),
+        context=LocalContextGuide(
+            default_context=_require_positive_int(context, "default_context", cwhere),
+            default_text=_require_str(context, "default_text", cwhere),
+            min_context=min_context,
+            env_var=env_var,
+            how_to_raise=how_to_raise,
+            as_of=_require_date(context, "as_of", cwhere),
+            source_url=_require_https(context, cwhere),
+        ),
     )
 
 
@@ -200,7 +315,14 @@ def _validate(raw: Any) -> Guide:
     if not variants or variants[-1].id != "balanced" or variants[-1].patterns:
         raise GuideError("the last variant must be the default 'balanced' class with no patterns")
     free_models = _validate_free_models(raw.get("free_models"))
-    return Guide(raw=raw, variants=tuple(variants), tier_by_provider=tier_by_provider, free_models=free_models)
+    local_models = _validate_local_models(raw.get("local_models"))
+    return Guide(
+        raw=raw,
+        variants=tuple(variants),
+        tier_by_provider=tier_by_provider,
+        free_models=free_models,
+        local_models=local_models,
+    )
 
 
 @lru_cache(maxsize=1)

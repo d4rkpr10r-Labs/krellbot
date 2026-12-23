@@ -54,3 +54,63 @@ in median time to visible result fails this gate. A smoke comparison is
 insufficient for a performance claim. The full comparison requires both
 medians to fall by at least 25%, no median scroll regression, and nearest-rank
 p95 detail latency under 250 ms in each population.
+
+## Where the time went
+
+Each measured submission records `first_summary_ms` and `stages_ms`.
+The browser's click to the first visible total-return value is partitioned
+into the following elapsed milliseconds.
+
+| Stage | Boundaries |
+| --- | --- |
+| queue | First job persistence through worker dispatch |
+| load | Worker start through the nominal data checkpoint, including pack validation |
+| compute | Data checkpoint through the completed runner, including cost reruns |
+| store | Completion through persisted result |
+| poll | Stored result through the start of the response render |
+| serialization | JSON response rendering |
+| dispatch_and_transfer | Click through completed body less the server interval, including launch and browser delivery |
+| parse | Browser resource completion through resolution of the native JSON reader |
+| summary_render | JSON readiness through the first visible result metric |
+
+The durations must add up within 0.01 ms after rounding. The independent
+`run_ms` timer includes the Playwright click command and its wait for a
+visible result. [ADR 0045](../docs/adr/0045-research-stage-clocks.md) records
+the measurement definitions and limitations. No timing enters a receipt.
+
+## Public engine tape
+
+Run the separate offline replay from the repository root with a fresh
+output filename. The command refuses to overwrite an existing result.
+
+```sh
+uv run --no-sync python -m bench.tape spot-v1-report.json
+```
+
+The [v1 tape](tapes/spot-v1) is a synthetic MIT-licensed example.
+`hourly.csv` contains 24 hourly bars starting at 2024-01-01 UTC. Prices
+and volumes are invented. The market identifier selects the simulation
+contract. No network or account is involved. The pack uses a two-bar
+simple moving average. A crossing signal at a close orders at the next
+open, with a 10% stop and the costs in `scenario.json`. The trade list
+includes both a buy and a stop on the same bar. Volume does not establish
+executable size.
+
+The report contains 30 independent simulations in one process. Each
+`engine_ns` interval covers `Backtester.run()`, including signals and
+ledger updates. Input parsing and evidence derivation occur outside that
+interval. Each sample carries its machine fingerprint and all reference
+hashes. The public tape uses a different workload from the 100k browser
+test. It cannot establish browser latency or another engine's performance.
+
+The [reference](tapes/spot-v1/reference.json) uses the same compact JSON
+hashing convention as NS20. The workload binds the `pack` and `scenario`
+objects plus `csv_sha256`, the SHA-256 of the LF-terminated CSV bytes.
+The ordered events are the full research trace. Decision rows contain
+timestamp, long target, reason and stop price or null. Cash history rows
+contain timestamp, cash, position and marked equity. The final ledger
+contains the last three amounts without a timestamp. Ledger and stop
+values use Python Decimal strings. The fills hash includes every leg
+under its timestamp. The receipt hash covers the complete v1 receipt.
+[ADR 1102](../docs/adr/1102-public-engine-tape.md) defines when to publish
+a new reference. Any mismatch stops the report before output.

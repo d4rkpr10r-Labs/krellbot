@@ -10,6 +10,8 @@ import subprocess
 import sys
 from pathlib import Path
 
+from bench.stages import partition
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKLOAD = "ns20-100k-sma2-kraken-suiusd-10bps-v2"
 
@@ -20,6 +22,9 @@ def digest(obj):
 
 def capture(home, measurements):
     job_id = measurements.pop("job")
+
+    server = json.loads((home / f"{job_id}.stages.json").read_text())
+    measurements.update(partition(server, measurements.pop("browser_marks")))
     data = json.loads((home / "research-jobs" / f"{job_id}.json").read_text())["result"]
     fills = json.loads((home / "research-fills" / f"{job_id}.json").read_text())["fills"]
     ledger = (home / "ledger.jsonl").read_text().splitlines()
@@ -43,6 +48,7 @@ def summary(runs):
     from math import ceil
     from statistics import median
 
+    matching_evidence(runs)
     for row in runs:
         for key in ("run_ms", "bottom_ms", "middle_ms", "detail_ms"):
             if type(row[key]) is not int or row[key] < 0:
@@ -71,8 +77,9 @@ def matching_evidence(runs):
     for field in ("ordered_event_sha256", "receipt_sha256", "fills_sha256", "final_ledger_sha256"):
         if (
             not runs
+            or not isinstance(runs[0].get(field), str)
             or not re.fullmatch("[0-9a-f]{64}", runs[0][field])
-            or any(r[field] != runs[0][field] for r in runs)
+            or any(r.get(field) != runs[0][field] for r in runs)
         ):
             raise ValueError(f"Missing or changed {field}")
 

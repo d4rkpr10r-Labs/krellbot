@@ -741,6 +741,10 @@ def test_facade_writes_nothing(home):
 
 def test_settings_disclosure_says_a_refund_does_not_stop_entries(home):
     rules = {rule["key"]: rule["text"] for rule in _entitlements_route(home, 1)["rules"]}
+    install = rules["paid_install_needs_sku_entitlement"]
+    assert "Paid packs are not sold individually." in install
+    assert "requires a SKU entitlement on this computer" in install
+    assert "Checkout" not in install
     text = rules["records_can_disagree"]
     assert "The license status decides new entries. The SKU entitlements decide paid installs." in text
     assert "separate records on this computer and can disagree" in text

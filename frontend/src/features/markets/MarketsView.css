@@ -295,3 +295,22 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
     animation: kbot-shell-view-fade var(--motion-duration-view) var(--motion-ease-site) backwards;
   }
 }
+
+.market-watch-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.market-watch-row button { min-height: 44px; }
+
+.market-arm label.market-replay-variant {
+  display: flex;
+  align-items: center;
+  grid-column: 1 / -1;
+}
+.kbot-shell .market-arm .market-replay-variant input[type="checkbox"] { width: auto; }
+.market-result code { overflow-wrap: anywhere; }

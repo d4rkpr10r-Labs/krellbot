@@ -1,16 +1,21 @@
+import { EventContract } from "../paper/PaperContract";
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
+import { useEntryFreeze } from "../operations/EntryFreeze";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
+import { EventSummary } from "../paper/RunSummary";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 import { PROVIDERS, type Provider } from "./client";
 import { useSnapshot } from "./useSnapshot";
-import { ImportPredictionPack, ExportPredictionPack } from "./PredictionPack";
+import { PredictionReplay } from "./PredictionReplay";
+import { ImportPredictionPack, ExportPredictionPack, type PredictionPack } from "./PredictionPack";
 
 type Fill = { price: string; quantity: string; fee: string };
 type Order = { coid: string; status: string; requested: string; filled: string; unfilled: string; fee: string; fee_model: string; fee_schedule?: { waiver_until_ms?: string }; intent: string; cash_change: string; fills: Fill[] };
 type Position = { leg: string; quantity: string; cost_basis: string; realized_pnl: string; status: string; payout: string; settled_quantity: string; reason?: string; evidence?: { result?: string; observed_ms: number } };
 type Account = { cash: string; available: string; reserved: string; fees: string; realized_pnl: string; positions: Position[]; orders: Order[] };
 type Run = {
+  pack?: PredictionPack; pack_revision?: string;
   run_id: string; provider: Provider; market_id: string; state: "armed" | "paused" | "stopped";
   capital: string; probability_yes: string; minimum_edge: string; source: string; as_of_ms: number; expires_at_ms: number; last_check_ms: number;
   last_decision: { status: string; reason?: string } | null; account: Account;
@@ -67,13 +72,15 @@ async function armRun(runId: string, body: Record<string, unknown>, started: () 
   }
 }
 
-export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh }: {
+export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh, closeTime }: {
+  closeTime?: string | null;
   provider: Provider;
   market: string;
   onStarted: () => void;
   canArm: boolean;
   refresh?: () => void;
 }) {
+  const frozen = useEntryFreeze()?.state?.engaged === true;
   const id = useId();
   const [message, setMessage] = useState("");
   const [busy, setBusy] = useState(false);
@@ -81,17 +88,19 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh 
   // until the run starts or they leave this contract.
   const [draft, setDraft] = useState<"empty" | "open" | "hidden">("empty");
   const show = draft === "open";
+  const [preview, setPreview] = useState<Record<string, string>>({});
   const [setup, setSetup] = useState("manual");
   const pending = useRef(false);
   const startRun = (runId: string, body: Record<string, unknown>) => armRun(runId, body, () => {
     setDraft("empty");
+    setPreview({});
     setMessage("");
     onStarted();
   });
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending.current || !canArm) return;
+    if (pending.current || frozen || !canArm) return;
     const form = new FormData(event.currentTarget);
     const value = (field: string) => String(form.get(field) ?? "").trim();
     const observed = new Date(value("observed")).getTime();
@@ -129,17 +138,24 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh 
     </div>
     <div id={id} className="market-setup" hidden={!show}>
       {draft !== "empty" && <>
+        {show && closeTime !== undefined && <EventContract provider={provider} market={market} closeTime={closeTime} />}
         <label className="market-field">Strategy setup
           <select value={setup} disabled={busy} onChange={event => setSetup(event.target.value)}>
             <option value="manual">Enter a forecast</option><option value="pack">Import a strategy pack</option>
           </select>
         </label>
-        {setup === "pack" && <ImportPredictionPack provider={provider} market={market} canArm={canArm} arm={async pack => {
+        {setup === "pack" && <ImportPredictionPack provider={provider} market={market} canArm={canArm}
+          blockedBy={frozen ? id + "-frozen" : undefined} arm={async pack => {
           setBusy(true);
           try { await startRun(pack.id, { pack }); }
           finally { setBusy(false); }
         }} />}
-        <form hidden={setup !== "manual"} className="market-arm" onSubmit={submit}>
+        <form hidden={setup !== "manual"} className="market-arm" onSubmit={submit}
+          onChange={event => {
+            const values = new FormData(event.currentTarget);
+            setPreview(Object.fromEntries(["capital", "quantity", "minimum_edge", "probability_yes"]
+              .map(key => [key, String(values.get(key) ?? "")])));
+          }}>
           <fieldset disabled={busy}><legend>Your estimate</legend>
             <p id={id + "-estimate"} className="market-note">Enter 0.65 for a 65% chance of YES. The minimum edge is the extra value you require per contract after estimated fees.</p>
             <label>YES probability (0 to 1)<input name="probability_yes" aria-describedby={id + "-estimate"} required type="number" min="0" max="1" step="0.000001" inputMode="decimal" /></label>
@@ -155,9 +171,16 @@ export function ArmPredictionRun({ provider, market, onStarted, canArm, refresh 
             <label>Paper capital (maximum run loss)<input name="capital" required type="number" inputMode="decimal" min="0.000001" max="1000000" step="0.000001" /></label>
             <label>Maximum contracts per order<input name="quantity" required type="number" inputMode="decimal" min="0.01" max="1000000" step="0.01" /></label>
           </fieldset>
+          {setup === "manual" && <EventSummary provider={provider} market={market} canArm={canArm}
+            probability={preview.probability_yes} edge={preview.minimum_edge} risk={{
+              per_order_contracts: preview.quantity, per_market_capital: preview.capital,
+              per_run_capital: preview.capital, max_loss: preview.capital,
+            }} />}
           {message && <p role="alert">{message}</p>}
-          <button className="market-arm--primary" type="submit" disabled={busy || !canArm}>{busy ? "Starting…" : "Start paper run"}</button>
+          <button className="market-arm--primary" type="submit" disabled={busy || frozen || !canArm}
+            aria-describedby={frozen ? id + "-frozen" : undefined}>{busy ? "Starting…" : "Start paper run"}</button>
         </form>
+        {frozen && <p id={id + "-frozen"} className="market-caution">New entries are frozen. Release the freeze in Operations to start a paper run.</p>}
         {!canArm && <div className="market-controls">
           <p className="market-caution" role="status">Refresh the market to confirm it is open and eligible. Your inputs are kept here.</p>
           {refresh && <button type="button" onClick={refresh} disabled={busy}>Refresh contract details</button>}
@@ -181,10 +204,12 @@ function tickKey(id: string): string {
 function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
   const [action, setAction] = useState<Command | null>(null);
   const [error, setError] = useState("");
+  const [showReplay, setShowReplay] = useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
   const pending = useRef(false);
   const armInFlight = useSyncExternalStore(subscribeArming, () => arming.has(run.run_id));
   const waiting = !!action || armInFlight;
+  const frozen = useEntryFreeze()?.state?.engaged === true;
   async function command(next: Command) {
     if (pending.current || arming.has(run.run_id)) return;
     pending.current = true; count(commanding, run.run_id, 1); setAction(next); setError("");
@@ -221,6 +246,13 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
       <p>Observed {plainTime(run.as_of_ms).text} · Expires {plainTime(run.expires_at_ms).text}</p>
       <ExportPredictionPack runId={run.run_id} />
     </details>
+    <details onToggle={event => event.currentTarget.open && setShowReplay(true)}>
+      <summary>Replay this pack</summary>
+      {showReplay && (run.pack && run.pack.id === run.run_id && run.pack_revision ?
+        <PredictionReplay provider={run.provider} market_id={run.market_id}
+          saved={{ pack: run.pack, pack_revision: run.pack_revision }} />
+        : <p>Saved pack or revision unavailable. Refresh the runs to check again.</p>)}
+    </details>
     {run.account.positions.length > 0 && <details><summary>Positions ({run.account.positions.length})</summary>
       <ul>{run.account.positions.map((position, index) => <li key={index}>
         {position.leg} · {formatQuantity(position.quantity)} contracts · Cost basis {position.cost_basis} · {position.status}
@@ -243,7 +275,7 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
     <div className="market-controls">
       <button type="button" disabled={waiting} onClick={() => void command("tick")}>Check market now</button>
       {run.state !== "stopped" && <>
-        <button type="button" disabled={waiting} onClick={() => void command(run.state === "armed" ? "pause" : "resume")}>{run.state === "armed" ? "Pause entries" : "Resume entries"}</button>
+        <button type="button" disabled={waiting || (frozen && run.state === "paused")} onClick={() => void command(run.state === "armed" ? "pause" : "resume")}>{run.state === "armed" ? "Pause entries" : "Resume entries"}</button>
         <button type="button" className="market-stop--danger" aria-expanded={confirmStop} disabled={waiting} onClick={() => setConfirmStop(!confirmStop)}>Stop run</button>
       </>}
     </div>
