@@ -60,3 +60,23 @@ def check_execution(pack: dict) -> list[dict]:
         if not all(price.isprintable() for price in amounts) or not 0 < Decimal(amounts[0]) <= Decimal(amounts[1]):
             reject("execution.budget_schedule", "use a positive installment no larger than the total cap")
     return errors
+
+
+def recurring_plan(pack: dict) -> bool:
+    """Capability check after linting. Unsupported instructions never get dropped."""
+    plan = pack.get("execution")
+    if pack.get("schema_version") != 1.1 or not isinstance(plan, dict):
+        return False
+    entries = plan.get("entries")
+    return (
+        set(plan) == {"entries", "budget_schedule"}
+        and isinstance(entries, list)
+        and len(entries) == 1
+        and isinstance(entries[0], dict)
+        and entries[0].get("order_type") == "market"
+    )
+
+
+def signal_rules(pack: dict) -> dict:
+    """The signal evaluator sees only the v1 rules. The order engine retains the plan."""
+    return {**{key: value for key, value in pack.items() if key != "execution"}, "schema_version": 1}
