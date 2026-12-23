@@ -154,3 +154,111 @@ def test_substep_dust_does_not_hide_a_valid_second_level(tmp_path, workstation):
     raw["market"]["quantity_rule"]["step"] = "1"
     raw["book"]["no_asks"].insert(0, {"price": "0.39", "quantity": "0.1"})
     assert simulate(tmp_path, **data)["matched"] == "5"
+
+
+def test_kalshi_fees_round_as_one_paper_order_across_levels(tmp_path, workstation):
+    _, _, venues = workstation
+    data = scenario(tmp_path, venues)
+    approve(tmp_path, data)
+    book = data["observations"]["kalshi"]["book"]
+    book["yes_asks"] = [
+        {"price": "0.55", "quantity": "1"},
+        {"price": "0.56", "quantity": "1"},
+        {"price": "0.57", "quantity": "3"},
+    ]
+    book["no_bids"] = [
+        {"price": "0.45", "quantity": "1"},
+        {"price": "0.44", "quantity": "1"},
+        {"price": "0.43", "quantity": "3"},
+    ]
+    report = simulate(tmp_path, **data)
+    leg = report["legs"]["kalshi"]
+    # One order carries Kalshi's rounding fee across fills and rebates it in whole $0.0001 steps.
+    assert leg["filled"] == "5" and leg["notional"] == "2.82"
+    assert leg["fee"] == "0.0861" and leg["debit"] == "2.9061"
+    assert [row["fee"] for row in leg["levels"]] == ["0.0174", "0.0172", "0.0515"]
+    assert leg["fee_model"] == "kalshi-fees-2026-12-13"
+    assert report["legs"]["polymarket"]["fee_model"] == "polymarket-usdc-taker-v1"
+    assert report["matched"] == "5"
+
+
+@pytest.mark.parametrize("deadline", ["waiver_until_ms", "valid_until_ms"])
+def test_kalshi_fee_terms_must_still_hold_at_the_study_time(tmp_path, workstation, deadline):
+    _, _, venues = workstation
+    data = scenario(tmp_path, venues)
+    approve(tmp_path, data)
+    raw = data["observations"]["kalshi"]
+    raw["fees"][deadline] = raw["captured_at_ms"] + 1000
+    assert raw["captured_at_ms"] + 1000 <= data["at_ms"]
+    report = simulate(tmp_path, **data)
+    assert report["legs"]["kalshi"]["filled"] == "0"
+    assert report["legs"]["kalshi"]["status"] == "fees_expired"
+    assert report["matched"] == "0" and report["unmatched"] == {"kalshi": "0", "polymarket": "5"}
+
+
+def test_an_active_kalshi_waiver_removes_only_the_kalshi_trade_fee(tmp_path, workstation):
+    _, _, venues = workstation
+    data = scenario(tmp_path, venues)
+    approve(tmp_path, data)
+    data["observations"]["kalshi"]["fees"]["waiver_until_ms"] = data["at_ms"] + 1
+    legs = simulate(tmp_path, **data)["legs"]
+    assert (legs["kalshi"]["fee"], legs["kalshi"]["debit"]) == ("0", "2.5")
+    assert (legs["polymarket"]["fee"], legs["polymarket"]["debit"]) == ("0.06", "2.06")
+
+
+def test_unversioned_kalshi_fee_terms_cannot_back_a_leg(tmp_path, workstation):
+    _, _, venues = workstation
+    data = scenario(tmp_path, venues)
+    approve(tmp_path, data)
+    data["observations"]["kalshi"]["fees"] = {"fee_type": "quadratic", "multiplier": "1"}
+    report = simulate(tmp_path, **data)
+    assert report["legs"]["kalshi"]["status"] == "fees_unverified"
+    assert report["unmatched"] == {"kalshi": "0", "polymarket": "5"}
+
+
+@pytest.mark.parametrize(("provider", "currency"), [("kalshi", "pUSD"), ("polymarket", "USD")])
+def test_a_leg_settling_in_another_cash_domain_cannot_fill(tmp_path, workstation, provider, currency):
+    _, _, venues = workstation
+    data = scenario(tmp_path, venues)
+    approve(tmp_path, data)
+    data["observations"][provider]["market"]["payoff"]["currency"] = currency
+    report = simulate(tmp_path, **data)
+    assert report["legs"][provider]["filled"] == "0"
+    assert report["legs"][provider]["status"] == "currency_mismatch"
+    other = "polymarket" if provider == "kalshi" else "kalshi"
+    assert report["matched"] == "0" and report["unmatched"] == {provider: "0", other: "5"}
+
+
+@pytest.mark.parametrize(
+    ("name", "forged"),
+    [
+        ("Host", "krellbot.example"),
+        ("Origin", "https://krellbot.example"),
+        ("Cookie", "krellbot_session=forged"),
+        ("X-Krellbot-CSRF", "forged"),
+    ],
+)
+def test_paired_route_refuses_a_foreign_or_forged_request(tmp_path, workstation, name, forged):
+    app, headers, venues = workstation
+    data = scenario(tmp_path, venues)
+    approve(tmp_path, data)
+    before = tree(tmp_path)
+    changed = [(key, forged if key == name else value) for key, value in headers]
+    assert changed != headers
+    path = "/api/v1/research/paired-simulation"
+    assert call(app, path, changed, "POST", json.dumps(data).encode())[0] == 403
+    assert tree(tmp_path) == before
+
+
+def test_paired_route_refuses_unknown_fields_and_an_unreviewed_pair(tmp_path, workstation):
+    app, headers, venues = workstation
+    data = scenario(tmp_path, venues)
+    path = "/api/v1/research/paired-simulation"
+    status, _, body = call(app, path, headers, "POST", json.dumps(data).encode())
+    assert status == 400 and body["error"] == {
+        "code": "invalid_pair",
+        "message": "Review both legs and check the paired observations.",
+    }
+    approve(tmp_path, data)
+    assert call(app, path, headers, "POST", json.dumps({**data, "account": "paper"}).encode())[0] == 400
+    assert call(app, path, headers, "POST", json.dumps(data).encode())[0] == 200

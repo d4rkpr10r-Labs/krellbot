@@ -6,9 +6,13 @@ from decimal import Context, Decimal, localcontext
 
 from krellbot.application.rule_mapping import VENUES, RuleReview
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
-from krellbot.execution.event_contracts import estimate_buy_cost
+from krellbot.execution.event_contracts import PRECISION
 from krellbot.predictions.edge import MAX_AGE_MS
+from krellbot.predictions.fees import NO_WAIVER_MODEL, TAKER, FeeSchedule, OrderFeeState, estimate_fill
 from krellbot.predictions.replay import _check_tokens, _digest, _frame, _number
+
+# Each venue settles in its own cash. The study never adds the two together.
+CURRENCY = {"kalshi": "USD", "polymarket": "pUSD"}
 
 
 def _text(value):
@@ -43,6 +47,8 @@ def _leg(provider, terms, raw, side, at, quantity):
         return unfilled("terms_change")
     if frame.at_ms > at or not trading_eligibility(market, now_ms=at).eligible or market.payoff.notional != 1:
         return unfilled("ineligible")
+    if market.payoff.currency != CURRENCY[provider]:
+        return unfilled("currency_mismatch")
     if market.result or market.settled_ts_ms is not None or market.settlement_value is not None:
         return unfilled("settlement")
     if not frame.book:
@@ -51,6 +57,13 @@ def _leg(provider, terms, raw, side, at, quantity):
         return unfilled("stale")
     if frame.fees is None:
         return unfilled("fees_unknown")
+    if isinstance(frame.fees, FeeSchedule):
+        # Unversioned Kalshi terms cannot show whether a waiver applied.
+        if frame.fees.model_version == NO_WAIVER_MODEL:
+            return unfilled("fees_unverified")
+        # A waiver end or known fee change before the study time voids the recorded terms.
+        if not frame.fees.current(at):
+            return unfilled("fees_expired")
     rule = market.quantity_rule
     if rule.check(quantity) is not None:
         return unfilled("quantity_rule")
@@ -68,7 +81,9 @@ def _leg(provider, terms, raw, side, at, quantity):
             return unfilled("invalid_depth")
     if bids and Decimal(bids[0]["price"]) >= Decimal(asks[0]["price"]):
         return unfilled("crossed")
-    filled = debit = notional = Decimal(0)
+    # One immediate buy sweeps the recorded asks. Fees round per fill as one paper order does.
+    state = OrderFeeState(precision=PRECISION)
+    filled = fee = notional = Decimal(0)
     levels = []
     for row in asks:
         price, size = Decimal(row["price"]), Decimal(row["quantity"])
@@ -77,10 +92,28 @@ def _leg(provider, terms, raw, side, at, quantity):
         count = rule.floor(min(quantity - filled, size))
         if count <= 0:
             continue
-        cost = estimate_buy_cost(frame.fees, price, count)
-        levels.append({"price": _text(price), "quantity": _text(count), "debit": _text(cost)})
+        if isinstance(frame.fees, FeeSchedule):
+            charge = estimate_fill(
+                frame.fees,
+                state,
+                price=Decimal(_text(price)),
+                count=Decimal(_text(count)),
+                liquidity=TAKER,
+                buy=True,
+            ).charge
+            charged, state = charge.net_fee, charge.state_after
+        else:
+            charged = frame.fees.charge(price, count)
+        levels.append(
+            {
+                "price": _text(price),
+                "quantity": _text(count),
+                "fee": _text(charged),
+                "debit": _text(count * price + charged),
+            }
+        )
         filled += count
-        debit += cost
+        fee += charged
         notional += count * price
         if filled == quantity:
             break
@@ -91,10 +124,11 @@ def _leg(provider, terms, raw, side, at, quantity):
         "status": "filled" if filled == quantity else "partial",
         "filled": _text(filled),
         "notional": _text(notional),
-        "fee": _text(debit - notional),
-        "debit": _text(debit),
+        "fee": _text(fee),
+        "debit": _text(notional + fee),
         "levels": levels,
-        "currency": "USD" if provider == "kalshi" else "pUSD",
+        "currency": market.payoff.currency,
+        "fee_model": frame.fees.model_version if isinstance(frame.fees, FeeSchedule) else "polymarket-usdc-taker-v1",
         "depth_ms": frame.book["observed_at_ms"],
     }
 
