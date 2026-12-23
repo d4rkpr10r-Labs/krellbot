@@ -77,6 +77,8 @@ function SpotBookPreview() {
     setError("");
   }
   async function read() {
+    // The button stays focusable while busy, so a repeated press must not send a second read.
+    if (busy) return;
     clear();
     setBusy(true);
     const controller = new AbortController();
@@ -124,8 +126,10 @@ function SpotBookPreview() {
           Spot venue
           <select
             value={venue}
-            disabled={busy}
+            aria-disabled={busy}
             onChange={(e) => {
+              // A select cannot be read-only, so a change during a read is refused here.
+              if (busy) return;
               clear();
               setVenue(e.target.value);
               setPair(e.target.value === "kraken" ? "XXBTZUSD" : "BTC-USD");
@@ -139,7 +143,7 @@ function SpotBookPreview() {
           Spot pair
           <input
             value={pair}
-            disabled={busy}
+            readOnly={busy}
             maxLength={25}
             onChange={(e) => {
               clear();
@@ -147,7 +151,13 @@ function SpotBookPreview() {
             }}
           />
         </label>
-        <button type="button" className="kbot-paper-runs__action" onClick={read} disabled={!pair || busy}>
+        <button
+          type="button"
+          className="kbot-paper-runs__action"
+          onClick={read}
+          disabled={!pair}
+          aria-disabled={busy}
+        >
           {busy ? "Reading…" : "Read public book"}
         </button>
       </div>

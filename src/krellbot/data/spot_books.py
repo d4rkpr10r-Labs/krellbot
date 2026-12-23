@@ -18,7 +18,9 @@ _HOSTS = {"coinbase": "api.exchange.coinbase.com", "kraken": "api.kraken.com"}
 _SYMBOL = {"coinbase": re.compile("[A-Z0-9]{2,12}-[A-Z0-9]{2,12}"), "kraken": re.compile("[A-Z0-9]{4,20}")}
 _AMOUNT = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,18})?")
 # Kraken answers under its asset-pair key. For older assets the key puts an X or Z
-# before each three-character code, so XBTUSD arrives as XXBTZUSD.
+# before each three-character code, so XBTUSD arrives as XXBTZUSD. A key with the
+# prefix on one side only, such as USDTZUSD for USDTUSD, is refused: dropping one
+# letter can name another market (AVAXUSD would read AVAUSD). Ask for Kraken's key.
 _KRAKEN_KEY = re.compile("[XZ]([A-Z0-9]{3})[XZ]([A-Z0-9]{3})")
 
 
@@ -94,6 +96,10 @@ def _decode(venue: str, pair: str, raw: bytes) -> dict:
         raise TypeError
     sequence = None
     if venue == "kraken":
+        # Kraken reports an unknown pair or a rate limit in the body of an HTTP 200 reply.
+        # Any entry, even a warning beside a result, means the exchange sent no usable book.
+        if isinstance(data.get("error"), list) and data["error"]:
+            raise OSError("The exchange refused the request")
         result = data["result"]
         if data["error"] != [] or not isinstance(result, dict) or len(result) != 1:
             raise ValueError

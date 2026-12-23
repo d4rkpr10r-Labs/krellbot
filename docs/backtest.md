@@ -112,9 +112,11 @@ book** contacts only that exchange's public host, `api.kraken.com` or
 up to 50 bid and ask prices with their reported quantities. Its time is
 when the workstation observed the snapshot. Coinbase also supplies a
 sequence number. Kraken's sequence stays unknown. Kraken may name the
-pair by its own key, such as `XXBTZUSD` for `XBTUSD`. If the exchange
-sends no book, or a book that fails the checks, the preview says which
-and shows no depth. These sizes can change between snapshots.
+pair by its own key, such as `XXBTZUSD` for `XBTUSD`. If a short Kraken
+name such as `USDTUSD` fails the checks, enter Kraken's own pair name,
+here `USDTZUSD`. If the exchange sends no book, or a book that fails
+the checks, the preview says which and shows no depth. These sizes can
+change between snapshots.
 
 The `truncated` flag describes only levels discarded by the workstation.
 Kraken receives a request for at most 50 levels per side. If it returns

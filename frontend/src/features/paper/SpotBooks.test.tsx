@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { LastRunsPanel } from "./LastRunsPanel";
 import { SpotBooks } from "./SpotBooks";
@@ -77,6 +77,36 @@ it.each([
   const { asks: _asks, bids: _bids, ...rest } = book;
   await open({ ...rest, status: "gap", gap });
   expect((await screen.findByRole("alert")).textContent).toMatch(words);
+});
+
+it("keeps keyboard focus on the form while it reads and sends the read once", async () => {
+  let reply: (response: Response) => void = () => undefined;
+  const fetch = vi.fn().mockImplementation(() => new Promise<Response>((resolve) => (reply = resolve)));
+  vi.stubGlobal("fetch", fetch);
+  render(<SpotBooks />);
+  fireEvent.click(screen.getByText("Spot order books"));
+  const venue = (await screen.findByLabelText("Spot venue")) as HTMLSelectElement;
+  const pair = screen.getByLabelText("Spot pair") as HTMLInputElement;
+  const button = screen.getByRole("button", { name: "Read public book" });
+  button.focus();
+  fireEvent.click(button);
+  await screen.findByRole("button", { name: "Reading…" });
+  expect(document.activeElement).toBe(button);
+  for (const control of [venue, pair, button]) {
+    control.focus();
+    expect(document.activeElement).toBe(control);
+  }
+  expect([button, venue].map((control) => control.getAttribute("aria-disabled"))).toEqual(["true", "true"]);
+  expect(pair.readOnly).toBe(true);
+  fireEvent.change(venue, { target: { value: "coinbase" } });
+  expect([venue.value, pair.value]).toEqual(["kraken", "XXBTZUSD"]);
+  fireEvent.click(button);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  await act(async () => reply(Response.json({ ...book, venue: "kraken", pair: "XXBTZUSD" })));
+  expect((await screen.findByRole("status")).textContent).toContain("XXBTZUSD");
+  expect([button, venue].map((control) => control.getAttribute("aria-disabled"))).toEqual(["false", "false"]);
+  expect(pair.readOnly).toBe(false);
+  expect(document.activeElement).toBe(button);
 });
 
 it("never shows a reply that lands after the preview closes", async () => {

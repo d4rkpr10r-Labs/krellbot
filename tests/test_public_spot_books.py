@@ -12,9 +12,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from tests.test_ns06_api import TEST_PORT
 from tests.test_paper_vs_replay_attribution import _build_app, _get, _session, _tree
 
 URL = "/api/v1/paper/spot-book?venue=coinbase&pair=ETH-USD"
+# ADR 0704 refuses a body over 4 MiB.
+LIMIT = 4 * 1024 * 1024
 COINBASE = {
     "sequence": 123456789012345678,
     "asks": [["20.01", "2.500", 2], ["20.02", "3", 1]],
@@ -41,6 +44,16 @@ def test_session_and_closed_request_shape_before_any_read(home, monkeypatch):
         URL.replace("ETH-USD", "BTC-USD%3Fsecret"),
     ]:
         assert _get(app, url, session=session)[0] == 400
+
+
+def test_a_foreign_origin_is_refused_before_any_public_read(home, monkeypatch):
+    from krellbot.data import spot_books
+
+    app = _build_app(home)
+    monkeypatch.setattr(spot_books, "_fetch", lambda *_: pytest.fail("Attempted public read"))
+    session = _session(app)
+    for origin in ("http://evil.example", "null", f"http://127.0.0.1.evil.example:{TEST_PORT}"):
+        assert _get(app, URL, session=session, origin=origin) == (403, {"detail": "origin not loopback"})
 
 
 def test_closed_hosts_exact_sizes_aliases_and_sequence_unknown(home, monkeypatch):
@@ -99,6 +112,46 @@ def test_unavailable_and_unusable_books_are_gaps_not_empty_depth(monkeypatch):
     assert spot_books.observe("kraken", "SUIUSD")["gap"] == "invalid_book"
 
 
+@pytest.mark.parametrize("error", ["EQuery:Unknown asset pair", "EGeneral:Too many requests"])
+def test_a_kraken_error_reply_is_unavailable_depth_and_its_text_stays_out_of_the_browser(error, home, monkeypatch):
+    from krellbot.data import spot_books
+
+    # Kraken answers an unknown pair or a rate limit with HTTP 200, an error and no result.
+    monkeypatch.setattr(spot_books, "_fetch", lambda *_: json.dumps({"error": [error]}).encode())
+    app = _build_app(home)
+    status, row = _get(app, URL.replace("coinbase", "kraken").replace("ETH-USD", "XBTUSD"), session=_session(app))
+    assert status == 200 and row["status"] == "gap" and row["gap"] == "provider_unavailable"
+    assert "asks" not in row and not any(text in json.dumps(row) for text in (error, *error.split(":")))
+
+
+@pytest.mark.parametrize(
+    ("error", "gap"),
+    [
+        (["EGeneral:Internal error"], "provider_unavailable"),
+        (["WGeneral:Test warning"], "provider_unavailable"),
+        ("EGeneral:Internal error", "invalid_book"),
+        (None, "invalid_book"),
+    ],
+)
+def test_only_an_empty_kraken_error_list_lets_a_book_through(error, gap, monkeypatch):
+    from krellbot.data import spot_books
+
+    monkeypatch.setattr(spot_books, "_fetch", lambda *_: json.dumps(dict(KRAKEN, error=error)).encode())
+    row = spot_books.observe("kraken", "XBTUSD")
+    assert row["status"] == "gap" and row["gap"] == gap and "asks" not in row
+    assert "General" not in json.dumps(row)
+
+
+@pytest.mark.parametrize("names", [("XXBTZUSD", "XETHZUSD"), ()])
+def test_a_kraken_reply_must_carry_exactly_one_book(names, monkeypatch):
+    from krellbot.data import spot_books
+
+    result = {name: KRAKEN["result"]["XXBTZUSD"] for name in names}
+    monkeypatch.setattr(spot_books, "_fetch", lambda *_: json.dumps({"error": [], "result": result}).encode())
+    row = spot_books.observe("kraken", "XBTUSD")
+    assert row["status"] == "gap" and row["gap"] == "invalid_book" and "asks" not in row
+
+
 def test_depth_bound_and_conflicting_source_sequence(monkeypatch):
     from krellbot.data import spot_books
 
@@ -120,6 +173,16 @@ def test_out_of_order_tail_cannot_hide_a_better_level_outside_the_display(monkey
 
 class _Reply(io.BytesIO):
     status = 200
+
+    def read(self, size=-1):
+        # The read itself stops one byte past the limit, so no body can fill memory first.
+        assert size is not None and 0 <= size <= LIMIT + 1, "Read an exchange body without its size bound"
+        return super().read(size)
+
+
+def _padded(size: int) -> bytes:
+    """A valid Coinbase book followed by whitespace, exactly ``size`` bytes long."""
+    return json.dumps(COINBASE).encode().ljust(size)
 
 
 def _no_direct_socket(monkeypatch):
@@ -168,7 +231,7 @@ def test_redirects_oversized_bodies_and_other_hosts_never_become_a_book(monkeypa
             request.full_url, 302, "private upstream text", Message(), io.BytesIO(b"nonpublic diagnostic")
         )
 
-    replies = iter([redirect, lambda request, timeout: _Reply(b" " * (4 * 1024 * 1024 + 1))])
+    replies = iter([redirect, lambda request, timeout: _Reply(_padded(LIMIT + 1))])
     built = []
 
     def opener(*handlers):
@@ -185,6 +248,31 @@ def test_redirects_oversized_bodies_and_other_hosts_never_become_a_book(monkeypa
         with pytest.raises(ValueError):
             spot_books._fetch(host, "/0/public/Depth?pair=XBTUSD&count=50")
     assert len(built) == 2
+
+
+def test_a_valid_book_of_exactly_4_mib_is_read(monkeypatch):
+    from krellbot.data import spot_books
+
+    _no_direct_socket(monkeypatch)
+    reply = SimpleNamespace(open=lambda request, timeout: _Reply(_padded(LIMIT)))
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_: reply)
+    row = spot_books.observe("coinbase", "ETH-USD")
+    assert row["status"] == "observed" and row["payload_sha256"] == hashlib.sha256(_padded(LIMIT)).hexdigest()
+
+
+@pytest.mark.parametrize("code", [203, 206])
+def test_a_success_status_other_than_200_is_unavailable_depth_even_with_a_valid_book(code, monkeypatch):
+    from krellbot.data import spot_books
+
+    _no_direct_socket(monkeypatch)
+
+    class Other(_Reply):
+        status = code
+
+    reply = SimpleNamespace(open=lambda request, timeout: Other(json.dumps(COINBASE).encode()))
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_: reply)
+    row = spot_books.observe("coinbase", "ETH-USD")
+    assert row["status"] == "gap" and row["gap"] == "provider_unavailable" and "asks" not in row
 
 
 @pytest.mark.parametrize("constant", ["NaN", "Infinity", "-Infinity"])
@@ -207,6 +295,10 @@ def test_a_non_finite_json_number_anywhere_is_not_a_book(constant, monkeypatch):
         ("SUIUSD", "XXBTZUSD", "gap"),
         ("XBTUSD", "XBTUSDT", "gap"),
         ("XBTUSDT", "XXBTZUSD", "gap"),
+        # A prefix on one side only is refused: dropping one letter can name another market.
+        ("USDTUSD", "USDTZUSD", "gap"),
+        ("AVAUSD", "AVAXUSD", "gap"),
+        ("USDTZUSD", "USDTZUSD", "observed"),
     ],
 )
 def test_kraken_answers_under_the_asset_pair_key_of_the_requested_name(pair, key, status, monkeypatch):
