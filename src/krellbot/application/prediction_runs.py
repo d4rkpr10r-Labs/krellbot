@@ -184,8 +184,10 @@ class PredictionRuns:
                 if run:
                     self._recover(db, run, _ledger(store, run), owner)
                 if action == "arm":
-                    if run is None:
-                        require_current_forecast(config, self.now())
+                    creating = run is None
+                    if creating:
+                        declared_ms = self.now()
+                        require_current_forecast(config, declared_ms)
                         run = {
                             **config,
                             "pack": pack,
@@ -197,7 +199,12 @@ class PredictionRuns:
                     # Persist identity first. Funding is idempotent on the same allocation.
                     with live_gate.entry_commit(self.home, freeze.generation):
                         (self.home / "run" / "prediction-runs.enabled").touch(exist_ok=True)
-                        self._save(db, run)
+                        from krellbot.application.forecasts import declare_arm
+
+                        with store.transaction() as tx:
+                            self._save(tx, run)
+                            if creating:
+                                declare_arm(tx, run, declared_ms)
                         _ledger(store, run).fund(owner, Decimal(run["capital"]))
                 elif run is None:
                     raise ValueError("Unknown prediction run.")
@@ -284,9 +291,7 @@ class PredictionRuns:
         live_gate.check_paper_loss(self.home)
         return self._view(run, store)
 
-    def _decide(self, run, ledger, owner, request_id, freeze, trace=None):
-        if trace is None:
-            trace = {}
+    def _decide(self, run, ledger, owner, request_id, freeze, trace):
         client = self.providers[run["provider"]]
         if run["provider"] == "polymarket" and hasattr(client, "get_recording_market"):
             market, native_ids = client.get_recording_market(run["market_id"])
@@ -297,6 +302,10 @@ class PredictionRuns:
         if not 0 <= self.now() - market.observed_at_ms <= MAX_AGE_MS:
             raise ValueError("stale_market")
         observe_market(trace, market, native_ids)
+        from krellbot.application.forecasts import note_market
+
+        # Best effort. Evidence that the event was undecided never changes this tick.
+        note_market(ledger.store, market, self.now())
         position = ledger.observe(market, owner=owner)
         if position["status"] != "no_position":
             status = position["status"]
