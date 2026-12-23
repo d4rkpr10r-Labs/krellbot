@@ -10,7 +10,17 @@ from contextlib import closing, suppress
 from pathlib import Path
 
 from krellbot.application.markets import _MARKET_IDS
-from krellbot.domain.event_contract import OPEN, PRODUCTION, SettlementPayout, settlement_payout
+from krellbot.domain.event_contract import (
+    AMENDED,
+    DETERMINED,
+    DISPUTED,
+    FINALIZED,
+    OPEN,
+    PRODUCTION,
+    SettlementPayout,
+    settlement_payout,
+)
+from krellbot.predictions.public_http import PredictionReadError
 from krellbot.storage.database import OperationalStore, StoreError
 from krellbot.storage.read_only import read_sqlite_snapshot
 
@@ -18,7 +28,9 @@ FIELDS = {"provider", "market_id", "horizon", "probability_yes", "source", "inpu
 HORIZONS = {"resolution": 0, "1h": 3_600_000, "24h": 86_400_000, "7d": 604_800_000}
 # Proof that the event was still undecided after registration. Neither a close
 # nor a settlement time can supply it: a result can be public before either.
-EVIDENCE = {"undecided_ms": None, "not_open_ms": None}
+# decided_ms is the earliest stored reading that showed an outcome.
+EVIDENCE = {"undecided_ms": None, "not_open_ms": None, "decided_ms": None}
+_DECIDED = frozenset({DETERMINED, DISPUTED, AMENDED, FINALIZED})
 
 
 def _valid(item, now):
@@ -65,13 +77,21 @@ def _create(db):
 
 def _insert(db, item, now, *, run_id=None, revision=None):
     _create(db)
-    known = db.execute(
-        "SELECT outcome FROM forecast_v1 WHERE provider=? AND market=?", (item["provider"], item["market_id"])
-    )
-    if any(json.loads(row[0])["outcome"] != "pending" for row in known):
+    known = [
+        json.loads(row[0])
+        for row in db.execute(
+            "SELECT outcome FROM forecast_v1 WHERE provider=? AND market=?", (item["provider"], item["market_id"])
+        )
+    ]
+    if any(row["outcome"] != "pending" for row in known):
         return False
     data = {**item, "declared_ms": now, "run_id": run_id, "pack_revision": revision}
     result = {"outcome": "pending", "outcome_ms": None, "target_yes": None, **EVIDENCE}
+    # A stored reading already showed an outcome, so this forecast can never get
+    # a binary target. A clock that stepped back cannot place that reading after it.
+    decided = [ms for ms in map(_decided_ms, known) if ms is not None]
+    if decided:
+        result["decided_ms"] = min(*decided, now)
     cursor = db.execute(
         """INSERT INTO forecast_v1 VALUES (?,?,?,?,?)
         ON CONFLICT(provider,market,horizon) DO NOTHING""",
@@ -97,28 +117,56 @@ def _undecided(market):
     )
 
 
+def _shows_outcome(market):
+    """The provider shows a result, a settlement value or time, or a decided status."""
+    return (
+        market.result != ""
+        or market.settlement_value is not None
+        or market.settled_ts_ms is not None
+        or market.lifecycle in _DECIDED
+    )
+
+
+def _decided_ms(row):
+    """The earliest stored reading that showed an outcome.
+
+    A row stored before this field existed cannot tell an outcome from a pause,
+    so its first reading that was not open counts as one.
+    """
+    return row["decided_ms"] if "decided_ms" in row else row.get("not_open_ms")
+
+
 def _evidence(old, declared, market):
     """Fold one provider reading into a row's proof that the event was undecided.
 
     Only an open reading after registration and later than the current proof
     extends it. The first reading in any other state freezes the proof. A
     reading in another state stamped at or before the proof conflicts with it,
-    so the proof is discarded. A row stored without these fields is unproven.
+    so the proof is discarded. A reading stamped before registration counts only
+    if it shows an outcome. A row stored without these fields is unproven.
     """
     at = market.observed_at_ms
-    proof, stop = old.get("undecided_ms"), old.get("not_open_ms")
+    proof, stop, decided = old.get("undecided_ms"), old.get("not_open_ms"), _decided_ms(old)
+    if _shows_outcome(market):
+        decided = at if decided is None else min(decided, at)
     if _undecided(market):
         if stop is None and at > declared and (proof is None or at > proof):
             proof = at
-    else:
+    elif at >= declared:
         if proof is not None and at <= proof:
             proof = None
         stop = at if stop is None else min(stop, at)
-    return {"undecided_ms": proof, "not_open_ms": stop}
+    return {"undecided_ms": proof, "not_open_ms": stop, "decided_ms": decided}
 
 
-def _proven(declared, horizon, proof, market):
-    """The whole lead time after registration must be covered by an undecided reading."""
+def _proven(declared, horizon, evidence, market):
+    """The whole lead time after registration must be covered by an undecided reading.
+
+    No stored reading may have shown an outcome at or before registration.
+    """
+    proof, decided = evidence["undecided_ms"], evidence["decided_ms"]
+    if decided is not None and decided <= declared:
+        return False
     if proof is None or proof >= market.close_ts_ms:
         return False
     if market.settled_ts_ms is not None and proof >= market.settled_ts_ms:
@@ -132,7 +180,7 @@ def _pending_updates(db, pair, market):
     for horizon, declaration, prior in rows.fetchall():
         declared = json.loads(declaration)["declared_ms"]
         old = json.loads(prior)
-        if old["outcome"] != "pending" or market.observed_at_ms < declared:
+        if old["outcome"] != "pending":
             continue
         new = {**old, **_evidence(old, declared, market)}
         if new != old:
@@ -187,11 +235,14 @@ class ForecastRegistry:
             return _insert(db, item, now)
 
     def rows(self):
+        def shown(declaration, outcome):
+            return {**EVIDENCE, **declaration, **outcome, "decided_ms": _decided_ms(outcome)}
+
         def read(db):
             if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forecast_v1'").fetchone():
                 return []
             return [
-                {**EVIDENCE, **json.loads(declaration), **json.loads(outcome)}
+                shown(json.loads(declaration), json.loads(outcome))
                 for declaration, outcome in db.execute(
                     "SELECT declaration,outcome FROM forecast_v1 ORDER BY provider,market,horizon"
                 )
@@ -205,9 +256,15 @@ class ForecastRegistry:
         provider, market = body["provider"], body["market_id"]
         if not any(row["provider"] == provider and row["market_id"] == market for row in self.rows()):
             raise ValueError("Unknown forecast.")
-        current = providers[provider].get_paper_market(market)
-        if (current.id.provider, current.id.market_ticker) != (provider, market):
-            raise ValueError("Wrong contract.")
+        client = providers[provider]
+        try:
+            current = client.get_paper_market(market)
+            if (current.id.provider, current.id.market_ticker) != (provider, market):
+                raise ValueError("unexpected market identity")
+        except (ValueError, TypeError, KeyError, OverflowError, ArithmeticError, RecursionError) as exc:
+            raise PredictionReadError(
+                502, "prediction_bad_response", "The provider returned invalid market data."
+            ) from exc
         self.observe(current)
 
     def observe(self, market):
@@ -236,13 +293,11 @@ class ForecastRegistry:
             if not rows:
                 raise ValueError("No declared event.")
             for horizon, declaration, prior in rows:
-                entry = json.loads(declaration)
+                declared = json.loads(declaration)["declared_ms"]
                 old = json.loads(prior)
-                declared = entry["declared_ms"]
-                if market.observed_at_ms < declared:
-                    raise ValueError("Outcome precedes forecast.")
-                if status == "pending":
-                    # Evidence stops accumulating once an outcome is recorded.
+                if status == "pending" or market.observed_at_ms < declared:
+                    # Evidence stops accumulating once an outcome is recorded. A
+                    # reading stamped before registration never sets the outcome.
                     if old["outcome"] != "pending":
                         continue
                     new = {**old, **_evidence(old, declared, market)}
@@ -257,7 +312,7 @@ class ForecastRegistry:
                         "event_ticker": market.event_ticker,
                         **_evidence(old, declared, market),
                     }
-                    if target is not None and not _proven(declared, horizon, new["undecided_ms"], market):
+                    if target is not None and not _proven(declared, horizon, new, market):
                         new.update(outcome="late", target_yes=None)
                     if old["outcome"] != "pending":
                         if (old["outcome"], old["target_yes"]) == (new["outcome"], new["target_yes"]):

@@ -20,6 +20,22 @@ HOUR = 3_600_000
 FAR = NOW + 30 * 86_400_000
 FINAL = {"provider_status": "finalized", "lifecycle": "finalized", "result": "yes", "settlement_value": Decimal(1)}
 CLOSED = {"provider_status": "closed", "lifecycle": "closed"}
+DECLARE = "/api/v1/prediction-forecasts"
+OBSERVE = DECLARE + "/observe"
+CHECK = {"provider": "kalshi", "market_id": "BINARY"}
+
+
+def post(app, path, headers, body, *, size=None):
+    raw = json.dumps(body).encode()
+    raw = raw if size is None else raw.ljust(size)
+    extra = [("Content-Length", str(len(raw))), ("Content-Type", "application/json")]
+    return call(app, path, [*headers, *extra], "POST", raw)
+
+
+def provide(monkeypatch, clock, client):
+    """The workstation reads the fixture provider on the fixture clock."""
+    monkeypatch.setattr("time.time_ns", lambda: clock.ms * 1_000_000)
+    monkeypatch.setattr("krellbot.api.predictions.prediction_providers", lambda **kw: {"kalshi": client})
 
 
 def seen(client, clock, at, **change):
@@ -65,6 +81,17 @@ def test_arm_is_predeclared_and_no_fill_or_updates_can_change_sample(tmp_path, f
     assert len(registry.rows()) == 3
 
 
+def test_re_arming_an_existing_run_declares_nothing(tmp_path, fixture):
+    svc, clock, _, config = fixture
+    svc.command("arm", config)
+    # Like a run armed before the registry existed.
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db, db:
+        db.execute("DROP TABLE forecast_v1")
+    clock.ms += 100
+    assert svc.command("arm", config)["state"] == "armed"
+    assert ForecastRegistry(tmp_path).rows() == []
+
+
 def test_no_arm_forecast_skip_and_void_stay_visible_without_claim(tmp_path, fixture):
     svc, clock, client, _ = fixture
     registry = ForecastRegistry(tmp_path, clock_ms=clock)
@@ -88,10 +115,12 @@ def test_settled_observation_once_and_no_retroactive_evidence(tmp_path, fixture)
     registry.declare(declared())
     clock.ms += 1
     registry.observe(client.get_paper_market("BINARY"))
-    client.final = True
+    (proven,) = registry.rows()
+    # A close stamped before registration arrives late. It is not evidence.
     clock.ms -= 2
-    with pytest.raises(ValueError):
-        registry.observe(client.get_paper_market("BINARY"))
+    registry.observe(replace(client.get_paper_market("BINARY"), **CLOSED))
+    assert registry.rows() == [proven]
+    client.final = True
     clock.ms += 100
     row = client.get_paper_market("BINARY")
     registry.observe(row)
@@ -178,6 +207,99 @@ def test_refresh_uses_only_independent_observation_and_enforces_lead_time(tmp_pa
     assert not registry.declare(declared(horizon="7d"))
 
 
+def test_outcome_check_refuses_a_request_without_session_csrf_or_loopback_origin(tmp_path, fixture, monkeypatch):
+    _, clock, client, _ = fixture
+    app = _build_app(tmp_path)
+    host, origin, cookie, csrf = session(app)
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    registry.declare(declared())
+    clock.ms += 5
+    reads = []
+    monkeypatch.setattr("time.time_ns", lambda: clock.ms * 1_000_000)
+    monkeypatch.setattr(
+        "krellbot.api.predictions.prediction_providers", lambda **kw: reads.append(kw) or {"kalshi": client}
+    )
+    refused = {
+        "csrf required": [host, origin, cookie],
+        "session required": [host, origin, csrf],
+        "origin not loopback": [host, ("Origin", "http://example.com"), cookie, csrf],
+    }
+    for detail, headers in refused.items():
+        assert post(app, OBSERVE, headers, CHECK)[::2] == (403, {"detail": detail})
+    assert reads == [] and registry.rows()[0]["undecided_ms"] is None
+    assert post(app, OBSERVE, [host, origin, cookie, csrf], CHECK)[::2] == (200, {"checked": True})
+    assert registry.rows()[0]["undecided_ms"] == clock.ms
+
+
+@pytest.mark.parametrize(("path", "limit"), [(DECLARE, 8192), (OBSERVE, 1024)])
+def test_forecast_routes_take_a_body_up_to_their_limit_and_refuse_a_larger_one(
+    tmp_path, fixture, monkeypatch, path, limit
+):
+    _, clock, client, _ = fixture
+    app = _build_app(tmp_path)
+    headers = session(app)
+    provide(monkeypatch, clock, client)
+    if path == OBSERVE:
+        ForecastRegistry(tmp_path, clock_ms=clock).declare(declared())
+    body, reply = (CHECK, {"checked": True}) if path == OBSERVE else (declared(), {"registered": True})
+    status, _, refused = post(app, path, headers, body, size=limit + 1)
+    assert status == 413 and refused["error"]["code"] == "payload_too_large"
+    assert post(app, path, headers, body, size=limit)[::2] == (200, reply)
+
+
+@pytest.mark.parametrize("reply", ["malformed", "another contract"])
+def test_unusable_provider_reply_to_an_outcome_check_is_a_provider_error(tmp_path, fixture, monkeypatch, reply):
+    from krellbot.data.kalshi_public import MalformedKalshiData
+
+    _, clock, client, _ = fixture
+    app = _build_app(tmp_path)
+    headers = session(app)
+    ForecastRegistry(tmp_path, clock_ms=clock).declare(declared())
+    clock.ms += 5
+    read = client.get_paper_market
+
+    def unusable(market_id):
+        if reply == "malformed":
+            raise MalformedKalshiData("Malformed Kalshi response from /markets/BINARY")
+        return read("OTHER")
+
+    monkeypatch.setattr(client, "get_paper_market", unusable)
+    provide(monkeypatch, clock, client)
+    status, _, body = post(app, OBSERVE, headers, CHECK)
+    assert (status, body["error"]["code"]) == (502, "prediction_bad_response")
+
+
+def test_outcome_check_stamped_before_a_new_declaration_skips_only_that_record(tmp_path, fixture, monkeypatch):
+    _, clock, client, _ = fixture
+    app = _build_app(tmp_path)
+    headers = session(app)
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    declared_at = clock.ms
+    registry.declare(declared())
+    clock.ms += 1000
+    registry.declare(declared(horizon="1h"))
+    clock.ms += 5
+    # Kalshi's Date header has whole seconds, so a reading made after the
+    # one-hour declaration can carry an earlier stamp.
+    market = client.get_paper_market("BINARY")
+    readings = iter(
+        [
+            replace(market, observed_at_ms=declared_at + 500),
+            replace(market, observed_at_ms=declared_at + 999, **FINAL),
+            replace(market, **FINAL),
+        ]
+    )
+    monkeypatch.setattr(client, "get_paper_market", lambda market_id: next(readings))
+    provide(monkeypatch, clock, client)
+    assert post(app, OBSERVE, headers, CHECK)[::2] == (200, {"checked": True})
+    rows = {row["horizon"]: row for row in registry.rows()}
+    assert rows["resolution"]["undecided_ms"] == declared_at + 500 and rows["1h"]["undecided_ms"] is None
+    assert post(app, OBSERVE, headers, CHECK)[::2] == (200, {"checked": True})
+    assert scored(registry) == {"resolution": ("settled", "1"), "1h": ("pending", None)}
+    assert post(app, OBSERVE, headers, CHECK)[::2] == (200, {"checked": True})
+    assert scored(registry) == {"resolution": ("settled", "1"), "1h": ("late", None)}
+
+
 def test_registry_write_failure_rolls_back_new_arm(tmp_path, fixture, monkeypatch):
     svc, _, _, config = fixture
 
@@ -258,6 +380,8 @@ def test_each_horizon_needs_undecided_evidence_covering_its_full_lead_time(tmp_p
         CLOSED,
         {"provider_status": "determined", "lifecycle": "determined", "result": "yes"},
         {"result": "yes"},
+        {"settlement_value": Decimal(1)},
+        {"settled_ts_ms": NOW + 50},
         {"close_ts_ms": NOW + 50},
         {"provider_status": "mystery", "lifecycle": "unknown"},
     ],
@@ -319,6 +443,134 @@ def test_provider_close_or_settlement_before_the_proof_withdraws_it(tmp_path, fi
     final = seen(client, clock, declared_at + 3 * HOUR, **FINAL, **{final_time: declared_at + 90 * 60_000})
     registry.observe(final)
     assert scored(registry) == {"1h": ("late", None)}
+
+
+@pytest.mark.parametrize(
+    "outcome",
+    [
+        {"provider_status": "determined", "lifecycle": "determined"},
+        {"provider_status": "disputed", "lifecycle": "disputed"},
+        {"provider_status": "amended", "lifecycle": "amended"},
+        {"result": "yes"},
+        {"settlement_value": Decimal(1)},
+        {"settled_ts_ms": NOW + 20},
+    ],
+)
+def test_forecast_declared_after_a_stored_outcome_reading_never_gets_a_target(tmp_path, fixture, outcome):
+    _, clock, client, _ = fixture
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    declared_at = clock.ms
+    assert registry.declare(declared())
+    registry.observe(seen(client, clock, declared_at + 10, **outcome))
+    clock.ms = declared_at + 20
+    assert registry.declare(declared(horizon="1h"))
+    # The provider shows the market open again, as after a reset Polymarket proposal.
+    registry.observe(seen(client, clock, declared_at + 20 + HOUR))
+    rows = {row["horizon"]: row for row in registry.rows()}
+    assert rows["1h"]["outcome"] == "pending" and rows["1h"]["decided_ms"] == declared_at + 10
+    registry.observe(seen(client, clock, declared_at + 3 * HOUR, **FINAL))
+    assert scored(registry) == {"resolution": ("late", None), "1h": ("late", None)}
+
+
+def test_clock_stepping_back_cannot_place_a_stored_outcome_after_a_later_declaration(tmp_path, fixture):
+    _, clock, client, _ = fixture
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    declared_at = clock.ms
+    assert registry.declare(declared())
+    registry.observe(seen(client, clock, declared_at + 50, provider_status="determined", lifecycle="determined"))
+    clock.ms = declared_at + 20
+    assert registry.declare(declared(horizon="1h"))
+    registry.observe(seen(client, clock, declared_at + 20 + HOUR))
+    registry.observe(seen(client, clock, declared_at + 3 * HOUR, **FINAL))
+    assert scored(registry) == {"resolution": ("late", None), "1h": ("late", None)}
+
+
+@pytest.mark.parametrize("stop", [{"provider_status": "inactive", "lifecycle": "paused"}, CLOSED])
+def test_pause_or_close_before_a_declaration_leaves_it_eligible(tmp_path, fixture, stop):
+    _, clock, client, _ = fixture
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    declared_at = clock.ms
+    assert registry.declare(declared())
+    registry.observe(seen(client, clock, declared_at + 10, **stop))
+    clock.ms = declared_at + 20
+    assert registry.declare(declared(horizon="1h"))
+    registry.observe(seen(client, clock, declared_at + 20 + HOUR))
+    registry.observe(seen(client, clock, declared_at + 3 * HOUR, **FINAL))
+    # The earlier record saw the stop after its registration, so its proof stayed frozen.
+    assert scored(registry) == {"resolution": ("late", None), "1h": ("settled", "1")}
+
+
+def test_reading_stamped_before_a_declaration_counts_only_if_it_shows_an_outcome(tmp_path, fixture):
+    from krellbot.application.forecasts import note_market
+    from krellbot.storage.database import OperationalStore
+
+    _, clock, client, _ = fixture
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    declared_at = clock.ms
+    assert registry.declare(declared())
+    clock.ms = declared_at + 1000
+    assert registry.declare(declared(horizon="1h"))
+    clock.ms += 5
+
+    def stamped(at, **change):
+        return replace(client.get_paper_market("BINARY"), observed_at_ms=at, close_ts_ms=FAR, **change)
+
+    # Readings stamped before the one-hour declaration arrive after it.
+    registry.observe(stamped(declared_at + 500))
+    registry.observe(stamped(declared_at + 600, **CLOSED))
+    store = OperationalStore(tmp_path / "ops.sqlite")
+    with closing(store.connect()):
+        finalized = {"provider_status": "finalized", "lifecycle": "finalized"}
+        note_market(store, stamped(declared_at + 900, **finalized), clock.ms)
+        note_market(store, stamped(declared_at + 950, **finalized), clock.ms)
+    rows = {row["horizon"]: row for row in registry.rows()}
+    assert rows["resolution"]["undecided_ms"] == declared_at + 500
+    assert (rows["1h"]["undecided_ms"], rows["1h"]["not_open_ms"], rows["1h"]["decided_ms"]) == (
+        None,
+        None,
+        declared_at + 900,
+    )
+    registry.observe(seen(client, clock, declared_at + 1000 + 2 * HOUR))
+    registry.observe(seen(client, clock, declared_at + 3 * HOUR, **FINAL))
+    assert scored(registry) == {"resolution": ("settled", "1"), "1h": ("late", None)}
+
+
+def test_paper_arm_after_a_stored_outcome_reading_never_gets_a_target(tmp_path, fixture):
+    svc, clock, client, config = fixture
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    declared_at = clock.ms
+    assert registry.declare(declared(horizon="1h"))
+    registry.observe(seen(client, clock, declared_at + 10, provider_status="determined", lifecycle="determined"))
+    clock.ms = declared_at + 20
+    svc.command("arm", config)
+    clock.ms += 1
+    client.frozen = True
+    assert svc.command("tick", {"run_id": "forecast", "request_id": "first"})["last_decision"]["status"] == "waiting"
+    rows = {row["horizon"]: row for row in registry.rows()}
+    assert (rows["resolution"]["undecided_ms"], rows["resolution"]["decided_ms"]) == (clock.ms, declared_at + 10)
+    client.final = True
+    clock.ms += 100
+    registry.observe(client.get_paper_market("BINARY"))
+    assert scored(registry) == {"resolution": ("late", None), "1h": ("late", None)}
+
+
+def test_record_stored_without_decided_ms_counts_its_first_stop_as_an_outcome(tmp_path, fixture):
+    _, clock, client, _ = fixture
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    declared_at = clock.ms
+    assert registry.declare(declared())
+    registry.observe(seen(client, clock, declared_at + 10, provider_status="inactive", lifecycle="paused"))
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db, db:
+        (stored,) = db.execute("SELECT outcome FROM forecast_v1").fetchone()
+        older = {key: value for key, value in json.loads(stored).items() if key != "decided_ms"}
+        db.execute("UPDATE forecast_v1 SET outcome=?", (json.dumps(older),))
+    (row,) = registry.rows()
+    assert row["decided_ms"] == row["not_open_ms"] == declared_at + 10
+    clock.ms = declared_at + 20
+    assert registry.declare(declared(horizon="1h"))
+    registry.observe(seen(client, clock, declared_at + 20 + HOUR))
+    registry.observe(seen(client, clock, declared_at + 3 * HOUR, **FINAL))
+    assert scored(registry) == {"resolution": ("late", None), "1h": ("late", None)}
 
 
 def test_row_without_recorded_evidence_reads_as_unproven(tmp_path, fixture):
