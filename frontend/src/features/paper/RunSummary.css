@@ -1,0 +1,19 @@
+.kbot-run-summary {
+  color: var(--ink);
+  text-align: left;
+  border-inline-start: 3px solid var(--accent);
+  padding-inline-start: 0.9rem;
+  margin-block: 1rem;
+  overflow-wrap: anywhere;
+}
+.kbot-run-summary h4 { margin: 0 0 0.5rem; }
+.kbot-run-summary dl { margin: 0; display: grid; gap: 0.5rem; }
+.kbot-run-summary dl > div {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 14rem), 1fr));
+  gap: 0.15rem 0.75rem;
+  font-size: 0.9rem;
+  line-height: 1.45;
+}
+.kbot-run-summary dt { font-weight: 600; }
+.kbot-run-summary dd { margin: 0; }
