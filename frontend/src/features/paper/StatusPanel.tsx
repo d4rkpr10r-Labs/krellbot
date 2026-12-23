@@ -1,6 +1,8 @@
+import { SpotStartContract } from "./PaperContract";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type JSX } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { formatMarket, formatVenueName } from "../../components/format/marketName";
+import { SavedRunSummary } from "./RunSummary";
 import { formatStrategyName } from "../../components/format/strategyName";
 import {
   exactTitle,
@@ -1966,6 +1968,9 @@ function ArmForm({
               ) : null}
             </p>
           ) : null}
+          {selectedDraft && selectedPair && (
+            <SpotStartContract venue={venue} pair={selectedPair} timeframe={selectedDraft.timeframe ?? ""} />
+          )}
           <SizePreviewNote read={sizePreview} testId="paper-arm-size-preview" armForm />
           {!balanceValid ? (
             <p
@@ -1976,6 +1981,10 @@ function ArmForm({
               Enter the paper balance as a plain decimal, e.g. 1000 or 250.50
             </p>
           ) : null}
+          {revisionId && client.readRunSummary && (
+            <SavedRunSummary revisionId={revisionId} read={client.readRunSummary}
+              market={{ venue, pair: selectedPair ?? "" }} />
+          )}
           <button
             ref={submitRef}
             type="button"
