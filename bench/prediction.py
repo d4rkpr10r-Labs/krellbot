@@ -27,12 +27,15 @@ NOW = 1796256000123
 PROVIDERS = ("kalshi", "polymarket")
 SPEC = "prediction-depth-and-rotation-v1"
 TIMING = {"machine_sha256", "elapsed_ns"}
-# The ledger and decision fields the claims rest on. A field added elsewhere leaves the digests alone.
+# The ledger and decision fields the claims rest on. A field added later leaves the digests alone.
 ACCOUNT = ("owner", "funding", "cash", "reserved", "available", "fees", "realized_pnl")
-POSITION = ("market", "leg", "status", "quantity", "cost_basis", "fees", "realized_pnl")
-ORDER = ("intent", "requested", "filled", "fee", "cash_change")  # The replay's own event fields.
+POSITION = ("market", "leg", "status", "lifecycle", "quantity", "settled_quantity", "cost_basis", "fees")
+POSITION += ("realized_pnl", "payout", "observed_ms")
+# The replay's own event fields, then the fee terms and identity of the order.
+ORDER = ("intent", "requested", "filled", "fee", "cash_change", "fee_model", "fee_schedule", "coid", "provenance")
 FILL = ("price", "native_price", "quantity", "fee")
 DECISION = ("request_id", "status", "reason", "pack_revision", "intent", "quantity", "limit_price")
+DECISION += ("fee_model", "fee_schedule", "edge_per_contract", "estimated_cost")
 
 
 def digest(value):
@@ -56,6 +59,11 @@ def ledger_facts(account):
             for o in account["orders"]
         ],
     }
+
+
+def decision_facts(run_id, decision):
+    """One stored paper decision and the order it placed."""
+    return {"run_id": run_id, **pick(decision, DECISION), "order": pick(decision["order"], ORDER)}
 
 
 def strategy(provider):
@@ -157,7 +165,13 @@ class FixtureLoop(ObservationScheduler):
 
         def counted():
             reserve()
-            feed.reservations += 1
+            # Count only a slot the window really persisted: its newest start is this read's time.
+            try:
+                stamps = json.loads(window.path.read_bytes())
+            except FileNotFoundError:
+                stamps = []
+            if stamps and stamps[-1] == feed.now:
+                feed.reservations += 1
 
         window._reserve = counted
 
@@ -252,9 +266,7 @@ def observe_loop(*, clock=perf_counter_ns):
             "shortfall": max(r["age"]["shortfall"] for r in snapshots[9:]),
             "gaps": sum(r["capture"]["gaps"] for r in snapshots),
             "workload_sha256": digest([SPEC, contracts, feed.seed, strategy("kalshi"), NOW, 90, 250]),
-            "ordered_event_sha256": digest(
-                [passes, [{"run_id": r, **pick(d, DECISION), "order": pick(d["order"], ORDER)} for r, d in decisions]]
-            ),
+            "ordered_event_sha256": digest([passes, [decision_facts(r, d) for r, d in decisions]]),
             "final_ledger_sha256": digest([ledger_facts(account) for account in ledgers]),
         }
 

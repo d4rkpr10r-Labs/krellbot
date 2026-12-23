@@ -61,22 +61,21 @@ key. Any change requires investigation before comparing timings. See
 
 To update the reference after an intended change:
 
-1. Print the facts with `python -m bench.prediction --facts`. This
+1. Write the facts to a new file with
+   `python -m bench.prediction --facts > prediction-facts.json`. This
    does not compare them with the reference.
-2. Compare them with `reference.json`. Explain each changed value in
-   the pull request.
-3. Write them with
-   `python -m bench.prediction --facts > bench/prediction-tapes/reference.json`.
-4. Measure a new report into an unused path and replace `report.json`
-   with it.
+2. Compare that file with `bench/prediction-tapes/reference.json`.
+   Explain each changed value in the pull request.
+3. Move it into place with
+   `mv prediction-facts.json bench/prediction-tapes/reference.json`.
+4. Commit, measure a new report into an unused path and replace
+   `report.json` with it.
 
 [Measured report](report.json) records one run on a single shared
 cloud machine with 4 CPUs. Other work ran on the same machine at the
-time, with a one-minute load average of about 3.3. Kalshi replay took
-2,111.8 ms, Polymarket replay took 2,055.5 ms and the 90-pass synthetic
-rotation took 2,766.5 ms. An earlier run on the same machine took 933.7,
-975.8 and 1,627.0 ms, so other work can more than double these times.
-They are single elapsed observations, not a public performance claim.
+time. Kalshi replay took 2,111.8 ms, Polymarket replay took 2,055.5 ms
+and the 90-pass synthetic rotation took 2,766.5 ms. They are single
+elapsed observations, not a public performance claim.
 The counts, ages and digests do not depend on elapsed time or the
 machine.
 

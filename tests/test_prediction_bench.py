@@ -7,18 +7,22 @@ from functools import partial
 
 import pytest
 
+import bench.prediction as bench_prediction
 from bench.prediction import (
     FIXTURES,
     FixtureFeed,
     FixtureLoop,
+    decision_facts,
+    digest,
     document,
+    ledger_facts,
     main,
     observe_loop,
     observe_replay,
     replay_inputs,
     validate,
 )
-from krellbot.application.observation_scheduler import ObservationScheduler
+from krellbot.application.observation_scheduler import ObservationScheduler, RequestWindow
 from krellbot.application.observation_store import ObservationStore
 from krellbot.domain.event_contract import PRODUCTION, EventContractId
 from krellbot.execution.event_contracts import PredictionPaperLedger
@@ -229,3 +233,50 @@ def test_the_revision_comes_from_the_repository_in_any_working_directory(monkeyp
     assert re.fullmatch("[0-9a-f]{40}", seen["revision"])
     assert all(path.startswith(("src/", "bench/")) for path in seen["uncommitted"])
     assert json.loads((tmp_path / "report.json").read_bytes()) == seen
+
+
+def test_each_pinned_ledger_and_decision_field_changes_its_digest(monkeypatch):
+    monkeypatch.delenv("KRELLBOT_PREDICTIONS_OFFLINE", raising=False)
+    seen = {}
+    for name in ("ledger_facts", "decision_facts"):
+        real = getattr(bench_prediction, name)
+        monkeypatch.setattr(
+            bench_prediction, name, lambda *a, real=real, name=name: seen.setdefault(name, deepcopy(a)) and real(*a)
+        )
+    observe_loop(clock=iter([0, 12]).__next__)
+    (account,), (run_id, decision) = seen["ledger_facts"], seen["decision_facts"]
+    cases = (
+        (ledger_facts, account, ["positions", 0], ("observed_ms", "lifecycle", "payout", "settled_quantity")),
+        (ledger_facts, account, ["orders", 0], ("fee_model", "fee_schedule", "coid", "provenance")),
+        (partial(decision_facts, run_id), decision, [], ("fee_model", "fee_schedule")),
+        (partial(decision_facts, run_id), decision, [], ("edge_per_contract", "estimated_cost")),
+        (partial(decision_facts, run_id), decision, ["order"], ("fee_model", "fee_schedule", "coid", "provenance")),
+    )
+    for project, value, path, keys in cases:
+        base = digest(project(value))
+        for key in keys:
+            changed = deepcopy(value)
+            row = changed
+            for step in path:
+                row = row[step]
+            row[key] = "changed"
+            assert digest(project(changed)) != base, (path, key)
+        # A field added later changes nothing.
+        added = deepcopy(value)
+        row = added
+        for step in path:
+            row = row[step]
+        row["added_later"] = 1
+        assert digest(project(added)) == base, path
+
+
+def test_a_reservation_that_persists_no_slot_is_not_counted(monkeypatch):
+    monkeypatch.delenv("KRELLBOT_PREDICTIONS_OFFLINE", raising=False)
+    monkeypatch.setattr(RequestWindow, "_reserve", lambda self: None)
+    row = observe_loop(clock=iter([0, 12]).__next__)
+    assert row["request_count"] == 100 and row["reservations"] == 0
+    assert json.loads((FIXTURES / "reference.json").read_bytes())["rotation"]["reservations"] == 100
+
+
+def test_the_published_report_was_measured_from_committed_source():
+    assert json.loads((FIXTURES / "report.json").read_bytes())["uncommitted"] == []
