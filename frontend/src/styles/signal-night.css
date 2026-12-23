@@ -67,25 +67,9 @@
   box-shadow: inset 0 -2px var(--seafoam), inset 0 -14px 18px -18px var(--seafoam);
 }
 
-/* Page heads on the remaining views. Workspace home's hero is a plain panel
-   (AppHome.signal.css) and Settings' head sits on the page. */
-[data-theme="signal-night"] .kbot-shell__pagehead {
-  background:
-    linear-gradient(100deg, var(--surface) 15%, transparent 88%),
-    repeating-linear-gradient(90deg, transparent 0 39px, rgb(94 234 212 / 5%) 39px 40px),
-    repeating-linear-gradient(0deg, transparent 0 39px, rgb(94 234 212 / 5%) 39px 40px),
-    linear-gradient(120deg, var(--panel), #112e31 72%, #24213c);
-  border: 1px solid var(--line);
-  border-radius: var(--radius-panel);
-  padding: clamp(14px, 1.8vw, 24px);
-}
-
-[data-theme="signal-night"] :is(.app-home__title, .kbot-shell__heading) {
-  font-size: clamp(var(--font-size-xl), 2.6vw, var(--font-size-2xl));
-  line-height: 1.12;
-  letter-spacing: -.04em;
-}
-
+/* Every view's page header sits on the page (components/page/PageHeader).
+   Gradient text is Home's title alone, the way the site uses it once in
+   its hero (M41 owner decision 1). */
 @supports (background-clip: text) {
   [data-theme="signal-night"] .app-home__title {
     width: fit-content;
@@ -128,15 +112,8 @@
 }
 
 @media (prefers-reduced-motion: no-preference) {
-  [data-theme="signal-night"] .kbot-shell__pagehead {
-    animation: signal-page-enter var(--motion-duration-enter, 180ms) ease-out both;
-  }
   [data-theme="signal-night"] .app-home__card {
     transition: box-shadow 180ms ease, border-color 180ms ease;
-  }
-  @keyframes signal-page-enter {
-    from { opacity: .65; translate: 0 4px; }
-    to { opacity: 1; translate: 0; }
   }
 }
 
@@ -148,7 +125,7 @@
 }
 
 @media (forced-colors: active) {
-  [data-theme="signal-night"] :is(.app-home__title, .kbot-shell__heading) {
+  [data-theme="signal-night"] .app-home__title {
     color: CanvasText;
     background: none;
   }
