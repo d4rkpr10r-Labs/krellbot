@@ -17,7 +17,8 @@ its own assumptions and hashes. The close scenario fills each window bar's
 signal at that bar's close, the last bar's included. New protection starts
 after that close. The replay keeps one bar after the window, when the data
 has it, so the next-open run can fill the window's last signal. Every
-scenario checks stops on that bar, and none acts on its signal. The close
+scenario checks stops on that bar, and none trades on its signal. A
+ratcheted stop may still rise there, in every scenario alike. The close
 scenario's hash binds the window's last bar.
 
 A changed bar has different ordered fill actions, stop or funding outcomes,

@@ -177,12 +177,35 @@ def test_a_bar_after_the_paper_window_is_stepped_for_stops_but_never_decides(hom
     stopped = ((("sell", True, True),), False)
     assert last["bar_close"] == last["next_open"]
     assert last["bar_close"][0] == (stopped if kind == "stop" else ((), True))
+    if kind == "entry":
+        # A continuing entry on that bar still ratchets the stop, as the stop replay always has.
+        assert last["next_open"][1] == (7 if model == "ratcheted_v1" else 0)
     rows = bar_sensitivity(replay, model)["variants"]
     # Every row covers the paper window's decisions: the same changes as a replay that ends with it.
     assert [row["decision_changes"] for row in rows] == [0] * 3 + [10 if model == "static_v1" else 8] * 3
     assert {(row["bar_count"], row["to_ms"]) for row in rows} == {(len(J10_ROWS) + 1, AFTER_MS)}
     # Where close fills stop is an input of the close scenario, so its hash binds it.
     assert [row.get("decisions_to_ms") for row in rows] == [None] * 3 + [J10_BARS[-1]] * 3
+
+
+@pytest.mark.parametrize("model", ["static_v1", "ratcheted_v1"])
+@pytest.mark.parametrize("side", ["buy", "sell"])
+def test_next_open_fills_the_windows_last_signal_on_the_bar_after_it(side, model, monkeypatch):
+    flat, entry, leave = Target(False, None, "flat"), Target(True, Decimal(90), "entry"), Target(False, None, "exit")
+    # Bar 2 ends the window. Bar 3 opens elsewhere, so each fill shows which bar supplied it.
+    targets = [flat, flat, entry, flat] if side == "buy" else [entry, flat, leave, flat]
+    candles = [
+        Candle(i * HOUR_MS, Decimal(open_), Decimal(130), Decimal(98), Decimal(100), Decimal(5))
+        for i, open_ in enumerate([100, 100, 100, 104])
+    ]
+    monkeypatch.setattr(Backtester, "prepare_targets", lambda self: targets)
+    replay = ReplayInputs("coinbase", "ETH-USD", ETH_BREAKOUT, "p", "d", candles, 0, Decimal(1000), 0, 3)
+    seen = {}
+    for timing in ("next_open", "bar_close"):
+        _simulate(replay, model, timing, 0, 0, seen.setdefault(timing, []))
+    fill, held = ((side, False, True),), side == "buy"
+    assert seen["next_open"][2:] == [((), not held), (fill, held)]
+    assert seen["bar_close"][2:] == [(fill, held), ((), held)]
 
 
 @pytest.mark.parametrize("model", ["static_v1", "ratcheted_v1"])

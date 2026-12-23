@@ -644,7 +644,8 @@ class ReplayInputs:
     """A validated paper replay window. Earlier candles supply indicator history only.
 
     A candle from ``end`` on comes after the window: it lets the window's
-    last decision fill and a resting stop trigger, and decides nothing.
+    last decision fill and a resting stop trigger or rise, but no trade
+    starts from its own signal.
     ``None`` means the window runs to the last candle.
     """
 

@@ -80,8 +80,9 @@ block the sweep. The bar-close scenario fills each signal at its own
 close, through the last bar of the paper window. New protection starts
 after the fill, so an earlier low cannot stop an entry at that same
 close. When the data has a bar after the window, next open fills the
-window's last signal there. Every row checks stops on that bar, and no
-row acts on its signal. Candle prices cannot establish tradable size.
+window's last signal there. Every row checks stops on that bar, and may
+raise a ratcheted stop there, but no row trades on its signal. Candle
+prices cannot establish tradable size.
 
 ### Workstation model receipts
 
