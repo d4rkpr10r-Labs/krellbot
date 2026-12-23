@@ -8,6 +8,7 @@ import re
 import sqlite3
 from itertools import zip_longest
 
+from krellbot.application.markets import _clean
 from krellbot.storage.read_only import read_sqlite_snapshot
 
 _DIMENSIONS = ("data", "timing", "gate", "fill", "cost", "settlement")
@@ -20,7 +21,8 @@ def _digest(value):
 
 
 def observe_market(trace, market, native_ids):
-    fields = market.to_dict()
+    # Hash the fields as a recording stores them. Capture strips control characters from provider prose.
+    fields = _clean(market.to_dict())
     outcome = {
         k: fields.pop(k) for k in ("result", "settled_ts_ms", "settlement_value", "lifecycle", "provider_status")
     }

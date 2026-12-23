@@ -165,6 +165,31 @@ def test_polymarket_same_numeric_id_different_token_pair_is_unmatched(tmp_path, 
     assert changed["first_difference"]["index"] == 0
 
 
+def test_provider_prose_cleaned_in_the_recording_is_not_a_data_difference(tmp_path, monkeypatch):
+    from krellbot.application.markets import _provider
+    from krellbot.pack.event_contract import pack_from_run
+    from krellbot.predictions.replay import capture
+    from tests import test_prediction_market_workflow as events
+    from tests.test_prediction_replay_evidence import digest
+
+    venues = events.VenueFixtures()
+    venues.poly.row["description"] = "Count the published time.\n\nThe venue publishes the result."
+    monkeypatch.delenv("KRELLBOT_PREDICTIONS_OFFLINE", raising=False)
+    monkeypatch.setattr("time.time_ns", lambda: venues.ms * 1000000)
+    data = capture(tmp_path, "polymarket", "123", venues)
+    data["observations"] += capture(tmp_path, "polymarket", "123", venues)["observations"]
+    assert "\n" not in data["observations"][0]["market"]["rules_primary"]
+    pack = pack_from_run(events.config("polymarket"))
+    clients = {"polymarket": _provider("polymarket", venues)}
+    service = PredictionRuns(tmp_path, clients, clock_ms=lambda: venues.ms, wait=lambda _: None)
+    service.command("arm", {"pack": pack})
+    service.command("tick", {"run_id": pack["id"], "request_id": "poly-0"})
+    result = post(tmp_path, request(data, {"pack": pack, "pack_revision": digest(pack)}))
+    first = result["first_difference"]
+    assert first["index"] == 0 and "unmatched" not in first["categories"]
+    assert result["counts"]["data"] == 0
+
+
 def test_invalid_observation_clock_cannot_appear_as_complete_evidence(tmp_path):
     service = paper(tmp_path)
     with closing(sqlite3.connect(service.path)) as db, db:
