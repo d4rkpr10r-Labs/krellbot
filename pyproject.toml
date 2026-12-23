@@ -8,7 +8,7 @@ license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [{ name = "d4rk-pri0r" }]
 dependencies = [
-    "cryptography==50.0.1",
+    "cryptography==51.0.1",
     "fastapi==0.162.5",
     "jsonschema==4.26.0",
     "keyring==25.7.0",
