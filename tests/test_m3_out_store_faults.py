@@ -113,6 +113,8 @@ def _arm_live(home: Path, pack_path: Path, *, pack_id: str) -> None:
 
 
 class _FakeVenue:
+    mode = "paper"
+
     def __init__(self, *, balances: dict[str, Decimal] | None = None) -> None:
         self._balances: dict[str, Decimal] = dict(balances or {"USD": Decimal(1000)})
         self.place_calls: list[str] = []
@@ -233,6 +235,7 @@ def test_corrupt_store_refuses_live_tick_with_zero_venue_calls(home, monkeypatch
     original_bytes = b"not a database!!" * 4
     db_path.write_bytes(original_bytes)
     venue = _FakeVenue()
+    venue.mode = "live"
 
     rc = tick(
         venue="kraken",

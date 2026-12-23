@@ -17,6 +17,12 @@ logical read. Advance the mock clock by one millisecond per dispatch.
 Report CPU-host elapsed time separately from ages on the mock timeline.
 Include every complete snapshot after the initial sweep. Refuse missing
 coverage, changed hashes, missing elapsed time or inconsistent machine data.
+Refuse a pass that names a failed run, a paused provider or a failed
+capture, even when the run recovers later.
+
+The scheduler's pace decides the counts (ADR 0404). Each run buys at its
+first check. A held position is next checked after 240 seconds, outside
+the 90 passes. So the loop has one check per run, 10 in all.
 
 ## Consequences and reversal
 

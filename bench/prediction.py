@@ -140,10 +140,11 @@ def observe_loop(*, clock=perf_counter_ns):
         feed = FixtureFeed()
         runner = FixtureLoop(home, feed)
         contracts = [f"KXTEST-26DEC-T{n}" for n in range(10)]
-        for n, market in enumerate(contracts):
+        run_ids = [f"fixture-{n}" for n in range(10)]
+        for run_id, market in zip(run_ids, contracts, strict=True):
             change_watchlist(home, {"action": "save", "provider": "kalshi", "market_id": market, "title": market})
             runner.runs.command(
-                "arm", {**strategy("kalshi"), "run_id": f"fixture-{n}", "provider": "kalshi", "market_id": market}
+                "arm", {**strategy("kalshi"), "run_id": run_id, "provider": "kalshi", "market_id": market}
             )
         ages = []
         snapshots = []
@@ -154,6 +155,9 @@ def observe_loop(*, clock=perf_counter_ns):
             step = runner.step()
             if step.get("offline"):
                 raise ValueError("Observation service disabled")
+            # The scheduler names a failed check, listing or capture, or a paused provider, and carries on.
+            if step["failed"] or step.get("paused") or "runs_error" in step or "capture_error" in step:
+                raise ValueError("Failed observation pass")
             snapshots.append(step)
             if n >= 9:
                 ages.extend(step["age"]["ages_ms"])
@@ -162,10 +166,23 @@ def observe_loop(*, clock=perf_counter_ns):
         ledgers = [run["account"] for run in runs]
         decisions = read_sqlite_snapshot(
             runner.runs.path,
-            lambda db: [json.loads(r[0]) for r in db.execute("SELECT decision FROM prediction_ticks ORDER BY rowid")],
+            lambda db: [
+                [r[0], r[1] and json.loads(r[1])]
+                for r in db.execute("SELECT run_id, decision FROM prediction_ticks ORDER BY rowid")
+            ],
             missing=[],
         )
-        if len(ages) != 810 or len(runs) != 10 or len(decisions) != 20 or not all(decisions):
+        # Every contract has a fresh capture in every snapshot after the first sweep.
+        captured = len(ages) == 810 and all(
+            s["age"]["watched"] == 10 and not s["age"]["unknown"] for s in snapshots[9:]
+        )
+        # Every run has a stored decision and filled its one order. A holding is next due after four minutes.
+        checked = all(d for _, d in decisions) and sorted({run_id for run_id, _ in decisions}) == run_ids
+        quantity = strategy("kalshi")["quantity"]
+        filled = [r["run_id"] for r in runs] == run_ids and all(
+            [order["filled"] for order in ledger["orders"]] == [quantity] for ledger in ledgers
+        )
+        if not (captured and checked and filled):
             raise ValueError("Incomplete rotation")
         return {
             "name": "rotation",
@@ -173,6 +190,7 @@ def observe_loop(*, clock=perf_counter_ns):
             "markets": len(contracts),
             "passes": len(snapshots),
             "request_count": feed.reads,
+            "checks": len(decisions),
             "captures": sum(r["capture"]["captured"] for r in snapshots),
             "order_count": sum(len(account["orders"]) for account in ledgers),
             "age_count": len(ages),

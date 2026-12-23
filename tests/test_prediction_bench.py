@@ -5,7 +5,7 @@ from copy import deepcopy
 
 import pytest
 
-from bench.prediction import FIXTURES, document, observe_loop, observe_replay, replay_inputs, validate
+from bench.prediction import FIXTURES, FixtureFeed, document, observe_loop, observe_replay, replay_inputs, validate
 
 
 @pytest.mark.parametrize("provider", ["kalshi", "polymarket"])
@@ -31,12 +31,32 @@ def test_all_ten_markets_have_persisted_evidence_without_network(monkeypatch):
     loop = observe_loop(clock=iter([0, 12]).__next__)
     assert loop["elapsed_ns"] == 12
     assert loop["markets"] == 10 and loop["passes"] == 90
-    assert loop["request_count"] > loop["captures"] >= 60
+    # Each run buys at its first check. A holding is next due after four minutes, outside these 90 s.
+    assert loop["checks"] == 10 and loop["order_count"] == 10
+    # Six sweeps: each contract is due again 15 s after its last capture.
+    assert loop["captures"] == 60
+    # A buying check reads the market, the fees and the book twice. A capture reads once.
+    assert loop["request_count"] == 4 * loop["checks"] + loop["captures"]
     assert loop["age_count"] == 810 and loop["age_p95_ms"] < 30_000
     assert loop["shortfall"] == 0 and loop["gaps"] == 0
-    assert loop["order_count"] == 10
     for key in ("workload_sha256", "ordered_event_sha256", "final_ledger_sha256"):
         assert len(loop[key]) == 64
+
+
+def test_a_check_that_raises_and_recovers_next_minute_still_refuses_the_rotation(monkeypatch):
+    monkeypatch.delenv("KRELLBOT_PREDICTIONS_OFFLINE", raising=False)
+    fees, failed = FixtureFeed.get_paper_fees, []
+
+    def fail_once(self, market):
+        # The scheduler names the run, carries on and retries it in the next minute, where it buys.
+        if market.endswith("T3") and not failed:
+            failed.append(market)
+            raise RuntimeError("fixture fault")
+        return fees(self, market)
+
+    monkeypatch.setattr(FixtureFeed, "get_paper_fees", fail_once)
+    with pytest.raises(ValueError, match="Failed observation pass"):
+        observe_loop(clock=iter([0, 12]).__next__)
 
 
 def test_timing_without_full_workload_and_digests_is_rejected(monkeypatch):
