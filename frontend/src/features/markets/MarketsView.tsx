@@ -1,5 +1,6 @@
 import { useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { PageHeader } from "../../components/page/PageHeader";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 import { plainTime } from "../../components/format/timeFormat";
 import { marketPath, PROVIDERS, type Book, type Level, type MarketDetail, type MarketPage, type Provider, type Snapshot } from "./client";
@@ -7,6 +8,7 @@ import { useSnapshot } from "./useSnapshot";
 import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
 import { PredictionReplay } from "./PredictionReplay";
 import { KalshiHistory } from "./KalshiHistory";
+import { useWatchlist, WatchAction, Watchlist } from "./Watchlist";
 import type { MarketSearch } from "./client";
 import "./MarketsView.css";
 
@@ -85,7 +87,8 @@ function Source({ snapshot, aged = false, busy = false }: { snapshot: Snapshot; 
 type BrowseState = MarketSearch & { pages: string[]; history?: string[]; applied?: MarketSearch };
 const firstPage: BrowseState = { search: "", group: "", closes: "", pages: [""] };
 
-function Browse({ provider, navigate, filters, onFilter }: {
+function Browse({ provider, navigate, filters, onFilter, watch }: {
+  watch: ReturnType<typeof useWatchlist>;
   provider: Provider;
   navigate: Navigate;
   filters: BrowseState;
@@ -178,7 +181,7 @@ function Browse({ provider, navigate, filters, onFilter }: {
         </div>
         : <ul className="market-list">{matches.map(market => {
           const outcome = market.yes_label && market.yes_label !== market.title ? market.yes_label : "";
-          return <li key={market.market_id}>
+          return <li key={market.market_id} className="market-watch-row">
             <MarketLink navigate={navigate} to={{ provider, market: market.market_id }} summary={<>
                 <span className="market-state">{market.status}</span>
                 <span className="market-note">{market.close_time ? <>Closes <Stamp time={market.close_time} /></> : "Close time unavailable"}</span>
@@ -186,6 +189,7 @@ function Browse({ provider, navigate, filters, onFilter }: {
               {market.title}
               {outcome && <span className="market-note">YES · {outcome}</span>}
             </MarketLink>
+            <WatchAction watch={watch} market={{ ...market, provider }} />
           </li>;
         })}</ul>}
       {(pages.length > 1 || page.value.next_cursor) && <div className="market-controls market-pagination">
@@ -292,12 +296,14 @@ function Contract({ provider, market, navigate, onStarted }: { provider: Provide
       </section>
     </div>
     <ArmPredictionRun provider={provider} market={market} onStarted={onStarted} refresh={detail.loading ? undefined : refresh}
+      closeTime={"value" in detail ? detail.value.close_time : null}
       canArm={"value" in detail && unavailable === null} />
     <PredictionReplay provider={provider} market_id={market} />
   </>;
 }
 
 export function MarketsView() {
+  const watch = useWatchlist();
   const [started, setStarted] = useState(0);
   const [location, setLocation] = useState(locationFromUrl);
   // Remember each provider's filters and cursor stack when returning from a
@@ -322,23 +328,22 @@ export function MarketsView() {
     setLocation(next);
   };
   return <div className="market-view" ref={view}>
-    <div className="kbot-shell__pagehead">
-      <div className="kbot-shell__pagehead-copy"><h1 className="kbot-shell__heading">Markets</h1>
-        <p className="kbot-shell__pagesub">Browse prediction markets on Kalshi and Polymarket. Compare YES/NO prices and test forecasts with simulated capital.</p></div>
-      <label className="market-field market-provider">Provider
+    <PageHeader title="Markets"
+      subtitle="Browse prediction markets on Kalshi and Polymarket. Compare YES/NO prices and test forecasts with simulated capital."
+      actions={<label className="market-field market-provider">Provider
         <select value={location.provider} onChange={e => navigate({ provider: e.target.value as Provider, market: null }, false)}>
           {Object.entries(PROVIDERS).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select>
-      </label>
-    </div>
+      </label>} />
     <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
+    <Watchlist watch={watch} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
     {location.invalid
       ? <section className="market-panel"><p role="alert">This link has an unknown provider or contract ID.</p>
         <MarketLink to={{ provider: location.provider, market: null }} navigate={navigate}>Browse {PROVIDERS[location.provider]} contracts</MarketLink>
       </section>
       : location.market
       ? <Contract key={location.provider + ":" + location.market} {...location} market={location.market} navigate={navigate} onStarted={() => setStarted(n => n + 1)} />
-      : <Browse key={location.provider} provider={location.provider} navigate={navigate}
+      : <Browse watch={watch} key={location.provider} provider={location.provider} navigate={navigate}
           filters={filters[location.provider]}
           onFilter={next => setFilters(current => ({ ...current, [location.provider]: next }))} />}
     {!location.invalid && location.provider === "kalshi" && <KalshiHistory key={location.market ?? ""} market={location.market ?? ""} />}

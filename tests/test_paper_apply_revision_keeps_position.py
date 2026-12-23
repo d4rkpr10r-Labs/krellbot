@@ -56,6 +56,7 @@ import contextlib
 import hashlib
 import json
 import os
+import sqlite3
 import threading
 import time
 from collections.abc import Callable, Iterator
@@ -208,7 +209,7 @@ def _armed_and_holding(home: Path) -> tuple[str, _Venue]:
     """A paper run that bought on bar 2 and rests its stop at 6."""
     running = _save(home, _pack(stop_pct=50))
     _arm(home, running)
-    venue = _Venue()
+    venue = _Venue(mode="paper")
     _tick(home, venue, ENTRY)
     assert venue.resting() == [Decimal(6)]
     return running, venue
@@ -537,6 +538,10 @@ def test_each_refusal_changes_nothing_and_says_why(home: Path, monkeypatch: pyte
     elif case == "an order whose outcome and venue are not known":
         _unsettled_order(home, venue=None)
     elif case == "an Outbox that cannot be read":
+        # A late SQLite connection close could otherwise replay the WAL over the damage.
+        with contextlib.closing(sqlite3.connect(home / "ops.sqlite")) as db:
+            checkpoint = db.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            assert checkpoint == (0, 0, 0)
         (home / "ops.sqlite").write_bytes(b"not a database")
     elif case == "the kill switch engaged":
         live_gate.engage_kill(home, reason="operator stop", now=1_700_000_000)
@@ -1295,7 +1300,7 @@ def test_the_running_revision_is_read_at_its_path_as_the_tick_reads_it(home: Pat
     running = _save(home, _pack(stop_pct=50, exit_rule=["close", ">", "sma"]))
     revision = _save(home, _pack(stop_pct=40, version="1.1.0"), parent=running)
     _arm(home, running)
-    venue = _Venue()
+    venue = _Venue(mode="paper")
     _tick(home, venue, ENTRY)
     # A hand edit left a trailing slash: the tick still reads the running revision's rules there.
     _edit_record(home, pack_path=str(_path(home, running)) + "/")

@@ -930,8 +930,8 @@ def project_left_in_place(home: Path) -> list[dict]:
     One ``{"venue", "pair", "pack_id", "left_in_place"}`` per run, where
     ``left_in_place`` is ``{"asset", "qty", "stop"}``: the strategy-owned
     quantity and the resting stop's price (``None`` when none rests) as exact
-    Decimal strings from ``<home>/run/paper-<venue>.json``. Stop paper run
-    leaves these unmanaged. Read-only: never constructs a venue or writes.
+    Decimal strings from ``<home>/run/paper-<venue>.json``. New stops retain
+    an exit-only manager until flat. Read-only: never constructs a venue or writes.
     """
     home = Path(home)
     try:
@@ -2292,9 +2292,11 @@ def project_forward_paper_ledger(home: Path, *, max_events: int | None = FORWARD
     that only counts them (the pack evidence record, M29.11).
     """
 
+    from krellbot import journal as kb_journal
+
     home = Path(home)
     events: list[dict] = []
-    records = _read_journal_dicts(home)
+    records = kb_journal.read_records_lenient(home)
 
     try:
         config = kb_config.load_config(home)
@@ -4113,7 +4115,9 @@ def _apply_would_lose_a_position(
     ``recognized`` is ``run._recognized_open_qty``: a stop resting under one of
     the run's own client order ids, which hash its version and the bar of the
     intent. It is how a tick still holds a position whose tick record was
-    lost after its entry was sent: no later tick journals that position. A
+    lost after its entry was sent: no later tick journals a signal entry's
+    position, and the run's next check journals a scheduled buy's only from
+    the paper wallet's receipt (``run._journal_unrecorded_installment``). A
     record of another version finds none of the old ids, so after such an
     apply the tick would own nothing, could buy again and would leave the
     first position to no run. That is refused with ``position_not_journaled``
@@ -4187,6 +4191,12 @@ def _apply_would_buy_again(
     (``_a_later_bar_is_journaled``). A revision of the same version applies.
     ``journal_unreadable`` when the journal holds what the tick cannot read
     either.
+
+    A recurring plan's installment is such an entry: its order id hashes the
+    version and the bar the same way. The switch gives the run a new arm
+    number, which buys no installment while the run holds a position
+    (``execution.recurring.inherits_position``), so, as for a v1 run, the
+    bar could be bought again only once the position is gone.
     """
     from krellbot import run as kb_run
 
@@ -4262,6 +4272,14 @@ def _now_seconds_default() -> float:
     return time.time()
 
 
+def paper_entry_generation(home: Path) -> int | None:
+    """Bind an entry request to the current unfrozen home generation."""
+    from krellbot.application import live_gate
+
+    state = live_gate.freeze_state(home)
+    return None if state.engaged or live_gate.kill_state(home).engaged else state.generation
+
+
 class PaperService:
     """Single application-service boundary for paper commands."""
 
@@ -4273,6 +4291,7 @@ class PaperService:
         last_close: Callable[[str, str], Decimal | None] | None = None,
         actor: str = ACTOR_PERSON,
         undoing_arm: str | None = None,
+        entry_generation: int | None = None,
     ) -> None:
         """``last_close(venue, pair)`` is the last closed bar's close, or None when unknown.
 
@@ -4293,6 +4312,13 @@ class PaperService:
         self._last_close = last_close
         self._actor = actor
         self._undoing_arm = undoing_arm
+        self._entry_generation = entry_generation
+
+    def _request_generation(self) -> int | None:
+        current = paper_entry_generation(self._home)
+        if self._entry_generation is not None and current != self._entry_generation:
+            return None
+        return current
 
     def for_undoing_arm(self, refusal_code: str) -> PaperService:
         """This service for undoing an agent's new arm that ``refusal_code`` refused.
@@ -4372,9 +4398,8 @@ class PaperService:
                 rev_before,
             )
 
-        from krellbot.application import live_gate as kb_live_gate
-
-        if kb_live_gate.kill_state(self._home).engaged:
+        generation = self._request_generation()
+        if generation is None:
             return self._refusal(
                 CODE_KILL_SWITCH_ENGAGED,
                 "kill switch engaged; paper arm refused",
@@ -4448,15 +4473,25 @@ class PaperService:
             # exactly as run.arm_pack would decide for the source path.
             requires_license = pack_requires_license(self._home, source_path)
 
+        gate_refused = False
+
         def arm_pack() -> int:
-            return kb_run.arm_pack(
-                pack_path,
-                venue=venue,
-                mode=mode,
-                paper_balance=paper_balance,
-                requires_license=requires_license,
-                home=self._home,
-            )
+            from krellbot.application import live_gate
+
+            nonlocal gate_refused
+            try:
+                return kb_run.arm_pack(
+                    pack_path,
+                    venue=venue,
+                    mode=mode,
+                    paper_balance=paper_balance,
+                    requires_license=requires_license,
+                    freeze_generation=generation,
+                    home=self._home,
+                )
+            except live_gate.EntryFrozen:
+                gate_refused = True
+                return 1
 
         if daily_loss_limit_pct is None:
             rc = arm_pack()
@@ -4514,6 +4549,8 @@ class PaperService:
                 revision_after=rev_after,
             )
         if rc == 1:
+            if gate_refused:
+                return self._refusal(CODE_KILL_SWITCH_ENGAGED, "entry freeze changed", correlation_id, rev_before)
             # State refusal. Distinguish already-armed from costmin by
             # inspecting the current config (costmin leaves no record;
             # already-armed leaves the record unchanged).
@@ -4524,6 +4561,13 @@ class PaperService:
                 return self._refusal(
                     CODE_ALREADY_ARMED,
                     f"already armed: {venue} {pair}",
+                    correlation_id,
+                    rev_before,
+                )
+            if any(a.venue == venue and a.pair == pair for a in kb_config.tick_records(self._home)):
+                return self._refusal(
+                    CODE_ALREADY_ARMED,
+                    f"{venue} {pair} still has managed paper exits. Start the original strategy or wait until flat.",
                     correlation_id,
                     rev_before,
                 )
@@ -4652,7 +4696,15 @@ class PaperService:
         next tick could decide that bar again under the new version's order
         ids (``_apply_would_buy_again``). The switch sends, places and
         cancels no order and changes no wallet: the next tick does what a
-        re-armed run does, and never lowers a resting stop.
+        re-armed run does, and never lowers a resting stop. A recurring
+        plan's installment budget belongs to the arm number, so it is not
+        carried: the new arm starts a new budget, and only from a flat
+        position. While the run holds what it bought before the switch, it
+        buys no installment (``execution.recurring.inherits_position``), as a
+        re-armed run holding a position buys nothing, and its exits and stop
+        run as before. The next check journals a last installment whose tick
+        record was lost from the old arm's receipt
+        (``run._journal_unrecorded_installment``).
 
         Refuses, changing no config byte and leaving no receipt: with
         ``unknown_venue`` before any lock; ``config_busy`` and
@@ -4677,7 +4729,9 @@ class PaperService:
         the person resolves it in Operations: the apply never resolves,
         retires or resends it), ``position_not_journaled`` (while the paper
         wallet holds a position the run bought that its journal does not
-        show; no tick journals such a position), ``paper_wallet_unreadable``,
+        show; no tick journals such a position, except a scheduled buy's,
+        which the run's next check journals from the paper wallet's receipt),
+        ``paper_wallet_unreadable``,
         ``journal_unreadable``, ``entry_not_journaled`` (until the journal
         holds a check of the run on the bar of its last entry or on a later
         one), and the arm's cash checks
@@ -4912,8 +4966,12 @@ class PaperService:
                 )
 
             disarmed_pack_id = armed.pack_id
+            config.retiring = armed
             config.armed = [a for a in config.armed if not (a.venue == venue and a.pair == pair)]
-            kb_config.save_config(self._home, config)
+            try:
+                kb_config.save_config(self._home, config)
+            except kb_config.ConfigConflict as exc:
+                return refuse(CODE_INVALID_REQUEST, str(exc), armed)
             # Receipts land inside the lock, in the order the changes did.
             if self._undoing_arm is not None:
                 # Not a stop: an agent's arm that must not stand, removed again. Never an arm row or an end time.
@@ -4974,6 +5032,7 @@ class PaperService:
 
     def _set_entries_paused(self, *, venue: str, pair: str, paused: bool, correlation_id: str) -> CommandResultV1:
         command = COMMAND_PAUSE_ENTRIES if paused else COMMAND_RESUME_ENTRIES
+        generation = None if paused else self._request_generation()
         with kb_config._paper_command_transaction(self._home) as acquired:
             if not acquired:
                 stored = self._stored(venue, pair)
@@ -4984,11 +5043,15 @@ class PaperService:
                     correlation_id,
                     _revision(self._home),
                 )
-            return self._set_entries_paused_locked(venue=venue, pair=pair, paused=paused, correlation_id=correlation_id)
+            return self._set_entries_paused_locked(
+                venue=venue, pair=pair, paused=paused, correlation_id=correlation_id, generation=generation
+            )
 
     def _set_entries_paused_locked(
-        self, *, venue: str, pair: str, paused: bool, correlation_id: str
+        self, *, venue: str, pair: str, paused: bool, correlation_id: str, generation: int | None
     ) -> CommandResultV1:
+        from krellbot.application import live_gate
+
         rev_before = _revision(self._home)
         command = COMMAND_PAUSE_ENTRIES if paused else COMMAND_RESUME_ENTRIES
 
@@ -5018,6 +5081,9 @@ class PaperService:
                 armed,
             )
 
+        if not paused and generation is None:
+            return refuse(CODE_KILL_SWITCH_ENGAGED, "new entries are frozen", armed)
+
         # Resume also lifts an operator close's entry hold
         # (``closed_by_operator_at``, ``run.close_position``): on a paper arm
         # it is the same operator hold as a pause. Pause leaves it as it is.
@@ -5041,9 +5107,15 @@ class PaperService:
             )
 
         armed.entries_paused = paused
-        if not paused:
-            armed.closed_by_operator_at = None
-        kb_config.save_config(self._home, config)
+        if paused:
+            kb_config.save_config(self._home, config)
+        else:
+            try:
+                with live_gate.entry_commit(self._home, generation):
+                    armed.closed_by_operator_at = None
+                    kb_config.save_config(self._home, config)
+            except live_gate.EntryFrozen:
+                return refuse(CODE_KILL_SWITCH_ENGAGED, "entry freeze changed", armed)
         rev_after = _revision(self._home)
 
         if paused:
@@ -5508,7 +5580,10 @@ def build_paper_rules_provider(home, venue: str):
 # What the preview could say. ``sized`` carries a size; the others say why not.
 SIZE_PREVIEW_SIZED = "sized"
 # The run holds a position: the tick buys nothing until it sells (``owned == 0``).
+# A scheduled run holding what its own installments bought is ``scheduled``.
 SIZE_PREVIEW_HOLDING = "holding"
+# A recurring plan, flat or holding only what its own installments bought: it can add to that position.
+SIZE_PREVIEW_SCHEDULED = "scheduled"
 SIZE_PREVIEW_NO_PRICE = "no_price"
 SIZE_PREVIEW_NO_RULES = "no_rules"
 # The saved instrument rules are past ``usable_until``; a scheduled tick refreshes them first.
@@ -5548,7 +5623,9 @@ class _PreviewRun:
     """One paper run on a venue as the next tick sizes it.
 
     ``entries_held``: the arm's ``entries_paused`` or ``closed_by_operator_at``,
-    which the tick reads to suppress the run's new entries.
+    which the tick reads to suppress the run's new entries. ``arm_id``: the
+    arm's number, which names its installment budget; ``None`` for a pack
+    not armed yet.
     """
 
     pack_id: str
@@ -5556,6 +5633,9 @@ class _PreviewRun:
     timeframe: object
     cap: Decimal
     entries_held: bool = False
+    scheduled: bool = False
+    scheduled_budget: Decimal | None = None
+    arm_id: str | None = None
 
 
 def _plain(value: Decimal | None) -> str | None:
@@ -5570,12 +5650,20 @@ def _preview_run(armed: kb_config.ArmedPack) -> _PreviewRun:
     except (OSError, ValueError):
         pack = {}
     timeframe = pack.get("timeframe") if isinstance(pack, dict) else None
+    schedule = isinstance(pack, dict) and pack.get("schema_version") == 1.1
+    try:
+        amount = Decimal(pack["execution"]["budget_schedule"]["installment_quote"]) if schedule else None
+    except (KeyError, TypeError, InvalidOperation):
+        amount = None
     return _PreviewRun(
         pack_id=armed.pack_id,
         pair=armed.pair,
         timeframe=timeframe,
         cap=armed.cap,
         entries_held=bool(armed.entries_paused) or armed.closed_by_operator_at is not None,
+        scheduled=schedule,
+        scheduled_budget=_finite_positive(amount),
+        arm_id=armed.arm_id,
     )
 
 
@@ -5746,6 +5834,22 @@ def _held_qty(home: Path, venue: str, run: _PreviewRun, balances: dict[str, Deci
     return reconcile_owned_qty(home, identity, venue_owned_qty=_positive(balances.get(base)))
 
 
+def _scheduled_run_inherits(home: Path, venue: str, run: _PreviewRun, held: Decimal) -> bool:
+    """True when a scheduled run holds what none of its own installments bought: the tick then buys it nothing.
+
+    ``execution.recurring.inherits_position`` over ``held`` (``_held_qty``)
+    and what the run's budget has allocated, read from the paper wallet's
+    receipt for its arm number as the tick reads it. A pack not armed yet has
+    no arm number, so it has allocated nothing.
+    """
+    from krellbot.execution.recurring import inherits_position
+
+    receipts = _read_paper_wallet(home, venue).get("installments") if run.arm_id else None
+    receipt = receipts.get(run.arm_id) if isinstance(receipts, dict) else None
+    allocated = _wallet_decimal(receipt.get("allocated")) if isinstance(receipt, dict) else None
+    return inherits_position(held, allocated if allocated is not None else Decimal(0))
+
+
 def _earlier_runs_buy_first(
     home: Path, venue: str, earlier: list[_PreviewRun], balances: dict[str, Decimal], now_ms: int
 ) -> tuple[list[dict], dict[str, Decimal]]:
@@ -5757,7 +5861,10 @@ def _earlier_runs_buy_first(
     wallet takes for that entry, at the price the wallet fills it (a bar
     still forming, when the cache holds one). A run that holds a position,
     or whose new buys are paused or held after Close position, cannot buy
-    and spends nothing, as the tick suppresses it. A run with no usable saved
+    and spends nothing, as the tick suppresses it. A scheduled run that is
+    flat, or holds only what its own installments bought, can add to it and
+    counts at one whole installment; one holding anything else buys nothing
+    until it is flat (``_scheduled_run_inherits``). A run with no usable saved
     close or rules counts at its whole budget at its last saved close; that
     is an estimate, not a bound, since a fill on a rising bar can take a
     little more. Returns one row per earlier run, with the quote it spends,
@@ -5771,7 +5878,13 @@ def _earlier_runs_buy_first(
         _base, quote = base_quote(run.pair)
         cash = _positive(after.get(quote))
         spend = Decimal(0)
-        if _held_qty(home, venue, run, balances) > 0:
+        held = _held_qty(home, venue, run, balances)
+        if run.scheduled and not run.entries_held and not _scheduled_run_inherits(home, venue, run, held):
+            # The exact remaining allocation belongs to the wallet at tick
+            # time. Reserve a full installment in this worst-case projection.
+            sizing = EARLIER_RUN_UNPRICED
+            spend = min(cash, run.scheduled_budget or cash)
+        elif held > 0:
             sizing = EARLIER_RUN_HOLDS
         elif run.entries_held:
             sizing = EARLIER_RUN_PAUSED
@@ -5820,6 +5933,12 @@ def _size_preview(
     balances = _paper_wallet(home, venue, seed)
     if balances is None:
         body["state"] = SIZE_PREVIEW_WALLET_UNREADABLE
+        return body
+    if run.scheduled:
+        # Its installments add to what its own installments bought. Holding
+        # anything else, it buys nothing until it sells, as a v1 run does.
+        inherits = _scheduled_run_inherits(home, venue, run, _held_qty(home, venue, run, balances))
+        body["state"] = SIZE_PREVIEW_HOLDING if inherits else SIZE_PREVIEW_SCHEDULED
         return body
 
     rules, rules_code = _pair_rules(home, venue, run.pair)
@@ -5958,7 +6077,13 @@ def project_pack_size_preview(
     return _size_preview(
         home,
         venue=venue,
-        run=_PreviewRun(pack_id=pack_id, pair=pair, timeframe=pack.get("timeframe"), cap=cap),
+        run=_PreviewRun(
+            pack_id=pack_id,
+            pair=pair,
+            timeframe=pack.get("timeframe"),
+            cap=cap,
+            scheduled=pack.get("schema_version") == 1.1,
+        ),
         earlier=[_preview_run(a) for a in _paper_arms_on(config, venue)],
         seed=paper_balance if seed is None else seed,
         now=now,
