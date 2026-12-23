@@ -81,6 +81,22 @@ def _read_runs(path, run_id=None):
     return read_sqlite_snapshot(path, select, missing=[])
 
 
+def _read_each_run(path):
+    """Restore each stored run on its own: the runs, and the error class of each row that failed."""
+
+    def select(db):
+        runs, failed = [], {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='prediction_runs'").fetchone():
+            for run_id, payload in db.execute("SELECT id, payload FROM prediction_runs ORDER BY id"):
+                try:
+                    runs.append(_restore_run(payload))
+                except Exception as exc:  # noqa: BLE001 - name the row and keep reading the others
+                    failed[run_id] = type(exc).__name__
+        return runs, failed
+
+    return read_sqlite_snapshot(path, select, missing=([], {}))
+
+
 def _book(provider, run, now, trace=None):
     if run["provider"] == "polymarket" and hasattr(provider, "get_recording_book"):
         raw, native_ids = provider.get_recording_book(run["market_id"])
@@ -145,6 +161,20 @@ class PredictionRuns:
             return {"runs": []}
         store = OperationalStore(self.path)
         return {"runs": [self._view(run, store) for run in _read_runs(self.path)]}
+
+    def status_each(self):
+        """Like status(), but a run that cannot be read or valued is named instead of hiding the others."""
+        if not (self.home / "run" / "prediction-runs.enabled").is_file():
+            return [], {}
+        store = OperationalStore(self.path)
+        rows, failed = _read_each_run(self.path)
+        views = []
+        for run in rows:
+            try:
+                views.append(self._view(run, store))
+            except Exception as exc:  # noqa: BLE001 - one run's account never hides another's
+                failed[run["run_id"]] = type(exc).__name__
+        return views, failed
 
     def detail(self, run_id):
         strategy_owner(run_id)

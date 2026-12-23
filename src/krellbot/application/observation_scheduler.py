@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import re
 import sqlite3
 import threading
 import time
@@ -11,6 +12,7 @@ from decimal import Decimal
 from pathlib import Path
 
 from krellbot import paths
+from krellbot.application import global_loss, live_gate
 from krellbot.application.capture import CaptureService
 from krellbot.application.markets import PROVIDERS, _provider, prediction_offline
 from krellbot.application.prediction_runs import PredictionRuns, _RunBusy
@@ -19,38 +21,73 @@ from krellbot.predictions.replay import capture
 from krellbot.run.lock import TickLock
 from krellbot.storage.database import StoreError
 
+# Requests that start in any rolling second, per provider. At 1, the slowest check (15 Kalshi
+# requests) and capture (14) still end well inside the 60 s freshness limit (ADR 0404).
+MIN_READS, MAX_READS, DEFAULT_READS = 1, 100, 10
+WAIT_S = 2.0  # The longest one request waits for a slot. A working clock frees one within a second.
+BUSY_S = 0.05  # The pause before trying a busy request lock again.
+MINUTE_MS = 60_000
+OBSERVE_MS = 240_000  # The usual pace for a run that cannot buy.
+_ENDED = ("not_open", "past_close_time")
+
+
+class WorkerBusy(RuntimeError):
+    """Another observation worker holds this home's worker lock."""
+
 
 class RequestWindow:
     """Persist the reservation before dispatch. A crash or failed request still spends it."""
 
-    def __init__(self, home, provider, transport, *, limit, clock_ms):
-        if provider not in PROVIDERS or type(limit) is not int or not 1 <= limit <= 100:
-            raise ValueError("Invalid provider or read budget.")
+    def __init__(self, home, provider, transport, *, limit, clock_ms, sleep=time.sleep):
+        if provider not in PROVIDERS:
+            raise ValueError("Unknown provider.")
+        if type(limit) is not int or not MIN_READS <= limit <= MAX_READS:
+            raise ValueError(f"Use {MIN_READS} to {MAX_READS} public requests per second for each provider.")
         self.path = Path(home) / "run" / f"observation-requests-{provider}.json"
         self.home, self.provider, self.limit = home, provider, limit
-        self.transport, self.clock = transport, clock_ms
+        self.transport, self.clock, self.sleep = transport, clock_ms, sleep
 
-    def _recent(self, now):
+    def _window(self, now):
+        """Starts in the last second, oldest first. The caller holds the request lock."""
         try:
-            times = json.loads(self.path.read_bytes())
+            with open(self.path, "rb") as f:
+                times = json.loads(f.read(65_536))
+            if not isinstance(times, list) or not all(type(t) is int and t >= 0 for t in times):
+                raise ValueError("Unreadable provider request budget.")
         except FileNotFoundError:
-            return []
-        if not isinstance(times, list) or not all(type(t) is int and t >= 0 for t in times):
-            raise ValueError("Unreadable provider request budget.")
-        return [t for t in times if t > now - 1000]
-
-    def remaining(self):
-        return max(0, self.limit - len(self._recent(self.clock())))
+            times = []
+        except (OSError, ValueError, RecursionError):
+            times = None
+        if times is None:
+            # An unreadable file counts as a full window for one second, then it is replaced.
+            stamps = [now] * self.limit
+        else:
+            # After the clock steps back, a later start counts as now, so its slot frees within a second.
+            stamps = sorted(min(t, now) for t in times if t > now - 1000)
+            if all(t <= now for t in times):
+                return stamps
+        paths.atomic_write(self.path, json.dumps(stamps).encode())
+        return stamps
 
     def _reserve(self):
-        with TickLock(self.home, "observation-requests-" + self.provider) as locked:
-            now = self.clock()
-            stamps = self._recent(now)
-            if not locked or len(stamps) >= self.limit:
+        """Wait for a free slot without holding the lock. Refuse after WAIT_S of waiting in all."""
+        waited = 0.0
+        while True:
+            delay = BUSY_S
+            with TickLock(self.home, "observation-requests-" + self.provider) as locked:
+                if locked:
+                    now = self.clock()
+                    stamps = self._window(now)
+                    if len(stamps) < self.limit:
+                        paths.atomic_write(self.path, json.dumps([*stamps, now]).encode())
+                        return
+                    delay = (stamps[-self.limit] + 1000 - now) / 1000
+            if waited + delay > WAIT_S:
                 raise PredictionReadError(
-                    429, "local_read_budget", "Local provider read budget exhausted.", retry_after=1
+                    429, "local_read_budget", "No local provider request slot became free.", retry_after=1
                 )
-            paths.atomic_write(self.path, json.dumps([*stamps, now]).encode())
+            self.sleep(delay)
+            waited += delay
 
     def get_json(self, url):
         self._reserve()
@@ -64,47 +101,98 @@ class RequestWindow:
 class ObservationScheduler:
     """Service eligible runs, including paused/stopped holdings, then use remaining requests for research."""
 
-    def __init__(self, home, *, limits=None, providers=None, clock_ms=None, spot=None):
+    def __init__(self, home, *, limits=None, providers=None, clock_ms=None, sleep=time.sleep):
         self.home = Path(home)
         self.clock = clock_ms or (lambda: time.time_ns() // 1_000_000)
-        self.spot = spot
-        limits = limits if limits is not None else dict.fromkeys(PROVIDERS, 10)
+        limits = limits if limits is not None else dict.fromkeys(PROVIDERS, DEFAULT_READS)
         if set(limits) != set(PROVIDERS):
             raise ValueError("Supply both provider request limits.")
         self.windows = {
-            p: RequestWindow(home, p, PublicPredictionTransport(p), limit=limits[p], clock_ms=self.clock)
+            p: RequestWindow(home, p, PublicPredictionTransport(p), limit=limits[p], clock_ms=self.clock, sleep=sleep)
             for p in PROVIDERS
         }
         clients = providers if providers is not None else {p: _provider(p, w) for p, w in self.windows.items()}
-        self.runs = PredictionRuns(home, clients, clock_ms=self.clock)
+        self.runs = PredictionRuns(home, clients, clock_ms=self.clock, wait=sleep)
 
-    def _check(self, budgets):
+    def _pace(self):
+        """How often to check a run that cannot buy, and how long a held price stays fresh, in ms."""
+        try:
+            policy = global_loss._policy(self.home)
+        except (OSError, ValueError):
+            return MINUTE_MS, None
+        age = policy["max_age_seconds"] * 1000
+        if not policy["limits"]:
+            return OBSERVE_MS, age
+        # A loss limit needs fresh prices: check again a minute before the last one expires.
+        return max(MINUTE_MS, min(OBSERVE_MS, age - MINUTE_MS)), age
+
+    def _due(self, run, now, minute, pace, frozen):
+        """Whether a stored run needs a check in this pass. A malformed run raises."""
+        if type(run["last_check_ms"]) is not int or type(run["expires_at_ms"]) is not int:
+            raise ValueError("Invalid stored run times.")
+        decision = run["last_decision"] or {}
+        if decision.get("request_id") == minute:
+            return False
+        account = run["account"]
+        positions = account["positions"]
+        held = any(Decimal(pos["quantity"]) or pos["status"] == "unresolved" for pos in positions)
+        if run["state"] != "armed" and not held and not Decimal(account["reserved"]):
+            return False
+        if (
+            run["state"] == "armed"
+            and not frozen
+            and not positions
+            and now < run["expires_at_ms"]
+            and decision.get("reason") not in _ENDED
+        ):
+            return True  # It can still buy.
+        # It can only observe. Each check of a held or closed market adds a ledger row, so check less often.
+        observe_ms, age = pace
+        if now - run["last_check_ms"] >= observe_ms:
+            return True
+        # A held price that the last check could not refresh would expire before the next one. Retry now.
+        for pos in positions if age else ():
+            if pos["status"] == "open" and Decimal(pos["quantity"]):
+                state, _, stamp = global_loss.read_mark(
+                    self.home, run["provider"], run["market_id"], pos["leg"], now_ms=now, age=age // 1000
+                )
+                if state == "fresh" and stamp + age < run["last_check_ms"] + observe_ms:
+                    return True
+        return False
+
+    def _check(self, budgets, report):
+        now = self.clock()
+        minute = f"scheduled-{now // MINUTE_MS}"
+        pace = self._pace()
+        frozen = live_gate.freeze_state(self.home).engaged
+        runs, failed = self.runs.status_each()
+        report["failed"].update(failed)
+        due = []
+        for run in runs:
+            try:
+                if self._due(run, now, minute, pace, frozen):
+                    due.append(run)
+            except Exception as exc:  # noqa: BLE001 - one malformed run never stops the others
+                report["failed"][run["run_id"]] = type(exc).__name__
         used = dict.fromkeys(PROVIDERS, 0)
-        visited = []
-        request_id = f"scheduled-{self.clock() // 60000}"
-        runs = self.runs.status()["runs"]
-        for run in sorted(runs, key=lambda r: (r["last_check_ms"], r["expires_at_ms"], r["run_id"])):
+        for run in sorted(due, key=lambda r: (r["last_check_ms"], r["expires_at_ms"], r["run_id"])):
             provider = run["provider"]
-            if used[provider] >= budgets.get(provider, 0) or not self.windows[provider].remaining():
-                continue
-            if (run["last_decision"] or {}).get("request_id") == request_id:
-                continue
-            account = run["account"]
-            held = any(Decimal(pos["quantity"]) or pos["status"] == "unresolved" for pos in account["positions"])
-            if run["state"] != "armed" and not held and not Decimal(account["reserved"]):
+            if used[provider] >= budgets.get(provider, 0):
                 continue
             try:
-                self.runs.command("tick", {"run_id": run["run_id"], "request_id": request_id})
+                self.runs.command("tick", {"run_id": run["run_id"], "request_id": minute})
             except _RunBusy:
                 continue
+            except Exception as exc:  # noqa: BLE001 - one run's failure never stops the others or captures
+                report["failed"][run["run_id"]] = type(exc).__name__
+            else:
+                report["runs"].append(run["run_id"])
             used[provider] += 1
-            visited.append(run["run_id"])
-        return visited
 
     def _capture(self, home, provider, market):
         return capture(home, provider, market, transport=self.windows[provider])
 
-    def step(self, *, check_budgets=None, capture_budgets=None, spot_budgets=None):
+    def step(self, *, check_budgets=None, capture_budgets=None):
         checks = dict.fromkeys(PROVIDERS, 2) if check_budgets is None else check_budgets
         captures = dict.fromkeys(PROVIDERS, 1) if capture_budgets is None else capture_budgets
         for limits in (checks, captures):
@@ -114,25 +202,36 @@ class ObservationScheduler:
             return {"runs": [], "offline": True}
         with TickLock(self.home, "observation-worker") as locked:
             if not locked:
-                raise BlockingIOError("An observation worker is already active.")
-            report = {"runs": self._check(checks)}
-            available = {p: min(n, self.windows[p].remaining()) for p, n in captures.items()}
-            service = CaptureService(self.home, reader=self._capture, clock_ms=self.clock)
-            report["capture"] = service.run_once(available)
-            if self.spot is not None and spot_budgets:
-                report["spot"] = self.spot.run_once(spot_budgets)
+                raise WorkerBusy("Another observation worker is running in this home.")
+            report = {"runs": [], "failed": {}}
+            try:
+                self._check(checks, report)
+            except Exception as exc:  # noqa: BLE001 - runs that cannot be listed never stop captures
+                report["runs_error"] = type(exc).__name__
+            try:
+                service = CaptureService(self.home, reader=self._capture, clock_ms=self.clock)
+                report["capture"] = service.run_once(captures)
+            except Exception as exc:  # noqa: BLE001 - the checks above stay reported
+                report["capture_error"] = type(exc).__name__
             return report
 
     def serve(self, *, wait, emit=None, **options):
+        """Run passes one second apart until wait() returns True. Another active worker raises WorkerBusy."""
         while True:
             try:
                 report = self.step(**options)
-            except (StoreError, sqlite3.Error, ValueError, OSError, PredictionReadError):
-                report = {"error": "observation_pass_unavailable"}
+            except (StoreError, sqlite3.Error, ValueError, OSError, PredictionReadError) as exc:
+                report = {"error": "observation_pass_unavailable", "error_class": type(exc).__name__}
             if emit:
                 emit(report)
             if wait(1):
                 return
+
+
+def _reads(text):
+    if not re.fullmatch(r"[0-9]{1,3}", text) or not MIN_READS <= int(text) <= MAX_READS:
+        raise argparse.ArgumentTypeError(f"use a whole number from {MIN_READS} to {MAX_READS}")
+    return int(text)
 
 
 def main(argv=None):
@@ -141,11 +240,10 @@ def main(argv=None):
     for p in PROVIDERS:
         parser.add_argument(
             "--" + p + "-reads",
-            type=int,
-            default=10,
-            choices=range(1, 101),
-            metavar="1..100",
-            help="maximum public requests each rolling second",
+            type=_reads,
+            default=DEFAULT_READS,
+            metavar="N",
+            help=f"most public requests to start in any rolling second, {MIN_READS} to {MAX_READS}",
         )
     args = parser.parse_args(argv)
     worker = ObservationScheduler(paths.home(), limits={p: getattr(args, p + "_reads") for p in PROVIDERS})
@@ -160,8 +258,11 @@ def main(argv=None):
             worker.serve(wait=threading.Event().wait, emit=emit)
     except KeyboardInterrupt:
         return 0
-    except (StoreError, sqlite3.Error, ValueError, OSError, PredictionReadError):
-        emit({"error": "observation_pass_unavailable"})
+    except WorkerBusy as exc:
+        emit({"error": "observation_worker_active", "message": str(exc)})
+        return 1
+    except (StoreError, sqlite3.Error, ValueError, OSError, PredictionReadError) as exc:
+        emit({"error": "observation_pass_unavailable", "error_class": type(exc).__name__})
         return 1
     return 0
 

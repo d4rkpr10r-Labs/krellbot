@@ -554,3 +554,12 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - A paper arm from an old config without `starting_cash` holds every entry as `protection_unavailable`, even with a cooldown alone; docs/pack-format.md does not say so.
 - A stop that fills in the bar still forming is dated at the bar being decided, so paper lets go one bar before the backtest.
 - A lost exit record in a wallet that also holds the same asset from outside makes the arm count, and later sell, that inventory as its own.
+- With a paper loss limit on and the default 300 s price age, an event position held through market close goes stale and engages the entry freeze, which stays on after settlement.
+- CapitalPools tells the user to run a market check to refresh the stale bid of a pending position, but a pending market is not read again before it settles.
+- docs/paper.md says each open position carries its latest observed price; a stale or unknown one carries none.
+- `_book` and `_record_bid` keep a `trace=None` default that skips the Polymarket token check; no production caller omits it.
+- No test pins CapitalPools rescheduling its expiry timer or removing its listeners, `read_mark`'s strict number format, or unknown winning over stale in one pool.
+- `record_mark` reads the old mark file while it holds the lock, so a FIFO at that path would hang the spot tick.
+- `tick_scheduled_predictions` does not catch the `ValueError` one inconsistent stored run raises, so `krellbot tick` skips every prediction run.
+- `event_contracts.observe` appends a ledger row with no cash change on every newer observation of a held or closed market, and every read replays all rows.
+- After the clock steps back, minute request IDs repeat, so both prediction schedulers replay stored decisions without reading anything until the clock catches up.
