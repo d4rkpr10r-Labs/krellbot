@@ -246,7 +246,9 @@ class PredictionRuns:
                 else:
                     next_state = transition(run["state"], action, frozen=freeze.engaged)
                     if next_state is None:
-                        raise ValueError("A stopped run cannot resume.")
+                        if run["state"] == "stopped":
+                            raise ValueError("A stopped run cannot resume.")
+                        raise ValueError("This run's saved state is not recognized, so it cannot resume.")
                     run["state"] = next_state
                     run.pop("signal", None)
                     with live_gate.entry_commit(self.home, freeze.generation) if action == "resume" else nullcontext():

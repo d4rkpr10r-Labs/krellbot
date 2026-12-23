@@ -333,6 +333,17 @@ def _decode_config(raw: dict) -> Config:
     )
 
 
+@contextmanager
+def _holding_entries(home: Path) -> Iterator[None]:
+    """The paper entry lock for a pause or stop. Busy, it refuses before the save lock is waited on."""
+    from krellbot.application import live_gate
+
+    with live_gate.entry_lock(home) as acquired:
+        if not acquired:
+            raise ConfigConflict("", "", "A paper buy or freeze is being saved. Try again in a moment.")
+        yield
+
+
 def save_config(home: Path, config: Config) -> None:
     """Persist the config atomically, keeping what other writers saved since it was loaded."""
     path = config_path(home)
@@ -342,13 +353,9 @@ def save_config(home: Path, config: Config) -> None:
 
         guard = live_gate.entry_commit(home, config.entry_generation)
     elif config.holding_entries or config.retiring is not None:
-        from krellbot.application import live_gate
-
-        guard = live_gate._entry_lock(home)
+        guard = _holding_entries(home)
     # Keep the entry lock outside the config lock, in the same order as resume.
-    with guard as acquired, _save_lock(home):
-        if acquired is False:
-            raise ConfigConflict("", "", "A paper buy or freeze is being saved. Try again in a moment.")
+    with guard, _save_lock(home):
         current = _read_file(path)
         numbered = _number_new_arms(home, config, current)
         try:

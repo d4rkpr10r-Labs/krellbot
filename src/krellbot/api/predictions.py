@@ -47,6 +47,7 @@ _PUBLIC_MESSAGES = (
     "This run ID already has a different strategy.",
     "Unknown prediction run.",
     "A stopped run cannot resume.",
+    "This run's saved state is not recognized, so it cannot resume.",
     "Use a current forecast with an expiry within 30 days of its observation.",
     "Use the numeric Polymarket market ID.",
     "Supply a short, printable forecast source.",

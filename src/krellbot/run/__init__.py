@@ -70,8 +70,8 @@ import json
 import os
 import sqlite3
 import time
-from collections.abc import Callable
-from contextlib import nullcontext
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from pathlib import Path
@@ -114,7 +114,7 @@ from krellbot.storage.outbox import (
     dispatched_coids,
 )
 from krellbot.venues.base import OrderOutcome, OrderRef, PairRules, ProtectiveStopRejectedError, VenueRejectedError
-from krellbot.venues.paper import SLIPPAGE_BPS
+from krellbot.venues.paper import SLIPPAGE_BPS, PaperVenue
 
 from . import daily_loss as kb_daily_loss
 from .lock import TickLock
@@ -642,7 +642,25 @@ def _paper_dispatch_place(
 
 
 class _RunHeld(Exception):
-    """A local pause, stop or replacement preceded this buy."""
+    """A local pause, stop or new run preceded this buy. ``reason`` is what a scheduled buy records."""
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(reason)
+        self.reason = reason
+
+
+class _EntryBusy(Exception):
+    """The entry lock stayed busy, so nothing was committed: neither a hold nor a freeze refused this buy."""
+
+
+@contextmanager
+def _paper_entry_gate(home: Path, generation: int | None) -> Iterator[None]:
+    """The entry lock, then the freeze check under it. A lock that stays busy is not a freeze."""
+    with live_gate.entry_lock(home) as acquired:
+        if not acquired:
+            raise _EntryBusy
+        with live_gate.entry_commit(home, generation):
+            yield
 
 
 def _dispatch_place(
@@ -722,22 +740,25 @@ def _dispatch_place(
     # intent, simulated fill and sent marker together. Stops and exits can
     # still run under a freeze, including after an interrupted entry.
     guard = nullcontext()
+    prices = nullcontext()
     if mode == "paper" and json.loads(body).get("kind") == "entry":
         if entry_generation is None:
             entry_generation = live_gate.freeze_state(home).generation
-        guard = live_gate.entry_commit(home, entry_generation)
+        guard = _paper_entry_gate(home, entry_generation)
+        if isinstance(venue_obj, PaperVenue) and coid not in dispatched_coids(store):
+            # Every price is read first, so a pause, stop or freeze never waits on a provider.
+            prices = venue_obj.entry_prices(coid, str(json.loads(body)["pair"]))
     try:
-        with guard:
+        with prices, guard:
             if mode == "paper" and entry_arm is not None:
-                # The generation lock also orders a local pause or stop.
+                # Under the lock, which a local pause or stop also takes: one saved before this commit wins.
                 current = kb_config.find_armed(kb_config.load_config(home), entry_arm.venue, entry_arm.pair)
-                if (
-                    current is None
-                    or not _same_run(current, entry_arm)
-                    or current.hold_generation != entry_arm.hold_generation
-                    or not paper_actions.transition(paper_actions.spot_state(current), "buy")
+                if current is None or not _same_run(current, entry_arm):
+                    raise _RunHeld("stopped")
+                if current.hold_generation != entry_arm.hold_generation or not paper_actions.transition(
+                    paper_actions.spot_state(current), "buy"
                 ):
-                    raise _RunHeld
+                    raise _RunHeld("paused")
             state = Outbox(store).dispatch(coid, body, _send, mode=mode, venue=venue)
     except ProtectiveStopRejectedError:
         audit_needs_reconcile(store, coid=coid)
@@ -1677,11 +1698,17 @@ def tick(
                                     if dedup_fill is not None:
                                         owned = Decimal(str(dedup_fill.qty))
                                         entry_qty = Decimal(str(dedup_fill.qty))
-                            except _RunHeld:
+                            except _RunHeld as held:
                                 entries_suppressed = True
                                 entry_coid_for_signal = ""
                                 if order is not None:
-                                    order.reason = "paused"  # as a hold seen before sizing records it
+                                    order.reason = held.reason  # "paused", as a hold seen before sizing, or "stopped"
+                            except _EntryBusy:
+                                # Nothing was committed. No hold or freeze refused it, so none is recorded.
+                                entry_coid_for_signal = ""
+                                print(
+                                    "entry not placed: a pause, stop, freeze or other buy was being saved", flush=True
+                                )
                             except live_gate.EntryFrozen:
                                 kill_engaged = entries_suppressed = True
                                 entry_coid_for_signal = ""
