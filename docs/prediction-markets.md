@@ -142,7 +142,7 @@ Choose **Watch** beside a Kalshi or Polymarket search result. **Open watchlist**
 
 From an authenticated workstation session, POST a JSON object such as `{"kalshi":5,"polymarket":5}` to `/api/v1/prediction-watchlist/capture` with the session CSRF header. This makes a single pass over due contracts, even during an entry freeze. Omit a provider or set its budget to zero to leave it untouched. Each provider accepts up to ten **capture attempts** per pass. On an open contract, an attempt makes up to 5 public requests to Polymarket, or up to 14 to Kalshi, which can read up to eight pages of fee changes. A closed contract takes one or two. A pass with both budgets at ten can therefore make up to 190 requests. A failed read spends an attempt. Offline fixture mode refuses capture, so fixture data never enters the archive.
 
-GET the same route to see each contract’s latest sequence, capture time, gap, rule digest, close and next due time. An empty history is unknown. Among contracts due when a pass starts, it first takes those never attempted or at least a minute past due, oldest due time first. Next come those whose known close is still ahead, earliest close first, then the rest, oldest due time first. A contract is due again 15 seconds after its last observation or failed read. A capture that lands 15 seconds or more after its due time records a missed interval. The remaining count is due work beyond the budget. A damaged or empty archive is refused, never replaced by an empty history. To start a new history, move `markets/observations-v1.sqlite3`, and any file beside it whose name begins with that name, out of the Krellbot home. A gap is a missing observation. Never treat it as evidence of a fill or an unchanged book. The home-local archive is separate from paper orders. Reopening the workstation resumes the same sequence.
+GET the same route to see each contract’s latest sequence, capture time, gap, rule digest, close and next due time. An empty history is unknown. Among contracts due when a pass starts, it first takes those never attempted or at least a minute past due, oldest due time first. Next come those whose known close is still ahead, earliest close first, then the rest, oldest due time first. A contract is due again 15 seconds after its last observation or failed read. A capture that lands 15 seconds or more after its due time records a missed interval. The remaining count is due work beyond the budget. A damaged or empty archive is refused, never replaced by an empty history. After an interrupted capture, status reads can fail until the next capture pass recovers the archive. To start a new history, move `markets/observations-v1.sqlite3` and every file beside it whose name begins with that name out of the Krellbot home together. Capture is refused while its `-journal` or `-wal` file stays behind. A gap is a missing observation. Never treat it as evidence of a fill or an unchanged book. The home-local archive is separate from paper orders. Reopening the workstation resumes the same sequence.
 
 ### Record a forecast before testing it
 
@@ -218,3 +218,41 @@ first observation is refused. If it expires during replay, an earlier
 pending decision cannot fill. A repeated, absent or empty later book cannot
 supply fills. Check the decision list for the reason. Local replay under an
 entry freeze remains available in its own temporary ledger.
+
+## Compare paper checks with replay
+
+Send the saved pack and recording to the authenticated replay endpoint again
+with the replay's `recording_sha256` and
+`"comparison":{"scenario_sha256":"<scenario digest>"}`. The workstation
+reads local paper checks for this pack ID in insertion order. It compares
+each with the replay check at the same zero-based index. Checks pair by
+order, not by time, so a recording captured separately from the paper
+checks differs in timing at every index. Timestamps are compared exactly,
+including the end of each check and every book the strategy read. A paper
+check can consume two books while a replay checks one recorded
+observation. A book read only for a paper loss limit is not evidence,
+because a replay never has a limit. Differences describe evidence and
+cannot establish cause.
+
+Data compares the market and each book both checks read, in order. A book
+only one check read, for example while entries are paused, counts as a
+timing difference. Recordings keep 20 levels on each side of a book, so a
+deeper paper book counts as a data difference. Settlement covers the
+market's provider status, lifecycle and result, so a lifecycle change
+counts there rather than under data.
+
+The first difference includes both sides where available, and it can be
+an early timing difference. `first_divergence` gives the first index of
+each category and `first_unknown` the first unmatched index, each null
+when there is none. Divide each category count by `total`, the longer
+sequence length.
+Data, timing, gate or decision, fill, cost and settlement can overlap.
+Unmatched includes a different pack revision, provider, event, market or
+native token mapping, extra checks and incomplete evidence, such as older
+paper checks or input a check could not hash. An unchanged ending balance
+cannot hide a reordered decision.
+
+Add `"rerun_index":1` inside `comparison` to rebuild the first two checks
+in an isolated temporary account and return only index 1 and its balance.
+The entire recording and scenario are validated before simulation. The
+engine sees only one observation at a time and stops at that index.
