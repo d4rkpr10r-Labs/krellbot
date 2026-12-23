@@ -91,8 +91,9 @@ supplies the initial bar index and stop price when available. Set both
 hypothetical levels for a long held from the open. Paste shorter candles
 from the same market for exactly that bar, starting with the header
 `ts_ms,open,high,low,close,volume`. Use opening times in milliseconds
-and unquoted decimals. Include every interval, each a whole number
-of minutes. The candles must reproduce the complete bar, including volume.
+and unquoted decimals. Include every interval. The intervals must be
+equal, each a whole number of minutes. The candles must reproduce the
+complete bar, including volume.
 
 **Check order** shows the earliest touch. A price equal to a level
 counts as a touch, as a low equal to the stop does in paper and
