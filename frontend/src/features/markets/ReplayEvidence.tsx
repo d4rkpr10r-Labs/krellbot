@@ -82,7 +82,6 @@ export function ReplayHashes({ evidence, compare }: {
       evidence.kind === "manual" ? "Manual forecast" : "Exact saved pack"}</h4>
     {evidence.kind === "variant" && <p>Changed fields · {Object.entries(evidence.scenario.changes)
       .map(([field, value]) => field.replaceAll("_", " ") + " = " + value).join(" · ")}</p>}
-    {compare?.(evidence)}
     <p className="market-note">Compare the pack, observations and scenario before comparing outcomes.
       A digest alone cannot verify the origin of a file.</p>
     <dl className="market-facts">
@@ -93,5 +92,6 @@ export function ReplayHashes({ evidence, compare }: {
     <button type="button" onClick={() => download(evidence)}>Export replay evidence</button>
     <p className="market-note">Includes hashes, model versions, market, timing and changed values.
       Forecast source text and account records stay here.</p>
+    {compare?.(evidence)}
   </>;
 }

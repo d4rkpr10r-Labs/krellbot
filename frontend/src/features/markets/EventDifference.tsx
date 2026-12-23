@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
 import { PROVIDERS } from "./client";
@@ -31,6 +31,37 @@ type Rerun = {
 };
 
 const words = (value: string) => value.replaceAll("_", " ");
+const plural = (n: number, noun: string) => n + " " + noun + (n === 1 ? "" : "s");
+// The unit each venue settles in. Shown only when the recording names it.
+const UNITS = {kalshi: "USD", polymarket: "pUSD"};
+type Market = {provider: Decision["provider"]; market_id: string; unit: string};
+
+/** The recorded market, when every observation names the unit its venue settles in. */
+function recordedMarket(recording: string): Market | null {
+  try {
+    const data = JSON.parse(recording);
+    const provider = data?.provider;
+    if (provider !== "kalshi" && provider !== "polymarket") return null;
+    const unit = UNITS[provider as Decision["provider"]];
+    return typeof data.market_id === "string" && Array.isArray(data.observations) && data.observations.length > 0 &&
+      data.observations.every((row: {market?: {payoff?: {currency?: unknown}}}) => row?.market?.payoff?.currency === unit)
+      ? {provider, market_id: data.market_id, unit} : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Local time to the millisecond, as the timeFormat helpers write it: "Dec 3, 12:00:00.005 AM". */
+function exactTime(ms: number) {
+  const shown = plainTime(ms);
+  if (!shown.iso) return shown;
+  const parts: Partial<Record<Intl.DateTimeFormatPartTypes, string>> = {};
+  const clock = new Intl.DateTimeFormat("en-US",
+    {hour: "numeric", minute: "2-digit", second: "2-digit", fractionalSecondDigits: 3, hour12: true});
+  for (const part of clock.formatToParts(ms)) parts[part.type] = part.value;
+  return {...shown,
+    text: `${shown.date}, ${parts.hour}:${parts.minute}:${parts.second}.${parts.fractionalSecond} ${parts.dayPeriod}`};
+}
 
 function firstIndex(data: Report, key: Category) {
   return key === "unmatched" ? data.first_unknown : data.first_divergence?.[key];
@@ -83,24 +114,35 @@ function validRerun(data: Rerun, index: number, evidence: ReplayEvidence) {
       typeof value === "string" && DECIMAL.test(value));
 }
 
-/** A category count can miss differences in checks without evidence on both sides. */
+/** A category count can miss differences in checks without evidence on both sides. Checks count from 1. */
 function share(report: Report, key: Category) {
   if (key !== "unmatched" && report.paper_count === 0) return "Unknown";
   const at = firstIndex(report, key);
-  return (key !== "unmatched" && report.counts.unmatched > 0 ? "At least " : "") +
-    report.counts[key] + " of " + report.total + (at == null ? "" : " · first at " + at);
+  const partial = key !== "unmatched" && report.counts.unmatched > 0;
+  // An earlier unmatched check can hide an earlier difference of this kind.
+  const hidden = partial && at != null && report.first_unknown != null && report.first_unknown < at;
+  return (partial ? "At least " : "") + report.counts[key] + " of " + report.total +
+    (at == null ? "" : (hidden ? " · first seen at check " : " · first at check ") + (at + 1));
 }
 
-function Side({title, decision}: {title: string; decision: Decision | null}) {
-  if (!decision) return <p>{title} evidence unavailable at this index.</p>;
-  const at = new Date(decision.at_ms).toISOString();
+/** The check a new report opens on: its first difference, kept within the replay's checks. */
+function defaultCheck(report: Report) {
+  const first = report.first_difference;
+  return first ? Math.min(first.index + 1, report.replay_count) : 1;
+}
+
+function Side({title, decision, market}: {title: string; decision: Decision | null; market: Market | null}) {
+  if (!decision) return <p>{title} evidence unavailable at this check.</p>;
+  const at = exactTime(decision.at_ms);
+  const unit = market?.provider === decision.provider && market.market_id === decision.market_id ? " " + market.unit : "";
   return <div>
     <h5>{title} · {words(decision.status)}</h5>
     <p>{words(decision.reason)} · {PROVIDERS[decision.provider]} · {decision.market_id} · {decision.event}</p>
-    <p><time dateTime={at}>{at}</time> · pack <code>{decision.pack_revision}</code></p>
+    <p>{at.iso ? <time dateTime={at.iso} title={at.iso}>{at.text}</time> : at.text} · pack <code>{decision.pack_revision}</code></p>
     {decision.native_sha256 && <p>Outcome token SHA-256 <code>{decision.native_sha256}</code></p>}
     {decision.intent && <p>{words(decision.intent)} · {decision.quantity} at {decision.price}</p>}
-    {decision.filled && <p>Filled {decision.filled} · fee {decision.fee} · cash change {decision.cash_change}</p>}
+    {decision.filled && <p>Filled {decision.filled}{decision.cash_change != null && " · cash change " + decision.cash_change}</p>}
+    {decision.fee != null && <p>Estimated fee {decision.fee}{unit}</p>}
     {decision.status === "settled" && decision.payout && <p>Settlement payout {decision.payout}</p>}
   </div>;
 }
@@ -111,12 +153,14 @@ export function EventDifference({evidence, recording, strategy}: {
   const [report, setReport] = useState<Report | null>(null);
   const [readAt, setReadAt] = useState(0);
   const [rerun, setRerun] = useState<Rerun | null>(null);
-  const [index, setIndex] = useState(0);
+  // Checks count from 1, like the replay's list of events. The API counts them from 0.
+  const [check, setCheck] = useState(1);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const rerunText = useRef<HTMLParagraphElement>(null);
+  const market = useMemo(() => recordedMarket(recording), [recording]);
   useEffect(() => () => request.current?.abort(), []);
   // The pressed button is disabled while busy. Move focus to what it produced.
   useEffect(() => { heading.current?.focus(); }, [report]);
@@ -151,7 +195,7 @@ export function EventDifference({evidence, recording, strategy}: {
           throw new Error("Comparison evidence unavailable.");
         setReport(data);
         setReadAt(Date.now());
-        setIndex(data.first_difference?.replay ? data.first_difference.index : 0);
+        setCheck(defaultCheck(data));
       }
     } catch (e) {
       if (!ctl.signal.aborted) setError(e instanceof Error ? e.message : "Comparison unavailable.");
@@ -162,37 +206,42 @@ export function EventDifference({evidence, recording, strategy}: {
   }
   const first = report?.first_difference;
   const read = plainTime(readAt);
+  const inRange = !!report && Number.isSafeInteger(check) && check >= 1 && check <= report.replay_count;
   return <section className="market-compare" aria-label="Paper and replay comparison">
     <button type="button" disabled={busy} onClick={() => void inspect()}>Why different?</button>
     {busy && <p role="status">Checking recorded decisions locally…</p>}
     {error && <p role="alert">{error}</p>}
     {report && <>
-      <h4 ref={heading} tabIndex={-1}>{first ? "First difference at index " + first.index : "All recorded decisions agree"}</h4>
-      <p>Run {report.run_id} · {report.paper_count} paper checks read <time dateTime={read.iso ?? undefined}>{read.text}</time> ·
-        {" "}{report.replay_count} replay checks · {report.same} equal.</p>
+      <h4 ref={heading} tabIndex={-1}>{first ? "First difference at check " + (first.index + 1) : "All recorded decisions agree"}</h4>
+      <p>Run {report.run_id} · {plural(report.paper_count, "paper check")} read <time dateTime={read.iso ?? undefined}
+        title={read.iso ?? undefined}>{read.text}</time> · {plural(report.replay_count, "replay check")} · {report.same} equal.</p>
       {first && <>
         <p>Observed differences · {first.categories.map(key => labels[key]).join(" · ")}</p>
         <div className="market-compare-sides">
-          <Side title="Paper" decision={first.paper} />
-          <Side title="Replay" decision={first.replay} />
+          <Side title="Paper" decision={first.paper} market={market} />
+          <Side title="Replay" decision={first.replay} market={market} />
         </div>
       </>}
       <dl className="market-facts">{categories.map(key => <div key={key}>
         <dt>{labels[key]}</dt><dd>{share(report, key)}</dd>
       </div>)}</dl>
-      <p className="market-note">Checks are paired in their original order from index zero. Differences can overlap.
+      <p className="market-note">Checks are numbered from 1 and paired in their original order. Differences can overlap.
         Missing evidence or a different pack or market counts as unmatched. Other categories cannot be compared
         without evidence on both sides. Timing includes the check and book timestamps. Compare again to include
         newer paper checks.</p>
       <div className="market-controls">
-        <label>Replay index <select value={index} disabled={busy} onChange={event => {
-          setIndex(Number(event.target.value)); setRerun(null); setError("");
-        }}>{Array.from({length:report.replay_count}, (_, i) => <option key={i} value={i}>{i}</option>)}</select></label>
-        <button type="button" disabled={busy} onClick={() => void inspect(index)}>Rerun decision {index}</button>
+        <label>Replay check <select value={inRange ? check : ""} disabled={busy} onChange={event => {
+          setCheck(Number(event.target.value)); setRerun(null); setError("");
+        }}>{Array.from({length:report.replay_count}, (_, i) => <option key={i} value={i + 1}>{i + 1}</option>)}</select></label>
+        <button type="button" disabled={busy || !inRange} onClick={() => void inspect(check - 1)}>
+          {inRange ? "Rerun decision " + check : "Rerun decision"}</button>
       </div>
+      {!inRange && <p className="market-note">Choose a check from 1 to {report.replay_count}.</p>}
       <p className="market-note">Rebuilds earlier checks in a separate simulated account and stops at the selected decision.</p>
-      {rerun && <p role="status" ref={rerunText} tabIndex={-1}>Local rerun at index {rerun.index} · {words(rerun.event.status)} · {words(rerun.event.reason)}
-        {rerun.event.order && " · filled " + rerun.event.order.filled} · cash {rerun.balance.cash} · fees {rerun.balance.fees} · realized P&amp;L {rerun.balance.realized_pnl}</p>}
+      {/* Focus moves here once it renders, so it is not also a live region. */}
+      {rerun && <p ref={rerunText} tabIndex={-1}>Local rerun at check {rerun.index + 1} · {words(rerun.event.status)} · {words(rerun.event.reason)}
+        {rerun.event.order && " · filled " + rerun.event.order.filled} · cash {rerun.balance.cash}
+        {" · estimated fees " + rerun.balance.fees + (market ? " " + market.unit : "")} · realized P&amp;L {rerun.balance.realized_pnl}</p>}
     </>}
   </section>;
 }
