@@ -52,7 +52,6 @@ def _book(row, key):
         or rules != row["rules_digest"]
         or sample["format"] != replay.FORMAT
         or sample["source"] not in ("Fixture", PROVIDERS[provider] + " public data")
-        or frame.at_ms - frame.market.observed_at_ms > MAX_AGE_MS
     ):
         raise ValueError
     if provider == "polymarket":
@@ -60,9 +59,19 @@ def _book(row, key):
     return sample, frame
 
 
+def _fresh(frame, now):
+    """The capture, its market and any book are at most MAX_AGE_MS old at now."""
+    book = frame.book
+    return (
+        0 <= now - frame.at_ms <= MAX_AGE_MS
+        and now - frame.market.observed_at_ms <= MAX_AGE_MS
+        and (book is None or now - book["observed_at_ms"] <= MAX_AGE_MS)
+    )
+
+
 def _midpoint(frame):
     book = frame.book
-    if not book or frame.at_ms - book["observed_at_ms"] > MAX_AGE_MS:
+    if not book:
         raise ValueError
     for leg in ("yes", "no"):
         levels = [[Decimal(level["price"]) for level in book[leg + "_" + side]] for side in ("bids", "asks")]
@@ -94,11 +103,14 @@ def _project(db, key, now):
         "from_ms": None,
         "open_ms": None,
         "close_ms": None,
+        "source": None,
     }
     rows = _rows(db, key)
     if not rows:
         return item, None
-    if rows[0]["gap"]:
+    # A gap is recorded on the first observation after it. A failed read has no sample at all.
+    gap = rows[0]["gap"]
+    if gap and rows[0]["sample"] is None:
         return {**item, "reason": "capture_gap"}, None
     try:
         current, frame = _book(rows[0], key)
@@ -112,7 +124,7 @@ def _project(db, key, now):
         close_ms=market.close_ts_ms,
         source=current["source"],
     )
-    if not 0 <= now - frame.at_ms <= MAX_AGE_MS or now - market.observed_at_ms > MAX_AGE_MS:
+    if not _fresh(frame, now):
         return {**item, "reason": "stale"}, None
     if not trading_eligibility(market, now_ms=now).eligible:
         return {**item, "reason": "not_open"}, None
@@ -124,22 +136,25 @@ def _project(db, key, now):
         mid = _midpoint(frame)
     except _MALFORMED:
         return {**item, "reason": "depth_unknown"}, None
-    if now - frame.book["observed_at_ms"] > MAX_AGE_MS:
-        return {**item, "reason": "stale"}, None
     item.update(midpoint=_text(mid), book_ms=frame.book["observed_at_ms"])
     accepted = [current["observations"][0]]
     frames = [frame]
     older = frame
     for index, row in enumerate(rows[1:], 1):
-        if (
-            row["gap"]
-            or rows[0]["rules_digest"] != row["rules_digest"]
-            or row["sequence"] != rows[0]["sequence"] - index
-            or not 0 < older.at_ms - row["observed_ms"] < 2 * capture.INTERVAL_MS
-        ):
+        # The window never spans a gap. An observation that follows one can still open it.
+        if gap:
             break
+        gap = row["gap"]
         try:
+            if (
+                rows[0]["rules_digest"] != row["rules_digest"]
+                or row["sequence"] != rows[0]["sequence"] - index
+                or not 0 < older.at_ms - row["observed_ms"] < 2 * capture.INTERVAL_MS
+            ):
+                break
             sample, candidate = _book(row, key)
+            if not _fresh(candidate, candidate.at_ms):
+                break
             price = _midpoint(candidate)
             replay._fee_identity(provider, [*frames, candidate])
             if (
@@ -154,7 +169,7 @@ def _project(db, key, now):
         accepted.append(sample["observations"][0])
         frames.append(candidate)
     if len(accepted) < 2:
-        return {**item, "reason": "need_comparable_book"}, None
+        return {**item, "reason": "capture_gap" if gap else "need_comparable_book"}, None
     change = (mid - first) * 100
     if abs(change) >= 5:
         item["matches"].insert(0, "mover")
@@ -171,7 +186,7 @@ def _project(db, key, now):
 def _archive(home):
     if not ObservationStore.exists(home):
         return nullcontext(None)
-    return closing(ObservationStore(home, read_only=True)._connect(read_only=True))
+    return closing(ObservationStore(home, read_only=True)._connect())
 
 
 def feed(home, now, *, items=None):

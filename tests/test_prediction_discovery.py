@@ -174,3 +174,113 @@ def test_fee_version_boundary_never_offers_an_unreplayable_trial(tmp_path):
         )
     (row,) = call(app, BASE, headers)[2]["items"]
     assert row["trial"] is None and row["reason"] == "need_comparable_book"
+
+
+def quotes(home, *rows):
+    """Capture KX-0 once per (time, YES bid, YES ask). The market opened a second before NOW."""
+    watch(home)
+    clock = [NOW]
+
+    def read(_, provider, key):
+        data = sample(key, clock[0])
+        frame = data["observations"][0]
+        frame["market"]["open_ts_ms"] = NOW - 1000
+        bid, ask = clock[1:]
+        book = frame["book"]
+        book["yes_bids"][0]["price"], book["yes_asks"][0]["price"] = bid, ask
+        book["no_bids"][0]["price"] = str(1 - Decimal(ask))
+        book["no_asks"][0]["price"] = str(1 - Decimal(bid))
+        return data
+
+    for at, bid, ask in rows:
+        clock[:] = [at, bid, ask]
+        CaptureService(home, reader=read, clock_ms=lambda: clock[0]).run_once({"kalshi": 1})
+
+
+def feed_at(home, at):
+    app = _build_app(home)
+    app.state.krellbot.clock = lambda: at / 1000
+    headers = session(app)
+    status, _, body = call(app, BASE, headers)
+    assert status == 200
+    return app, headers, body["items"]
+
+
+def test_a_gap_ends_the_window_without_hiding_the_current_observation(tmp_path):
+    from krellbot.application.observation_store import ObservationStore
+
+    quotes(tmp_path, (NOW, "0.40", "0.50"), (NOW + 45000, "0.28", "0.30"))
+    assert [row["gap"] for row in ObservationStore(tmp_path).history("kalshi", "KX-0")] == [None, "missed_interval"]
+    _, _, (row,) = feed_at(tmp_path, NOW + 46000)
+    assert row["reason"] == "capture_gap" and row["matches"] == ["new", "closing_soon"]
+    assert row["midpoint"] == "0.29" and row["at_ms"] == NOW + 45000
+    assert row["change_points"] is None and row["trial"] is None and row["from_ms"] is None
+
+    quotes(tmp_path, (NOW + 60000, "0.34", "0.36"))
+    app, headers, (row,) = feed_at(tmp_path, NOW + 61000)
+    assert row["reason"] is None and row["matches"] == ["mover", "new", "closing_soon"]
+    assert row["from_ms"] == NOW + 45000 and row["change_points"] == "6"
+    status, _, result = post(app, headers, row["trial"])
+    assert status == 200 and result["report"]["observation_count"] == 2
+    assert result["report"]["first_ms"] == NOW + 45000
+
+
+@pytest.mark.parametrize("side", ["book", "market"])
+def test_evidence_older_than_its_capture_is_named_stale(tmp_path, side):
+    watch(tmp_path)
+
+    def read(_, provider, key):
+        data = sample(key, NOW)
+        frame = data["observations"][0]
+        frame[side]["observed_at_ms"] = NOW - 61000
+        return data
+
+    CaptureService(tmp_path, reader=read, clock_ms=lambda: NOW).run_once({"kalshi": 1})
+    _, _, (row,) = feed_at(tmp_path, NOW + 1000)
+    assert row["reason"] == "stale" and row["at_ms"] == NOW
+    assert row["midpoint"] is None and row["change_points"] is None and row["trial"] is None
+
+
+def test_a_damaged_older_record_ends_the_window_without_failing_the_feed(tmp_path):
+    import sqlite3
+    from contextlib import closing
+
+    from krellbot.application.observation_store import ObservationStore
+
+    read_pair(tmp_path)
+    with closing(sqlite3.connect(ObservationStore(tmp_path).path)) as db, db:
+        db.execute("UPDATE observation_v1 SET observed_ms='damaged' WHERE sequence=1")
+    _, _, (row,) = feed_at(tmp_path, NOW + 16000)
+    assert row["reason"] == "need_comparable_book" and row["midpoint"] == "0.29"
+    assert row["change_points"] is None and row["trial"] is None
+
+
+def test_scan_refuses_offline_fixture_mode_and_a_running_capture_pass(tmp_path, monkeypatch):
+    from krellbot.application.observation_store import ObservationStore
+    from krellbot.predictions import replay
+    from krellbot.run.lock import TickLock
+
+    app = _build_app(tmp_path)
+    headers = session(app)
+    app.state.krellbot.clock = lambda: NOW / 1000
+    calls = []
+    monkeypatch.setattr(replay, "capture", lambda *args, **kwargs: calls.append(args))
+    raw = json.dumps({"provider": "kalshi", "market_ids": ["A"]}).encode()
+
+    def scan():
+        return call(
+            app,
+            BASE + "/scan",
+            [*headers, ("Content-Type", "application/json"), ("Content-Length", str(len(raw)))],
+            "POST",
+            raw,
+        )
+
+    monkeypatch.setenv("KRELLBOT_PREDICTIONS_OFFLINE", "1")
+    assert scan()[::2] == (403, {"code": "prediction_offline"})
+    assert not ObservationStore.exists(tmp_path)
+    monkeypatch.delenv("KRELLBOT_PREDICTIONS_OFFLINE")
+    with TickLock(tmp_path, "observation-capture") as acquired:
+        assert acquired
+        assert scan()[::2] == (409, {"code": "capture_busy"})
+    assert not calls

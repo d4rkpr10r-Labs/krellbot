@@ -8,14 +8,15 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from krellbot.application import discovery
+from krellbot.application.markets import prediction_offline
 from krellbot.predictions.public_http import PredictionReadError
 
 _PATH = "/api/v1/prediction-discovery"
 _HEADERS = {"Cache-Control": "no-store"}
 
 
-def _failure(code):
-    return JSONResponse({"code": "discovery_unavailable"}, status_code=code, headers=_HEADERS)
+def _failure(status, code="discovery_unavailable"):
+    return JSONResponse({"code": code}, status_code=status, headers=_HEADERS)
 
 
 def register(app):
@@ -62,6 +63,9 @@ def register(app):
         denied = _gate_state_change(request, state)
         if denied is not None:
             return denied
+        if prediction_offline():
+            # Offline reads return fixture data, which never enters the public series.
+            return _failure(403, "prediction_offline")
         body = await _payload(request, 2048)
         if isinstance(body, JSONResponse):
             return body
@@ -78,5 +82,10 @@ def register(app):
             return JSONResponse(data, headers=_HEADERS)
         except (KeyError, TypeError, ValueError):
             return _failure(400)
+        except PredictionReadError as exc:
+            return _failure(exc.status, exc.code)
+        except BlockingIOError:
+            # The observation worker or another scan holds the capture lock.
+            return _failure(409, "capture_busy")
         except (OSError, sqlite3.Error):
             return _failure(503)

@@ -3,40 +3,83 @@
 from __future__ import annotations
 
 import json
+import os
 import sqlite3
-from contextlib import closing
+import sys
+import tempfile
+from contextlib import closing, suppress
 from pathlib import Path
+
+from krellbot.run.lock import TickLock
+
+_ARCHIVE = Path("markets") / "observations-v1.sqlite3"
+_SCHEMA = """CREATE TABLE observation_v1 (
+    provider TEXT NOT NULL, market_id TEXT NOT NULL, sequence INTEGER NOT NULL,
+    observed_ms INTEGER NOT NULL, next_due_ms INTEGER NOT NULL, expires_ms INTEGER,
+    rules_digest TEXT, gap TEXT, sample TEXT,
+    PRIMARY KEY(provider,market_id,sequence),
+    UNIQUE(provider,market_id,observed_ms)
+) WITHOUT ROWID"""
 
 
 class ObservationStore:
     @staticmethod
     def exists(home: Path) -> bool:
-        return (home / "markets" / "observations-v1.sqlite3").is_file()
+        return os.path.lexists(home / _ARCHIVE)
 
     def __init__(self, home: Path, *, read_only=False):
-        self.path = home / "markets" / "observations-v1.sqlite3"
+        self.home = home
+        self.path = home / _ARCHIVE
         self.read_only = read_only
-        if self.path.exists() or read_only:
-            with closing(self._connect(read_only=True)) as conn:
-                conn.execute(
-                    "SELECT sequence, observed_ms, next_due_ms, expires_ms, rules_digest, gap, sample FROM observation_v1 LIMIT 0"
-                )
-            return
-        self.path.parent.mkdir(parents=True, exist_ok=True)
+        if not read_only and not self.exists(home):
+            self._create()
+        # Whatever is at the archive path must already be an archive. An empty or
+        # damaged file is refused here and never initialized in place.
         with closing(self._connect()) as conn:
-            conn.execute("""CREATE TABLE IF NOT EXISTS observation_v1 (
-                provider TEXT NOT NULL, market_id TEXT NOT NULL, sequence INTEGER NOT NULL,
-                observed_ms INTEGER NOT NULL, next_due_ms INTEGER NOT NULL, expires_ms INTEGER,
-                rules_digest TEXT, gap TEXT, sample TEXT,
-                PRIMARY KEY(provider,market_id,sequence),
-                UNIQUE(provider,market_id,observed_ms)
-            ) WITHOUT ROWID""")
+            conn.execute(
+                "SELECT sequence, observed_ms, next_due_ms, expires_ms, rules_digest, gap, sample FROM observation_v1 LIMIT 0"
+            )
 
-    def _connect(self, *, read_only=False):
-        if read_only or self.read_only:
-            conn = sqlite3.connect(self.path.resolve().as_uri() + "?mode=ro", uri=True)
-        else:
-            conn = sqlite3.connect(self.path)
+    def _create(self):
+        """Initialize a new archive under a unique temporary name, then put it in place.
+
+        A crash leaves at most a temporary file, never a partial archive. One
+        creator at a time puts an archive in place, and only where no file is: a
+        file that got there first is kept and then checked. A journal left beside
+        a removed archive is refused, because SQLite would roll its old pages
+        into the new archive. A rival's live journal never blocks, because the
+        rival's archive is already in place.
+        """
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, temporary = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
+        os.close(fd)
+        try:
+            with closing(sqlite3.connect(temporary)) as conn:
+                conn.execute(_SCHEMA)
+            with TickLock(self.home, "observation-archive") as acquired:
+                if os.path.lexists(self.path):
+                    return
+                if not acquired:
+                    raise BlockingIOError("The capture archive is being created.")
+                if any(os.path.lexists(f"{self.path}{suffix}") for suffix in ("-journal", "-wal")):
+                    raise sqlite3.OperationalError("A journal from a removed capture archive is in the way.")
+                try:
+                    # Neither os.link nor os.rename on Windows replaces a file.
+                    (os.rename if sys.platform == "win32" else os.link)(temporary, self.path)
+                except OSError:
+                    # Some drives have no hard links. A POSIX rename replaces a file, so
+                    # check first. The lock keeps other creators out until the rename.
+                    if not os.path.lexists(self.path):
+                        os.rename(temporary, self.path)
+        finally:
+            with suppress(OSError):
+                os.unlink(temporary)
+
+    def _connect(self):
+        # Never creates the file, so an archive that disappears is not restarted
+        # empty. Only a writable connection rolls back a commit a crash interrupted.
+        mode = "ro" if self.read_only else "rw"
+        conn = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode={mode}", uri=True)
         conn.row_factory = sqlite3.Row
         return conn
 
@@ -82,6 +125,19 @@ class ObservationStore:
     def heads(self, keys):
         with closing(self._connect()) as conn:
             return {key: dict(row) for key in keys if (row := self._last(conn, *key))}
+
+    def latest_samples(self, keys):
+        with closing(self._connect()) as conn:
+            for key in keys:
+                row = conn.execute(
+                    "SELECT observed_ms,sample FROM observation_v1 WHERE provider=? AND market_id=? ORDER BY sequence DESC LIMIT 1",
+                    key,
+                ).fetchone()
+                try:
+                    payload = json.loads(row[1]) if row and row[1] else None
+                except (ValueError, RecursionError):
+                    payload = None
+                yield key, row[0] if row else None, payload
 
     def history(self, provider, market_id):
         with closing(self._connect()) as conn:

@@ -4,7 +4,8 @@ A favourite's last trade can be old. Ranking on an unrelated contract's
 price or replacing a missing book with zero can suggest a move that never
 occurred. Use the latest contiguous run of up to twelve two-sided YES books.
 Require increasing book times, open markets, matching terms and token
-identities, valid grids, no capture gaps and a current final observation.
+identities, valid grids and a current final observation. The window never
+spans a capture gap. The capture after a missed interval can open it.
 Older snapshots define the comparison window only.
 
 Show absolute moves of five percentage points or more. New and closing soon

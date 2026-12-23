@@ -13,12 +13,21 @@ and archive. The CSRF-protected POST to its `/scan` route reads up to five
 named public contracts without changing the watchlist. Pass one provider and
 a list of distinct `market_ids`. The scan shares the local capture lock and
 15-second interval. Repeating it inside that interval reads existing evidence.
+It answers 409 `capture_busy` while the observation worker or another pass
+holds that lock. In offline fixture mode it answers 403 `prediction_offline`
+and reads nothing.
 
-The latest book and market must be no older than 60 seconds. A missing,
-crossed, repeated or off-grid book, changed rules or fee model, an invalid native token
-mapping or a gap breaks the comparison. The feed uses up to twelve
-consecutive captures and records the actual start and end. Check the
-timestamps before comparing two different windows.
+The latest book and market must be no older than 60 seconds. Older
+evidence, or a capture dated after the local clock, reads as `stale`. A
+missing, crossed, repeated or off-grid book, changed rules or fee model, an
+invalid native token mapping or a gap breaks the comparison. The feed uses up
+to twelve consecutive captures and records the actual start and end. Check
+the timestamps before comparing two different windows.
+
+The window never spans a capture gap. A failed latest read shows only
+`capture_gap`. The first capture after a missed interval still shows its
+midpoint and its new or closing soon match. It reads `capture_gap` until a
+later capture can be compared with it.
 
 ## Try the selected evidence
 
