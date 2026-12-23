@@ -120,7 +120,7 @@ REPLAY_HISTORY_BARS = 720
 REPLAY_SLIPPAGE_MULT = 1.0
 # Research's starting cash when a request names none; only an arm with no recorded balance uses it.
 DEFAULT_STARTING_CASH = Decimal(10000)
-# The newest bars listed; ``counts`` always cover every bar.
+# Maximum rows on any page. The legacy view lists the newest bars.
 BARS_LISTED_MAX = 1000
 
 STATUS_COMPARED = "compared"
@@ -1093,11 +1093,83 @@ def _unavailable(body: dict, code: str, *, refusal_code: str | None = None) -> d
     return body
 
 
+@dataclass(frozen=True)
+class ComparisonPage:
+    """A zero-based window, or center the window on the first differing decision."""
+
+    start: int | None
+    limit: int
+
+    def __post_init__(self) -> None:
+        if self.start is not None and (type(self.start) is not int or self.start < 0):
+            raise ValueError("Invalid start")
+        if type(self.limit) is not int or not 1 <= self.limit <= BARS_LISTED_MAX:
+            raise ValueError("Invalid limit")
+
+
+def comparison_page(starts: list[str], limits: list[str]) -> ComparisonPage | None:
+    """Validate query fields without opening any paper evidence. No fields keeps the v1 shape."""
+    if not starts and not limits:
+        return None
+    if len(starts) > 1 or len(limits) > 1:
+        raise ValueError("Repeated comparison parameter")
+
+    def number(text: str) -> int:
+        if not re.fullmatch(r"[0-9]{1,10}", text):
+            raise ValueError("Invalid page parameter")
+        return int(text)
+
+    start = None if not starts or starts[0] == "first" else number(starts[0])
+    return ComparisonPage(start, number(limits[0]) if limits else BARS_LISTED_MAX)
+
+
+def _publish_rows(body: dict, rows: list[dict], page: ComparisonPage | None) -> None:
+    counts = dict.fromkeys(CLASSES, 0)
+    first = unknown = None
+    for index, row in enumerate(rows):
+        key = row["class"]
+        counts[key] += 1
+        if key == CLASS_MATCH:
+            continue
+        ref = {"index": index, "bar_ts": row["bar_ts"], "class": key, "reason_code": row["reason_code"]}
+        if key == CLASS_UNKNOWN:
+            unknown = unknown or ref
+        else:
+            first = first or ref
+
+    total = len(rows)
+    body.update(status=STATUS_COMPARED, counts=counts, bar_count=total)
+    if page is None:
+        body["bars"] = rows[-BARS_LISTED_MAX:]
+    else:
+        limit = page.limit
+        latest = max(0, total - limit)
+        focus = first or unknown
+        if page.start is None:
+            start = min(latest, max(0, focus["index"] - limit // 2)) if focus else latest
+        else:
+            start = min(total, page.start)
+        body["comparison"] = {
+            "version": "1",
+            "first_divergence": first,
+            "first_unknown": unknown,
+            "page": {
+                "start": start,
+                "limit": limit,
+                "previous": max(0, start - limit) if start else None,
+                "next": start + limit if start + limit < total else None,
+            },
+        }
+        body["bars"] = rows[start : start + limit]
+    body["bars_omitted"] = total - len(body["bars"])
+
+
 def project_replay_compare(
     home: Path,
     *,
     venue: str,
     pair: str,
+    page: ComparisonPage | None = None,
     read_runs: RunReader | None = None,
     variant: Callable[[ReplayInputs], dict] | None = None,
 ) -> dict | None:
@@ -1224,14 +1296,7 @@ def project_replay_compare(
     for bar_ts in sorted(set(ticks) | inside):
         paper = _paper_bar(ticks[bar_ts], armed, bar_ts, by_coid, stops) if bar_ts in ticks else None
         rows.append(_classify(bar_ts, paper, replayed.get(bar_ts) if bar_ts in inside else None, tf_ms=tf_ms))
-    counts = dict.fromkeys(CLASSES, 0)
-    for row in rows:
-        counts[row["class"]] += 1
-    body["status"] = STATUS_COMPARED
-    body["counts"] = counts
-    body["bar_count"] = len(rows)
-    body["bars"] = rows[-BARS_LISTED_MAX:]
-    body["bars_omitted"] = len(rows) - len(body["bars"])
+    _publish_rows(body, rows, page)
     return body
 
 
@@ -1243,5 +1308,7 @@ __all__ = [
     "MODEL_DIFFERENCES",
     "REPLAY_HISTORY_BARS",
     "REPLAY_VENUES",
+    "ComparisonPage",
+    "comparison_page",
     "project_replay_compare",
 ]
