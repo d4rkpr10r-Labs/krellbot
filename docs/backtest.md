@@ -65,6 +65,25 @@ Reported simulated P&L marks any open quantity at the final close.
 Executable size stays unknown. No paper state changes. Compare the pack,
 candle and scenario hashes before comparing results across runs.
 
+### Compare timing and costs
+
+Under **Replay a stop rule**, select **Compare timing and costs**. The
+first row is next open with the usual paper costs. The other rows vary
+fill timing and compare zero, normal and double fees and slippage.
+Values are simulated. Each P&L change subtracts the first row’s result.
+
+A changed bar has different fills, stop execution, order funding or
+end-of-bar position direction. Price and quantity changes alone affect
+P&L without adding a changed bar. The first change shows that bar's
+number and time. Missing candles, including gaps in indicator history,
+block the sweep. The bar-close scenario fills each signal at its own
+close, through the last bar of the paper window. New protection starts
+after the fill, so an earlier low cannot stop an entry at that same
+close. When the data has a bar after the window, next open fills the
+window's last signal there. Every row checks stops on that bar, and may
+raise a ratcheted stop there, but no row trades on its signal. Candle
+prices cannot establish tradable size.
+
 ### Workstation model receipts
 
 New research results show **Next open v1**, the timeframe, pricing rule

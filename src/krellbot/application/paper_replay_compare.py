@@ -641,7 +641,13 @@ def _replay(
 
 @dataclass(frozen=True)
 class ReplayInputs:
-    """A validated paper replay window. Earlier candles supply indicator history only."""
+    """A validated paper replay window. Earlier candles supply indicator history only.
+
+    A candle from ``end`` on comes after the window: it lets the window's
+    last decision fill and a resting stop trigger or rise, but no trade
+    starts from its own signal.
+    ``None`` means the window runs to the last candle.
+    """
 
     venue: str
     pair: str
@@ -652,6 +658,7 @@ class ReplayInputs:
     start: int
     starting_cash: Decimal
     fee_bps: int
+    end: int | None = None
 
 
 @dataclass
@@ -1257,11 +1264,11 @@ def project_replay_compare(
     try:
         # A variant must pass every original pack, data and holdout check.
         if variant is not None:
-            return variant(
-                ReplayInputs(
-                    venue, pair, strip_editor(pack), identity, chosen.digest, candles, start, starting_cash, fee_bps
-                )
+            end = next((index for index, c in enumerate(candles) if c.ts_ms > window[1]), len(candles))
+            inputs = ReplayInputs(
+                venue, pair, strip_editor(pack), identity, chosen.digest, candles, start, starting_cash, fee_bps, end
             )
+            return variant(inputs)
         replayed = _replay(strip_editor(pack), candles, start, starting_cash=starting_cash, fee_bps=fee_bps)
     except (ArithmeticError, OverflowError):
         return _unavailable(body, CODE_REPLAY_REFUSED, refusal_code="numeric_out_of_range")
