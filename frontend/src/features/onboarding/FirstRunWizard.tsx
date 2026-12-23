@@ -66,10 +66,12 @@ import {
   useState,
   type JSX,
 } from "react";
+import { EntryFreezeBanner } from "../operations/EntryFreeze";
 import { releaseCopy } from "../../release/releaseCopy";
 import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import { getCsrf } from "../../session";
 import type {
+  FleetArmedClient,
   PaperClient,
   PaperCommandResult,
   PaperStatus,
@@ -442,6 +444,7 @@ export type FirstRunWizardProps = {
   onMeetKrell?: () => void;
   /** Open the prediction browser directly, without a crypto starter. */
   onBrowseMarkets?: () => void;
+  onOpenPaperRuns?: () => void;
   /**
    * Fired when the step primary is pressed. Return false to keep the step.
    */
@@ -461,7 +464,7 @@ export type FirstRunWizardProps = {
   /** Catalogue loader. Defaults to the session starter fetch when saving. */
   loadStarters?: () => Promise<StarterCatalogue>;
   /** Existing paper client. Omit to advance Start paper run without arming. */
-  paperClient?: PaperClient;
+  paperClient?: PaperClient & Partial<FleetArmedClient>;
   /**
    * Loopback session started by App. Real starter and paper calls wait
    * for it so a fast Try click is not refused with 403.
@@ -738,6 +741,7 @@ export function FirstRunWizard({
   onShowMeAround,
   onMeetKrell,
   onBrowseMarkets,
+  onOpenPaperRuns,
   onPrimaryAction,
   onSelectStarter,
   syncKey = 0,
@@ -958,10 +962,6 @@ export function FirstRunWizard({
     };
   }, [activeStep.id, assumptionsVenue, paperClient, visible]);
 
-  if (!visible) {
-    return null;
-  }
-
   /** The open connect frame's token; the frame shows on the welcome step only. */
   const connectGen = activeStep.id === "welcome" ? meetKrellGen : null;
   const connecting = connectGen !== null;
@@ -976,6 +976,30 @@ export function FirstRunWizard({
   const stepNumber = stepIndexOf(steps, activeStep.id) + 1;
   const isWin = activeStep.id === "win";
   const showPaths = activeStep.id === "welcome" && !connecting && onBrowseMarkets !== undefined;
+  // A new loopback port gets fresh browser storage, even for a returning home.
+  const [hasSavedPaper, setHasSavedPaper] = useState(false);
+  useEffect(() => {
+    setHasSavedPaper(false);
+    if (!visible || !showPaths || !onOpenPaperRuns || !paperClient?.listFleet || !sessionReady) return;
+    let active = true;
+    const listFleet = paperClient.listFleet;
+    void sessionReady.then(async (ready) => {
+      if (!ready || !active) return;
+      const fleet = await listFleet();
+      if (active && fleet.armed === true && fleet.deployments.some((row) => row.mode === "paper")) {
+        setHasSavedPaper(true);
+      }
+    }).catch(() => {
+      // A failed read leaves the normal first-run choices available.
+    });
+    return () => { active = false; };
+  }, [visible, showPaths, onOpenPaperRuns, paperClient, sessionReady]);
+
+
+  if (!visible) {
+    return null;
+  }
+
   const statusWired = activeStep.id === "status" && paperClient !== undefined;
   const assumptions = statusWired ? assumptionRows(assumptionsPhase) : [];
   const inDetails = (row: AssumptionRow) => row.id === "stop" || row.id === "slippage";
@@ -1442,6 +1466,7 @@ export function FirstRunWizard({
       aria-labelledby="kbot-first-run-wizard-sentence"
     >
       <div className="kbot-first-run-wizard__chrome" data-testid="first-run-wizard-card">
+        <EntryFreezeBanner />
         <div
           className="kbot-first-run-wizard__progress"
           data-testid="first-run-wizard-progress"
@@ -1523,6 +1548,18 @@ export function FirstRunWizard({
                     </button>
                   </section>
                 </div>
+                {hasSavedPaper && onOpenPaperRuns ? (
+                  <button
+                    type="button"
+                    className="kbot-first-run-wizard__secondary"
+                    onClick={() => {
+                      persist(persisted("skipped", "welcome", null));
+                      onOpenPaperRuns();
+                    }}
+                  >
+                    Open saved paper runs
+                  </button>
+                ) : null}
               </>
             ) : null}
 

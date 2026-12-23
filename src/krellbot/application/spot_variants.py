@@ -40,6 +40,7 @@ def _simulate(
         slippage_bps=slip,
         fill_model=timing,
         stop_model=stop_model,
+        decision_end=replay.end,
     )
     targets = engine.prepare_targets()
     state = LoopState()
@@ -100,6 +101,8 @@ def _simulate(
         scenario["pricing_note"] = "Only closed bars. Signals fill at their own close. Protection begins next bar."
         scenario["fill_model"]["assumptions"] = scenario["pricing_note"]
         scenario["fill_model"]["execution_variant"] = "closed_bar_next_bar_protection_v1"
+        # Unlike next open, a close fill could act on the last candle, so where decisions stop is an input.
+        scenario["decisions_to_ms"] = replay.candles[engine.decision_end - 1].ts_ms
     return {
         "schema_version": "1",
         "status": "simulated",
