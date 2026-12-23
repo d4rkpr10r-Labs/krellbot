@@ -43,9 +43,12 @@ class ObservationStore:
     def _create(self):
         """Initialize a new archive under a unique temporary name, then put it in place.
 
-        A crash leaves at most a temporary file, never a partial archive. A file
-        that another process put at the archive path first is kept and then
-        checked: neither os.link nor os.rename on Windows replaces one.
+        A crash leaves at most a temporary file, never a partial archive. One
+        creator at a time puts an archive in place, and only where no file is: a
+        file that got there first is kept and then checked. A journal left beside
+        a removed archive is refused, because SQLite would roll its old pages
+        into the new archive. A rival's live journal never blocks, because the
+        rival's archive is already in place.
         """
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, temporary = tempfile.mkstemp(dir=self.path.parent, prefix=self.path.name + ".", suffix=".tmp")
@@ -53,15 +56,19 @@ class ObservationStore:
         try:
             with closing(sqlite3.connect(temporary)) as conn:
                 conn.execute(_SCHEMA)
-            try:
-                (os.rename if sys.platform == "win32" else os.link)(temporary, self.path)
-            except FileExistsError:
-                pass
-            except OSError:
-                # Some drives have no hard links. There, one creator at a time checks and renames.
-                with TickLock(self.home, "observation-archive") as acquired:
-                    if not acquired:
-                        raise BlockingIOError("The capture archive is being created.") from None
+            with TickLock(self.home, "observation-archive") as acquired:
+                if os.path.lexists(self.path):
+                    return
+                if not acquired:
+                    raise BlockingIOError("The capture archive is being created.")
+                if any(os.path.lexists(f"{self.path}{suffix}") for suffix in ("-journal", "-wal")):
+                    raise sqlite3.OperationalError("A journal from a removed capture archive is in the way.")
+                try:
+                    # Neither os.link nor os.rename on Windows replaces a file.
+                    (os.rename if sys.platform == "win32" else os.link)(temporary, self.path)
+                except OSError:
+                    # Some drives have no hard links. A POSIX rename replaces a file, so
+                    # check first. The lock keeps other creators out until the rename.
                     if not os.path.lexists(self.path):
                         os.rename(temporary, self.path)
         finally:

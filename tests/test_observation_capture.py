@@ -480,6 +480,14 @@ def test_an_unavailable_archive_gets_a_plain_message_on_read_and_write(tmp_path)
         assert status == 503 and body["error"] == unavailable
 
 
+def test_an_oversized_capture_body_keeps_its_too_large_answer(tmp_path):
+    watch(tmp_path)
+    status, _, body = api(tmp_path, transport=object()).post(b'{"kalshi":1}' + b" " * 256)
+    assert status == 413
+    assert body["error"] == {"code": "payload_too_large", "message": "The submitted data is too large."}
+    assert not (tmp_path / "markets" / "observations-v1.sqlite3").exists()
+
+
 @pytest.mark.parametrize("query", ["?provider=kalshi", "?x", "?a=1&a=2"])
 def test_capture_status_refuses_query_parameters(tmp_path, query):
     client = api(tmp_path)

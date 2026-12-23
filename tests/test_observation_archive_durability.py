@@ -4,13 +4,14 @@ import errno
 import os
 import sqlite3
 import sys
-from contextlib import closing
+from contextlib import closing, nullcontext
 from pathlib import Path
 
 import pytest
 
 from krellbot.application.capture import CaptureService, capture_coverage
 from krellbot.application.observation_store import ObservationStore
+from krellbot.run.lock import TickLock
 from tests.test_observation_capture import NOW, api, sample, watch
 
 ARCHIVE = Path("markets") / "observations-v1.sqlite3"
@@ -174,3 +175,96 @@ def test_a_drive_without_hard_links_still_gets_an_archive_and_never_loses_a_riva
     else:
         assert CaptureService(tmp_path, reader=read, clock_ms=lambda: NOW).run_once({"kalshi": 1})["captured"] == 1
     assert not list(archive.parent.glob("*.tmp"))
+
+
+@pytest.mark.parametrize("suffix", ["-journal", "-wal"])
+def test_a_journal_left_beside_a_removed_archive_is_refused_and_kept(tmp_path, suffix):
+    watch(tmp_path)
+    CaptureService(tmp_path, reader=read, clock_ms=lambda: NOW).run_once({"kalshi": 1})
+    crashed = tmp_path / "crashed"
+    journal = crashed_copy(tmp_path, crashed)
+    # After the crash the user removes only the archive.
+    (crashed / ARCHIVE).unlink()
+    data = journal.read_bytes()
+    journal.unlink()
+    left = crashed / "markets" / (ARCHIVE.name + suffix)
+    left.write_bytes(data)
+    status, _, body = api(crashed, transport=object()).post(b'{"kalshi":1}')
+    assert status == 503 and body["error"]["code"] == "capture_unavailable"
+    assert left.read_bytes() == data
+    assert sorted(path.name for path in left.parent.iterdir()) == [left.name, "watchlist-v1.json"]
+    left.rename(tmp_path / left.name)
+    assert CaptureService(crashed, reader=read, clock_ms=lambda: NOW).run_once({"kalshi": 1})["captured"] == 1
+    (row,) = ObservationStore(crashed).history("kalshi", "KX-0")
+    assert row["sequence"] == 1
+
+
+@pytest.mark.parametrize("creating", [False, True])
+def test_a_late_creator_uses_a_rivals_archive_even_mid_write(tmp_path, monkeypatch, creating):
+    watch(tmp_path)
+    archive = tmp_path / ARCHIVE
+    CaptureService(tmp_path, reader=read, clock_ms=lambda: NOW).run_once({"kalshi": 1})
+    # This creator found no archive. Since then a rival made one and is writing to it,
+    # while another creator may still hold the creation lock.
+    monkeypatch.setattr(ObservationStore, "exists", staticmethod(lambda home: False))
+    lock = TickLock(tmp_path, "observation-archive") if creating else nullcontext(True)
+    with closing(sqlite3.connect(archive, isolation_level=None)) as rival, lock as acquired:
+        assert acquired
+        rival.execute("BEGIN IMMEDIATE")
+        rival.execute(
+            "INSERT INTO observation_v1 VALUES ('kalshi','KX-0',2,?,?,NULL,NULL,'read_failed',NULL)", (NOW + 1, NOW + 2)
+        )
+        assert (archive.parent / (archive.name + "-journal")).exists()
+        store = ObservationStore(tmp_path)
+        rival.execute("COMMIT")
+    assert [(row["sequence"], row["gap"]) for row in store.history("kalshi", "KX-0")] == [(1, None), (2, "read_failed")]
+
+
+def test_a_creator_whose_link_fails_never_replaces_a_rivals_archive(tmp_path, monkeypatch):
+    watch(tmp_path)
+    link, rename = os.link, os.rename
+    links, rivals = [], []
+
+    def full_once(source, target):
+        links.append(target)
+        if len(links) == 1:
+            raise OSError(errno.ENOSPC, "No space left on device")
+        return link(source, target)
+
+    def rename_after_a_rival(source, target):
+        # A rival first pass, whose link works, starts while this creator falls back.
+        try:
+            rivals.append(CaptureService(tmp_path, reader=read, clock_ms=lambda: NOW).run_once({"kalshi": 1}))
+        except BlockingIOError:
+            rivals.append("busy")
+        return rename(source, target)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", "linux")
+        patch.setattr(os, "link", full_once, raising=False)
+        patch.setattr(os, "rename", rename_after_a_rival)
+        ObservationStore(tmp_path)
+    assert rivals == ["busy"]
+    assert CaptureService(tmp_path, reader=read, clock_ms=lambda: NOW).run_once({"kalshi": 1})["captured"] == 1
+    (row,) = ObservationStore(tmp_path).history("kalshi", "KX-0")
+    assert row["sequence"] == 1
+
+
+def test_no_archive_is_created_while_another_creator_holds_the_lock(tmp_path):
+    watch(tmp_path)
+    with TickLock(tmp_path, "observation-archive") as acquired:
+        assert acquired
+        with pytest.raises(BlockingIOError):
+            CaptureService(tmp_path, reader=read, clock_ms=lambda: NOW)
+    assert sorted(path.name for path in (tmp_path / "markets").iterdir()) == ["watchlist-v1.json"]
+    assert CaptureService(tmp_path, reader=read, clock_ms=lambda: NOW).run_once({"kalshi": 1})["captured"] == 1
+
+
+def test_a_dangling_link_at_the_archive_path_is_refused_not_read_as_empty(tmp_path):
+    watch(tmp_path)
+    archive, moved = tmp_path / ARCHIVE, tmp_path / "moved.sqlite3"
+    archive.symlink_to(moved)
+    client = api(tmp_path, transport=object())
+    for status, _, body in (client.get(), client.post(b'{"kalshi":1}')):
+        assert status == 503 and body["error"]["code"] == "capture_unavailable"
+    assert archive.is_symlink() and not moved.exists()
