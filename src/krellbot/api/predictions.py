@@ -109,6 +109,12 @@ _PUBLIC_MESSAGES = (
     "Polymarket returned trades that could not be checked. Nothing was saved.",
     "The saved wallet history could not be read.",
     "Cannot save wallet history.",
+    # A paper copy experiment on a saved wallet history.
+    "Check the copy experiment settings.",
+    "The wallet history changed. Read it again.",
+    "This address has no saved trades. Refresh it first.",
+    "The paper copy experiment could not run.",
+    "Another copy experiment is still running.",
     "Check both sets of contracts and exclusions.",
 )
 _FALLBACK_MESSAGES = {
@@ -837,6 +843,17 @@ def register(app: FastAPI) -> None:
 
     @app.post("/api/v1/prediction-forecasts/history")
     async def historical_forecasts(request: Request):
+        # Every figure, for checking the arithmetic. It makes no claim about forecast skill.
+        return await history(request, lambda answer: answer)
+
+    @app.post("/api/v1/prediction-forecasts/assessment/history")
+    async def historical_assessment(request: Request):
+        from krellbot.application.forecast_assessment import assess_history
+
+        # Below a coverage floor this gives counts and the missed floors. It never gives a comparison (ADR 1207).
+        return await history(request, assess_history)
+
+    async def history(request: Request, view):
         from krellbot.application.historical_forecasts import MAX_BYTES, historical_scores
 
         denied = _gate_state_change(request, request.app.state.krellbot)
@@ -847,7 +864,7 @@ def register(app: FastAPI) -> None:
             return body
         try:
             # Computed from the document alone: no record in the home is read or written, and no lock is held.
-            result = await run_in_threadpool(historical_scores, body)
+            result = await run_in_threadpool(lambda: view(historical_scores(body)))
         except (ValueError, TypeError, LookupError, AttributeError, ArithmeticError, RecursionError):
             return _error(
                 PredictionReadError(
@@ -858,6 +875,17 @@ def register(app: FastAPI) -> None:
 
     @app.get("/api/v1/prediction-forecasts/scores")
     def forecast_scores(request: Request):
+        # Every figure, for checking the arithmetic. It makes no claim about forecast skill.
+        return frozen(request, lambda scores: scores)
+
+    @app.get("/api/v1/prediction-forecasts/assessment/scores")
+    def forecast_assessment(request: Request):
+        from krellbot.application.forecast_assessment import assess
+
+        # Below a coverage floor this gives counts and the missed floors, never a comparison (ADR 1206).
+        return frozen(request, assess)
+
+    def frozen(request: Request, view):
         import sqlite3
 
         from krellbot.application.forecast_scores import frozen_scores
@@ -867,7 +895,7 @@ def register(app: FastAPI) -> None:
         if denied is not None:
             return denied
         try:
-            return JSONResponse(frozen_scores(state.home), headers=_NO_STORE)
+            return JSONResponse(view(frozen_scores(state.home)), headers=_NO_STORE)
         except (
             ValueError,
             TypeError,

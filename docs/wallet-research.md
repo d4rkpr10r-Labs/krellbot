@@ -42,3 +42,40 @@ The history is `markets/polymarket-wallets-v1.json` in the Krellbot home. It car
 A trade time up to a minute after this computer's clock is normal skew, and the trade is saved. A trade more than a minute but at most a day ahead means this computer's clock is behind. The refresh is refused as `wallet_clock_error` and nothing is saved. A trade more than a day ahead, or dated before 2020, is a bad reply: `wallet_bad_response`. A clock that reads earlier than 2020, or earlier than the address's last refresh, refuses the refresh as `wallet_clock_error` before any read.
 
 To clear `wallet_clock_error`, set this computer to the correct time, preferably with automatic time setting, then refresh. Do not set the clock ahead of the correct time. Each refresh saves the time it ran, and once the clock is corrected, that address refuses refreshes until the correct time passes its last refresh. If that has happened, wait for that time, or remove the address and track it again to start a new history.
+
+## Paper copy experiments
+
+A copy experiment asks what a separate paper account would have done if it had copied a tracked wallet's saved trades at books Krellbot recorded later. The result is simulated. It is not market performance, and it is not advice. No experiment places, suggests or signs a real order.
+
+Choose a tracked address, its current `history_sha256` and the numeric ID of one Polymarket contract that Krellbot captures, from the watchlist or the discovery feed. Then send a CSRF-protected POST to `/api/v1/prediction-wallets/copy` with these settings. The body is at most 1,024 bytes.
+
+| Setting | Meaning |
+| --- | --- |
+| `timing` | `observed` waits until the trade's second has ended and this computer has first seen the trade, whichever is later. `historical` assumes each trade was known when its second ended. No local read supports that, so the result shows `visibility` as `assumed_end_of_source_second`. |
+| `capital` | 1 to 1,000,000 paper pUSD in a new, separate account. |
+| `fraction_percent` | 1 to 100 percent of each source trade. The quantity is rounded down to the contract step. |
+| `delay_seconds` | An added delay of 0 to 3,600 seconds. |
+| `limit_cents` | 0 to 25 cents of worse price per contract, before fees. The limit is rounded toward the source price. |
+
+Each saved trade gets one receipt: filled, partial or skipped with a reason.
+
+- A trade on another contract is skipped as `different_condition`. Trades on one contract in the same second are skipped as `ambiguous_sequence`, because their order is unknown.
+- The experiment reads up to 500 of the contract's captures, the newest at or before the request time. A capture stamped later is left out.
+- Only the first capture after a trade becomes eligible is tried. It must directly follow an earlier capture taken less than 30 seconds before, with no gap and the same rules. Its book must be newer than the trade's eligible time. The book and the market data must be at most 60 seconds old when captured. A later capture is never searched for a better price.
+- The market must be open, with known fees and a book for the traded YES or NO token itself. A closed, disputed or resolved market is skipped.
+- The paper ledger charges the recorded fee. Depth that an earlier copy used is not used again, in the same book or a later one. The ledger refuses an unaffordable order, a sale of contracts the experiment does not hold, a trade in one token while it holds the other, and an off-grid level it would trade.
+- A trade can become eligible before the book of an earlier copy arrives. Then the earlier buy holds its largest possible cost, and an earlier sale holds its contracts. Neither can fund the trade, which is skipped as `pending_fill`.
+
+The skip reasons are `no_history`, `no_later_book`, `gap`, `rule_change`, `different_condition`, `unknown_token`, `ambiguous_sequence`, `market_unavailable`, `fees_unknown`, `missing_depth`, `stale_book`, `invalid_book`, `below_minimum`, `limit_exceeded`, `pending_fill`, `depth_exhausted`, `insufficient_available_cash`, `insufficient_owned_contracts`, `other_leg_held` and `off_grid_depth`. A partial fill names `insufficient_depth`.
+
+The result holds the settings, a `label`, the `visibility`, every receipt, the final paper cash and fees, and the open position. An open position has no assumed sale value or settlement. The wallet history, the captures used and the result each have a SHA-256 digest. New evidence can change the result.
+
+The experiment reads only the saved history and the capture archive. It reads nothing from the network, so offline sample mode does not change it. It runs in a temporary ledger that is deleted afterwards. It cannot arm a strategy, and it changes no workstation balance, run, limit or freeze, even during an entry freeze. An experiment with hundreds of fills can take several seconds.
+
+A refusal names a code and a short message:
+
+- 400 `invalid_request`, `invalid_copy_request` or `invalid_wallet_address`: the body or a setting is malformed.
+- 409 `wallet_not_tracked`, `wallet_history_changed`, `wallet_history_empty` or `wallet_clock_error`.
+- 409 `wallet_copy_busy`: another copy experiment is still running. Only one runs at a time.
+- 413 `payload_too_large`: the body is over 1,024 bytes.
+- 503 `wallet_history_unreadable`, `capture_unavailable` or `wallet_copy_unavailable`: a local file or the temporary ledger failed.
