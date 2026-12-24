@@ -148,7 +148,7 @@ In **Historical trades and candles**, select **Trades and candles together**. Se
 
 **Import this window** saves the previewed JSON to `prediction-windows/<sha256>.json` inside the workstation home. If an import fails, try again: a repeated import never rewrites a saved window, and it replaces a broken file with the same name. **Download imported window** verifies its SHA-256. A process restart or eight newer previews can expire the pending import. Preview again if needed. A combined window can occupy up to 4 MiB. Choose a smaller range if the window is too large or pages are missing. The archive cannot authorize simulated fills or replace an observation recording.
 
-For Kalshi and Polymarket recordings, **Import recording** shows a local preview before replay. Check the transmitted byte count, gaps over 60 seconds and how many observations have an order book. The 60-second threshold is a visual aid only. The replay service still validates the file and decides whether a quote can support a simulated fill. See [ADR 0815](adr/0815-price-window.md).
+For Kalshi and Polymarket recordings, **Import recording** shows a local preview before replay. Check the transmitted byte count, gaps over 60 seconds and how many observations have an order book. The 60-second threshold is a visual aid only. The replay service still validates the file and decides whether a quote can support a simulated fill. **Preview recording** has the workstation check a file of any size as a replay would. See [Check a recording before replay](#check-a-recording-before-replay) and [ADR 0815](adr/0815-price-window.md).
 
 ### Review two contracts for research
 
@@ -604,8 +604,8 @@ to reproduce the default immediate-or-cancel simulation.
 Use **Import recording** for UTF-8 v1 files with up to 10,000 observations
 and 50 price levels on each side of each outcome. Less depth remains less
 depth. Capture still keeps 20 levels, and paired simulation still accepts
-20. The panel checks larger files when you run replay, shows 100 decisions
-per page and keeps the selected file for comparison and reruns.
+20. The panel checks larger files when you preview or replay them, shows
+100 decisions per page and keeps the selected file for comparison and reruns.
 
 Allow free disk space for the uploaded file, a working copy of its
 observations and a local simulated ledger. The working copy stores each
@@ -619,7 +619,7 @@ a shared machine. Keep the page open until it ends. If the page
 closes, the connection drops or the workstation stops, the replay stops at
 its next observation and its temporary files are removed. The workstation
 runs one large import at a time. Another one is refused until the first
-ends.
+ends. A preview holds the same place.
 
 The 2 MiB JSON API stays available. For larger recordings, use the same
 authenticated session and CSRF header with
@@ -652,3 +652,44 @@ newer ones, so it does not rebuild the whole account at each check.
 Decisions, cash and hashes stay the same. The copy is discarded with the
 replay's temporary files when the replay ends or stops. A paper run never
 uses it.
+
+### Check a recording before replay
+
+After **Import recording**, choose **Preview recording** for a file of any
+size. A small file also shows an immediate summary from the browser. Treat
+that summary as provisional. A larger file is not read in the browser, so
+it shows only its name and size until you preview or replay it.
+
+The preview sends the same recording text a replay sends and makes every
+check a replay makes of the file: format, market, fees, depth up to 50
+levels, capture times, Polymarket token IDs and duplicate fields, within the
+import's limits on the body, each observation and their number. A small
+file must be valid UTF-8. It reports the bytes received, the
+declared source, provider and market, the first and last UTC times, gaps
+over 60 seconds, how many observations have an order book and the
+**Recording SHA-256**. It names no title, outcome or result. A single
+observation can be previewed. A replay needs at least two. An order book
+count cannot establish queue position or a fill.
+
+After a preview, **Replay recording** sends the file again with that
+digest. A file whose contents changed since the preview is refused before
+any simulation. Formatting alone can change the byte count without
+changing the digest. The preview cannot tell whether the file changed
+before it was chosen. Paste a digest from independent earlier evidence into
+**Expected recording SHA-256** for that. If it differs from the preview, the
+panel refuses the replay. Clear the recording or import another file to
+discard the preview.
+
+The authenticated, CSRF-protected endpoint is
+`POST /api/v1/prediction-replay/preview`. Send the recording file alone as
+`application/octet-stream`, without a replay options line. The body can use
+256 MiB, as an import can, and a larger `Content-Length` is refused with
+status 413 before any of the body is read. An upload that sends nothing for
+60 seconds gets status 408. A preview while another import or preview runs
+gets status 409. A file the replay would refuse gets status 400 with code
+`invalid_recording`. A preview answers only once its checks end, with status
+200 and the summary, or with a refusal and its own status. If the client
+leaves or the workstation stops, it stops at its next observation. The
+workstation stopping gives status 503 with code `workstation_stopping`. A
+preview calls no provider, starts no simulated ledger and saves nothing in
+the workstation home.
