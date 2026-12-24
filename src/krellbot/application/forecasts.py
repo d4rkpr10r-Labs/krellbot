@@ -292,7 +292,13 @@ class ForecastRegistry:
             raise PredictionReadError(
                 502, "prediction_bad_response", "The provider returned invalid market data."
             ) from exc
-        self.observe(current)
+        try:
+            self.observe(current)
+        except (json.JSONDecodeError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+            # A stored record is damaged, so no horizon recorded this reading.
+            raise PredictionReadError(
+                503, "forecasts_unavailable", "The local forecast records could not be read."
+            ) from exc
 
     def observe(self, market):
         """Only a local provider adapter passes a domain market. No caller-supplied outcomes."""

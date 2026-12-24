@@ -69,7 +69,7 @@ def saved_links(conn):
     """The newest revision, and the events each group of every saved revision names.
 
     Only the groups and their event keys are read, so a revision whose limits are
-    old or damaged still links. Events that cannot be read refuse: a link may be missing.
+    old or damaged still links. Events that are empty or cannot be read refuse: a link may be missing.
     """
     revision, links = 0, []
     for row_id, payload in conn.execute("SELECT id,payload FROM ledger WHERE kind=? ORDER BY id", (_KIND,)):
@@ -78,6 +78,7 @@ def saved_links(conn):
             if not isinstance(groups, list) or not all(
                 isinstance(group, dict)
                 and isinstance(group.get("events"), list)
+                and group["events"]
                 and all(isinstance(key, str) and _KEY.fullmatch(key) for key in group["events"])
                 for group in groups
             ):

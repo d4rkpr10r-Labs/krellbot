@@ -11,7 +11,7 @@ from decimal import Decimal
 import pytest
 
 from krellbot.application.forecast_split import FrozenSplit, _read, grouped_split, past_inputs
-from krellbot.application.forecasts import ForecastRegistry
+from krellbot.application.forecasts import ForecastRegistry, note_market
 from krellbot.execution import family_risk
 from krellbot.storage.database import OperationalStore
 from tests import test_prediction_run_recovery as recovery
@@ -457,7 +457,7 @@ def test_events_linked_in_any_saved_family_revision_stay_on_one_side(tmp_path, f
     assert revealed["family_revision"] == revision
 
 
-@pytest.mark.parametrize("payload", ["[{}]", "not json"])
+@pytest.mark.parametrize("payload", ["[{}]", "not json", '[{"events":[]}]'])
 def test_damaged_earlier_family_revision_refuses_the_lock(tmp_path, fixture, payload):
     _, clock, client, _ = fixture
     registry = ForecastRegistry(tmp_path, clock_ms=clock)
@@ -573,7 +573,7 @@ def test_holdout_edited_after_the_lock_is_refused_everywhere(tmp_path, fixture):
         assert db.execute("SELECT revealed FROM forecast_holdout_v1").fetchone() == (0,)
 
 
-@pytest.mark.parametrize("moved", ["before its outcome", "after its outcome"])
+@pytest.mark.parametrize("moved", ["before its outcome", "after its outcome", "after its outcome, read as open"])
 def test_market_moved_to_another_event_stays_with_its_siblings_in_each(tmp_path, fixture, moved):
     _, clock, client, _ = fixture
     registry = ForecastRegistry(tmp_path, clock_ms=clock)
@@ -585,9 +585,8 @@ def test_market_moved_to_another_event_stays_with_its_siblings_in_each(tmp_path,
         resolve(registry, client, clock, "LATER", event="OLD", event_ticker="NEW")
     else:
         # EARLY's settled market is read again once the provider has moved it to NEW.
-        registry.observe(
-            replace(client.get_paper_market("EARLY"), event_ticker="NEW", close_ts_ms=cutoff - 100, **FINAL)
-        )
+        final = {} if moved.endswith("open") else {"close_ts_ms": cutoff - 100, **FINAL}
+        registry.observe(replace(client.get_paper_market("EARLY"), event_ticker="NEW", **final))
         resolve(registry, client, clock, "LATER", event="NEW")
     sealed = FrozenSplit(tmp_path).lock(cutoff, embargo_ms=0)
     assert [row["market_id"] for row in sealed["train"]] == ["ALONE"]
@@ -663,3 +662,64 @@ def test_split_route_names_a_family_revision_whose_links_cannot_be_read(tmp_path
     status, extra, body = post(app, headers, plan)
     assert (status, extra["cache-control"], body) == (503, "no-store", NO_LINKS)
     assert not has_holdout(tmp_path)
+
+
+@pytest.mark.parametrize("settled", [False, True], ids=["before its outcome", "after its outcome"])
+def test_event_seen_only_by_a_paper_tick_keeps_related_records_together(tmp_path, fixture, settled):
+    _, clock, client, _ = fixture
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+
+    def tick(key, event):
+        store = OperationalStore(tmp_path / "ops.sqlite")
+        with closing(store.connect()):
+            note_market(store, replace(client.get_paper_market(key), event_ticker=event), clock.ms)
+
+    resolve(registry, client, clock, "ALONE")
+    resolve(registry, client, clock, "EARLY", event="OLD")
+    cutoff = clock.ms
+    if settled:
+        # Only a paper tick sees EARLY's settled market in NEW.
+        tick("EARLY", "NEW")
+        resolve(registry, client, clock, "LATER", event="NEW")
+    else:
+        # Only a paper tick sees LATER in OLD. Its outcome check then reads NEW.
+        registry.declare(declared(market_id="LATER", as_of_ms=clock.ms))
+        clock.ms += 1
+        tick("LATER", "OLD")
+        clock.ms += 100
+        registry.observe(replace(client.get_paper_market("LATER"), event_ticker="NEW", close_ts_ms=clock.ms, **FINAL))
+    sealed = FrozenSplit(tmp_path).lock(cutoff, embargo_ms=0)
+    assert [row["market_id"] for row in sealed["train"]] == ["ALONE"]
+    revealed = FrozenSplit(tmp_path).reveal(sealed["sha256"])
+    assert [row["market_id"] for row in revealed["test"]] == ["LATER"]
+    assert [row["market_id"] for row in revealed["purged"]] == ["EARLY"]
+
+
+@pytest.mark.parametrize(
+    "script",
+    [
+        "UPDATE forecast_v1 SET outcome=json_set(outcome,'$.events','OLD') WHERE horizon='1h'",
+        "UPDATE forecast_v1 SET outcome='[]' WHERE horizon='1h'",
+        "UPDATE forecast_v1 SET outcome='{' WHERE horizon='1h'",
+    ],
+    ids=["events not a list", "record not an object", "record unreadable"],
+)
+def test_outcome_check_of_a_damaged_record_answers_a_coded_503_and_records_nothing(
+    tmp_path, fixture, monkeypatch, script
+):
+    _, clock, client, _ = fixture
+    app = _build_app(tmp_path)
+    headers = session(app)
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    for horizon in ("resolution", "1h"):
+        registry.declare(declared(market_id="OPEN", horizon=horizon, as_of_ms=clock.ms))
+    damage(tmp_path, script)
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db:
+        stored = db.execute("SELECT horizon,outcome FROM forecast_v1").fetchall()
+    monkeypatch.setattr("time.time_ns", lambda: clock.ms * 1_000_000)
+    monkeypatch.setattr("krellbot.api.predictions.prediction_providers", lambda **kw: {"kalshi": client})
+    clock.ms += 1
+    status, extra, body = post(app, headers, {"provider": "kalshi", "market_id": "OPEN"}, OBSERVE)
+    assert (status, extra["cache-control"], body) == (503, "no-store", UNREADABLE)
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db:
+        assert db.execute("SELECT horizon,outcome FROM forecast_v1").fetchall() == stored
