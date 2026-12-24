@@ -359,7 +359,8 @@ def holdout_store_lock(home: Path) -> Iterator[None]:
     failed write does and nothing is written. That limit covers other
     processes only: another thread of this process waits on `_WRITE_LOCK`
     first, with no limit, for as long as the holder keeps it, whatever home
-    it writes. With one job worker per process, that is the worker itself.
+    it writes. Only job workers write the store, and a job that records a
+    holdout runs alone (`JobManager._exclusive`), so that is one worker.
 
     The writers take it themselves. A caller may take it first, so that it
     waits for another process before it takes a lock of its own (the job
