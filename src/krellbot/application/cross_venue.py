@@ -48,6 +48,9 @@ _NUMBER = re.compile(
     r"(?:(k|m|bn|b)\b|\s?(thousand|million|billion|trillion)\b)?(\s?(?:%|percent\b|pct\b))?"
 )
 _SCALE = {"k": 3, "thousand": 3, "m": 6, "million": 6, "b": 9, "bn": 9, "billion": 9, "trillion": 12}
+# A word ending in n't, such as won't or isn’t, is a negation like "not". Its letters are not extra words.
+# A search starts only where a word starts, so each word is read once and a long title costs no more than its length.
+_NEGATION = re.compile(r"(?<![^\W\d_])[^\W\d_]+n['\u2019\u02bc]t(?![^\W\d_])")
 
 
 def _tokens(title):
@@ -58,7 +61,7 @@ def _tokens(title):
         value = Decimal(digits).as_tuple()
         scale = _SCALE.get(short or word, 0)
         numbers.append((Decimal((int(bool(sign)), value.digits, value.exponent + scale)), bool(percent)))
-    found = re.findall(r"[^\W\d_]+", _NUMBER.sub(" ", text))
+    found = re.findall(r"[^\W\d_]+", _NEGATION.sub(" ", _NUMBER.sub(" ", text)))
     return set(found) - _IGNORE, tuple(numbers)
 
 
@@ -112,14 +115,14 @@ def _index(provider, rows, at):
         if not isinstance(row, dict) or set(row) != {"title", "terms", "frame"}:
             raise ValueError("Invalid discovery input.")
         title, terms = row["title"], row["terms"]
-        if isinstance(title, str):
-            # A no-break or other typographic space reads as a space. Control and format characters still refuse.
-            title = "".join(" " if unicodedata.category(c) == "Zs" else c for c in title)
+        # The length limit comes first, so no character of a longer title is read.
+        if not isinstance(title, str) or len(title) > 512:
+            raise ValueError("Incomplete candidate.")
+        # A no-break or other typographic space reads as a space. Control and format characters still refuse.
+        title = "".join(" " if unicodedata.category(c) == "Zs" else c for c in title)
         if (
-            not isinstance(title, str)
-            or not title.isprintable()
-            or not 1 <= len(title.strip()) <= 512
-            or len(title) > 512
+            not title.isprintable()
+            or not title.strip()
             or not isinstance(terms, dict)
             or set(terms) != {"market_id", *FIELDS}
         ):

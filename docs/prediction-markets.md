@@ -192,19 +192,35 @@ A leg's `status` is `filled` or `partial` when it bought something. Otherwise it
 
 ### Shortlist related questions
 
-This is a library step with a local route. There is no screen yet. The library function is `scan` in `krellbot.application.cross_venue`. The route is the authenticated, CSRF-protected local POST `/api/v1/research/candidates`. Send exactly four fields:
+Open **Markets → Compare two venues** to run it from the workstation. The library function is `scan` in `krellbot.application.cross_venue`. The route is the authenticated, CSRF-protected local POST `/api/v1/research/candidates`. Send exactly four fields:
 
 - `kalshi` and `polymarket`: up to 16 contracts each. Each contract has a `title` of up to 512 printable characters, its rule-review `terms` (`market_id` and the seven terms above) and a captured `frame`, or null. In a title, a no-break space or any other space character counts as a space. A market can appear only once in its list.
 - `exclude`: up to 256 pairs to skip. Each pair is a Kalshi ticker, then a Polymarket ID.
 - `at_ms`: the UTC reference time in milliseconds, up to 253402300799999. Quotes are as of this time, not now.
 
-Titles only nominate a pair. The two titles must share a word, and the shared words must be at least half of all their words. Common words such as "will", "above" and "not" do not count, so a question and its opposite can still pair up. The numbers in both titles must match, in order. A number keeps its sign, a percent and a k, m or b scale. So "100k" matches "100,000" but not "100". "5%" does not match "5", ".5" does not match "5", and "-1" does not match "1". A pair is dropped when it is excluded, or when its exact terms were rejected in rule review. A shared word never shows that two rules are the same. At most 256 pairs are compared, and each capture is checked once.
+Titles only nominate a pair. The two titles must share a word, and the shared words must be at least half of all their words. Common words such as "will", "above" and "not" do not count, and nor does a word ending in n't, such as "won't" or "isn’t". So a question and its opposite can still pair up. The numbers in both titles must match, in order. A number keeps its sign, a percent and a k, m or b scale. So "100k" matches "100,000" but not "100". "5%" does not match "5", ".5" does not match "5", and "-1" does not match "1". A pair is dropped when it is excluded, or when its exact terms were rejected in rule review. A shared word never shows that two rules are the same. At most 256 pairs are compared, and each capture is checked once.
 
 Each candidate shows the shared words, the review decision and digest, and the blocked fields. `equivalent` is true only when the exact terms were approved and both venues are `current`. An approval covers only the exact terms it was made on. `orientation` is `same` only when the pair is `equivalent`, and `unknown` otherwise. Titles never decide it, and the declared orientations do not either. Each contract has one declaration for all its partners. Two questions such as "Chiefs win" and "Eagles win" exclude each other, but both can lose, so they are not two sides of one bet. `declared_orientation` shows each venue's declaration, `yes` or `no`, or null when it is unknown. It is what was declared, not a check. A pair whose declarations differ stays on the list for review. Rule review blocks `orientation` for it, so it cannot be approved as it is.
 
 Each venue has a `status`. `current` means its capture passed the same checks as a two-leg study leg. The capture's rule text and close time equal the reviewed terms, and on Polymarket its source does too. The capture was taken no later than `at_ms`. The market is open at `at_ms`, settles in its own venue's cash and has no result. The book and market observation are at most 60 seconds old. Otherwise the status is `missing`, `invalid` or the study's reason, such as `terms_change` or `stale`. A venue that is not `current` adds `unverified_frame` to the blocked fields. No capture checks the other terms. The timezone, void, settlement and orientation terms on both venues, and the Kalshi source, are declarations only.
 
 For a `current` venue, each outcome shows its best ask, the venue's `minimum` order, and the estimated `fee` and `cost` of one order of that minimum, in the venue's own currency. Its status is then `estimated`, and `fee_schedule` shows the fee terms behind the fee, as in the two-leg study. During a Kalshi fee waiver the fee is 0 and `fee_schedule` shows `waiver_until_ms`, when the waiver ends. The fee rounds as one paper order does. A Kalshi order of 0.01 contracts at 0.50 costs 0.0052 USD, and 0.0002 of that is fee. That is not a rate per contract, so do not scale it. Missing, unversioned or expired fee terms leave the fee, cost and `fee_schedule` empty, with the status `fees_unknown`, `fees_unverified` or `fees_expired`. An outcome without usable depth shows only `no_depth`, `invalid_depth`, `crossed` or `quantity_rule`. USD and pUSD are never added together. The shortlist never uses recorded size, so it claims no fill. Only the two-leg study uses size. Nothing here places an order, paper or live, or saves anything.
+
+### Compare two venues from the workstation
+
+Open **Markets → Compare two venues**. Try the synthetic example, or choose your own JSON batch in the same format as the shortlist route above. **Download example format** shows that format. A batch can be up to 2 MiB. It stays on this computer, and it cannot approve anything by itself.
+
+Real venues word their rules differently, so no unedited Kalshi and Polymarket pair can be approved yet. Approval needs the same rule text on both sides. The example is synthetic. It was captured from test fixtures, not from the venues.
+
+Choose a pair to review. The panel shows each venue's terms as declarations. A current capture checks only the rule text and close time, and on Polymarket the source. Each of those terms says when it matches the capture. The other terms are marked as declared. The panel says **Same bet** only when the exact pair is approved and both captures are current. Otherwise it says the pair is not shown to be the same bet.
+
+Each quote is a price without size, for one order of the venue's minimum, in that venue's own cash. A zero Kalshi fee during a waiver shows when the waiver ends. USD and pUSD are never added.
+
+To approve, choose **Approve exact terms…**. The confirmation shows the pair digest. Tick the box to say you checked both sets of terms against the venues' own rules, then choose **Confirm approval**. The panel sends that exact digest and reads the pair back with a fresh scan. **Reject this pair** hides the pair from later scans and revokes any approval. Neither places an order.
+
+For a pair that is the same bet, choose the Kalshi side and the number of contracts per leg, then **Simulate pair**. The panel shows each leg's fill and cost in its own cash, and how many contracts on each venue have no partner. In the synthetic example, five contracts per leg match three, and two Polymarket contracts stay unmatched. Changing the side or the number clears the result.
+
+The panel checks every answer against what it asked. An answer that breaks a rule above shows nothing. If a decision cannot be confirmed, the panel hides the list until **Scan again** reads the reviews back. A read-only Tailscale session cannot run any of this, because every step is a POST. Closing the panel forgets the batch and any result.
 
 ### Entry freeze
 
@@ -467,3 +483,31 @@ If the freeze was engaged and released since the decision, the next check
 makes no entry, and a check after that can decide again. If the card
 cannot read the freeze status, it says it cannot tell whether the entry
 can fill.
+
+## Stress a replay with queue and latency assumptions
+
+**Simulate queue and latency** is off by default. Enable it to test the
+same recorded events against competition for visible depth. Enter contracts
+ahead from 0 to 1,000,000 (up to two decimal places) and an order latency
+from 0 to 60,000 whole milliseconds. The authenticated replay API accepts
+`"execution":{"queue_ahead":"9","latency_ms":1000}` alongside the strategy.
+
+The strategy makes its decision against the original book. The matcher waits
+for a strictly newer book whose timestamp is at least the chosen latency past
+the intent. This can leave an order waiting when the recording ends, or until
+the market closes. The default replay matches the first newer book. The
+ledger still checks that book, with its market, time, fees and price grid,
+and the receipt records its times. Depth that the book the order arrives at
+no longer shows at the same price is removed. Competing orders then take the
+chosen quantity from the best prices on the selected outcome. The market must
+still be open and the forecast current when the order arrives. With 10
+contracts at the limit, nine ahead and two requested, at most one fills
+there. The assumptions never give a decision more contracts or better prices
+than the default replay, and never let it pass a check that the default
+replay fails. This holds for each decision, not the whole run, because a
+missed entry can lead to a cheaper later fill.
+
+This is a sensitivity check. Public snapshots cannot establish actual queue
+position, cancellation priority or arrival time. The evidence manifest
+records the assumptions and `prediction-paper-queue-v1`. Disable the setting
+to reproduce the default immediate-or-cancel simulation.

@@ -12,6 +12,7 @@ import { KalshiHistory } from "./KalshiHistory";
 import { ForecastPanel } from "./ForecastPanel";
 import { useWatchlist, WatchAction, Watchlist } from "./Watchlist";
 import { DiscoveryFeed, ScanGroups, useDiscovery } from "./Discovery";
+import { PairStudy } from "./PairStudy";
 import type { MarketSearch } from "./client";
 import "./MarketsView.css";
 
@@ -345,5 +346,6 @@ export function MarketsView() {
           filters={filters[location.provider]}
           onFilter={next => setFilters(current => ({ ...current, [location.provider]: next }))} />}
     {!location.invalid && location.provider === "kalshi" && <KalshiHistory key={location.market ?? ""} market={location.market ?? ""} />}
+    <PairStudy />
   </div>;
 }
