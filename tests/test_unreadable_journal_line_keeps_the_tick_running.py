@@ -131,3 +131,13 @@ def test_decodable_parser_rejections_are_not_missing_bytes(home):
     assert not ownership.ambiguous
     assert ownership.attributable_qty == 1
     assert _seen(home, 10) and _seen(home, 11)
+
+
+@pytest.mark.parametrize("damage", [b"\xff\n", _line(None), _line("bad")])
+def test_revision_evidence_must_be_readable_even_after_a_matching_bar(home, damage):
+    directory = home / "journal"
+    directory.mkdir()
+    (directory / "01.jsonl").write_bytes(_line(42) + damage)
+    assert _seen(home, 42)
+    with pytest.raises(ValueError):
+        run._already_journaled(home, ARM.pack_id, 42, venue=ARM.venue, pair=PAIR, require_readable=True)

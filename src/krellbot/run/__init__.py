@@ -5733,19 +5733,27 @@ def _record_tick(
     return record
 
 
-def _already_journaled(home: Path, pack_id: str, bar_ts: int, *, venue: str, pair: str) -> bool:
+def _already_journaled(
+    home: Path, pack_id: str, bar_ts: int, *, venue: str, pair: str, require_readable: bool = False
+) -> bool:
+    """Ticks skip gaps. A revision changing order IDs needs a readable history even after a match."""
     from krellbot.run.reconcile import _tick_records
 
-    for rec in _tick_records(home):
+    found = False
+    for rec in _tick_records(home, include_gaps=require_readable):
+        if rec is None:
+            raise ValueError("unreadable journal record")
         if rec.get("pack") != pack_id:
             continue
         stamp = rec.get("bar_ts")
-        if type(stamp) not in (int, str):
-            continue
         try:
+            if type(stamp) not in (int, str):
+                raise ValueError("invalid journal bar")
             if int(stamp) != bar_ts:
                 continue
         except ValueError:
+            if require_readable:
+                raise
             continue
         recorded_venue = rec.get("venue")
         detail = rec.get("detail")
@@ -5759,8 +5767,10 @@ def _already_journaled(home: Path, pack_id: str, bar_ts: int, *, venue: str, pai
             continue
         if isinstance(recorded_pair, str) and recorded_pair.strip() and recorded_pair != pair:
             continue
-        return True
-    return False
+        if not require_readable:
+            return True
+        found = True
+    return found
 
 
 def armed_pack_dict(home: Path, armed: kb_config.ArmedPack) -> dict:
