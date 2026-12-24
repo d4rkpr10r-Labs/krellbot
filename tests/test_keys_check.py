@@ -115,6 +115,7 @@ def test_keys_check_kraken_trade_only_live_probe_returns_trade_only(isolated_hom
                 "query-open-trades",
                 "modify-trades",
                 "close-trades",
+                "query-closed-trades",
             ]
         },
     )
@@ -185,6 +186,7 @@ def test_keys_check_kraken_end_to_end_trade_only_exits_zero(isolated_home, fresh
                 "query-open-trades",
                 "modify-trades",
                 "close-trades",
+                "query-closed-trades",
             ]
         },
     )

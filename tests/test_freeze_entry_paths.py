@@ -87,6 +87,7 @@ def test_scheduled_prediction(workstation, tmp_path, frozen, provider):
 def test_spot_tick_compares_generation_after_sizing(home, monkeypatch, frozen, release):
     spot._arm(home, mode="paper")
     venue = spot._Venue()
+    venue.mode = "paper"
     original = venue.order_by_coid
 
     def after_signal(coid):

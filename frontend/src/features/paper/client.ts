@@ -1,4 +1,5 @@
 import { getCsrf, recoverPaperStatusSession } from "../../session";
+import { createLibraryClient, type OwnedRevisionBytes } from "../strategies/libraryClient";
 import type { RehearsalClient } from "./rehearsalClient";
 import type { PaperHealth } from "./paperHealth";
 import { createRehearsalHttpClient } from "./rehearsalClient";
@@ -172,6 +173,7 @@ export type PaperClient = {
     newStop: string,
   ): Promise<PaperCommandResult>;
   exportPaperPack?(venue: string, pair: string): Promise<PaperExportResult>;
+  readRunSummary?(revisionId: string): Promise<OwnedRevisionBytes>;
   listOwnedDrafts?(): Promise<PaperArmDraftSummary[]>;
   arm?(input: PaperArmInput): Promise<PaperCommandResult>;
   createRehearsalClient?(): RehearsalClient;
@@ -1861,6 +1863,7 @@ export function createHttpClient(): PaperClient &
     exportPaperPack(venue: string, pair: string): Promise<PaperExportResult> {
       return exportPaperPack(venue, pair);
     },
+    readRunSummary: createLibraryClient().getJson,
     listOwnedDrafts,
     arm(input: PaperArmInput): Promise<PaperCommandResult> {
       return armPaperPack(input);
@@ -2099,6 +2102,7 @@ export type PaperSizePreviewRequest =
  */
 export type PaperSizePreviewState =
   | "sized"
+  | "scheduled"
   | "holding"
   | "no_price"
   | "no_rules"
@@ -2173,6 +2177,7 @@ export type PaperSizePreviewClient = {
 
 const SIZE_PREVIEW_STATES: readonly PaperSizePreviewState[] = [
   "sized",
+  "scheduled",
   "holding",
   "no_price",
   "no_rules",
