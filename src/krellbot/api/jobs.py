@@ -32,6 +32,7 @@ from __future__ import annotations
 import copy
 import datetime as _dt
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -4419,7 +4420,8 @@ class JobManager:
         # The side-car is written only for the manager's own job.
         job_id = control.job_id if control is not None else ""
         pooled = payload.get("profile") == POOL_PROFILE
-        total = sum(len(request["packs"]) for request in pool_requests(payload)) + 2
+        sizes = [len(request["packs"]) for request in pool_requests(payload)]
+        total = sum(sizes) + 2
         if control is not None:
             control.report(0, total, PORTFOLIO_PROGRESS_UNIT)
         started = _sweep_clock()
@@ -4442,7 +4444,15 @@ class JobManager:
                 "portfolio": document,
             }
 
+        def named(index: int, words: str) -> str:
+            # A pool's words name it; a single ledger's stay as they were.
+            return f"Pool {index + 1}. {words}" if pooled else words
+
+        # How many packs' datasets were read, to name the pool the time limit reached.
+        read = [0]
+
         def pack_done(done: int) -> None:
+            read[0] = done
             if control is not None:
                 control.stop_if_cancelled()
                 control.report(done, total, PORTFOLIO_PROGRESS_UNIT)
@@ -4457,7 +4467,10 @@ class JobManager:
         except JobCancelled:
             return {**stopped, "portfolio": so_far()}
         except _PortfolioTimeLimit:
-            return timed_out(so_far())
+            ended = timed_out(so_far())
+            # The pool whose dataset was read last: pack ``read[0]`` counts from 1 across pools.
+            reached = next(index for index, end in enumerate(itertools.accumulate(sizes)) if read[0] <= end)
+            return {**ended, "message": named(reached, ended["message"])}
         except PortfolioRequestRefused as exc:
             refused_document = so_far()
             # A misaligned window keeps the bars that differ, for the screen to show in local time.
@@ -4480,10 +4493,6 @@ class JobManager:
                 "run_inputs": inputs,
                 "run_id": compute_portfolio_run_id(inputs),
             }
-
-        def named(index: int, words: str) -> str:
-            # A pool's words name it; a single ledger's stay as they were.
-            return f"Pool {index + 1}. {words}" if pooled else words
 
         scored = []
         for index, (_, prepared) in enumerate(ledgers):

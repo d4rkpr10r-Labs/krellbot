@@ -196,6 +196,10 @@ POOL_KEYS_MESSAGE = (
 POOLS_MESSAGE = (
     f"A pooled portfolio needs a pools list of 1 to {MAX_POOL_PACKS} pools, each with its packs and starting_capital."
 )
+POOL_PACKS_MESSAGE = (
+    f"A pool needs a packs list of 1 to {MAX_POOL_PACKS} saved revisions, each with its dataset, and all pools "
+    f"together hold at most {MAX_POOL_PACKS}."
+)
 
 # The words for a code the runner or the engine refuses with, outside a
 # pack-numbered refusal: fixed text only, never an exception's.
@@ -395,7 +399,7 @@ def _pools_refusal(payload: dict) -> dict | None:
     if refusal is not None:
         return refusal
     for number, request in enumerate(pool_requests(payload), start=1):
-        refusal = _ledger_refusal(request, MAX_POOL_PACKS)
+        refusal = _ledger_refusal(request, MAX_POOL_PACKS, POOL_PACKS_MESSAGE)
         if refusal is not None:
             return _refusal(refusal["code"], f"Pool {number}. {refusal['message']}")
     return None
@@ -416,16 +420,20 @@ def _shared_refusal(payload: dict) -> dict | None:
     return _costs_refusal(payload)
 
 
-def _ledger_refusal(payload: Any, limit: int) -> dict | None:
-    """One ledger's shape: at most ``limit`` packs on one starting capital (see ``portfolio_request_refusal``)."""
+def _ledger_refusal(payload: Any, limit: int, packs_message: str = PACKS_MESSAGE) -> dict | None:
+    """One ledger's shape: at most ``limit`` packs on one starting capital (see ``portfolio_request_refusal``).
+
+    ``packs_message`` answers a missing or empty packs list: a pool's words
+    name the pool limit, never the single ledger's eight.
+    """
 
     if not isinstance(payload, dict):
-        return _refusal(CODE_INVALID_PORTFOLIO, PACKS_MESSAGE)
+        return _refusal(CODE_INVALID_PORTFOLIO, packs_message)
     if any(key not in PORTFOLIO_TOP_KEYS for key in payload):
         return _refusal(CODE_INVALID_PORTFOLIO, KEYS_MESSAGE)
     packs = payload.get("packs")
     if not isinstance(packs, list) or not packs:
-        return _refusal(CODE_INVALID_PORTFOLIO, PACKS_MESSAGE)
+        return _refusal(CODE_INVALID_PORTFOLIO, packs_message)
     if len(packs) > limit:
         return _refusal(
             CODE_PORTFOLIO_TOO_LARGE,

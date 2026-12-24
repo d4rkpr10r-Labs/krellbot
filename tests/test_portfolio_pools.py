@@ -191,6 +191,65 @@ def test_each_pool_scores_exactly_as_its_own_portfolio_with_its_protections(home
     assert held["result"]["bar_count"] == 9 and study["result"]["pools"][0]["result"]["bar_count"] == 6
 
 
+def _pool(home, name, pair, *, venue="kraken", timeframe="1h", capital=CAPITAL):
+    """One pool of one pack over BARS_A, at its timeframe's bar spacing."""
+
+    step = 4 * H if timeframe == "4h" else H
+    return {
+        "starting_capital": capital,
+        "packs": [
+            {
+                "revision_id": _revision(home, _pack(name, pair, venue=venue, timeframe=timeframe)),
+                "dataset_csv": str(_csv(home, name + ".csv", BARS_A, step=step)),
+            }
+        ],
+    }
+
+
+def _one_difference(home):
+    """Four pools; each later pool differs from the first by its interval, its quote or its venue alone."""
+
+    return {
+        "kind": "research.portfolio",
+        "correlation_id": "one-difference",
+        "profile": "pools_v1",
+        "from_ms": T0,
+        "to_ms": T0 + 20 * H,
+        "fee_bps": 10,
+        "slippage_bps": 0,
+        "pools": [
+            _pool(home, "pack-a", "AAAUSD"),
+            _pool(home, "pack-b", "BBBUSD", timeframe="4h", capital="500"),
+            _pool(home, "pack-c", "CCC-USDT", capital="300"),
+            _pool(home, "pack-d", "DDD-USD", venue="coinbase", capital="200.20"),
+        ],
+    }
+
+
+def test_pools_that_differ_by_interval_quote_or_venue_alone_each_keep_their_own_ledger(home):
+    app, *auth = _session(home)
+    job = _run(app, *auth, _one_difference(home))
+    pools = _side_car(home, job)["result"]["pools"]
+    assert [(pool["venue"], pool["quote"], pool["timeframe"]) for pool in pools] == [
+        ("kraken", "USD", "1h"),
+        ("kraken", "USD", "4h"),
+        ("kraken", "USDT", "1h"),
+        ("coinbase", "USD", "1h"),
+    ]
+    assert [pool["starting_capital"] for pool in pools] == [CAPITAL, "500", "300", "200.2"]
+    assert len({pool["run_id"] for pool in pools}) == 4
+    # Matching the first pool's interval, quote or venue as well leaves two pools on one balance.
+    for index, pair, venue, timeframe, words in (
+        (1, "BBBUSD", "kraken", "1h", "Pool 2 runs on kraken in USD on 1h bars, as pool 1 does."),
+        (2, "CCCUSD", "kraken", "1h", "Pool 3 runs on kraken in USD on 1h bars, as pool 1 does."),
+        (3, "DDDUSD", "kraken", "1h", "Pool 4 runs on kraken in USD on 1h bars, as pool 1 does."),
+    ):
+        request = _one_difference(home)
+        request["pools"][index] = _pool(home, f"pack-same-{index}", pair, venue=venue, timeframe=timeframe)
+        status, body = _submit_job(app, *auth, request)
+        assert status == 400 and body["code"] == "duplicate_pool" and body["message"].startswith(words), body
+
+
 def test_sixteen_revisions_run_and_fill_models_name_each_pool_at_its_own_interval(home):
     app, *auth = _session(home)
     job = _run(app, *auth, _request(home, kraken=15))
@@ -274,6 +333,23 @@ def test_refuses_unknown_fields_overflow_duplicate_pools_and_any_bad_pool_before
     status, body = _submit_job(app, *auth, request)
     assert status == 400 and body["code"] == "holdout_overlap" and body["message"].startswith("Pool 2. Pack 1:")
     assert not app.state.krellbot.jobs.list_jobs()
+
+
+@pytest.mark.parametrize("packs", [[], None, {"0": "pack"}])
+def test_a_pool_without_a_packs_list_is_told_the_pool_limit_and_one_ledger_keeps_its_words(home, packs):
+    request = _request(home, kraken=1)
+    app, *auth = _session(home)
+    status, body = _submit_job(
+        app, *auth, {**request, "pools": [request["pools"][0], {**request["pools"][1], "packs": packs}]}
+    )
+    assert (status, body["code"]) == (400, "invalid_portfolio")
+    assert body["message"] == (
+        "Pool 2. A pool needs a packs list of 1 to 16 saved revisions, each with its dataset, and all pools "
+        "together hold at most 16."
+    )
+    status, body = _submit_job(app, *auth, _portfolio(packs))
+    assert (status, body["code"]) == (400, "invalid_portfolio")
+    assert body["message"] == "A portfolio needs a packs list of 1 to 8 saved revisions, each with its dataset."
 
 
 def test_a_misaligned_window_inside_a_pool_names_the_pool_and_counts_packs_within_it(home):
@@ -428,6 +504,32 @@ def test_the_time_limit_between_pools_names_the_pool_that_never_started(home, mo
     assert _side_car(home, job)["result"] is None
 
 
+def test_the_time_limit_while_datasets_are_read_names_the_pool_it_reached(home, monkeypatch):
+    now = [0.0]
+    monkeypatch.setattr(jobs_module, "_sweep_clock", lambda: now[0])
+    real = jobs_module._resolve_dataset_id
+
+    def slow_second_pool(home_dir, dataset_id, dataset_csv):
+        # Reading pool 2's only dataset takes past the limit, here and in the submit check alike.
+        if str(dataset_csv).endswith("pack-z.csv"):
+            now[0] += jobs_module.SWEEP_WALL_TIME_LIMIT_S + 1.0
+        return real(home_dir, dataset_id, dataset_csv)
+
+    monkeypatch.setattr(jobs_module, "_resolve_dataset_id", slow_second_pool)
+    _entered, release, calls = _holding_runs(monkeypatch)
+    release.set()
+    app, *auth = _session(home)
+    job = _run(app, *auth, _request(home), expect="failed")
+    assert calls == []
+    assert _get_job(app, *auth, job)[1]["error"] == {
+        "code": "portfolio_time_limit",
+        "message": "Pool 2. The portfolio did not reach its backtest within 15 minutes, so it stopped. "
+        "No result was kept.",
+    }
+    stored = _side_car(home, job)
+    assert stored["result"] is None and stored["declared_order"][-1]["pack_id"] == "pack-z"
+
+
 def test_a_restart_interrupts_a_pooled_study_without_a_result(home, monkeypatch):
     entered, release, _calls = _holding_runs(monkeypatch)
     app, *auth = _session(home)
@@ -449,6 +551,22 @@ def test_a_restart_interrupts_a_pooled_study_without_a_result(home, monkeypatch)
 # ---------------------------------------------------------------------------
 # Readers show the whole study or nothing
 # ---------------------------------------------------------------------------
+
+
+def test_a_study_the_readers_would_refuse_is_never_kept_as_a_success(home, monkeypatch):
+    real = jobs_module.pool_study_inputs
+
+    def short(pools):
+        # The runner's study inputs leave out the last pool's packs; the reader computes them in full.
+        inputs = real(pools)
+        return {**inputs, "packs": inputs["packs"][:-1]}
+
+    monkeypatch.setattr(jobs_module, "pool_study_inputs", short)
+    app, *auth = _session(home)
+    job = _run(app, *auth, _request(home, kraken=2), expect="failed")
+    assert _get_job(app, *auth, job)[1]["error"]["code"] == "portfolio_not_saved"
+    assert _side_car(home, job)["result"] is None
+    assert app.state.krellbot.jobs.fill_models_for(job) is None
 
 
 def test_reject_nested_or_unbound_ledger_in_unreadable_group(home):
@@ -505,6 +623,8 @@ def test_every_reader_refuses_a_pooled_study_that_is_not_whole(home):
         {**stored, "result": {"pools": [usd, {**usdc, "profile": "pools_v1"}]}},
         {**stored, "result": {"pools": [usd, {**usdc, "status": "refused"}]}},
         {**stored, "result": {"pools": [usd, usdc], "total_return_pct": "1"}},
+        {**stored, "to_ms": stored["to_ms"] + 1},
+        {**stored, "result": {"pools": [usd, {**usdc, "from_ms": usdc["from_ms"] + 1}]}},
         {**stored, "refusal_count": 8},
         {**stored, "starting_capital": "10210.2000015"},
         {**stored, "quote": "USD"},

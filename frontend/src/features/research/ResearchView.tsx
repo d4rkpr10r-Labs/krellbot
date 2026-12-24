@@ -6081,6 +6081,19 @@ const POOLS_NOTE =
   "between pools and no combined return.";
 const POOLS_TOGGLE_NOTE =
   "Each pool is its own ledger. Fee, slippage and the window are shared; capital and currency are not.";
+const POOLS_TOGGLE_LOCKED_BY_POOLS = "Remove every saved pool to turn this off.";
+const POOLS_TOGGLE_LOCKED_BY_PACKS = `Remove packs until ${RESEARCH_PORTFOLIO_MAX_PACKS} are left to turn this off.`;
+
+/** The words for a pack past the limit: the pools' 16 in all, or one shared ledger's 8. */
+function packLimitWords(separate: boolean): string {
+  return separate
+    ? `Separately funded pools hold at most ${MAX_POOL_PACKS} packs in all.`
+    : `A shared-capital backtest holds at most ${RESEARCH_PORTFOLIO_MAX_PACKS} packs.`;
+}
+
+function packWords(count: number): string {
+  return `${count} ${count === 1 ? "pack" : "packs"}`;
+}
 const POOLS_RESULT_NOTE =
   "Each pool kept its own balance in its own quote currency. No currency conversion, no transfers between " +
   "pools and no combined return: compare pools side by side, never as one sum.";
@@ -6562,6 +6575,18 @@ function PortfolioReturn({
   );
 }
 
+/**
+ * An amount in a pool's own currency, rounded as elsewhere. An option cannot carry the exact value as a
+ * title, so an amount that rounds to nothing ("under 0.01 USDC") shows its exact text instead.
+ */
+function poolAmount(exact: string, quote: string): string {
+  const shown = formatMoney(exact, quote);
+  if (shown === null) {
+    return "unavailable";
+  }
+  return shown.startsWith("under ") ? (quote === "" ? exact : `${exact} ${quote}`) : shown;
+}
+
 /** A pool as its venue, quote currency and interval, with its starting and final equity in that currency. */
 function poolName(pool: ResearchPortfolio, index: number): string {
   const result = pool.result;
@@ -6570,8 +6595,8 @@ function poolName(pool: ResearchPortfolio, index: number): string {
   if (result === null) {
     return `Pool ${index + 1} · ${venue} · ${quote}`;
   }
-  const start = formatMoney(result.starting_capital, quote) ?? "unavailable";
-  const end = formatMoney(result.final_equity, quote) ?? "unavailable";
+  const start = poolAmount(result.starting_capital, quote);
+  const end = poolAmount(result.final_equity, quote);
   return `Pool ${index + 1} · ${venue} · ${quote} · ${result.timeframe} · ${start} to ${end}`;
 }
 
@@ -6720,6 +6745,12 @@ function PortfolioPanel({
   const [packs, setPacks] = useState<PortfolioPackRequest[]>([]);
   const [separate, setSeparate] = useState(false);
   const [pools, setPools] = useState<NonNullable<PortfolioRunRequest["pools"]>>([]);
+  // What the last save or remove did, for the polite live region beside the saved pools.
+  const [poolsNews, setPoolsNews] = useState("");
+  const revisionField = useRef<HTMLInputElement>(null);
+  const poolRemoveButtons = useRef(new Map<number, HTMLButtonElement>());
+  // Where focus goes once a save or remove has painted: the control that had it is disabled or gone.
+  const pendingFocus = useRef<{ kind: "revision" } | { kind: "remove"; index: number } | null>(null);
   const packCount = pools.reduce((total, pool) => total + pool.packs.length, packs.length);
   const maximum = separate ? MAX_POOL_PACKS : RESEARCH_PORTFOLIO_MAX_PACKS;
   const [capital, setCapital] = useState("10000");
@@ -6748,6 +6779,15 @@ function PortfolioPanel({
     },
     [],
   );
+  useLayoutEffect(() => {
+    const target = pendingFocus.current;
+    if (target === null) {
+      return;
+    }
+    pendingFocus.current = null;
+    const element = target.kind === "remove" ? poolRemoveButtons.current.get(target.index) : revisionField.current;
+    element?.focus();
+  });
 
   const handleSavePool = (): void => {
     const capitalText = capital.trim();
@@ -6758,15 +6798,29 @@ function PortfolioPanel({
     setPools((previous) => [...previous, { packs, startingCapital: capitalText }]);
     setPacks([]);
     setFormError(null);
+    // Save pool is disabled once its packs are saved: the next pool starts at the revision field.
+    pendingFocus.current = { kind: "revision" };
+    setPoolsNews(
+      `Pool ${pools.length + 1} saved: ${packWords(packs.length)}, starting capital ${capitalText} in its quote ` +
+        "currency. Add the next pool's packs, or run the study.",
+    );
+  };
+
+  const handleRemovePool = (index: number): void => {
+    const left = pools.length - 1;
+    setPools((previous) => previous.filter((_, at) => at !== index));
+    // The next pool's Remove takes the removed one's place; past the last pool, the one before it.
+    pendingFocus.current = left > 0 ? { kind: "remove", index: Math.min(index, left - 1) } : { kind: "revision" };
+    setPoolsNews(
+      left > 0
+        ? `Pool ${index + 1} removed. ${left} ${left === 1 ? "pool is" : "pools are"} saved, numbered from 1.`
+        : `Pool ${index + 1} removed. No pools are saved.`,
+    );
   };
 
   const handleAdd = (): void => {
     if (packCount >= maximum) {
-      setFormError(
-        separate
-          ? `Separately funded pools hold at most ${MAX_POOL_PACKS} packs in all.`
-          : `A shared-capital backtest holds at most ${RESEARCH_PORTFOLIO_MAX_PACKS} packs.`,
-      );
+      setFormError(packLimitWords(separate));
       return;
     }
     const revisionText = revision.trim();
@@ -6920,16 +6974,31 @@ function PortfolioPanel({
           aria-describedby="kbot-research-portfolio-pools-hint"
           checked={separate}
           disabled={pools.length > 0 || packs.length > RESEARCH_PORTFOLIO_MAX_PACKS}
-          onChange={(event: ChangeEvent<HTMLInputElement>) => setSeparate(event.target.checked)}
+          onChange={(event: ChangeEvent<HTMLInputElement>) => {
+            // The limit the form quoted no longer applies once the mode changes.
+            setFormError((current) => (current === packLimitWords(separate) ? null : current));
+            setPoolsNews("");
+            setSeparate(event.target.checked);
+          }}
         />
         <span className="kbot-research__confirm-copy">
           <span className="kbot-research__confirm-title">Separate capital pools</span>
         </span>
       </label>
-      <p className="kbot-research__hint" id="kbot-research-portfolio-pools-hint">
+      <p className="kbot-research__hint" id="kbot-research-portfolio-pools-hint" data-testid="research-portfolio-pools-hint">
         {POOLS_TOGGLE_NOTE}
+        {pools.length > 0
+          ? ` ${POOLS_TOGGLE_LOCKED_BY_POOLS}`
+          : packs.length > RESEARCH_PORTFOLIO_MAX_PACKS
+            ? ` ${POOLS_TOGGLE_LOCKED_BY_PACKS}`
+            : null}
       </p>
       <p className="kbot-research__panel-note">{separate ? POOLS_NOTE : PORTFOLIO_NOTE}</p>
+      {separate ? (
+        <p className="kbot-research__hint" role="status" aria-live="polite" data-testid="research-portfolio-pools-status">
+          {poolsNews}
+        </p>
+      ) : null}
       {pools.length > 0 ? (
         <ol className="kbot-research__batch-draft" aria-label="Saved pools" data-testid="research-portfolio-pools">
           {pools.map((pool, index) => (
@@ -6950,7 +7019,14 @@ function PortfolioPanel({
                   type="button"
                   className="kbot-research__action"
                   aria-label={`Remove pool ${index + 1}`}
-                  onClick={() => setPools((previous) => previous.filter((_, at) => at !== index))}
+                  ref={(element) => {
+                    if (element === null) {
+                      poolRemoveButtons.current.delete(index);
+                    } else {
+                      poolRemoveButtons.current.set(index, element);
+                    }
+                  }}
+                  onClick={() => handleRemovePool(index)}
                 >
                   Remove
                 </button>
@@ -6967,6 +7043,7 @@ function PortfolioPanel({
           <span className="kbot-research__field-label">Saved revision</span>
           <input
             id="kbot-research-portfolio-revision"
+            ref={revisionField}
             className="kbot-research__input"
             type="text"
             value={revision}
