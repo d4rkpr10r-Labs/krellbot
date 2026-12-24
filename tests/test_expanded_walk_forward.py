@@ -136,7 +136,7 @@ class _Recorder:
             if inside:
                 before = self.files()
                 self.snapshots.append(before)
-                self.snapshots.append({**before, str(Path(path).relative_to(self.root)) + ".tmp": data})
+                self.snapshots.append({**before, Path(path).relative_to(self.root).as_posix() + ".tmp": data})
             real_write(path, data, mode)
             if inside:
                 self.snapshots.append(self.files())
@@ -155,7 +155,8 @@ class _Recorder:
     def files(self) -> dict[str, bytes]:
         if not self.root.exists():
             return {}
-        return {str(path.relative_to(self.root)): path.read_bytes() for path in self.root.rglob("*") if path.is_file()}
+        found = [path for path in self.root.rglob("*") if path.is_file()]
+        return {path.relative_to(self.root).as_posix(): path.read_bytes() for path in found}
 
 
 def _reader(tmp_path: Path) -> tuple[JobManager, Path]:
