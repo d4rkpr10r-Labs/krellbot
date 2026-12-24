@@ -207,6 +207,26 @@ than the pair's latest 64 observations. Only the chosen snapshot is read,
 so an unreadable one elsewhere does not block it. The estimate never
 changes a paper wallet, run or order.
 
+### Share depth in arrival order
+
+In **Simulate against recorded depth**, turn on **Share depth in arrival
+order**. Set the quantity of a hypothetical same-side market order ahead
+of yours and choose one to sixteen identical orders. A zero ahead quantity
+lets your first order use the whole visible book. Each later order sees
+only the leftover size.
+
+The totals include your orders alone. **Consumed ahead** shows the
+competing fill. With two units displayed, two requests for 1.5 can fill
+1.5 and 0.5. Actual queue position stays unknown. This option starts off
+and every simulation starts from the selected snapshot.
+
+Each level lists the order it went to. Fees count only your fills.
+Together your orders take exactly what one order for their combined size
+would take after the competing order. When earlier orders took every
+recorded level, the reason for unfilled size still comes from the
+snapshot's last level. If that level is at or beyond your limit, the
+limit stopped the rest.
+
 ### Workstation model receipts
 
 New research results show **Next open v1**, the timeframe, pricing rule

@@ -4,6 +4,7 @@ import { getCsrf } from "../../session";
 
 type Snapshot = { sequence: number; observed_ms: number; gap: string | null };
 type Item = { venue: string; pair: string; recent: Snapshot[] };
+type Queue = { model: "fifo_takers_v1"; ahead: string; repeats: number };
 type Request = {
   venue: string;
   pair: string;
@@ -11,7 +12,9 @@ type Request = {
   side: string;
   quantity: string;
   limit: string | null;
+  queue?: Queue;
 };
+type Leg = { quantity: string; price: string; fee: string; order?: number };
 type Result = {
   venue: string;
   pair: string;
@@ -28,7 +31,15 @@ type Result = {
   fee: string;
   fee_bps: number;
   cash_delta: string;
-  legs: { quantity: string; price: string; fee: string }[];
+  legs: Leg[];
+  queue?: {
+    model: string;
+    ahead: string;
+    ahead_filled: string;
+    order_quantity: string;
+    repeats: number;
+    orders: { filled: string; remaining: string }[];
+  };
   fill_model: { id: string; version: number; size: string };
   receipt_sha256: string;
   book_sha256: string;
@@ -41,7 +52,9 @@ const unfilled = {
 // Any answer that can't be read or checked gets this. Raw error text never reaches the page.
 const unavailable = "Estimate unavailable. Refresh the recording and try again.";
 
-function refusal(status: number, code: unknown) {
+function refusal(status: number, code: unknown, shared: boolean) {
+  if (status === 400 && shared)
+    return "Check the quantity, limit and size ahead. Use plain decimals, and 1 to 16 orders.";
   if (status === 400) return "Check the quantity and limit. Use plain decimals above zero.";
   if (status === 409) return "That snapshot can't be used. Choose one with a book, or refresh the recording.";
   // Only Tailscale answers 401: it no longer knows this login, as after a restart.
@@ -61,6 +74,31 @@ function units(value: string, places: number): bigint {
   return BigInt(whole + fraction.padEnd(places, "0"));
 }
 
+/** Whether a shared-depth answer echoes the scenario that was sent. Without one sent, none may come back. */
+function sameQueue(queue: Result["queue"], sent: Request): boolean {
+  const asked = sent.queue;
+  if (asked === undefined) return queue === undefined;
+  return (
+    typeof queue === "object" &&
+    queue !== null &&
+    queue.model === asked.model &&
+    queue.ahead === asked.ahead &&
+    queue.repeats === asked.repeats &&
+    queue.order_quantity === sent.quantity &&
+    [queue.ahead, queue.ahead_filled, queue.order_quantity].every(plain) &&
+    Array.isArray(queue.orders) &&
+    queue.orders.length === asked.repeats &&
+    queue.orders.every((o) => typeof o === "object" && o !== null && plain(o.filled) && plain(o.remaining))
+  );
+}
+
+/** Whether a level names the order it went to: one of the orders sent, or none for a single order. */
+function placed(leg: Leg, sent: Request): boolean {
+  const { order } = leg;
+  if (sent.queue === undefined) return order === undefined;
+  return typeof order === "number" && Number.isSafeInteger(order) && order >= 1 && order <= sent.queue.repeats;
+}
+
 /**
  * Whether an answer is the estimate that was asked for, with every shown field well formed and every
  * amount adding up. Amounts are compared as exact decimals, never as floats.
@@ -76,7 +114,8 @@ function verified(row: Result, sent: Request, observedMs: number | undefined): b
     !Number.isSafeInteger(row.observed_ms) ||
     row.observed_ms !== observedMs ||
     row.side !== sent.side ||
-    row.requested !== sent.quantity ||
+    (sent.queue === undefined && row.requested !== sent.quantity) ||
+    !sameQueue(row.queue, sent) ||
     row.limit !== sent.limit ||
     row.fill_model?.id !== "depth_constrained" ||
     row.fill_model.version !== 1 ||
@@ -90,15 +129,23 @@ function verified(row: Result, sent: Request, observedMs: number | undefined): b
     !/^-?\d+(?:\.\d+)?$/.test(row.cash_delta) ||
     !Array.isArray(row.legs) ||
     !row.legs.every(
-      (leg) => typeof leg === "object" && leg !== null && [leg.price, leg.quantity, leg.fee].every(plain),
+      (leg) =>
+        typeof leg === "object" &&
+        leg !== null &&
+        [leg.price, leg.quantity, leg.fee].every(plain) &&
+        placed(leg, sent),
     ) ||
     ![row.receipt_sha256, row.book_sha256].every((h) => typeof h === "string" && /^[a-f0-9]{64}$/.test(h))
   )
     return false;
-  const { legs, limit } = row;
+  const { legs, limit, queue } = row;
   const texts = [row.requested, row.filled, row.remaining, row.fee, row.cash_delta];
   if (limit !== null) texts.push(limit);
   for (const leg of legs) texts.push(leg.price, leg.quantity, leg.fee);
+  if (queue) {
+    texts.push(queue.ahead, queue.ahead_filled, queue.order_quantity);
+    for (const order of queue.orders) texts.push(order.filled, order.remaining);
+  }
   const places = Math.max(...texts.map((text) => text.split(".")[1]?.length ?? 0));
   const exact = (text: string) => units(text, places);
   const scale = 10n ** BigInt(places);
@@ -107,22 +154,45 @@ function verified(row: Result, sent: Request, observedMs: number | undefined): b
   let fees = 0n;
   let notional = 0n;
   let previous: bigint | null = null;
+  let turn = 1;
+  const sizes = (queue?.orders ?? []).map(() => 0n);
   for (const leg of legs) {
     const [price, quantity, fee] = [exact(leg.price), exact(leg.quantity), exact(leg.fee)];
+    const order = leg.order ?? 1;
+    // A later order can start on the level the order before it only partly took.
+    const same = order === turn;
     if (
       price === 0n ||
       quantity === 0n ||
-      // Best price first, each level once, and none past the limit.
-      (previous !== null && (buy ? price <= previous : price >= previous)) ||
+      // Orders take their turns in arrival order.
+      order < turn ||
+      // Best price first, each level once within an order, and none past the limit.
+      (previous !== null &&
+        (buy ? (same ? price <= previous : price < previous) : same ? price >= previous : price > previous)) ||
       (limit !== null && (buy ? price > exact(limit) : price < exact(limit))) ||
       // Each level pays its own notional at the stated rate, with no rounding.
       fee * scale * 10000n !== price * quantity * BigInt(row.fee_bps)
     )
       return false;
     previous = price;
+    turn = order;
+    if (queue) sizes[order - 1] += quantity;
     size += quantity;
     fees += fee;
     notional += price * quantity;
+  }
+  if (queue) {
+    const each = exact(queue.order_quantity);
+    let short = false;
+    for (let i = 0; i < queue.orders.length; i++) {
+      const got = exact(queue.orders[i].filled);
+      const left = exact(queue.orders[i].remaining);
+      // Once one order is left short, the book holds nothing within reach for the orders after it.
+      if (got !== sizes[i] || got + left !== each || (short && got !== 0n)) return false;
+      short ||= left !== 0n;
+    }
+    if (exact(row.requested) !== each * BigInt(queue.repeats) || exact(queue.ahead_filled) > exact(queue.ahead))
+      return false;
   }
   const filled = exact(row.filled);
   const remaining = exact(row.remaining);
@@ -165,9 +235,20 @@ function Estimate({ result }: { result: Result }) {
       <p>
         Estimated fee {result.fee} at {result.fee_bps} bps · Estimated quote change {result.cash_delta}
       </p>
+      {result.queue && (
+        <>
+          <p>Consumed ahead of your orders · {result.queue.ahead_filled}</p>
+          {result.queue.orders.map((order, i) => (
+            <p key={i}>
+              Order {i + 1} · {order.filled} would fill · {order.remaining} unfilled
+            </p>
+          ))}
+        </>
+      )}
       <ol>
         {result.legs.map((leg) => (
-          <li key={leg.price}>
+          <li key={`${leg.order ?? 1}:${leg.price}`}>
+            {leg.order !== undefined && `Order ${leg.order} · `}
             {leg.quantity} at {leg.price} · Fee {leg.fee}
           </li>
         ))}
@@ -189,6 +270,9 @@ function Simulation({ item }: { item: Item }) {
   const [side, setSide] = useState("buy");
   const [quantity, setQuantity] = useState("");
   const [limit, setLimit] = useState("");
+  const [share, setShare] = useState(false);
+  const [ahead, setAhead] = useState("0");
+  const [repeats, setRepeats] = useState("2");
   const [result, setResult] = useState<Result | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -227,6 +311,7 @@ function Simulation({ item }: { item: Item }) {
       side,
       quantity,
       limit: limit || null,
+      ...(share ? { queue: { model: "fifo_takers_v1" as const, ahead, repeats: Number(repeats) } } : {}),
     };
     try {
       const response = await fetch("/api/v1/paper/depth-fill", {
@@ -240,7 +325,7 @@ function Simulation({ item }: { item: Item }) {
       if (controller.signal.aborted) return;
       if (!response.ok) {
         const code = response.status === 403 ? (await response.json().catch(() => null))?.code : null;
-        if (!controller.signal.aborted) setError(refusal(response.status, code));
+        if (!controller.signal.aborted) setError(refusal(response.status, code, sent.queue !== undefined));
         return;
       }
       const row = (await response.json()) as Result;
@@ -260,10 +345,10 @@ function Simulation({ item }: { item: Item }) {
     <div>
       <p>
         This is an estimate from one recorded book, not a fill. Depth-constrained v1 uses only the
-        displayed quantities at that time. It assumes enough cash or inventory, with no latency or queue.
-        Each level is charged the paper venue's taker rate, exactly, with no rounding. Paper fills round
-        fees down to the pair's price decimals. Snapshots with a failed read have no book. Nothing here
-        changes a balance, a run or an order.
+        displayed quantities at that time. It assumes enough cash or inventory, with no latency. It assumes
+        no queue unless you share depth in arrival order. Each level is charged the paper venue's taker
+        rate, exactly, with no rounding. Paper fills round fees down to the pair's price decimals.
+        Snapshots with a failed read have no book. Nothing here changes a balance, a run or an order.
       </p>
       <fieldset className="kbot-paper-runs__intrabar" onChange={clear}>
         <legend>Historical order</legend>
@@ -297,10 +382,37 @@ function Simulation({ item }: { item: Item }) {
           Limit price (optional)
           <input inputMode="decimal" value={limit} onChange={(e) => setLimit(e.target.value)} />
         </label>
+        <label className="kbot-paper-runs__check">
+          <input type="checkbox" checked={share} onChange={(e) => setShare(e.target.checked)} />
+          Share depth in arrival order
+        </label>
+        {share && (
+          <>
+            <p>
+              FIFO takers v1. A hypothetical market order on the same side takes depth first. Your orders
+              then share what is left, in arrival order, with no replenishment. Actual queue position is
+              unknown.
+            </p>
+            <label>
+              Competing quantity ahead
+              <input inputMode="decimal" value={ahead} onChange={(e) => setAhead(e.target.value)} />
+            </label>
+            <label>
+              Number of identical orders
+              <input
+                type="number"
+                min={1}
+                max={16}
+                value={repeats}
+                onChange={(e) => setRepeats(e.target.value)}
+              />
+            </label>
+          </>
+        )}
         <button
           type="button"
           className="kbot-paper-runs__action"
-          disabled={!chosen || !quantity}
+          disabled={!chosen || !quantity || (share && (!ahead || !repeats))}
           aria-disabled={busy}
           onClick={simulate}
         >

@@ -274,3 +274,261 @@ it("refuses an answer with a level past the limit", async () => {
   expect((await screen.findByRole("alert")).textContent).toBe(unavailable);
   expect(screen.queryByText(/of 5/)).toBeNull();
 });
+
+// Shared depth: one recorded ask of 2 at 100.25. A competing order takes 1 first, so the first of two
+// orders for 2 fills 1 and the second fills nothing.
+const queue = {
+  model: "fifo_takers_v1",
+  ahead: "1",
+  ahead_filled: "1",
+  order_quantity: "2",
+  repeats: 2,
+  orders: [
+    { filled: "1", remaining: "1" },
+    { filled: "0", remaining: "2" },
+  ],
+};
+const shared = {
+  ...receipt,
+  requested: "4",
+  filled: "1",
+  remaining: "3",
+  fee: "0.401",
+  cash_delta: "-100.651",
+  legs: [{ ...leg("100.25", "1", "0.401"), order: 1 }],
+  queue,
+};
+
+async function openShared(reply: Response | Promise<Response>, { quantity = "2", ahead = "1", repeats = "2" } = {}) {
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ schema_version: "1", items: [{ ...market, recent }] }));
+  fetch.mockResolvedValueOnce(reply);
+  vi.stubGlobal("fetch", fetch);
+  render(<SpotBooks />);
+  fireEvent.click(screen.getByText("Spot order books"));
+  fireEvent.click(await screen.findByText("Record watched pairs"));
+  fireEvent.click(await screen.findByText("Simulate against recorded depth"));
+  const toggle = (await screen.findByRole("checkbox", { name: "Share depth in arrival order" })) as HTMLInputElement;
+  expect(toggle.checked).toBe(false);
+  expect(screen.queryByLabelText("Competing quantity ahead")).toBeNull();
+  fireEvent.click(toggle);
+  fireEvent.change(screen.getByLabelText("Book sequence"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("Base quantity"), { target: { value: quantity } });
+  fireEvent.change(screen.getByLabelText("Competing quantity ahead"), { target: { value: ahead } });
+  fireEvent.change(screen.getByLabelText("Number of identical orders"), { target: { value: repeats } });
+  fireEvent.click(screen.getByRole("button", { name: "Simulate fill" }));
+  return { fetch, toggle };
+}
+
+it("keeps shared depth off until chosen and shows the competing and queued fills apart", async () => {
+  const { fetch, toggle } = await openShared(Response.json(shared));
+  expect((await screen.findByText(/1 of 4 would fill/)).textContent).toMatch(
+    /3 unfilled because the recorded levels ran out/,
+  );
+  expect(JSON.parse(fetch.mock.calls[1][1].body)).toEqual({
+    ...market,
+    sequence: 1,
+    side: "buy",
+    quantity: "2",
+    limit: null,
+    queue: { model: "fifo_takers_v1", ahead: "1", repeats: 2 },
+  });
+  const status = within(depth()).getByRole("status");
+  expect(status.textContent).toMatch(/Consumed ahead of your orders · 1/);
+  expect(status.textContent).toMatch(/Order 1 · 1 would fill · 1 unfilled/);
+  expect(status.textContent).toMatch(/Order 2 · 0 would fill · 2 unfilled/);
+  expect(within(status).getByRole("listitem").textContent).toBe("Order 1 · 1 at 100.25 · Fee 0.401");
+  fireEvent.click(toggle);
+  expect(status.textContent).toBe("");
+  expect(screen.queryByLabelText("Competing quantity ahead")).toBeNull();
+});
+
+it("accepts a later order that starts on the level the order before it only partly took", async () => {
+  const legs = [
+    { ...leg("100", "1", "0.4"), order: 1 },
+    { ...leg("100", "0.5", "0.2"), order: 2 },
+    { ...leg("101", "0.5", "0.202"), order: 2 },
+  ];
+  const orders = [
+    { filled: "1", remaining: "0" },
+    { filled: "1", remaining: "0" },
+  ];
+  const answer = {
+    ...shared,
+    status: "filled",
+    requested: "2",
+    filled: "2",
+    remaining: "0",
+    unfilled_because: null,
+    fee: "0.802",
+    cash_delta: "-201.302",
+    legs,
+    queue: { ...queue, ahead: "0", ahead_filled: "0", order_quantity: "1", orders },
+  };
+  const { fetch } = await openShared(Response.json(answer), { quantity: "1", ahead: "0" });
+  expect((await screen.findByText(/2 of 2 would fill/)).textContent).toMatch(/0 unfilled$/);
+  const items = within(within(depth()).getByRole("status")).getAllByRole("listitem");
+  expect(items.map((item) => item.textContent)).toEqual([
+    "Order 1 · 1 at 100 · Fee 0.4",
+    "Order 2 · 0.5 at 100 · Fee 0.2",
+    "Order 2 · 0.5 at 101 · Fee 0.202",
+  ]);
+  expect(JSON.parse(fetch.mock.calls[1][1].body).queue).toEqual({ model: "fifo_takers_v1", ahead: "0", repeats: 2 });
+});
+
+it.each([
+  [
+    "a later order filled after an earlier one was left short",
+    {
+      filled: "2",
+      remaining: "2",
+      fee: "0.802",
+      cash_delta: "-201.302",
+      legs: [
+        { ...leg("100.25", "1", "0.401"), order: 1 },
+        { ...leg("100.25", "1", "0.401"), order: 2 },
+      ],
+      queue: { ...queue, orders: [queue.orders[0], { filled: "1", remaining: "1" }] },
+    },
+  ],
+  [
+    "one order taking a level twice",
+    {
+      filled: "2",
+      remaining: "2",
+      fee: "0.802",
+      cash_delta: "-201.302",
+      legs: [
+        { ...leg("100.25", "1", "0.401"), order: 1 },
+        { ...leg("100.25", "1", "0.401"), order: 1 },
+      ],
+      queue: { ...queue, orders: [{ filled: "2", remaining: "0" }, queue.orders[1]] },
+    },
+  ],
+  [
+    "orders out of arrival order",
+    {
+      filled: "3",
+      remaining: "1",
+      fee: "1.2025",
+      cash_delta: "-301.8275",
+      legs: [
+        { ...leg("100.125", "1", "0.4005"), order: 2 },
+        { ...leg("100.25", "2", "0.802"), order: 1 },
+      ],
+      queue: { ...queue, orders: [{ filled: "2", remaining: "0" }, { filled: "1", remaining: "1" }] },
+    },
+  ],
+  ["a level with no order", { legs: [leg("100.25", "1", "0.401")] }],
+  ["a level for an order that was not sent", { legs: [{ ...leg("100.25", "1", "0.401"), order: 3 }] }],
+  [
+    "an order whose fill is not its levels",
+    { queue: { ...queue, orders: [{ filled: "0.5", remaining: "1.5" }, queue.orders[1]] } },
+  ],
+  [
+    "an order whose sizes do not add up to the order",
+    { queue: { ...queue, orders: [queue.orders[0], { filled: "0", remaining: "1" }] } },
+  ],
+  ["a total that is not every order together", { requested: "5", remaining: "4" }],
+  ["more taken ahead than the competing order", { queue: { ...queue, ahead_filled: "2" } }],
+  // The true answer for 0.5 ahead on the same book, so only its echo of the size ahead can refuse it.
+  [
+    "another size ahead",
+    {
+      filled: "1.5",
+      remaining: "2.5",
+      fee: "0.6015",
+      cash_delta: "-150.9765",
+      legs: [{ ...leg("100.25", "1.5", "0.6015"), order: 1 }],
+      queue: {
+        ...queue,
+        ahead: "0.5",
+        ahead_filled: "0.5",
+        orders: [{ filled: "1.5", remaining: "0.5" }, queue.orders[1]],
+      },
+    },
+  ],
+  // Its totals follow the three orders it names, but it lists the two that were sent. A true answer for
+  // three orders would list three, and the count of orders would refuse it even without the echo.
+  ["another number of orders", { requested: "6", remaining: "5", queue: { ...queue, repeats: 3 } }],
+  // The true answer for two orders of 3 on the same book, so only its echo of the order size can refuse it.
+  [
+    "another order size",
+    {
+      requested: "6",
+      remaining: "5",
+      queue: {
+        ...queue,
+        order_quantity: "3",
+        orders: [
+          { filled: "1", remaining: "2" },
+          { filled: "0", remaining: "3" },
+        ],
+      },
+    },
+  ],
+  ["a phantom extra order that fills nothing", { queue: { ...queue, orders: [...queue.orders, queue.orders[1]] } }],
+  ["an order left out", { queue: { ...queue, orders: [queue.orders[0]] } }],
+  ["no shared scenario", { queue: undefined }],
+])("refuses a shared answer with %s", async (_, change) => {
+  await openShared(Response.json({ ...shared, ...change }));
+  expect((await screen.findByRole("alert")).textContent).toBe(unavailable);
+  expect(screen.queryByText(/of 4/)).toBeNull();
+  expect(within(depth()).getByRole("status").textContent).toBe("");
+});
+
+it("refuses a shared answer to a single order", async () => {
+  // The scenario is the order that was sent: one order of 5 with nothing ahead, and every amount agrees.
+  // Its levels name no order, as a single order's do, so only the scenario never sent can refuse it.
+  const alone = { ...queue, ahead: "0", ahead_filled: "0", order_quantity: "5", repeats: 1 };
+  await open(Response.json({ ...receipt, queue: { ...alone, orders: [{ filled: "2", remaining: "3" }] } }));
+  expect((await screen.findByRole("alert")).textContent).toBe(unavailable);
+  expect(screen.queryByText(/of 5/)).toBeNull();
+});
+
+it.each([
+  ["Share depth in arrival order", null],
+  ["Competing quantity ahead", "2"],
+  ["Number of identical orders", "3"],
+])("stops the running shared estimate when %s changes", async (label, value) => {
+  const { answer, settle } = pending();
+  const { fetch } = await openShared(answer);
+  const { signal } = fetch.mock.calls[1][1];
+  if (value === null) fireEvent.click(screen.getByLabelText(label));
+  else fireEvent.change(screen.getByLabelText(label), { target: { value } });
+  expect(signal.aborted).toBe(true);
+  await settle(Response.json(shared));
+  expect(screen.queryByText(/of 4/)).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("names the shared fields when a shared scenario is refused as invalid", async () => {
+  await openShared(Response.json({ code: "invalid_depth_scenario" }, { status: 400 }), { ahead: "1x" });
+  expect((await screen.findByRole("alert")).textContent).toMatch(/size ahead.*1 to 16 orders/);
+});
+
+it("keeps Simulate fill unavailable while shared depth lacks a size ahead or a number of orders", async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ schema_version: "1", items: [{ ...market, recent }] }));
+  vi.stubGlobal("fetch", fetch);
+  render(<SpotBooks />);
+  fireEvent.click(screen.getByText("Spot order books"));
+  fireEvent.click(await screen.findByText("Record watched pairs"));
+  fireEvent.click(await screen.findByText("Simulate against recorded depth"));
+  const toggle = await screen.findByRole("checkbox", { name: "Share depth in arrival order" });
+  fireEvent.change(screen.getByLabelText("Book sequence"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("Base quantity"), { target: { value: "2" } });
+  const button = screen.getByRole("button", { name: "Simulate fill" }) as HTMLButtonElement;
+  fireEvent.click(toggle);
+  expect(button.disabled).toBe(false);
+  fireEvent.change(screen.getByLabelText("Competing quantity ahead"), { target: { value: "" } });
+  expect(button.disabled).toBe(true);
+  fireEvent.click(button);
+  fireEvent.change(screen.getByLabelText("Competing quantity ahead"), { target: { value: "1" } });
+  expect(button.disabled).toBe(false);
+  fireEvent.change(screen.getByLabelText("Number of identical orders"), { target: { value: "" } });
+  expect(button.disabled).toBe(true);
+  fireEvent.click(button);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  // A single order needs neither field.
+  fireEvent.click(toggle);
+  expect(button.disabled).toBe(false);
+});

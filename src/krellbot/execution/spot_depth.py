@@ -113,3 +113,68 @@ def walk(book: dict, *, side: str, quantity: Decimal, limit: Decimal | None, fee
             "legs": legs,
             "remaining_depth": residual,
         }
+
+
+def walk_queue(
+    book: dict, *, side: str, quantity: Decimal, limit: Decimal | None, fee_bps: int, ahead: Decimal, repeats: int
+) -> dict:
+    """FIFO takers on a shared snapshot. The preceding order belongs to another trader."""
+    if (
+        type(repeats) is not int
+        or not 1 <= repeats <= 16
+        or not isinstance(ahead, Decimal)
+        or not ahead.is_finite()
+        or not (ahead.is_zero() or _positive(ahead))
+    ):
+        raise ValueError
+    residual = book
+    preceding = []
+    ahead_filled = "0"
+    if ahead:
+        prior = walk(book, side=side, quantity=ahead, limit=None, fee_bps=0)
+        preceding = prior["legs"]
+        ahead_filled = prior["filled"]
+        residual = prior["remaining_depth"]
+    orders = []
+    legs = []
+    for position in range(1, repeats + 1):
+        order = walk(residual, side=side, quantity=quantity, limit=limit, fee_bps=fee_bps)
+        residual = order.pop("remaining_depth")
+        legs.extend({**leg, "order": position} for leg in order["legs"])
+        orders.append(order)
+    # Earlier orders can take every recorded level, so the residual no longer shows where the recorded
+    # levels ended. Size left over is judged against the snapshot's own last level, as one order would be.
+    shown = book["asks" if side == "buy" else "bids"]
+    last = Decimal(shown[-1][0]) if shown else None
+    limited = limit is not None and last is not None and (last >= limit if side == "buy" else last <= limit)
+    because = "limit_price" if limited else "end_of_recorded_depth"
+    for order in orders:
+        if order["unfilled_because"] is not None:
+            order["unfilled_because"] = because
+    # The same fixed context as each walk, never the caller's. The orders share one book, so the sums stay
+    # within what a single walk of the whole book could reach, and stay exact.
+    with localcontext(_DEPTH_CONTEXT):
+        totals = {
+            key: format(sum(Decimal(o[key]) for o in orders), "f")
+            for key in ("requested", "filled", "remaining", "notional", "fee", "quantity_delta", "cash_delta")
+        }
+    left = Decimal(totals["remaining"])
+    return {
+        **totals,
+        "status": "unfilled" if not legs else "partial" if left else "filled",
+        "unfilled_because": because if left else None,
+        "side": side,
+        "limit": orders[0]["limit"],
+        "fee_bps": fee_bps,
+        "queue": {
+            "model": "fifo_takers_v1",
+            "ahead": format(ahead, "f"),
+            "ahead_filled": ahead_filled,
+            "ahead_legs": preceding,
+            "order_quantity": format(quantity, "f"),
+            "repeats": repeats,
+            "orders": orders,
+        },
+        "legs": legs,
+        "remaining_depth": residual,
+    }

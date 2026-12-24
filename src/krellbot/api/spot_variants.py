@@ -50,7 +50,8 @@ def register(app: FastAPI) -> None:
                 request.query_params
                 or request.headers.get("content-type", "").split(";")[0] != "application/json"
                 or not isinstance(data, dict)
-                or set(data) != {"venue", "pair", "side", "sequence", "quantity", "limit"}
+                or set(data) - {"queue"} != {"venue", "pair", "side", "sequence", "quantity", "limit"}
+                or ("queue" in data and not _valid_queue(data["queue"]))
                 or not spot_books.supported(data["venue"], data["pair"])
                 or data["side"] not in ("buy", "sell")
                 or type(data["sequence"]) is not int
@@ -220,3 +221,14 @@ def _unique(pairs):
     if len(data) != len(pairs):
         raise ValueError
     return data
+
+
+def _valid_queue(value):
+    return (
+        isinstance(value, dict)
+        and set(value) == {"model", "ahead", "repeats"}
+        and value["model"] == "fifo_takers_v1"
+        and type(value["repeats"]) is int
+        and 1 <= value["repeats"] <= 16
+        and NUMBER.fullmatch(value["ahead"]) is not None
+    )
