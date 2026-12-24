@@ -93,6 +93,8 @@ class _InnerCall:
 class _FakeVenue:
     """Minimal in-memory venue modeled after test_ns13_fault_fills."""
 
+    mode = "paper"
+
     def __init__(self, *, pair: str = "SUIUSD", balances: dict[str, Decimal] | None = None) -> None:
         self.pair = pair
         self._balances: dict[str, Decimal] = dict(balances or {"USD": Decimal(1000)})
@@ -240,6 +242,7 @@ def test_live_tick_refusal_returns_1_zero_venue_calls(home, monkeypatch, case_id
     pack_path = _write_pack(home)
     _arm_live(home, pack_path)
     inner = _FakeVenue()
+    inner.mode = "live"
     spy = _SpyVenue(inner)
 
     captured = capsys_safe(monkeypatch)
@@ -282,6 +285,7 @@ def test_live_tick_with_grant_env_and_kill_engaged_sends_no_entry(home, monkeypa
     pack_path = _write_pack(home)
     _arm_live(home, pack_path)
     inner = _FakeVenue()
+    inner.mode = "live"
     spy = _SpyVenue(inner)
 
     rc = tick(
@@ -326,6 +330,7 @@ def test_live_tick_with_grant_passes_gate_and_places_entry_once(home, monkeypatc
     pack_path = _write_pack(home, pack_id="m3-out-granted")
     _arm_live(home, pack_path, pack_id="m3-out-granted")
     inner = _FakeVenue()
+    inner.mode = "live"
     spy = _SpyVenue(inner)
 
     rc = tick(

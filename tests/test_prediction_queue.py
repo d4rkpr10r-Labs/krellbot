@@ -1,6 +1,7 @@
 """Opt-in queue and wire-latency sensitivity use observed post-intent depth only."""
 
 import json
+from decimal import ROUND_DOWN, ROUND_UP, Context, Decimal, localcontext
 
 import pytest
 
@@ -16,6 +17,20 @@ workstation = events.workstation
 
 def assumptions(queue="0", latency=0):
     return {"queue_ahead": queue, "latency_ms": latency}
+
+
+def ladder(frame, *, bids=(("0.40", "10"),), asks=(("0.50", "10"),)):
+    """Set a Kalshi book, best levels first. Its NO depth mirrors YES depth, as a recording requires."""
+
+    def rows(levels, mirror=False):
+        return [{"price": str(1 - Decimal(p)) if mirror else p, "quantity": q} for p, q in levels]
+
+    frame["book"].update(yes_bids=rows(bids), yes_asks=rows(asks), no_bids=rows(asks, True), no_asks=rows(bids, True))
+    return frame
+
+
+def outcomes(result):
+    return [(event["status"], event["reason"], event.get("order")) for event in result["events"]]
 
 
 def test_default_hashes_unchanged_and_opt_in_changes_only_execution_evidence():
@@ -52,6 +67,102 @@ def test_latency_uses_book_time_and_never_lends_future_depth():
     assert pending["pending_at_end"] and pending["account"]["orders"] == []
 
 
+def test_a_delayed_order_never_takes_more_or_better_depth_than_the_first_later_book():
+    # The default replay fills one contract at the first later book. The arrival book shows more, and cheaper.
+    first = ladder(observation(NOW + 1000), asks=(("0.50", "1"),))
+    arrival = ladder(observation(NOW + 2000), asks=(("0.48", "5"), ("0.50", "10")))
+    data = recording(observation(NOW), first, arrival)
+    plain = replay(data, exact())["events"][1]["order"]
+    assert plain["filled"] == "1"
+    delayed = replay(data, exact(), execution=assumptions(latency=1500))
+    assert [event["status"] for event in delayed["events"]] == ["waiting", "waiting", "partial"]
+    assert delayed["events"][2]["order"] == plain
+
+
+@pytest.mark.parametrize(
+    ("bids", "asks", "reason"),
+    [
+        ((("0.50", "10"),), (("0.50", "10"),), "invalid_book"),
+        ((("0.40", "10"),), (("0.495", "1"), ("0.50", "10")), "off_grid_depth"),
+    ],
+)
+def test_a_delay_never_skips_a_book_the_default_replay_refuses(bids, asks, reason):
+    data = recording(observation(NOW), ladder(observation(NOW + 1000), bids=bids, asks=asks), observation(NOW + 2000))
+    assert outcomes(replay(data, exact()))[1] == ("refused", reason, None)
+    delayed = replay(data, exact(), execution=assumptions(latency=1500))
+    assert outcomes(delayed)[1:] == [("waiting", "awaiting_simulated_latency", None), ("refused", reason, None)]
+    assert delayed["account"]["orders"] == []
+
+
+def coarser_grid(frames):
+    frames[1]["market"]["price_grid"]["bands"][0]["step"] = "0.0400"
+
+
+def larger_minimum(frames):
+    frames[1]["market"]["quantity_rule"] = {"step": "5", "minimum": "5"}
+
+
+def older_observation_after_a_pause(frames):
+    paused = observation(NOW + 500)
+    paused["market"].update(lifecycle="paused", provider_status="inactive")
+    frames[1]["market"]["observed_at_ms"] = NOW + 400
+    frames.insert(1, paused)
+
+
+@pytest.mark.parametrize(
+    ("change", "reason"),
+    [
+        (coarser_grid, "off_grid_limit"),
+        (larger_minimum, "invalid_quantity"),
+        (older_observation_after_a_pause, "market_observation_superseded"),
+    ],
+)
+def test_a_delay_never_passes_a_ledger_check_the_default_replay_fails(change, reason):
+    # The first later book's market refuses the order. The arrival book's market alone would accept it.
+    frames = [observation(NOW), observation(NOW + 1000), observation(NOW + 2000)]
+    change(frames)
+    data = recording(*frames)
+    assert ("refused", reason, None) in outcomes(replay(data, strategy()))
+    delayed = replay(data, strategy(), execution=assumptions(latency=1500))
+    assert outcomes(delayed)[-2:] == [("waiting", "awaiting_simulated_latency", None), ("refused", reason, None)]
+    assert delayed["account"]["orders"] == []
+
+
+def test_a_queue_refusal_drops_the_decision_like_the_default_replay():
+    spoiled = ladder(observation(NOW + 1000), asks=(("0.495", "1"), ("0.50", "10")))
+    data = recording(observation(NOW), spoiled, observation(NOW + 2000))
+    plain = replay(data, exact())
+    assert outcomes(plain)[1:] == [("refused", "off_grid_depth", None), ("waiting", "awaiting_post_intent_book", None)]
+    queued = replay(data, exact(), execution=assumptions("1"))
+    assert outcomes(queued) == outcomes(plain) and queued["account"]["orders"] == []
+
+
+def test_competition_never_relaxes_the_cash_reserve_of_the_default_replay():
+    # This balance buys 2.28 contracts at 0.50 in one fill. A second level at or below 0.50 needs a larger reserve.
+    config = strategy(capital="1.180099", quantity="100")
+    data = recording(observation(NOW), ladder(observation(NOW + 1000), asks=(("0.49", "1"), ("0.50", "10"))))
+    assert outcomes(replay(data, config))[1] == ("refused", "insufficient_available_cash", None)
+    queued = replay(data, config, execution=assumptions("1"))
+    assert outcomes(queued)[1] == ("refused", "insufficient_available_cash", None)
+    assert queued["account"]["orders"] == []
+
+
+def test_latency_past_the_market_close_never_fills():
+    # The recording's last observation is settled, so the delayed order arrives too late.
+    delayed = replay(tape(), exact(), execution=assumptions(latency=1500))
+    assert [event["status"] for event in delayed["events"]] == ["waiting", "waiting", "refused"]
+    assert delayed["account"]["orders"] == [] and not delayed["pending_at_end"]
+
+
+def test_queue_replay_ignores_the_callers_decimal_rounding():
+    data, pack, options = tape(), exact(), assumptions("9.25", 1000)
+    expected = replay(data, pack, execution=options)
+    assert expected["events"][1]["order"]["filled"] == "0.75"
+    for rounding in (ROUND_DOWN, ROUND_UP):
+        with localcontext(Context(prec=28, rounding=rounding, Emin=0)):
+            assert replay(data, pack, execution=options) == expected
+
+
 @pytest.mark.parametrize("provider", ["kalshi", "polymarket"])
 def test_queue_uses_native_no_depth_and_never_expands_the_limit(workstation, tmp_path, provider):
     _, _, venues = workstation
@@ -59,7 +170,10 @@ def test_queue_uses_native_no_depth_and_never_expands_the_limit(workstation, tmp
     data = capture(tmp_path, provider, market, venues)
     data["observations"] += capture(tmp_path, provider, market, venues)["observations"]
     config = strategy(quantity="5", probability_yes="0.10")
-    assert replay(data, config)["events"][1]["order"]["filled"] == "5"
+    plain = replay(data, config)
+    assert plain["events"][1]["order"]["filled"] == "5"
+    zero = replay(data, config, execution=assumptions())
+    assert (zero["events"], zero["account"]) == (plain["events"], plain["account"])
     one = replay(data, config, execution=assumptions("19"))
     assert one["events"][1]["order"]["intent"] == "buy_no"
     assert one["events"][1]["order"]["filled"] == "1"
@@ -85,20 +199,25 @@ def test_authenticated_comparison_rebinds_queue_scenario_and_refuses_unknown_fie
     def post(value):
         return call(app, PATH, headers, "POST", json.dumps({**body, "execution": value}).encode())
 
+    assert post(None)[0] == 400
     for invalid in (
-        None,
         {},
         assumptions(9),
+        assumptions(None),
         assumptions("1.001"),
         assumptions("-1"),
+        assumptions("-0"),
         assumptions("1e3"),
-        assumptions("1000001"),
+        assumptions("1000000.01"),
+        assumptions("9" * 100_000),
         assumptions(latency=True),
+        assumptions(latency=1000.0),
         assumptions(latency=60001),
         assumptions(latency=-1),
         {**assumptions(), "secret": "x"},
     ):
-        assert post(invalid)[0] == 400
+        status, _, reply = post(invalid)
+        assert (status, reply["error"]["message"]) == (400, "Invalid execution scenario.")
     status, _, result = post(assumptions("9"))
     assert status == 200
     evidence = result["evidence"]
