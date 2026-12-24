@@ -26,7 +26,9 @@ from krellbot.predictions import recording_stream
 from krellbot.predictions import replay as replay_module
 from krellbot.predictions.fees import FeeUnavailable
 from krellbot.predictions.recording_stream import MAX_UPLOAD
-from krellbot.predictions.replay import SIDES, capture, replay
+from krellbot.predictions.replay import LEVELS, MAX_FRAMES, MAX_LEVELS, SIDES, capture, replay
+from krellbot.research import experiment_manifest as manifest
+from tests.test_experiment_manifest import row, sample
 from tests.test_markets_read_api import call, session
 from tests.test_ns06_api import _build_app
 from tests.test_prediction_exact_replay import exact, tape
@@ -768,6 +770,78 @@ def test_paired_simulation_and_capture_still_read_twenty_levels_per_side():
     for read in reads(21):
         with pytest.raises(ValueError, match="Invalid recorded depth"):
             read()
+
+
+def test_an_event_experiment_records_as_many_observations_as_a_replay_reads():
+    # Most observations of a long replay wait or hold, with no fill.
+    document = sample(True, sequence=[row(NOW + 5 * i) for i in range(MAX_FRAMES)])
+    assert document["input"]["count"] == MAX_FRAMES
+    assert manifest.decode(manifest.canonical(document)) == document
+
+
+def walk(levels):
+    """An exact replay whose one order takes a contract from each of this many levels."""
+    request = exact()
+    pack = request["pack"]
+    pack["risk"].update(
+        per_order_contracts=str(levels), per_market_capital="100", per_run_capital="100", max_loss="100"
+    )
+    request["pack_revision"] = manifest.digest(pack)
+    first, later = observation(NOW), observation(NOW + 1000)
+    # The first book's best ask sets the order's limit and caps its size.
+    # The next book has one contract at each of 50 levels up to that limit.
+    first["book"]["yes_asks"][0]["quantity"] = first["book"]["no_bids"][0]["quantity"] = str(MAX_LEVELS)
+    later["market"]["price_grid"]["bands"][0]["step"] = "0.001"
+    asks = sorted(Decimal("0.5") - Decimal("0.001") * i for i in range(MAX_LEVELS))
+    later["book"]["yes_asks"] = [{"price": str(p), "quantity": "1"} for p in asks]
+    later["book"]["no_bids"] = [{"price": str(1 - p), "quantity": "1"} for p in reversed(asks)]
+    return replay(recording(first, later, observation(NOW + 2000, finalized=True)), request), pack
+
+
+def experiment(report, pack):
+    """Record a replay as a v1 experiment, with one fill for each level its order took."""
+    sequence = []
+    for event in report["events"]:
+        order = event.get("order")
+        fills = [
+            {
+                "side": order["intent"],
+                "is_stop": False,
+                **{k: manifest.amount(Decimal(f[k])) for k in ("quantity", "price", "fee")},
+            }
+            for f in (report["account"]["orders"][0]["fills"] if order else [])
+        ]
+        sequence.append(
+            dict(
+                row(event["at_ms"]),
+                status=event["status"],
+                reason=event["reason"],
+                intent=order and order["intent"],
+                requested=order and manifest.amount(Decimal(order["requested"])),
+                fills=fills,
+            )
+        )
+    return manifest.build(
+        pack=pack,
+        provider=report["provider"],
+        market_id=report["market_id"],
+        input_sha256=report["sha256"],
+        starting_cash=manifest.amount(Decimal(report["account"]["funding"])),
+        costs={"fill_model": report["fill_model"], "fee_model": report["fee_model"], "execution": None},
+        sequence=sequence,
+        ledger_sha256=report["evidence"]["cash_sha256"],
+    )
+
+
+def test_an_experiment_refuses_an_order_that_took_more_levels_than_a_step_holds():
+    # Replay reads up to 50 levels from an imported file. A v1 step holds one fill for each of at most 20.
+    report, pack = walk(LEVELS)
+    assert [len(step["fills"]) for step in experiment(report, pack)["sequence"]] == [0, LEVELS, 0]
+    for levels in (LEVELS + 1, MAX_LEVELS):
+        report, pack = walk(levels)
+        assert len(report["account"]["orders"][0]["fills"]) == levels
+        with pytest.raises(ValueError):
+            experiment(report, pack)
 
 
 def test_a_late_out_of_order_observation_refuses_the_tape_and_writes_nothing(tmp_path):
