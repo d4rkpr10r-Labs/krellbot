@@ -159,9 +159,10 @@ def collect(root, output, candidate):
         log = output / filename
         try:
             execute(command, cwd, environments[role], log)
-        except subprocess.CalledProcessError as failure:
+        except (subprocess.CalledProcessError, OSError) as failure:
             # A launch failure can precede log creation. Never mask the
             # subprocess error or invent the digest of an empty log.
+            # A command that never started has no return code.
             try:
                 log_digest = checksum(log.read_bytes())
             except OSError:
@@ -172,7 +173,7 @@ def collect(root, output, candidate):
                 "candidate": candidate,
                 "log": filename,
                 "log_sha256": log_digest,
-                "returncode": failure.returncode,
+                "returncode": getattr(failure, "returncode", None),
             }
             save(output / "failure.json", (json.dumps(record, indent=2) + "\n").encode())
             raise

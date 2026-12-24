@@ -1,12 +1,11 @@
-# Measuring an integrated candidate on one fixed workstation
+# Measuring a candidate on one fixed workstation
 
-Use a dedicated self-hosted machine with the repository, both revisions,
-Python 3.13, uv, Node 24 and the pinned Playwright Chromium available.
-Use a trusted clean integration revision containing all the harnesses
-below. A single stacked PR may carry only part of the set. Record the
-candidate SHA. Keep power, CPU limits, memory, browser and concurrency
-unchanged. Stop unrelated jobs. Run serially from Bash 4 or newer, with no credentials,
-live home, or production account. All market inputs here are synthetic.
+Use a dedicated self-hosted machine with the repository, Python 3.13, uv,
+Node 24 and the pinned Playwright Chromium. Measure a clean checkout of
+the candidate revision and record its SHA. Keep power, CPU limits,
+memory, browser and concurrency unchanged. Stop unrelated jobs. Run
+serially from one Bash 4 or newer session, with no credentials, live home
+or production account. All market inputs here are synthetic.
 
 ## Run the matched comparison with one command
 
@@ -21,12 +20,16 @@ repack cannot race cleanup. This leaves the source repository and normal
 Git maintenance settings unchanged. Reserve the host for both sets of
 30 pairs. Keep the terminal open.
 
-Supply the **full reviewed application commit**. The branch supplying this
-command alone lacks the P-02 optimization. Use the integrated revision under
-review or the pinned rehearsal below. The command accepts local Git objects
-and the verified bundle only. It reads committed files independently of the
-working copy and makes temporary detached checkouts. Its private Git
-repository disappears on exit. Supply only code you trust to build and run.
+Supply the **full reviewed application commit**. Main does not contain
+the P-02 optimization yet, so the command refuses a candidate without
+`bench/candidate.json`. Use the integrated revision under review or the
+pinned rehearsal below. The command accepts local Git objects and the
+verified bundle only. It checks out both commits into temporary detached
+worktrees. From this working copy it reads only `bench/baseline.json`,
+which must match its pin, and the five observer files in
+`fixed_host.OBSERVERS`, which must match the candidate's byte for byte.
+Its private Git repository disappears on exit. Supply only code you trust
+to build and run.
 
 Pre-provision both frozen dependency sets and Playwright Chromium. The
 measurement installs offline. With your usual trusted build account, prepare
@@ -47,19 +50,20 @@ python3.13 -m bench.fixed_host ../matched-results --candidate "$CANDIDATE"
 
 Before launching Python, set `TMPDIR` to a private writable directory
 on a volume with room for both builds, browser profiles, the two databases
-and their exports. Verify the volume with `df -h "$TMPDIR"`. Keep the same
-volume and power settings for the entire comparison. The orchestrator
-allocates separate homes and temporary directories for each role under
-its disposable working directory. A child can no longer silently put its
-browser profile on the system drive just because the caller chose a
-different volume for the checkouts.
+and their exports. Create it first. Python ignores a `TMPDIR` that does
+not exist or is not writable and uses the system temporary directory.
+Verify the volume with `df -h "$TMPDIR"`. Keep the same volume and power
+settings for the entire comparison. The command allocates separate homes
+and temporary directories for each role under its disposable working
+directory. A child cannot put its browser profile on the system drive
+while the checkouts use another volume.
 
-When a dependency or population command exits unsuccessfully, keep
-the output directory intact. The original command log stays private.
+When a dependency or population command fails or cannot start, keep the
+output directory intact. The original command log stays private.
 `failure.json` identifies both commits, the failed log and its SHA-256
-and the process return code. If the process failed before a readable
-log existed, the digest is null. Treat it as missing evidence. The
-record omits private paths and command text.
+and the process return code. The return code is null when the command
+never started. If no readable log existed, the digest is null. Treat it
+as missing evidence. The record omits private paths and command text.
 The error propagates immediately. A failed control never starts a
 candidate population. No partial results qualify. Diagnose the failure,
 document the correction and keep the failed evidence separate from any
@@ -93,7 +97,10 @@ python3.13 -m bench.fixed_host ../archive-check --candidate "$snapshot" \
 
 Expect `historical-dry-run`, cold and warm reductions of 62.04% and 54.54%
 and detail p95 of 123 and 223 ms. The observer hashes describe the
-restored driver. The original control predates stage collection. This
+restored driver. The rehearsal requires the snapshot's five observer files
+to match this checkout byte for byte. An edit to any of them makes it
+refuse with `Different observer`. The original control predates stage
+collection. This
 rehearsal cannot qualify a machine. To collect **fresh** timings on the
 dedicated host for that exact snapshot, keep the bundle and omit the archive.
 
@@ -121,15 +128,17 @@ diagnostics and the other Appendix E workloads.
 
 ## Prepare detached checkouts and an evidence directory
 
-From the integrated checkout, use the original application at 19cf7ca
-as control. Copy only measurement code into its worktree. Prepare frozen
-dependencies before the timed commands. Keep the original application,
-candidate and the evidence directory separate.
+Start in the candidate checkout. The original application at 19cf7ca is
+the control. It has no `bench` directory, so copy only the measurement
+code into its worktree. Prepare frozen dependencies before the timed
+commands. Keep the original application, the candidate and the evidence
+directory separate.
 
 ```bash
 set -eu
-unset PYTHONPATH VIRTUAL_ENV KRELLBOT_HISTORY_PROBES KRELLBOT_BENCH_RESULTS
+unset PYTHONPATH VIRTUAL_ENV KRELLBOT_BENCH_RESULTS
 export KRELLBOT_ENABLE_LIVE=0 PYTHON_KEYRING_BACKEND=tests.fakes.fake_keyring.FakeKeyring
+repo=$(git rev-parse --show-toplevel)
 root=$(mktemp -d)
 out="$root/evidence"
 mkdir "$out" "$root/home"
@@ -153,10 +162,10 @@ printf 'Results in %s\n' "$out"
 Run the copied v2 harness on the original application first. The copied
 workstation launcher installs the stage observers in the test subprocess
 and the copied NS20 spec supplies browser marks. The original application
-needs no code changes. Keep the
-original files even when a gate fails. A failed comparison still writes
-the two complete JSON files. An interrupted run may have only its log.
-Use a new directory for a new attempt. Never combine attempts.
+needs no code changes. Keep the original files even when a gate fails. A
+failed comparison still writes the two complete JSON files. An
+interrupted run may have only its log. Use a new directory for a new
+attempt. Never combine attempts.
 
 ```bash
 (cd "$root/control" && .venv/bin/python -m bench.runner "$out/control.json") >"$out/control.log" 2>&1
@@ -180,18 +189,14 @@ regression in either state fails smoke. It supplies no fixed-host claim.
 
 ## Keep each auxiliary workload separate
 
-Run these in the integrated candidate. Each command produces its own
-artifact. Do not compare the different workloads or use auxiliary
-measurements to replace NS20.
+Run these in the candidate. Each command writes its own artifact to an
+unused path. Do not compare the different workloads. Never use them in
+place of NS20.
 
 ```bash
 cd "$root/candidate"
 .venv/bin/python -m bench.spot_report "$out/spot.json"
-.venv/bin/python -m bench.navigation "$out/navigation.json"
 .venv/bin/python -m bench.prediction "$out/prediction.json"
-.venv/bin/python -m bench.prediction_marks "$out/rotations.json"
-.venv/bin/python -m bench.large_replay "$out/large-replay.json"
-.venv/bin/python -m bench.walk_forward "$out/walk-forward.json"
 ```
 
 * **Spot** runs both interpreters before timing the native engine.
@@ -201,22 +206,17 @@ cd "$root/candidate"
   event, decision, fill, cash history and final ledger hashes plus the
   workload and counts. Every timing also carries the native receipt.
   There is no independent-engine timing or ranking.
-* **Navigation** measures 30 exact selections on one warm result.
-* **Prediction** measures both 100-frame, 20-level replays and a 10-market
-  rotation. The second command for rotations captures both holding-book
-  paths. Synthetic observation ages do not represent provider freshness.
-* **Large replay** captures the authenticated 10,000-frame Kalshi upload
-  with 50 levels on each side. The original seven digests and coverage
-  must agree. The 250-frame test exercises the route separately.
-* **Walk-forward** compares 16 folds of 256 trials with one worker and
-  two workers, including 16 held-out scores on each side.
+* **Prediction** measures a 100-frame, 20-level depth replay for each of
+  the two providers and a 10-market rotation. Synthetic observation ages
+  do not represent provider freshness.
 
-## Check the original scenarios and new gates
+## Check the original scenarios and the full suites
 
-Use the original ten Python files and five browser files first. They
-cover 335 Python checks and seven browser cases. Then check the index-10
-ETH panel and the zero-arm, zero-fill tests for both frozen providers.
-Run the complete regression sets for the remaining acceptance tests.
+Run the original ten Python files and five browser files first. They
+cover 335 Python checks and seven browser cases. Then run the index-10
+ETH comparison and the zero-arm, zero-fill checks for both frozen
+prediction providers. Finish with the complete Python and frontend
+suites.
 
 ```bash
 cd "$root/candidate"
@@ -225,16 +225,26 @@ test "${#original[@]}" -eq 6
 .venv/bin/python -m pytest -q "${original[@]}" tests/test_{paper_vs_replay_attribution,paper_venue_acceptance,research_walk_forward,dca_mode_single_entry}.py
 (cd frontend && npm run build && npm run test:e2e -- --workers=1 e2e/{first-run-btc-markets,markets-browse,prediction-kalshi-history,prediction-portable-files,ns20-100k-rows}.spec.ts)
 .venv/bin/python -m pytest -q tests/test_n1_runs_sheet.py tests/test_prediction_entry_freeze.py
-(cd frontend && npm run test:e2e -- --workers=1 e2e/paper-comparison.spec.ts)
 .venv/bin/python -m pytest -q
 (cd frontend && npm run typecheck && npm run test:unit -- --run && npm run build && npm run test:e2e && npm run test:journeys)
 ```
 
 Record each outcome and attach the raw JSON files to the PR evidence.
 Keep logs local and check them for paths or private data before sharing.
-Retain the evidence directory. Remove only the copied harness from the
-temporary control, restore its browser spec, and remove each temporary
-worktree with `git worktree remove` from the original checkout.
+Keep the evidence directory. Remove the copied harness, restore the
+control's browser spec, then remove both temporary worktrees from the
+original checkout. The journey suite leaves an untracked
+`frontend/playwright-journey-report` folder in the candidate. Keep or
+delete it first. Git refuses to remove a worktree with other changes.
+Inspect those before deleting anything.
+
+```bash
+cd "$repo"
+rm -r "$root/control/bench"
+git -C "$root/control" checkout -- frontend/e2e/ns20-100k-rows.spec.ts
+git worktree remove "$root/control"
+git worktree remove "$root/candidate"
+```
 
 ## Check a log against a saved measurement
 
@@ -276,11 +286,11 @@ files for all other measurements.
 
 ### Checkouts with automatic line ending conversion
 
-Both pinned JSON files must have their original Git blob bytes. This
-branch preserves those two paths and the five exact Python observers
-compared with the restored candidate. For an archive
-obtained from an earlier checkout, use the original file in the handoff
-or extract its Git blob directly. An edited file, even with only a new
-line ending, fails SHA-256 verification. Never normalize a failed input
-or replace its expected digest. The designated timing environment remains
-Linux.
+Both pinned JSON files must have their original Git blob bytes.
+`.gitattributes` keeps those bytes for `bench/baseline.json` and the five
+Python observers compared with the restored candidate. Take the archived
+`10f154fd.json` from the handoff or extract its Git blob directly. Never
+copy it from a checkout that converts line endings. An edited file, even
+with only a new line ending, fails SHA-256 verification. Never normalize
+a failed input or replace its expected digest. The designated timing
+environment remains Linux.

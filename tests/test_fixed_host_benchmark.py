@@ -365,3 +365,35 @@ def test_disposable_fetches_cannot_leave_background_maintenance(tmp_path, monkey
     assert commands[0][-1] == host.CONTROL + ":refs/heads/control"
     assert commands[1][-1].endswith(":refs/heads/candidate")
     assert all("--no-auto-maintenance" in cmd for cmd in commands)
+
+
+def test_command_that_cannot_start_still_leaves_a_failure_record(tmp_path, monkeypatch):
+    from bench import fixed_host as host
+
+    calls = substitute(monkeypatch, paired())
+    run = host.execute
+    out = tmp_path / "out"
+    missing = FileNotFoundError(2, "No such file or directory", str(tmp_path / "private" / "npm"))
+
+    def cannot_start_npm(cmd, cwd, env, log):
+        if log.name == "control-npm.log":
+            log.open("xb").close()
+            raise missing
+        run(cmd, cwd, env, log)
+
+    monkeypatch.setattr(host, "execute", cannot_start_npm)
+    with pytest.raises(FileNotFoundError) as raised:
+        host.run(out, CANDIDATE)
+    assert raised.value is missing
+    assert len(calls) == 1
+    assert sorted(p.name for p in out.iterdir()) == ["control-npm.log", "failure.json"]
+    raw = (out / "failure.json").read_text()
+    assert str(tmp_path) not in raw and "npm" not in raw.replace("control-npm.log", "")
+    assert json.loads(raw) == {
+        "format": "krellbot.ns20-incomplete.v1",
+        "control": host.CONTROL,
+        "candidate": CANDIDATE,
+        "log": "control-npm.log",
+        "log_sha256": hashlib.sha256(b"").hexdigest(),
+        "returncode": None,
+    }

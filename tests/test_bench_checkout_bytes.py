@@ -12,7 +12,7 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 @pytest.mark.parametrize("conversion", ["true", "false", "input"])
-def test_git_checkout_preserves_the_reviewed_control_and_external_archive(tmp_path, conversion):
+def test_git_checkout_preserves_the_reviewed_control(tmp_path, conversion):
     def git(*args, source=None):
         return subprocess.check_output(
             ["git", "-c", f"core.autocrlf={conversion}", "-c", "core.attributesFile=", *args],
@@ -25,7 +25,6 @@ def test_git_checkout_preserves_the_reviewed_control_and_external_archive(tmp_pa
     assert hashlib.sha256(original).hexdigest() == fixed_host.BASELINE
     files = {
         "bench/baseline.json": original,
-        "docs/n1/measurements/10f154fd.json": b'{\n  "sample": 1\n}\n',
         "ordinary.txt": b"normal\ntext\n",
     }
     rules = ROOT / ".gitattributes"
@@ -36,13 +35,11 @@ def test_git_checkout_preserves_the_reviewed_control_and_external_archive(tmp_pa
         oid = git("hash-object", "-w", "--stdin", source=data).decode().strip()
         git("update-index", "--add", "--cacheinfo", "100644", oid, path)
     git("checkout-index", "--all")
-    for name in ("bench/baseline.json", "docs/n1/measurements/10f154fd.json"):
-        checked_out = tmp_path / name
-        digest = hashlib.sha256(files[name]).hexdigest()
-        assert fixed_host.pinned(checked_out, digest) == files[name]
-        checked_out.write_bytes(files[name] + b" ")
-        with pytest.raises(ValueError, match="SHA-256"):
-            fixed_host.pinned(checked_out, digest)
+    checked_out = tmp_path / "bench/baseline.json"
+    assert fixed_host.pinned(checked_out, fixed_host.BASELINE) == original
+    checked_out.write_bytes(original + b" ")
+    with pytest.raises(ValueError, match="SHA-256"):
+        fixed_host.pinned(checked_out, fixed_host.BASELINE)
     if conversion == "true":
         assert (tmp_path / "ordinary.txt").read_bytes() == b"normal\r\ntext\r\n"
 

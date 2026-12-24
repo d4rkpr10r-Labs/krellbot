@@ -15,8 +15,9 @@ Keep the environment allowlist. Create private homes and scratch
 directories alongside the disposable checkouts. Point each role's
 Python and Node processes to its own scratch directory for setup and
 measurement. The roles still share the same host and cache inputs.
-Write an identity record when a collection subprocess exits nonzero,
-keep its original log and propagate the failure. A new invocation needs
+Write an identity record when a collection subprocess exits nonzero or
+cannot start, keep its original log and propagate the failure. A command
+that never started has a null return code. A new invocation needs
 a new evidence directory.
 
 ## Consequences

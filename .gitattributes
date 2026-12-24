@@ -1,6 +1,7 @@
-# These byte-for-byte references are hash inputs, even on CRLF workstations.
+docs/n1/PLAN.md -text
+
+# This byte-for-byte reference is a hash input, even on CRLF workstations.
 /bench/baseline.json -text
-/docs/n1/measurements/10f154fd.json -text
 
 # The driver compares these observers byte-for-byte against disposable checkouts.
 /bench/__init__.py -text

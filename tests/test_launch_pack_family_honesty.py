@@ -1,8 +1,8 @@
-"""Launch pack family honesty — one DCA family for Paid 1.0 (M21.2).
+"""Launch pack family honesty — parked DCA fixture (M21.2).
 
 Pins:
 
-  * shipped ``paid-launch-dca`` pack validates and carries honesty origin
+  * parked ``paid-launch-dca`` fixture validates and carries honesty origin
   * catalogue fixture description: no returns promises; fixture/backtest
     labeled; not personalized advice
   * signed catalogue ``pack_sha256`` matches installed bytes
@@ -29,7 +29,16 @@ def test_paper_only_release_untouched() -> None:
     assert PAPER_ONLY_RELEASE is True
 
 
-def test_shipped_launch_pack_is_dca_family_and_honest() -> None:
+@pytest.fixture
+def launch_pack(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Supply only the source bytes. Parsing, lint, hashes and installation
+    # still run through the original launch-family implementation.
+    source = _FIXTURE.parents[1] / "packs" / "paid-launch-dca.json"
+    monkeypatch.setattr(launch_family, "_read_pack_resource", lambda: source.read_text(encoding="utf-8"))
+
+
+@pytest.mark.usefixtures("launch_pack")
+def test_parked_launch_pack_is_dca_family_and_honest() -> None:
     pack = launch_family.load_pack()
     assert pack["id"] == launch_family.SKU_ID == "paid-launch-dca"
     assert "mode" not in pack  # reserved mode id stays mode-dca
@@ -44,7 +53,8 @@ def test_shipped_launch_pack_is_dca_family_and_honest() -> None:
     assert "backtest" in origin.lower()
 
 
-def test_catalogue_fixture_honesty_and_sha_matches_shipped_bytes() -> None:
+@pytest.mark.usefixtures("launch_pack")
+def test_catalogue_fixture_honesty_and_sha_matches_parked_bytes() -> None:
     document = json.loads(_FIXTURE.read_text(encoding="utf-8"))
     packs = document["packs"]
     assert len(packs) == 1
@@ -61,6 +71,7 @@ def test_catalogue_fixture_honesty_and_sha_matches_shipped_bytes() -> None:
     assert validated["pack_sha256"] == expected
 
 
+@pytest.mark.usefixtures("launch_pack")
 def test_installed_bytes_match_signed_catalogue_pack_sha256(tmp_path: Path) -> None:
     home = tmp_path / "home"
     home.mkdir()
@@ -94,6 +105,7 @@ def test_returns_promise_copy_is_refused() -> None:
         launch_family.assert_required_honesty_phrases("DCA mode pack with no disclosures")
 
 
+@pytest.mark.usefixtures("launch_pack")
 def test_dishonest_catalogue_description_refused() -> None:
     entry = launch_family.catalogue_entry()
     entry["description"] = "Launch DCA with guaranteed profit. fixture backtest not personalized advice."
@@ -102,6 +114,7 @@ def test_dishonest_catalogue_description_refused() -> None:
     assert caught.value.code == "returns_promise"
 
 
+@pytest.mark.usefixtures("launch_pack")
 def test_honesty_document_and_ui_copy_stay_aligned() -> None:
     doc = launch_family.honesty_document()
     assert doc["family_id"] == "dca"

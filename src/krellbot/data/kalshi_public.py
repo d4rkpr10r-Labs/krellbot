@@ -292,7 +292,20 @@ class KalshiPublicClient:
 
         return self._read("/series/" + quote(_ticker(ticker), safe=""), {}, parse)
 
-    def fee_schedule(self, event_ticker: str) -> FeeSchedule | FeeUnavailable:
+    def market_fees(self, ticker: str) -> FeeSchedule | FeeUnavailable:
+        # Parse the optional waiver only for pricing. Settlement must still
+        # work even if the provider sends a malformed fee timestamp.
+        def parse(body, at):
+            raw = body["market"]
+            _read_identified(raw, "ticker", ticker)
+            market = _market(raw, at)
+            return market.event_ticker, _optional_time(raw.get("fee_waiver_expiration_time"))
+
+        context = self._read("/markets/" + quote(_ticker(ticker), safe=""), {}, parse)
+        event_ticker, waiver_until_ms = context.value
+        return self.fee_schedule(event_ticker, waiver_until_ms=waiver_until_ms)
+
+    def fee_schedule(self, event_ticker: str, *, waiver_until_ms: int | None = None) -> FeeSchedule | FeeUnavailable:
         """Estimate fees applicable now; replay should persist the schedule with its decision."""
         event = self.get_event(event_ticker).value
         series = self.get_series(event.series_ticker)
@@ -313,7 +326,9 @@ class KalshiPublicClient:
             current = SeriesFees(series.value.fee_type, series.value.fee_multiplier, series.observed_at_ms, upcoming)
             history = self._event_fee_history(event)
             # Event history contains overrides AND explicit clears; response order is not authoritative.
-            return resolve_fee_schedule(current, EventFees(None, None, 0, history), at_ms=self.clock_ms())
+            return resolve_fee_schedule(
+                current, EventFees(None, None, 0, history), at_ms=self.clock_ms(), waiver_until_ms=waiver_until_ms
+            )
         except (MalformedKalshiData, ValueError, TypeError):
             return FeeUnavailable("malformed_fee_schedule")
 
