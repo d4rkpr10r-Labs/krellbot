@@ -327,6 +327,14 @@ class PredictionRuns:
         live_gate.check_paper_loss(self.home)
         return self._view(run, store)
 
+    def _arrived(self, signal, market, book, when, fees):
+        """The workstation's order meets the first post-intent book. Only an isolated replay assumes a delay."""
+        return True
+
+    def _matched(self, signal, market, book, when, now, fees, available):
+        """The market, book, times and fees the ledger checks. Only an isolated replay assumes competition."""
+        return market, book, when, now, fees
+
     def _decide(self, run, ledger, owner, request_id, freeze, trace):
         client = self.providers[run["provider"]]
         if run["provider"] == "polymarket" and hasattr(client, "get_recording_market"):
@@ -433,24 +441,29 @@ class PredictionRuns:
             return {"status": "refused", "reason": live_gate.CODE_KILL_SWITCH}
         if when <= created:
             return {**choice, "status": "waiting", "reason": "awaiting_post_intent_book"}
+        if not self._arrived(signal, market, fresh, when, fees):
+            return {**choice, "status": "waiting", "reason": "awaiting_simulated_latency"}
         provenance = OrderProvenance(owner, run["run_id"], run["pack_revision"], signal["decision_id"], request_id)
         run.pop("signal", None)
         now = self.now()
         if now >= run["expires_at_ms"]:
             return {"status": "refused", "reason": "forecast_expired"}
         _record_bid(self.home, run, market, fresh, when, choice["intent"].removeprefix("buy_"), trace)
+        checked, book, observed, at, charges = self._matched(
+            signal, market, fresh, when, now, fees, Decimal(account["available"])
+        )
         order = ledger.execute(
-            market=market,
-            book=fresh,
-            book_observed_ms=when,
+            market=checked,
+            book=book,
+            book_observed_ms=observed,
             created_ms=created,
-            now_ms=now,
+            now_ms=at,
             max_age_ms=MAX_AGE_MS,
             provenance=provenance,
             intent=choice["intent"],
             quantity=Decimal(choice["quantity"]),
             limit_price=Decimal(choice["limit_price"]),
-            fees=fees,
+            fees=charges,
             freeze_generation=freeze.generation,
         )
         return {

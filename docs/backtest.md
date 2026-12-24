@@ -125,6 +125,36 @@ exactly 50, `truncated: false` means all returned levels fit. Liquidity
 beyond the snapshot remains unknown. Never infer a complete book from
 that flag when replaying an order.
 
+### Record spot books
+
+In **Spot order books**, select the pair and open **Record watched pairs**.
+Choose **Watch pair** to save it locally. **Record due books** takes one
+pass, reading up to two due pairs per venue, oldest due first. A pair
+becomes due 15 seconds after each attempt. Failed reads count too.
+
+**Refresh recordings** reads the latest five local sequence numbers per
+pair. A failed or invalid read, a reply that is late or out of order, and
+a backwards Coinbase sequence leave a gap with no usable depth. When
+Coinbase restarts its numbering, one gap marks the first lower number and
+recording continues from it. A missed interval can appear beside a new
+snapshot. The previous period stays unknown. **Stop watching** removes the
+pair from later passes and keeps its history. Watching the pair again
+continues the sequence.
+
+If the workstation's clock ran ahead and is then corrected, watched pairs
+are read again at once. Their listed times go back once at that point. If
+this version can't read the watch list, nothing is recorded or changed
+until **Start a new watch list** sets the old file aside beside the new
+one. A failed refresh keeps the last recordings on the page.
+
+Reads are public and keyless. Offline mode refuses every pass. One read
+ends after 10 seconds. A pass reads Kraken and Coinbase at the same time,
+so a slow exchange delays only its own pairs. Coinbase sends its whole
+book, and only the best 50 levels per side are kept. Kraken sends 50
+levels, so its deeper liquidity is unknown. Each snapshot takes about 5 KB
+in the local archive, and nothing is pruned. Paper runs, stops and orders
+never read these books.
+
 ### Workstation model receipts
 
 New research results show **Next open v1**, the timeframe, pricing rule
