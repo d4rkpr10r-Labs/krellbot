@@ -107,6 +107,8 @@ def _books(plan, rows):
     """
     if [row["sequence"] for row in rows] != list(range(plan["first"], plan["last"] + 1)):
         raise ValueError("The window is not an unbroken run of recorded books")
+    if any((row["provider"], row["market_id"]) != (f"spot-{plan['venue']}", plan["pair"]) for row in rows):
+        raise ValueError("A recorded book belongs to another market")
     books, seen, previous = [], set(), None
     for row in rows:
         book = recorded_book(row)

@@ -228,6 +228,37 @@ def test_every_fill_names_its_recorded_book_and_every_digest_binds_what_it_names
     assert other["receipt_sha256"] != result["receipt_sha256"]
 
 
+@pytest.mark.parametrize(
+    ("market", "digests"),
+    [
+        (
+            {"venue": "coinbase", "pair": "ETH-USD", "last": 7},
+            {
+                "books_sha256": "fa6873fc20412b7d63de630d4bb170aaae2e98588174150ad0602e972a347efe",
+                "ordered_events_sha256": "f8d3b7bfd0774ff8c1f08c31ab64ce6299e6bde925d3c177f7c5cddee2b651e5",
+                "ordered_fill_sha256": "d931e49d9b10ac06a3dbde8d2d5c0a440243901f646a37c9c0c8ab414ea96c41",
+                "ledger_sha256": "1b30c3d99ca790c1f5ec8e43bee2fb10df4580d332efdd188ceeb0c3cab90d6c",
+                "receipt_sha256": "491a889f9450fb259346b5ab7f0563cb99eec43ee7031f7592ecd0ba5c3eaa8b",
+            },
+        ),
+        (
+            {"venue": "kraken", "pair": "XBTUSD", "last": 3},
+            {
+                "books_sha256": "ef25cb6e532b3cbfd5fbfee7a5ed7e06cfe99b87e36734433a0a00c3fa2245ab",
+                "ordered_events_sha256": "2a45f6b19e1578fa7046ea7918c3a82495c9e58ad684f72d5671e7dd45123103",
+                "ordered_fill_sha256": "4d675d0d37d120031e681c71cf3ba18d0c664350a0852f7112e6f2e38cfc8cd8",
+                "ledger_sha256": "5b70bb44c91e20e4e7989e15756c932cb2d1196c1613c1801ff22f04fdb4c015",
+                "receipt_sha256": "8f81382c776ed4bc47b80439b68d8fc17811fdbea51b75e7fc191edc81aeeecd",
+            },
+        ),
+    ],
+)
+def test_the_fixture_receipts_keep_their_pinned_digests(home, monkeypatch, market, digests):
+    # Any change to a receipt fails here, even one that every other assertion in this file accepts.
+    record(home, monkeypatch, LIFECYCLE[: market["last"]], venue=market["venue"], pair=market["pair"])
+    assert {k: v for k, v in run(home, **market).items() if k.endswith("_sha256")} == digests
+
+
 def test_a_freeze_withdraws_the_bid_before_its_book_is_read_and_blocks_new_bids_while_offers_still_sell(
     home, monkeypatch
 ):
@@ -271,6 +302,29 @@ def test_a_moved_market_cancels_before_it_replaces_and_a_kept_quote_waits_for_th
         (3, 2, "101", "1.00000000")
     ]
     assert [(e["order"], e["reason"]) for e in kept["events"] if e["status"] == "cancelled"] == [(1, "end_of_window")]
+
+
+def test_a_quote_due_both_to_expire_and_to_reprice_on_one_book_expires(home, monkeypatch):
+    # Each book moves both best prices by about 100 bps, past a reprice threshold of 10.
+    record(home, monkeypatch, [([(str(99 + i), "1")], [(str(101 + i), "1")]) for i in range(3)])
+
+    def ended(lifetime):
+        result = run(home, last=3, reprice_bps=10, lifetime=lifetime)
+        return [(s[0], s[1], s[3], s[4]) for s in steps(result) if s[3] in ("expired", "cancelled")]
+
+    assert ended(2) == [
+        (2, 1, "cancelled", "reprice"),
+        (2, 2, "cancelled", "reprice"),
+        (3, 3, "cancelled", "end_of_window"),
+        (3, 4, "cancelled", "end_of_window"),
+    ]
+    # At the last book all three are due, and the end of the window comes first.
+    assert ended(1) == [
+        (2, 1, "expired", None),
+        (2, 2, "expired", None),
+        (3, 3, "cancelled", "end_of_window"),
+        (3, 4, "cancelled", "end_of_window"),
+    ]
 
 
 def test_quotes_never_overspend_cash_borrow_units_or_pass_the_inventory_limit(home, monkeypatch):
@@ -365,6 +419,21 @@ def test_book_sizes_past_eight_decimals_fill_in_whole_lots_and_stay_exact(home, 
 
 
 @pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        (D(0), "0"),
+        (D("0E-8"), "0.00000000"),
+        (D("1E+3"), "1000"),
+        (D("1E-18"), "0.000000000000000001"),
+        (D("2.50000000"), "2.50000000"),
+        (D("999999999999.999999999999999999"), "999999999999.999999999999999999"),
+    ],
+)
+def test_receipt_amounts_are_plain_decimals_that_keep_every_digit_and_no_exponent(value, text):
+    assert market_maker._text(value) == text
+
+
+@pytest.mark.parametrize(
     "case",
     [
         "gap_without_a_book",
@@ -442,6 +511,42 @@ def test_an_unreadable_row_outside_the_window_refuses_nothing(home, monkeypatch)
 
 
 @pytest.mark.parametrize(
+    ("venue", "pair", "provider"),
+    [
+        ("kraken", "XBTUSD", "spot-kraken"),
+        ("coinbase", "BTC-USD", "spot-coinbase"),
+        ("coinbase", "ETH-USD", "beta-coinbase"),  # Each book names the plan's market. Only the row's provider differs.
+    ],
+)
+def test_replay_refuses_rows_recorded_for_another_provider_or_market(venue, pair, provider):
+    plan = {**PLAN, "last": 3}
+    assert market_maker.replay(plan, _random_rows(random.Random(1008), "coinbase", "ETH-USD", 3))["ledger"]
+    rows = [dict(row, provider=provider) for row in _random_rows(random.Random(1008), venue, pair, 3)]
+    with pytest.raises(ValueError, match="another market"):
+        market_maker.replay(plan, rows)
+
+
+@pytest.mark.parametrize(
+    ("damage", "cause"),
+    [
+        (lambda row: {k: v for k, v in row.items() if k != "gap"}, KeyError),
+        (lambda row: dict(row, sample={k: v for k, v in row["sample"].items() if k != "bids"}), KeyError),
+        (lambda row: dict(row, sample=[row["sample"]]), TypeError),
+        (lambda row: dict(row, sample=dict(row["sample"], payload_sha256=None)), TypeError),
+        (lambda row: None, TypeError),
+    ],
+    ids=["row_without_its_gap", "book_without_bids", "book_in_a_list", "digest_not_text", "no_row"],
+)
+def test_a_missing_key_or_a_wrong_type_in_a_row_is_refused_as_an_unreadable_book(damage, cause):
+    plan, rows = {**PLAN, "last": 3}, _random_rows(random.Random(1008), "coinbase", "ETH-USD", 3)
+    assert market_maker.replay(plan, rows)["ledger"]
+    rows[1] = damage(rows[1])
+    with pytest.raises(ValueError, match="A recorded book cannot be read") as refused:
+        market_maker.replay(plan, rows)
+    assert type(refused.value.__cause__) is cause
+
+
+@pytest.mark.parametrize(
     "change",
     [
         {"first": True},
@@ -482,6 +587,16 @@ def test_a_plan_outside_its_bounds_is_refused_before_any_book_is_read(home, chan
     with pytest.raises(ValueError):
         market_maker.simulate(home, plan)
     assert not ObservationStore.exists(home)
+
+
+@pytest.mark.parametrize(
+    "plan",
+    [None, 1, [], {}, {**PLAN, "frozen": None}, {**PLAN, "first": None}, {**PLAN, "pair": None}],
+)
+def test_a_plan_with_a_missing_key_or_a_wrong_type_is_refused_as_not_a_scenario(plan):
+    for read in (market_maker.validate, lambda p: market_maker.replay(p, [])):
+        with pytest.raises(ValueError, match="Not a maker scenario"):
+            read(plan)
 
 
 # The route: the same session, CSRF, origin and host checks as its neighbours, fixed refusals, no writes.
@@ -568,6 +683,14 @@ def test_the_route_refuses_bad_requests_and_missing_books_with_fixed_answers(hom
     assert (answer, json.loads(raw)) == (status, {"code": code})
     assert headers["cache-control"] == "no-store"
     assert _tree(home) == before
+
+
+def test_the_route_reads_a_body_of_4096_bytes_and_refuses_one_of_4097(home, maker):
+    body = json.dumps(PLAN).encode()
+    status, _, raw = maker(body.ljust(4096))
+    assert status == 200 and json.loads(raw) == run(home)
+    status, _, raw = maker(body.ljust(4097))
+    assert (status, json.loads(raw)) == (413, {"code": "maker_request_too_large"})
 
 
 def test_without_an_archive_the_route_refuses_and_creates_nothing(home):

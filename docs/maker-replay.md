@@ -20,7 +20,8 @@ checks:
 
 - `cash` is in the quote currency, with up to 18 decimals. `inventory`,
   `max_inventory` and `quantity` are units with up to 8 decimals, because
-  fills come in whole lots of 0.00000001.
+  fills come in whole lots of 0.00000001. All four have 1 to 12 digits
+  before the decimal point, leading zeros included, and no sign or exponent.
 - At most one bid and one offer rest at a time. A new quote joins the best
   bid or best ask of the book it is placed on, behind all the size shown at
   that price.
