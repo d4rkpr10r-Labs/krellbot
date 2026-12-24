@@ -168,8 +168,9 @@ def scan(home, *, kalshi, polymarket, at_ms, exclude):
                 if item["decision"] == "reject":
                     continue
                 current = k_quotes["status"] == p_quotes["status"] == "current"
-                # An approval names the bet, not a price. One direction needs an ask on each venue: Kalshi YES
-                # with Polymarket NO, or Kalshi NO with Polymarket YES. Fee terms do not decide it.
+                # An approval names the bet, not a price. One direction needs a usable ask on each venue: Kalshi
+                # YES with Polymarket NO, or Kalshi NO with Polymarket YES. An outcome refused as no_depth,
+                # invalid_depth, crossed or quantity_rule has no ask. Size and fee terms do not decide it.
                 opposing = current and any(
                     "ask" in k_quotes[k] and "ask" in p_quotes[p] for k, p in (("yes", "no"), ("no", "yes"))
                 )
