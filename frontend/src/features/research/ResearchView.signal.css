@@ -694,6 +694,11 @@
   stroke-width: 1;
 }
 
+.kbot-research__price-trades-marker[data-shared="true"] {
+  fill: none;
+  stroke-width: 2;
+}
+
 .kbot-research__price-trades-tick,
 .kbot-research__price-trades-axis {
   fill: var(--muted);
@@ -1191,4 +1196,16 @@
   .kbot-research__export {
     font-size: var(--font-size-xs);
   }
+}
+
+/* Keep the entire close and marker history in its own paint layer. Dense
+   triangles already overlap. Avoid tracing a second outline over every
+   filled symbol. Hollow shared symbols still need their stroke. */
+.kbot-research__price-trades-svg:has([data-dense="true"]) {
+  contain: paint;
+  transform: translateZ(0);
+}
+
+.kbot-research__price-trades-marker[data-dense="true"]:not([data-shared]) {
+  stroke: none;
 }

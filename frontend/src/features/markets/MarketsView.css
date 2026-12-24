@@ -15,6 +15,7 @@
   min-width: 0;
   gap: var(--space-4);
 }
+.market-result > a[download] { justify-self: start; }
 
 .market-view {
   width: 100%;
@@ -284,6 +285,7 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
   .market-panel .market-pagination { gap: var(--space-2); }
   .market-pagination span { order: -1; width: 100%; text-align: center; }
   .market-view .market-quotes :is(td, th) { padding-inline: var(--space-1); }
+  .market-result > a[download] { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -314,3 +316,24 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
 }
 .kbot-shell .market-arm .market-replay-variant input[type="checkbox"] { width: auto; }
 .market-result code { overflow-wrap: anywhere; }
+
+/* Why different? inside a replay result. Paper and replay sit side by side when they fit. */
+.market-compare { display: grid; gap: var(--space-3); min-width: 0; }
+.market-compare > button { justify-self: start; }
+.market-compare :is(h4, h5) { margin: 0; font-size: var(--font-size-md); font-weight: var(--font-weight-title); }
+.market-compare-sides {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: var(--space-4);
+}
+
+/* Why is the paper run waiting? Made-up examples replayed offline. */
+.market-wait-guide { max-width: 68ch; }
+.market-wait-guide .market-field { max-width: 24rem; }
+.market-wait-guide button[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
+/* It stays focusable while busy, so cancel the shell's hover and press effects. */
+.kbot-shell .market-wait-guide button[aria-disabled="true"]:is(:hover, :active) {
+  border-color: var(--line);
+  transform: none;
+  filter: none;
+}
