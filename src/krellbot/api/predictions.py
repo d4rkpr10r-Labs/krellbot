@@ -66,6 +66,8 @@ _PUBLIC_MESSAGES = (
     "The local forecast records could not be read.",
     "The local store is busy. Try again shortly.",
     "The saved event family limits could not be read. Restore them before freezing a split.",
+    "The local capture archive could not be read. Repair or move it before freezing a split.",
+    "The local capture archive is busy. Try again shortly.",
     "Review both legs and check the paired observations.",
     "Check both sets of contracts and exclusions.",
 )
@@ -493,6 +495,8 @@ def register(app: FastAPI) -> None:
         try:
             saved = await run_in_threadpool(ForecastRegistry(state.home).declare, body)
             return JSONResponse({"registered": saved}, headers=_NO_STORE)
+        except PredictionReadError as exc:
+            return _error(exc)
         except ValueError:
             return _error(PredictionReadError(400, "invalid_forecast", "Invalid forecast declaration."))
 
@@ -518,6 +522,7 @@ def register(app: FastAPI) -> None:
 
     @app.post("/api/v1/prediction-forecasts/split")
     async def forecast_split(request: Request):
+        from krellbot.application.forecast_scores import ObservationsBusy, ObservationsUnavailable
         from krellbot.application.forecast_split import FrozenSplit
         from krellbot.execution.family_risk import FamilyRefused
         from krellbot.storage.database import StoreBusy, StoreError
@@ -552,6 +557,22 @@ def register(app: FastAPI) -> None:
                     "The saved event family limits could not be read. Restore them before freezing a split.",
                 )
             )
+        except ObservationsBusy:
+            # Another connection holds the archive. Nothing was locked, so it can be retried.
+            return _error(
+                PredictionReadError(
+                    409, "capture_busy", "The local capture archive is busy. Try again shortly.", retry_after=1
+                )
+            )
+        except ObservationsUnavailable:
+            # Midpoints are saved only at the lock, so an unreadable archive locks nothing.
+            return _error(
+                PredictionReadError(
+                    503,
+                    "capture_unavailable",
+                    "The local capture archive could not be read. Repair or move it before freezing a split.",
+                )
+            )
         except (ValueError, StoreError):
             # One answer for every other refusal, a damaged store included.
             return JSONResponse(
@@ -563,4 +584,31 @@ def register(app: FastAPI) -> None:
                 },
                 status_code=409,
                 headers=_NO_STORE,
+            )
+
+    @app.get("/api/v1/prediction-forecasts/scores")
+    def forecast_scores(request: Request):
+        import sqlite3
+
+        from krellbot.application.forecast_scores import frozen_scores
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        try:
+            return JSONResponse(frozen_scores(state.home), headers=_NO_STORE)
+        except (
+            ValueError,
+            TypeError,
+            KeyError,
+            AttributeError,
+            ArithmeticError,
+            RecursionError,
+            sqlite3.Error,
+            OSError,
+        ):
+            # A damaged holdout or sealed record gives no scores at all, never a partial or zero score.
+            return _error(
+                PredictionReadError(503, "forecasts_unavailable", "The local forecast records could not be read.")
             )

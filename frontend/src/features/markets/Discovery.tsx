@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type Ref } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
 import { PROVIDERS, type Provider } from "./client";
@@ -280,8 +280,9 @@ function Row({ row, asOf, url, discovery }: { row: Item; asOf: number; url: (ite
   const windowed = row.trial ? row as Windowed : null;
   const state = windowed ? discovery.trials[pinKey(windowed.trial)] : undefined;
   // Move focus to what a trial produced, only when it finished while this row was shown.
+  // A layout effect, so focus is in place before the browser can paint the outcome.
   const last = useRef(state?.status);
-  useEffect(() => {
+  useLayoutEffect(() => {
     const was = last.current;
     last.current = state?.status;
     const active = document.activeElement;
