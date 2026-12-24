@@ -4851,10 +4851,11 @@ def create_app(
             )
         except (OSError, RuntimeError, ValueError):  # Unknown schedule.
             scheduler = None
-        selected = request.query_params.multi_items()
-        if selected not in ([], [("registry", "1")], [("registry", "2")]):
+        # Only ``registry`` selects anything: one "1" or "2", else refused. Other names are ignored, as before it.
+        selected = request.query_params.getlist("registry")
+        if selected not in ([], ["1"], ["2"]):
             return JSONResponse({"code": "unknown_registry"}, status_code=400, headers={"Cache-Control": "no-store"})
-        version = int(selected[0][1]) if selected else 1
+        version = int(selected[0]) if selected else 1
         return JSONResponse(
             capabilities(s.home, now=now, scheduler=scheduler, version=version), headers={"Cache-Control": "no-store"}
         )

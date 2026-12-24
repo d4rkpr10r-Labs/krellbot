@@ -116,7 +116,7 @@ from krellbot.storage.outbox import (
     dispatched_coids,
 )
 from krellbot.venues.base import OrderOutcome, OrderRef, PairRules, ProtectiveStopRejectedError, VenueRejectedError
-from krellbot.venues.paper import SLIPPAGE_BPS, PaperVenue
+from krellbot.venues.paper import SLIPPAGE_BPS, InsufficientQuoteCash, PaperVenue
 
 from . import daily_loss as kb_daily_loss
 from .lock import TickLock
@@ -193,8 +193,12 @@ _QTY_FIELD_FOR_INTENT = {
 # gates refused, so nothing was sent. ``insufficient_cash``: ``cash_for_cap`` is
 # below the pair's ``costmin``, so nothing is sized. ``minimum_not_met``: the
 # sized quantity is below ``ordermin``, or quantity x close is below
-# ``costmin``. The size preview (``application.paper``, M30.5) answers
-# ``would_skip`` with the same codes from the same gates.
+# ``costmin``, or a registry v2 wallet's own rule (``Rules.entry``) refuses the
+# buy: the order, its protective stop at the stop price, or the lot it protects
+# misses the market's limits (in practice its minimum notional or size). That is
+# asked before any intent is committed. The size preview
+# (``application.paper``, M30.5) answers ``would_skip`` with the same codes from
+# the same gates.
 ENTRY_SKIPPED_KEY = "entry_skipped"
 ENTRY_SKIPPED_INSUFFICIENT_CASH = "insufficient_cash"
 ENTRY_SKIPPED_MINIMUM_NOT_MET = "minimum_not_met"
@@ -664,6 +668,10 @@ class _EntryBusy(Exception):
     """The entry lock stayed busy, so nothing was committed: neither a hold nor a freeze refused this buy."""
 
 
+class _EntryUnderWalletRule(Exception):
+    """A registry v2 wallet's own rule refuses this buy (``PaperVenue.entry_rule_refused``): nothing was committed."""
+
+
 @contextmanager
 def _paper_entry_gate(home: Path, generation: int | None) -> Iterator[None]:
     """The entry lock, then the freeze check under it. A lock that stays busy is not a freeze."""
@@ -757,6 +765,7 @@ def _dispatch_place(
     # still run under a freeze, including after an interrupted entry.
     guard = nullcontext()
     prices = nullcontext()
+    priced: dict | None = None
     if mode == "paper" and json.loads(body).get("kind") == "entry":
         if entry_generation is None:
             entry_generation = live_gate.freeze_state(home).generation
@@ -764,6 +773,8 @@ def _dispatch_place(
         if isinstance(venue_obj, PaperVenue) and coid not in dispatched_coids(store):
             # Every price is read first, so a pause, stop or freeze never waits on a provider.
             prices = venue_obj.entry_prices(coid, str(json.loads(body)["pair"]))
+            if venue in PUBLIC_MARKETS:
+                priced = json.loads(body)
     try:
         with prices, guard:
             if mode == "paper" and entry_arm is not None:
@@ -775,6 +786,13 @@ def _dispatch_place(
                     paper_actions.spot_state(current), "buy"
                 ):
                     raise _RunHeld("paused")
+            if priced is not None and venue_obj.entry_rule_refused(
+                coid, Decimal(str(priced["qty"])), Decimal(str(priced["stop"])), pair=str(priced["pair"])
+            ):
+                # A registry v2 wallet would refuse it after the commit: the order, its
+                # protective stop or the lot it protects misses the market's limits. Asked on
+                # the same reads, before anything is committed, so no intent is left behind.
+                raise _EntryUnderWalletRule
             state = Outbox(store).dispatch(coid, body, _send, mode=mode, venue=venue)
     except ProtectiveStopRejectedError:
         audit_needs_reconcile(store, coid=coid)
@@ -1841,6 +1859,31 @@ def tick(
                                 pack_intent_refused[armed.pack_id] = _venue_refused(
                                     exc, entry_coid_for_signal, venue_refusals
                                 )
+                            except _EntryUnderWalletRule:
+                                # The registry v2 wallet's own limits, with its protective stop: nothing was sent.
+                                entry_skipped = _entry_skipped(
+                                    ENTRY_SKIPPED_MINIMUM_NOT_MET,
+                                    cash_for_cap=cash_for_cap,
+                                    rules=rules,
+                                    arm_order_index=arm_order_index,
+                                    sized_qty=qty,
+                                    sized_notional=qty * close_price,
+                                )
+                            except InsufficientQuoteCash:
+                                entry_qty = Decimal(0)
+                                if venue in PUBLIC_MARKETS and armed.mode == "paper":
+                                    # The registry v2 wallet refused it before buying anything. It is
+                                    # journaled as refused and then retired, so it holds no later entry.
+                                    pack_intent_refused[armed.pack_id] = _venue_refused(
+                                        VenueRejectedError(venue, "insufficient_funds"),
+                                        entry_coid_for_signal,
+                                        venue_refusals,
+                                    )
+                            except InstrumentMetadataError as exc:
+                                entry_qty = Decimal(0)
+                                if venue in PUBLIC_MARKETS and armed.mode == "paper":
+                                    # Its terms went out of use between sizing and the buy: refused as at sizing.
+                                    metadata_refusal = exc.code
                             except (RuntimeError, ValueError):
                                 entry_qty = Decimal(0)
                         elif armed.mode == "paper":

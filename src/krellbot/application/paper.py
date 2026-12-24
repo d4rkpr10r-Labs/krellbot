@@ -2495,10 +2495,17 @@ def project_paper_run_fills(home: Path, *, venue: str, pair: str, limit: int) ->
     oldest first. Each row carries:
 
     * ``qty`` and ``price`` — the wallet's exact Decimal strings.
-    * ``fee`` — what the wallet charged, in the quote asset: the fee the
-      venue recorded with the fill, or for a fill written before it did, the
-      fee priced as the venue charges it (``_paper_fee``). ``None`` when the
-      fill has none and the pair's instrument rules are unknown.
+    * ``fee`` — what the wallet charged: the fee the venue recorded with the
+      fill, or for a fill written before it did, the fee priced as the venue
+      charges it (``_paper_fee``). ``None`` when the fill has none and the
+      pair's instrument rules are unknown. In the quote asset, except as
+      ``fee_asset`` names.
+    * ``fee_asset`` — registry v2 markets only: the asset the fee was taken
+      in, by the ledger's rule (``pnl_fill_fee_asset``), and only when it is
+      the pair's base or quote (a HollaEx buy pays in the base). A fee the
+      wallet recorded in any other asset has no unit here, so ``fee`` and
+      ``fee_asset`` are both ``None``. Other venues' rows carry no
+      ``fee_asset``: their fees are in the quote.
     * ``kind`` — ``"stop"`` for a resting stop that fired, else ``"market"``.
     * ``trigger`` — a stop fill's trigger, the ``stop_price`` the venue
       records with it, else (an older stop fill) ``None``. Never guessed
@@ -2551,6 +2558,13 @@ def project_paper_run_fills(home: Path, *, venue: str, pair: str, limit: int) ->
         fee = _fill_decimal(item.get("fee"))
         if fee is None and qty is not None and price is not None and price_decimals is not None and fee_bps is not None:
             fee = _paper_fee(qty * price, Decimal(fee_bps), price_decimals)
+        named: dict = {}
+        if venue in PUBLIC_MARKETS:
+            # The ledger's rule (recorded, else the quote), and only this pair's own assets.
+            fee_asset: str | None = pnl_fill_fee_asset(item, quote=quote)
+            if fee_asset not in (base, quote):
+                fee, fee_asset = None, None
+            named = {"fee_asset": fee_asset}
         rows.append(
             {
                 "coid": str(item.get("coid", "")),
@@ -2559,7 +2573,7 @@ def project_paper_run_fills(home: Path, *, venue: str, pair: str, limit: int) ->
                 "qty": _exact(qty),
                 "price": _exact(price),
                 "fee": _exact(fee),
-                **({"fee_asset": item.get("fee_asset")} if venue in PUBLIC_MARKETS else {}),
+                **named,
                 "trigger": _exact(_fill_decimal(item.get("stop_price"))) if stop else None,
                 "ts_ms": ts_ms,
             }
@@ -2630,6 +2644,8 @@ class _PnlFill:
     fee_asset: str
     dust: Decimal = Decimal(0)
     base_fee: Decimal | None = None
+    # A fill whose fee came out of the base: the quantity it bought, as stored, before the fee.
+    gross_qty: Decimal | None = None
 
 
 def pnl_fill_fee(
@@ -2718,13 +2734,14 @@ def _pnl_fills(home: Path, venue: str, state: dict) -> tuple[list[_PnlFill], int
             source = "derived_unrounded"
         base, quote = base_quote(pair)
         fee_asset = pnl_fill_fee_asset(item, quote=quote)
-        dust, base_fee = Decimal(0), None
+        dust, base_fee, gross_qty = Decimal(0), None, None
         if venue == "hollaex" and side == "buy" and fee_asset == base and fee is not None:
             # Chart and ledger report quote value. Keep native units for exports.
             managed = _fill_decimal(item.get("managed_qty"))
             if fee < 0 or managed is None or not 0 < managed <= qty - fee:
                 skipped += 1
                 continue
+            gross_qty = qty
             qty -= fee
             base_fee = fee
             fee *= price
@@ -2752,6 +2769,7 @@ def _pnl_fills(home: Path, venue: str, state: dict) -> tuple[list[_PnlFill], int
                 fee_asset=fee_asset,
                 dust=dust,
                 base_fee=base_fee,
+                gross_qty=gross_qty,
             )
         )
     return fills, skipped
@@ -3663,7 +3681,7 @@ def _export_venue_rows(
                 quote_asset=fill.quote,
                 side=fill.side,
                 kind="stop" if fill.stop else "market",
-                qty=_export_number(fill.qty + (fill.base_fee or Decimal(0))),
+                qty=_export_number(fill.qty if fill.gross_qty is None else fill.gross_qty),
                 price=_export_number(fill.price),
                 fee=_export_number(fee),
                 fee_source=source,
@@ -5702,7 +5720,8 @@ class _PreviewRun:
     ``entries_held``: the arm's ``entries_paused`` or ``closed_by_operator_at``,
     which the tick reads to suppress the run's new entries. ``arm_id``: the
     arm's number, which names its installment budget; ``None`` for a pack
-    not armed yet.
+    not armed yet. ``pack``: the pack as read, for its stop rule; empty when
+    unreadable.
     """
 
     pack_id: str
@@ -5713,6 +5732,7 @@ class _PreviewRun:
     scheduled: bool = False
     scheduled_budget: Decimal | None = None
     arm_id: str | None = None
+    pack: dict = dataclasses.field(default_factory=dict, compare=False, hash=False, repr=False)
 
 
 def _plain(value: Decimal | None) -> str | None:
@@ -5741,6 +5761,7 @@ def _preview_run(armed: kb_config.ArmedPack) -> _PreviewRun:
         scheduled=schedule,
         scheduled_budget=_finite_positive(amount),
         arm_id=armed.arm_id,
+        pack=pack if isinstance(pack, dict) else {},
     )
 
 
@@ -5863,8 +5884,52 @@ def _pair_rules(home: Path, venue: str, pair: str):
         return None, METADATA_UNAVAILABLE
 
 
-def _tick_entry(budget: Decimal, close: Decimal, rules, venue: str):
-    """``(qty, notional, would_skip)`` exactly as ``run.tick``'s entry block sizes and gates it."""
+def _entry_stop(run: _PreviewRun, bars: list | None, now_ms: int) -> Decimal | None:
+    """The stop the tick gives an entry on the newest closed bar: the pack's rule (``evaluate.stop_price``), or None."""
+    from krellbot.data.candles import drop_forming
+    from krellbot.pack.evaluate import stop_price
+
+    if not bars or not isinstance(run.timeframe, str) or run.timeframe not in TF_MS:
+        return None
+    return stop_price(run.pack, drop_forming(bars, run.timeframe, now_ms))
+
+
+def _registry_v2_entry(rules, qty: Decimal, fill_close: Decimal, stop: Decimal | None):
+    """``(buy price, quote fee)`` a registry v2 wallet takes this entry at, or None when its own rule refuses it.
+
+    The wallet's rule (``Rules.entry``) also checks the protective stop at
+    ``stop`` and the lot it protects; with no stop, only the order's own
+    limits are known.
+    """
+    from krellbot.venues.paper import SLIPPAGE_BPS
+
+    slip = Decimal(SLIPPAGE_BPS) / Decimal(10_000)
+    try:
+        if stop is None:
+            price = rules.price(fill_close * (1 + slip))
+            rules.check(qty, price)
+            return price, (price * qty * rules.fee_rate if rules.venue == "hyperliquid" else Decimal(0))
+        price, _lot, _trigger, _base_fee, quote_fee = rules.entry(qty, fill_close, slip, stop)
+    except (ValueError, ArithmeticError):
+        return None
+    return price, quote_fee
+
+
+def _tick_entry(
+    budget: Decimal,
+    close: Decimal,
+    rules,
+    venue: str,
+    *,
+    fill_close: Decimal | None = None,
+    stop: Decimal | None = None,
+):
+    """``(qty, notional, would_skip)`` exactly as ``run.tick``'s entry block sizes and gates it.
+
+    For a registry v2 market with a known fill close and stop, the wallet's
+    own rule is asked as the tick asks it before any commit: a buy it refuses
+    is ``minimum_not_met``.
+    """
     from krellbot import run as kb_run
 
     if not budget >= rules.costmin:
@@ -5878,24 +5943,33 @@ def _tick_entry(budget: Decimal, close: Decimal, rules, venue: str):
     notional = qty * close
     if not (qty >= rules.ordermin and notional >= rules.costmin):
         return qty, notional, SIZE_SKIP_MINIMUM_NOT_MET
+    if (
+        isinstance(rules, PublicRules)
+        and fill_close is not None
+        and stop is not None
+        and _registry_v2_entry(rules, qty, fill_close, stop) is None
+    ):
+        return qty, notional, SIZE_SKIP_MINIMUM_NOT_MET
     return qty, notional, None
 
 
-def _wallet_entry_debit(venue: str, qty: Decimal, fill_close: Decimal, rules, cash: Decimal) -> Decimal:
+def _wallet_entry_debit(
+    venue: str, qty: Decimal, fill_close: Decimal, rules, cash: Decimal, *, stop: Decimal | None = None
+) -> Decimal:
     """What ``PaperVenue.place_entry_with_stop`` takes from quote cash for this entry; 0 when it refuses it.
 
     The same buy price (close plus slippage, rounded down to the price step),
-    fee (rounded down to the price step) and refusals as the paper wallet.
+    fee (rounded down to the price step) and refusals as the paper wallet. A
+    registry v2 market's own rule also checks the protective stop at ``stop``.
     """
     from krellbot.venues.paper import SLIPPAGE_BPS, _fee_bps_for
 
     if venue in PUBLIC_MARKETS:
-        price = rules.price(fill_close * (1 + Decimal(SLIPPAGE_BPS) / 10000))
-        try:
-            rules.check(qty, price)
-        except ValueError:
+        terms = _registry_v2_entry(rules, qty, fill_close, stop)
+        if terms is None:
             return Decimal(0)
-        cost = price * qty * (1 if venue == "hollaex" else 1 + rules.fee_rate)
+        price, quote_fee = terms
+        cost = price * qty + quote_fee
         return cost if 0 < cost <= cash else Decimal(0)
     step = Decimal(1).scaleb(-rules.price_decimals)
     buy_price = (fill_close * (Decimal(1) + Decimal(SLIPPAGE_BPS) / Decimal(10_000))).quantize(
@@ -5983,9 +6057,10 @@ def _earlier_runs_buy_first(
                 sizing = EARLIER_RUN_UNPRICED
                 spend = max(budget, Decimal(0))
             else:
-                qty, _notional, skip = _tick_entry(budget, latest[1], rules, venue)
+                stop = _entry_stop(run, bars, now_ms) if isinstance(rules, PublicRules) else None
+                qty, _notional, skip = _tick_entry(budget, latest[1], rules, venue, fill_close=fill_close, stop=stop)
                 if skip is None and qty is not None:
-                    spend = _wallet_entry_debit(venue, qty, fill_close, rules, cash)
+                    spend = _wallet_entry_debit(venue, qty, fill_close, rules, cash, stop=stop)
                 sizing = EARLIER_RUN_BUYS if spend > 0 else EARLIER_RUN_SKIPS
         after[quote] = after.get(quote, Decimal(0)) - spend
         rows.append({"pack_id": run.pack_id, "pair": run.pair, "quote": quote, "sizing": sizing, "spend": spend})
@@ -6038,7 +6113,8 @@ def _size_preview(
         body["min_notional"] = _plain(rules.costmin)
         body["quantity_increment"] = _plain(Decimal(1).scaleb(-rules.lot_decimals))
         body["price_increment"] = _plain(Decimal(1).scaleb(-rules.price_decimals))
-    latest = _closed_close(_cached_bars(home, venue, run.pair, run.timeframe), run.timeframe, now_ms)
+    bars = _cached_bars(home, venue, run.pair, run.timeframe)
+    latest = _closed_close(bars, run.timeframe, now_ms)
     if latest is not None:
         body["close"] = _plain(latest[1])
         body["close_ts_ms"] = int(latest[0].ts_ms)
@@ -6071,14 +6147,23 @@ def _size_preview(
         body["state"] = SIZE_PREVIEW_RULES_STALE if rules_code == METADATA_STALE else SIZE_PREVIEW_NO_RULES
         return body
 
-    qty, notional, skip = _tick_entry(budget, latest[1], rules, venue)
+    # A registry v2 wallet's own rule also checks the protective stop, priced as the wallet prices the buy.
+    wallet_rule: dict = {}
+    if isinstance(rules, PublicRules):
+        from krellbot.data.candles import pricing_close
+
+        wallet_rule = {
+            "fill_close": _finite_positive(pricing_close(bars, str(run.timeframe), now_ms)),
+            "stop": _entry_stop(run, bars, now_ms),
+        }
+    qty, notional, skip = _tick_entry(budget, latest[1], rules, venue, **wallet_rule)
     body["qty"] = _plain(qty)
     body["notional"] = _plain(notional)
     body["would_skip"] = skip
     if takers:
         cash_after = _positive(after.get(quote))
         budget_after = cash_after * run.cap / Decimal(100)
-        qty_after, notional_after, skip_after = _tick_entry(budget_after, latest[1], rules, venue)
+        qty_after, notional_after, skip_after = _tick_entry(budget_after, latest[1], rules, venue, **wallet_rule)
         body["if_earlier_runs_buy"] = {
             "free_cash": _plain(cash_after),
             "budget": _plain(budget_after),
@@ -6174,6 +6259,7 @@ def project_pack_size_preview(
             timeframe=pack.get("timeframe"),
             cap=cap,
             scheduled=pack.get("schema_version") == 1.1,
+            pack=pack,
         ),
         earlier=[_preview_run(a) for a in _paper_arms_on(config, venue)],
         seed=paper_balance if seed is None else seed,

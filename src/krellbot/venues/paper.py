@@ -326,6 +326,34 @@ class PaperVenue:
         finally:
             self._entry_reads = None
 
+    def entry_rule_refused(self, coid: str, qty: Decimal, stop: Decimal, *, pair: str) -> bool:
+        """True when ``place_entry_with_stop`` would refuse this entry under a registry v2 market's own rule.
+
+        ``Rules.entry`` checks the order and also its protective stop: the lot
+        the wallet would protect (on HollaEx, net of the base fee) at the
+        stop's price must meet the market's size, price and notional limits.
+        Asked inside ``entry_prices``, before any intent is committed, it
+        prices from the same reads, clock and rules as the placement, and
+        writes nothing. False for an entry this wallet already holds, which
+        the placement returns unpriced, and for every v1 market, whose checks
+        stay in the placement as they were. Rules that cannot be read raise
+        as they do for the placement.
+        """
+        held = [*self._state.get("open_orders", []), *self._state.get("recent_fills", [])]
+        if any(row.get("coid") == coid for row in held):
+            return False
+        rules = self.rules(pair)
+        if not isinstance(rules, PublicRules):
+            return False
+        last_close = self._last_close_for(pair)
+        if last_close is None:
+            return False  # the placement refuses it with its own error
+        try:
+            rules.entry(qty, last_close, self._slip, stop)
+        except ValueError:
+            return True
+        return False
+
     def place_entry_with_stop(
         self,
         coid: str,

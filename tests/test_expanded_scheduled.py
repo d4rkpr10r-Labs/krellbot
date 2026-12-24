@@ -35,6 +35,19 @@ def test_v2_is_opt_in_and_observed_fee_is_unknown_until_refreshed(workstation): 
         assert not rows[venue]["history_fetch"]
 
 
+def test_only_a_bad_registry_is_refused_and_other_query_names_are_ignored(workstation):  # noqa: F811
+    v1, v2 = (workstation(PATH + query)[1] for query in ("", "?registry=2"))
+    for query in ("?x=1", "?registry=1&x=1", "?x=2&registry=1"):
+        status, result = workstation(PATH + query)
+        assert (status, result["coverage"]) == (200, v1["coverage"]), query
+    for query in ("?registry=2&x=1", "?x=1&registry=2"):
+        status, result = workstation(PATH + query)
+        assert (status, result["coverage"]) == (200, v2["coverage"]), query
+    for query in ("?registry=", "?registry=02", "?registry=3", "?registry=1&registry=1", "?registry=2&x=1&registry=1"):
+        status, result = workstation(PATH + query)
+        assert (status, result) == (400, {"code": "unknown_registry"}), query
+
+
 def wire(monkeypatch, tf, *, broken=False, stale=False, stop=False):
     now = NOW + TF_MS[tf] if stop else NOW
     monkeypatch.setattr(time, "time_ns", lambda: (now + 5) * 1000000)
