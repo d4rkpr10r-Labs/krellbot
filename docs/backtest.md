@@ -243,7 +243,9 @@ For an authenticated read, send `X-Krellbot-Fill-Models: 1` to
 `GET /api/v1/jobs/{job_id}/` followed by `result`, `batch`, `sweep`,
 `walk-forward` or `portfolio`. The response adds `fill_models` in scoring
 order, each with `run_id`, `receipt_canonical_sha256` and `model`.
-The shared portfolio uses its run ID alone and a null receipt digest.
+The shared portfolio uses its run ID alone and a null receipt digest. A
+study of separately funded pools lists one such row per pool, in order, at
+that pool's run ID and interval; the screen shows each with its pool.
 Missing or inconsistent local model evidence returns `fill_models: null`.
 Legacy receipt downloads retain their exact contents.
 

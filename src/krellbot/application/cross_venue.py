@@ -8,7 +8,15 @@ from decimal import Context, Decimal, localcontext
 
 from krellbot.application.markets import _MARKET_IDS
 from krellbot.application.paired_simulation import _fee_terms, _text, depth_status, fee_status, recorded_leg
-from krellbot.application.rule_mapping import FIELDS, VENUES, RuleReview, _canonical, _known
+from krellbot.application.rule_mapping import (
+    FIELDS,
+    VENUES,
+    RuleReview,
+    _canonical,
+    _known,
+    comparison,
+    native_identity,
+)
 from krellbot.execution.event_contracts import estimate_buy_cost
 
 # Filler, comparison and negation words do not count, so a question and its opposite still pair up for review.
@@ -66,13 +74,19 @@ def _tokens(title):
 
 
 def _quotes(provider, terms, raw, at):
-    """The checks of a two-leg study, then each outcome's best ask and one minimum order's cost."""
+    """The checks of a two-leg study, then each outcome's best ask and one minimum order's cost.
+
+    Also what the capture is (`native_identity`), or None when it cannot be read. A capture that fails a check, such
+    as a stale one, still says what it is.
+    """
+    identity = None
     if raw is None:
-        return {"status": "missing"}
+        return {"status": "missing"}, identity
     try:
         status, frame = recorded_leg(provider, terms, raw, at)
+        identity = native_identity(frame)
         if status:
-            return {"status": status}
+            return {"status": status}, identity
         market = frame.market
         minimum = market.quantity_rule.minimum
         unpriced = fee_status(frame.fees, at)
@@ -102,9 +116,9 @@ def _quotes(provider, terms, raw, at):
                 # The terms behind the fee, as in the two-leg study, so a waived fee shows when it ends.
                 quote.update(fee=_text(cost - minimum * ask), cost=_text(cost), fee_schedule=_fee_terms(frame.fees))
             result[side] = quote
-        return result
+        return result, identity
     except (TypeError, ValueError, KeyError, ArithmeticError, AttributeError, RecursionError):
-        return {"status": "invalid"}
+        return {"status": "invalid"}, identity
 
 
 def _index(provider, rows, at):
@@ -135,11 +149,30 @@ def _index(provider, rows, at):
             _canonical(terms)
         except (TypeError, ValueError, RecursionError):
             raise ValueError("Incomplete candidate.") from None
-        entries[key] = (terms, *_tokens(title), _quotes(provider, terms, row["frame"], at))
+        entries[key] = (terms, *_tokens(title), *_quotes(provider, terms, row["frame"], at))
     return entries
 
 
-def scan(home, *, kalshi, polymarket, at_ms, exclude):
+def native_review(home, contracts, observations, at_ms):
+    """The version 2 review of one pair, from both captures at the reference time, as the shortlist reviews it.
+
+    A capture that cannot be read leaves its venue without an identity. One that fails a check at the reference time
+    blocks approval as unverified_frame, so the review gives the same digest and blocked fields as a shortlist row.
+    """
+    if type(at_ms) is not int or not 0 <= at_ms <= 253402300799999:
+        raise ValueError("Invalid comparison time.")
+    if not isinstance(observations, dict) or set(observations) != set(VENUES):
+        raise ValueError("Supply both observed contracts.")
+    # The contracts first, so each capture is read against valid terms.
+    comparison(contracts)
+    with localcontext(Context(prec=48)):
+        seen = {p: _quotes(p, contracts[p], observations[p], at_ms) for p in VENUES}
+    current = all(quotes["status"] == "current" for quotes, _ in seen.values())
+    return RuleReview(home, native={p: identity for p, (_, identity) in seen.items()}, current=current)
+
+
+def scan(home, *, kalshi, polymarket, at_ms, exclude, native=False):
+    """Candidate pairs. With `native`, each pair is reviewed with both captures' identities (version 2)."""
     if (
         type(at_ms) is not int
         or not 0 <= at_ms <= 253402300799999
@@ -159,16 +192,30 @@ def scan(home, *, kalshi, polymarket, at_ms, exclude):
     with localcontext(Context(prec=48)):
         left = _index("kalshi", kalshi, at_ms)
         right = _index("polymarket", polymarket, at_ms)
-        for a, (x, words, nums, k_quotes) in left.items():
-            for b, (y, other, values, p_quotes) in right.items():
+        for a, (x, words, nums, k_quotes, k_identity) in left.items():
+            for b, (y, other, values, p_quotes, p_identity) in right.items():
                 common = words & other
                 if (a, b) in excluded or nums != values or not common or len(common) * 2 < len(words | other):
                     continue
-                item = review.inspect({"kalshi": x, "polymarket": y})
+                current = k_quotes["status"] == p_quotes["status"] == "current"
+                identities = {"kalshi": k_identity, "polymarket": p_identity}
+                contracts = {"kalshi": x, "polymarket": y}
+                if native:
+                    # The review itself blocks a capture that fails a check, so the row reads as the review does.
+                    item = RuleReview(home, native=identities, current=current).inspect(contracts)
+                    blocked = item["blocked"]
+                else:
+                    item = review.inspect(contracts)
+                    blocked = item["blocked"] + ([] if current else ["unverified_frame"])
                 if item["decision"] == "reject":
                     continue
-                current = k_quotes["status"] == p_quotes["status"] == "current"
-                equivalent = item["equivalent"] and current
+                # An approval names the bet, not a price. One direction needs a quoted ask on each venue: Kalshi
+                # YES with Polymarket NO, or Kalshi NO with Polymarket YES. An outcome refused as no_depth,
+                # invalid_depth, crossed or quantity_rule has no ask. Size and fee terms do not decide it.
+                opposing = current and any(
+                    "ask" in k_quotes[k] and "ask" in p_quotes[p] for k, p in (("yes", "no"), ("no", "yes"))
+                )
+                equivalent = item["equivalent"] and opposing
                 output.append(
                     {
                         "kalshi": a,
@@ -184,10 +231,12 @@ def scan(home, *, kalshi, polymarket, at_ms, exclude):
                         },
                         "review": item["decision"],
                         "review_sha256": item["sha256"],
-                        "blocked": item["blocked"] + ([] if current else ["unverified_frame"]),
+                        "blocked": blocked,
                         "equivalent": equivalent,
                         "quotes": {"kalshi": k_quotes, "polymarket": p_quotes},
                         "basis": "quote_only",
+                        # What each capture is, as the version 2 digest binds it.
+                        **({"native": identities} if native else {}),
                     }
                 )
     output.sort(key=lambda r: (-len(r["shared_words"]), r["kalshi"], r["polymarket"]))
