@@ -586,6 +586,8 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - Text matching a private key or `kb_live_` pattern in a forecast or prediction run `source` blocks home backup with no way to delete it.
 - `e2e/shell-header-fit.spec.ts:303` failed once in CI on #956, which changes no frontend file: after scrolling to the end the strip still read `data-fade="both"`; it sets `scrollLeft` once, so a strip that widens afterwards never reaches the end.
 - capture.py:94 records `read_failed` without logging or storing the cause, so a local bug looks like a provider outage.
+- The public prediction transport (`predictions/public_http.py`) bounds each socket wait at 5 s but not the whole read, so a reply that drips slowly can hold the capture lock or the wallet history lock for longer.
+- Retrying a wallet remove after a lost reply answers 409 `wallet_not_tracked`, although the first request removed the address.
 - A `file:` URI for a Krellbot home on a Windows UNC path fails with "invalid uri authority" (observation_store.py and storage/database.py).
 - `CaptureService.recording()` has no caller outside tests.
 - application/global_loss.py traps `Inexact` while it totals loss, so an amount past 128 digits reads as unknown and stops buys.
