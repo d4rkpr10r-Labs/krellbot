@@ -27,6 +27,7 @@ _PUBLIC_MESSAGES = (
     "Choose a valid prediction market.",
     "Supply a recording and strategy.",
     "Compare a saved strategy with its recording and scenario hashes.",
+    "Check the forecast history: every field, time, outcome and reading.",
     "Scenario changed. Replay the recording again.",
     "Choose a decision in the recording.",
     "Paper history unavailable.",
@@ -600,6 +601,27 @@ def register(app: FastAPI) -> None:
                 status_code=409,
                 headers=_NO_STORE,
             )
+
+    @app.post("/api/v1/prediction-forecasts/history")
+    async def historical_forecasts(request: Request):
+        from krellbot.application.historical_forecasts import MAX_BYTES, historical_scores
+
+        denied = _gate_state_change(request, request.app.state.krellbot)
+        if denied is not None:
+            return denied
+        body = await _payload(request, MAX_BYTES)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            # Computed from the document alone: no record in the home is read or written, and no lock is held.
+            result = await run_in_threadpool(historical_scores, body)
+        except (ValueError, TypeError, LookupError, AttributeError, ArithmeticError, RecursionError):
+            return _error(
+                PredictionReadError(
+                    400, "invalid_history", "Check the forecast history: every field, time, outcome and reading."
+                )
+            )
+        return JSONResponse(result, headers=_NO_STORE)
 
     @app.get("/api/v1/prediction-forecasts/scores")
     def forecast_scores(request: Request):

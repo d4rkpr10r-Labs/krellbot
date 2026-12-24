@@ -116,33 +116,51 @@ def _baseline(db, row):
         if found is None or found["sample"] is None or found["gap"] not in _USABLE_GAPS:
             return None
         data = json.loads(found["sample"])
-        # Only public provider data can stand for the market. Fixture data never can.
-        expected = (FORMAT, PROVIDERS[provider] + " public data", provider, market)
-        if (data["format"], data["source"], data["provider"], data["market_id"]) != expected:
-            return None
         (raw,) = data["observations"]
-        if found["observed_ms"] != raw["captured_at_ms"] or not list(past_inputs(row, [raw])):
+        if found["observed_ms"] != raw["captured_at_ms"]:
             return None
-        if provider == "polymarket":
-            _check_tokens([raw], market)
-        frame = _frame(raw, EventContractId(provider, PRODUCTION, market))
-        if frame.market.event_ticker != row["event_ticker"]:
-            return None
-        if not trading_eligibility(frame.market, now_ms=frame.at_ms).eligible:
-            return None
-        if row["declared_ms"] - min(frame.market.observed_at_ms, frame.book["observed_at_ms"]) > MAX_AGE_MS:
-            return None
-        bid = max(Decimal(level["price"]) for level in frame.book["yes_bids"])
-        ask = min(Decimal(level["price"]) for level in frame.book["yes_asks"])
-        grid = frame.market.price_grid
-        if bid >= ask or not (grid.check(bid).ok and grid.check(ask).ok):
-            return None
-        return {
-            "spread": _text(ask - bid),
-            "midpoint": _text((ask + bid) / 2),
-            "captured_at_ms": frame.at_ms,
-            "frame_sha256": _digest(raw),
-        }
+    except (ValueError, KeyError, ArithmeticError, TypeError, RecursionError, AttributeError):
+        return None
+    return sample_baseline(row, data)
+
+
+def sample_baseline(row, data):
+    """The midpoint one reading gives ``row``, or None when it does not qualify or cannot be read.
+
+    ``data`` holds one observation in the recording format, as the capture
+    archive stores it. The archive and a historical document (ADR 1205) both
+    apply this rule, so a midpoint is computed in one place only.
+    """
+    provider, market, _ = _identity(row)
+    try:
+        with localcontext(_CONTEXT):
+            # Only public provider data can stand for the market. Fixture data never can.
+            expected = (FORMAT, PROVIDERS[provider] + " public data", provider, market)
+            if (data["format"], data["source"], data["provider"], data["market_id"]) != expected:
+                return None
+            (raw,) = data["observations"]
+            if not list(past_inputs(row, [raw])):
+                return None
+            if provider == "polymarket":
+                _check_tokens([raw], market)
+            frame = _frame(raw, EventContractId(provider, PRODUCTION, market))
+            if frame.market.event_ticker != row["event_ticker"]:
+                return None
+            if not trading_eligibility(frame.market, now_ms=frame.at_ms).eligible:
+                return None
+            if row["declared_ms"] - min(frame.market.observed_at_ms, frame.book["observed_at_ms"]) > MAX_AGE_MS:
+                return None
+            bid = max(Decimal(level["price"]) for level in frame.book["yes_bids"])
+            ask = min(Decimal(level["price"]) for level in frame.book["yes_asks"])
+            grid = frame.market.price_grid
+            if bid >= ask or not (grid.check(bid).ok and grid.check(ask).ok):
+                return None
+            return {
+                "spread": _text(ask - bid),
+                "midpoint": _text((ask + bid) / 2),
+                "captured_at_ms": frame.at_ms,
+                "frame_sha256": _digest(raw),
+            }
     except (ValueError, KeyError, ArithmeticError, TypeError, RecursionError, AttributeError):
         return None
 
