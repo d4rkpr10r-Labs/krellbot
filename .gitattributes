@@ -1,4 +1,5 @@
 docs/n1/PLAN.md -text
+uv.lock text eol=lf
 
 # This byte-for-byte reference is a hash input, even on CRLF workstations.
 /bench/baseline.json -text
