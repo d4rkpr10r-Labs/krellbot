@@ -194,12 +194,15 @@ def test_every_refusal_has_a_fixed_code_and_message_and_echoes_nothing(home, mon
         monkeypatch.setattr(grid, "check_document", newer_rule)
         monkeypatch.setattr(grid_api, "check_document", newer_rule, raising=False)
     elif case == "saved plan nested too deeply to check":
-        # Deep enough that the check raises RecursionError, shallow enough that the file still reads.
+        # How a deep plan breaks the check depends on the Python version, so the check must never see one.
+        from krellbot.api import grid as grid_api
+
         nested = pack()
-        for _ in range(300):
+        for _ in range(97):
             nested["entry"] = {"all": [nested["entry"]]}
         revision = drafts.create(nested)["revision_id"]
         _marked_validated(home, revision)
+        monkeypatch.setattr(grid_api, "check_document", lambda plan: pytest.fail("the check read a deep plan"))
     elif case == "bytes changed on disk":
         forged = pack()
         forged["execution"]["grid"]["sell_limits"][0] = "15"

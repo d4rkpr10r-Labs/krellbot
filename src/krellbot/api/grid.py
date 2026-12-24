@@ -59,6 +59,21 @@ def register(app: FastAPI) -> None:
         return await run_in_threadpool(_replay, _draft_service(state), revision_id, bytes(raw))
 
 
+def _too_deep(pack: object) -> bool:
+    """Whether a pack nests past 64 levels, far beyond any valid plan. The check itself recurses, so it cannot say."""
+    level = [pack]
+    for _ in range(64):
+        level = [
+            child
+            for value in level
+            if isinstance(value, (dict, list))
+            for child in (value.values() if isinstance(value, dict) else value)
+        ]
+        if not level:
+            return False
+    return True
+
+
 def _replay(drafts: StrategyDraftService, revision_id: str, raw: bytes) -> JSONResponse:
     """Replay the saved revision this id names, if it is a validated grid. Runs in a worker thread."""
     try:
@@ -70,18 +85,14 @@ def _replay(drafts: StrategyDraftService, revision_id: str, raw: bytes) -> JSONR
     pack = draft["pack"]
     # The id is the SHA-256 of the pack's canonical JSON. A saved state can be edited by hand or predate a
     # lint rule, so the document is checked again, as the engine will check it, before any replay.
-    try:
-        ready = (
-            pack_sha256(pack) == revision_id
-            and draft["state"] == "validated"
-            and draft["pack_format"] == "spot_plan"
-            and not check_document(pack)
-            and "grid" in pack["execution"]
-        )
-    except RecursionError:
-        # A plan nested deeper than the check can walk was never validated.
-        ready = False
-    if not ready:
+    if (
+        _too_deep(pack)
+        or pack_sha256(pack) != revision_id
+        or draft["state"] != "validated"
+        or draft["pack_format"] != "spot_plan"
+        or check_document(pack)
+        or "grid" not in pack["execution"]
+    ):
         return _refused(*_NOT_VALIDATED)
     try:
         result = replay_grid(pack, json.loads(raw, object_pairs_hook=_unique_keys))
