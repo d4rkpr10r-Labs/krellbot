@@ -142,8 +142,8 @@ successful runner command. A comparison can fail after evidence is saved.
 Check the command's exit status before reporting a pass.
 
 For NS20 smoke the one cold and one warm row also appear in `document`.
-The two smoke commands in CI have distinct evidence lines. Keep each
-line with its step and revision. To recover a smoke file, copy only the
+CI prints one evidence line for each of its two smoke commands. Keep
+both, with their revision. To recover a smoke file, copy only the
 JSON after the prefix for that run into `line.json`, then use a fresh path.
 
 ```bash
