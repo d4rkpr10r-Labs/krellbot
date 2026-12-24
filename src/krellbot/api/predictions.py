@@ -26,6 +26,10 @@ _PUBLIC_MESSAGES = (
     "Choose Kalshi or Polymarket.",
     "Choose a valid prediction market.",
     "Supply a recording and strategy.",
+    "Compare a saved strategy with its recording and scenario hashes.",
+    "Scenario changed. Replay the recording again.",
+    "Choose a decision in the recording.",
+    "Paper history unavailable.",
     "Supply 2 to 100 observations.",
     "Order observations by strictly increasing capture time.",
     "Invalid recording or replay strategy.",
@@ -53,6 +57,25 @@ _PUBLIC_MESSAGES = (
     "The provider is busy. Try again shortly.",
     "The offline market fixture is unavailable.",
     "The offline fixture has no data for this request.",
+    "Set a whole capture budget from 0 to 10 for Kalshi, Polymarket or both.",
+    "Capture requires public provider data.",
+    "Another capture pass is still running.",
+    "The local capture archive could not be read or written.",
+    "Review both legs and check the paired observations.",
+    # The shared Polymarket request window, which a wallet refresh also uses.
+    "The provider is paused after failures.",
+    "No local provider request slot became free.",
+    "Choose track, refresh or remove for one address.",
+    "Use a public address: 0x and 40 hexadecimal characters.",
+    "Track this address first.",
+    "Track at most eight addresses.",
+    "Another wallet change is still running.",
+    "Wait 15 seconds between refreshes of one address.",
+    "This computer's clock is out of step with the wallet history. Check the clock.",
+    "Refresh requires public provider data.",
+    "Polymarket returned trades that could not be checked. Nothing was saved.",
+    "The saved wallet history could not be read.",
+    "Cannot save wallet history.",
 )
 _FALLBACK_MESSAGES = {
     400: "Check the market, strategy and request fields.",
@@ -101,6 +124,52 @@ async def _payload(request: Request, limit: int):
 
 def register(app: FastAPI) -> None:
     from krellbot.api.app import _gate_get, _gate_state_change
+
+    @app.post("/api/v1/research/paired-simulation")
+    async def paired_simulation(request: Request):
+        from krellbot.application.paired_simulation import simulate
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 256 * 1024)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            if set(body) != {"contracts", "observations", "at_ms", "quantity", "kalshi_side"}:
+                raise ValueError
+            result = await run_in_threadpool(simulate, state.home, **body)
+            return JSONResponse(result, headers=_NO_STORE)
+        except (TypeError, ValueError, KeyError, ArithmeticError, RecursionError):
+            return _error(
+                PredictionReadError(400, "invalid_pair", "Review both legs and check the paired observations.")
+            )
+
+    @app.post("/api/v1/research/rule-review")
+    async def rule_review(request: Request):
+        from krellbot.application.rule_mapping import RuleReview
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 128 * 1024)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            review = RuleReview(state.home)
+            if set(body) == {"contracts"}:
+                data = await run_in_threadpool(review.inspect, **body)
+            elif set(body) == {"contracts", "sha256", "decision"}:
+                data = await run_in_threadpool(review.decide, **body)
+            else:
+                raise ValueError
+            return JSONResponse(data, headers=_NO_STORE)
+        except (ValueError, OSError, RecursionError):
+            return _error(
+                PredictionReadError(400, "invalid_pair", "Check both contracts and review their exact terms.")
+            )
 
     def read(request: Request, market_id: str | None = None, *, book: bool = False):
         state = request.app.state.krellbot
@@ -162,6 +231,10 @@ def register(app: FastAPI) -> None:
             return _error(exc)
         return JSONResponse(result, headers=_NO_STORE)
 
+    from krellbot.api import history_windows
+
+    history_windows.register(app, _BASE)
+
     @app.get(_BASE + "/{market_id}/observation")
     def observation(request: Request, market_id: str):
         state = request.app.state.krellbot
@@ -181,8 +254,10 @@ def register(app: FastAPI) -> None:
         return JSONResponse(recording, headers=_NO_STORE)
 
     from krellbot.api import discovery as _discovery
+    from krellbot.api import wallets as _wallets
 
     _discovery.register(app)
+    _wallets.register(app)
 
     @app.post("/api/v1/prediction-replay")
     async def prediction_replay(request: Request):
@@ -194,12 +269,14 @@ def register(app: FastAPI) -> None:
         body = await _payload(request, MAX_BYTES)
         if isinstance(body, JSONResponse):
             return body
-        if set(body) - {"recording_sha256"} != {"recording", "strategy"} or not isinstance(
-            body.get("recording_sha256", ""), str
+        if (
+            set(body) - {"recording_sha256", "comparison"} != {"recording", "strategy"}
+            or not isinstance(body.get("recording_sha256", ""), str)
+            or not isinstance(body.get("comparison", {}), dict)
         ):
             return _error(PredictionReadError(400, "invalid_replay", "Supply a recording and strategy."))
         try:
-            result = await run_in_threadpool(replay, **body)
+            result = await run_in_threadpool(replay, home=request.app.state.krellbot.home, **body)
         except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError) as exc:
             return _error(PredictionReadError(400, "invalid_replay", str(exc)))
         return JSONResponse(result, headers=_NO_STORE)
@@ -309,12 +386,18 @@ def register(app: FastAPI) -> None:
         denied = _gate_get(request, state)
         if denied is not None:
             return denied
+        if request.query_params:
+            return _error(PredictionReadError(400, "invalid_capture_request", "Unknown or repeated query parameter."))
         try:
             return JSONResponse(capture_coverage(state.home), headers=_NO_STORE)
         except PredictionReadError as exc:
             return _error(exc)
         except (OSError, sqlite3.Error):
-            return _error(PredictionReadError(503, "capture_unavailable", "Capture unavailable."))
+            return _error(
+                PredictionReadError(
+                    503, "capture_unavailable", "The local capture archive could not be read or written."
+                )
+            )
 
     @app.post("/api/v1/prediction-watchlist/capture")
     async def capture_watched(request: Request):
@@ -327,13 +410,24 @@ def register(app: FastAPI) -> None:
         denied = _gate_state_change(request, state)
         if denied is not None:
             return denied
+        if prediction_offline():
+            return _error(PredictionReadError(403, "prediction_offline", "Capture requires public provider data."))
         body = await _payload(request, 256)
-        if isinstance(body, JSONResponse):
+        if isinstance(body, JSONResponse) and body.status_code != 400:
             return body
-        if not body or any(
-            k not in ("kalshi", "polymarket") or type(n) is not int or not 0 <= n <= 10 for k, n in body.items()
+        # A capture body holds only budgets, so any malformed one gets the budget message.
+        if (
+            not isinstance(body, dict)
+            or not body
+            or any(k not in ("kalshi", "polymarket") or type(n) is not int or not 0 <= n <= 10 for k, n in body.items())
         ):
-            return _error(PredictionReadError(400, "invalid_capture_budget", "Invalid capture budget."))
+            return _error(
+                PredictionReadError(
+                    400,
+                    "invalid_capture_budget",
+                    "Set a whole capture budget from 0 to 10 for Kalshi, Polymarket or both.",
+                )
+            )
 
         def run():
             def read(home, provider, market):
@@ -346,6 +440,57 @@ def register(app: FastAPI) -> None:
         except PredictionReadError as exc:
             return _error(exc)
         except BlockingIOError:
-            return _error(PredictionReadError(409, "capture_busy", "Capture busy."))
+            return _error(PredictionReadError(409, "capture_busy", "Another capture pass is still running."))
         except (OSError, sqlite3.Error):
-            return _error(PredictionReadError(503, "capture_unavailable", "Capture unavailable."))
+            return _error(
+                PredictionReadError(
+                    503, "capture_unavailable", "The local capture archive could not be read or written."
+                )
+            )
+
+    @app.get("/api/v1/prediction-forecasts")
+    def forecast_registry(request: Request):
+        from krellbot.application.forecasts import ForecastRegistry
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        return JSONResponse({"forecasts": ForecastRegistry(state.home).rows()}, headers=_NO_STORE)
+
+    @app.post("/api/v1/prediction-forecasts")
+    async def declare_forecast(request: Request):
+        from krellbot.application.forecasts import ForecastRegistry
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 8192)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            saved = await run_in_threadpool(ForecastRegistry(state.home).declare, body)
+            return JSONResponse({"registered": saved}, headers=_NO_STORE)
+        except ValueError:
+            return _error(PredictionReadError(400, "invalid_forecast", "Invalid forecast declaration."))
+
+    @app.post("/api/v1/prediction-forecasts/observe")
+    async def observe_forecast(request: Request):
+        from krellbot.application.forecasts import ForecastRegistry
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 1024)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            providers = prediction_providers(transport=state.prediction_transport)
+            await run_in_threadpool(ForecastRegistry(state.home).refresh, providers, body)
+            return JSONResponse({"checked": True}, headers=_NO_STORE)
+        except PredictionReadError as exc:
+            return _error(exc)
+        except ValueError:
+            return _error(PredictionReadError(400, "invalid_observation", "Invalid observation."))

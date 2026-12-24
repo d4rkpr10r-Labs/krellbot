@@ -64,7 +64,7 @@ def check_mode_contract(pack: dict) -> list[dict]:
         return [{"field": "mode", "message": "mode must be a JSON object"}]
 
     kind = mode.get("kind")
-    if kind not in MODE_KINDS:
+    if not isinstance(kind, str) or kind not in MODE_KINDS:
         # Schema should already catch this; keep a closed refusal.
         errors.append(
             {
