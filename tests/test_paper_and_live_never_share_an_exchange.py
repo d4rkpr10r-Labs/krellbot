@@ -120,3 +120,86 @@ def test_paper_exits_must_finish_before_starting_live(home, capsys, monkeypatch)
     monkeypatch.setattr(config, "_still_held", lambda home, record: True)
     assert run.arm_pack(_write_pack(home), home=home, mode="live", venue=VENUE) == 1
     assert "Wait for the managed paper exits for existing on kraken ETHUSD" in capsys.readouterr().out
+
+
+def _pending_arm(home, mode, pair):
+    snapshot = config.load_config(home)
+    pack = _write_pack(home, pack_id="strategy-" + mode, pair=pair)
+    terms = run.read_arm_terms(pack, venue=VENUE, mode=mode)
+    assert not isinstance(terms, int)
+    snapshot.armed.append(
+        run.armed_record(
+            pack, terms, venue=VENUE, mode=mode, paper_balance=Decimal(1000), requires_license=False, armed_at_ts=1
+        )
+    )
+    return snapshot
+
+
+@pytest.mark.parametrize(("first", "second"), [("live", "paper"), ("paper", "live")])
+def test_stale_writer_cannot_mix_modes_across_pairs(home, first, second):
+    # Both writers complete validation before either enters the config save lock.
+    winner = _pending_arm(home, first, "ETHUSD")
+    stale = _pending_arm(home, second, PAIR)
+    config.save_config(home, winner)
+    before = config.config_path(home).read_bytes()
+    counter = home / config.ARM_COUNT_FILENAME
+    last = counter.read_bytes()
+    with pytest.raises(config.ConfigConflict) as exc:
+        config.save_config(home, stale)
+    assert (exc.value.venue, exc.value.pair) == (VENUE, PAIR)
+    assert stale.armed[0].arm_id == config.NEW_ARM_ID
+    assert counter.read_bytes() == last
+    assert config.config_path(home).read_bytes() == before
+
+
+def test_simultaneous_opposite_modes_commit_exactly_one_run(home):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    ready = Barrier(2)
+
+    def commit(snapshot):
+        ready.wait(timeout=10)
+        try:
+            config.save_config(home, snapshot)
+        except config.ConfigConflict:
+            return None
+        return snapshot.armed[0].mode
+
+    writers = [_pending_arm(home, "paper", PAIR), _pending_arm(home, "live", "ETHUSD")]
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(commit, writers))
+    assert outcomes.count(None) == 1
+    assert [a.mode for a in config.load_config(home).armed] == [mode for mode in outcomes if mode]
+    assert (home / config.ARM_COUNT_FILENAME).read_text().strip() == "1"
+
+
+def test_stale_writers_in_one_mode_keep_both_pairs(home):
+    first = _pending_arm(home, "paper", "ETHUSD")
+    second = _pending_arm(home, "paper", PAIR)
+    config.save_config(home, first)
+    config.save_config(home, second)
+    assert {a.pair for a in config.load_config(home).armed} == {"ETHUSD", PAIR}
+
+
+def test_mixed_batch_is_rejected_before_any_id_is_used(home):
+    batch = _pending_arm(home, "paper", PAIR)
+    batch.armed.extend(_pending_arm(home, "live", "ETHUSD").armed)
+    with pytest.raises(config.ConfigConflict):
+        config.save_config(home, batch)
+    assert not config.config_path(home).exists()
+    assert not (home / config.ARM_COUNT_FILENAME).exists()
+
+
+def test_live_save_rechecks_paper_exits_added_after_validation(home, monkeypatch):
+    stale = _pending_arm(home, "live", PAIR)
+    _seed(home, "paper")
+    path = config.config_path(home)
+    raw = json.loads(path.read_text(encoding="utf-8"))
+    path.write_text(json.dumps({"paper_exits_v1": raw["armed"]}), encoding="utf-8")
+    before = path.read_bytes()
+    monkeypatch.setattr(config, "_still_held", lambda home, record: True)
+    with pytest.raises(config.ConfigConflict):
+        config.save_config(home, stale)
+    assert path.read_bytes() == before
+    assert not (home / config.ARM_COUNT_FILENAME).exists()

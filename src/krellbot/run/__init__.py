@@ -495,11 +495,13 @@ def arm_pack(
         if refused is not None:
             return refused
 
-    # Validation can involve a slow key probe. Check again before recording an arm.
-    conflict = venue_mode_refusal(home, venue, mode)
-    if conflict:
-        print(conflict, flush=True)
-        return 1
+    def save_refusal() -> str:
+        # Preserve the exact-market diagnostic when a concurrent writer won it.
+        conflict = venue_mode_refusal(home, venue, mode)
+        if conflict and kb_config.find_armed(kb_config.load_config(home), venue, pair) is None:
+            return conflict
+        message = f"already armed: {venue} {pair}"
+        return f"{message}. {conflict}" if conflict else message
 
     kb_paths.ensure_layout()
     armed = armed_record(
@@ -524,10 +526,10 @@ def arm_pack(
             print(f"live refused: {exc.code}", flush=True)
             return 1
         except kb_config.ConfigConflict:
-            # Another writer armed this venue and pair meanwhile, and nothing
-            # was saved: the marker lists what the venue holds now.
+            # Another writer may have armed a different pair in the opposite mode.
+            # Nothing was saved. Settle the marker against the winning snapshot.
             _settle_live_state(home, venue)
-            print(f"already armed: {venue} {pair}", flush=True)
+            print(save_refusal(), flush=True)
             return 1
         except kb_config.ArmCountUntrusted:
             # Nothing was saved: the marker lists what the venue holds, and the
@@ -545,7 +547,7 @@ def arm_pack(
             print("paper refused: kill_switch_engaged", flush=True)
             return 1
         except kb_config.ConfigConflict:
-            print(f"already armed: {venue} {pair}", flush=True)
+            print(save_refusal(), flush=True)
             return 1
     print(f"armed {pack_id} {pack_version} on {venue} {pair}", flush=True)
     return 0

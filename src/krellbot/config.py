@@ -496,7 +496,10 @@ def _transfer_paper_exits(home: Path, payload: dict, retiring: ArmedPack | None,
 
 def tick_records(home: Path) -> list[ArmedPack]:
     """Include stopped paper positions only for the exit and protection loop."""
-    config = load_config(home)
+    return _tick_records(home, load_config(home))
+
+
+def _tick_records(home: Path, config: Config) -> list[ArmedPack]:
     raw = config.loaded.raw if config.loaded is not None else {}
     managers = _decode_config({"armed": raw.get(_EXIT_KEY, [])})
     records = list(config.armed)
@@ -518,6 +521,17 @@ def _number_new_arms(home: Path, config: Config, current: dict | None) -> list[A
     numbered = [a for a in config.armed if a.arm_id == NEW_ARM_ID]
     if not numbered:
         return []
+    # Two arms on different markets can both validate before either saves.
+    # Check the locked snapshot and this batch before consuming any arm IDs.
+    # Existing mixed homes must still be able to save stops and disarm.
+    if current is None or not isinstance(current.get("armed", []), list):
+        raise ConfigConflict("", "", "cannot verify venue modes")
+    snapshot = _decode_config(current)
+    active = _tick_records(home, snapshot) if any(a.mode == "live" for a in numbered) else snapshot.armed
+    candidates = active + config.armed
+    for new in numbered:
+        if any(a.venue == new.venue and a.mode != new.mode for a in candidates):
+            raise ConfigConflict(new.venue, new.pair, "has a conflicting run on this exchange")
     last = _last_arm_id(home, current)
     for record in numbered:
         last += 1
