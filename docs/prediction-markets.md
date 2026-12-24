@@ -226,6 +226,10 @@ The worker pauses a provider only after a rate limit, another error reply from t
 
 While a provider is paused, the worker starts no checks or captures for it. The other provider carries on. The output lists paused providers under `paused`. A request already under way waits for a pause that ends within two seconds. A longer pause refuses it at once as `provider_backoff`. If the pause record cannot be written or removed, for example while a scanner holds it, the worker keeps the reply and skips that pause. A failed later book cannot justify a fill.
 
+### Find watched markets worth a look
+
+The discovery feed marks watched markets that are moving, new or closing soon. It reads only local captures and never fills in a price. [Discovery rules](discovery.md)
+
 ### Record a forecast before testing it
 
 A new paper run registers its first prediction for that contract at the resolution horizon, even if it never buys. A new strategy name, update or retry cannot replace it. The workstation also accepts research declarations without arming. Use the authenticated session and CSRF header to POST to `/api/v1/prediction-forecasts`. Include provider, market_id, horizon, source, input_version, probability_yes as a decimal string, as_of_ms and expires_at_ms. For an explicit skip send a null probability and a short lowercase skip_reason such as `insufficient_history`. A reply of `registered: false` keeps the earlier record for that horizon. You also get it once any horizon of the contract has a recorded outcome, because a later forecast could not get a binary target.
