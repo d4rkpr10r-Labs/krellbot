@@ -106,6 +106,8 @@ def _build_args(*, entry: Path, dist_root: Path, work_root: Path, spec_root: Pat
         str(spec_root.resolve()),
         "--add-data",
         f"{frontend_dist_src}{_SEP}{frontend_dist_dest}",
+        "--add-data",
+        f"{(repo_root / 'uv.lock').resolve()}{_SEP}{Path('krellbot') / 'research'}",
         # keyring backend discovery: copies every backend's Python files
         # and metadata into the bundle so any platform's keyring works.
         "--collect-all",
