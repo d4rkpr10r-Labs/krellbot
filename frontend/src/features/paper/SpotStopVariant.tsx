@@ -2,6 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { readJson } from "../markets/client";
 import type { PaperRun } from "./client";
+import { SpotIntrabar } from "./SpotIntrabar";
+import { SpotSensitivity } from "./SpotSensitivity";
 
 type Outcome = {
   schema_version: string;
@@ -87,6 +89,7 @@ export function SpotStopVariant({ run }: { run: PaperRun }) {
       <button type="button" className="kbot-paper-runs__action" disabled={busy} onClick={replay}>
         {busy ? "Replaying…" : "Run stop replay"}
       </button>
+      <SpotSensitivity key={model} run={run} model={model} />
       {error && <p role="alert">{error}</p>}
       {result && (
         <div role="status">
@@ -121,6 +124,7 @@ export function SpotStopVariant({ run }: { run: PaperRun }) {
           </details>
         </div>
       )}
+      {result && <SpotIntrabar key={result.scenario_sha256} replay={result} />}
     </details>
   );
 }

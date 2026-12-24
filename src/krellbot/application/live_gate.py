@@ -464,6 +464,11 @@ def _entry_lock(home: Path) -> Iterator[bool]:
             _entry_holders.homes = held
 
 
+# The lock alone, yielding whether it was taken: for a local pause or stop,
+# which needs no permission to buy, and for a buy telling a busy lock from a freeze.
+entry_lock = _entry_lock
+
+
 @contextmanager
 def entry_decision(home: Path, expected: int | None) -> Iterator[bool]:
     """Keep freeze writers out while a ledger commits a fill or releases its reservation."""

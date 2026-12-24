@@ -8,7 +8,14 @@ from decimal import Decimal
 from functools import lru_cache
 from importlib import resources
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, validators
+
+# JSON Schema counts 4000.0 as an integer. The engine multiplies Decimals by
+# these counts, so a whole number written as a float is refused here.
+_WHOLE_NUMBERS = validators.extend(
+    Draft202012Validator,
+    type_checker=Draft202012Validator.TYPE_CHECKER.redefine("integer", lambda _checker, value: type(value) is int),
+)
 
 # Free-text metadata must be portable. Never repeat a rejected value in the message.
 _PRIVATE = re.compile(
@@ -22,10 +29,12 @@ _PRIVATE = re.compile(
 @lru_cache(maxsize=1)
 def _validator() -> Draft202012Validator:
     raw = resources.files(__package__).joinpath("schema-execution-v1.1.json").read_text(encoding="utf-8")
-    return Draft202012Validator(json.loads(raw))
+    return _WHOLE_NUMBERS(json.loads(raw))
 
 
 def check_execution(pack: dict) -> list[dict]:
+    if "venue_registry_version" in pack:
+        return [{"field": "venue_registry_version", "message": "Registry v2 requires a single-order v1 strategy."}]
     plan = pack.get("execution")
     errors = []
 
@@ -54,6 +63,26 @@ def check_execution(pack: dict) -> list[dict]:
             elif i and row["gain_bps"] <= rows[i - 1]["gain_bps"]:
                 reject(f"execution.take_profits.{i}.gain_bps", "profit targets must be strictly increasing")
 
+    if "grid" in plan:
+        entries = plan["entries"]
+        sells = plan["grid"]["sell_limits"]
+        mode = pack.get("mode")
+        if isinstance(pack.get("risk"), dict) and set(pack["risk"]) - {"stop", "max_account_pct"}:
+            reject(
+                "execution.grid", "grid replay requires the account cap and stop without additional protection rules"
+            )
+        if mode is not None and mode != {"kind": "grid", "levels": len(entries)}:
+            reject("mode", "grid levels must match the entry count")
+        if set(plan) != {"entries", "grid"} or any(row["time_in_force"] != "gtc" for row in entries):
+            reject("execution.grid", "use only resting limit buys with good-till-cancelled duration")
+        elif len(sells) != len(entries) or len({Decimal(row["limit_price"]) for row in entries}) != len(entries):
+            reject("execution.grid", "supply a distinct buy and a corresponding sell for every level")
+        elif any(
+            not sell.isprintable() or Decimal(sell) <= Decimal(row["limit_price"])
+            for row, sell in zip(entries, sells, strict=True)
+        ):
+            reject("execution.grid", "each sell must be above its own buy price")
+
     schedule = plan.get("budget_schedule")
     if schedule:
         amounts = [schedule["installment_quote"], schedule["cap_quote"]]
@@ -69,11 +98,11 @@ def recurring_plan(pack: dict) -> bool:
         return False
     entries = plan.get("entries")
     return (
-        set(plan) == {"entries", "budget_schedule"}
+        "budget_schedule" in plan
+        and set(plan) <= {"entries", "budget_schedule", "take_profits", "trailing_stop_bps"}
         and isinstance(entries, list)
-        and len(entries) == 1
-        and isinstance(entries[0], dict)
-        and entries[0].get("order_type") == "market"
+        and bool(entries)
+        and all(isinstance(row, dict) and row.get("order_type") == "market" for row in entries)
     )
 
 

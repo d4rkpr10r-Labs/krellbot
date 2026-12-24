@@ -23,29 +23,63 @@ type Study = {
   };
 };
 const count = (x: number) => Number.isSafeInteger(x) && x >= 0;
-const decimal = (x: string) => typeof x === "string" && /^-?\d+(?:\.\d+)?$/.test(x);
+const decimal = (x: string) => typeof x === "string" && x.length <= 320 && /^-?\d+(?:\.\d+)?$/.test(x);
 
-function matches(s: Study, job: string, seed: number) {
+// Preserve the full decimal order, including intervals narrower than a
+// JavaScript number can distinguish. The backend emits fixed-point text.
+function units(value: string, places: number): bigint {
+  const [whole, fraction = ""] = value.split(".");
+  return BigInt(whole + fraction.padEnd(places, "0"));
+}
+
+function ordered(left: string, right: string): boolean {
+  const places = Math.max(left.length, right.length);
+  return units(left, places) <= units(right, places);
+}
+
+function matchesProbability(p: string, extreme: number, shifts: number): boolean {
+  if (!decimal(p)) return false;
+  const places = p.split(".")[1]?.length ?? 0;
+  const scale = 10n ** BigInt(places);
+  const value = units(p, places);
+  if (value <= 0n || value > scale) return false;
+  // Exhaustive and sampled shifts both include the observed alignment.
+  // Accept a rounded ratio only when it supports the five displayed places.
+  const difference = value * BigInt(shifts) - BigInt(extreme) * scale;
+  if (difference === 0n) return true;
+  const twice = 2n * (difference < 0n ? -difference : difference);
+  return places >= 5 && (twice < BigInt(shifts) || (twice === BigInt(shifts) && value % 2n === 0n));
+}
+
+function matches(s: Study | null, job: string, seed: number) {
+  if (!s) return false;
   const { monte_carlo: m, bootstrap: b, entry_rule: r } = s;
   return (
     s.model === "backtest_resampling_v1" &&
     s.job_id === job &&
     s.seed === seed &&
     s.draws === 1024 &&
-    [s.receipt_canonical_sha256, s.inputs_sha256].every((x) => /^[a-f0-9]{64}$/.test(x)) &&
+    [s.receipt_canonical_sha256, s.inputs_sha256].every((x) => typeof x === "string" && /^[a-f0-9]{64}$/.test(x)) &&
     (s.trade_count === null || count(s.trade_count)) &&
     ((s.trade_count ?? 0) < 2
       ? m === null && b === null
-      : m && b && [m.observed_loss, m.p95_loss, b.lower_pct, b.upper_pct].every(decimal)) &&
+      : m && b && [m.observed_loss, m.p95_loss, b.lower_pct, b.upper_pct].every(decimal) &&
+        ordered("0", m.observed_loss) && ordered("0", m.p95_loss) && ordered(b.lower_pct, b.upper_pct)) &&
     (r === null ||
       (r &&
         [r.events, r.observations, r.hits, r.up_bars, r.extreme, r.shifts].every(count) &&
         r.events > 0 &&
         r.events < r.observations &&
-        r.hits <= r.events &&
+        r.up_bars > 0 &&
+        r.up_bars < r.observations &&
+        r.hits <= Math.min(r.events, r.up_bars) &&
+        r.events - r.hits <= r.observations - r.up_bars &&
+        r.shifts === Math.min(r.observations, s.draws) &&
         r.extreme > 0 &&
         r.extreme <= r.shifts &&
-        decimal(r.p)))
+        // Every shift has at least zero hits, so zero observed hits means every shift counts.
+        (r.hits > 0 || r.extreme === r.shifts) &&
+        matchesProbability(r.p, r.extreme, r.shifts)))
   );
 }
 
@@ -69,6 +103,8 @@ function Results({ study: s }: { study: Study }) {
           </p>
           {(s.trade_count ?? 0) < 30 && <p>Small sample. A few trades can dominate these estimates.</p>}
         </>
+      ) : s.trade_count === null ? (
+        <p>Monte Carlo and bootstrap unknown. Completed-trade records are unavailable for this run.</p>
       ) : (
         <p>Monte Carlo and bootstrap unknown. At least two completed trades are required.</p>
       )}
@@ -114,17 +150,23 @@ export function SeededStudy({ jobId }: { jobId: string }) {
     setState("Sampling…");
     setResult(null);
     try {
-      const data = await readJson<Study>(
+      const data = await readJson<Study | null>(
         "/api/v1/jobs/" + encodeURIComponent(jobId) + "/statistics/" + seed,
         request.signal,
       );
       if (request.signal.aborted) return;
-      if (!matches(data, jobId, Number(seed))) throw new Error();
+      if (!matches(data, jobId, Number(seed))) {
+        setState("Study unavailable. The response contradicts itself or does not match this run and seed.");
+        return;
+      }
       setState("");
       setResult(data);
     } catch {
       if (!request.signal.aborted)
-        setState("Study unavailable. Check your connection and this run’s recorded trade evidence.");
+        setState(
+          "Study unavailable. Check your connection. If this run is from an earlier version or its saved files " +
+            "changed, start a new development backtest.",
+        );
     }
   }
   return (
@@ -134,9 +176,10 @@ export function SeededStudy({ jobId }: { jobId: string }) {
         Explore trade order, uncertainty and entry timing on this stored simulation. Reuse the seed to repeat
         the draws. Large trade lists can take time.
       </p>
-      <label>
+      <label className="kbot-research__field">
         Study seed{" "}
         <input
+          className="kbot-research__input"
           value={seed}
           inputMode="numeric"
           onChange={(e) => {
@@ -148,7 +191,7 @@ export function SeededStudy({ jobId }: { jobId: string }) {
         />
       </label>
       {!valid && <p>Choose an integer from 0 through 4294967295.</p>}
-      <button type="button" disabled={!valid || state === "Sampling…"} onClick={() => void run()}>
+      <button className="kbot-research__action" type="button" disabled={!valid || state === "Sampling…"} onClick={() => void run()}>
         Run study
       </button>
       <div role="status">{state}</div>

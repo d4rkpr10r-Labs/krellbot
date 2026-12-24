@@ -76,6 +76,12 @@ def _session_headers(app) -> list[tuple[str, str]]:
 
 def _grant_paid(home: Path) -> checkout_app.CheckoutOutcome:
     transport = checkout_app.FakePaymentTransport(outcome="paid")
+    prior = checkout_app.read_entitlements(home)
+    pending = checkout_app.start_subscription(home, transport)
+    assert pending and pending["status"] == "pending"
+    assert pending["url"].endswith(pending["session_id"])
+    assert checkout_app.read_entitlements(home) == prior
+    # Simulate a separately completed purchase for the refund assertions.
     return checkout_app.start_checkout(
         home,
         "paid-launch-dca",

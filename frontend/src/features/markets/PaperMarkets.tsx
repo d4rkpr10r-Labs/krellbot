@@ -1,4 +1,7 @@
-import { EventContract } from "../paper/PaperContract";
+import { EventWaitGuide, WaitingCondition } from "./EventWaitGuide";
+import { entryGate, forecastWindow, hasScheduledWork, observationAge, rotation, type EntryGate, type Slot } from "./predictionFreshness";
+import coverage from "../paper/paperCoverage.json";
+import { EventContract, useCapabilities } from "../paper/PaperContract";
 import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from "react";
 import { useEntryFreeze } from "../operations/EntryFreeze";
 import { plainTime } from "../../components/format/timeFormat";
@@ -18,7 +21,12 @@ type Run = {
   pack?: PredictionPack; pack_revision?: string;
   run_id: string; provider: Provider; market_id: string; state: "armed" | "paused" | "stopped";
   capital: string; probability_yes: string; minimum_edge: string; source: string; as_of_ms: number; expires_at_ms: number; last_check_ms: number;
-  last_decision: { status: string; reason?: string } | null; account: Account;
+  last_decision: {
+    status: string; reason?: string; decision_book_ms?: number;
+    order?: { book_observed_ms?: number };
+  } | null;
+  signal?: { created_ms: number; freeze_generation?: number | null };
+  account: Account;
 };
 type Command = "arm" | "tick" | "pause" | "resume" | "stop";
 const BASE = "/api/v1/prediction-paper";
@@ -201,7 +209,28 @@ function tickKey(id: string): string {
   return token;
 }
 
-function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
+function RunTiming({ run, now, slot, gate }: { run: Run; now: number; slot?: Slot; gate: EntryGate }) {
+  const book = run.last_decision?.order?.book_observed_ms ?? run.last_decision?.decision_book_ms;
+  const age = observationAge(book, now);
+  const maxAge = coverage.events[run.provider].max_age_ms;
+  const cycle = (slot?.cycleMs ?? 0) / 3600000;
+  const holding = run.account.positions.length > 0;
+  const idle = !hasScheduledWork(run);
+  return <div className="market-note">
+    <p>Last checked · {run.last_check_ms === 0 ? "not yet"
+      : run.last_check_ms > 0 && run.last_check_ms <= now ? plainTime(run.last_check_ms).text : "unknown"}</p>
+    <p>Book observation · {age}{book && now - book > maxAge ? " · stale" : ""}</p>
+    {idle ? <p>No scheduled work for this run.</p> : slot ? (
+      <p>Estimated next check · {plainTime(slot.nextMs).text} · Rotation up to {cycle} {cycle === 1 ? "hour" : "hours"}
+        {" "}if the queue stays unchanged. Busy providers can delay checks. An observation worker, if running, checks sooner.</p>
+    ) : <p>Next check unknown. Refresh runs to check scheduling.</p>}
+    {holding ? <p>Checks can still observe settlement.</p> : run.state === "armed" && (
+      <p>{forecastWindow(now, run.expires_at_ms, slot?.nextMs ?? null, run.signal?.created_ms, maxAge, gate)}</p>
+    )}
+  </div>;
+}
+
+function RunCard({ run, onChange, now, slot }: { run: Run; onChange: () => void; now: number; slot?: Slot }) {
   const [action, setAction] = useState<Command | null>(null);
   const [error, setError] = useState("");
   const [showReplay, setShowReplay] = useState(false);
@@ -209,7 +238,9 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
   const pending = useRef(false);
   const armInFlight = useSyncExternalStore(subscribeArming, () => arming.has(run.run_id));
   const waiting = !!action || armInFlight;
-  const frozen = useEntryFreeze()?.state?.engaged === true;
+  const freeze = useEntryFreeze();
+  const frozen = freeze?.state?.engaged === true;
+  const gate = entryGate(freeze, run.signal);
   async function command(next: Command) {
     if (pending.current || arming.has(run.run_id)) return;
     pending.current = true; count(commanding, run.run_id, 1); setAction(next); setError("");
@@ -235,7 +266,10 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
     <p>{run.last_decision
       ? <>Last decision · {run.last_decision.status.replaceAll("_", " ")}{run.last_decision.reason && " · " + run.last_decision.reason.replaceAll("_", " ")}</>
       : "Waiting for the first paper check."}</p>
-    {run.last_check_ms > 0 && <p className="market-note">Last checked {plainTime(run.last_check_ms).text}</p>}
+    <WaitingCondition provider={run.provider} state={run.state} status={run.last_decision?.status}
+      reason={run.last_decision?.reason} expired={now >= run.expires_at_ms} gate={gate}
+      created={run.signal?.created_ms} now={now} maxAge={coverage.events[run.provider].max_age_ms} />
+    <RunTiming run={run} now={now} slot={slot} gate={gate} />
     <dl className="market-facts market-balance">
       {[["Paper cash", run.account.cash], ["Available", run.account.available], ["Reserved", run.account.reserved], ["Fees", run.account.fees], ["Realized P&L", run.account.realized_pnl]].map(([label, amount]) =>
         <div key={label}><dt>{label}</dt><dd title={amount}>{formatQuantity(amount)}</dd></div>)}
@@ -289,9 +323,26 @@ function RunCard({ run, onChange }: { run: Run; onChange: () => void }) {
   </article>;
 }
 
+function ScheduledRuns({ runs, revision, now, refresh }: {
+  runs: Run[]; revision: number; now: number; refresh: () => void;
+}) {
+  const schedule = useCapabilities(revision)?.scheduler ?? null;
+  const slots = rotation(runs, schedule, now);
+  return <>
+    {schedule?.prediction_offline ? <p className="market-note">Public checks are offline.</p>
+      : schedule?.enabled === false ? <p className="market-note">Scheduler off. Use Check market now.</p> : null}
+    {runs.map(run => <RunCard key={run.run_id} run={run} onChange={refresh} now={now} slot={slots.get(run.run_id)} />)}
+  </>;
+}
+
 function Runs() {
   const [revision, setRevision] = useState(0);
   const runs = useSnapshot<{ runs: Run[] }>(BASE + "/runs", revision);
+  const [now, setNow] = useState(Date.now);
+  useEffect(() => {
+    const timer = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(timer);
+  }, []);
   const refresh = () => setRevision(n => n + 1);
   return <>
     <button type="button" onClick={refresh} disabled={runs.loading}>Refresh runs</button>
@@ -300,7 +351,9 @@ function Runs() {
         <p>No prediction paper runs yet.</p>
         <p className="market-note">Open an eligible contract in Prediction markets and choose “Paper trade this market” to test a forecast.</p>
       </div>
-      : runs.value.runs.map(run => <RunCard key={run.run_id} run={run} onChange={refresh} />)}
+      : runs.value.runs.some(hasScheduledWork)
+        ? <ScheduledRuns runs={runs.value.runs} revision={revision} now={now} refresh={refresh} />
+        : runs.value.runs.map(run => <RunCard key={run.run_id} run={run} onChange={refresh} now={now} />)}
   </>;
 }
 
@@ -317,6 +370,6 @@ export function PredictionRunsPanel({ initiallyOpen = false, onBrowseMarkets }: 
       <h2><button type="button" aria-controls={bodyId} aria-expanded={open} onClick={() => setOpen(!open)}>Prediction paper runs</button></h2>
       {onBrowseMarkets && <button type="button" onClick={onBrowseMarkets}>Browse markets</button>}
     </div>
-    <div id={bodyId} className="market-paper-body" hidden={!open}>{open && <Runs />}</div>
+    <div id={bodyId} className="market-paper-body" hidden={!open}>{open && <><EventWaitGuide /><Runs /></>}</div>
   </section>;
 }

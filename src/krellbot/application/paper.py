@@ -5081,7 +5081,9 @@ class PaperService:
                 armed,
             )
 
-        if not paused and generation is None:
+        from krellbot.domain.paper_actions import spot_state, transition
+
+        if transition(spot_state(armed), "pause" if paused else "resume", frozen=generation is None) is None:
             return refuse(CODE_KILL_SWITCH_ENGAGED, "new entries are frozen", armed)
 
         # Resume also lifts an operator close's entry hold
@@ -5108,10 +5110,16 @@ class PaperService:
 
         armed.entries_paused = paused
         if paused:
-            kb_config.save_config(self._home, config)
+            config.holding_entries = True
+            try:
+                kb_config.save_config(self._home, config)
+            except kb_config.ConfigConflict as exc:
+                return refuse(CODE_INVALID_REQUEST, str(exc), armed)
         else:
             try:
                 with live_gate.entry_commit(self._home, generation):
+                    # Releasing a pause or close permits fresh decisions only.
+                    armed.hold_generation += 1
                     armed.closed_by_operator_at = None
                     kb_config.save_config(self._home, config)
             except live_gate.EntryFrozen:

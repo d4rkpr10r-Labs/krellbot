@@ -27,6 +27,7 @@ krellbot = "krellbot.cli:entry"
 [dependency-groups]
 dev = [
     "pytest>=8",
+    "pytest-xdist==3.9.0",
     "pyinstaller==6.22.3",
 ]
 
@@ -36,6 +37,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/krellbot"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"uv.lock" = "krellbot/research/uv.lock"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]

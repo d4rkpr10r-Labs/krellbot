@@ -194,7 +194,7 @@ def _events(home: Path) -> list[dict]:
     return rows
 
 
-def paper_exposure(home: Path) -> dict:
+def paper_exposure(home: Path, *, observed: bool = True) -> dict:
     """Read independent paper ledgers without a cross-wallet total or synthetic price."""
     pools = []
     sources = {}
@@ -204,4 +204,8 @@ def paper_exposure(home: Path) -> dict:
             sources[source] = "available"
         except (KeyError, OSError, ValueError, ArithmeticError, TypeError, AttributeError, sqlite3.Error, StoreError):
             sources[source] = "unavailable"
+    if observed:
+        from krellbot.application.global_loss import value_pools
+
+        value_pools(home, pools)
     return {"schema_version": "1", "mode": "paper", "sources": sources, "pools": pools}
