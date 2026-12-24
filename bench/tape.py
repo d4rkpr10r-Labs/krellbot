@@ -11,6 +11,7 @@ from pathlib import Path
 from statistics import median
 from time import perf_counter_ns
 
+from bench.evidence_output import publish
 from bench.runner import ROOT, digest, fingerprint, matching_evidence
 from krellbot.application.research import fills_to_json
 from krellbot.backtest.engine import Backtester
@@ -131,11 +132,12 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
+    # Windows creates a file through a broken link even in exclusive mode.
+    if args.output.exists() or args.output.is_symlink():
+        parser.error("Choose an unused result path")
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     result = report(revision)
-    with args.output.open("x", encoding="utf-8") as stream:
-        json.dump(result, stream, indent=2)
-        stream.write("\n")
+    publish(args.output, result)
     print(f"{len(result['runs'])} verified simulations on {WORKLOAD_SHA256}")
 
 

@@ -298,6 +298,9 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - The web `live.arm` handler checks a stripped, lowercased venue (`check_web_live_arm_venue`) but passes the raw value on (`src/krellbot/api/app.py`, pack pair, grant, key probe, `arm_pack`), so "Coinbase" or "Kraken" passes the venue check and is then refused by an exact match; it fails closed (found in M46.F17's review).
 - `frontend/src/features/deployments/LiveArmConfirm.signal.css:2` and `LiveArmConfirm.test.tsx:2` still say "Kraken live arm" in comments, a panel M46.F17 renamed "Live arm" (found in M46.F17's review).
 - The web `live.arm` handler (`src/krellbot/api/app.py`) checks only `max_account_pct > 0` before the grant check and the key probe, and lints the pack only inside `arm_pack`, so a pack outside the schema (for example `max_account_pct: 150`; the schema allows 1–100) reaches the venue's key endpoint and is then refused as the opaque `live_arm_refused`; it fails closed, nothing is armed and no order is sent (found in M46.F17's mutant follow-up).
+- `execution/event_contracts.py` `observe()` records a run's event only when a position exists. An old reserved prediction buy, saved before events were recorded and with no position, therefore keeps every family limit in its currency unknown while it stays reserved, although `docs/paper.md` and ADR 0602 say a check of its run records the event (found in R-07's review).
+- `api/risk.py` `_family_response`: a store that is locked during the read before a family limit change answers `family_risk_unknown` instead of `store_busy`, because that read raises a plain `sqlite3.OperationalError`. Nothing is changed either way (found in R-07's review).
+- The ordinary paper snapshot in `venues/paper.py` (`_apply_triggered_stops`) reads the candles before the clock. A bar that closes between the two reads is then marked applied with its low from before the close, so a stop can miss the bar's final low (found in R-11's review).
 - `.kbot-shell a { color: inherit; text-decoration: none; }` (`frontend/src/styles/shell.css:88`) outranks the single-class `.kbot-guided-run__link` (`frontend/src/features/run-guided/RunGuided.signal.css:151`), so Guided's "Turn on the hourly check" and "See every detail in Advanced" render in the surrounding text colour with no underline instead of as seafoam links (found while fixing "armed, not checking").
 - The stop replay writes `first_stop.trigger` with `str()`, so a stop below 0.000001 reads like `1.2E-7` and the intrabar form refuses that prefilled stop.
 - With nothing checking a paper run, Guided's watch still says "This run trades pretend money on this computer … This page updates after each market check." (`GuidedRun.tsx:273`) and Run's header "Watch your paper run. It trades pretend money on this computer." (`guidedPhase.ts:30`), above a last-check fact that says it is not checking (found while fixing "armed, not checking").
@@ -521,6 +524,8 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - PaperMarkets.tsx:83,212 and ArmedRecordsList.tsx:96 leave Start and Resume enabled while the entry freeze status is unknown; the server still refuses (#914 re-review).
 - EntryFreeze.tsx keeps `open` after the disclosure unmounts, so a later freeze can show receipts read under the earlier one (#914 re-review).
 - "Kill switch" wording remains in OperationsView.tsx:78,241,619, ArmedRecordsList.tsx:902, ToolResultCard.tsx:382 and RevisionCompare.tsx:820 beside the renamed entry freeze.
+- `POST /api/v1/commands` (`async def commands`, `api/app.py`) runs `paper.pause_entries` and `paper.disarm` on the event loop, so a pause or stop that waits for a busy paper entry lock stalls every API request for up to 5 s (R-11 review).
+- `_drop_new_arm` (`application/paper.py`) removes the paper run a failed loss-limit arm added without taking the paper entry lock, so a buy of that run that has passed its check under the lock can still commit (R-11 review).
 - A pipe at config.json blocks load_config, and a deeply nested one raises RecursionError as a 500.
 - storage/read_only.py `immutable=1` reads can tear if another process checkpoints on close during the read.
 - SpotStopVariant.tsx shows raw `result.pnl` (can read "0E-10") and counts bars from zero beside the sensitivity table's bar numbers from one.
@@ -563,6 +568,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - An event market already determined against a held position keeps its pre-close bid as the mark until that bid expires.
 - AssetExposurePanel and PaperPnlLedger still value holdings at the last paper fill, labelled as history.
 - journal.append does not repair a torn last line, so the next record is joined to the half line and lost with it.
+- The journey harness starts the workstation before it launches the browser and outside its try/finally, so a browser that fails to launch leaves that workstation process running.
 - `run._already_journaled` raises on a non-integer `bar_ts`, and it and `reconcile._tick_records` let UnicodeDecodeError through; either stops every tick of that venue.
 - `daily_loss._exit_coids` finds an exit by its record's bar, so a record with a damaged bar can never be priced again.
 - Reconciled journal records carry no `owned_qty_after` and name the intent's bar.
