@@ -679,6 +679,10 @@ class ResearchService:
             )
 
         trace = self._build_trace(receipt_pack, candles)
+        # Preserve the rule target. A held signal is still a signal.
+        if protections := getattr(bt, "protections", None):
+            for row, report in zip(trace, protections, strict=True):
+                row["protections"] = report
         detail = {
             "schema_version": SCHEMA_VERSION,
             "venue": request.venue,

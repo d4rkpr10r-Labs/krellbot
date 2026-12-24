@@ -14,7 +14,6 @@ from krellbot.data.candles import TF_MS
 from krellbot.data.instruments import InstrumentMetadataClient, InstrumentMetadataError
 from krellbot.data.spot_public import SPOT_FEEDS, PublicCandleTransport, fetch_spot_candles
 from krellbot.pack.model import Candle
-from tests.fakes.paper_time import pin_observation
 from tests.test_krell_load_candles import FakeGetTransport, _load, _use_transport
 from tests.test_paper_venue_acceptance import _arm, _read_position_and_run, _validate_pack, workstation  # noqa: F401
 
@@ -261,15 +260,9 @@ def test_separate_us_venue_refuses_wrong_or_inactive_market(updates):
     assert transport.urls == ["https://api.binance.us/api/v3/exchangeInfo?symbol=BTCUSD"]
 
 
-def test_scheduled_binance_us_tick_uses_us_rules_usd_cash_and_public_btc_candles(
-    home,
-    workstation,  # noqa: F811
-    fresh_keyring,
-    monkeypatch,
-):
+def test_scheduled_binance_us_tick_uses_us_rules_usd_cash_and_public_btc_candles(home, workstation, fresh_keyring):  # noqa: F811
     revision = _validate_pack(workstation, "binanceus", "BTCUSD")
     _arm(workstation, "binanceus", "BTCUSD", revision)
-    pin_observation(monkeypatch, spot_public.time.time_ns())
     current = spot_public.time.time_ns() // 1_000_000 // TF_MS["1h"] * TF_MS["1h"]
     rows = [row("binanceus", current + (i - 3) * TF_MS["1h"], close=c) for i, c in enumerate(["11", "10", "13", "12"])]
 

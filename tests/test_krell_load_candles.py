@@ -38,7 +38,6 @@ from krellbot.data import cache as cache_mod
 from krellbot.data.cache import read_cache, write_cache
 from krellbot.mcp import stdio as mcp_stdio
 from krellbot.pack.model import Candle
-from tests.fakes.paper_time import pin_observation
 from tests.test_agent_read_tools import _arm
 from tests.test_krell_loop_api import Client as LoopClient
 from tests.test_krell_loop_api import ScriptedModel, reply_text, reply_tools
@@ -347,7 +346,6 @@ def test_replace_disjoint_must_be_a_boolean(home: Path):
 
 
 def test_coinbase_load_drops_the_bar_still_forming(home: Path, monkeypatch):
-    pin_observation(monkeypatch, time.time_ns())
     now_ms = time.time_ns() // 1_000_000
     forming = now_ms - now_ms % H4
     rows = [
