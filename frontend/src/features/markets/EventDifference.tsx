@@ -181,7 +181,8 @@ export function EventDifference({evidence, recording, strategy}: {
       const response = await replayRequest(recording, options, ctl.signal);
       const data = await response.json().catch(() => null);
       if (ctl.signal.aborted) return;
-      if (!response.ok) throw new Error(data?.error?.message || ([401, 403].includes(response.status)
+      // A long import answers 200 before it ends, so a refusal can also arrive in a 200 body.
+      if (!response.ok || data?.error) throw new Error(data?.error?.message || ([401, 403].includes(response.status)
         ? "Reconnect to the workstation and try again." : "Comparison unavailable."));
       if (selected !== undefined) {
         if (!validRerun(data, selected, evidence))

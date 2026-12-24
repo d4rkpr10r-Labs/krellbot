@@ -1,6 +1,7 @@
 """Large recording replay. Run this module directly for the 10,000 × 50 acceptance workload."""
 
 import asyncio
+import contextlib
 import errno
 import http.client
 import io
@@ -17,6 +18,8 @@ import pytest
 
 from krellbot.api import predictions as api
 from krellbot.api.serve import WorkstationServer
+from krellbot.application import capture as capture_module
+from krellbot.application import paired_simulation
 from krellbot.application.prediction_runs import PredictionRuns
 from krellbot.domain.event_contract import EventContractMarket
 from krellbot.predictions import recording_stream
@@ -35,18 +38,24 @@ IMPORT = PATH + "/import"
 TITLE = "42 °C — été 🌡 or higher"
 
 
-def write_recording(stream, count):
-    frame = observation(NOW)
-    frame["market"]["title"] = frame["market"]["yes_label"] = TITLE
+def deep(frame, levels):
+    """Give each side of the frame's book this many levels. Kalshi's two ladders still agree."""
     frame["market"]["price_grid"]["bands"][0]["step"] = "0.001"
     for leg, start in (("yes", 500), ("no", 510)):
         frame["book"][leg + "_asks"] = [
-            {"price": str(Decimal(start + 5 * i) / 1000), "quantity": "10"} for i in range(50)
+            {"price": str(Decimal(start + 5 * i) / 1000), "quantity": "10"} for i in range(levels)
         ]
         other = "no" if leg == "yes" else "yes"
         frame["book"][other + "_bids"] = [
-            {"price": str(Decimal(1000 - start - 5 * i) / 1000), "quantity": "10"} for i in range(50)
+            {"price": str(Decimal(1000 - start - 5 * i) / 1000), "quantity": "10"} for i in range(levels)
         ]
+    return frame
+
+
+def write_recording(stream, count):
+    frame = observation(NOW)
+    frame["market"]["title"] = frame["market"]["yes_label"] = TITLE
+    deep(frame, 50)
     stream.write(json.dumps({"strategy": exact()}).encode() + b"\n")
     stream.write(json.dumps(recording()).encode().partition(b"[]")[0] + b"[")
     for index in range(count):
@@ -70,7 +79,9 @@ class Client:
         self.leave = leave  # a threading.Event: once the body is sent, the client leaves when it is set
         self.reads = 0
         self.status = None
+        self.headers = {}
         self.output = bytearray()
+        self.beat = threading.Event()  # set once whitespace arrives before the end of the response
 
     async def receive(self):
         self.reads += 1
@@ -91,10 +102,14 @@ class Client:
     async def send(self, message):
         if message["type"] == "http.response.start":
             self.status = message["status"]
+            self.headers = {key.decode(): value.decode() for key, value in message["headers"]}
         elif message["type"] == "http.response.body":
-            self.output.extend(message.get("body", b""))
+            body = message.get("body", b"")
+            self.output.extend(body)
             if not message.get("more_body"):
                 self.finished.set()
+            elif body and not body.strip():
+                self.beat.set()
 
     async def request(self, app, headers, path=IMPORT, method="POST"):
         self.finished = asyncio.Event()
@@ -126,6 +141,30 @@ def small(data=None, **options):
 def message(response):
     status, body = response
     return status, body["error"]["message"]
+
+
+STOPPING = "The workstation is stopping. Start it again to replay the recording."
+
+
+def watch(monkeypatch, during=None):
+    """Record each import's stop flag and every check. `during(n)` runs inside the nth check, before it ends."""
+    stops, ticks = [], []
+    read_import, command = recording_stream.read_import, PredictionRuns.command
+
+    def read(upload, unique_keys, stop=None, announce=None):
+        stops.append(stop)
+        return read_import(upload, unique_keys, stop, announce)
+
+    def tick(self, action, body):
+        if action == "tick":
+            ticks.append((len(stops), body["request_id"]))
+            if during is not None:
+                during(len(ticks))
+        return command(self, action, body)
+
+    monkeypatch.setattr(recording_stream, "read_import", read)
+    monkeypatch.setattr(PredictionRuns, "command", tick)
+    return stops, ticks
 
 
 def tree(home):
@@ -256,52 +295,123 @@ def test_a_replay_stops_at_the_next_observation_once_its_client_leaves(tmp_path,
     headers = session(app)
     frames = [observation(NOW + 1000 * n) for n in range(40)]
     raw = small(recording(*frames))
-    stops, ticks = [], []
+    stops, ticks, noticed = [], [], []
     leave = threading.Event()
     read_import, command = recording_stream.read_import, PredictionRuns.command
 
-    def read(upload, unique_keys, stop=None):
+    def read(upload, unique_keys, stop=None, announce=None):
         stops.append(stop)
-        return read_import(upload, unique_keys, stop)
+        return read_import(upload, unique_keys, stop, announce)
 
     def tick(self, action, body):
         if action == "tick":
             ticks.append(body["request_id"])
             if len(ticks) == 1:
                 # The client leaves during the first check, and the server notices before the next.
+                # Recorded, not asserted: a failure here would end the replay just as a stop does.
                 leave.set()
-                assert stops[0].wait(30)
+                noticed.append(stops[0].wait(30))
         return command(self, action, body)
 
     monkeypatch.setattr(recording_stream, "read_import", read)
     monkeypatch.setattr(PredictionRuns, "command", tick)
+    # No answer starts during the test, so only the request's own watch can notice that the client left.
+    monkeypatch.setattr(api, "_HEARTBEAT_SECONDS", 600)
     try:
         post(app, headers, raw, leave=leave)
     finally:
         leave.set()
-    assert ticks == ["observation-0"]
+    assert noticed == [True] and ticks == ["observation-0"]
     monkeypatch.setattr(PredictionRuns, "command", command)
     status, result = post(app, headers, raw)
     assert status == 200 and len(result["events"]) == 40
 
 
+def test_checks_that_read_no_book_still_stop_at_the_next_observation(tmp_path, monkeypatch):
+    app = _build_app(tmp_path)
+    headers = session(app)
+    frames = [observation(NOW + 1000 * n) for n in range(40)]
+    for frame in frames:
+        # Without recorded fees, every check refuses before it reads a book.
+        frame["fees"] = None
+    raw = small(recording(*frames))
+    leave, noticed = threading.Event(), []
+
+    def first(count):
+        if count == 1:
+            leave.set()
+            noticed.append(stops[0].wait(30))
+
+    stops, ticks = watch(monkeypatch, first)
+    monkeypatch.setattr(api, "_HEARTBEAT_SECONDS", 600)
+    try:
+        post(app, headers, raw, leave=leave)
+    finally:
+        leave.set()
+    assert noticed == [True] and ticks == [(1, "observation-0")]
+    status, result = post(app, headers, raw)
+    assert status == 200 and len(result["events"]) == 40
+    assert {(e["status"], e["reason"]) for e in result["events"]} == {("refused", "fee_schedule_unavailable")}
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_cancelling_an_import_request_keeps_its_place_until_its_replay_stops(tmp_path, monkeypatch, streaming):
+    app = _build_app(tmp_path)
+    headers = session(app)
+    client = Client(small(recording(*[observation(NOW + 1000 * n) for n in range(40)])))
+    checking, release = threading.Event(), threading.Event()
+
+    def first(count):
+        if count == 1:
+            checking.set()
+            release.wait(30)
+
+    if streaming:
+        monkeypatch.setattr(api, "_HEARTBEAT_SECONDS", 0.01)
+    stops, ticks = watch(monkeypatch, first)
+
+    async def cancel():
+        request = asyncio.ensure_future(client.request(app, headers))
+        assert await asyncio.to_thread(checking.wait, 30)
+        if streaming:
+            assert await asyncio.to_thread(client.beat.wait, 30)
+        request.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await request
+        # The replay is still inside its first check, so it still holds the place.
+        busy = await Client(small()).request(app, headers)
+        release.set()
+        for _ in range(3000):
+            after = await Client(small()).request(app, headers)
+            if after[0] != 409:
+                break
+            await asyncio.sleep(0.01)
+        return busy, after
+
+    busy, after = asyncio.run(cancel())
+    assert busy == (409, {"error": {"code": "import_busy", "message": "Another recording import is still running."}})
+    # The cancelled request stopped its replay at the next observation, which then gave the place back.
+    assert stops[0].is_set() and [tick for run, tick in ticks if run == 1] == ["observation-0"]
+    assert after == (200, replay(tape(), exact()))
+
+
 def test_a_real_connection_replays_an_import_and_a_client_that_leaves_stops_it(tmp_path, monkeypatch):
     frames = [observation(NOW + 1000 * n) for n in range(40)]
     raw = small(recording(*frames))
-    stops, ticks = [], []
+    stops, ticks, noticed = [], [], []
     checked = threading.Event()
     read_import, command = recording_stream.read_import, PredictionRuns.command
 
-    def read(upload, unique_keys, stop=None):
+    def read(upload, unique_keys, stop=None, announce=None):
         stops.append(stop)
-        return read_import(upload, unique_keys, stop)
+        return read_import(upload, unique_keys, stop, announce)
 
     def tick(self, action, body):
         if action == "tick":
             ticks.append((len(stops), body["request_id"]))
             if ticks == [(1, "observation-0")]:
                 checked.set()
-                assert stops[0].wait(10)
+                noticed.append(stops[0].wait(10))
         return command(self, action, body)
 
     server = WorkstationServer(home=tmp_path / "home", dist_dir=_dist(tmp_path))
@@ -336,19 +446,242 @@ def test_a_real_connection_replays_an_import_and_a_client_that_leaves_stops_it(t
             if status != 409:
                 break
             time.sleep(0.1)
-        assert status == 200 and [tick for run, tick in ticks if run == 1] == ["observation-0"]
+        assert status == 200 and noticed == [True] and [tick for run, tick in ticks if run == 1] == ["observation-0"]
     finally:
         server.stop()
+
+
+def ask(server, headers, body):
+    conn = http.client.HTTPConnection("127.0.0.1", server.bound_port, timeout=60)
+    try:
+        conn.request("POST", IMPORT, body=body, headers=headers)
+        response = conn.getresponse()
+        return response.status, json.loads(response.read())
+    finally:
+        conn.close()
+
+
+def test_a_client_that_leaves_a_streamed_answer_stops_its_replay(tmp_path, monkeypatch):
+    raw = small(recording(*[observation(NOW + 1000 * n) for n in range(40)]))
+    checking, noticed = threading.Event(), []
+
+    def first(count):
+        if count == 1:
+            checking.set()
+            noticed.append(stops[0].wait(10))
+
+    monkeypatch.setattr(api, "_HEARTBEAT_SECONDS", 0.01)
+    stops, ticks = watch(monkeypatch, first)
+    server = WorkstationServer(home=tmp_path / "home", dist_dir=_dist(tmp_path))
+    server.start()
+    try:
+        headers = _loopback_session(server).headers
+        conn = http.client.HTTPConnection("127.0.0.1", server.bound_port, timeout=60)
+        conn.request("POST", IMPORT, body=raw, headers=headers)
+        response = conn.getresponse()
+        # The answer began while the replay is still inside its first check.
+        assert checking.wait(30) and response.status == 200 and response.read(1) == b" "
+        conn.sock.shutdown(socket.SHUT_RDWR)
+        conn.close()
+        status = 409
+        for _ in range(300):
+            status, _ = ask(server, headers, small())
+            if status != 409:
+                break
+            time.sleep(0.1)
+        assert status == 200 and noticed == [True] and [tick for run, tick in ticks if run == 1] == ["observation-0"]
+    finally:
+        server.stop()
+
+
+@pytest.mark.parametrize("streaming", [False, True])
+def test_stopping_the_workstation_stops_an_import_at_its_next_observation(tmp_path, monkeypatch, streaming):
+    raw = small(recording(*[observation(NOW + 1000 * n) for n in range(40)]))
+    checking, noticed = threading.Event(), []
+
+    def first(count):
+        if count == 1:
+            checking.set()
+            # Nothing but the workstation stopping ends this wait early.
+            noticed.append(stops[0].wait(10))
+
+    if streaming:
+        monkeypatch.setattr(api, "_HEARTBEAT_SECONDS", 0.01)
+    stops, ticks = watch(monkeypatch, first)
+    before = set(threading.enumerate())
+    server = WorkstationServer(home=tmp_path / "home", dist_dir=_dist(tmp_path))
+    server.start()
+    response = None
+    try:
+        (serving,) = [t for t in threading.enumerate() if t not in before and t.name == "krellbot-workstation"]
+        headers = _loopback_session(server).headers
+        conn = http.client.HTTPConnection("127.0.0.1", server.bound_port, timeout=60)
+        conn.request("POST", IMPORT, body=raw, headers=headers)
+        assert checking.wait(30)
+        if streaming:
+            response = conn.getresponse()
+            assert response.status == 200 and response.read(1) == b" "
+    finally:
+        server.stop()
+    # The server thread ends, so the process can exit. No fixed time: a slow runner only takes longer.
+    serving.join(30)
+    try:
+        response = response or conn.getresponse()
+        body = json.loads(response.read())
+        assert not serving.is_alive() and noticed == [True] and [tick for _, tick in ticks] == ["observation-0"]
+        if streaming:
+            # A streamed answer already said 200, so its body names the stop and the status it would have had.
+            assert (response.status, body) == (
+                200,
+                {"error": {"code": "workstation_stopping", "message": STOPPING, "status": 503}},
+            )
+        else:
+            assert (response.status, body["error"]["message"]) == (503, STOPPING)
+    finally:
+        conn.close()
+
+
+def test_stopping_the_workstation_ends_an_upload_and_frees_its_place(tmp_path, monkeypatch):
+    app = _build_app(tmp_path)
+    headers = session(app)
+    closing = app.state.krellbot.closing
+    # Only the workstation stopping can end this stalled upload during the test.
+    monkeypatch.setattr(api, "_UPLOAD_IDLE_SECONDS", 600)
+
+    async def stop_during_upload():
+        client = Client(small(), size=100, stall=True)
+        upload = asyncio.ensure_future(client.request(app, headers))
+        while not client.sent and not upload.done():
+            await asyncio.sleep(0)
+        closing.set()
+        # A generous bound, not a timing claim: the upload ends at the next wake, not when it next goes idle.
+        done, _ = await asyncio.wait({upload}, timeout=30)
+        assert done
+        return upload.result()
+
+    assert message(asyncio.run(stop_during_upload())) == (503, STOPPING)
+    closing.clear()
+    assert post(app, headers, small()) == (200, replay(tape(), exact()))
+
+
+def test_a_recording_that_fails_its_checks_keeps_its_own_status_however_long_they_take(tmp_path, monkeypatch):
+    app = _build_app(tmp_path)
+    headers = session(app)
+    data = recording(observation(NOW), observation(NOW + 1000), observation(NOW + 500))
+    client = Client(small(data))
+    real, early = replay_module.replay, []
+
+    def slow(*args, **kwargs):
+        # The checks outlast many heartbeat intervals. Whitespace must not start before they pass.
+        early.append(client.beat.wait(1))
+        return real(*args, **kwargs)
+
+    monkeypatch.setattr(api, "_HEARTBEAT_SECONDS", 0.01)
+    monkeypatch.setattr(replay_module, "replay", slow)
+    assert message(asyncio.run(client.request(app, headers))) == (
+        400,
+        "Order observations by strictly increasing capture time.",
+    )
+    assert early == [False] and client.output[:1] == b"{"
+
+
+def test_a_long_replay_keeps_its_response_alive_and_ends_with_the_small_route_result(tmp_path, monkeypatch):
+    app = _build_app(tmp_path)
+    headers = session(app)
+    client, beats = Client(small()), []
+
+    def first(count):
+        if count == 1:
+            # The first check ends only once the response has started and whitespace has arrived.
+            beats.append(client.beat.wait(30))
+
+    monkeypatch.setattr(api, "_HEARTBEAT_SECONDS", 0.01)
+    watch(monkeypatch, first)
+    status, result = asyncio.run(client.request(app, headers))
+    assert beats == [True] and status == 200 and client.output[:1].isspace()
+    assert (client.headers["content-type"], client.headers["cache-control"]) == ("application/json", "no-store")
+    reference = call(app, PATH, headers, "POST", json.dumps({"recording": tape(), "strategy": exact()}).encode())
+    assert (status, result) == (reference[0], reference[2])
+
+
+@pytest.mark.parametrize("failure", ["workstation_stopping", "replay_failed"])
+def test_a_replay_that_fails_after_its_response_began_ends_with_a_refusal(tmp_path, monkeypatch, failure):
+    app = _build_app(tmp_path)
+    headers = session(app)
+    client, seen = Client(small()), []
+
+    def first(count):
+        if count == 1:
+            seen.append(client.beat.wait(30))
+            if failure == "replay_failed":
+                raise RuntimeError("an unexpected failure")
+            app.state.krellbot.closing.set()
+            seen.append(stops[0].wait(30))
+
+    monkeypatch.setattr(api, "_HEARTBEAT_SECONDS", 0.01)
+    stops, ticks = watch(monkeypatch, first)
+    status, body = asyncio.run(client.request(app, headers))
+    assert seen == [True] * (1 if failure == "replay_failed" else 2)
+    expected = {
+        "workstation_stopping": (STOPPING, 503),
+        "replay_failed": ("The prediction request could not be completed.", 500),
+    }[failure]
+    # The status line already said 200, so the body says what failed and the status it would have had.
+    assert status == 200 and client.output[:1].isspace() and [tick for _, tick in ticks] == ["observation-0"]
+    assert body == {"error": {"code": failure, "message": expected[0], "status": expected[1]}}
+    app.state.krellbot.closing.clear()
+    assert post(app, headers, small()) == (200, replay(tape(), exact()))
 
 
 def test_a_stalled_or_dropped_upload_frees_its_place(tmp_path, monkeypatch):
     app = _build_app(tmp_path)
     headers = session(app)
+    idle = api._UPLOAD_IDLE_SECONDS
     monkeypatch.setattr(api, "_UPLOAD_IDLE_SECONDS", 0.05)
     stopped = "The recording upload stopped before it finished. Try again."
     assert message(post(app, headers, small(), size=100, stall=True)) == (408, stopped)
     assert message(post(app, headers, small(), size=100, cut=2)) == (400, stopped)
+    # A slow runner can pause longer than the short wait between two chunks of an upload that succeeds.
+    monkeypatch.setattr(api, "_UPLOAD_IDLE_SECONDS", idle)
     assert post(app, headers, small()) == (200, replay(tape(), exact()))
+
+
+def test_a_body_without_a_length_is_refused_once_it_passes_the_limit(tmp_path, monkeypatch):
+    app = _build_app(tmp_path)
+    headers = session(app)
+    body = small()
+    # No Content-Length, so only the bytes received so far can refuse the body.
+    monkeypatch.setattr(recording_stream, "MAX_UPLOAD", 1000)
+    client = Client(body, size=100)
+    assert message(asyncio.run(client.request(app, headers))) == (413, "The submitted data is too large.")
+    assert client.reads == 11 < len(body) / 100
+    monkeypatch.setattr(recording_stream, "MAX_UPLOAD", len(body) - 1)
+    assert message(post(app, headers, body, size=100)) == (413, "The submitted data is too large.")
+    monkeypatch.setattr(recording_stream, "MAX_UPLOAD", len(body))
+    assert post(app, headers, body, size=100) == (200, replay(tape(), exact()))
+
+
+def test_an_observation_over_the_token_limit_refuses_the_recording(tmp_path, monkeypatch):
+    app = _build_app(tmp_path)
+    headers = session(app)
+    # small() writes each observation exactly as json.dumps does on its own.
+    longest = max(len(json.dumps(frame)) for frame in tape()["observations"])
+    monkeypatch.setattr(recording_stream, "MAX_TOKEN", longest - 1)
+    assert message(post(app, headers, small())) == (400, "Invalid recording or replay strategy.")
+    monkeypatch.setattr(recording_stream, "MAX_TOKEN", longest)
+    assert post(app, headers, small()) == (200, replay(tape(), exact()))
+
+
+def test_an_unfinished_observation_stops_the_reader_at_the_token_limit(monkeypatch):
+    monkeypatch.setattr(recording_stream, "MAX_TOKEN", 100_000)
+    head = json.dumps({"strategy": exact()}).encode() + b"\n"
+    # The observation never ends. The reader gives up at the limit instead of buffering to the end of the file.
+    body = head + b'{"observations":[{"title":"' + b"x" * 1_000_000
+    with (
+        pytest.raises(ValueError, match="Recording field too large"),
+        recording_stream.read_import(io.BytesIO(body), api._unique_keys),
+    ):
+        pass
 
 
 def test_full_temporary_storage_is_reported_as_storage(tmp_path, monkeypatch):
@@ -416,6 +749,25 @@ def test_capture_still_keeps_twenty_levels_per_side(tmp_path, monkeypatch):
     monkeypatch.setattr(time, "time_ns", lambda: NOW * 1_000_000)
     book = capture(tmp_path, "kalshi", TICKER, transport=object())["observations"][0]["book"]
     assert [len(book[side]) for side in SIDES] == [20] * 4
+
+
+def test_paired_simulation_and_capture_still_read_twenty_levels_per_side():
+    market = observation(NOW)["market"]
+    terms = {
+        "market_id": TICKER,
+        "rules": "\n\n".join(filter(None, (market["rules_primary"], market["rules_secondary"]))),
+        "cutoff_ms": market["close_ts_ms"],
+    }
+
+    def reads(levels):
+        yield lambda: paired_simulation.recorded_leg("kalshi", terms, deep(observation(NOW), levels), NOW)
+        yield lambda: capture_module._terms(recording(deep(observation(NOW), levels)), ("kalshi", TICKER))
+
+    for read in reads(20):
+        read()
+    for read in reads(21):
+        with pytest.raises(ValueError, match="Invalid recorded depth"):
+            read()
 
 
 def test_a_late_out_of_order_observation_refuses_the_tape_and_writes_nothing(tmp_path):

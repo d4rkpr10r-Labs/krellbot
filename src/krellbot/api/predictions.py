@@ -4,11 +4,12 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import tempfile
 import threading
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
 from starlette.requests import ClientDisconnect
 
@@ -21,10 +22,17 @@ _PAPER = "/api/v1/prediction-paper"
 _NO_STORE = {"Cache-Control": "no-store"}
 # A large recording upload that sends nothing for this long gives back its place.
 _UPLOAD_IDLE_SECONDS = 60
+# A replay still running this long after every check passed answers 200 at once. JSON whitespace
+# then follows at this interval until the result, so no idle browser or proxy ends the request.
+_HEARTBEAT_SECONDS = 15
+# How soon a stopping workstation ends an upload or a replay. Operations status streams wake as often.
+_WAKE_SECONDS = 0.25
+_STREAM_HEADERS = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
 _IMPORT_BUSY = "Another recording import is still running."
 _UPLOAD_STOPPED = "The recording upload stopped before it finished. Try again."
 _IMPORT_STORAGE = "Temporary storage for this recording is unavailable."
 _IMPORT_ENDED = "The replay stopped because its request ended."
+_IMPORT_CLOSING = "The workstation is stopping. Start it again to replay the recording."
 _IMPORT_INVALID = "Invalid recording or replay strategy."
 
 
@@ -47,6 +55,7 @@ _PUBLIC_MESSAGES = (
     _UPLOAD_STOPPED,
     _IMPORT_STORAGE,
     _IMPORT_ENDED,
+    _IMPORT_CLOSING,
     "Order observations by strictly increasing capture time.",
     "Invalid recording or replay strategy.",
     "The strategy pack does not match its saved revision.",
@@ -103,6 +112,38 @@ def _error(exc: PredictionReadError) -> JSONResponse:
         _FALLBACK_MESSAGES.get(exc.status, "The prediction request could not be completed."),
     )
     return JSONResponse({"error": {"code": exc.code, "message": message}}, status_code=exc.status, headers=headers)
+
+
+async def _until_set(flag: threading.Event):
+    """Return once another thread sets the flag. The launcher sets `closing` from its own thread."""
+    while not flag.is_set():
+        await asyncio.sleep(_WAKE_SECONDS)
+
+
+def _ending(response: JSONResponse) -> bytes:
+    """The end of a streamed 200: the result, or a refusal that names the status it would have had."""
+    if response.status_code == 200:
+        return response.body
+    error = json.loads(response.body)["error"]
+    return json.dumps({"error": {**error, "status": response.status_code}}, separators=(",", ":")).encode()
+
+
+async def _heartbeats(job: asyncio.Future, stop: threading.Event):
+    """Whitespace until the replay ends, then its result or refusal. The status line already said 200."""
+    try:
+        while not job.done():
+            await asyncio.wait({job}, timeout=_HEARTBEAT_SECONDS)
+            if not job.done():
+                yield b" "
+        try:
+            response = job.result()
+        except Exception as exc:  # noqa: BLE001 — after the status line, any failure ends the body in fixed words.
+            logging.getLogger("krellbot.api").warning("recording replay failed: %s", type(exc).__name__)
+            response = _error(PredictionReadError(500, "replay_failed", ""))
+        yield _ending(response)
+    finally:
+        # However the response ends, the replay stops at its next observation.
+        stop.set()
 
 
 def _unique_keys(pairs):
@@ -340,12 +381,22 @@ def register(app: FastAPI) -> None:
         if importing["busy"]:
             return _error(PredictionReadError(409, "import_busy", _IMPORT_BUSY))
 
-        def run(upload, stop):
+        loop = asyncio.get_running_loop()
+        stop = threading.Event()
+        checked = loop.create_future()
+
+        def announce():
+            # From the replay thread: every check of the recording passed and its first observation is next.
+            loop.call_soon_threadsafe(lambda: checked.done() or checked.set_result(None))
+
+        def run(upload):
             # The thread owns the spool file from here and closes it, whatever happens to the request.
             try:
-                with read_import(upload, _unique_keys, stop) as body:
+                with read_import(upload, _unique_keys, stop, announce) as body:
                     return replay_response(state.home, body)
             except Cancelled:
+                if state.closing.is_set():
+                    return _error(PredictionReadError(503, "workstation_stopping", _IMPORT_CLOSING))
                 return _error(PredictionReadError(409, "replay_stopped", _IMPORT_ENDED))
             except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError) as exc:
                 text = str(exc) if str(exc) in _PUBLIC_MESSAGES else _IMPORT_INVALID
@@ -356,51 +407,68 @@ def register(app: FastAPI) -> None:
                 upload.close()
 
         importing["busy"] = True
-        upload = None
-        job = None
+        closing = asyncio.ensure_future(_until_set(state.closing))
+        upload = chunk = job = None
         try:
             # An unnamed file on POSIX and delete-on-close on Windows, so a crash leaves nothing behind.
             upload = tempfile.TemporaryFile()  # noqa: SIM115 - the replay thread closes it once it starts
             chunks = request.stream()
             size = 0
             while True:
+                chunk = asyncio.ensure_future(chunks.__anext__())
+                # asyncio.wait never cancels the read, so the wait restarts with each chunk.
+                await asyncio.wait({chunk, closing}, timeout=_UPLOAD_IDLE_SECONDS, return_when=asyncio.FIRST_COMPLETED)
+                if closing.done():
+                    return _error(PredictionReadError(503, "workstation_stopping", _IMPORT_CLOSING))
+                if not chunk.done():
+                    return _error(PredictionReadError(408, "upload_stopped", _UPLOAD_STOPPED))
                 try:
-                    chunk = await asyncio.wait_for(chunks.__anext__(), _UPLOAD_IDLE_SECONDS)
+                    data = chunk.result()
                 except StopAsyncIteration:
                     break
-                size += len(chunk)
+                size += len(data)
                 if size > MAX_UPLOAD:
                     return _error(PredictionReadError(413, "payload_too_large", "The submitted data is too large."))
-                if chunk:
-                    await asyncio.to_thread(upload.write, chunk)
-            stop = threading.Event()
-            job = asyncio.ensure_future(asyncio.to_thread(run, upload, stop))
-        except asyncio.TimeoutError:
-            # Before OSError: from Python 3.11 this is the built-in TimeoutError, an OSError.
-            return _error(PredictionReadError(408, "upload_stopped", _UPLOAD_STOPPED))
+                if data:
+                    await asyncio.to_thread(upload.write, data)
+            job = asyncio.ensure_future(asyncio.to_thread(run, upload))
         except ClientDisconnect:
             return _error(PredictionReadError(400, "upload_stopped", _UPLOAD_STOPPED))
         except OSError:
             return _error(PredictionReadError(503, "storage_error", _IMPORT_STORAGE))
         finally:
+            if chunk is not None and not chunk.cancel() and not chunk.cancelled():
+                # Retrieved, so a read that failed as the workstation stopped logs nothing.
+                chunk.exception()
             if job is None:
+                closing.cancel()
                 importing["busy"] = False
                 if upload is not None:
                     upload.close()
-        # The place is given back when the thread ends, not when this request does.
-        job.add_done_callback(lambda _: importing.update(busy=False))
         listener = asyncio.ensure_future(disconnected(request))
+        for watcher in (listener, closing):
+            # Once the client leaves or the workstation stops, the replay stops at its next observation.
+            watcher.add_done_callback(lambda _: stop.set())
+
+        def ended(_):
+            # The place is given back when the thread ends, not when this request does.
+            importing["busy"] = False
+            listener.cancel()
+            closing.cancel()
+
+        job.add_done_callback(ended)
         try:
-            await asyncio.wait({job, listener}, return_when=asyncio.FIRST_COMPLETED)
+            # Waits never cancel the job, so a cancelled request cannot free the place while the thread runs.
+            await asyncio.wait({job, checked}, return_when=asyncio.FIRST_COMPLETED)
             if not job.done():
-                # The client left. The replay stops at its next observation and removes its files.
-                stop.set()
-            return await asyncio.shield(job)
+                # Every check passed. A replay that ends within one interval still answers with its own status.
+                await asyncio.wait({job}, timeout=_HEARTBEAT_SECONDS)
         except asyncio.CancelledError:
             stop.set()
             raise
-        finally:
-            listener.cancel()
+        if job.done():
+            return job.result()
+        return StreamingResponse(_heartbeats(job, stop), media_type="application/json", headers=_STREAM_HEADERS)
 
     @app.get(_PAPER + "/runs")
     def paper_status(request: Request):

@@ -142,12 +142,11 @@ export function PredictionReplay({ provider, market_id, saved }: {
       });
       setStart(0);
       const response = await replayRequest(imported ?? JSON.stringify(recording), payload, signal);
-      if (!response.ok) {
-        const body = await response.json().catch(() => ({}));
+      // A long import answers 200 before it ends, so a refusal can also arrive in a 200 body.
+      const body = await response.json().catch(() => null);
+      if (!response.ok || !body || body.error)
         throw new Error(body?.error?.message ?? "Replay could not run. Check the recording and forecast.");
-      }
-      const body: ReplayResult = await response.json();
-      if (!signal.aborted) setResult(body);
+      if (!signal.aborted) setResult(body as ReplayResult);
     });
   }
   const count = recording?.observations.length ?? 0;

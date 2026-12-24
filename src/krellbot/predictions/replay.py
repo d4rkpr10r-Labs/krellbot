@@ -34,7 +34,8 @@ from krellbot.predictions.public_http import FixtureTransport, PredictionReadErr
 from krellbot.predictions.recording_stream import MAX_FRAMES, FrameStore
 
 FORMAT = "krellbot.prediction-recording.v1"
-# Capture keeps 20 levels on each side. Replay accepts up to 50, for example from an imported file.
+# Capture keeps 20 levels on each side, and the other readers of recorded frames accept 20.
+# Only replay accepts up to 50, for example from an imported file.
 LEVELS = 20
 MAX_LEVELS = 50
 MAX_BYTES = 2 * 1024 * 1024
@@ -110,7 +111,7 @@ def _number(name, value):
     return parse_fixed_point(name, value, max_places=MAX_PLACES)
 
 
-def _book(raw, provider):
+def _book(raw, provider, limit=LEVELS):
     if set(raw) != {"observed_at_ms", *SIDES}:
         raise ValueError("Incomplete recorded book.")
     _integer(raw["observed_at_ms"])
@@ -119,7 +120,7 @@ def _book(raw, provider):
         rows = raw[side]
         if (
             not isinstance(rows, list)
-            or len(rows) > MAX_LEVELS
+            or len(rows) > limit
             or any(not isinstance(row, dict) or set(row) != {"price", "quantity"} for row in rows)
         ):
             raise ValueError("Invalid recorded depth.")
@@ -179,7 +180,7 @@ def _fee_identity(provider, frames):
     }
 
 
-def _frame(raw, identity):
+def _frame(raw, identity, limit=LEVELS):
     fields = {"captured_at_ms", "market", "book", "fees"}
     if identity.provider == "polymarket":
         fields.add("instrument")
@@ -196,7 +197,7 @@ def _frame(raw, identity):
         depth = depth.copy()
         if depth.pop("instrument", None) != raw["instrument"]:
             raise ValueError("Polymarket condition or outcome token mismatch.")
-    book = _book(depth, identity.provider) if depth is not None else None
+    book = _book(depth, identity.provider, limit) if depth is not None else None
     if book is not None and book["observed_at_ms"] > at:
         raise ValueError("Book is dated after the observation.")
     fees = None
@@ -389,7 +390,7 @@ def replay(
         _check_tokens(rows, identity.market_ticker)
     frames = []
     for index, row in enumerate(rows):
-        frame = _frame(row, identity)
+        frame = _frame(row, identity, MAX_LEVELS)
         if isinstance(rows, FrameStore):
             # Retain the verified identity and fee terms. Load the original depth only when used.
             frame = replace(frame, book=None, archived=(rows, index))
@@ -444,8 +445,9 @@ def replay(
         decisions = []
         for index, current in enumerate(frames):
             if current.archived:
-                # A streamed import stops at the next observation once its request has ended.
-                current.archived[0].check()
+                # Every check of the recording has passed. A streamed import says so before the first
+                # observation, and stops at the next one once its request has ended, even if no book is read.
+                current.archived[0].observe(index)
             providers[provider] = current
             result = service.command("tick", {"run_id": armed["run_id"], "request_id": f"observation-{index}"})
             decision = result["last_decision"]

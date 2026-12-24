@@ -484,16 +484,22 @@ to reproduce the default immediate-or-cancel simulation.
 
 Use **Import recording** for UTF-8 v1 files with up to 10,000 observations
 and 50 price levels on each side of each outcome. Less depth remains less
-depth. Capture still keeps 20 levels. The panel checks larger files when you
-run replay, shows 100 decisions per page and keeps the selected file for
-comparison and reruns. Allow room for two temporary copies and a local
-simulated ledger.
+depth. Capture still keeps 20 levels, and paired simulation still accepts
+20. The panel checks larger files when you run replay, shows 100 decisions
+per page and keeps the selected file for comparison and reruns.
+
+Allow free disk space for the uploaded file, a working copy of its
+observations and a local simulated ledger. The working copy stores each
+character outside printable ASCII as an escape. Text in other alphabets
+takes two or three times its size there, and the copy can reach six times
+the size of the file.
 
 A large replay is slow. A file with 10,000 observations and 50 levels can
 take about half an hour. Keep the page open until it ends. If the page
-closes or the connection drops, the replay stops at its next observation
-and its temporary files are removed. The workstation runs one large import
-at a time. Another one is refused until the first ends.
+closes, the connection drops or the workstation stops, the replay stops at
+its next observation and its temporary files are removed. The workstation
+runs one large import at a time. Another one is refused until the first
+ends.
 
 The 2 MiB JSON API stays available. For larger recordings, use the same
 authenticated session and CSRF header with
@@ -506,4 +512,15 @@ decoded characters. A byte order mark at the start of the recording is
 ignored. Duplicate fields, truncated files, extra content or invalid depth
 reject the whole request before the first check. An upload that sends
 nothing for 60 seconds is refused with status 408. A second import while
-one runs gets status 409.
+one runs gets status 409. If the workstation stops during an upload or a
+replay, the request gets status 503 with code `workstation_stopping`.
+
+A replay still running 15 seconds after the whole file passed its checks
+answers with status 200 at once. The body then receives a space every 15
+seconds, so the request is never silent for longer, and ends with the same
+result as the 2 MiB request. A replay that fails after that point ends the
+body with an `error` object instead. It holds `code`, `message` and
+`status`, the status the request would have had. Read the body to the end
+and check for `error`, not only the status line. Refusals of the file
+itself come before the first byte of the response and keep their own
+status.
