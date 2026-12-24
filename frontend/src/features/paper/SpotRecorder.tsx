@@ -42,10 +42,14 @@ function refusal(status: number, code: string | null, action: string) {
   if (code === "spot_watchlist_unreadable") return UNREADABLE_LIST;
   if (code === "spot_watchlist_full") return "The watch list already holds 64 pairs. Stop watching one first.";
   if (code === "spot_watchlist_busy") return "Another change to the watch list is being saved. Try again.";
-  if (code === "spot_capture_unavailable")
-    return action === "capture"
-      ? "The pass stopped because the archive can't be written. Refresh to see what was saved."
-      : "The recordings can't be read. If Krellbot stopped while saving one, Record due books repairs it.";
+  if (code === "spot_capture_unavailable") {
+    if (action === "capture")
+      return "The pass stopped because the archive can't be written. Refresh to see what was saved.";
+    // Either the change wasn't saved, or it was and the recordings shown after it can't be read.
+    if (action === "reset") return "Krellbot couldn't confirm that a new watch list started. Refresh to check it.";
+    if (action !== "read") return "Krellbot couldn't confirm the change to the watch list. Refresh to check it.";
+    return "The recordings can't be read. If Krellbot stopped while saving one, Record due books repairs it.";
+  }
   return "Recordings are unavailable right now. Refresh to try again.";
 }
 
@@ -132,7 +136,13 @@ function Recording({ venue, pair }: Market) {
   const [view, setView] = useState<Coverage | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Failure | null>(null);
+  // Set when this version can't read the watch list, until a list arrives. Other failures leave it.
+  const [unreadable, setUnreadable] = useState(false);
   const active = useRef<AbortController | null>(null);
+  const startButton = useRef<HTMLButtonElement>(null);
+  const watchButton = useRef<HTMLButtonElement>(null);
+  const refreshButton = useRef<HTMLButtonElement>(null);
+  const refocus = useRef(false);
 
   async function request(action = "read", market?: Market) {
     // Buttons stay focusable while busy, so a repeated press must not send a second request.
@@ -146,13 +156,25 @@ function Recording({ venue, pair }: Market) {
     active.current = null;
     setBusy(false);
     // A failure keeps the last recordings on the page, so no pair's row is unmounted.
-    if ("items" in outcome) setView(outcome);
-    else setError(outcome);
+    if ("items" in outcome) {
+      // A new list removes its button, so focus on it moves to the next step instead of the page.
+      refocus.current = document.activeElement === startButton.current;
+      setUnreadable(false);
+      setView(outcome);
+    } else {
+      if (outcome.code === "spot_watchlist_unreadable") setUnreadable(true);
+      setError(outcome);
+    }
   }
   useEffect(() => {
     void request();
     return () => active.current?.abort();
   }, []);
+  useEffect(() => {
+    if (!refocus.current) return;
+    refocus.current = false;
+    (watchButton.current?.disabled ? refreshButton.current : watchButton.current)?.focus();
+  });
   const items = view?.items ?? [];
   return (
     <div>
@@ -160,10 +182,17 @@ function Recording({ venue, pair }: Market) {
         Watch up to 64 pairs. Each pass reads up to two due pairs per venue from public data. Pairs become
         due after 15 seconds. Stopping keeps the recording. Paper runs and orders never use it.
       </p>
-      <button type="button" aria-disabled={busy} className="kbot-paper-runs__action" onClick={() => request()}>
+      <button
+        ref={refreshButton}
+        type="button"
+        aria-disabled={busy}
+        className="kbot-paper-runs__action"
+        onClick={() => request()}
+      >
         Refresh recordings
       </button>
       <button
+        ref={watchButton}
         type="button"
         className="kbot-paper-runs__action"
         disabled={!pair || items.length >= 64 || items.some((i) => i.venue === venue && i.pair === pair)}
@@ -181,8 +210,15 @@ function Recording({ venue, pair }: Market) {
       >
         Record due books
       </button>
-      {error?.code === "spot_watchlist_unreadable" && (
-        <button type="button" className="kbot-paper-runs__action" aria-disabled={busy} onClick={() => request("reset")}>
+      {/* Stays mounted while its own request runs, so focus stays on it. */}
+      {unreadable && (
+        <button
+          ref={startButton}
+          type="button"
+          className="kbot-paper-runs__action"
+          aria-disabled={busy}
+          onClick={() => request("reset")}
+        >
           Start a new watch list
         </button>
       )}
