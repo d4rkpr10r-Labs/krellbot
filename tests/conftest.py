@@ -8,7 +8,10 @@ one case never leaks into the next.
 
 from __future__ import annotations
 
+import errno
 import os
+import stat
+import sys
 
 # Set the keyring backend BEFORE importing pytest/keyring so the resolution
 # machinery picks up our fake.
@@ -17,6 +20,46 @@ os.environ.setdefault("PYTHON_KEYRING_BACKEND", "tests.fakes.fake_keyring.FakeKe
 import keyring
 import pytest
 from fakes.fake_keyring import FakeKeyring
+
+try:
+    import fcntl
+except ImportError:  # Windows
+    fcntl = None
+
+_fstat = os.fstat
+
+
+def _fsync_without_the_flush(fd):
+    """Refuse what ``os.fsync`` refuses, but skip the flush itself.
+
+    Every home here is a throwaway folder, so no test needs its files to
+    survive a power cut, and a flush costs far more on the Windows runners.
+    Only Windows refuses to flush a file opened read-only, and it is the one
+    refusal missing there, so the other systems make it here instead. Child
+    interpreters and SQLite keep their real flushes.
+    """
+    if not isinstance(fd, int):
+        fileno = getattr(fd, "fileno", None)
+        if fileno is None:
+            raise TypeError("argument must be an int, or have a fileno() method.")
+        fd = fileno()
+        if not isinstance(fd, int):
+            raise TypeError("fileno() returned a non-integer")
+    if fd < 0:
+        raise ValueError(f"file descriptor cannot be a negative integer ({fd})")
+    mode = _fstat(fd).st_mode
+    if fcntl is None:
+        return
+    if stat.S_ISREG(mode):
+        if fcntl.fcntl(fd, fcntl.F_GETFL) & os.O_ACCMODE == os.O_RDONLY:
+            raise OSError(
+                errno.EBADF, "Bad file descriptor (tests/conftest.py refuses a read-only flush, as Windows does)"
+            )
+    elif sys.platform.startswith("linux") and (stat.S_ISFIFO(mode) or stat.S_ISSOCK(mode) or stat.S_ISCHR(mode)):
+        raise OSError(errno.EINVAL, os.strerror(errno.EINVAL))
+
+
+os.fsync = _fsync_without_the_flush
 
 
 @pytest.fixture
