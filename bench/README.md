@@ -6,13 +6,33 @@ runner with power and concurrency settings held constant. Never use a live
 home. The browser harness creates a fresh temporary home, runs with the
 fake keyring and restricts the Python workstation to loopback.
 
+For a full repeat from the repository root, prepare two detached
+worktrees. The control predates the observers. Copy only the candidate's
+measurement files onto the original application. Keep the two raw result
+files outside the worktrees and retain any failed comparison.
+
 ```sh
-uv sync --frozen --group dev --python 3.13
-(cd frontend && npm ci --include=dev)
-uv run --no-sync python -m bench.runner baseline.json
-# After applying the change on the same machine
-uv run --no-sync python -m bench.runner candidate.json --against baseline.json
+set -eu
+run_dir=$(mktemp -d)
+git worktree add --detach "$run_dir/control" 19cf7caeca5fe41788a93a7069b1444061490a49
+git worktree add --detach "$run_dir/candidate" HEAD
+mkdir -p "$run_dir/control/bench"
+cp "$run_dir/candidate"/bench/*.py "$run_dir/control/bench/"
+cp "$run_dir/candidate/frontend/e2e/ns20-100k-rows.spec.ts" "$run_dir/control/frontend/e2e/"
+for tree in control candidate
+do
+    (cd "$run_dir/$tree" && uv sync --frozen --group dev --python 3.13 &&
+        cd frontend && npm ci --include=dev)
+done
+echo "$run_dir"
+(cd "$run_dir/control" && uv run --no-sync python -m bench.runner "$run_dir/control.json")
+(cd "$run_dir/candidate" && uv run --no-sync python -m bench.runner "$run_dir/candidate.json" --against "$run_dir/control.json")
 ```
+
+After saving both results, remove the two temporary worktrees with
+`git worktree remove` from the original checkout. The copied control
+harness is untracked or modified in that worktree. Remove the temporary
+copies and restore its original browser spec before removing the worktree.
 
 Each invocation rebuilds the frontend. The [paired workload](../docs/adr/0032-benchmark-pairs.md)
 uses 30 cold starts and 30 warm repeats. The input is the NS20 seed,
@@ -78,6 +98,89 @@ The durations must add up within 0.01 ms after rounding. The independent
 visible result. [ADR 0045](../docs/adr/0045-research-stage-clocks.md) records
 the measurement definitions and limitations. No timing enters a receipt.
 
+## Profiling the 100,000-bar case
+
+Read the compute, poll and summary-render entries together. Compute
+contains the nominal backtest and the zero-cost and stressed runs. Each
+backtest retains its own ledger. Only the nominal run builds the visible
+explanation. The poll interval includes the server's retrieval of the
+published result, and of its fill-model rows when the browser asks for
+them, before JSON rendering. Python consumers continue to
+receive independent editable copies. A new result rebuilds its charts.
+Selecting a bar retains them and loads its own detail and simulated fills.
+
+The profile identified three avoidable operations. In the same 5,000-bar
+prefix of the synthetic CSV, instrumenting the shared builder counted
+three full traces before the change and one afterward. Receipt, fill,
+ordered trace and cost hashes matched. Two HTTP reads previously requested
+two mutable snapshots and now request zero. A row selection no longer
+recomputes price markers. [ADR 1101](../docs/adr/1101-research-hot-paths.md)
+records the lifetime rules. These checks measure work removed. The full
+matched benchmark is required to establish latency.
+
+On dense charts the renderer can otherwise mount tens of thousands of
+marker nodes. Above 640 markers it combines paths by side, source and
+symbol within four SVG units, so a hollow diamond around a signal stays
+in its own path. Each timestamp and symbol remains present at its
+original close. Within each dense column the color on top can change
+where symbols overlap. This bounds the number of elements touched during
+selection without changing the trace or timer. On a dense line the
+display retains the first, minimum, maximum and last value per plot column
+in chronological order. Pinned inputs, raw export and source data remain
+complete. The gross and stressed runs each reread the CSV. Identical
+bytes, pack and ordered bar objects allow reuse of their parsed values
+and immutable decisions within this one submission. Each simulation
+executes its own ledger, entry protections and cost checks.
+
+The first matched candidate also exposed repeated scans during detail
+navigation. The workstation now checks once that bar timestamps are
+numeric and strictly ordered. It uses binary search on that trace, with
+the prior exact first-match lookup for other saved results. It folds
+ordered fill legs into end-of-bar positions once per loaded fill response.
+A backward selection therefore reads the last state at or before that
+bar. The selected row still shows all of its original legs, including a
+buy and stop in the same bar.
+
+### Initial candidate missed the detail target
+
+The complete [first matched measurement](history/cad0f36.json) at
+`cad0f36` ran on the same shared Cloud CPU as the control. All 60 rows
+matched the evidence and selected detail. The 30 cold runs had a
+17,382.5 ms median and 316 ms detail p95. The 30 warm runs had a
+20,653 ms median and 231 ms detail p95. The **cold p95 failed** the
+strict 250 ms threshold. This population remains separate from any
+subsequent run. Its measurements are provisional until repeated on
+fixed hardware. The next renderer shares its parsed close series,
+avoids the timestamp join table when there are no receipt trades and
+uses relative triangle edges to reduce SVG parsing.
+
+### Indexed results on the shared Cloud machine
+
+The [complete candidate](candidate.json) at `2f5530cf` and
+[control](baseline.json) at `19cf7cae` each contain 30 cold
+and 30 warm runs of NS20 v2. Times are milliseconds. Reductions use
+the corresponding control median.
+
+| Population | Control median | Candidate median | Reduction | Bottom median | Middle median | Detail p95 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Cold | 41,418 | 14,988 | 63.8% | 64 | 31 | 232 |
+| Warm | 40,706 | 18,269 | 55.1% | 34.5 | 23 | 143 |
+
+All four hashes match across the 120 submissions. Each navigation
+selected bar 50,000 and displayed 69.6489. Each candidate stage total
+reconciles to its first visible summary within 0.01 ms. Both populations
+passed the median, scroll and p95 checks on this computer. Neither
+measured revision, `2f5530cf` or `cad0f36`, is in this repository. A
+later separate run of 30 selections missed the 250 ms detail target at
+1,011 ms. Its record is not in `bench/`. The current code has not been
+timed. The shared CPU also ran intermittent low-priority work. These
+measurements are provisional. The fixed self-hosted runner must repeat
+the full comparison before a release claim.
+
+Both P-02 records predate this branch's merge with later main changes,
+including protection evidence in the trace and fill-model rows on the
+result route. The figures above describe only the revisions they name.
+
 ## Public engine tape
 
 Run the separate offline replay from the repository root with a fresh
@@ -114,3 +217,46 @@ values use Python Decimal strings. The fills hash includes every leg
 under its timestamp. The receipt hash covers the complete v1 receipt.
 [ADR 1102](../docs/adr/1102-public-engine-tape.md) defines when to publish
 a new reference. Any mismatch stops the report before output.
+
+## Compare the public spot tape across engines
+
+[The checked report](tapes/spot-v1/conformance.json) compares the current
+Krellbot simulator with an independently implemented standard-library
+interpreter. Reproduce it offline from the repository root.
+
+```sh
+python -I -S bench/independent_spot.py
+uv run --no-sync python -m bench.conformance
+```
+
+The first command runs without site packages. The second prints both sets
+of hashes and exits with an error on disagreement. It also checks the
+native receipt against the original public fixture. Neither command makes
+a speed comparison.
+
+The [strategy](tapes/spot-v1/strategy.json) compares the close with the
+two-close mean. A move from at or below to above buys, and a move from at
+or above to below sells. The first two bars cannot form a cross. The next
+open executes an order. Entry spends up to the cash balance including the
+10 bp fee and 5 bp adverse slippage, rounding quantity down to eight decimal
+places. A low reaching the stop 10% below the signal close sells at the
+lower of the open and stop before slippage. This includes an entry-bar
+stop and a later gap through a resting stop. A stopped bar cannot queue a
+new order. The last entry signal has no following open.
+
+This tape does not test every one of those rules. No close equals the
+mean, and no low equals a stop. The open after each signal equals that
+signal's close. No stopped bar carries an entry
+signal, and no queued sale meets a stop on its own bar. The report is not
+evidence for those cases.
+
+For an adapter, use the exact input bytes and field layouts emitted by
+`bench.independent_spot.replay`. Compute SHA-256 over UTF-8 compact JSON
+with sorted object keys and ordered arrays. The digests cover exact text,
+so equal values written differently do not match. Money strings are
+Python `str(Decimal)` results, where trailing zeros count (`89.955000`).
+Event numbers are Python float text (`103.0`).
+Compare ordered events, decisions, fills, cash history, ending cash,
+quantity and equity, plus event and fill counts. A missing field or
+different workload cannot support an agreement or speed claim. See
+[ADR 1104](../docs/adr/1104-public-spot-conformance.md).
