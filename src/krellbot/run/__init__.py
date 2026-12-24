@@ -95,6 +95,7 @@ from krellbot.pack import evaluate as kb_evaluate
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle as Candle
 from krellbot.pack.spot_plan import recurring_plan, signal_rules
+from krellbot.pack.venue_registry import PUBLIC_MARKETS
 from krellbot.run.reconcile import (
     OwnershipIdentity,
     asserted_stop_coids,
@@ -1777,6 +1778,40 @@ def tick(
                                     if dedup_fill is not None:
                                         owned = Decimal(str(dedup_fill.qty))
                                         entry_qty = Decimal(str(dedup_fill.qty))
+                                if entry_qty and venue in PUBLIC_MARKETS and armed.mode == "paper":
+                                    # The lot the wallet recorded with the buy's fill, as a settle
+                                    # after a restart counts it: never one worked out again from this
+                                    # tick's rules. The fee and any dust stay outside it. It is read
+                                    # from what the wallet holds, never from a venue read that can
+                                    # fail after the buy executed: the stop just placed rests under
+                                    # the entry's coid for exactly that lot.
+                                    lot = (
+                                        getattr(dedup_fill, "managed_qty", None)
+                                        if entry_state == "already_sent"
+                                        else getattr(venue_obj.order_by_coid(entry_coid_for_signal), "qty", None)
+                                    )
+                                    if (
+                                        isinstance(lot, Decimal)
+                                        and lot.is_finite()
+                                        and entry_qty.is_finite()
+                                        and Decimal(0) < lot <= entry_qty
+                                    ):
+                                        entry_qty = owned = lot
+                                    else:
+                                        # No lot to read: the wallet held this buy before this
+                                        # send, or its record holds none. Any amount credited
+                                        # here could count the buy twice, or the fee and dust as
+                                        # the strategy's. Credit nothing: as an obligation the buy
+                                        # holds entries on this venue and mode until its settle
+                                        # journals the recorded lot, once, by resolved_coid. If the
+                                        # fill records no lot, nothing settles it: it waits for an
+                                        # operator.
+                                        entry_qty = owned = Decimal(0)
+                                        audit_needs_reconcile(
+                                            OperationalStore(home / "ops.sqlite"), coid=entry_coid_for_signal
+                                        )
+                                        obligations_view = kb_obligations.read_obligations(home)
+                                        print("entry lot not read; held for reconcile", flush=True)
                             except _RunHeld as held:
                                 entries_suppressed = True
                                 entry_coid_for_signal = ""
@@ -5328,6 +5363,8 @@ def _recorded_entry_stop(home: Path, identity: OwnershipIdentity) -> Decimal | N
 
 def _fee_bps_for_venue(venue: str) -> int:
     """Taker fee in bps per venue. Matches PaperVenue constants."""
+    if venue == "hyperliquid":
+        return 7
     if venue == "kraken":
         return 40
     if venue == "coinbase":
@@ -5375,9 +5412,13 @@ def _fundable_entry_qty(
     Uses the same buy slippage and fee quantization as ``PaperVenue`` so a
     full-cap order does not request more quote cash than the venue will debit.
     """
+    from krellbot.data.expanded_spot import Rules
+
     if budget <= 0 or close_price <= 0:
         return Decimal(0)
     slip = Decimal(SLIPPAGE_BPS) / Decimal(10_000)
+    if isinstance(rules, Rules):
+        return rules.fundable(budget, close_price, slip)
     buy_price = (close_price * (Decimal(1) + slip)).quantize(
         Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
     )
@@ -5445,6 +5486,9 @@ def _emit_telemetry(
     """
     from krellbot import telemetry as kb_telemetry
 
+    if venue == "hollaex":
+        # The fixed integer-bps payload cannot represent hosted, fractional base fees.
+        return
     transport = kb_telemetry.resolve_transport(home, transport)
     if transport is None:
         return
