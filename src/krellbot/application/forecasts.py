@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import math
 import re
 import sqlite3
 import time
@@ -31,6 +32,8 @@ HORIZONS = {"resolution": 0, "1h": 3_600_000, "24h": 86_400_000, "7d": 604_800_0
 # decided_ms is the earliest stored reading that showed an outcome.
 EVIDENCE = {"undecided_ms": None, "not_open_ms": None, "decided_ms": None}
 _DECIDED = frozenset({DETERMINED, DISPUTED, AMENDED, FINALIZED})
+# A YES probability as a plain decimal from 0 to 1 with at most 18 places.
+PROBABILITY = re.compile(r"(0(\.[0-9]{1,18})?|1(\.0{1,18})?)")
 
 
 def _valid(item, now):
@@ -61,11 +64,7 @@ def _valid(item, now):
             and isinstance(item["skip_reason"], str)
             and bool(re.fullmatch("[a-z_]{1,64}", item["skip_reason"]))
         )
-    return (
-        item.keys() == FIELDS
-        and isinstance(value, str)
-        and bool(re.fullmatch(r"(0(\.[0-9]{1,18})?|1(\.0{1,18})?)", value))
-    )
+    return item.keys() == FIELDS and isinstance(value, str) and bool(PROBABILITY.fullmatch(value))
 
 
 def _create(db):
@@ -77,11 +76,9 @@ def _create(db):
 
 def _insert(db, item, now, *, run_id=None, revision=None):
     _create(db)
+    pair = item["provider"], item["market_id"]
     known = [
-        json.loads(row[0])
-        for row in db.execute(
-            "SELECT outcome FROM forecast_v1 WHERE provider=? AND market=?", (item["provider"], item["market_id"])
-        )
+        _stored(row[0]) for row in _fetch(db, "SELECT outcome FROM forecast_v1 WHERE provider=? AND market=?", pair)
     ]
     if any(row["outcome"] != "pending" for row in known):
         return False
@@ -233,15 +230,58 @@ def note_market(store, market, now):
 
 
 class _Unreadable(ValueError):
-    """A stored record that does not parse: bad JSON, bytes that are not UTF-8 or a number too long to read."""
+    """A stored record that does not parse: bad JSON, text that is not UTF-8, or a number too long or out of range."""
+
+
+# Damage found while reading a stored record. The transaction that found it rolls back, so nothing is written.
+_DAMAGED = (_Unreadable, TypeError, KeyError, AttributeError, RecursionError)
+
+
+def _unavailable():
+    """The list's answer for a record it cannot read."""
+    return PredictionReadError(503, "forecasts_unavailable", "The local forecast records could not be read.")
+
+
+def _not_json(constant):
+    raise ValueError("NaN and Infinity are not JSON.")
+
+
+def _finite(text):
+    value = float(text)
+    if not math.isfinite(value):
+        raise ValueError("A number out of range.")
+    return value
 
 
 def _stored(text):
-    """One stored record. A parse failure is damage to the store, never a bad request."""
+    """One stored record. A parse failure is damage to the store, never a bad request.
+
+    The list cannot show NaN or an infinite number, so a record holding one is damaged too.
+    """
     try:
-        return json.loads(text)
+        return json.loads(text, parse_constant=_not_json, parse_float=_finite)
     except ValueError as exc:
         raise _Unreadable("Unreadable forecast record.") from exc
+
+
+def _decoded(raw):
+    """Stored text, decoded as SQLite's default reader does, except that text that is not UTF-8 is a damaged record."""
+    try:
+        return raw.decode()
+    except UnicodeDecodeError as exc:
+        raise _Unreadable("Unreadable forecast record.") from exc
+
+
+def _fetch(db, sql, params):
+    """Registry rows, where text that is not UTF-8 raises _Unreadable rather than a store fault.
+
+    A busy or corrupt store still raises its own error. The connection may be the caller's, so its reader is restored.
+    """
+    previous, db.text_factory = db.text_factory, _decoded
+    try:
+        return db.execute(sql, params).fetchall()
+    finally:
+        db.text_factory = previous
 
 
 def _declared(db, provider, market):
@@ -275,8 +315,12 @@ class ForecastRegistry:
         if not _valid(item, now):
             raise ValueError("Invalid forecast declaration.")
         store = OperationalStore(self.path)
-        with closing(store.connect()), store.transaction() as db:
-            return _insert(db, item, now)
+        try:
+            with closing(store.connect()), store.transaction() as db:
+                return _insert(db, item, now)
+        except _DAMAGED as exc:
+            # A record of this contract is damaged, so nothing was registered.
+            raise _unavailable() from exc
 
     def rows(self):
         from krellbot.application.forecast_split import mask
@@ -306,11 +350,9 @@ class ForecastRegistry:
             ) from exc
         try:
             self.observe(current)
-        except (_Unreadable, TypeError, KeyError, AttributeError, RecursionError) as exc:
+        except _DAMAGED as exc:
             # A stored record is damaged, so no horizon recorded this reading.
-            raise PredictionReadError(
-                503, "forecasts_unavailable", "The local forecast records could not be read."
-            ) from exc
+            raise _unavailable() from exc
 
     def observe(self, market):
         """Only a local provider adapter passes a domain market. No caller-supplied outcomes."""
@@ -332,9 +374,7 @@ class ForecastRegistry:
         store = OperationalStore(self.path)
         with closing(store.connect()), store.transaction() as db:
             _create(db)
-            rows = db.execute(
-                "SELECT horizon,declaration,outcome FROM forecast_v1 WHERE provider=? AND market=?", pair
-            ).fetchall()
+            rows = _fetch(db, "SELECT horizon,declaration,outcome FROM forecast_v1 WHERE provider=? AND market=?", pair)
             if not rows:
                 raise ValueError("No declared event.")
             for horizon, declaration, prior in rows:

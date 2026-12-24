@@ -201,6 +201,9 @@ class FrozenSplit:
                 # The refusal can say that no later forecast was scorable, but nothing more.
                 if not split["test"] or not split["train"]:
                     raise ValueError("Need eligible independent training and test events.")
+                from krellbot.application.forecast_scores import bind_benchmarks
+
+                bind_benchmarks(self.path.parent, split)
                 data = {
                     "version": 1,
                     "cutoff_ms": cutoff_ms,
