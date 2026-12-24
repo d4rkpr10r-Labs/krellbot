@@ -132,6 +132,57 @@ it("offers a new watch list when this version can't read the old one", async () 
   expect(fetch.mock.calls[1][1]).toMatchObject({ method: "POST", headers: { "X-Krellbot-CSRF": "test-token" } });
 });
 
+it("keeps Start a new watch list in place while it runs, then moves focus to Watch pair", async () => {
+  let reply: (response: Response) => void = () => {};
+  const fetch = vi.fn((_path: string, _init: RequestInit) =>
+    fetch.mock.calls.length === 1
+      ? Promise.resolve(Response.json({ code: "spot_watchlist_unreadable" }, { status: 409 }))
+      : new Promise<Response>((resolve) => {
+          reply = resolve;
+        }),
+  );
+  vi.stubGlobal("fetch", fetch);
+  await openRecorder();
+  const start = await screen.findByRole("button", { name: "Start a new watch list" });
+  start.focus();
+  fireEvent.click(start);
+  await waitFor(() => expect(fetch).toHaveBeenCalledTimes(2));
+  // While the request runs, the button and focus stay where they were.
+  expect(screen.getByRole("button", { name: "Start a new watch list" })).toBe(start);
+  expect(document.activeElement).toBe(start);
+  reply(Response.json({ schema_version: "1", items: [] }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Start a new watch list" })).toBeNull());
+  expect(document.activeElement).toBe(screen.getByRole("button", { name: "Watch pair" }));
+});
+
+it("says a watch list change couldn't be confirmed when the archive can't answer", async () => {
+  const unavailable = () => Response.json({ code: "spot_capture_unavailable" }, { status: 409 });
+  const replies = [
+    Response.json({ schema_version: "1", items: [{ ...watch, pair: "XBTUSD" }] }),
+    unavailable(),
+    unavailable(),
+    Response.json({ code: "spot_watchlist_unreadable" }, { status: 409 }),
+    unavailable(),
+  ];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string, _init: RequestInit) => replies.shift() as Response),
+  );
+  await openRecorder();
+  await screen.findByRole("button", { name: "Stop watching kraken XBTUSD" });
+  const said = async (name: string) => {
+    fireEvent.click(screen.getByRole("button", { name }));
+    return (await screen.findByRole("alert")).textContent;
+  };
+  const change = "Krellbot couldn't confirm the change to the watch list. Refresh to check it.";
+  expect(await said("Watch pair")).toBe(change);
+  expect(await said("Stop watching kraken XBTUSD")).toBe(change);
+  expect(await said("Refresh recordings")).toMatch(/can't read the watch list/);
+  expect(await said("Start a new watch list")).toBe(
+    "Krellbot couldn't confirm that a new watch list started. Refresh to check it.",
+  );
+});
+
 it("explains a failed request in fixed words and never shows the failure's own text", async () => {
   const failures = [
     () => Promise.reject(new TypeError("Failed to fetch")),

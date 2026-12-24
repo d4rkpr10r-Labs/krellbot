@@ -24,13 +24,17 @@ invalid read and a backwards Coinbase sequence leave a gap with no depth.
 A snapshot that lands one full interval or more after its due time is
 marked `missed_interval`. Nothing is filled in.
 
-A Coinbase book numbered below the last recorded book is a
-`source_regression` gap. The read after that gap starts from the number
-the exchange sends, so a sequence reset leaves one gap. One stale reply
-also leaves one gap, and a current book after it is kept as usual. Two
-lower numbers in a row count as a reset. A last book this version cannot
-read has no number to compare with. The rule uses only what the archive
-already stores: the last row's gap and the last book's number.
+A Coinbase book numbered below the newest earlier book is a
+`source_regression` gap. The check looks back past gaps that hold no book,
+such as failed reads, at most 1,000 rows, about four hours of reads. If it
+meets a `source_regression` gap before a book, the exchange may have
+restarted its numbering, so the new book is kept whatever its number. A
+sequence reset therefore leaves one gap, even with failed reads around it.
+One stale reply also leaves one gap, and a current book after it is kept.
+Two lower numbers in a row count as a reset. A book is also kept when there
+is nothing to compare with: the earlier book is one this version cannot
+read, or the last 1,000 rows hold no book and no such gap. The rule uses
+only what the archive already stores.
 
 A due time more than one interval away, or a last observation stamped
 after the current time, comes from a clock that has since stepped back.
