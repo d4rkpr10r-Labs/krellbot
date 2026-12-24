@@ -28,6 +28,20 @@ _AMOUNT = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,18})?")
 _KRAKEN_KEY = re.compile("[XZ]([A-Z0-9]{3})[XZ]([A-Z0-9]{3})")
 
 
+class RateLimited(OSError):
+    """The exchange answered 429. ``retry_after`` is its Retry-After in whole seconds, or None."""
+
+    def __init__(self, retry_after: int | None):
+        super().__init__("The exchange asked for fewer requests")
+        self.retry_after = retry_after
+
+
+def _retry_after(headers) -> int | None:
+    """A Retry-After given in seconds. An HTTP date or anything else gives None."""
+    value = str(headers.get("Retry-After", "")).strip() if headers is not None else ""
+    return int(value) if re.fullmatch("[0-9]{1,9}", value) else None
+
+
 def supported(venue: str, pair: str) -> bool:
     return venue in _SYMBOL and bool(_SYMBOL[venue].fullmatch(pair))
 
@@ -52,6 +66,8 @@ def _fetch(host: str, path: str) -> bytes:
             raw = response.read(MAX_BODY + 1)
     except urllib.error.HTTPError as exc:
         exc.close()  # Including redirects. Never follow an exchange-supplied URL.
+        if exc.code == 429:
+            raise RateLimited(_retry_after(exc.headers)) from None
         raise OSError("The exchange refused the request") from None
     if len(raw) > MAX_BODY:
         raise ValueError("Response exceeds the size limit")
@@ -169,7 +185,11 @@ def _decode(venue: str, pair: str, raw: bytes) -> dict:
     }
 
 
-def observe(venue: str, pair: str) -> dict:
+def observe(venue: str, pair: str, *, refused=None) -> dict:
+    """One book read. ``refused`` is told of a rate limit reply, so a caller can honour its Retry-After.
+
+    The row is the same either way.
+    """
     if not supported(venue, pair):
         raise ValueError("Unsupported spot market")
     try:
@@ -182,7 +202,9 @@ def observe(venue: str, pair: str) -> dict:
         result = _decode(venue, pair, raw)
     except (ValueError, KeyError, TypeError, RecursionError):
         result = {"status": "gap", "gap": "invalid_book"}
-    except (OSError, http.client.HTTPException):
+    except (OSError, http.client.HTTPException) as exc:
+        if refused is not None and isinstance(exc, RateLimited):
+            refused(exc)
         result = {"status": "gap", "gap": "provider_unavailable"}
     return {
         "schema_version": "1",
