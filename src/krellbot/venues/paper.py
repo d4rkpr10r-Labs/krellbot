@@ -296,7 +296,7 @@ class PaperVenue:
 
     def snapshot(self) -> Truth:
         self._apply_triggered_stops()
-        return _to_truth(self._state)
+        return _to_truth(self._state, self.venue)
 
     @contextmanager
     def entry_prices(self, coid: str, pair: str) -> Iterator[None]:
@@ -691,6 +691,13 @@ class PaperVenue:
         ``coid`` matches is an executed entry or exit; a stop fill whose
         ``order_coid`` matches is an executed stop; a resting order with the
         coid is open; nothing at all is a proven absence.
+
+        A registry v2 buy counts the lot its fill records as protected
+        (``managed_qty``), never its gross quantity: the base fee and any dust
+        stay in the wallet, outside the order's owner (ADR 1009). Its sells,
+        and every fill of the other venues, count their quantity. A registry
+        v2 buy whose record holds no lot is ``unknown``: the settle leaves it
+        for reconcile rather than count the gross.
         """
         self._apply_triggered_stops()
         direct = [f for f in self._state.get("recent_fills", []) if f.get("coid") == coid and f.get("pair") == pair]
@@ -699,7 +706,15 @@ class PaperVenue:
         ]
         fills = direct or stop_fills
         if fills:
-            qty = sum((Decimal(str(f.get("qty", "0"))) for f in fills), Decimal(0))
+            counted = [
+                _recorded_lot(f)
+                if self.venue in PUBLIC_MARKETS and f.get("side") == "buy"
+                else Decimal(str(f.get("qty", "0")))
+                for f in fills
+            ]
+            if None in counted:
+                return OrderOutcome(status="unknown")
+            qty = sum(counted, Decimal(0))
             ids = tuple(str(f.get("id", "")) for f in fills)
             return OrderOutcome(status="filled", filled_qty=qty, fill_ids=ids, authoritative=True)
         if any(o.get("coid") == coid and o.get("pair") == pair for o in self._state.get("open_orders", [])):
@@ -927,7 +942,27 @@ class _UntimedPublicFill(_PublicFill, UntimedFill):
     """A registry v2 fill with an unusable ``ts_ms``: read as untimed, with the same exact cash fields."""
 
 
-def _to_truth(state: dict) -> Truth:
+def _recorded_lot(fill: dict) -> Decimal | None:
+    """The protected lot a registry v2 buy's fill records (ADR 1009); None when it records none.
+
+    A lot is positive, finite and no more than the quantity bought. No reader
+    puts the gross quantity in its place: that would give the strategy the fee
+    and any dust.
+    """
+    try:
+        lot, bought = Decimal(str(fill["managed_qty"])), Decimal(str(fill["qty"]))
+    except (KeyError, ArithmeticError, ValueError):
+        return None
+    return lot if lot.is_finite() and bought.is_finite() and Decimal(0) < lot <= bought else None
+
+
+def _to_truth(state: dict, venue: str | None = None) -> Truth:
+    """The wallet ``state`` as a ``Truth``, its fills read by the rules of ``venue``.
+
+    ``PaperVenue`` passes the venue it serves, which ``order_outcome`` also
+    reads by, so a file naming another venue cannot change how either reads
+    a fill. A reader without a wallet goes by the venue the file names.
+    """
     balances = [
         Balance(asset=str(k), free=Decimal(str(v))) for k, v in state.get("balances", {}).items() if Decimal(str(v)) > 0
     ]
@@ -949,12 +984,13 @@ def _to_truth(state: dict) -> Truth:
         timed = type(made) is int and made > 0
         extra = {}
         fill_type = Fill if timed else UntimedFill
-        if state.get("venue") in PUBLIC_MARKETS:
+        if (state.get("venue") if venue is None else venue) in PUBLIC_MARKETS:
             quantity, price, fee = (Decimal(str(f[k])) for k in ("qty", "price", "fee"))
             quote_fee = fee if f["fee_asset"] == _base_quote(f["pair"])[1] else Decimal(0)
             gross = quantity * price
             extra = {
-                "managed_qty": Decimal(str(f.get("managed_qty", quantity))),
+                # A buy with no lot on record claims none, never its gross: order_outcome holds it unknown.
+                "managed_qty": Decimal(str(f.get("managed_qty", 0 if f["side"] == "buy" else quantity))),
                 "cash_delta": (gross if f["side"] == "sell" else -gross) - quote_fee,
             }
             fill_type = _PublicFill if timed else _UntimedPublicFill

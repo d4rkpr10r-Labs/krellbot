@@ -592,3 +592,5 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - The observation worker never checks a stopped run whose position has settled, so a later amended result is not paid.
 - The public transport drops the raw HTTP status, so a provider 400 or 403 on one request pauses the whole provider.
 - The paper capabilities payload has no observation-worker status, so the estimated next check on a prediction run cannot account for a running worker.
+- An operator `executed` resolve journals whatever quantity is typed, capped only at the requested quantity (`run._settle_by_operator`), so typing a HollaEx paper buy's gross quantity leaves the strategy owning more than its stop's lot.
+- `PaperVenue.place_entry_with_stop` answers a coid the wallet already holds with the resting stop's quantity as `filled_qty`, which for a HollaEx buy is the protected lot, not the quantity bought, so a tick reaching that branch would write a spurious `partial_fill` audit row; the tick's `order_by_coid` check keeps it out today.
