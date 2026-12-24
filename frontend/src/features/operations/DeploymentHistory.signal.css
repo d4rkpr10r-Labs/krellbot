@@ -56,7 +56,7 @@
 .kbot-ops__history .kbot-ops__history-head .kbot-ops__panel-title {
   margin: 0;
   font-family: inherit;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 1.2px;
   text-transform: uppercase;
@@ -73,7 +73,7 @@
   background: color-mix(in srgb, var(--panel, #18354a) 45%, var(--surface, #14222e));
   color: var(--seafoam, #a8d8d1);
   font-family: inherit;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.04em;
   white-space: nowrap;
@@ -94,7 +94,7 @@
   border: 1px solid var(--line, #22465d);
   border-radius: var(--radius-control, 7px);
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   letter-spacing: 0.01em;
   cursor: pointer;
@@ -112,14 +112,12 @@
 
 /* ============ honest loading / empty states ============ */
 
+/* Empty and loading lines sit in the history panel as plain muted text. */
 .kbot-ops__history .kbot-ops__empty {
   margin: 0;
-  padding: 10px 14px;
-  border: 1px dashed color-mix(in srgb, var(--line, #22465d) 80%, transparent);
-  border-radius: var(--radius-control, 7px);
-  background: color-mix(in srgb, var(--navy, #0e1c29) 30%, var(--surface, #14222e));
+  padding: var(--space-3) 0;
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.65;
   color: var(--muted, #abc4d8);
   overflow-wrap: anywhere;
@@ -133,12 +131,11 @@
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-  padding: 10px 14px;
-  border: 1px solid var(--caution-border, #736044);
-  border-radius: var(--radius-control, 7px);
-  background: color-mix(in srgb, var(--caution-bg, #2b271f) 55%, var(--surface, #14222e));
+  /* A caution callout inside the panel: a rule on the left, not a box. */
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
+  border-left: 3px solid var(--caution-border, #736044);
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   line-height: 1.6;
   color: var(--caution-text, #e2c193);
   overflow-wrap: anywhere;
@@ -151,7 +148,7 @@
   background: color-mix(in srgb, var(--panel, #18354a) 60%, var(--surface, #14222e));
   border: 1px solid color-mix(in srgb, var(--caution-text, #e2c193) 45%, var(--line, #22465d));
   color: var(--caution-text, #e2c193);
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
 }
 
 /* ============ rows ============ */
@@ -161,14 +158,14 @@
   min-width: 480px;
   border-collapse: collapse;
   font-family: inherit;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-ops__history .kbot-ops__table th {
   padding: 6px 10px;
   border-bottom: 1px solid var(--line, #22465d);
   font-family: inherit;
-  font-size: 10px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -228,7 +225,7 @@
 .kbot-ops__history .kbot-ops__history-id,
 .kbot-ops__history .kbot-ops__history-ts {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   font-variant-numeric: tabular-nums;
 }
 
@@ -242,24 +239,20 @@
   min-width: 0;
 }
 
-.kbot-ops__history .kbot-ops__history-detail .kbot-ops__empty {
-  border-style: solid;
-}
-
+/* Inside the history panel the facts are a group marked by a rule on the
+   left, not a box (docs/design-system.md, Surfaces). */
 .kbot-ops__history .kbot-ops__history-facts {
   display: grid;
   gap: 6px;
   margin: 0;
   min-width: 0;
-  padding: 10px 14px;
-  background: color-mix(in srgb, var(--navy, #0e1c29) 40%, var(--surface, #14222e));
-  border: 1px solid var(--line, #22465d);
-  border-radius: var(--radius-control, 7px);
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
+  border-left: 2px solid var(--line, #22465d);
 }
 
 .kbot-ops__history .kbot-ops__history-facts dt {
   font-family: inherit;
-  font-size: 10px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.08em;
   text-transform: uppercase;
@@ -269,7 +262,7 @@
 .kbot-ops__history .kbot-ops__history-facts dd {
   margin: 0 0 4px;
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   line-height: 1.6;
   color: var(--text, #e9f0f5);
   overflow-wrap: anywhere;
@@ -280,7 +273,7 @@
 .kbot-ops__history .kbot-ops__kill-helper {
   margin: 0;
   font-family: inherit;
-  font-size: 11.5px;
+  font-size: var(--font-size-sm);
   line-height: 1.6;
   color: var(--muted, #abc4d8);
   overflow-wrap: anywhere;

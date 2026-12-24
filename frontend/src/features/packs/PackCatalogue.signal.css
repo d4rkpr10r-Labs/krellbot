@@ -180,22 +180,18 @@
   gap: 8px;
 }
 
-.kbot-pack-catalogue__install,
-.kbot-pack-catalogue__checkout {
+.kbot-pack-catalogue__install {
   min-height: 44px;
   min-width: 44px;
 }
 
 .kbot-pack-catalogue__install:disabled,
-.kbot-pack-catalogue__install[aria-disabled="true"],
-.kbot-pack-catalogue__checkout:disabled,
-.kbot-pack-catalogue__checkout[aria-disabled="true"] {
+.kbot-pack-catalogue__install[aria-disabled="true"] {
   opacity: 0.55;
   cursor: not-allowed;
 }
 
-.kbot-pack-catalogue__install:focus-visible,
-.kbot-pack-catalogue__checkout:focus-visible {
+.kbot-pack-catalogue__install:focus-visible {
   outline: 2px solid var(--focus-ring);
   outline-offset: 2px;
 }
