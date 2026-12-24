@@ -1,4 +1,4 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { SpotBooks } from "./SpotBooks";
 
@@ -13,6 +13,13 @@ const recent = [
   { sequence: 1, source_sequence: null, observed_ms, gap: null },
   { sequence: 2, source_sequence: null, observed_ms: observed_ms + 15000, gap: "invalid_book" },
 ];
+// A later read lists five newer observations, so snapshot #1 is no longer among them.
+const later = [3, 4, 5, 6, 7].map((n) => ({
+  sequence: n,
+  source_sequence: null,
+  observed_ms: observed_ms + 15000 * (n - 1),
+  gap: null,
+}));
 const market = { venue: "kraken", pair: "XXBTZUSD" };
 const sha = "a".repeat(64);
 const leg = (price: string, quantity: string, fee: string) => ({ price, quantity, fee });
@@ -57,6 +64,9 @@ async function open(reply: Response | Promise<Response> | Error, limit = "") {
   return fetch;
 }
 
+// The estimate's own disclosure: the recorder above it has a status region of its own.
+const depth = () => screen.getByText("Simulate against recorded depth").closest("details") as HTMLElement;
+
 function pending() {
   let reply: (response: Response) => void = () => {};
   const answer = new Promise<Response>((resolve) => (reply = resolve));
@@ -85,10 +95,71 @@ it("reports the observed partial fill and remaining size and drops stale results
 
 it("says in the status a screen reader hears that the fill and the quote change are estimates", async () => {
   await open(Response.json(receipt));
-  const status = (await screen.findByRole("status")).textContent;
-  expect(status).toMatch(/^2 of 5 would fill \(estimate\)/);
-  expect(status).toMatch(/Estimated quote change -201\.302/);
-  expect(status).not.toMatch(/Filled/);
+  await screen.findByText(/2 of 5 would fill/);
+  const status = within(depth()).getByRole("status");
+  expect(status.textContent).toMatch(/^2 of 5 would fill \(estimate\)/);
+  expect(status.textContent).toMatch(/Estimated quote change -201\.302/);
+  expect(status.textContent).not.toMatch(/Filled/);
+  // It names the snapshot it came from, to the second.
+  expect(status.textContent).toMatch(/From snapshot #1, recorded .*:40 [AP]M/);
+});
+
+it("mounts the estimate's status region before it holds text, so a new estimate is announced", async () => {
+  const { answer, settle } = pending();
+  await open(answer);
+  const status = within(depth()).getByRole("status");
+  expect(status.textContent).toBe("");
+  await settle(Response.json(receipt));
+  expect(within(depth()).getByRole("status")).toBe(status);
+  expect(status.textContent).toMatch(/2 of 5 would fill/);
+});
+
+it("shows each snapshot's time to the second and gives the disclosure the shared 44px summary", async () => {
+  await open(Response.json(receipt));
+  expect(screen.getByRole("option", { name: /^#1 / }).textContent).toMatch(/:40 [AP]M$/);
+  expect(screen.getByRole("option", { name: /^#2 / }).textContent).toMatch(/:55 [AP]M$/);
+  expect(depth().className).toBe("kbot-paper-runs__export-details");
+});
+
+it("keeps the typed order, the chosen snapshot and its estimate when a refresh drops that snapshot", async () => {
+  const fetch = await open(Response.json(receipt));
+  await screen.findByText(/2 of 5 would fill/);
+  const status = within(depth()).getByRole("status");
+  fetch.mockResolvedValueOnce(Response.json({ schema_version: "1", items: [{ ...market, recent: later }] }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh recordings" }));
+  expect(await screen.findByRole("option", { name: /^#7 / })).toBeTruthy();
+  expect(screen.queryAllByText(/^#1 /, { selector: "li" })).toEqual([]);
+  expect((screen.getByLabelText("Book sequence") as HTMLSelectElement).value).toBe("1");
+  expect(screen.getByRole("option", { name: /^#1 / }).textContent).toMatch(/:40 [AP]M$/);
+  expect((screen.getByLabelText("Base quantity") as HTMLInputElement).value).toBe("5");
+  expect(within(depth()).getByRole("status")).toBe(status);
+  expect(status.textContent).toMatch(/2 of 5 would fill \(estimate\)/);
+  expect(status.textContent).toMatch(/From snapshot #1, recorded .*:40 [AP]M/);
+});
+
+it("checks each answer against the snapshot as chosen, even after a refresh drops it from the list", async () => {
+  const { answer, settle } = pending();
+  const fetch = await open(answer);
+  fetch.mockResolvedValueOnce(Response.json({ schema_version: "1", items: [{ ...market, recent: later }] }));
+  fireEvent.click(screen.getByRole("button", { name: "Refresh recordings" }));
+  await screen.findByRole("option", { name: /^#7 / });
+  // The estimate that was running during the refresh still shows.
+  await settle(Response.json(receipt));
+  expect(screen.getByText(/2 of 5 would fill/)).toBeTruthy();
+  // So does a new estimate for the same snapshot, which the list no longer shows.
+  fetch.mockResolvedValueOnce(Response.json(receipt));
+  fireEvent.click(screen.getByRole("button", { name: "Simulate fill" }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Simulate fill" }).getAttribute("aria-disabled")).toBe("false"),
+  );
+  expect(fetch).toHaveBeenCalledTimes(4);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(within(depth()).getByRole("status").textContent).toMatch(/2 of 5 would fill.*From snapshot #1/);
+  // An answer about another recording of #1 does not match the snapshot as it was chosen.
+  fetch.mockResolvedValueOnce(Response.json({ ...receipt, observed_ms: observed_ms + 1000 }));
+  fireEvent.click(screen.getByRole("button", { name: "Simulate fill" }));
+  expect((await screen.findByRole("alert")).textContent).toBe(unavailable);
+  expect(within(depth()).getByRole("status").textContent).toBe("");
 });
 
 it("never presents a mismatched snapshot as a fill", async () => {

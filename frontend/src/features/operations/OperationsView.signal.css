@@ -843,3 +843,52 @@
     min-width: 420px;
   }
 }
+
+/* ============ paper run health ============ */
+
+.kbot-ops .kbot-ops__health-connection,
+.kbot-ops .kbot-ops__health-summary {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--muted, #abc4d8);
+  overflow-wrap: anywhere;
+}
+
+.kbot-ops .kbot-ops__health {
+  position: relative;
+}
+
+.kbot-ops .kbot-ops__health-alert {
+  margin: 0;
+  font-size: var(--font-size-sm);
+  color: var(--caution-text, #e2c193);
+}
+
+/* Empty until updates stop. It stays in the page, out of the layout, so the
+   change is heard when it comes. */
+.kbot-ops .kbot-ops__health-alert:empty {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+
+/* Read once keeps focus while it reads, so it is marked, not disabled. */
+.kbot-ops .kbot-ops__health button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.kbot-ops .kbot-ops__health caption {
+  padding: 0 0 var(--space-2);
+  text-align: left;
+  font-size: var(--font-size-sm);
+  font-weight: var(--font-weight-label, 600);
+  color: var(--text);
+}
+
+.kbot-ops .kbot-ops__health time {
+  font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
+  font-size: var(--font-size-xs);
+}

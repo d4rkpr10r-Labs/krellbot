@@ -13,7 +13,13 @@ from fastapi.responses import JSONResponse
 from krellbot.application import spot_depth
 from krellbot.application.intrabar_detail import LEVEL, NUMBER, inspect_bar
 from krellbot.application.paper_replay_compare import REPLAY_VENUES, project_replay_compare
-from krellbot.application.spot_capture import PROVIDERS, SpotCaptureService
+from krellbot.application.spot_capture import (
+    PROVIDERS,
+    SpotCaptureService,
+    WatchlistBusy,
+    WatchlistFull,
+    WatchlistUnreadable,
+)
 from krellbot.application.spot_variants import bar_sensitivity, stop_variant
 from krellbot.backtest.engine import STOP_MODELS
 from krellbot.data import spot_books
@@ -83,6 +89,8 @@ def register(app: FastAPI) -> None:
                     return invalid
             elif len(q.multi_items()) == 1 and action == "capture":
                 report = await asyncio.to_thread(service.run_once, dict.fromkeys(PROVIDERS, 2))
+            elif len(q.multi_items()) == 1 and action == "reset":
+                await asyncio.to_thread(service.start_new_list)
             elif len(q.multi_items()) == 3 and action in ("watch", "unwatch"):
                 venue, pair = q.get("venue", ""), q.get("pair", "")
                 if not spot_books.supported(venue, pair):
@@ -96,6 +104,9 @@ def register(app: FastAPI) -> None:
             return JSONResponse(body, headers=headers)
         except PredictionReadError as exc:
             return JSONResponse({"code": exc.code}, status_code=exc.status, headers=headers)
+        except (WatchlistUnreadable, WatchlistFull, WatchlistBusy) as exc:
+            code = {WatchlistUnreadable: "unreadable", WatchlistFull: "full", WatchlistBusy: "busy"}[type(exc)]
+            return JSONResponse({"code": "spot_watchlist_" + code}, status_code=409, headers=headers)
         except (ValueError, OSError, TypeError, KeyError, sqlite3.Error, RecursionError):
             return JSONResponse({"code": "spot_capture_unavailable"}, status_code=409, headers=headers)
 

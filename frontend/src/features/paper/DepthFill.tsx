@@ -2,11 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
 
-type Item = {
-  venue: string;
-  pair: string;
-  recent: { sequence: number; observed_ms: number; gap: string | null }[];
-};
+type Snapshot = { sequence: number; observed_ms: number; gap: string | null };
+type Item = { venue: string; pair: string; recent: Snapshot[] };
 type Request = {
   venue: string;
   pair: string;
@@ -147,15 +144,48 @@ function verified(row: Result, sent: Request, observedMs: number | undefined): b
 export function DepthFill({ item }: { item: Item }) {
   const [open, setOpen] = useState(false);
   return (
-    <details onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details className="kbot-paper-runs__export-details" onToggle={(e) => setOpen(e.currentTarget.open)}>
       <summary>Simulate against recorded depth</summary>
       {open && <Simulation item={item} />}
     </details>
   );
 }
 
+function Estimate({ result }: { result: Result }) {
+  const at = plainTime(result.observed_ms, { seconds: true });
+  return (
+    <>
+      <p>
+        {result.filled} of {result.requested} would fill (estimate) · {result.remaining} unfilled
+        {result.unfilled_because && ` ${unfilled[result.unfilled_because]}`}
+      </p>
+      <p>
+        From snapshot #{result.sequence}, recorded <time dateTime={at.iso ?? undefined}>{at.text}</time>
+      </p>
+      <p>
+        Estimated fee {result.fee} at {result.fee_bps} bps · Estimated quote change {result.cash_delta}
+      </p>
+      <ol>
+        {result.legs.map((leg) => (
+          <li key={leg.price}>
+            {leg.quantity} at {leg.price} · Fee {leg.fee}
+          </li>
+        ))}
+      </ol>
+      <p>
+        Book <code>{result.book_sha256}</code>
+      </p>
+      <p>
+        Receipt <code>{result.receipt_sha256}</code>
+      </p>
+    </>
+  );
+}
+
 function Simulation({ item }: { item: Item }) {
-  const [sequence, setSequence] = useState("");
+  // The snapshot as it was when picked. A refresh can drop it from the five rows listed, but the server
+  // still accepts the pair's latest 64, so it stays an option and every answer is checked against it.
+  const [chosen, setChosen] = useState<Snapshot | null>(null);
   const [side, setSide] = useState("buy");
   const [quantity, setQuantity] = useState("");
   const [limit, setLimit] = useState("");
@@ -173,9 +203,19 @@ function Simulation({ item }: { item: Item }) {
     setResult(null);
     setError("");
   }
+  const snapshots = chosen
+    ? [...item.recent.filter((r) => r.sequence !== chosen.sequence), chosen].sort(
+        (a, b) => a.sequence - b.sequence,
+      )
+    : item.recent;
+  function choose(value: string) {
+    const row = snapshots.find((r) => String(r.sequence) === value);
+    setChosen(row ? { sequence: row.sequence, observed_ms: row.observed_ms, gap: row.gap } : null);
+  }
   async function simulate() {
     // The button stays focusable while an estimate runs, so a repeated press must not send a second one.
-    if (active.current) return;
+    const snapshot = chosen;
+    if (active.current || snapshot === null) return;
     clear();
     const controller = new AbortController();
     active.current = controller;
@@ -183,7 +223,7 @@ function Simulation({ item }: { item: Item }) {
     const sent: Request = {
       venue: item.venue,
       pair: item.pair,
-      sequence: Number(sequence),
+      sequence: snapshot.sequence,
       side,
       quantity,
       limit: limit || null,
@@ -205,8 +245,7 @@ function Simulation({ item }: { item: Item }) {
       }
       const row = (await response.json()) as Result;
       if (controller.signal.aborted) return;
-      const observedMs = item.recent.find((r) => r.sequence === sent.sequence)?.observed_ms;
-      if (verified(row, sent, observedMs)) setResult(row);
+      if (verified(row, sent, snapshot.observed_ms)) setResult(row);
       else setError(unavailable);
     } catch {
       if (!controller.signal.aborted) setError(unavailable);
@@ -230,15 +269,15 @@ function Simulation({ item }: { item: Item }) {
         <legend>Historical order</legend>
         <label>
           Book sequence
-          <select value={sequence} onChange={(e) => setSequence(e.target.value)}>
+          <select value={chosen ? String(chosen.sequence) : ""} onChange={(e) => choose(e.target.value)}>
             <option value="">Choose a snapshot</option>
-            {item.recent.map((r) => (
+            {snapshots.map((r) => (
               <option
                 key={r.sequence}
                 value={r.sequence}
                 disabled={r.gap !== null && r.gap !== "missed_interval"}
               >
-                #{r.sequence} · {plainTime(r.observed_ms).text}
+                #{r.sequence} · {plainTime(r.observed_ms, { seconds: true }).text}
               </option>
             ))}
           </select>
@@ -261,7 +300,7 @@ function Simulation({ item }: { item: Item }) {
         <button
           type="button"
           className="kbot-paper-runs__action"
-          disabled={!sequence || !quantity}
+          disabled={!chosen || !quantity}
           aria-disabled={busy}
           onClick={simulate}
         >
@@ -269,30 +308,8 @@ function Simulation({ item }: { item: Item }) {
         </button>
       </fieldset>
       {error && <p role="alert">{error}</p>}
-      {result && (
-        <div role="status">
-          <p>
-            {result.filled} of {result.requested} would fill (estimate) · {result.remaining} unfilled
-            {result.unfilled_because && ` ${unfilled[result.unfilled_because]}`}
-          </p>
-          <p>
-            Estimated fee {result.fee} at {result.fee_bps} bps · Estimated quote change {result.cash_delta}
-          </p>
-          <ol>
-            {result.legs.map((leg) => (
-              <li key={leg.price}>
-                {leg.quantity} at {leg.price} · Fee {leg.fee}
-              </li>
-            ))}
-          </ol>
-          <p>
-            Book <code>{result.book_sha256}</code>
-          </p>
-          <p>
-            Receipt <code>{result.receipt_sha256}</code>
-          </p>
-        </div>
-      )}
+      {/* Mounted before any estimate, so a new one is announced when it arrives. */}
+      <div role="status">{result && <Estimate result={result} />}</div>
     </div>
   );
 }

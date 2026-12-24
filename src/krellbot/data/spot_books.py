@@ -9,6 +9,7 @@ import time
 import urllib.error
 import urllib.request
 from decimal import Decimal
+from time import monotonic
 
 from krellbot.predictions.public_http import MAX_BODY, _NoRedirect
 from krellbot.tls import ssl_context
@@ -25,6 +26,20 @@ _AMOUNT = re.compile(r"[0-9]{1,12}(?:\.[0-9]{1,18})?")
 # prefix on one side only, such as USDTZUSD for USDTUSD, is refused: dropping one
 # letter can name another market (AVAXUSD would read AVAUSD). Ask for Kraken's key.
 _KRAKEN_KEY = re.compile("[XZ]([A-Z0-9]{3})[XZ]([A-Z0-9]{3})")
+
+
+class RateLimited(OSError):
+    """The exchange answered 429. ``retry_after`` is its Retry-After in whole seconds, or None."""
+
+    def __init__(self, retry_after: int | None):
+        super().__init__("The exchange asked for fewer requests")
+        self.retry_after = retry_after
+
+
+def _retry_after(headers) -> int | None:
+    """A Retry-After given in seconds. An HTTP date or anything else gives None."""
+    value = str(headers.get("Retry-After", "")).strip() if headers is not None else ""
+    return int(value) if re.fullmatch("[0-9]{1,9}", value) else None
 
 
 def supported(venue: str, pair: str) -> bool:
@@ -51,14 +66,18 @@ def _fetch(host: str, path: str) -> bytes:
             raw = response.read(MAX_BODY + 1)
     except urllib.error.HTTPError as exc:
         exc.close()  # Including redirects. Never follow an exchange-supplied URL.
+        if exc.code == 429:
+            raise RateLimited(_retry_after(exc.headers)) from None
         raise OSError("The exchange refused the request") from None
     if len(raw) > MAX_BODY:
         raise ValueError("Response exceeds the size limit")
     return raw
 
 
-# Per venue, a read that outlived READ_S. That venue starts no new read until it ends.
-_overdue: dict[str, threading.Thread] = {}
+# Per venue, each read that has started, with the time it must end by. Reads on one venue may
+# overlap, as when a preview and a pass run at once, but none starts while one is past its time.
+_reads: dict[str, list[tuple[threading.Thread, float]]] = {}
+_reads_lock = threading.Lock()
 
 
 def _fetch_by_deadline(venue: str, host: str, path: str) -> bytes:
@@ -67,9 +86,6 @@ def _fetch_by_deadline(venue: str, host: str, path: str) -> bytes:
     Each socket wait ends after 5 seconds, but a reply that keeps arriving a
     few bytes at a time could hold a read far longer. A late read is a gap.
     """
-    stuck = _overdue.get(venue)
-    if stuck is not None and stuck.is_alive():
-        raise TimeoutError("An earlier read from this exchange has not ended")
     outcome = []
 
     def run():
@@ -79,10 +95,16 @@ def _fetch_by_deadline(venue: str, host: str, path: str) -> bytes:
             outcome.append((False, exc))
 
     thread = threading.Thread(target=run, name=f"spot-book-{venue}", daemon=True)
-    thread.start()
+    with _reads_lock:
+        now = monotonic()
+        reads = [(read, end) for read, end in _reads.get(venue, ()) if read.is_alive()]
+        _reads[venue] = reads
+        if any(end <= now for _, end in reads):
+            raise TimeoutError("An earlier read from this exchange has not ended")
+        reads.append((thread, now + READ_S))
+        thread.start()
     thread.join(READ_S)
     if thread.is_alive():
-        _overdue[venue] = thread
         raise TimeoutError("The book read took too long")
     ok, value = outcome[0]
     if not ok:
@@ -163,7 +185,11 @@ def _decode(venue: str, pair: str, raw: bytes) -> dict:
     }
 
 
-def observe(venue: str, pair: str) -> dict:
+def observe(venue: str, pair: str, *, refused=None) -> dict:
+    """One book read. ``refused`` is told of a rate limit reply, so a caller can honour its Retry-After.
+
+    The row is the same either way.
+    """
     if not supported(venue, pair):
         raise ValueError("Unsupported spot market")
     try:
@@ -176,7 +202,9 @@ def observe(venue: str, pair: str) -> dict:
         result = _decode(venue, pair, raw)
     except (ValueError, KeyError, TypeError, RecursionError):
         result = {"status": "gap", "gap": "invalid_book"}
-    except (OSError, http.client.HTTPException):
+    except (OSError, http.client.HTTPException) as exc:
+        if refused is not None and isinstance(exc, RateLimited):
+            refused(exc)
         result = {"status": "gap", "gap": "provider_unavailable"}
     return {
         "schema_version": "1",
