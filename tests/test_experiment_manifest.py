@@ -2,7 +2,7 @@
 
 import hashlib
 import json
-from decimal import Decimal, localcontext
+from decimal import ROUND_FLOOR, Context, Decimal, Inexact, Rounded, localcontext
 from pathlib import Path
 
 import pytest
@@ -282,3 +282,116 @@ def test_inspecting_a_manifest_never_runs_a_strategy(monkeypatch):
     for event in (False, True):
         raw = manifest.encode(sample(event))
         assert manifest.encode(manifest.decode(raw)) == raw
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [{"prec": 1}, {"prec": 8, "rounding": ROUND_FLOOR}, {"traps": [Inexact, Rounded]}, {"Emax": 3, "Emin": -3}],
+)
+def test_reader_verdict_ignores_the_callers_decimal_context(settings):
+    pack = exact()["pack"]
+    pack["risk"]["per_order_contracts"] = "1000000"
+    valid = manifest.encode(sample(True, pack=pack))
+    pack["risk"]["per_order_contracts"] = "1.005"
+    body = sample(True)
+    body["pack"] = pack
+    invalid = reseal(body)
+    with localcontext(Context(**settings)):
+        assert manifest.encode(manifest.decode(valid)) == valid
+        with pytest.raises(ValueError):
+            manifest.decode(invalid)
+
+
+def test_document_size_is_bounded_before_parsing(monkeypatch):
+    def parse(*_args, **_kwargs):
+        raise AssertionError("parsed")
+
+    many = b'{"pack":[' + b"{}," * ((manifest.MAX_BYTES - 64) // 3) + b"0]}"
+    assert len(many) <= manifest.MAX_BYTES
+    monkeypatch.setattr(manifest.json, "loads", parse)
+    for raw in (many, b" " * (manifest.MAX_BYTES + 1)):
+        with pytest.raises(ValueError):
+            manifest.decode(raw)
+
+
+def test_step_limits_follow_the_engines_and_admit_their_longest_runs():
+    from krellbot.predictions.replay import MAX_FRAMES
+
+    assert manifest.MAX_OBSERVATIONS == MAX_FRAMES
+    # Exact Decimal amounts and, on average, the densest fills a bar allows over a run: one.
+    leg = {
+        "side": "buy",
+        "quantity": "0.0997008973080757726819541376",
+        "price": "100300.0000000000000001",
+        "fee": "40.00000000000000000000000004",
+        "is_stop": False,
+    }
+    trading = dict(
+        row(1_700_000_000_000),
+        intent="entry",
+        limit="123456.123456789012345678",
+        requested="0.0997008973080757726819541376",
+        stop="111110.5111111101111111102",
+        fills=[leg],
+        quantity="0.0997008973080757726819541376",
+        cash="9998.123456789012345678901234",
+        fees="40.00000000000000000000000004",
+    )
+    steps = [trading] * manifest.MAX_STEPS
+    assert len(manifest.canonical(steps)) + 2 * 256 * 1024 < manifest.MAX_BYTES
+    body = sample(False)
+    body["sequence"] = [row(1000 + i) for i in range(manifest.MAX_STEPS + 1)]
+    body["input"].update(count=manifest.MAX_STEPS + 1, last_ms=1000 + manifest.MAX_STEPS)
+    with pytest.raises(ValueError):
+        manifest.decode(reseal(body))
+    body = sample(True)
+    body["sequence"] = [row(1000 + i) for i in range(MAX_FRAMES + 1)]
+    body["input"].update(count=MAX_FRAMES + 1, last_ms=1000 + MAX_FRAMES)
+    with pytest.raises(ValueError):
+        manifest.decode(reseal(body))
+
+
+@pytest.mark.parametrize(
+    ("value", "text"),
+    [
+        ("0E-9", "0"),
+        ("-0", "0"),
+        ("0E-999999999", "0"),
+        ("7.5200025376E-7", "0.00000075200025376"),
+        ("4.20", "4.2"),
+        ("1E+2", "100"),
+        ("100.000", "100"),
+    ],
+)
+def test_amounts_have_one_canonical_text(value, text):
+    with localcontext(Context(prec=1)):
+        assert manifest.amount(Decimal(value)) == text
+    body = sample(False, starting_cash=text if text != "0" else "1")
+    body["sequence"][0]["cash"] = text
+    assert manifest.decode(reseal(body))["sequence"][0]["cash"] == text
+
+
+@pytest.mark.parametrize(
+    "value",
+    [1.5, 2, True, "4.2", Decimal(-1), Decimal("NaN"), Decimal("1E+36"), Decimal("1E-61"), Decimal("1E-999999999")],
+)
+def test_builder_refuses_amounts_v1_cannot_write(value):
+    with pytest.raises(ValueError):
+        manifest.amount(value)
+
+
+@pytest.mark.parametrize("text", ["4.20", "0.0", "0E-9", "7.52E-7", "1.", ".5", "00", "+1", "1e2"])
+def test_reader_refuses_any_other_amount_text(text):
+    body = sample(False)
+    body["sequence"][1]["cash"] = text
+    with pytest.raises(ValueError):
+        manifest.decode(reseal(body))
+
+
+def test_confirmation_runs_and_replays_without_a_saved_pack_are_outside_v1():
+    lock = {"from_ms": 500, "to_ms": 5000, "lock_sha256": "e" * 64}
+    with pytest.raises(ValueError):
+        sample(False, holdout=lock)
+    manual = {"probability_yes": "0.9", "source": "manual", "minimum_edge": "0.01", "quantity": "1"}
+    with pytest.raises(ValueError):
+        sample(True, pack=manual)

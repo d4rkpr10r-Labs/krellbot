@@ -6,7 +6,7 @@ import hashlib
 import itertools
 import json
 import sys
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Context, Decimal, DivisionByZero, InvalidOperation, Overflow, localcontext
 from pathlib import Path
 
 from jsonschema import Draft202012Validator, validators
@@ -20,16 +20,36 @@ from krellbot.pack.formats import pack_format
 from krellbot.research.holdout import HoldoutOverlap, assert_disjoint
 
 FORMAT = "krellbot.experiment.v1"
-MAX_BYTES = 64 * 1024 * 1024
-MAX_STEPS = 100_000
+# A research run has one step per bar: 40,000 is about 4.5 years of hourly bars.
+MAX_STEPS = 40_000
+# A prediction replay reads at most this many observations (`predictions.replay.MAX_FRAMES`).
+MAX_OBSERVATIONS = 100
+# A bar fills a signal and its stop at most; an event decision fills one order.
+MAX_FILLS = 4
+MAX_PACK_BYTES = 256 * 1024
+# Room for the longest runs above, with exact amounts and a fill on every bar.
+# Parsing costs up to about 25 bytes of memory per byte, so this also bounds memory.
+MAX_BYTES = 24 * 1024 * 1024
+# Every object and array a valid document can hold, counted before parsing.
+_MAX_CONTAINERS = (2 + MAX_FILLS) * MAX_STEPS + MAX_PACK_BYTES + 64
+# Python's default Decimal settings, fixed, so the caller's context cannot change a verdict.
+_CONTEXT = Context(
+    prec=28,
+    rounding=ROUND_HALF_EVEN,
+    Emin=-999999,
+    Emax=999999,
+    capitals=1,
+    clamp=0,
+    flags=[],
+    traps=[InvalidOperation, DivisionByZero, Overflow],
+)
 
 
 def dependency_digest(module: Path = Path(__file__)) -> str:
-    """Hash the lock shipped with this build, or the editable project's checked-out lock."""
+    """Hash the checkout's own lock in a source tree, or the lock shipped with a wheel or frozen build."""
     directory = module.resolve().parent
-    lock = directory / "uv.lock"
-    if directory.parent.parent.name == "src" and not lock.is_file():
-        lock = directory.parent.parent.parent / "uv.lock"
+    root = directory.parent.parent
+    lock = root.parent / "uv.lock" if root.name == "src" else directory / "uv.lock"
     try:
         data = lock.read_bytes()
     except OSError:
@@ -55,11 +75,28 @@ def _optional(kind):
     return {"anyOf": [kind, {"type": "null"}]}
 
 
+def amount(value: Decimal) -> str:
+    """The one v1 text of a non-negative Decimal, written exactly whatever the caller's context."""
+    if type(value) is not Decimal or not value.is_finite() or (value.is_signed() and value):
+        raise ValueError("Invalid experiment amount.")
+    if not value:
+        return "0"
+    _, digits, exponent = value.as_tuple()
+    digits = list(digits)
+    while digits[-1] == 0:
+        digits.pop()
+        exponent += 1
+    if len(digits) + exponent > 36 or exponent < -60:
+        raise ValueError("Invalid experiment amount.")
+    return format(Decimal((0, digits, exponent)), "f")
+
+
 _hash = _text("[0-9a-f]{64}", 64)
 _code = _text("[a-z][a-z0-9_]*")
 _market = _text("[A-Za-z0-9][A-Za-z0-9._:-]*")
 _ms = _integer(253402300799999)
-_amount = _text(r"(?:0|[1-9][0-9]{0,35})(?:\.[0-9]{1,60})?")
+# One text per value: plain digits, no exponent, no trailing zeros. `amount` writes it.
+_amount = _text(r"(?:0|[1-9][0-9]{0,35})(?:\.[0-9]{0,59}[1-9])?")
 _queue = _object(queue_ahead=_text(r"(?:0|[1-9][0-9]{0,6})(?:\.[0-9]{1,2})?"), latency_ms=_integer(60000))
 _spot = _object(
     fill_model={"const": "next_open"},
@@ -89,7 +126,7 @@ _step = _object(
     limit=_optional(_amount),
     requested=_optional(_amount),
     stop=_optional(_amount),
-    fills={"type": "array", "items": _fill, "maxItems": 50},
+    fills={"type": "array", "items": _fill, "maxItems": MAX_FILLS},
     cash=_amount,
     quantity=_amount,
     fees=_amount,
@@ -145,7 +182,11 @@ def _check_model(body):
     sides = {"buy", "sell"} if kind == "spot" else {"buy_yes", "buy_no"}
     if any(fill["side"] not in sides for row in body["sequence"] for fill in row["fills"]):
         raise ValueError("Invalid experiment fill side.")
-    if type(pack.get("schema_version")) is not int or pack_format(pack) != kind or len(canonical(pack)) > 256 * 1024:
+    if (
+        type(pack.get("schema_version")) is not int
+        or pack_format(pack) != kind
+        or len(canonical(pack)) > MAX_PACK_BYTES
+    ):
         raise ValueError("Invalid experiment pack.")
     try:
         # Lone surrogates survive ASCII escapes, but no UTF-8 reader or pack import accepts them.
@@ -162,7 +203,9 @@ def _check_model(body):
             raise ValueError("Invalid experiment slippage.")
     else:
         market = {"provider": window["provider"], "market_id": window["market_id"]}
-        if check_event(pack) or market != pack["market"] or window["timeframe"] or not 2 <= window["count"] <= 10000:
+        if check_event(pack) or market != pack["market"] or window["timeframe"]:
+            raise ValueError("Invalid event experiment.")
+        if not 2 <= window["count"] <= MAX_OBSERVATIONS:
             raise ValueError("Invalid event experiment.")
         if Decimal(run_from_pack(pack)["capital"]) != Decimal(body["initial_state"]["cash"]):
             raise ValueError("Invalid experiment funding.")
@@ -187,7 +230,8 @@ def _check_model(body):
 def validate(body):
     """Raise ValueError, and only ValueError, unless ``body`` is a sealed v1 experiment."""
     try:
-        _validate(body)
+        with localcontext(_CONTEXT):
+            _validate(body)
     except (RecursionError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError) as exc:
         raise ValueError("Invalid experiment document.") from exc
 
@@ -230,7 +274,7 @@ def _unique(pairs):
 
 
 def decode(raw: bytes):
-    if not isinstance(raw, bytes) or len(raw) > MAX_BYTES:
+    if not isinstance(raw, bytes) or len(raw) > MAX_BYTES or raw.count(b"{") + raw.count(b"[") > _MAX_CONTAINERS:
         raise ValueError("Invalid experiment bytes.")
     try:
         body = json.loads(raw.decode("utf-8"), object_pairs_hook=_unique)
