@@ -373,20 +373,6 @@ There are ten calibration ranges of 10 percentage points each. Each range includ
 
 Scores use the outcomes sealed at the lock. A later dispute or correction in the registry does not change them, so compare the forecast list first. A damaged holdout or training record answers 503 `forecasts_unavailable` with no scores. Held-back records are scored only after the reveal. Until then, damage that only scoring would find in one leaves the reply unchanged. After the reveal it answers 503.
 
-### Check the coverage floors
-
-GET `/api/v1/prediction-forecasts/assessment/scores` in the workstation session. It reads the same locked split as the scores route. It checks the training forecasts, and the test forecasts after the reveal, against three floors:
-
-- at least 100 scored forecasts;
-- a saved midpoint for at least 80% of them;
-- at least 30 event groups among the forecasts with a midpoint.
-
-Each floor is checked in whole numbers, so 199 midpoints for 250 forecasts (79.6%) misses it. A sample below any floor gives its counts and `"coverage_only": true`. `missed` names each floor it misses, with the number `required` and how many it is `short`. For midpoints, `required` is 80% of the scored forecasts, rounded up. Such a sample gives no Brier score, difference, interval, calibration or spread figures.
-
-A sample that meets every floor gives the same figures as the scores route, with `"coverage_only": false`. Only revealed test forecasts get a `comparison`. It is `lower_error` when the difference and its whole interval are above zero, and `higher_error` when both are below zero. Anything else is `inconclusive`. Training never gets one, because you fitted against it. A comparison describes this frozen sample only. It does not show an edge or predict returns.
-
-Before the reveal, the answer has no test figures. Of the held-back forecasts it shows only their total, as the scores route does. Damaged records answer 503 `forecasts_unavailable` in the same cases as the scores route. The Markets panel does not read this route yet, so it still shows figures for samples below a floor. The scores route still gives every figure, for checking the arithmetic.
-
 ### Evaluate forecasts in Markets
 
 Open **Forecast evaluation** in Markets. Nothing is read until you open it, and closing it drops what it showed. It shows four separate steps.

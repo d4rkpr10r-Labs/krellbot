@@ -842,17 +842,6 @@ def register(app: FastAPI) -> None:
 
     @app.get("/api/v1/prediction-forecasts/scores")
     def forecast_scores(request: Request):
-        # Every figure, for checking the arithmetic. It makes no claim about forecast skill.
-        return frozen(request, lambda scores: scores)
-
-    @app.get("/api/v1/prediction-forecasts/assessment/scores")
-    def forecast_assessment(request: Request):
-        from krellbot.application.forecast_assessment import assess
-
-        # Below a coverage floor this gives counts and the missed floors, never a comparison (ADR 1206).
-        return frozen(request, assess)
-
-    def frozen(request: Request, view):
         import sqlite3
 
         from krellbot.application.forecast_scores import frozen_scores
@@ -862,7 +851,7 @@ def register(app: FastAPI) -> None:
         if denied is not None:
             return denied
         try:
-            return JSONResponse(view(frozen_scores(state.home)), headers=_NO_STORE)
+            return JSONResponse(frozen_scores(state.home), headers=_NO_STORE)
         except (
             ValueError,
             TypeError,
