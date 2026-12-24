@@ -2,13 +2,23 @@
 
 from __future__ import annotations
 
+import math
 import time
 from pathlib import Path
 
 from krellbot.application.markets import PROVIDERS, prediction_offline
 from krellbot.application.observation_store import ObservationStore
 from krellbot.application.watchlist import saved_markets
-from krellbot.domain.event_contract import PRODUCTION, EventContractId
+from krellbot.domain.event_contract import (
+    AMENDED,
+    CLOSED,
+    DETERMINED,
+    DISPUTED,
+    FINALIZED,
+    PRODUCTION,
+    EventContractId,
+)
+from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.public_http import PredictionReadError
 from krellbot.predictions.replay import _digest, _frame, capture
 from krellbot.run.lock import TickLock
@@ -16,6 +26,8 @@ from krellbot.run.lock import TickLock
 INTERVAL_MS = 15_000
 # A contract this far past due goes ahead of contracts that close sooner, so none waits indefinitely.
 OVERDUE_MS = 4 * INTERVAL_MS
+# Trading has ended, so capture reads no book. These stay out of the age denominator.
+_ENDED = frozenset({CLOSED, DETERMINED, DISPUTED, AMENDED, FINALIZED})
 
 
 def _terms(sample, key):
@@ -42,7 +54,7 @@ class CaptureService:
         self.reader = reader
         self.clock = clock_ms or (lambda: time.time_ns() // 1_000_000)
 
-    def run_once(self, budgets):
+    def run_once(self, budgets, *, keys=None):
         if set(budgets) - PROVIDERS.keys() or any(type(n) is not int or n < 0 for n in budgets.values()):
             raise ValueError("Use nonnegative whole capture budgets per provider.")
         if prediction_offline():
@@ -51,7 +63,8 @@ class CaptureService:
         with TickLock(self.home, "observation-capture") as acquired:
             if not acquired:
                 raise BlockingIOError("A capture pass is in progress.")
-            keys = [(row["provider"], row["market_id"]) for row in saved_markets(self.home)["items"]]
+            if keys is None:
+                keys = [(row["provider"], row["market_id"]) for row in saved_markets(self.home)["items"]]
             heads = self.store.heads(keys)
             now = self.clock()
 
@@ -129,3 +142,38 @@ def capture_coverage(home):
     keys = [(row["provider"], row["market_id"]) for row in rows]
     heads = ObservationStore(home, read_only=True).heads(keys) if ObservationStore.exists(home) else {}
     return {"items": [{"provider": p, "market_id": m, "latest": heads.get((p, m))} for p, m in keys]}
+
+
+def observation_age(home, store, now_ms):
+    """Snapshot p95 for all watched contracts still trading. No partial-denominator success."""
+    keys = [(row["provider"], row["market_id"]) for row in saved_markets(home)["items"]]
+    ages, closed = [], 0
+    for key, captured, sample in store.latest_samples(keys):
+        if sample is None:
+            continue
+        try:
+            timestamp, _, _ = _terms(sample, key)
+        except (KeyError, ValueError, TypeError, ArithmeticError, AttributeError, RecursionError):
+            continue
+        raw = sample["observations"][0]
+        if timestamp != captured or raw["captured_at_ms"] > now_ms:
+            continue
+        if raw["market"]["lifecycle"] in _ENDED:
+            closed += 1
+            continue
+        book = raw["book"]
+        # A book older than the engine's freshness limit cannot show a fresh observation.
+        if book is None or raw["captured_at_ms"] - book["observed_at_ms"] > MAX_AGE_MS:
+            continue
+        # The recording check keeps both times at or before the capture, which is not after now.
+        ages.append(now_ms - min(raw["market"]["observed_at_ms"], book["observed_at_ms"]))
+    ages.sort()
+    unknown = len(keys) - closed - len(ages)
+    return {
+        "watched": len(keys),
+        "closed": closed,
+        "ages_ms": ages,
+        "unknown": unknown,
+        "p95_ms": ages[math.ceil(0.95 * len(ages)) - 1] if ages and not unknown else None,
+        "shortfall": unknown + sum(age >= 30_000 for age in ages),
+    }
