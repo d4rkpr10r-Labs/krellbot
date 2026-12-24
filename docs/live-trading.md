@@ -157,8 +157,15 @@ stricter than the kill switch:
 **Pause new buys** works on paper runs only. It refuses a live run. To stop
 a live run's buys, use the kill switch.
 
-**Close position** works on paper runs only in the workstation today. A live
-run leaves a position when its strategy exits or its protective stop fills.
+**Close position** appears under **Live status** when this session confirms
+the build allows live trading. Check the strategy and exchange, then type
+the pair exactly. This sells real coins. Krellbot cancels the run's own
+stop first, then sends a market sell for only the quantity the strategy
+owns on that pair. Other holdings of the coin stay untouched. If the
+exchange refuses the sell, the position has no stop. Krellbot tries to
+replace it at the next check. Verify protection at the exchange. After a
+close, new buys stay off until the run is stopped and armed again. The
+workstation cannot stop a live run yet.
 
 **If you sell on the exchange yourself,** Krellbot cannot link that sale to
 its own order. It then holds that run's exits until you resolve the sale in

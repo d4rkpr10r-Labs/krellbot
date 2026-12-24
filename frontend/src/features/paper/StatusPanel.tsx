@@ -36,9 +36,12 @@ import { leftInPlaceSentence, leftInPlaceTitle } from "./leftInPlace";
 import { refusalSentence } from "./refusalWords";
 import {
   CLOSE_POSITION_DISCLOSURE,
+  LIVE_CLOSE_POSITION_DISCLOSURE,
   PAUSE_NEW_BUYS_DISCLOSURE,
   STOP_RUN_DISCLOSURE,
 } from "./stopRunDisclosure";
+import { liveSectionPosture } from "../operations/LiveSection";
+import { useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import "./StatusPanel.position.css";
 import "./StatusPanel.signal.css";
 // M30.5: next-entry size preview.
@@ -510,6 +513,117 @@ async function postClosePosition(
     throw new Error(`positions.close failed: ${response.status}`);
   }
   return (await response.json()) as PaperCommandResult;
+}
+
+const LIVE_CLOSE_UNKNOWN =
+  "The workstation got no answer, so it is not known whether the close was sent, and this run's stop may already be cancelled. A close that was sent is never sent again: Krellbot settles it from the exchange's own record and refuses another Close on this exchange until then. More → Operations → Unresolved orders lists it.";
+
+function liveCloseMessage(code: string, message: string): string {
+  switch (code) {
+    case "live_disabled":
+      return "Live orders are turned off where this Krellbot runs, so nothing was cancelled or sent. The live trading guide, linked from Deploy, explains this setting.";
+    case "live_not_authorized":
+      return "This run's exchange and pair have no current live authorization, so nothing was cancelled or sent. Live authorization is in More → Operations.";
+    case "venue_rejected":
+    case "close_held":
+      return message + " Until then this position has no stop at the exchange. Check that a replacement stop is in place.";
+    case "outcome_unknown":
+      return message + " Its stop was cancelled first, so if the sell did not go through, the position has no stop until the close is settled.";
+    case "stop_cancel_failed":
+    case "stop_cancel_unreconciled":
+      return message + " Stop coverage is unknown. Check the exchange.";
+    default:
+      return message;
+  }
+}
+
+function LiveClosePanel({ venue, pair, pack, paused, onChanged }: {
+  venue: string;
+  pair: string;
+  pack: string;
+  paused: boolean;
+  onChanged: () => void;
+}) {
+  const disclosure = useId();
+  const [typed, setTyped] = useState("");
+  const [pending, setPending] = useState(false);
+  const [answer, setAnswer] = useState<{ text: string; ok: boolean } | null>(null);
+  const sending = useRef(false);
+  const mounted = useRef(false);
+  useLayoutEffect(() => {
+    mounted.current = true;
+    return () => { mounted.current = false; };
+  }, []);
+
+  async function close() {
+    if (sending.current || typed !== pair) return;
+    sending.current = true;
+    setPending(true);
+    setAnswer(null);
+    let result: PaperCommandResult | null;
+    try {
+      result = await postClosePosition(venue, pair, typed);
+    } catch {
+      result = null;
+    }
+    if (!mounted.current) return;
+    sending.current = false;
+    setPending(false);
+    if (
+      typeof result?.ok !== "boolean" ||
+      typeof result.code !== "string" || !result.code ||
+      typeof result.message !== "string" || !result.message.trim() ||
+      (result.effect !== "changed" && result.effect !== "refused") ||
+      (result.ok && result.effect !== "changed")
+    ) {
+      setTyped("");
+      setAnswer({ text: LIVE_CLOSE_UNKNOWN, ok: false });
+      return;
+    }
+    setAnswer({ text: liveCloseMessage(result.code, result.message), ok: result.ok });
+    if (result.effect === "changed") {
+      setTyped("");
+      onChanged();
+    }
+  }
+
+  return (
+    <section className="kbot-paper-status" aria-label="Live controls">
+      <header className="kbot-paper-status__head">
+        <h2 className="kbot-paper-status__title">Live status</h2>
+        <p className="kbot-paper-status__next">Next: close the position, or engage the kill switch in Operations</p>
+      </header>
+      <div className="kbot-paper-status__body">
+        <p className="kbot-paper-status__identity">{pack} · {venue} · {pair}</p>
+        {paused && <p>New buys on this run are off.</p>}
+        <p>Krellbot cannot pause, resume or stop a live run yet. The kill switch in Operations stops new buys on every live run.</p>
+        <div className="kbot-paper-status__close">
+          <label>
+            Type {pair} to close the position
+            <input
+              type="text"
+              autoComplete="off"
+              spellCheck={false}
+              disabled={pending}
+              value={typed}
+              onChange={(event) => setTyped(event.target.value)}
+            />
+          </label>
+          <button
+            type="button"
+            className="kbot-paper-status__action kbot-paper-status__action--caution"
+            disabled={pending || typed !== pair}
+            aria-describedby={disclosure}
+            onClick={() => void close()}
+          >
+            {pending ? "Closing…" : "Close position"}
+          </button>
+          <p id={disclosure}>{LIVE_CLOSE_POSITION_DISCLOSURE}</p>
+        </div>
+        {answer && <p role={answer.ok ? "status" : "alert"}>{answer.text}</p>}
+      </div>
+    </section>
+  );
 }
 
 /**
@@ -2746,6 +2860,28 @@ function ClientStatusPanel({
       },
     );
   };
+
+  const release = useReleasePolicy();
+  const live = state.status;
+  if (
+    live?.armed && live.mode === "live" && live.venue && live.pair && live.pack_id &&
+    (!statusSelect || (live.venue === statusSelect.venue && live.pair === statusSelect.pair)) &&
+    liveSectionPosture(null, release) === "live_allowed"
+  ) {
+    return (
+      <LiveClosePanel
+        key={JSON.stringify([release.session, live.venue, live.pair, live.pack_id])}
+        venue={live.venue}
+        pair={live.pair}
+        pack={live.pack_id}
+        paused={live.entries_paused === true}
+        onChanged={() => {
+          onStatusMutated?.();
+          void refreshStatus("auto");
+        }}
+      />
+    );
+  }
 
   const paperControls =
     state.status?.armed === true &&
