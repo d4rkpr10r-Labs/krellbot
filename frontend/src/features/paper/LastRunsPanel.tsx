@@ -26,6 +26,8 @@ import {
   type PaperLeftInPlace,
 } from "./leftInPlace";
 import { refusalHistory, summaryWithPlainRefusal } from "./refusalWords";
+import { SpotBooks } from "./SpotBooks";
+import { SpotStopVariant } from "./SpotStopVariant";
 
 export type { PaperClient, PaperRunsClient } from "./client";
 
@@ -921,9 +923,14 @@ export function LastRunsPanel({ client, refreshKey = 0, fillsExport }: LastRunsP
                 no fills in this run
               </p>
             )}
+            {selected.status === "active" && selected.mode === "paper"
+              && ["coinbase", "kraken"].includes(selected.venue) ? (
+              <SpotStopVariant run={selected} key={JSON.stringify([selected.venue,selected.pair,selected.pack_id,selected.last_ts_ms])} />
+            ) : null}
           </section>
         ) : null}
       </div>
+      <SpotBooks />
       {exportPaperFills !== undefined ? <PaperFillsCsvExport exportFills={exportPaperFills} /> : null}
     </section>
   );

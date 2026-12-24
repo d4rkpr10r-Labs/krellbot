@@ -1,190 +1,410 @@
-"""Detached cross-market experiments bind every ordered decision and skip."""
+"""A detached BTC study draft reproduces every ordered decision at another home, or names the first that differs."""
 
 import json
+from copy import deepcopy
+from decimal import ROUND_UP, Inexact, Rounded, localcontext
 
 import pytest
 
 from krellbot.application import study_transfer as transfer
+from krellbot.application.experiment_verifier import ExperimentRefused
 from krellbot.research import experiment_manifest as manifest
-from krellbot.research.holdout_locks import HoldoutLockKey, LockedHoldoutOverlap, record_holdout_lock
-from tests.test_cross_market_study import NOW, case, stream
+from krellbot.research.holdout_locks import HoldoutLockKey, holdout_locks_path, record_holdout_lock
+from tests.test_btc_events import DECISION, NOW
+from tests.test_cross_market_study import case, pending, stream
+from tests.test_forecast_split import locked_registry
+from tests.test_prediction_run_recovery import fixture as recovery_fixture
+
+fixture = recovery_fixture
+
+PACK_ID = "operator-private-pack"
+# Text that only the original cases hold.
+PRIVATE = (PACK_ID, "Private source note", "/home/operator/private index", "KXBTC", "station", "public data", "UTC")
 
 
 def inputs():
-    one, two = case(), case("no")
-    one["pack"]["forecast"]["source"] = "secret_token"
-    one["mapping"]["reference"] = "/home/operator/private"
-    two["spot"] = stream()
-    two["pack"]["market"]["market_id"] = two["recording"]["market_id"] = "KXBTC-SECOND"
-    for frame in two["recording"]["observations"]:
-        frame["market"]["id"]["market_ticker"] = "KXBTC-SECOND"
-    return [one, two]
+    """A spot fill, a missing spot input, and a contract with no final yet."""
+    one = case()
+    one["pack"]["id"] = PACK_ID
+    one["pack"]["forecast"]["source"] = "Private source note"
+    one["mapping"]["reference"] = "/home/operator/private index"
+    two = case("no", spot=stream(), market="KXBTC-SECOND")
+    three = case(recording=pending()["recording"], market="KXBTC-OPEN")
+    return [one, two, three]
+
+
+@pytest.fixture(scope="module")
+def raw(tmp_path_factory):
+    return transfer.export(tmp_path_factory.mktemp("source"), inputs())
 
 
 def reseal(draft):
-    draft.pop("transfer_sha256")
-    draft["transfer_sha256"] = manifest.digest(draft)
-    return manifest.canonical(draft)
+    draft = {key: value for key, value in draft.items() if key != "transfer_sha256"}
+    return manifest.canonical({**draft, "transfer_sha256": manifest.digest(draft)})
 
 
-@pytest.fixture
-def raw(tmp_path):
-    return transfer.export(tmp_path / "source", inputs())
+def statuses(row, mode):
+    return [step["status"] for step in row["executions"][mode]["sequence"]]
 
 
-def test_draft_recomputes_each_fill_and_skip_in_a_fresh_home(tmp_path, raw):
+def named(result):
+    return tuple(result[key] for key in ("status", "group", "index", "alternative", "step"))
+
+
+def nothing_runs(monkeypatch):
+    monkeypatch.setattr(transfer, "study", lambda *_: pytest.fail("a study ran"))
+
+
+def test_a_draft_holds_no_input_and_reverifies_every_fill_and_skip_in_a_fresh_home(tmp_path, raw):
+    for text in PRIVATE:
+        assert text.encode() not in raw
+    base = str(tmp_path.parent)
+    assert base.encode() not in raw and json.dumps(base)[1:-1].encode() not in raw
+    draft = json.loads(raw)
+    assert set(draft) == {
+        "format",
+        "engine",
+        "decisions",
+        "effects",
+        "coverage",
+        "common",
+        "study_sha256",
+        "transfer_sha256",
+    }
+    assert "python" not in draft["engine"]
+    for row in draft["decisions"]:
+        assert set(row) == {*transfer._KEPT, "decision_sha256"}
+    one, two, three = draft["decisions"]
+    assert [row["input_sha256"] for row in draft["decisions"]] == [manifest.digest(item) for item in inputs()]
+    assert (one["effect"], two["effect"], two["reason"], three["effect"]) == (
+        "helped",
+        "skipped",
+        "no_available_close",
+        "unknown",
+    )
+    assert statuses(one, "spot") == ["waiting", "filled", "settled"]
+    assert statuses(one, "market") == ["no_trade", "no_trade", "refused"]
+    fill = {"side": "buy_yes", "quantity": "2", "price": "0.5", "fee": "0.035", "is_stop": False}
+    assert one["executions"]["spot"]["sequence"][1]["fills"] == [fill]
+    skipped = two["executions"]["spot"]
+    assert (skipped["status"], skipped["reason"], skipped["sequence"]) == ("skipped", "no_available_close", [])
+    assert len(three["executions"]["removed"]["sequence"]) == 2
+    assert draft["common"]["n"] == 1 and draft["effects"] == {"helped": 1, "skipped": 1, "unknown": 1}
+    assert transfer.inspect(raw) == {
+        "status": "draft",
+        "count": 3,
+        "study_sha256": draft["study_sha256"],
+        "inputs": [row["input_sha256"] for row in draft["decisions"]],
+    }
     home = tmp_path / "fresh"
-    for text in (b"secret_token", b"/home/", b"KXBTC", b"rules_primary", b"candles", b"forecast"):
-        assert text not in raw
-    assert transfer.inspect(raw)["status"] == "draft"
-    assert transfer.inspect(raw)["count"] == 2
-    left, right = json.loads(raw)["decisions"]
-    steps = left["executions"]["spot"]["sequence"]
-    assert [step["status"] for step in steps] == ["waiting", "filled", "settled"]
-    assert steps[1]["fills"] == [{"side": "buy_yes", "price": "0.5", "quantity": "2", "fee": "0.035", "is_stop": False}]
-    assert right["executions"]["spot"] == {"skip": "no_available_close", "sequence": []}
     result = transfer.verify(home, raw, inputs())
-    assert result["status"] == "verified" and result["study_sha256"] == json.loads(raw)["study_sha256"]
-    assert result["fills"] and result["skips"] == 1
-    assert not (home / "ops.sqlite").exists()
+    assert result == {
+        "status": "verified",
+        "group": None,
+        "index": None,
+        "alternative": None,
+        "step": None,
+        "expected": None,
+        "actual": None,
+        "decisions": 3,
+        "fills": 2,
+        "not_run": 1,
+        "study_sha256": draft["study_sha256"],
+    }
+    assert not (home / "ops.sqlite").exists() and not holdout_locks_path(home).exists()
+
+
+def forge(draft, damage):
+    rows = draft["decisions"]
+    one, two, three = (row["executions"] for row in rows)
+    if damage == "fill":
+        one["spot"]["sequence"][1]["fills"][0]["fee"] = "0.004"
+    elif damage == "skip":
+        two["spot"]["reason"] = "stale_close"
+    elif damage == "missing step":
+        one["spot"]["sequence"].pop()
+    elif damage == "extra step":
+        three["spot"]["sequence"].append(dict(three["spot"]["sequence"][-1], at_ms=NOW + 5000))
+    elif damage == "cash":
+        one["removed"]["sequence"][2]["cash"] = "9"
+    elif damage == "ledger":
+        one["spot"]["ledger_sha256"] = "0" * 64
+    elif damage == "costs":
+        one["market"]["costs"]["fee_model"] = "unknown"
+    elif damage == "forecast":
+        rows[0]["probabilities"]["spot"] = "0.6"
+    elif damage == "clock":
+        rows[1]["decision_ms"] += 1
+    elif damage == "outcome":
+        rows[1]["target_yes"] = "1"
+    elif damage == "effect":
+        rows[0]["effect"] = "failed"
+    else:
+        rows[0]["decision_sha256"] = "0" * 64
+    return reseal(draft)
 
 
 @pytest.mark.parametrize(
-    ("damage", "reason", "decision", "step"),
+    ("damage", "group", "index", "alternative", "step"),
     [
-        ("fill", "fill", 0, 1),
-        ("skip", "skip", 1, None),
-        ("missing", "step", 0, 2),
-        ("ledger", "ledger_sha256", 0, None),
-        ("claim", "decision_sha256", 0, None),
+        ("fill", "fill", 0, "spot", 1),
+        ("skip", "run", 1, "spot", None),
+        ("missing step", "count", 0, "spot", 2),
+        ("extra step", "count", 2, "spot", 2),
+        ("cash", "cash", 0, "removed", 2),
+        ("ledger", "ledger", 0, "spot", None),
+        ("costs", "replay", 0, "market", None),
+        ("forecast", "forecast", 0, "spot", None),
+        ("clock", "clock", 1, None, None),
+        ("outcome", "outcome", 1, None, None),
+        ("effect", "effect", 0, None, None),
+        ("claimed digest", "evidence", 0, None, None),
     ],
 )
-def test_resealed_fabrication_has_a_first_difference_and_checked_local_rerun(
-    tmp_path, raw, damage, reason, decision, step
+def test_a_resealed_fabrication_names_its_case_alternative_and_step_and_a_rerun_shows_both(
+    tmp_path, raw, damage, group, index, alternative, step
+):
+    genuine = json.loads(raw)
+    forged = forge(json.loads(raw), damage)
+    transfer.inspect(forged)
+    result = transfer.verify(tmp_path, forged, inputs())
+    assert named(result) == ("mismatch", group, index, alternative, step)
+    assert result["expected"] != result["actual"]
+    check = transfer.rerun(tmp_path, forged, inputs(), index)
+    assert named(check) == named(result)
+    assert check["draft"] == json.loads(forged)["decisions"][index]
+    assert check["local"] == genuine["decisions"][index]
+    assert not any(text in json.dumps(check) for text in PRIVATE)
+
+
+def test_the_first_difference_is_found_in_case_then_alternative_then_step_order(tmp_path, raw):
+    draft = json.loads(raw)
+    draft["decisions"][1]["probabilities"]["market"] = "0.4"
+    draft["decisions"][0]["executions"]["removed"]["sequence"][2]["payout"] = "1"
+    draft["decisions"][0]["executions"]["spot"]["sequence"][2]["payout"] = "1"
+    result = transfer.verify(tmp_path, reseal(draft), inputs())
+    assert named(result) == ("mismatch", "settlement", 0, "spot", 2)
+
+
+@pytest.mark.parametrize(
+    ("group", "change"),
+    [
+        ("effects", lambda d: d["effects"].update(helped=2)),
+        ("coverage", lambda d: d["coverage"]["spot"].update(ran=3)),
+        ("common", lambda d: d["common"]["scores"]["spot"].update(brier="0.01")),
+        ("study", lambda d: d.update(study_sha256="0" * 64)),
+    ],
+)
+def test_fabricated_aggregates_never_verify_and_a_one_case_rerun_says_it_cannot_check_them(
+    tmp_path, raw, group, change
 ):
     draft = json.loads(raw)
-    row = draft["decisions"][decision]
-    path = row["executions"]["spot"]
-    if damage == "fill":
-        path["sequence"][1]["fills"][0]["fee"] = "0.004"
-    elif damage == "skip":
-        path["skip"] = "stale_close"
-    elif damage == "missing":
-        path["sequence"].pop()
-    elif damage == "ledger":
-        path["ledger_sha256"] = "0" * 64
-    else:
-        row["decision_sha256"] = "0" * 64
+    change(draft)
     forged = reseal(draft)
     result = transfer.verify(tmp_path, forged, inputs())
-    assert result["status"] == "mismatch" and result["index"] == decision
-    assert result["reason"] == reason and result["step"] == step
-    if damage != "claim":
-        assert result["alternative"] == "spot"
-    check = transfer.rerun(tmp_path, forged, inputs(), decision)
-    assert check["status"] == "mismatch" and check["index"] == decision
-    assert check["actual"] == json.loads(raw)["decisions"][decision]
-    assert "secret_token" not in str(check)
+    assert (result["status"], result["group"], result["index"]) == ("mismatch", group, None)
+    check = transfer.rerun(tmp_path, forged, inputs(), 0)
+    assert check["status"] == "decision_reproduced" and group in check["unchecked"]
+    assert check["unchecked"] == ["other_decisions", "effects", "coverage", "common", "study"]
 
 
-def test_one_case_rerun_never_verifies_a_different_case_or_total(tmp_path, raw, monkeypatch):
-    replay = transfer.study
-    calls = []
-
-    def tracked(home, items):
-        calls.append([manifest.digest(i) for i in items])
-        return replay(home, items)
-
-    monkeypatch.setattr(transfer, "study", tracked)
-    inspected = transfer.inspect(raw)
-    assert not calls
-    result = transfer.rerun(tmp_path, raw, inputs(), 1)
-    assert result["status"] == "decision_reproduced"
-    assert calls == [[inspected["inputs"][1]]]
-    for bad in (-1, True, 1.0, 2):
+def test_a_one_case_rerun_studies_that_case_alone_and_gives_the_decision_the_whole_study_gives(
+    tmp_path, raw, monkeypatch
+):
+    real, calls = transfer.study, []
+    monkeypatch.setattr(transfer, "study", lambda home, cases: calls.append(cases) or real(home, cases))
+    rows = json.loads(raw)["decisions"]
+    for index, item in enumerate(inputs()):
+        calls.clear()
+        check = transfer.rerun(tmp_path, raw, inputs(), index)
+        assert (check["status"], check["index"], check["group"]) == ("decision_reproduced", index, None)
+        assert check["local"] == check["draft"] == rows[index]
+        assert calls == [[item]]
+    calls.clear()
+    for bad in (-1, 3, True, 1.0, None, "0"):
         with pytest.raises(ValueError):
             transfer.rerun(tmp_path, raw, inputs(), bad)
-    assert transfer.verify(tmp_path, raw, inputs()[::-1])["reason"] == "input"
-    assert transfer.verify(tmp_path, raw, inputs()[:1])["reason"] == "count"
-    doc = json.loads(raw)
-    doc["engine"]["python"] = "8.4"
-    assert transfer.verify(tmp_path, reseal(doc), inputs())["reason"] == "engine"
-    assert len(calls) == 1
+    assert transfer.inspect(raw)["count"] == 3 and not calls
 
 
-def test_invalid_untrusted_document_never_invokes_a_strategy(tmp_path, raw, monkeypatch):
-    monkeypatch.setattr(transfer, "study", lambda *args: pytest.fail("inert"))
-    doc = json.loads(raw)
-    doc["decisions"][0]["executions"]["spot"]["sequence"][0]["status"] = "run_code"
-    for bad in (
-        raw[:-1],
-        raw + b"{}",
-        b'{"format":"injected",' + raw[1:],
-        reseal(doc),
-        raw.replace(b"waiting", b"settled"),
-    ):
-        with pytest.raises(ValueError):
-            transfer.inspect(bad)
-    doc = json.loads(raw)
-    doc["decisions"][1]["executions"]["spot"]["path"] = "/tmp/input"
+def test_the_engine_and_every_input_are_checked_before_anything_runs(tmp_path, raw, monkeypatch):
+    nothing_runs(monkeypatch)
+    cases = inputs()
+    for result in (transfer.verify(tmp_path, raw, cases[::-1]), transfer.rerun(tmp_path, raw, cases[::-1], 2)):
+        assert (result["status"], result["group"], result["index"]) == ("mismatch", "input", 0)
+        assert result["expected"] == manifest.digest(cases[0]) and result["actual"] == manifest.digest(cases[2])
+    result = transfer.verify(tmp_path, raw, cases[:2])
+    assert (result["group"], result["expected"], result["actual"]) == ("cases", 3, 2)
+    changed = deepcopy(cases)
+    changed[1]["decision_ms"] += 1
+    assert transfer.verify(tmp_path, raw, changed)["index"] == 1
+    for field in ("version", "uv_lock_sha256"):
+        draft = json.loads(raw)
+        draft["engine"][field] = "9.9.9" if field == "version" else "0" * 64
+        result = transfer.verify(tmp_path, reseal(draft), cases)
+        assert (result["group"], result["expected"]) == ("engine", draft["engine"])
+    for bad in (None, tuple(cases), {"cases": cases}, [*cases[:2], {"set": {1}}], [*cases[:2], float("nan")]):
+        with pytest.raises(ValueError) as caught:
+            transfer.verify(tmp_path, raw, bad)
+        assert type(caught.value) is ValueError
+
+
+def test_the_python_version_is_not_part_of_the_engine_a_draft_names(tmp_path, raw, monkeypatch):
+    engine = manifest.engine_identity()
+    monkeypatch.setattr(manifest, "engine_identity", lambda: {**engine, "python": "3.10"})
+    assert transfer.verify(tmp_path, raw, inputs())["status"] == "verified"
+    draft = json.loads(raw)
+    draft["engine"]["python"] = "3.13"
     with pytest.raises(ValueError):
-        transfer.verify(tmp_path, reseal(doc), inputs())
+        transfer.inspect(reseal(draft))
 
 
-def test_locked_windows_on_receiver_block_both_paths(tmp_path, raw):
-    pack = inputs()[0]["pack"]
+def edit(raw, old, new):
+    assert raw.count(old) >= 1
+    return raw.replace(old, new, 1)
+
+
+def resealed(raw, change):
+    draft = json.loads(raw)
+    change(draft)
+    return reseal(draft)
+
+
+def spot_run(draft, row=0):
+    return draft["decisions"][row]["executions"]["spot"]
+
+
+HOSTILE = {
+    "not bytes": lambda raw: raw.decode(),
+    "bytearray": bytearray,
+    "truncated": lambda raw: raw[:-1],
+    "trailing data": lambda raw: raw + b"{}",
+    "repeated key": lambda raw: b'{"format":"krellbot.btc-study-transfer.v1",' + raw[1:],
+    "NaN": lambda raw: edit(raw, b'"seed":4703', b'"seed":NaN'),
+    "Infinity": lambda raw: edit(raw, b'"seed":4703', b'"seed":Infinity'),
+    "minus Infinity": lambda raw: edit(raw, b'"seed":4703', b'"seed":-Infinity'),
+    "overflowing number": lambda raw: edit(raw, b'"seed":4703', b'"seed":1e999'),
+    "escaped lone surrogate": lambda raw: resealed(raw, lambda d: d["decisions"][0].update(reason="\ud800")),
+    "lone surrogate key": lambda raw: resealed(raw, lambda d: d["effects"].update({"\udc00": 1})),
+    "surrogate bytes": lambda raw: edit(raw, b'"helped"', b'"\xed\xa0\x80"'),
+    "boolean time": lambda raw: resealed(raw, lambda d: d["decisions"][0].update(decision_ms=True)),
+    "float time": lambda raw: resealed(raw, lambda d: d["decisions"][0].update(decision_ms=float(DECISION))),
+    "numeric amount": lambda raw: resealed(raw, lambda d: spot_run(d)["sequence"][0].update(cash=4.2)),
+    "padded amount": lambda raw: resealed(raw, lambda d: spot_run(d)["sequence"][0].update(cash="4.20")),
+    "path field": lambda raw: resealed(raw, lambda d: spot_run(d, 1).update(path="/tmp/input")),
+    "private field": lambda raw: resealed(raw, lambda d: d["decisions"][0].update(market_id="KXBTC-TEST")),
+    "unknown effect": lambda raw: resealed(raw, lambda d: d["decisions"][0].update(effect="profitable")),
+    "idle run with steps": lambda raw: resealed(raw, lambda d: spot_run(d, 1).update(sequence=spot_run(d)["sequence"])),
+    "unordered steps": lambda raw: resealed(raw, lambda d: spot_run(d)["sequence"].reverse()),
+    "repeated case": lambda raw: resealed(raw, lambda d: d["decisions"].__setitem__(1, d["decisions"][0])),
+    "no decisions": lambda raw: resealed(raw, lambda d: d.update(decisions=[])),
+    "broken seal": lambda raw: edit(raw, b'"helped"', b'"failed"'),
+    "deep nesting": lambda raw: b'{"format":' + b"[" * 20_000 + b"]" * 20_000 + b"}",
+    "too many containers": lambda raw: b"[" * (transfer._MAX_CONTAINERS + 1),
+}
+
+
+@pytest.mark.parametrize("name", HOSTILE)
+def test_an_untrusted_draft_is_refused_with_a_plain_error_before_anything_runs(tmp_path, raw, monkeypatch, name):
+    hostile = HOSTILE[name](raw)
+    nothing_runs(monkeypatch)
+    for read in (
+        lambda: transfer.inspect(hostile),
+        lambda: transfer.verify(tmp_path, hostile, inputs()),
+        lambda: transfer.rerun(tmp_path, hostile, inputs(), 0),
+    ):
+        with pytest.raises(ValueError) as caught:
+            read()
+        error = caught.value
+        assert type(error) is ValueError and error.__cause__ is None
+        assert error.__context__ is None or error.__suppress_context__
+        assert str(tmp_path) not in str(error)
+
+
+def test_a_draft_over_the_byte_limit_is_refused_before_it_is_parsed(raw, monkeypatch):
+    at_limit = raw + b"\n" * (transfer.MAX_BYTES - len(raw))
+    assert transfer.inspect(at_limit) == transfer.inspect(raw)
+    monkeypatch.setattr(transfer.json, "loads", lambda *_a, **_k: pytest.fail("parsed"))
+    with pytest.raises(ValueError):
+        transfer.inspect(at_limit + b"\n")
+
+
+def lock(home, pack_id):
     record_holdout_lock(
-        tmp_path,
-        HoldoutLockKey(pack["id"], "kraken", "BTCUSD", "1h"),
+        home,
+        HoldoutLockKey(pack_id, "kraken", "BTCUSD", "1h"),
         holdout_from_ms=NOW - 10,
         holdout_to_ms=NOW + 1000,
         locked_at="2026-12-13T00:00:00Z",
         job_id="x",
         run_id=None,
     )
-    with pytest.raises(LockedHoldoutOverlap):
-        transfer.verify(tmp_path, raw, inputs())
-    with pytest.raises(LockedHoldoutOverlap):
-        transfer.rerun(tmp_path, raw, inputs(), 0)
 
 
-def test_written_draft_and_explicit_verify_in_other_home(tmp_path):
+def blocked(index, reason):
+    return {
+        "status": "blocked",
+        "group": None,
+        "index": index,
+        "alternative": None,
+        "step": None,
+        "expected": None,
+        "actual": None,
+        "reason": reason,
+    }
+
+
+def test_a_receiving_holdout_lock_blocks_its_case_and_carries_no_result(tmp_path, raw):
+    lock(tmp_path, PACK_ID)
+    assert transfer.verify(tmp_path, raw, inputs()) == blocked(0, "holdout_overlap")
+    assert transfer.rerun(tmp_path, raw, inputs(), 0) == blocked(0, "holdout_overlap")
+    assert transfer.rerun(tmp_path, raw, inputs(), 1)["status"] == "decision_reproduced"
+    # A decision the sender's lock blocked travels with no evidence, so a home without that lock computes it.
+    sent = transfer.export(tmp_path, inputs())
+    row = json.loads(sent)["decisions"][0]
+    assert (row["effect"], row["reason"], row["outcome"]) == ("blocked", "holdout_overlap", None)
+    assert {(run["status"], run["probability_yes"], len(run["sequence"])) for run in row["executions"].values()} == {
+        ("blocked", None, 0)
+    }
+    result = transfer.verify(tmp_path / "unlocked", sent, inputs())
+    assert named(result) == ("mismatch", "forecast", 0, "market", None)
+
+
+def test_a_forecast_the_receiving_home_withholds_blocks_its_case_and_the_split_is_untouched(tmp_path, fixture):
+    _, clock, client, _ = fixture
+    locked_registry(tmp_path, client, clock)
+    before = (tmp_path / "ops.sqlite").read_bytes()
+    cases = [case(market="TRAIN"), case(market="TEST")]
+    raw = transfer.export(tmp_path / "source", cases)
+    assert transfer.verify(tmp_path / "unlocked", raw, cases)["status"] == "verified"
+    assert transfer.verify(tmp_path, raw, cases) == blocked(1, "forecast_withheld")
+    assert transfer.rerun(tmp_path, raw, cases, 1) == blocked(1, "forecast_withheld")
+    assert transfer.rerun(tmp_path, raw, cases, 0)["status"] == "decision_reproduced"
+    assert (tmp_path / "ops.sqlite").read_bytes() == before
+
+
+def test_an_unreadable_receiving_store_refuses_with_no_path_or_result(tmp_path, raw):
+    path = holdout_locks_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text("{")
+    for result in (transfer.verify(tmp_path, raw, inputs()), transfer.rerun(tmp_path, raw, inputs(), 1)):
+        assert (result["status"], result["reason"], result["index"]) == ("refused", "holdout_locks_unreadable", None)
+        assert str(tmp_path) not in json.dumps(result) and "draft" not in result
+    with pytest.raises(ExperimentRefused):
+        transfer.export(tmp_path, inputs())
+
+
+def test_results_do_not_depend_on_the_callers_decimal_context_or_windows_newlines(tmp_path, raw):
+    expected = transfer.verify(tmp_path / "plain", raw, inputs())
+    with localcontext() as context:
+        context.prec, context.rounding = 3, ROUND_UP
+        context.traps[Inexact] = context.traps[Rounded] = True
+        assert transfer.export(tmp_path / "hostile", inputs()) == raw
+        assert transfer.verify(tmp_path / "hostile", raw, inputs()) == expected
+        assert transfer.rerun(tmp_path / "hostile", raw, inputs(), 0)["status"] == "decision_reproduced"
+    windows = json.dumps(json.loads(raw), indent=2).replace("\n", "\r\n").encode()
     cases = tmp_path / "cases.json"
-    draft = tmp_path / "transfer.json"
-    cases.write_bytes(manifest.canonical(inputs()))
-    data = cases.read_bytes()
-    response = transfer.operate(tmp_path / "source", "export", cases=data)
-    assert response["status"] == "draft"
-    draft.write_bytes(response["document"].encode())
-    first = draft.read_bytes()
-    home = tmp_path / "fresh"
-    with pytest.raises(ValueError):
-        transfer.operate(home, "export", draft=first, cases=data)
-    assert draft.read_bytes() == first
-    assert transfer.operate(home, "inspect", draft=first)["status"] == "draft"
-    assert transfer.operate(home, "verify", draft=first, cases=data)["status"] == "verified"
-    assert transfer.operate(home, "rerun", draft=first, cases=data, index=0)["status"] == "decision_reproduced"
-    cases.write_bytes(b'[{"pack":1,"pack":2}]')
-    with pytest.raises(ValueError):
-        transfer.operate(home, "verify", draft=first, cases=cases.read_bytes())
-    assert draft.read_bytes() == first
-    assert not (home / "ops.sqlite").exists()
-
-
-def test_aggregate_tampering_never_looks_like_a_verified_study(tmp_path, raw):
-    draft = json.loads(raw)
-    draft["study_sha256"] = "0" * 64
-    forged = reseal(draft)
-    assert transfer.verify(tmp_path, forged, inputs())["reason"] == "study_sha256"
-    assert transfer.rerun(tmp_path, forged, inputs(), 0)["status"] == "decision_reproduced"
-
-
-def test_unavailable_or_withheld_remains_explicit_at_destination(tmp_path, raw, monkeypatch):
-    from krellbot.application.forecasts import ForecastRegistry
-
-    item = inputs()[0]
-    monkeypatch.setattr(ForecastRegistry, "rows", lambda _: [{**item["pack"]["market"], "outcome": "withheld"}])
-    with pytest.raises(ValueError):
-        transfer.verify(tmp_path, raw, inputs())
-    with pytest.raises(ValueError):
-        transfer.rerun(tmp_path, raw, inputs(), 0)
+    cases.write_bytes(json.dumps(inputs(), indent=2).replace("\n", "\r\n").encode())
+    assert b"\r\n" in windows and b"\r\n" in cases.read_bytes()
+    assert transfer.inspect(windows) == transfer.inspect(raw)
+    assert transfer.verify(tmp_path / "windows", windows, json.loads(cases.read_bytes())) == expected

@@ -1,0 +1,31 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`summarizes starter-dual-ma-crossover from its shipped bytes 1`] = `
+{
+  "blocks": "Too few closed bars, a paused run, a loss limit or insufficient cash can prevent a buy.",
+  "loss": "The whole paper balance can be lost across trades. A percentage stop 5% below the signal bar’s close cannot guarantee an exit price or limit the loss to a fixed amount.",
+  "market": "Kraken · SUI/USD · 1h (one bar per hour)",
+  "size": "At most 25% of the account per entry, sized on the entry fill price.",
+  "trigger": "Buy when the average of close over the last 10 bars crosses above the average of close over the last 30 bars. Sell when the average of close over the last 10 bars crosses below the average of close over the last 30 bars.",
+}
+`;
+
+exports[`summarizes starter-mean-reversion-band from its shipped bytes 1`] = `
+{
+  "blocks": "Too few closed bars, a paused run, a loss limit or insufficient cash can prevent a buy.",
+  "loss": "The whole paper balance can be lost across trades. A percentage stop 4% below the signal bar’s close cannot guarantee an exit price or limit the loss to a fixed amount.",
+  "market": "Kraken · SUI/USD · 1h (one bar per hour)",
+  "size": "At most 20% of the account per entry, sized on the entry fill price.",
+  "trigger": "Buy when (the close price is less than the average of close over the last 20 bars) and (the standard deviation of close over the last 20 bars is greater than 0.75). Sell when the close price is at least the average of close over the last 20 bars.",
+}
+`;
+
+exports[`summarizes starter-range-breakout from its shipped bytes 1`] = `
+{
+  "blocks": "Too few closed bars, a paused run, a loss limit or insufficient cash can prevent a buy.",
+  "loss": "The whole paper balance can be lost across trades. An ATR stop 2.5 × the 14-bar average true range below the signal bar’s close cannot guarantee an exit price or limit the loss to a fixed amount.",
+  "market": "Kraken · SUI/USD · 1h (one bar per hour)",
+  "size": "At most 20% of the account per entry, sized on the entry fill price.",
+  "trigger": "Buy when (the close price is greater than the average of high over the last 20 bars) and (the volume is greater than 150). Sell when (the close price is less than the average of low over the last 20 bars) or (the volume is at most 150).",
+}
+`;

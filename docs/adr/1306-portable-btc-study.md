@@ -1,28 +1,23 @@
 # 1306 · Reproduce cross-market studies from detached inputs
 
-## Context and choices
+## Context
 
-A study contains private market references, pack text and observations.
-A raw export could redistribute them. A single checksum would conceal which
-case, alternative or fill differed.
+A frozen BTC study (ADR 1302) holds private market references, contract terms, pack text and recordings. Sharing the report as it is would redistribute them. A single checksum would hide which case, alternative or step differed, and a draft whose own digests were trusted could be resealed with any result.
+
+## Options
+
+Shipping the cases with the report leaks the inputs. Shipping only `study_sha256` gives a receiver nothing to compare and no first difference. A second encoding, parser or comparison would drift from the experiment manifest and verifier (ADRs 0951 and 0952).
 
 ## Decision
 
-A closed, bounded v1 draft carries the experiment engine identity and
-three ordered alternative traces per case, including fills and explicit
-skips. Use digests for custom text, inputs, decision results, actual
-ledger and sequence, and the entire scored study. Use the same canonical
-encoding and duplicate-key rejection as the experiment manifest.
+`krellbot.application.study_transfer` builds a closed, bounded v1 draft from a study it runs itself. Each decision keeps its case digest, its clocks, the three probabilities, each alternative's run with every replay step, the outcome and the effect. Every other field of its row is bound only by `decision_sha256`. The draft also keeps the effects, coverage, common scores and `study_sha256`, and names the study's engine, which leaves out the Python version. It uses the manifest's canonical encoding, byte limit, unique keys, strict integers and step, fill and cost rules, and counts containers before parsing.
 
-Inspection never executes a strategy. Verification requires operator-chosen,
-digest-matching inputs and repeats the frozen study with local protections.
-A disputed decision can be replayed alone. A single-case rerun cannot
-verify the entire study. No imported evidence can become a receipt.
+Reading a draft never runs a strategy. Verification checks the engine and every case digest first, then reruns the whole study in the receiving home and compares every field in a fixed order: case, alternative, step, then the aggregates. It names the first difference. The draft's digests, `transfer_sha256` included, are never evidence. A decision the receiving home blocks stops verification with that case and reason and no result. An unreadable registry or lock store returns the study's refusal. A disputed decision can be rerun alone. It is the decision the full study gives, and the result names the aggregates it cannot check.
 
-## Consequences and reversal
+## Consequences
 
-Recipients need authorized original cases. The draft reveals timestamps
-and financial quantities, and low-entropy hashes may be recognizable.
-A changed release, Python minor version or lock prevents verification.
-Retain the v1 reader if the projection changes. Removing the transfer
-service leaves all study computation and persisted ledgers unchanged.
+Library only: no screen, route or command calls it, and a verified draft is research evidence, never market performance. Receivers need the original cases in order and the same release and dependency lock. The draft reveals times and simulated amounts, and low-entropy digests can be recognized. A decision the sender's home blocked cannot verify at a home that does not block it.
+
+## Reversal
+
+Keep the v1 reader when the projection or the study changes, and version the draft with the study. Removing the module changes no study result or ledger.
