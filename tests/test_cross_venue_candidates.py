@@ -33,16 +33,19 @@ def test_match_binds_review_and_quotes_cannot_imply_execution(tmp_path, workstat
     before = scan(tmp_path, **query)
     [item] = before["candidates"]
     assert not item["equivalent"] and item["review"] == "unreviewed"
-    assert item["orientation"] == "same" and item["basis"] == "quote_only"
+    # Two matching declarations are not a verdict until the exact pair is approved.
+    assert item["orientation"] == "unknown" and item["basis"] == "quote_only"
+    assert item["declared_orientation"] == {"kalshi": "yes", "polymarket": "yes"}
     assert item["quotes"]["kalshi"]["status"] == item["quotes"]["polymarket"]["status"] == "current"
     assert item["quotes"]["kalshi"]["yes"]["currency"] == "USD"
     assert item["quotes"]["polymarket"]["no"]["currency"] == "pUSD"
     for venue, side in (("kalshi", "yes"), ("polymarket", "no")):
         terms = item["quotes"][venue][side]
         # The venue's minimum order, never a size read from the book.
-        assert set(terms) == {"status", "ask", "minimum", "fee", "cost", "currency"}
+        assert set(terms) == {"status", "ask", "minimum", "fee", "cost", "fee_schedule", "currency"}
         assert terms["status"] == "estimated" and Decimal(terms["fee"]) > 0
         assert Decimal(terms["cost"]) == Decimal(terms["ask"]) * Decimal(terms["minimum"]) + Decimal(terms["fee"])
+    assert item["quotes"]["polymarket"]["no"]["fee_schedule"] == {"rate": "0.05"}
     # Kalshi rounds one order's cash to $0.0001, so a 0.01-contract order pays
     # 0.0002, not a hundredth of the 0.0175 fee on one contract.
     assert item["quotes"]["kalshi"]["yes"] == {
@@ -51,17 +54,20 @@ def test_match_binds_review_and_quotes_cannot_imply_execution(tmp_path, workstat
         "minimum": "0.01",
         "fee": "0.0002",
         "cost": "0.0052",
+        "fee_schedule": {"fee_type": "quadratic", "multiplier": "1"},
         "currency": "USD",
     }
     assert "profit" not in json.dumps(item)
     approve(tmp_path, s)
     [next_item] = scan(tmp_path, **query)["candidates"]
     assert next_item["equivalent"] and next_item["review"] == "approve"
+    assert next_item["orientation"] == "same"
     expiry = query["at_ms"] + 61000
     query["at_ms"] = expiry
     stale = scan(tmp_path, **query)["candidates"][0]
     assert stale["quotes"] == {"kalshi": {"status": "stale"}, "polymarket": {"status": "stale"}}
     assert not stale["equivalent"] and "unverified_frame" in stale["blocked"]
+    assert stale["orientation"] == "unknown"
     body = json.dumps(query).encode()
     assert call(app, PATH, headers[:-1], "POST", body)[0] == 403
     assert call(app, PATH, headers, "POST", body)[2]["candidates"] == [stale]
@@ -75,11 +81,16 @@ def test_inversion_unknown_fees_mismatches_and_exclusions_are_independent(tmp_pa
     second["terms"]["orientation"] = "no"
     second["frame"]["fees"] = None
     [item] = scan(tmp_path, **query)["candidates"]
-    assert item["orientation"] == "inverted" and "orientation" in item["blocked"]
+    # Differing declarations do not prove an inversion. The pair stays for review, unapprovable as it is.
+    assert item["orientation"] == "unknown" and "orientation" in item["blocked"]
+    assert item["declared_orientation"] == {"kalshi": "yes", "polymarket": "no"}
     assert not item["equivalent"]
+    with pytest.raises(ValueError):
+        RuleReview(tmp_path).decide(s["contracts"], item["review_sha256"], "approve")
     assert item["quotes"]["polymarket"]["yes"]["status"] == "fees_unknown"
     assert item["quotes"]["polymarket"]["yes"]["fee"] is None
     assert item["quotes"]["polymarket"]["yes"]["cost"] is None
+    assert item["quotes"]["polymarket"]["yes"]["fee_schedule"] is None
     assert item["quotes"]["kalshi"]["yes"]["fee"] is not None
     key = [s["contracts"][p]["market_id"] for p in ("kalshi", "polymarket")]
     assert not scan(tmp_path, **{**query, "exclude": [key]})["candidates"]
@@ -132,20 +143,32 @@ def test_title_numbers_keep_their_sign_scale_and_percent(tmp_path, workstation, 
     assert bool(scan(tmp_path, **query)["candidates"]) is nominated
 
 
-def test_a_negated_title_reads_as_the_same_bet_only_for_an_approved_current_pair(tmp_path, workstation):
+@pytest.mark.parametrize(
+    ("kalshi", "polymarket"),
+    [
+        ("Will BTC be above $90,000 on Friday?", "Will BTC be below $90,000 on Friday?"),
+        ("Will BTC close over $90,000 on Friday?", "Will BTC close under $90,000 on Friday?"),
+        ("Will BTC be at least $90,000 on Friday?", "Will BTC be at most $90,000 on Friday?"),
+        ("Will BTC exceed $90,000 by Friday?", "Will BTC fail to exceed $90,000 by Friday?"),
+        ("Will the Chiefs win on Sunday?", "Will the Chiefs lose on Sunday?"),
+        ("Will Democrats win the House in 2026?", "Will Republicans win the House in 2026?"),
+        ("Will the Chiefs win Super Bowl LX?", "Will the Eagles win Super Bowl LX?"),
+        ("Will the Chiefs beat the Eagles on Sunday?", "Will the Eagles beat the Chiefs on Sunday?"),
+        ("Will BTC exceed $90,000 by Friday?", "BTC isn\u02bct above $90,000 by Friday?"),
+        ("Will BTC exceed $90,000 by Friday?", "BTC dont exceed $90,000 by Friday?"),
+        ("Will BTC exceed $90,000 by Friday?", "Will BTC not exceed $90,000 by Friday?"),
+        ("Will BTC never exceed $90,000 by Friday?", "BTC won't exceed $90,000 by Friday?"),
+    ],
+)
+def test_titles_and_declarations_alone_never_make_a_pair_the_same_bet(tmp_path, workstation, kalshi, polymarket):
     _, _, venues = workstation
-    query, s = sample(tmp_path, venues)
-    for title in ("Will BTC not exceed $90,000 by Friday?", "BTC won't exceed $90,000 by Friday?"):
-        query["polymarket"][0]["title"] = title
-        [item] = scan(tmp_path, **query)["candidates"]
-        # Both declarations say yes, but one title says the opposite.
-        assert item["orientation"] == "unknown" and not item["equivalent"]
-    query["kalshi"][0]["title"] = "Will BTC never exceed $90,000 by Friday?"
-    assert scan(tmp_path, **query)["candidates"][0]["orientation"] == "same"
-    query["kalshi"][0]["title"] = "Will BTC exceed $90,000 by Friday?"
-    approve(tmp_path, s)
+    query, _ = sample(tmp_path, venues)
+    query["kalshi"][0]["title"], query["polymarket"][0]["title"] = kalshi, polymarket
+    # Opposite or exclusive questions stay on the list for review.
     [item] = scan(tmp_path, **query)["candidates"]
-    assert item["equivalent"] and item["orientation"] == "same"
+    # Both contracts declare yes, but one declaration serves every partner of its contract.
+    assert item["orientation"] == "unknown" and not item["equivalent"]
+    assert item["declared_orientation"] == {"kalshi": "yes", "polymarket": "yes"}
 
 
 @pytest.mark.parametrize(
@@ -176,8 +199,22 @@ def test_kalshi_fee_terms_that_do_not_hold_at_the_reference_time_leave_the_cost_
             "minimum": "0.01",
             "fee": None,
             "cost": None,
+            "fee_schedule": None,
             "currency": "USD",
         }
+
+
+def test_a_zero_fee_during_a_kalshi_waiver_shows_when_the_waiver_ends(tmp_path, workstation):
+    _, _, venues = workstation
+    query, _ = sample(tmp_path, venues)
+    ends = query["at_ms"] + 1
+    query["kalshi"][0]["frame"]["fees"]["waiver_until_ms"] = ends
+    [item] = scan(tmp_path, **query)["candidates"]
+    for side, ask in (("yes", "0.5"), ("no", "0.6")):
+        quote = item["quotes"]["kalshi"][side]
+        assert quote["status"] == "estimated" and quote["fee"] == "0"
+        assert Decimal(quote["cost"]) == Decimal(ask) * Decimal("0.01")
+        assert quote["fee_schedule"] == {"fee_type": "quadratic", "multiplier": "1", "waiver_until_ms": str(ends)}
 
 
 @pytest.mark.parametrize(("provider", "currency"), [("kalshi", "pUSD"), ("polymarket", "USD")])
@@ -262,6 +299,21 @@ def test_reference_time_has_the_two_leg_studys_upper_bound(tmp_path, workstation
         "code": "invalid_candidates",
         "message": "Check both sets of contracts and exclusions.",
     }
+
+
+@pytest.mark.parametrize("space", ["\u00a0", "\u202f"], ids=["no_break", "narrow_no_break"])
+def test_a_no_break_space_in_a_title_reads_as_a_space(tmp_path, workstation, space):
+    app, headers, venues = workstation
+    query, _ = sample(tmp_path, venues)
+    query["kalshi"][0]["title"] = f"Will BTC exceed $90,000{space}by Friday?"
+    query["polymarket"][0]["title"] = f"Will{space}BTC exceed $90,000 by{space}Friday?"
+    [item] = scan(tmp_path, **query)["candidates"]
+    assert item["shared_words"] == ["btc", "friday"]
+    assert call(app, PATH, headers, "POST", json.dumps(query).encode())[2]["candidates"] == [item]
+    # Control and format characters, such as a right-to-left override, still refuse the scan.
+    query["polymarket"][0]["title"] += "\u202e"
+    with pytest.raises(ValueError):
+        scan(tmp_path, **query)
 
 
 def test_a_non_finite_term_refuses_the_scan_even_when_no_pair_is_nominated(tmp_path, workstation):

@@ -3,16 +3,21 @@
 from __future__ import annotations
 
 import re
+import unicodedata
 from decimal import Context, Decimal, localcontext
 
 from krellbot.application.markets import _MARKET_IDS
-from krellbot.application.paired_simulation import _text, depth_status, fee_status, recorded_leg
+from krellbot.application.paired_simulation import _fee_terms, _text, depth_status, fee_status, recorded_leg
 from krellbot.application.rule_mapping import FIELDS, VENUES, RuleReview, _canonical, _known
 from krellbot.execution.event_contracts import estimate_buy_cost
 
-_NEGATION = frozenset(["not", "no", "never", "cannot"])
-_IGNORE = _NEGATION | frozenset(
+# Filler, comparison and negation words do not count, so a question and its opposite still pair up for review.
+_IGNORE = frozenset(
     [
+        "not",
+        "no",
+        "never",
+        "cannot",
         "will",
         "is",
         "be",
@@ -46,7 +51,7 @@ _SCALE = {"k": 3, "thousand": 3, "m": 6, "million": 6, "b": 9, "bn": 9, "billion
 
 
 def _tokens(title):
-    text = re.sub(r"n['’]t\b", " not", re.sub(r"(?<=\d),(?=\d{3}\b)", "", title.casefold()))
+    text = re.sub(r"(?<=\d),(?=\d{3}\b)", "", title.casefold())
     numbers = []
     for sign, digits, short, word, percent in _NUMBER.findall(text):
         # Built from its digits, so no Decimal context can round two numbers together.
@@ -54,8 +59,7 @@ def _tokens(title):
         scale = _SCALE.get(short or word, 0)
         numbers.append((Decimal((int(bool(sign)), value.digits, value.exponent + scale)), bool(percent)))
     found = re.findall(r"[^\W\d_]+", _NUMBER.sub(" ", text))
-    negated = sum(word in _NEGATION for word in found) % 2 == 1
-    return set(found) - _IGNORE, tuple(numbers), negated
+    return set(found) - _IGNORE, tuple(numbers)
 
 
 def _quotes(provider, terms, raw, at):
@@ -86,12 +90,14 @@ def _quotes(provider, terms, raw, at):
                 "minimum": _text(minimum),
                 "fee": None,
                 "cost": None,
+                "fee_schedule": None,
                 "currency": market.payoff.currency,
             }
             if not unpriced:
                 # One order of the minimum, rounded as one paper order is. Not a per-contract rate.
                 cost = estimate_buy_cost(frame.fees, ask, minimum)
-                quote.update(fee=_text(cost - minimum * ask), cost=_text(cost))
+                # The terms behind the fee, as in the two-leg study, so a waived fee shows when it ends.
+                quote.update(fee=_text(cost - minimum * ask), cost=_text(cost), fee_schedule=_fee_terms(frame.fees))
             result[side] = quote
         return result
     except (TypeError, ValueError, KeyError, ArithmeticError, AttributeError, RecursionError):
@@ -106,6 +112,9 @@ def _index(provider, rows, at):
         if not isinstance(row, dict) or set(row) != {"title", "terms", "frame"}:
             raise ValueError("Invalid discovery input.")
         title, terms = row["title"], row["terms"]
+        if isinstance(title, str):
+            # A no-break or other typographic space reads as a space. Control and format characters still refuse.
+            title = "".join(" " if unicodedata.category(c) == "Zs" else c for c in title)
         if (
             not isinstance(title, str)
             or not title.isprintable()
@@ -147,8 +156,8 @@ def scan(home, *, kalshi, polymarket, at_ms, exclude):
     with localcontext(Context(prec=48)):
         left = _index("kalshi", kalshi, at_ms)
         right = _index("polymarket", polymarket, at_ms)
-        for a, (x, words, nums, k_negated, k_quotes) in left.items():
-            for b, (y, other, values, p_negated, p_quotes) in right.items():
+        for a, (x, words, nums, k_quotes) in left.items():
+            for b, (y, other, values, p_quotes) in right.items():
                 common = words & other
                 if (a, b) in excluded or nums != values or not common or len(common) * 2 < len(words | other):
                     continue
@@ -157,19 +166,19 @@ def scan(home, *, kalshi, polymarket, at_ms, exclude):
                     continue
                 current = k_quotes["status"] == p_quotes["status"] == "current"
                 equivalent = item["equivalent"] and current
-                orientation = "unknown"
-                if all(_known("orientation", r["orientation"]) for r in (x, y)):
-                    if x["orientation"] != y["orientation"]:
-                        orientation = "inverted"
-                    # A negation in one title outweighs the declarations until the exact pair is verified.
-                    elif k_negated == p_negated or equivalent:
-                        orientation = "same"
                 output.append(
                     {
                         "kalshi": a,
                         "polymarket": b,
                         "shared_words": sorted(common),
-                        "orientation": orientation,
+                        # Each contract has one declaration for all its partners, so two declarations prove
+                        # neither the same bet nor two sides of one bet. Only an approval of the exact pair
+                        # shows the same bet, and rule review cannot approve declarations that differ.
+                        "orientation": "same" if equivalent else "unknown",
+                        "declared_orientation": {
+                            p: r["orientation"] if _known("orientation", r["orientation"]) else None
+                            for p, r in zip(VENUES, (x, y))
+                        },
                         "review": item["decision"],
                         "review_sha256": item["sha256"],
                         "blocked": item["blocked"] + ([] if current else ["unverified_frame"]),
