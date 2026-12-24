@@ -60,3 +60,13 @@ def test_the_newest_bars_view_keeps_its_shape_without_detail_fields(home: Path) 
     body = project_replay_compare(home, venue="coinbase", pair="ETH-USD")
     assert "comparison" not in body
     assert all("input" not in row and "journal_ms" not in (row["paper"] or {}) for row in body["bars"])
+
+
+def test_a_bar_the_dataset_lacks_has_no_input_candle(home: Path) -> None:
+    _eth_engine_run(home)
+    _store_dataset(home, J10_ROWS[:7] + J10_ROWS[8:])
+    row = _read(home, 7, 1)["bars"][0]
+    assert row["bar_ts"] == J10_BARS[7]
+    assert row["class"] == "bar_missing" and row["side"] == "replay"
+    assert "input" in row and row["input"] is None
+    assert row["paper"]["journal_ms"] is not None

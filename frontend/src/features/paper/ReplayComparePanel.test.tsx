@@ -1,9 +1,15 @@
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { ReplayComparePanel } from "./ReplayComparePanel";
 
 const market = { venue: "coinbase", pair: "ETH-USD", pack: "sample" };
-afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
+afterEach(() => {
+  cleanup();
+  vi.unstubAllGlobals();
+  // A fresh document: no fragment, and no link already followed in it.
+  window.history.replaceState(null, "", "/");
+  window.dispatchEvent(new PopStateEvent("popstate"));
+});
 
 const HOUR = 3_600_000;
 const T0 = 1_772_406_000_000;
@@ -15,6 +21,8 @@ type Coverage = { status: string; unobserved_rows: number; missing_both: number;
 type Options = { total?: number; divergence?: number | null; unknown?: number | null; coverage?: Coverage; ticks?: number };
 
 const ts = (index: number) => T0 + index * HOUR;
+const link = (index: number, part: string, stamp = ts(index), fingerprint = PACK + "-" + DATA) =>
+  "#" + PREFIX + index + "-" + stamp + "-" + fingerprint + "-" + part;
 const tag = (index: number | null | undefined, cls: string): Tag =>
   index == null ? null : { index, bar_ts: ts(index), class: cls, reason_code: cls };
 
@@ -85,7 +93,9 @@ it("reads on demand and explains a refused comparison", async () => {
   render(<ReplayComparePanel {...market} />);
   expect(read).not.toHaveBeenCalled();
   fireEvent.click(screen.getByRole("button", { name: "Why different?" }));
-  expect(await screen.findByText(/No dataset/)).toBeDefined();
+  // Shown, and spoken through the panel's live region.
+  await waitFor(() => expect(screen.getByRole("status").textContent).toBe("Unavailable · No dataset covers this interval."));
+  expect(screen.getAllByText("Unavailable · No dataset covers this interval.")).toHaveLength(2);
   expect(read.mock.calls[0][0]).toContain("start=first");
 });
 
@@ -118,6 +128,8 @@ it("does not read an unknown bar before the first difference as agreement", asyn
   expect(panel.textContent).toContain("First observed difference at index 10");
   expect(panel.textContent).toContain("an earlier difference cannot be ruled out");
   expect(panel.textContent).not.toContain("First difference at index 10");
+  expect(screen.getByRole("button", { name: "First observed difference" })).toBeDefined();
+  expect(screen.queryByRole("button", { name: "First difference" })).toBeNull();
 });
 
 it("does not read a bar neither side has before the first difference as agreement", async () => {
@@ -163,7 +175,6 @@ it("reports changed evidence when a tick arrives between pages", async () => {
 });
 
 it("a history traversal to another bar of the page on screen opens that bar again", async () => {
-  const link = (index: number, part: string) => "#" + PREFIX + index + "-" + ts(index) + "-" + PACK + "-" + DATA + "-" + part;
   window.history.replaceState(null, "", "/?view=workstation" + link(10, "Journal"));
   const read = vi.fn(async (url: string) => compared(url, { divergence: 10 }));
   vi.stubGlobal("fetch", read);
@@ -179,4 +190,51 @@ it("a history traversal to another bar of the page on screen opens that bar agai
   });
   expect(await screen.findByRole("heading", { name: "Bar 10 · Decisions differ" })).toBeDefined();
   expect(read.mock.calls.at(-1)?.[0]).toContain("start=10");
+});
+
+it.each([
+  ["a different bar time", link(10, "Journal", ts(10) + 1)],
+  ["a different pack or dataset", link(10, "Journal", ts(10), "c".repeat(64) + "-" + DATA)],
+  ["an index past the last bar", link(30, "Journal", ts(30))],
+])("a link whose evidence has %s reads as changed evidence", async (_case, fragment) => {
+  window.history.replaceState(null, "", "/?view=workstation" + fragment);
+  vi.stubGlobal("fetch", async (url: string) => compared(url, { divergence: 10 }));
+  render(<ReplayComparePanel {...market} />);
+  expect(await screen.findByText("The evidence changed. Close and reopen the comparison.")).toBeDefined();
+  expect(screen.queryByText(/cannot verify/i)).toBeNull();
+  expect(screen.queryByRole("heading", { name: /^Bar / })).toBeNull();
+});
+
+it("does not reopen a link it already opened when it mounts again, as after Stop and a new arm", async () => {
+  window.history.replaceState(null, "", "/?view=workstation" + link(10, "Journal"));
+  const read = vi.fn(async (url: string) => compared(url, { divergence: 10 }));
+  vi.stubGlobal("fetch", read);
+  const first = render(<ReplayComparePanel {...market} />);
+  await screen.findByRole("heading", { name: "Bar 10 · Decisions differ" });
+  first.unmount();
+  const second = render(<ReplayComparePanel {...market} />);
+  expect(screen.getByRole("button", { name: "Why different?" }).getAttribute("aria-expanded")).toBe("false");
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(window.location.hash).toBe("");
+  second.unmount();
+  // Going back to an entry that holds the link opens it, as a reload does.
+  act(() => {
+    window.history.replaceState(null, "", "/?view=workstation" + link(10, "Rule"));
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  render(<ReplayComparePanel {...market} />);
+  expect(await screen.findByRole("heading", { name: "Bar 10 · Decisions differ" })).toBeDefined();
+  expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("announces the bar once it loads, and not again where focus already moves", async () => {
+  vi.stubGlobal("fetch", async (url: string) => compared(url, { total: 60, divergence: 10 }));
+  render(<ReplayComparePanel {...market} />);
+  await open();
+  await screen.findByRole("heading", { name: "Bar 10 · Decisions differ" });
+  const said = () => screen.getAllByRole("status").map((node) => node.textContent);
+  expect(said()).toEqual(["Bar 10 · Decisions differ"]);
+  fireEvent.click(screen.getByRole("button", { name: "Later bars" }));
+  await screen.findByRole("heading", { name: "Bar 25 · Same decision" });
+  expect(said()).toEqual([""]);
 });

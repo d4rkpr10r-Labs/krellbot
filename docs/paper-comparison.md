@@ -107,5 +107,7 @@ decision. After a page change, focus moves to the bar it opens.
 
 These links open local evidence. Reopening a link checks the bar timestamp,
 pack and dataset digests. A changed comparison asks you to reopen it.
+A reload or going back to a link opens it. When the run stops, or Run
+reads its panels again, the panel closes and stays closed until you ask.
 **All counts and model differences** includes the research run ID if one
 is available. Opening the panel never starts a run.
