@@ -997,7 +997,9 @@ export function useArmDiffBeforeArm(
   );
   const canCompare = typeof client.exportPaperPack === "function";
 
-  useEffect(() => {
+  // A layout effect, so the reset lands with the form's change. A passive effect runs later: a press of the newly
+  // enabled button in between was dropped as an old form's, with no message.
+  useLayoutEffect(() => {
     generation.current += 1;
     planRef.current = null;
     setState({ kind: "idle" });
