@@ -344,6 +344,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - The entitlement rules `GET /api/v1/entitlements` serves to Settings → Trust & billing (`_ENTITLEMENT_RULES`, `src/krellbot/api/app.py:1532-1603`) still say "SKU entitlement(s)" and "(packs/catalog/)"; `frontend/src/features/settings/EntitlementsCard.tsx` (`plainRuleText`) now swaps exactly those served phrases for plain words and keeps the served sentence in the row's title; any other developer term added to that copy reaches the screen as served, and a swap can change what a sentence means, so the copy belongs plain at its source (found in M46.A4).
 - The Packs lede still names the lanes by their old names, "from the signed catalogue or the community index", beside the badges "Krellbot packs" and "Community packs (not reviewed)" (`frontend/src/features/packs/PacksView.tsx:40-41`); `frontend/src/features/packs/PacksView.plainIntro.test.tsx:72` and `frontend/e2e/deploy-and-packs-plain-words.spec.ts:145` pin that sentence (found in M46.A4's review).
 - Packs names the starter lane "Free starters" while Strategies' `StarterPicker` heads the same starters "Free Starter Examples" (`frontend/src/features/strategies/StarterPicker.tsx:149`) (found in M46.A4's review).
+- The shipped starters' thresholds are absolute numbers set for Kraken SUIUSD (`starter-mean-reversion-band` enters only when the 20-hour close stdev is above 0.75; `starter-range-breakout` needs hourly volume above 150 and exits at 150 or below), so a copy on a market with another price or volume scale, from an English draft (`application/english_drafts.py`) or a starter moved to another market, may always or never trade (found in C-10's review).
 - `LAUNCH_PACK_FAMILY_HONESTY` (`frontend/src/features/packs/launchPackFamily.ts:12-13`) shows "pack_sha256" in visible text on Packs, above the catalogue and on the row, whenever `paid-launch-dca` is in the catalogue (found in M46.A4's review).
 - The comment at `frontend/src/features/settings/SettingsView.trustBilling.test.tsx:260` says "(M28.34 is undecided)", but M46 decision D2 closed M28.34 with one subscription at $39 a month (found in M46.A4's review).
 - `frontend/src/features/packs/PacksView.sourceHonesty.test.tsx:182` checks the community line `not.toMatch(/Signed catalogue · ed25519/)`, which can no longer fail: M46.A4 renamed that badge to "Krellbot packs", and the text "Signed catalogue · ed25519" now appears nowhere in `frontend/src` except that test (found in M46.A4's review).
@@ -521,6 +522,8 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - storage/read_only.py `immutable=1` reads can tear if another process checkpoints on close during the read.
 - SpotStopVariant.tsx shows raw `result.pnl` (can read "0E-10") and counts bars from zero beside the sensitivity table's bar numbers from one.
 - The stop replay's `raise_count` includes a raise on the bar after the paper window.
+- A backtest with starting cash of 5E+19 or more at 100% of the account raises `AssertionError: cash negative` instead of refusing.
+- The price chart spreads every close into `Math.min` and `Math.max`, and `axisDecimals` in `frontend/src/components/format/decimalFormat.ts` spreads the price and equity chart series the same way, so either chart throws `RangeError` on a series longer than Node 22's limit of about 125,000 spread values (a research receipt's equity curve holds at most 64 points).
 - `formatMoney` drops the sign below one cent.
 - The forecast registry never consults the paper ledger's stored `market_state`, so an outcome seen before any forecast was registered does not disqualify a later one.
 - Forecast declarations accept market IDs that do not exist, Kalshi case variants, and `input_version` up to 256 characters against the pack schema's 64.
@@ -574,6 +577,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - `tick_scheduled_predictions` does not catch the `ValueError` one inconsistent stored run raises, so `krellbot tick` skips every prediction run.
 - `event_contracts.observe` appends a ledger row with no cash change on every newer observation of a held or closed market, and every read replays all rows.
 - After the clock steps back, minute request IDs repeat, so both prediction schedulers replay stored decisions without reading anything until the clock catches up.
+- Refreshing prediction paper runs, including after Check market now, unmounts every run card, so an open replay and its comparison are lost.
 - A Polymarket signal kept for a second book expires after 60 s, the same as the worker's check period, so many entries need a second try.
 - The prediction paper API answers 400 `prediction_paper_refused` for a busy run instead of a 409 conflict.
 - The observation worker never checks a stopped run whose position has settled, so a later amended result is not paid.
