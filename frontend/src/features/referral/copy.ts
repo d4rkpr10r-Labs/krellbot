@@ -9,4 +9,4 @@ export const REFERRAL_DISCLOSURE_BODY =
   "Disclosed attribution when an operator creates or links an exchange account through a Krellbot referral path.";
 
 export const REFERRAL_PACKS_DISCLOSURE =
-  "Fee share / referral: pack purchases may include disclosed attribution under the exchange fee share / referral earn rule.";
+  "Exchange fee share / referral applies only when you create or link an exchange account through a Krellbot referral. Buying a subscription does not create an exchange referral.";

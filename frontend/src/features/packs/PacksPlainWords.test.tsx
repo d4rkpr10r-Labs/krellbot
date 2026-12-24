@@ -10,8 +10,7 @@
  * - no "fake processor in CI", "ed25519", "SKU" or "packs/catalog" in the
  *   text, an `aria-label`, a `placeholder` or an `alt`;
  * - the catalogue shows a single subscription price and no checkout by pack;
- * - the refund copy says it covers packs bought with Checkout, not the
- *   subscription, and names no refund window.
+ * - subscription refunds and the older pack form have distinct terms.
  *
  * States rendered here, with fake clients, under those checks:
  * - Packs, loading: the catalogue, the community index and the pack library
@@ -169,7 +168,7 @@ const CURRENCY_CODES = "USD|EUR|GBP|CAD|AUD|NZD|JPY|CHF|SEK|NOK|DKK|INR|CNY";
 
 /**
  * Every amount of money in `text`, in any form a price takes: a currency
- * sign on either side, with or without a prefix ("$39", "US$29", "29$",
+ * sign on either side, with or without a prefix ("$39", "US$27", "29$",
  * "29 €"); a currency code or word on either side ("29 USD", "CHF 29",
  * "29 dollars"); or a number per period or once ("29 a month", "29/mo",
  * "99 monthly", "29 one-time").
@@ -449,8 +448,8 @@ describe("Packs in plain words", () => {
       "$39",
       "29 USD",
     ]);
-    expect(amountsIn("US$29 · €29 · USD 29 · 29 dollars · 29 a month · 29/mo")).toEqual([
-      "US$29",
+    expect(amountsIn("US$27 · €29 · USD 29 · 29 dollars · 29 a month · 29/mo")).toEqual([
+      "US$27",
       "€29",
       "USD 29",
       "29 dollars",
@@ -1142,16 +1141,16 @@ describe("Settings → Trust & billing in plain words", () => {
     );
   });
 
-  it("says a refund covers a pack bought with Checkout, not the subscription, and names no refund window", async () => {
+  it("distinguishes the initial subscription refund window from the older pack form", async () => {
     const section = renderTrust();
     await within(section).findByTestId("entitlements-rules");
 
     expect(within(section).getByTestId("paid-disclosures-lede").textContent).toBe(
-      "What Krellbot packs cost, and what stays true when you pay: fee share / referral when shown, packs are not advice, refunds for packs bought with Checkout, and opt-in telemetry.",
+      "Redeem your subscription key in Settings → Trust & billing → Redeem activation key.",
     );
     const line = within(section).getByTestId("paid-disclosures-refund").textContent;
     expect(line).toBe(
-      "Refunds: request a refund for a pack bought with Checkout in Settings → Trust & billing. On success the local entitlement is revoked. A pack refund does not refund or cancel the subscription. See docs/refunds.md.",
+      "The initial subscription purchase has a 14-day refund window. Stripe processes refunds. A full refund revokes access. Cancel in Stripe’s billing portal to keep access through the paid period. Your statutory rights still apply. The form for a pack bought with Checkout does not refund or cancel the subscription. See docs/refunds.md.",
     );
     const helper = within(section)
       .getByTestId("pack-library-refund")
@@ -1165,7 +1164,9 @@ describe("Settings → Trust & billing in plain words", () => {
     }
 
     const shown = visibleText(section);
-    expect(shown).not.toMatch(/refund window/i);
+    expect(shown).toMatch(/initial subscription purchase has a 14-day refund window/i);
+    expect(shown).toContain("Exchange fee share / referral applies only when you create or link an exchange account through a Krellbot referral. Buying a subscription does not create an exchange referral.");
+    expect(shown).not.toMatch(/pack purchases may include disclosed attribution/i);
     expect(shown).not.toMatch(/where to ask for a refund/i);
     expect(within(section).getByTestId("paid-disclosures-links").textContent).toContain("Refunds");
   });
