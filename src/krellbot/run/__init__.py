@@ -1704,11 +1704,9 @@ def tick(
                                 if order is not None:
                                     order.reason = held.reason  # "paused", as a hold seen before sizing, or "stopped"
                             except _EntryBusy:
-                                # Nothing was committed. No hold or freeze refused it, so none is recorded.
+                                # Nothing was committed and no reason is recorded. The journaled bar is not tried again.
                                 entry_coid_for_signal = ""
-                                print(
-                                    "entry not placed: a pause, stop, freeze or other buy was being saved", flush=True
-                                )
+                                print("entry not placed: another paper buy or run change was being saved", flush=True)
                             except live_gate.EntryFrozen:
                                 kill_engaged = entries_suppressed = True
                                 entry_coid_for_signal = ""

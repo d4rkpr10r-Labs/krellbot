@@ -27,7 +27,7 @@ states = pytest.mark.parametrize("frozen", [False, True])
 providers = pytest.mark.parametrize("provider", ["kalshi", "polymarket"])
 actions = pytest.mark.parametrize("action", ["pause", "resume", "stop"])
 SPOT = {"venue": spot.VENUE, "pair": spot.PAIR}
-BUSY = "A paper buy or freeze is being saved. Try again in a moment."
+BUSY = "A paper buy or another change to your runs is being saved. Try again in a moment."
 
 
 @states
@@ -188,9 +188,39 @@ def test_a_buy_being_saved_refuses_a_pause_or_stop_and_changes_nothing(home, mon
         done.set()
         thread.join()
     assert not result.ok
-    assert result.message == "A paper buy or freeze is being saved. Try again in a moment."
+    assert result.message == BUSY
     (armed,) = config.load_config(home).armed
     assert not armed.entries_paused
+
+
+def test_a_buy_being_saved_refuses_an_engine_stop_of_a_run_an_in_memory_wallet_holds(home, monkeypatch, capsys):
+    """That run's exits stay with the wallet, so its stop retires no record and has to take the lock itself."""
+    from tests import test_entitlement_disclosure_matches_gate as memory
+
+    memory._arm(home, memory._write_pack(home, "own", "one"))
+    wallet = memory._Venue()
+    assert memory._tick(home, wallet, memory.ENTRY_BARS) == 0
+    assert wallet.held() > 0
+    monkeypatch.setattr(live_gate, "home_file_lock", functools.partial(config.home_file_lock, timeout=0.2))
+    holding, done = threading.Event(), threading.Event()
+
+    def buy():
+        with live_gate.entry_commit(home, 0):
+            holding.set()
+            done.wait(10)
+
+    thread = threading.Thread(target=buy)
+    thread.start()
+    try:
+        assert holding.wait(10)
+        capsys.readouterr()
+        stopped = run.disarm_pack(home=home, venue="kraken", pair=memory.PAIR)
+    finally:
+        done.set()
+        thread.join()
+    assert stopped == 1
+    assert capsys.readouterr().out == f"not disarmed: {BUSY}\n"
+    assert [armed.pack_id for armed in config.load_config(home).armed] == ["one"]
 
 
 @pytest.mark.parametrize("command, reason", [("pause", "paused"), ("stop", "stopped"), ("freeze", "frozen")])

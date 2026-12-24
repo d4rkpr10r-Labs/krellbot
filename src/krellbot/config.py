@@ -340,7 +340,9 @@ def _holding_entries(home: Path) -> Iterator[None]:
 
     with live_gate.entry_lock(home) as acquired:
         if not acquired:
-            raise ConfigConflict("", "", "A paper buy or freeze is being saved. Try again in a moment.")
+            raise ConfigConflict(
+                "", "", "A paper buy or another change to your runs is being saved. Try again in a moment."
+            )
         yield
 
 
