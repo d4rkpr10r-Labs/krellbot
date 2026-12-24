@@ -45,6 +45,8 @@ class _InnerCall:
 
 
 class _FakeVenue:
+    mode = "live"
+
     def __init__(self, *, pair: str = "SUIUSD", balances: dict[str, Decimal] | None = None) -> None:
         self.pair = pair
         self._balances: dict[str, Decimal] = dict(balances or {"USD": Decimal(1000)})
@@ -578,6 +580,7 @@ def test_paper_tick_does_not_create_run_store_db(home, monkeypatch) -> None:
         ),
     )
     venue = _FakeVenue(balances={"USD": Decimal(1000)})
+    venue.mode = "paper"
 
     rc = tick(
         venue="kraken",

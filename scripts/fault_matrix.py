@@ -520,6 +520,7 @@ def _run_child_tick(
     from krellbot.run import tick
 
     os.environ["KRELLBOT_HOME"] = str(home)
+    venue_obj.mode = mode
     buf = io.StringIO()
     try:
         with redirect_stdout(buf):
