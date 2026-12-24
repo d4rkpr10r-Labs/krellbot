@@ -3,6 +3,7 @@
 import json
 import random
 import sqlite3
+import time
 from contextlib import closing
 from decimal import ROUND_DOWN, Decimal, localcontext
 
@@ -27,6 +28,7 @@ NO_ARCHIVE = {
         "message": "The local capture archive could not be read. Repair or move it before freezing a split.",
     }
 }
+ARCHIVE_BUSY = {"error": {"code": "capture_busy", "message": "The local capture archive is busy. Try again shortly."}}
 SAVED = {"midpoint": "0.45", "spread": "0.1", "captured_at_ms": NOW, "frame_sha256": "0" * 64}
 
 
@@ -108,6 +110,18 @@ def test_calibration_and_spread_ranges_include_their_lower_edge_and_the_last_inc
     spreads = ["0.02", "0.021", "0.05", "0.051"]
     rows = [prediction(f"S{i}", "0.5", "1", "0.5", s, f"g{i}") for i, s in enumerate(spreads)]
     assert [b["n"] for b in score(rows)["spreads"]] == [1, 2, 1]
+
+
+def test_difference_is_the_mean_of_each_pairs_difference_rounded_once():
+    rows = [
+        prediction("A", "0.5", "0", "0.5", "0.02", "a"),
+        prediction("B", "0.5", "0", "0.5", "0.02", "b"),
+        prediction("C", "0.499999999999999998", "0", "0.5", "0.02", "c"),
+    ]
+    # The midpoint's squared errors are 0.25 each. C's own is 0.249999999999999998000000000000000004,
+    # so the differences sum to 0.000000000000000001999999999999999996. A third of that rounds once,
+    # at the 48th significant digit. Subtracting two rounded means instead keeps only 30 of them.
+    assert score(rows)["difference"] == "0." + "0" * 18 + "666666666666666665" + "3" * 30
 
 
 def test_cluster_resampling_and_missing_pairs():
@@ -274,6 +288,61 @@ def test_unreadable_capture_archive_refuses_the_lock_and_locks_nothing(tmp_path,
     store.path.unlink()
     assert post(app, headers, plan)[2]["train"][0]["baseline"] is None
     assert frozen_scores(tmp_path)["train"]["unmatched"] == 1
+
+
+def test_capture_archive_held_by_another_connection_answers_busy_at_once_and_locks_nothing(tmp_path, fixture):
+    _, clock, client, _ = fixture
+    app = _build_app(tmp_path)
+    headers = session(app)
+    store = ObservationStore(tmp_path)
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    forecast(registry, client, clock, store, "TRAIN")
+    plan = {"cutoff_ms": clock.ms, "embargo_ms": 0}
+    forecast(registry, client, clock, store, "TEST")
+    with closing(sqlite3.connect(store.path, isolation_level=None)) as other:
+        other.execute("BEGIN EXCLUSIVE")
+        started = time.monotonic()
+        try:
+            status, extra, body = post(app, headers, plan)
+        finally:
+            waited = time.monotonic() - started
+            other.execute("ROLLBACK")
+    assert (status, extra["retry-after"], body) == (409, "1", ARCHIVE_BUSY)
+    # The store's write transaction never waits out the archive's five-second lock timeout.
+    assert waited < 2.5
+    assert not has_holdout(tmp_path)
+    # Trying again once the archive is free saves the midpoints, so moving the archive was never needed.
+    locked = post(app, headers, plan)
+    assert locked[2]["train"][0]["baseline"]["midpoint"] == "0.45"
+    # Once a split is locked, the archive is not read again, so a held archive changes no reply.
+    with closing(sqlite3.connect(store.path, isolation_level=None)) as other:
+        other.execute("BEGIN EXCLUSIVE")
+        try:
+            assert post(app, headers, plan)[0:3:2] == locked[0:3:2]
+        finally:
+            other.execute("ROLLBACK")
+
+
+DAMAGED_CAPTURES = {
+    "sample not JSON": "sample='{'",
+    "sample text not UTF-8": "sample=CAST(x'ff' AS TEXT)",
+    "gap text not UTF-8": "gap=CAST(x'ff' AS TEXT)",
+}
+
+
+@pytest.mark.parametrize("change", DAMAGED_CAPTURES.values(), ids=DAMAGED_CAPTURES)
+def test_a_capture_that_cannot_be_read_leaves_only_its_forecast_unmatched(tmp_path, fixture, change):
+    _, clock, client, _ = fixture
+    store = ObservationStore(tmp_path)
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    forecast(registry, client, clock, store, "TRAIN")
+    cutoff = clock.ms
+    forecast(registry, client, clock, store, "TEST")
+    with closing(sqlite3.connect(store.path)) as db, db:
+        db.execute(f"UPDATE observation_v1 SET {change} WHERE market_id='TRAIN'")
+    locked = FrozenSplit(tmp_path).lock(cutoff, embargo_ms=0)
+    assert locked["train"][0]["baseline"] is None
+    assert FrozenSplit(tmp_path).reveal(locked["sha256"])["test"][0]["baseline"]["midpoint"] == "0.45"
 
 
 def test_split_locked_before_midpoints_were_saved_stays_readable_with_every_forecast_unmatched(tmp_path):

@@ -65,6 +65,7 @@ _PUBLIC_MESSAGES = (
     "The local store is busy. Try again shortly.",
     "The saved event family limits could not be read. Restore them before freezing a split.",
     "The local capture archive could not be read. Repair or move it before freezing a split.",
+    "The local capture archive is busy. Try again shortly.",
     "Review both legs and check the paired observations.",
 )
 _FALLBACK_MESSAGES = {
@@ -468,6 +469,8 @@ def register(app: FastAPI) -> None:
         try:
             saved = await run_in_threadpool(ForecastRegistry(state.home).declare, body)
             return JSONResponse({"registered": saved}, headers=_NO_STORE)
+        except PredictionReadError as exc:
+            return _error(exc)
         except ValueError:
             return _error(PredictionReadError(400, "invalid_forecast", "Invalid forecast declaration."))
 
@@ -493,7 +496,7 @@ def register(app: FastAPI) -> None:
 
     @app.post("/api/v1/prediction-forecasts/split")
     async def forecast_split(request: Request):
-        from krellbot.application.forecast_scores import ObservationsUnavailable
+        from krellbot.application.forecast_scores import ObservationsBusy, ObservationsUnavailable
         from krellbot.application.forecast_split import FrozenSplit
         from krellbot.execution.family_risk import FamilyRefused
         from krellbot.storage.database import StoreBusy, StoreError
@@ -526,6 +529,13 @@ def register(app: FastAPI) -> None:
                     503,
                     "family_risk_unknown",
                     "The saved event family limits could not be read. Restore them before freezing a split.",
+                )
+            )
+        except ObservationsBusy:
+            # Another connection holds the archive. Nothing was locked, so it can be retried.
+            return _error(
+                PredictionReadError(
+                    409, "capture_busy", "The local capture archive is busy. Try again shortly.", retry_after=1
                 )
             )
         except ObservationsUnavailable:

@@ -21,6 +21,7 @@ from krellbot.application.observation_store import ObservationStore
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
 from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.replay import FORMAT, _check_tokens, _digest, _frame
+from krellbot.storage.database import StoreBusy, _classify_operational_error
 from krellbot.storage.read_only import read_sqlite_snapshot
 
 SEED = 4703
@@ -50,13 +51,24 @@ class ObservationsUnavailable(RuntimeError):
     """The capture archive exists but could not be read, so nothing was locked."""
 
 
+class ObservationsBusy(RuntimeError):
+    """Another connection holds the capture archive, so nothing was locked. Trying again can succeed."""
+
+
 def _text(value):
     return format(value.normalize(), "f") if value is not None else None
 
 
+def _readings(store):
+    """An archive connection on which text that is not UTF-8 raises ValueError, as a sample that is not JSON does."""
+    db = store._connect()
+    db.text_factory = bytes.decode
+    return db
+
+
 def baseline(store, row):
     """The midpoint saved for ``row`` from the archive in ``store``, or None."""
-    with closing(store._connect()) as db, localcontext(_CONTEXT):
+    with closing(_readings(store)) as db, localcontext(_CONTEXT):
         return _baseline(db, row)
 
 
@@ -64,19 +76,20 @@ def _baseline(db, row):
     """The latest recorded book before the forecast, never an earlier one past it.
 
     The reading must come at or before the forecast's source time, and before its
-    registration and close. A failed read, or a reading that does not qualify, leaves
-    the forecast unmatched. Archive errors are raised for the caller to handle.
+    registration and close. A failed read, or a reading that does not qualify or
+    cannot be read, leaves the forecast unmatched. Archive errors are raised for
+    the caller to handle.
     """
     provider, market, _ = _identity(row)
     through = min(row["as_of_ms"], row["declared_ms"] - 1, row["close_ms"] - 1)
-    found = db.execute(
-        """SELECT observed_ms,sample,gap FROM observation_v1 WHERE provider=? AND market_id=? AND observed_ms<=?
-           ORDER BY observed_ms DESC LIMIT 1""",
-        (provider, market, through),
-    ).fetchone()
-    if found is None or found["sample"] is None or found["gap"] not in _USABLE_GAPS:
-        return None
     try:
+        found = db.execute(
+            """SELECT observed_ms,sample,gap FROM observation_v1 WHERE provider=? AND market_id=? AND observed_ms<=?
+               ORDER BY observed_ms DESC LIMIT 1""",
+            (provider, market, through),
+        ).fetchone()
+        if found is None or found["sample"] is None or found["gap"] not in _USABLE_GAPS:
+            return None
         data = json.loads(found["sample"])
         # Only public provider data can stand for the market. Fixture data never can.
         expected = (FORMAT, PROVIDERS[provider] + " public data", provider, market)
@@ -114,6 +127,9 @@ def bind_benchmarks(home, split):
 
     Without an archive every forecast is unmatched. An archive that exists but
     cannot be read refuses the lock, because no midpoint can be added after it.
+    The lock holds the local store meanwhile, so the archive is read in one
+    snapshot that never waits. An archive another connection holds refuses the
+    lock as busy, and trying again can succeed.
     """
     rows = [row for part in ("train", "test") for row in split[part]]
     if not ObservationStore.exists(home):
@@ -121,10 +137,15 @@ def bind_benchmarks(home, split):
             row["baseline"] = None
         return
     try:
-        store = ObservationStore(home, read_only=True)
-        with closing(store._connect()) as db, localcontext(_CONTEXT):
+        store = ObservationStore(home, read_only=True, timeout=0)
+        with closing(_readings(store)) as db, localcontext(_CONTEXT):
+            db.execute("BEGIN")
             for row in rows:
                 row["baseline"] = _baseline(db, row)
+    except sqlite3.OperationalError as exc:
+        if isinstance(_classify_operational_error(exc), StoreBusy):
+            raise ObservationsBusy("Another connection holds the capture archive.") from exc
+        raise ObservationsUnavailable("The capture archive could not be read.") from exc
     except (sqlite3.Error, OSError) as exc:
         raise ObservationsUnavailable("The capture archive could not be read.") from exc
 
@@ -182,7 +203,7 @@ def _score(rows, seed):
     deciles = [[] for _ in range(10)]
     spreads = [[] for _ in range(len(_SPREAD_EDGES) + 1)]
     groups = defaultdict(list)
-    losses, paired, reference = [], [], []
+    losses, paired, reference, differences = [], [], [], []
     for row in sorted(rows, key=_identity):
         key = _identity(row)
         if key in seen:
@@ -205,6 +226,7 @@ def _score(rows, seed):
         loss = (midpoint - y) ** 2
         paired.append(error)
         reference.append(loss)
+        differences.append(loss - error)
         groups[group].append(loss - error)
         spreads[sum(spread > edge for edge in _SPREAD_EDGES)].append((error, loss))
     return {
@@ -214,7 +236,8 @@ def _score(rows, seed):
         "unmatched": len(losses) - len(paired),
         "paired_brier": _text(_mean(paired)),
         "midpoint_brier": _text(_mean(reference)),
-        "difference": _text(_mean(reference) - _mean(paired)) if paired else None,
+        # The mean of each pair's exact difference, so it rounds once, as the other means do.
+        "difference": _text(_mean(differences)),
         "clusters": len(groups),
         "seed": seed,
         "interval": _interval(groups, seed),
