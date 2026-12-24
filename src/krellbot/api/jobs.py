@@ -32,6 +32,7 @@ from __future__ import annotations
 import copy
 import datetime as _dt
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -66,15 +67,21 @@ from krellbot.application.research_batch import (
 from krellbot.application.research_portfolio import (
     CODE_PORTFOLIO_NOT_SAVED,
     CODE_PORTFOLIO_TIME_LIMIT,
+    POOL_PROFILE,
     PORTFOLIO_PROGRESS_UNIT,
     STATUS_CANCELLED,
     STATUS_NOT_RUN,
     STATUS_REFUSED,
     STATUS_SCORED,
     PortfolioRequestRefused,
+    bound_pools,
     finished_document,
     new_portfolio_document,
+    pool_requests,
+    pool_study_inputs,
+    pool_study_order,
     portfolio_request_refusal,
+    prepare_pools,
     prepare_portfolio,
     prepared_document,
     route_document,
@@ -82,6 +89,7 @@ from krellbot.application.research_portfolio import (
     run_message,
     run_prepared,
     scored_document,
+    scored_ledgers,
     time_limit_message,
 )
 from krellbot.application.research_resampling import completed_inputs, study_binding
@@ -1245,12 +1253,14 @@ class JobManager:
             inputs = doc["run_inputs"]
             if compute_portfolio_run_id(inputs) != doc["run_id"]:
                 return []
+            # One row per ledger: a pooled study's pools, each at its own run id and interval.
             return [
                 {
-                    "run_id": doc["run_id"],
+                    "run_id": ledger["run_id"],
                     "receipt_canonical_sha256": None,
-                    "model": fill_model("next_open", inputs["packs"][0]["tf"]),
+                    "model": fill_model("next_open", ledger["run_inputs"]["packs"][0]["tf"]),
                 }
+                for ledger in scored_ledgers(doc)
             ]
 
         if internal.kind == JOB_KIND_RESEARCH_BATCH:
@@ -1599,6 +1609,8 @@ class JobManager:
             return None
         if not isinstance(document, dict) or document.get("job_id") != job_id:
             return None
+        if not bound_pools(document, compute_portfolio_run_id):
+            return None
         return document
 
     def _keep_portfolio(self, internal: _InternalJob, outcome: dict) -> dict | None:
@@ -1614,6 +1626,8 @@ class JobManager:
             not isinstance(document, dict)
             or document.get("job_id") != internal.id
             or document.get("status") != STATUS_SCORED
+            # Never succeed with a result no reader could read back whole.
+            or not bound_pools(document, compute_portfolio_run_id)
             or not self._persist_portfolio(internal.id, document)
         ):
             return {"code": CODE_PORTFOLIO_NOT_SAVED, "message": run_message(CODE_PORTFOLIO_NOT_SAVED)}
@@ -2522,7 +2536,8 @@ class JobManager:
         """
 
         try:
-            prepare_portfolio(self._home, request_payload, resolve_dataset=self._dataset_resolver())
+            prepare = prepare_pools if request_payload.get("profile") == POOL_PROFILE else prepare_portfolio
+            prepare(self._home, request_payload, resolve_dataset=self._dataset_resolver())
         except PortfolioRequestRefused as exc:
             return exc.refusal()
         except Exception:  # noqa: BLE001 — never a 500 with a cause: the runner fails it closed (job_failed)
@@ -4384,6 +4399,12 @@ class JobManager:
         succeeds (``_keep_portfolio``), and without a result for any other
         (``_end_portfolio``). A refusal's message is fixed text chosen by its
         code, never an exception's.
+
+        A ``pools_v1`` study (ADR 0713) prepares every pool before it scores
+        any (``prepare_pools``), then runs one engine per pool in order, with
+        the cancel and wall-time checks before each. Any pool that refuses,
+        and any cancel or time limit before the last pool's backtest, ends
+        the study with no pool's result kept; its words name the pool.
         """
 
         from krellbot import __version__ as engine_version
@@ -4398,7 +4419,9 @@ class JobManager:
             return stopped
         # The side-car is written only for the manager's own job.
         job_id = control.job_id if control is not None else ""
-        total = len(payload["packs"]) + 2
+        pooled = payload.get("profile") == POOL_PROFILE
+        sizes = [len(request["packs"]) for request in pool_requests(payload)]
+        total = sum(sizes) + 2
         if control is not None:
             control.report(0, total, PORTFOLIO_PROGRESS_UNIT)
         started = _sweep_clock()
@@ -4421,7 +4444,15 @@ class JobManager:
                 "portfolio": document,
             }
 
+        def named(index: int, words: str) -> str:
+            # A pool's words name it; a single ledger's stay as they were.
+            return f"Pool {index + 1}. {words}" if pooled else words
+
+        # How many packs' datasets were read, to name the pool the time limit reached.
+        read = [0]
+
         def pack_done(done: int) -> None:
+            read[0] = done
             if control is not None:
                 control.stop_if_cancelled()
                 control.report(done, total, PORTFOLIO_PROGRESS_UNIT)
@@ -4429,27 +4460,51 @@ class JobManager:
                 raise _PortfolioTimeLimit()
 
         try:
-            prepared = prepare_portfolio(
+            prepare = prepare_pools if pooled else prepare_portfolio
+            resolved = prepare(
                 self._home, payload, resolve_dataset=self._dataset_resolver(), pack_done=pack_done, order=order
             )
         except JobCancelled:
             return {**stopped, "portfolio": so_far()}
         except _PortfolioTimeLimit:
-            return timed_out(so_far())
+            ended = timed_out(so_far())
+            # The pool whose dataset was read last: pack ``read[0]`` counts from 1 across pools.
+            reached = next(index for index, end in enumerate(itertools.accumulate(sizes)) if read[0] <= end)
+            return {**ended, "message": named(reached, ended["message"])}
         except PortfolioRequestRefused as exc:
             refused_document = so_far()
             # A misaligned window keeps the bars that differ, for the screen to show in local time.
             refused_document["series"] = exc.series
             return {"ok": False, "code": exc.code, "message": exc.message, "portfolio": refused_document}
-        inputs = run_id_inputs(prepared, engine_version=engine_version)
-        document = prepared_document(job_id, payload, prepared, run_id=compute_portfolio_run_id(inputs), inputs=inputs)
-        if control is not None and control.cancel_requested():
-            return {**stopped, "portfolio": document}
-        if over_time():
-            return timed_out(document)
-        result, refused = run_prepared(prepared)
-        if refused is not None:
-            return {"ok": False, **refused, "portfolio": document}
+        ledgers = resolved if pooled else [(payload, resolved)]
+        documents = []
+        for request, prepared in ledgers:
+            inputs = run_id_inputs(prepared, engine_version=engine_version)
+            documents.append(
+                prepared_document(job_id, request, prepared, run_id=compute_portfolio_run_id(inputs), inputs=inputs)
+            )
+        document = documents[0]
+        if pooled:
+            # The study binds every pool's inputs in order; it has no figures of its own.
+            inputs = pool_study_inputs([doc["run_inputs"] for doc in documents])
+            document = {
+                **so_far(),
+                "declared_order": pool_study_order(documents),
+                "run_inputs": inputs,
+                "run_id": compute_portfolio_run_id(inputs),
+            }
+
+        scored = []
+        for index, (_, prepared) in enumerate(ledgers):
+            if control is not None and control.cancel_requested():
+                return {**stopped, "portfolio": document}
+            if over_time():
+                ended = timed_out(document)
+                return {**ended, "message": named(index, ended["message"])}
+            result, refused = run_prepared(prepared)
+            if refused is not None:
+                return {"ok": False, **refused, "message": named(index, refused["message"]), "portfolio": document}
+            scored.append(scored_document(documents[index], result))
         if control is not None:
             if control.cancel_requested():
                 return {**stopped, "portfolio": document}
@@ -4458,7 +4513,7 @@ class JobManager:
         return {
             "ok": True,
             "result_ref": f"portfolio:{correlation_id}:{job_id}",
-            "portfolio": scored_document(document, result),
+            "portfolio": {**document, "status": STATUS_SCORED, "result": {"pools": scored}} if pooled else scored[0],
         }
 
     def _run_default(
