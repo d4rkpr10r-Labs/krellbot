@@ -145,7 +145,10 @@ If the workstation's clock ran ahead and is then corrected, watched pairs
 are read again at once. Their listed times go back once at that point. If
 this version can't read the watch list, nothing is recorded or changed
 until **Start a new watch list** sets the old file aside beside the new
-one. A failed refresh keeps the last recordings on the page.
+one. If the watch list can't be opened at all, as with a folder in its
+place, the page offers no new list. It says to refresh, and if that keeps
+failing, to make the file readable or move it out of the markets folder.
+A failed refresh keeps the last recordings on the page.
 
 Reads are public and keyless. Offline mode refuses every pass. One read
 ends after 10 seconds. A pass reads Kraken and Coinbase at the same time,
@@ -154,6 +157,34 @@ book, and only the best 50 levels per side are kept. Kraken sends 50
 levels, so its deeper liquidity is unknown. Each snapshot takes about 5 KB
 in the local archive, and nothing is pruned. Paper runs, stops and orders
 never read these books.
+
+### Continuous spot collection
+
+The [foreground observation worker](prediction-markets.md#run-continuous-observation)
+can also record due spot pairs. Add `--spot-budget 1` to its command. Use
+`--once` for a single pass. The budget is the most due books one pass reads
+per exchange, from 0 to 10. It defaults to 0, which reads none.
+
+Each exchange reads on its own thread, one pass a second, apart from the
+prediction checks and captures. A slow exchange delays only its own pairs.
+One read holds that thread for at most 10 seconds. With `--once`, spot
+reads come after the prediction work, and Ctrl-C starts no further read.
+Spot reads never use the prediction request limits and never pause them.
+Offline mode reads nothing.
+
+Reads on one exchange start at least a second apart, whatever the budget,
+so a pass with a budget of 10 can take 10 seconds. After a failed read,
+that exchange pauses for 1 second, then 2, 4 and so on up to 64. If the
+exchange asks for a longer wait in seconds, the worker waits that long, up
+to 64 seconds. A successful read ends the pause. Pauses last only while
+the worker runs. Each output line lists every spot pass since the line
+before.
+
+Exchanges limit public requests from one address. Paper ticks, the preview
+and **Record due books** share that limit. The worker sends each exchange
+at most one book request a second, enough for 15 watched pairs. The worker
+also checks existing prediction paper runs. Freeze new entries first if you
+only want to observe.
 
 ### Workstation model receipts
 
@@ -168,7 +199,9 @@ For an authenticated read, send `X-Krellbot-Fill-Models: 1` to
 `GET /api/v1/jobs/{job_id}/` followed by `result`, `batch`, `sweep`,
 `walk-forward` or `portfolio`. The response adds `fill_models` in scoring
 order, each with `run_id`, `receipt_canonical_sha256` and `model`.
-The shared portfolio uses its run ID alone and a null receipt digest.
+The shared portfolio uses its run ID alone and a null receipt digest. A
+study of separately funded pools lists one such row per pool, in order, at
+that pool's run ID and interval; the screen shows each with its pool.
 Missing or inconsistent local model evidence returns `fill_models: null`.
 Legacy receipt downloads retain their exact contents.
 

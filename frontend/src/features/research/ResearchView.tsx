@@ -14,12 +14,14 @@ import {
   RESEARCH_BATCH_MAX_MEMBERS,
   RESEARCH_BATCH_VENUES,
   RESEARCH_PORTFOLIO_MAX_PACKS,
+  MAX_POOL_PACKS,
   PortfolioRefused,
   type PortfolioPackRequest,
   type PortfolioSeriesMismatch,
   type PortfolioRunRequest,
   type ResearchPortfolio,
   type ResearchPortfolioAttempt,
+  type ResearchPortfolioOrderEntry,
   type ResearchPortfolioPack,
   type ResearchPortfolioPackCounts,
   type ResearchPortfolioResult,
@@ -4546,6 +4548,26 @@ const SWEEP_NOTE =
   "market and holdout come from the setup. The best trial is picked on the setup's window only; " +
   "a locked holdout is then scored once, for that trial, and recorded as a reveal.";
 const SWEEP_BASIS = "Backtest, simulated: never market performance.";
+const SWEEP_SEARCH_NOTE =
+  "Runs only a budget of the declared variants, chosen one at a time from the development results " +
+  "so far. It adapts to those results, so its best trial is optimistic and is not shown to be a better " +
+  "strategy. No holdout is scored and no reveal is recorded.";
+const SWEEP_SEARCH_LIMITS_NOTE =
+  "Runs up to the variant budget of the values the strategy's pack declares under parameters, each at " +
+  `every cost scenario, one trial at a time: at most ${RESEARCH_SWEEP_MAX_TRIALS} trials and 15 minutes. ` +
+  "The dataset, window, market and holdout come from the setup. Declared holdout bounds are locked " +
+  "once a trial succeeds, but the search never scores a holdout.";
+const SWEEP_BUDGET_NOTE =
+  `From 1 to ${RESEARCH_SWEEP_MAX_TRIALS} variants. A grid with fewer variants runs each of them once.`;
+const SWEEP_BUDGET_ERROR = `Choose a variant budget from 1 to ${RESEARCH_SWEEP_MAX_TRIALS}.`;
+const SWEEP_SEARCH_RESULT_NOTE =
+  "Each proposal is the untried variant with the highest estimate plus 1.5 times its uncertainty, from " +
+  "the development scores under the first cost scenario so far. Scores are rescaled at each proposal, so " +
+  "figures cannot be compared between proposals. Variants the search did not propose never ran, and one " +
+  "of them could score better. The search scored no holdout.";
+// Shown beside a search's best, outside the proposals' disclosure.
+const SWEEP_SEARCH_CAVEAT =
+  "Each best here was picked from the same development results that steered the search, so it is optimistic.";
 const SWEEP_COSTS_NOTE =
   "Without cost scenarios the sweep runs at the setup's fee and slippage. The best trial is picked " +
   "under the first scenario; the others show which parameters win under them.";
@@ -4634,6 +4656,41 @@ function describeSweepProgress(progress: { done: number; total: number; unit: st
   return `Running the sweep: ${progress.done} of ${progress.total} trials done…`;
 }
 
+/** Why a neighbour has no trial: none is declared there, or (in a Bayesian search) none was proposed. */
+function sweepMissingStepText(
+  sweep: ResearchSweep,
+  neighbour: ResearchSweep["neighbours"][number],
+  side: "lower" | "higher",
+): string {
+  const values = sweep.parameters.find((entry) => entry.path === neighbour.path)?.values ?? [];
+  const at = values.indexOf(neighbour.best_value);
+  const declared = at !== -1 && (side === "lower" ? at > 0 : at < values.length - 1);
+  return sweep.optimizer && declared ? "not proposed by the search" : "none declared";
+}
+
+function SweepSearchRecord({ search }: { search: NonNullable<ResearchSweep["optimizer"]> }): JSX.Element {
+  const planned = Math.min(search.budget, search.candidates);
+  return (
+    <details className="kbot-research__disclosure" data-testid="research-sweep-search">
+      <summary>
+        {`Bayesian search: ${search.proposals.length} of ${planned} variants proposed (budget ${search.budget}, ${search.candidates} declared)`}
+      </summary>
+      <p className="kbot-research__panel-note" data-testid="research-sweep-search-note">
+        {SWEEP_SEARCH_RESULT_NOTE}
+      </p>
+      <ol className="kbot-research__sweep-list" data-testid="research-sweep-proposals">
+        {search.proposals.map((step, index) => (
+          <li key={step.trial_id} data-testid={`research-sweep-proposal-${step.trial_id}`}>
+            {`Proposal ${index + 1}, trial ${step.trial_id}: from ${step.prior_scores} earlier development ` +
+              `score${step.prior_scores === 1 ? "" : "s"}, estimate ${step.mean}, uncertainty ${step.spread}, ` +
+              `upper bound ${step.upper_bound}.`}
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+}
+
 function SweepRefText({
   metricKey,
   reference,
@@ -4685,6 +4742,7 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
       <p className="kbot-research__status" data-testid="research-sweep-summary">
         {`${state}: ${ran} of ${sweep.trial_count} trials on record.`}
       </p>
+      {sweep.optimizer ? <SweepSearchRecord search={sweep.optimizer} /> : null}
       {sweep.note !== null ? (
         <p className="kbot-research__sweep-note" data-testid="research-sweep-note">
           {sweep.note}
@@ -4708,8 +4766,14 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
           </span>
         )}
       </p>
+      {sweep.optimizer && (sweep.best !== null || sweep.best_by_cost_scenario.some((row) => row.best !== null)) ? (
+        <p className="kbot-research__sweep-note" data-testid="research-sweep-search-caveat">
+          {SWEEP_SEARCH_CAVEAT}
+        </p>
+      ) : null}
       <p className="kbot-research__panel-note" data-testid="research-sweep-selection">
         {`Picked by ${metricLabel} (${direction}) under scenario ${sweep.selection.cost_scenario + 1}, on the setup's window only. A tie goes to the earliest trial.`}
+        {sweep.optimizer ? " Only the variants the search proposed were ranked." : ""}
       </p>
       {holdout !== null ? (
         <div className="kbot-research__sweep-holdout" data-testid="research-sweep-holdout">
@@ -4751,7 +4815,7 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
                     <span key={side} className="kbot-research__sweep-step">
                       {`${side === "lower" ? "One step lower" : "One step higher"}: `}
                       {step === null ? (
-                        <span data-testid={testId}>none declared</span>
+                        <span data-testid={testId}>{sweepMissingStepText(sweep, neighbour, side)}</span>
                       ) : (
                         <SweepRefText metricKey={sweep.selection.metric} reference={step} testId={testId} />
                       )}
@@ -4974,6 +5038,8 @@ function SweepPanel({
   market,
 }: SweepPanelProps): JSX.Element {
   const [metric, setMetric] = useState(RESEARCH_SWEEP_SELECTION_METRICS[0].key);
+  const [bayesian, setBayesian] = useState(false);
+  const [budget, setBudget] = useState("8");
   const [scenarioFee, setScenarioFee] = useState("");
   const [scenarioSlippage, setScenarioSlippage] = useState("");
   const [scenarios, setScenarios] = useState<SweepCostScenario[]>([]);
@@ -5067,6 +5133,14 @@ function SweepPanel({
       return;
     }
     const request: SweepRunRequest = { selectionMetric: metric, datasetPath };
+    if (bayesian) {
+      const variants = budget.trim();
+      if (!/^[1-9][0-9]?$/.test(variants) || Number(variants) > RESEARCH_SWEEP_MAX_TRIALS) {
+        setFormError(SWEEP_BUDGET_ERROR);
+        return;
+      }
+      request.optimizer = { model: "gp_ucb_v1", budget: Number(variants) };
+    }
     const fields: Array<[OptionalInteger, (value: number | undefined) => void]> = [
       [parseOptionalIntegerField(fromMs, "From must be an integer timestamp"), (v) => (request.fromMs = v)],
       [parseOptionalIntegerField(toMs, "To must be an integer timestamp"), (v) => (request.toMs = v)],
@@ -5166,7 +5240,47 @@ function SweepPanel({
         forceOpen={load !== null || jobError !== null || formError !== null}
         data-testid="research-sweep-disclosure"
       >
-        <p className="kbot-research__panel-note">{SWEEP_NOTE}</p>
+        <p className="kbot-research__panel-note">{bayesian ? SWEEP_SEARCH_LIMITS_NOTE : SWEEP_NOTE}</p>
+        <label className="kbot-research__confirm" htmlFor="kbot-research-sweep-search">
+          <input
+            id="kbot-research-sweep-search"
+            type="checkbox"
+            data-testid="research-sweep-search-toggle"
+            aria-describedby="kbot-research-sweep-search-note"
+            checked={bayesian}
+            onChange={(event: ChangeEvent<HTMLInputElement>) => setBayesian(event.target.checked)}
+          />
+          <span className="kbot-research__confirm-copy">
+            <span className="kbot-research__confirm-title">Bayesian search</span>
+            <span
+              className="kbot-research__hint"
+              id="kbot-research-sweep-search-note"
+              data-testid="research-sweep-search-toggle-note"
+            >
+              {SWEEP_SEARCH_NOTE}
+            </span>
+          </span>
+        </label>
+        {bayesian ? (
+          <>
+            <label className="kbot-research__field" htmlFor="kbot-research-sweep-budget">
+              <span className="kbot-research__field-label">Variant budget</span>
+              <input
+                id="kbot-research-sweep-budget"
+                className="kbot-research__input"
+                type="text"
+                inputMode="numeric"
+                aria-describedby="kbot-research-sweep-budget-note"
+                value={budget}
+                onChange={(event: ChangeEvent<HTMLInputElement>) => setBudget(event.target.value)}
+                autoComplete="off"
+              />
+            </label>
+            <p className="kbot-research__hint" id="kbot-research-sweep-budget-note">
+              {SWEEP_BUDGET_NOTE}
+            </p>
+          </>
+        ) : null}
         <p className="kbot-research__panel-note" data-testid="research-sweep-basis-note">
           {SWEEP_BASIS}
         </p>
@@ -5350,6 +5464,10 @@ const WALK_FORWARD_EXPANDED_NOTE =
 const WALK_FORWARD_PAIRS_NOTE =
   "Leave blank to use the setup's costs. Each pair runs every variant, so 64 variants and 4 pairs make 256 trials. " +
   "The first pair picks each fold's choice.";
+// Trial workers (ADR 0711): a completed study's results never depend on them, so the note says when they apply and nothing more.
+const WALK_FORWARD_WORKERS_NOTE =
+  "With more than one research worker, trials can run in separate processes. A completed study's results are the same. " +
+  "A holdout declared in the setup makes every trial run one at a time.";
 const WALK_FORWARD_PAIRS_ERROR =
   `Enter up to ${RESEARCH_SWEEP_MAX_COST_SCENARIOS} different fee/slippage pairs from 0 to ` +
   `${RESEARCH_SWEEP_MAX_SCENARIO_BPS}, separated by commas, such as 10/5, 20/10.`;
@@ -5922,6 +6040,9 @@ function WalkForwardPanel({
             <p className="kbot-research__hint" id="kbot-research-walk-forward-pairs-note">
               {WALK_FORWARD_PAIRS_NOTE}
             </p>
+            <p className="kbot-research__hint" data-testid="research-walk-forward-workers-note">
+              {WALK_FORWARD_WORKERS_NOTE}
+            </p>
           </>
         ) : null}
         <p className="kbot-research__panel-note" data-testid="research-walk-forward-basis-note">
@@ -6065,6 +6186,32 @@ const PORTFOLIO_ORDER_RULE =
   "Packs act in this order, one after another on every bar, so an earlier pack's entry is funded first. " +
   "An earlier pack's exit or stop frees cash for a later pack's entry on the same bar, even a stop that " +
   "filled after the bar opened: a simplification. A later pack's exit never funds an earlier pack's entry.";
+const POOLS_NOTE =
+  `Run up to ${MAX_POOL_PACKS} saved revisions in separately funded pools. Save one pool per venue, quote ` +
+  "currency and interval: its packs share its balance, in its own quote currency, and need the same bars " +
+  "between From and To. Packs not yet saved run as the last pool. No currency conversion, no transfers " +
+  "between pools and no combined return.";
+const POOLS_TOGGLE_NOTE =
+  "Each pool is its own ledger. Fee, slippage and the window are shared; capital and currency are not.";
+const POOLS_TOGGLE_LOCKED_BY_POOLS = "Remove every saved pool to turn this off.";
+const POOLS_TOGGLE_LOCKED_BY_PACKS = `Remove packs until ${RESEARCH_PORTFOLIO_MAX_PACKS} are left to turn this off.`;
+
+/** The words for a pack past the limit: the pools' 16 in all, or one shared ledger's 8. */
+function packLimitWords(separate: boolean): string {
+  return separate
+    ? `Separately funded pools hold at most ${MAX_POOL_PACKS} packs in all.`
+    : `A shared-capital backtest holds at most ${RESEARCH_PORTFOLIO_MAX_PACKS} packs.`;
+}
+
+function packWords(count: number): string {
+  return `${count} ${count === 1 ? "pack" : "packs"}`;
+}
+const POOLS_RESULT_NOTE =
+  "Each pool kept its own balance in its own quote currency. No currency conversion, no transfers between " +
+  "pools and no combined return: compare pools side by side, never as one sum.";
+const POOLS_ORDER_RULE =
+  "Each pool funds only its own packs, from its own balance. Within a pool, packs act in this order on every " +
+  "bar, so an earlier pack's entry is funded first.";
 const PORTFOLIO_EMPTY_COPY = "No packs yet. Enter a saved revision and the CSV path of its data, then add it.";
 const PORTFOLIO_REVISION_ERROR = "Enter a saved revision id: 64 characters, 0 to 9 and a to f.";
 const PORTFOLIO_DATASET_ERROR = "Enter the CSV path of the data this pack runs over.";
@@ -6138,12 +6285,19 @@ function PortfolioSeriesTimes({ series, testId }: { series: PortfolioSeriesMisma
         {` that pack ${series.pack} does not have.`}
       </>
     ) : null;
+  const pool = series.pool !== undefined ? `In pool ${series.pool}: ` : "";
   return (
     <div className="kbot-research__portfolio-series" data-testid={testId}>
-      {words !== null ? <span data-testid={`${testId}-words`}>{words}</span> : null}
+      {words !== null ? (
+        <span data-testid={`${testId}-words`}>
+          {pool}
+          {words}
+        </span>
+      ) : null}
       <details className="kbot-research__sweep-code" data-testid={`${testId}-details`}>
         <summary>Details</summary>
         <span>
+          {pool}
           {`Pack ${series.pack}, bar ${series.bar}: `}
           <code>{series.ts_ms === null ? "no bar" : `${series.ts_ms} ms`}</code>
           {"; pack 1: "}
@@ -6201,8 +6355,57 @@ function portfolioStateWords(portfolio: ResearchPortfolio): string {
   }
 }
 
+/** One declared-order entry: the pack, its market and revision. `number` counts from 1 within its ledger. */
+function PortfolioOrderItem({ entry, number }: { entry: ResearchPortfolioOrderEntry; number: number }): JSX.Element {
+  return (
+    <li className="kbot-research__batch-draft-item" data-testid={`research-portfolio-order-${entry.index}`}>
+      <span className="kbot-research__batch-draft-text">
+        <span className="kbot-research__portfolio-pack-name">{portfolioPackName(number - 1, entry.pack_id)}</span>
+        <span>
+          {entry.venue !== null && entry.pair !== null
+            ? `${entry.venue} ${entry.pair}${entry.timeframe !== null ? ` · ${entry.timeframe}` : ""}${
+                entry.bar_count !== null ? ` · ${entry.bar_count} bars` : ""
+              }`
+            : "market not read"}
+        </span>
+        <span className="kbot-research__batch-draft-dataset" title={entry.revision_id ?? undefined}>
+          {entry.revision_id !== null ? `revision ${entry.revision_id.slice(0, 12)}…` : "revision unavailable"}
+        </span>
+      </span>
+    </li>
+  );
+}
+
+/** A separately funded study that did not score: each pool's packs in their own order, numbered within it. */
+function PoolOrder({ order, sizes }: { order: ResearchPortfolioOrderEntry[]; sizes: number[] }): JSX.Element {
+  const starts = sizes.map((_, index) => sizes.slice(0, index).reduce((total, size) => total + size, 0));
+  return (
+    <div className="kbot-research__portfolio-group" data-testid="research-portfolio-order">
+      <h3 className="kbot-research__portfolio-heading">Declared order</h3>
+      <p className="kbot-research__panel-note" data-testid="research-portfolio-order-rule">
+        {POOLS_ORDER_RULE}
+      </p>
+      {sizes.map((size, pool) => (
+        <section key={pool} aria-labelledby={`kbot-research-portfolio-pool-order-${pool}`}>
+          <h4 className="kbot-research__portfolio-heading" id={`kbot-research-portfolio-pool-order-${pool}`}>
+            {`Pool ${pool + 1}`}
+          </h4>
+          <ol className="kbot-research__batch-draft" data-testid={`research-portfolio-pool-order-${pool}`}>
+            {order.slice(starts[pool], starts[pool] + size).map((entry, position) => (
+              <PortfolioOrderItem key={entry.index} entry={entry} number={position + 1} />
+            ))}
+          </ol>
+        </section>
+      ))}
+    </div>
+  );
+}
+
 /** The declared order: each pack as the run resolved it, in the order the packs act. */
 function PortfolioOrder({ portfolio }: { portfolio: ResearchPortfolio }): JSX.Element {
+  if (portfolio.pool_sizes) {
+    return <PoolOrder order={portfolio.declared_order} sizes={portfolio.pool_sizes} />;
+  }
   return (
     <div className="kbot-research__portfolio-group" data-testid="research-portfolio-order">
       <h3 className="kbot-research__portfolio-heading">Declared order</h3>
@@ -6211,25 +6414,7 @@ function PortfolioOrder({ portfolio }: { portfolio: ResearchPortfolio }): JSX.El
       </p>
       <ol className="kbot-research__batch-draft" aria-label="Declared order">
         {portfolio.declared_order.map((entry) => (
-          <li
-            key={entry.index}
-            className="kbot-research__batch-draft-item"
-            data-testid={`research-portfolio-order-${entry.index}`}
-          >
-            <span className="kbot-research__batch-draft-text">
-              <span className="kbot-research__portfolio-pack-name">{portfolioPackName(entry.index, entry.pack_id)}</span>
-              <span>
-                {entry.venue !== null && entry.pair !== null
-                  ? `${entry.venue} ${entry.pair}${entry.timeframe !== null ? ` · ${entry.timeframe}` : ""}${
-                      entry.bar_count !== null ? ` · ${entry.bar_count} bars` : ""
-                    }`
-                  : "market not read"}
-              </span>
-              <span className="kbot-research__batch-draft-dataset" title={entry.revision_id ?? undefined}>
-                {entry.revision_id !== null ? `revision ${entry.revision_id.slice(0, 12)}…` : "revision unavailable"}
-              </span>
-            </span>
-          </li>
+          <PortfolioOrderItem key={entry.index} entry={entry} number={entry.index + 1} />
         ))}
       </ol>
     </div>
@@ -6438,20 +6623,30 @@ function PortfolioRefusalsTable({
 }
 
 /** Return against total starting capital, and the equity line in brief. Simulated, never live P&L. */
-function PortfolioReturn({ portfolio, result }: { portfolio: ResearchPortfolio; result: ResearchPortfolioResult }): JSX.Element {
+function PortfolioReturn({
+  portfolio,
+  result,
+  pooled = false,
+}: {
+  portfolio: ResearchPortfolio;
+  result: ResearchPortfolioResult;
+  /** One pool of a separately funded study: its figures are that pool's alone. */
+  pooled?: boolean;
+}): JSX.Element {
   const quote = portfolio.quote ?? "";
   const percent = formatPercent(result.total_return_pct) ?? "unavailable";
   const summary = portfolio.equity_summary;
+  const capital = pooled ? "This pool's starting capital" : "Total starting capital";
   return (
     <dl className="kbot-research__portfolio-figures" data-testid="research-portfolio-return">
       <div>
-        <dt>Simulated return on total starting capital</dt>
+        <dt>{pooled ? "Simulated return on this pool's starting capital" : "Simulated return on total starting capital"}</dt>
         <dd data-testid="research-portfolio-return-pct" title={percent === `${result.total_return_pct}%` ? undefined : result.total_return_pct}>
           {percent}
         </dd>
       </div>
       <div>
-        <dt>Total starting capital</dt>
+        <dt>{capital}</dt>
         <dd>
           <PortfolioMoney exact={result.starting_capital} quote={quote} testId="research-portfolio-capital" />
         </dd>
@@ -6492,8 +6687,76 @@ function PortfolioReturn({ portfolio, result }: { portfolio: ResearchPortfolio; 
   );
 }
 
+/**
+ * An amount in a pool's own currency, rounded as elsewhere. An option cannot carry the exact value as a
+ * title, so an amount that rounds to nothing ("under 0.01 USDC") shows its exact text instead.
+ */
+function poolAmount(exact: string, quote: string): string {
+  const shown = formatMoney(exact, quote);
+  if (shown === null) {
+    return "unavailable";
+  }
+  return shown.startsWith("under ") ? (quote === "" ? exact : `${exact} ${quote}`) : shown;
+}
+
+/** A pool as its venue, quote currency and interval, with its starting and final equity in that currency. */
+function poolName(pool: ResearchPortfolio, index: number): string {
+  const result = pool.result;
+  const venue = pool.declared_order[0]?.venue ?? "venue not read";
+  const quote = pool.quote ?? "";
+  if (result === null) {
+    return `Pool ${index + 1} · ${venue} · ${quote}`;
+  }
+  const start = poolAmount(result.starting_capital, quote);
+  const end = poolAmount(result.final_equity, quote);
+  return `Pool ${index + 1} · ${venue} · ${quote} · ${result.timeframe} · ${start} to ${end}`;
+}
+
+/**
+ * A scored separately funded study: each pool is its own ledger, chosen one at a time and shown whole,
+ * in its own quote currency. Nothing is converted, summed or moved between pools.
+ */
+function PoolResults({ pools }: { pools: ResearchPortfolio[] }): JSX.Element {
+  const [pool, setPool] = useState(0);
+  return (
+    <>
+      <p className="kbot-research__panel-note" data-testid="research-portfolio-pools-note">
+        {POOLS_RESULT_NOTE}
+      </p>
+      <label className="kbot-research__field" htmlFor="kbot-research-portfolio-pool">
+        <span className="kbot-research__field-label">Inspect pool</span>
+        <select
+          id="kbot-research-portfolio-pool"
+          className="kbot-research__input"
+          data-testid="research-portfolio-pool"
+          value={pool}
+          onChange={(event: ChangeEvent<HTMLSelectElement>) => setPool(Number(event.target.value))}
+        >
+          {pools.map((row, index) => (
+            <option key={row.run_id ?? index} value={index}>
+              {poolName(row, index)}
+            </option>
+          ))}
+        </select>
+      </label>
+      <PortfolioResultView key={pool} portfolio={pools[pool]} pooled />
+    </>
+  );
+}
+
 /** The shared-capital result: labels, honesty, return, declared order, attempts and every refusal. */
-function PortfolioResultView({ portfolio }: { portfolio: ResearchPortfolio }): JSX.Element {
+function PortfolioResultView({ portfolio, pooled = false }: { portfolio: ResearchPortfolio; pooled?: boolean }): JSX.Element {
+  if (portfolio.pools) {
+    return (
+      <div className="kbot-research__portfolio-result" data-testid="research-portfolio-study">
+        <p className="kbot-research__panel-note kbot-research__portfolio-run-id" data-testid="research-portfolio-study-id">
+          Study id <code>{portfolio.run_id}</code>. The same pools in the same order, each with the same packs,
+          capital and data, over the same costs and window, give the same id.
+        </p>
+        <PoolResults key={portfolio.run_id} pools={portfolio.pools} />
+      </div>
+    );
+  }
   const labels = portfolio.labels
     .map((label) => PORTFOLIO_LABEL_WORDS[label])
     .filter((label): label is string => label !== undefined);
@@ -6531,15 +6794,21 @@ function PortfolioResultView({ portfolio }: { portfolio: ResearchPortfolio }): J
           <SweepCodeDetails code={portfolio.code} testId="research-portfolio-refused-details" />
         </div>
       ) : null}
-      {result !== null ? <PortfolioReturn portfolio={portfolio} result={result} /> : null}
+      {result !== null ? <PortfolioReturn portfolio={portfolio} result={result} pooled={pooled} /> : null}
       {portfolio.declared_order.length > 0 ? <PortfolioOrder portfolio={portfolio} /> : null}
       {result !== null ? <PortfolioAttemptsTable result={result} counts={portfolio.pack_counts} /> : null}
       {result !== null ? (
         <PortfolioRefusalsTable result={result} quote={portfolio.quote ?? ""} total={portfolio.refusal_count} />
       ) : null}
-      {portfolio.run_id !== null ? (
+      {portfolio.run_id !== null && portfolio.pool_sizes ? (
+        <p className="kbot-research__panel-note kbot-research__portfolio-run-id" data-testid="research-portfolio-study-id">
+          Study id <code>{portfolio.run_id}</code>. The same pools in the same order, each with the same packs,
+          capital and data, over the same costs and window, give the same id.
+        </p>
+      ) : portfolio.run_id !== null ? (
         <p className="kbot-research__panel-note kbot-research__portfolio-run-id" data-testid="research-portfolio-run-id">
-          Run id <code>{portfolio.run_id}</code>. The same packs in the same order, capital, costs, window and data
+          {pooled ? "Pool run id " : "Run id "}
+          <code>{portfolio.run_id}</code>. The same packs in the same order, capital, costs, window and data
           give the same id.
         </p>
       ) : null}
@@ -6571,6 +6840,8 @@ type PortfolioPanelProps = {
  * the declared order, each pack's attempts, every entry the shared cash
  * could not fund, and the return against total starting capital. Every
  * figure is a simulated backtest, never market performance or live P&L.
+ * With **Separate capital pools** (ADR 0713) each saved pool is its own
+ * ledger in its own quote currency, shown one pool at a time and never summed.
  */
 function PortfolioPanel({
   client,
@@ -6584,6 +6855,16 @@ function PortfolioPanel({
   const [revision, setRevision] = useState(revisionId ?? "");
   const [dataset, setDataset] = useState(datasetPath);
   const [packs, setPacks] = useState<PortfolioPackRequest[]>([]);
+  const [separate, setSeparate] = useState(false);
+  const [pools, setPools] = useState<NonNullable<PortfolioRunRequest["pools"]>>([]);
+  // What the last save or remove did, for the polite live region beside the saved pools.
+  const [poolsNews, setPoolsNews] = useState("");
+  const revisionField = useRef<HTMLInputElement>(null);
+  const poolRemoveButtons = useRef(new Map<number, HTMLButtonElement>());
+  // Where focus goes once a save or remove has painted: the control that had it is disabled or gone.
+  const pendingFocus = useRef<{ kind: "revision" } | { kind: "remove"; index: number } | null>(null);
+  const packCount = pools.reduce((total, pool) => total + pool.packs.length, packs.length);
+  const maximum = separate ? MAX_POOL_PACKS : RESEARCH_PORTFOLIO_MAX_PACKS;
   const [capital, setCapital] = useState("10000");
   const [formError, setFormError] = useState<string | null>(null);
   const [submitting, setSubmitting] = useState(false);
@@ -6610,10 +6891,48 @@ function PortfolioPanel({
     },
     [],
   );
+  useLayoutEffect(() => {
+    const target = pendingFocus.current;
+    if (target === null) {
+      return;
+    }
+    pendingFocus.current = null;
+    const element = target.kind === "remove" ? poolRemoveButtons.current.get(target.index) : revisionField.current;
+    element?.focus();
+  });
+
+  const handleSavePool = (): void => {
+    const capitalText = capital.trim();
+    if (!PORTFOLIO_CAPITAL.test(capitalText)) {
+      setFormError(PORTFOLIO_CAPITAL_ERROR);
+      return;
+    }
+    setPools((previous) => [...previous, { packs, startingCapital: capitalText }]);
+    setPacks([]);
+    setFormError(null);
+    // Save pool is disabled once its packs are saved: the next pool starts at the revision field.
+    pendingFocus.current = { kind: "revision" };
+    setPoolsNews(
+      `Pool ${pools.length + 1} saved: ${packWords(packs.length)}, starting capital ${capitalText} in its quote ` +
+        "currency. Add the next pool's packs, or run the study.",
+    );
+  };
+
+  const handleRemovePool = (index: number): void => {
+    const left = pools.length - 1;
+    setPools((previous) => previous.filter((_, at) => at !== index));
+    // The next pool's Remove takes the removed one's place; past the last pool, the one before it.
+    pendingFocus.current = left > 0 ? { kind: "remove", index: Math.min(index, left - 1) } : { kind: "revision" };
+    setPoolsNews(
+      left > 0
+        ? `Pool ${index + 1} removed. ${left} ${left === 1 ? "pool is" : "pools are"} saved, numbered from 1.`
+        : `Pool ${index + 1} removed. No pools are saved.`,
+    );
+  };
 
   const handleAdd = (): void => {
-    if (packs.length >= RESEARCH_PORTFOLIO_MAX_PACKS) {
-      setFormError(`A shared-capital backtest holds at most ${RESEARCH_PORTFOLIO_MAX_PACKS} packs.`);
+    if (packCount >= maximum) {
+      setFormError(packLimitWords(separate));
       return;
     }
     const revisionText = revision.trim();
@@ -6674,12 +6993,12 @@ function PortfolioPanel({
     if (submitInFlight.current || submitPortfolio === undefined) {
       return;
     }
-    if (packs.length === 0) {
+    if (packCount === 0) {
       setFormError("Add at least one pack to run a shared-capital backtest.");
       return;
     }
     const capitalText = capital.trim();
-    if (!PORTFOLIO_CAPITAL.test(capitalText)) {
+    if (packs.length && !PORTFOLIO_CAPITAL.test(capitalText)) {
       setFormError(PORTFOLIO_CAPITAL_ERROR);
       return;
     }
@@ -6690,6 +7009,7 @@ function PortfolioPanel({
       return;
     }
     const request: PortfolioRunRequest = { packs, startingCapital: capitalText, fromMs: from.value, toMs: to.value };
+    if (separate) request.pools = packs.length ? [...pools, { packs, startingCapital: capitalText }] : pools;
     const fee = parseOptionalIntegerField(feeBps, "Fee basis points must be a nonnegative integer");
     if (!fee.ok || (fee.value !== undefined && fee.value < 0)) {
       setFormError("Fee basis points must be a nonnegative integer");
@@ -6758,7 +7078,75 @@ function PortfolioPanel({
       <h2 className="kbot-research__panel-title" id="kbot-research-portfolio-title">
         {PORTFOLIO_TITLE}
       </h2>
-      <p className="kbot-research__panel-note">{PORTFOLIO_NOTE}</p>
+      <label className="kbot-research__confirm" htmlFor="kbot-research-portfolio-pools">
+        <input
+          id="kbot-research-portfolio-pools"
+          type="checkbox"
+          data-testid="research-portfolio-pools-toggle"
+          aria-describedby="kbot-research-portfolio-pools-hint"
+          checked={separate}
+          disabled={pools.length > 0 || packs.length > RESEARCH_PORTFOLIO_MAX_PACKS}
+          onChange={(event: ChangeEvent<HTMLInputElement>) => {
+            // The limit the form quoted no longer applies once the mode changes.
+            setFormError((current) => (current === packLimitWords(separate) ? null : current));
+            setPoolsNews("");
+            setSeparate(event.target.checked);
+          }}
+        />
+        <span className="kbot-research__confirm-copy">
+          <span className="kbot-research__confirm-title">Separate capital pools</span>
+        </span>
+      </label>
+      <p className="kbot-research__hint" id="kbot-research-portfolio-pools-hint" data-testid="research-portfolio-pools-hint">
+        {POOLS_TOGGLE_NOTE}
+        {pools.length > 0
+          ? ` ${POOLS_TOGGLE_LOCKED_BY_POOLS}`
+          : packs.length > RESEARCH_PORTFOLIO_MAX_PACKS
+            ? ` ${POOLS_TOGGLE_LOCKED_BY_PACKS}`
+            : null}
+      </p>
+      <p className="kbot-research__panel-note">{separate ? POOLS_NOTE : PORTFOLIO_NOTE}</p>
+      {separate ? (
+        <p className="kbot-research__hint" role="status" aria-live="polite" data-testid="research-portfolio-pools-status">
+          {poolsNews}
+        </p>
+      ) : null}
+      {pools.length > 0 ? (
+        <ol className="kbot-research__batch-draft" aria-label="Saved pools" data-testid="research-portfolio-pools">
+          {pools.map((pool, index) => (
+            <li
+              key={`${index}-${pool.startingCapital}-${pool.packs.length}`}
+              className="kbot-research__batch-draft-item"
+              data-testid={`research-portfolio-saved-pool-${index}`}
+            >
+              <span className="kbot-research__batch-draft-text">
+                <span className="kbot-research__portfolio-pack-name">{`Pool ${index + 1}`}</span>
+                <span>{`Starting capital ${pool.startingCapital}, in this pool's quote currency`}</span>
+                <span className="kbot-research__batch-draft-dataset">
+                  {pool.packs.map((item) => `revision ${item.revisionId.slice(0, 12)}…`).join(", ")}
+                </span>
+              </span>
+              <span className="kbot-research__portfolio-draft-actions">
+                <button
+                  type="button"
+                  className="kbot-research__action"
+                  aria-label={`Remove pool ${index + 1}`}
+                  ref={(element) => {
+                    if (element === null) {
+                      poolRemoveButtons.current.delete(index);
+                    } else {
+                      poolRemoveButtons.current.set(index, element);
+                    }
+                  }}
+                  onClick={() => handleRemovePool(index)}
+                >
+                  Remove
+                </button>
+              </span>
+            </li>
+          ))}
+        </ol>
+      ) : null}
       <p className="kbot-research__panel-note" data-testid="research-portfolio-basis-note">
         {PORTFOLIO_BASIS}
       </p>
@@ -6767,6 +7155,7 @@ function PortfolioPanel({
           <span className="kbot-research__field-label">Saved revision</span>
           <input
             id="kbot-research-portfolio-revision"
+            ref={revisionField}
             className="kbot-research__input"
             type="text"
             value={revision}
@@ -6834,7 +7223,9 @@ function PortfolioPanel({
         </>
       )}
       <label className="kbot-research__field" htmlFor="kbot-research-portfolio-capital">
-        <span className="kbot-research__field-label">Total starting capital</span>
+        <span className="kbot-research__field-label">
+          {separate ? "Pool starting capital, in this pool's quote currency" : "Total starting capital"}
+        </span>
         <input
           id="kbot-research-portfolio-capital"
           className="kbot-research__input"
@@ -6854,6 +7245,17 @@ function PortfolioPanel({
         >
           Add this pack
         </button>
+        {separate ? (
+          <button
+            type="button"
+            className="kbot-research__action"
+            data-testid="research-portfolio-save-pool"
+            disabled={packs.length === 0}
+            onClick={handleSavePool}
+          >
+            Save pool
+          </button>
+        ) : null}
         <button
           type="button"
           className="kbot-research__action"
@@ -6866,7 +7268,9 @@ function PortfolioPanel({
         >
           {submitting
             ? PORTFOLIO_SUBMIT_BUSY_LABEL
-            : `Run shared-capital backtest (${packs.length} of ${RESEARCH_PORTFOLIO_MAX_PACKS} packs)`}
+            : separate
+              ? `Run separately funded pools (${packCount} of ${MAX_POOL_PACKS} packs)`
+              : `Run shared-capital backtest (${packs.length} of ${RESEARCH_PORTFOLIO_MAX_PACKS} packs)`}
         </button>
         {jobId !== null && waiting ? (
           <button

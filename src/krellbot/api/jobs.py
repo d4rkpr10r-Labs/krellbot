@@ -32,6 +32,7 @@ from __future__ import annotations
 import copy
 import datetime as _dt
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -43,13 +44,15 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from fastapi.responses import JSONResponse
 
-from krellbot.api import fold_progress
+from krellbot.api import fold_progress, trial_workers
+from krellbot.application import bayesian_sweep
 from krellbot.application.research_batch import (
     BATCH_PROGRESS_UNIT,
     CODE_MEMBER_CANCELLED,
@@ -65,15 +68,21 @@ from krellbot.application.research_batch import (
 from krellbot.application.research_portfolio import (
     CODE_PORTFOLIO_NOT_SAVED,
     CODE_PORTFOLIO_TIME_LIMIT,
+    POOL_PROFILE,
     PORTFOLIO_PROGRESS_UNIT,
     STATUS_CANCELLED,
     STATUS_NOT_RUN,
     STATUS_REFUSED,
     STATUS_SCORED,
     PortfolioRequestRefused,
+    bound_pools,
     finished_document,
     new_portfolio_document,
+    pool_requests,
+    pool_study_inputs,
+    pool_study_order,
     portfolio_request_refusal,
+    prepare_pools,
     prepare_portfolio,
     prepared_document,
     route_document,
@@ -81,6 +90,7 @@ from krellbot.application.research_portfolio import (
     run_message,
     run_prepared,
     scored_document,
+    scored_ledgers,
     time_limit_message,
 )
 from krellbot.application.research_resampling import completed_inputs, study_binding
@@ -906,6 +916,16 @@ def _sweep_coverage(coverage: Any, sweep_digest: str) -> dict | None:
     return None
 
 
+def _overlaps(window: Any, lock: Any) -> bool:
+    """Whether a trial's scored ``(first_ms, last_ms)`` reaches ``lock``'s bounds (``research.holdout``)."""
+
+    try:
+        assert_disjoint(window[0], window[1], lock.holdout_from_ms, lock.holdout_to_ms)
+    except HoldoutOverlap:
+        return True
+    return False
+
+
 def _trace_window(detail: Any) -> tuple[int, int] | None:
     """The first and last bar a run's decision trace names; ``None`` when it names none."""
 
@@ -1244,12 +1264,14 @@ class JobManager:
             inputs = doc["run_inputs"]
             if compute_portfolio_run_id(inputs) != doc["run_id"]:
                 return []
+            # One row per ledger: a pooled study's pools, each at its own run id and interval.
             return [
                 {
-                    "run_id": doc["run_id"],
+                    "run_id": ledger["run_id"],
                     "receipt_canonical_sha256": None,
-                    "model": fill_model("next_open", inputs["packs"][0]["tf"]),
+                    "model": fill_model("next_open", ledger["run_inputs"]["packs"][0]["tf"]),
                 }
+                for ledger in scored_ledgers(doc)
             ]
 
         if internal.kind == JOB_KIND_RESEARCH_BATCH:
@@ -1598,6 +1620,8 @@ class JobManager:
             return None
         if not isinstance(document, dict) or document.get("job_id") != job_id:
             return None
+        if not bound_pools(document, compute_portfolio_run_id):
+            return None
         return document
 
     def _keep_portfolio(self, internal: _InternalJob, outcome: dict) -> dict | None:
@@ -1613,6 +1637,8 @@ class JobManager:
             not isinstance(document, dict)
             or document.get("job_id") != internal.id
             or document.get("status") != STATUS_SCORED
+            # Never succeed with a result no reader could read back whole.
+            or not bound_pools(document, compute_portfolio_run_id)
             or not self._persist_portfolio(internal.id, document)
         ):
             return {"code": CODE_PORTFOLIO_NOT_SAVED, "message": run_message(CODE_PORTFOLIO_NOT_SAVED)}
@@ -2420,6 +2446,7 @@ class JobManager:
     def _walk_forward_lock_key(self, pack: dict, *, venue: Any, pair: str | None, timeframe: Any) -> Any:
         """The holdout lock key every run of the walk-forward meets, as the research service keys it; or ``None``.
 
+        A Bayesian search reads its lock by this key when it ends (``_search_holdout``).
         ``None`` too for a pack whose ``markets`` is not a list of objects: it
         names no market to lock (lint refuses such a pack before this).
         """
@@ -2521,7 +2548,8 @@ class JobManager:
         """
 
         try:
-            prepare_portfolio(self._home, request_payload, resolve_dataset=self._dataset_resolver())
+            prepare = prepare_pools if request_payload.get("profile") == POOL_PROFILE else prepare_portfolio
+            prepare(self._home, request_payload, resolve_dataset=self._dataset_resolver())
         except PortfolioRequestRefused as exc:
             return exc.refusal()
         except Exception:  # noqa: BLE001 — never a 500 with a cause: the runner fails it closed (job_failed)
@@ -3560,15 +3588,18 @@ class JobManager:
 
         Once every trial has run, the best trial is chosen
         (``research_sweep.select``) and its locked holdout scored once
-        (``_score_sweep_holdout``). A sweep cut short by a cancel returns
-        ``cancelled``; one that reached its wall-time limit fails with
+        (``_score_sweep_holdout``). A Bayesian search (``optimizer``) runs only
+        the variants it proposes (``bayesian_sweep.search``) and never scores
+        the holdout or records a reveal; its entry says whether a lock exists
+        and covers bars it scored (``_search_holdout``). A sweep cut short by
+        a cancel returns ``cancelled``; one that reached its wall-time limit fails with
         ``sweep_time_limit``; one whose files could not be written fails
         with ``sweep_not_saved``. A sweep that recorded every trial reads
         ``succeeded`` even when every trial was refused: its trials say what
         scored. Messages are fixed text chosen by code.
         """
 
-        from krellbot.application.research import ResearchService
+        from krellbot.application.research import ResearchService, holdout_lock_key
 
         refusal = sweep_request_refusal(request_payload)
         if refusal is not None:
@@ -3586,7 +3617,25 @@ class JobManager:
 
         trials = plan_trials(pack, request_payload)
         ledger = new_ledger_document(job_id)
-        results = new_results_document(job_id, pack, request_payload, trials)
+        # Bayesian search lists only the variants it proposes, as it proposes them (``bayesian_sweep``).
+        optimizer = request_payload.get("optimizer")
+        results = new_results_document(job_id, pack, request_payload, trials if optimizer is None else [])
+        execute = run_sweep
+        search_key = None
+        if optimizer is not None:
+            execute = bayesian_sweep.search
+            results["optimizer"] = bayesian_sweep.new_search_record(optimizer, trials)
+            # The lock every trial's run meets, keyed as the research service keys it; read when the search ends.
+            search_key = self._walk_forward_lock_key(
+                pack, venue=base_request.venue, pair=base_request.pair, timeframe=base_request.timeframe
+            )
+            named = (base_request.venue, base_request.pair, pack.get("timeframe"))
+            if search_key is None and all(isinstance(text, str) and text for text in named):
+                # A pair the pack names no market for on this venue: every trial is refused before it meets a
+                # lock, but a lock can outlast a market the strategy dropped, so the entry reads the one named.
+                search_key = holdout_lock_key(
+                    pack, venue=base_request.venue, pair=base_request.pair, timeframe=pack["timeframe"]
+                )
         saved = {"last": self._persist_sweep(job_id, ledger, results) if control is not None else True}
         # What the run in flight had resolved at its last phase boundary.
         reached: dict = {}
@@ -3625,7 +3674,7 @@ class JobManager:
                 control.report(done, total, SWEEP_PROGRESS_UNIT)
 
         started = _sweep_clock()
-        sweep = run_sweep(
+        sweep = execute(
             trials,
             ledger=ledger,
             results=results,
@@ -3641,8 +3690,10 @@ class JobManager:
         coverage = results.get("coverage")
         stopped: dict = {} if not isinstance(coverage, dict) else {"coverage": coverage}
         if sweep.stopped is not None:
-            results["holdout"] = holdout_entry(
-                HOLDOUT_NOT_SCORED, code=sweep.stopped, message=not_scored_message(sweep.stopped)
+            results["holdout"] = (
+                holdout_entry(HOLDOUT_NOT_SCORED, code=sweep.stopped, message=not_scored_message(sweep.stopped))
+                if optimizer is None
+                else self._search_holdout(search_key, results, scored)
             )
             record(sweep)
             if sweep.stopped == CODE_SWEEP_TIME_LIMIT:
@@ -3650,7 +3701,10 @@ class JobManager:
             return {"ok": False, "code": JOB_STATE_CANCELLED, "message": CANCELLED_BEFORE_DONE_MESSAGE, **stopped}
 
         best = select(results)
-        if best is None:
+        if optimizer is not None:
+            # The search steered itself by development results: its holdout is never scored or revealed.
+            results["holdout"] = self._search_holdout(search_key, results, scored)
+        elif best is None:
             results["holdout"] = holdout_entry(
                 HOLDOUT_NOT_SCORED, code=CODE_NO_BEST_TRIAL, message=not_scored_message(CODE_NO_BEST_TRIAL)
             )
@@ -3681,6 +3735,32 @@ class JobManager:
         reached: dict,
         scored: dict[str, tuple[int, int] | None],
     ) -> TrialOutcome:
+        return self._score_trial(
+            trial,
+            base_request,
+            base_identity,
+            base_payload,
+            sweep_digest,
+            service,
+            control,
+            reached,
+            scored,
+            self._keep_scored_run,
+        )
+
+    @staticmethod
+    def _score_trial(
+        trial: SweepTrial,
+        base_request: Any,
+        base_identity: dict,
+        base_payload: dict,
+        sweep_digest: str,
+        service: Any,
+        control: JobControl | None,
+        reached: dict,
+        scored: dict[str, tuple[int, int] | None],
+        keep: Callable | None,
+    ) -> TrialOutcome:
         """Run one sweep trial through ``ResearchService`` and keep it, or not, as a batch member is kept.
 
         A variant's trial at the first cost scenario is an ordinary run of
@@ -3689,10 +3769,13 @@ class JobManager:
         scenarios are cost reruns of it (``ResearchService.cost_rerun``,
         M28.9). Either way the trial is tied to the bytes the sweep read: a
         trial that scored others keeps no result (``dataset_changed``). A
-        scored trial is then kept through ``_keep_scored_run``: a cancel by
-        then keeps nothing, and a holdout lock the request declared is
-        recorded as a single run records it. Its run record names its own
-        inputs; codes are fixed and no service or exception text is kept.
+        scored trial is then kept through ``keep`` (``_keep_scored_run``): a
+        cancel by then keeps nothing, and a holdout lock the request declared
+        is recorded as a single run records it. Its run record names its own
+        inputs; codes are fixed and no service or exception text is kept. A
+        trial worker passes no ``keep`` (``trial_workers.score``): it holds
+        no job and no holdout writer, and its parent checks the cancel flag
+        (``_cancelled_once_scored``).
 
         ``scored`` gains the first and last bar this trial's backtest scored,
         whatever bytes it read and whatever state it ends in, or ``None``
@@ -3704,8 +3787,8 @@ class JobManager:
         bytes no trial was tied to.
         """
 
-        identity = self._trial_identity(base_identity, trial)
-        request = self._trial_request(base_request, trial)
+        identity = JobManager._trial_identity(base_identity, trial)
+        request = JobManager._trial_request(base_request, trial)
         reached.clear()
 
         def record(state: str, receipt: dict | None = None, digest: str | None = None) -> dict:
@@ -3761,7 +3844,7 @@ class JobManager:
                 state=TRIAL_FAILED, code=CODE_DATASET_CHANGED, run=record(JOB_STATE_FAILED), coverage=kept_coverage
             )
         outcome = {"ok": True, "legacy_receipt": receipt, "holdout_check": result.holdout_check}
-        code, _reveal = self._keep_scored_run(base_payload, outcome, identity, control)
+        code, _reveal = keep(base_payload, outcome, identity, control) if keep else (None, None)
         if code == CODE_MEMBER_CANCELLED:
             # Like a cancelled job: the inputs its receipt states, no digest, no result.
             return TrialOutcome(
@@ -3779,6 +3862,72 @@ class JobManager:
             metrics=copy.deepcopy(metrics) if isinstance(metrics, dict) else None,
             coverage=kept_coverage,
         )
+
+    @staticmethod
+    def _cancelled_once_scored(outcome: TrialOutcome) -> TrialOutcome:
+        """A trial worker's outcome that a cancel overtook, kept as ``_score_trial`` keeps one through ``keep``.
+
+        A worker scores with no ``keep`` and no cancel flag, so its parent
+        applies a cancel that came by the time the outcome is back. A trial
+        that succeeded is then cancelled: it keeps the inputs its receipt
+        states and its coverage, but no digest and no result, as one worker
+        keeps a trial the cancel reaches once it has scored. Any other outcome
+        stays as it is, as one worker records a trial that failed before it
+        met the cancel.
+        """
+
+        if outcome.state != TRIAL_SUCCEEDED or not isinstance(outcome.run, dict):
+            return outcome
+        return TrialOutcome(
+            state=TRIAL_CANCELLED,
+            code=CODE_TRIAL_CANCELLED,
+            run={**outcome.run, "state": JOB_STATE_CANCELLED, "receipt_canonical_sha256": None},
+            coverage=outcome.coverage,
+        )
+
+    def _search_holdout(self, key: Any, results: dict, scored: dict[str, tuple[int, int] | None]) -> dict:
+        """A Bayesian search's ``holdout`` entry, written when it ends however it ends; never a score or a reveal.
+
+        The search never scores the holdout, and its entry says only what is
+        true of the lock when it ends. The lock is read again here, read-only,
+        for ``key``: the market every trial's run meets or, for a pair the
+        pack names no market for, the one the request named (``None``: a
+        pack with no ``id``, which lint refuses, or an empty pair). No lock is
+        said plainly, with the full sweep's ``no_lock`` status and code
+        (``bayesian_sweep.no_lock_holdout``), also when declared bounds were
+        never locked because no trial succeeded. A lock store that cannot be
+        read refuses the entry in the store's own words. Each trial met the
+        lock in place when it ran, but a lock set on this home while the
+        search ran can cover bars a trial already scored. So, once a trial
+        has succeeded, the lock is checked as ``_score_sweep_holdout`` checks
+        a full sweep's, with ``scored`` as the trials' scored bars (one
+        unknown makes them all unknown): bars it covers, or bars that cannot
+        be known while it exists, refuse the entry in the full sweep's words.
+        Otherwise the entry says a lock exists and covered no bars a
+        succeeded trial scored (``bayesian_sweep.development_holdout``), as it
+        does when no trial succeeded: then no result came from a trial's
+        scored bars.
+        """
+
+        if key is None:
+            return bayesian_sweep.no_lock_holdout()
+        try:
+            lock = read_holdout_locks(self._home).get(key)
+        except HoldoutLockRefusal as exc:
+            return holdout_entry(HOLDOUT_REFUSED, code=exc.code, message=refusal_message(exc.code, key))
+        if lock is None:
+            return bayesian_sweep.no_lock_holdout()
+        development = bayesian_sweep.development_holdout()
+        if not any(entry.get("state") == TRIAL_SUCCEEDED for entry in results["trials"].values()):
+            return development
+        windows = list(scored.values())
+        if any(window is None for window in windows):
+            message = unknown_scored_bars_message(key.words())
+        elif any(_overlaps(window, lock) for window in windows):
+            message = trial_scored_holdout_message(key.words())
+        else:
+            return development
+        return holdout_entry(HOLDOUT_REFUSED, code=CODE_BEST_TRIAL_SCORED_HOLDOUT, message=message)
 
     def _score_sweep_holdout(
         self,
@@ -3944,6 +4093,10 @@ class JobManager:
         return {"ok": False, "code": code, "message": walk_forward_message(code)}
 
     def _run_walk_forward(self, request_payload: dict, control: JobControl | None) -> dict:
+        with ExitStack() as resources:
+            return self._evaluate_walk_forward(request_payload, control, resources)
+
+    def _evaluate_walk_forward(self, request_payload: dict, control: JobControl | None, resources: ExitStack) -> dict:
         """Run a research.walk_forward job's folds in order (``application/research_walk_forward``).
 
         The shared inputs are resolved once, as for a sweep (``_grid_setup``),
@@ -3963,6 +4116,14 @@ class JobManager:
         stops the walk-forward there (``holdout_locked_mid_run``), in the
         guard's own words. A run that failed never stops it: its bars lie
         inside its window, which the guard reads.
+
+        An expanded study with more than one research worker, and no holdout
+        bounds, scores its in-sample trials in a few processes
+        (``trial_workers``, ADR 0711). This thread still records them in the
+        planned order, selects, runs every out-of-sample run and owns every
+        lock and holdout step. So a study that completes writes and answers
+        the same as with one worker, and a cancelled one keeps what one worker
+        keeps when the cancel comes once the trial in flight has scored.
 
         With ``control`` the cancel flag is checked before every fold, every
         trial and every out-of-sample run, progress counts every fold's
@@ -4011,6 +4172,16 @@ class JobManager:
         if refusal is not None:
             return {"ok": False, **refusal}
 
+        # Only an expanded study may score its in-sample trials in processes, and never one that declares holdout
+        # bounds: every lock and reveal is written by this thread alone (``trial_workers``).
+        workers = trial_workers.width(self._limit)
+        pool = None
+        if (
+            request_payload.get("profile") == EXPANDED_PROFILE
+            and setup.request.holdout_from_ms is None
+            and setup.request.holdout_to_ms is None
+        ):
+            pool = trial_workers.open_pool(resources, workers)
         trials_by_fold = [fold_trials(setup.pack, request_payload, fold) for fold in plan.folds]
         ledger = new_ledger_document(job_id)
         document = new_walk_forward_document(job_id, setup.pack, request_payload, plan, trials_by_fold)
@@ -4131,13 +4302,36 @@ class JobManager:
                 continue
 
             started_windows[f"f{fold.fold:02d}-in-sample"] = (fold.in_sample_from_ms, fold.in_sample_to_ms)
+
+            def score_here(trial: SweepTrial, request=fold_request, identity=fold_identity) -> TrialOutcome:
+                return self._run_sweep_trial(
+                    trial, request, identity, setup.payload, setup.digest, service, control, reached, coverage_windows
+                )
+
+            run_trial: Callable[[SweepTrial], TrialOutcome] = score_here
+            if pool is not None:
+                run_trial = trial_workers.ordered(
+                    pool,
+                    workers,
+                    trials,
+                    partial(
+                        trial_workers.score,
+                        home=self._home,
+                        request=fold_request,
+                        identity=fold_identity,
+                        payload=setup.payload,
+                        digest=setup.digest,
+                    ),
+                    score_here,
+                    control.cancel_requested if control is not None else lambda: False,
+                    deadline_passed,
+                    self._cancelled_once_scored,
+                )
             sweep = run_sweep(
                 trials,
                 ledger=ledger,
                 results=results,
-                run_trial=lambda trial, request=fold_request, identity=fold_identity: self._run_sweep_trial(
-                    trial, request, identity, setup.payload, setup.digest, service, control, reached, coverage_windows
-                ),
+                run_trial=run_trial,
                 not_reached=not_reached,
                 stop_requested=control.cancel_requested if control is not None else None,
                 deadline_passed=deadline_passed,
@@ -4287,6 +4481,12 @@ class JobManager:
         succeeds (``_keep_portfolio``), and without a result for any other
         (``_end_portfolio``). A refusal's message is fixed text chosen by its
         code, never an exception's.
+
+        A ``pools_v1`` study (ADR 0713) prepares every pool before it scores
+        any (``prepare_pools``), then runs one engine per pool in order, with
+        the cancel and wall-time checks before each. Any pool that refuses,
+        and any cancel or time limit before the last pool's backtest, ends
+        the study with no pool's result kept; its words name the pool.
         """
 
         from krellbot import __version__ as engine_version
@@ -4301,7 +4501,9 @@ class JobManager:
             return stopped
         # The side-car is written only for the manager's own job.
         job_id = control.job_id if control is not None else ""
-        total = len(payload["packs"]) + 2
+        pooled = payload.get("profile") == POOL_PROFILE
+        sizes = [len(request["packs"]) for request in pool_requests(payload)]
+        total = sum(sizes) + 2
         if control is not None:
             control.report(0, total, PORTFOLIO_PROGRESS_UNIT)
         started = _sweep_clock()
@@ -4324,7 +4526,15 @@ class JobManager:
                 "portfolio": document,
             }
 
+        def named(index: int, words: str) -> str:
+            # A pool's words name it; a single ledger's stay as they were.
+            return f"Pool {index + 1}. {words}" if pooled else words
+
+        # How many packs' datasets were read, to name the pool the time limit reached.
+        read = [0]
+
         def pack_done(done: int) -> None:
+            read[0] = done
             if control is not None:
                 control.stop_if_cancelled()
                 control.report(done, total, PORTFOLIO_PROGRESS_UNIT)
@@ -4332,27 +4542,51 @@ class JobManager:
                 raise _PortfolioTimeLimit()
 
         try:
-            prepared = prepare_portfolio(
+            prepare = prepare_pools if pooled else prepare_portfolio
+            resolved = prepare(
                 self._home, payload, resolve_dataset=self._dataset_resolver(), pack_done=pack_done, order=order
             )
         except JobCancelled:
             return {**stopped, "portfolio": so_far()}
         except _PortfolioTimeLimit:
-            return timed_out(so_far())
+            ended = timed_out(so_far())
+            # The pool whose dataset was read last: pack ``read[0]`` counts from 1 across pools.
+            reached = next(index for index, end in enumerate(itertools.accumulate(sizes)) if read[0] <= end)
+            return {**ended, "message": named(reached, ended["message"])}
         except PortfolioRequestRefused as exc:
             refused_document = so_far()
             # A misaligned window keeps the bars that differ, for the screen to show in local time.
             refused_document["series"] = exc.series
             return {"ok": False, "code": exc.code, "message": exc.message, "portfolio": refused_document}
-        inputs = run_id_inputs(prepared, engine_version=engine_version)
-        document = prepared_document(job_id, payload, prepared, run_id=compute_portfolio_run_id(inputs), inputs=inputs)
-        if control is not None and control.cancel_requested():
-            return {**stopped, "portfolio": document}
-        if over_time():
-            return timed_out(document)
-        result, refused = run_prepared(prepared)
-        if refused is not None:
-            return {"ok": False, **refused, "portfolio": document}
+        ledgers = resolved if pooled else [(payload, resolved)]
+        documents = []
+        for request, prepared in ledgers:
+            inputs = run_id_inputs(prepared, engine_version=engine_version)
+            documents.append(
+                prepared_document(job_id, request, prepared, run_id=compute_portfolio_run_id(inputs), inputs=inputs)
+            )
+        document = documents[0]
+        if pooled:
+            # The study binds every pool's inputs in order; it has no figures of its own.
+            inputs = pool_study_inputs([doc["run_inputs"] for doc in documents])
+            document = {
+                **so_far(),
+                "declared_order": pool_study_order(documents),
+                "run_inputs": inputs,
+                "run_id": compute_portfolio_run_id(inputs),
+            }
+
+        scored = []
+        for index, (_, prepared) in enumerate(ledgers):
+            if control is not None and control.cancel_requested():
+                return {**stopped, "portfolio": document}
+            if over_time():
+                ended = timed_out(document)
+                return {**ended, "message": named(index, ended["message"])}
+            result, refused = run_prepared(prepared)
+            if refused is not None:
+                return {"ok": False, **refused, "message": named(index, refused["message"]), "portfolio": document}
+            scored.append(scored_document(documents[index], result))
         if control is not None:
             if control.cancel_requested():
                 return {**stopped, "portfolio": document}
@@ -4361,7 +4595,7 @@ class JobManager:
         return {
             "ok": True,
             "result_ref": f"portfolio:{correlation_id}:{job_id}",
-            "portfolio": scored_document(document, result),
+            "portfolio": {**document, "status": STATUS_SCORED, "result": {"pools": scored}} if pooled else scored[0],
         }
 
     def _run_default(

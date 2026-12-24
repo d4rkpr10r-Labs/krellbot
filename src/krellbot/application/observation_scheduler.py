@@ -16,6 +16,9 @@ from krellbot.application import global_loss, live_gate
 from krellbot.application.capture import CaptureService, observation_age
 from krellbot.application.markets import PROVIDERS, _provider, prediction_offline
 from krellbot.application.prediction_runs import PredictionRuns, _RunBusy
+from krellbot.application.spot_capture import PROVIDERS as SPOT_PROVIDERS
+from krellbot.application.spot_capture import SpotCaptureService
+from krellbot.data import spot_books
 from krellbot.predictions.public_http import PredictionReadError, PublicPredictionTransport
 from krellbot.predictions.replay import capture
 from krellbot.run.lock import TickLock
@@ -30,11 +33,22 @@ MINUTE_MS = 60_000
 HOUR_MS = 3_600_000  # The platform scheduler's pace, for a run that can never buy again and holds nothing.
 OBSERVE_MS = 240_000  # The usual pace for a run that cannot buy.
 MAX_PAUSE_S = 64  # The longest pause after provider failures, even for a longer Retry-After.
+MAX_SPOT = 10  # The most due spot books one pass reads per exchange (ADR 0705).
+SPOT_GAP_S = 1  # The least time between two spot read starts on one exchange, whatever the budget.
 _ENDED = ("not_open", "past_close_time")
 
 
 class WorkerBusy(RuntimeError):
     """Another observation worker holds this home's worker lock."""
+
+
+def _spot_work(budgets):
+    budgets = {} if budgets is None else budgets
+    if set(budgets) - set(SPOT_PROVIDERS) or any(
+        type(n) is not int or not 0 <= n <= MAX_SPOT for n in budgets.values()
+    ):
+        raise ValueError("Invalid spot work budget.")
+    return budgets
 
 
 def _provider_failure(exc):
@@ -184,6 +198,13 @@ class ObservationScheduler:
         clients = providers if providers is not None else {p: _provider(p, w) for p, w in self.windows.items()}
         self.runs = PredictionRuns(home, clients, clock_ms=self.clock, wait=sleep)
         self._raised = {}  # Run ID to the minute and error class of a check that raised. Never stored.
+        # Spot books use their own exchanges, locks and series. Never a prediction request window.
+        self.spot = SpotCaptureService(self.home, reader=self._read_spot_book, clock_ms=self.clock)
+        self._spot_reports = {}  # The spot passes that ended since the last report, per exchange.
+        self._spot_lock = threading.Lock()
+        # Per exchange, kept in memory only. Each exchange's own thread alone reads and writes its entries.
+        self._spot_failures = {}  # Failed reads in a row, and when the pause they set ends, in ms.
+        self._spot_started = {}  # When the last read started, on the monotonic clock.
 
     def _pace(self):
         """How often to check a run that cannot buy, and how long a held price stays fresh, in ms."""
@@ -275,12 +296,67 @@ class ObservationScheduler:
     def _capture(self, home, provider, market):
         return capture(home, provider, market, transport=self.windows[provider])
 
-    def step(self, *, check_budgets=None, capture_budgets=None):
+    def _read_spot_book(self, venue, pair):
+        """Read one book, and count the exchange's failed reads in a row as a request window does."""
+        provider = "spot-" + venue
+        limited = []
+        row = spot_books.observe(venue, pair, refused=limited.append)
+        if row.get("gap") != "provider_unavailable":
+            self._spot_failures.pop(provider, None)  # The exchange answered.
+            return row
+        count, _ = self._spot_failures.get(provider, (0, 0))
+        retry = limited[-1].retry_after if limited else None
+        # Double from one second to 2**6 = MAX_PAUSE_S per failure in a row, or wait out a longer Retry-After.
+        delay = max(2 ** min(count, 6), min(retry or 0, MAX_PAUSE_S))
+        self._spot_failures[provider] = (count + 1, self.clock() + int(delay * 1000))
+        return row
+
+    def _spot_paused_ms(self, provider):
+        """How much longer failed reads pause this exchange, in ms. 0 when they do not."""
+        _, until = self._spot_failures.get(provider, (0, 0))
+        # Never longer than MAX_PAUSE_S, even for a pause set before the clock stepped back.
+        return max(0, min(until - self.clock(), MAX_PAUSE_S * 1000))
+
+    def _spot_ready(self, provider, stop):
+        """Whether the next read on this exchange may start, at least SPOT_GAP_S after the last one.
+
+        False once ``stop`` is set or while failed reads pause the exchange.
+        """
+        while not stop.is_set() and not self._spot_paused_ms(provider):
+            last = self._spot_started.get(provider)
+            wait = 0 if last is None else last + SPOT_GAP_S - time.monotonic()
+            if wait <= 0:
+                self._spot_started[provider] = time.monotonic()
+                return True
+            stop.wait(wait)
+        return False
+
+    def _spot_pass(self, provider, budget, stop):
+        """One spot pass for one exchange. Its failure is reported and never reaches other work."""
+        paused = self._spot_paused_ms(provider)
+        if paused:
+            return {"paused_ms": paused}
+        try:
+            return self.spot.run_once({provider: budget}, ready=lambda p: self._spot_ready(p, stop))
+        except PredictionReadError as exc:
+            return {"error": exc.code}
+        except Exception as exc:  # noqa: BLE001 - a spot failure never stops prediction work or the other exchange
+            return {"error": type(exc).__name__}
+
+    def _spot_loop(self, provider, budget, stop):
+        while not stop.is_set():
+            result = self._spot_pass(provider, budget, stop)
+            with self._spot_lock:
+                self._spot_reports.setdefault(provider, []).append(result)
+            stop.wait(1)
+
+    def step(self, *, check_budgets=None, capture_budgets=None, spot_budgets=None):
         checks = dict.fromkeys(PROVIDERS, 2) if check_budgets is None else check_budgets
         captures = dict.fromkeys(PROVIDERS, 1) if capture_budgets is None else capture_budgets
         for limits in (checks, captures):
             if set(limits) - PROVIDERS.keys() or any(type(n) is not int or n < 0 for n in limits.values()):
                 raise ValueError("Invalid provider work budget.")
+        spots = {p: n for p, n in _spot_work(spot_budgets).items() if n}
         if prediction_offline():
             return {"runs": [], "offline": True}
         with TickLock(self.home, "observation-worker") as locked:
@@ -299,24 +375,77 @@ class ObservationScheduler:
                 report["age"] = observation_age(self.home, service.store, self.clock())
             except Exception as exc:  # noqa: BLE001 - the checks above stay reported
                 report["capture_error"] = type(exc).__name__
+            if spots:
+                # After the prediction work of this pass. Each exchange reads on its own thread.
+                done = report["spot"] = {}
+                stop = threading.Event()
+
+                def once(provider, budget):
+                    done[provider] = [self._spot_pass(provider, budget, stop)]
+
+                threads = [
+                    threading.Thread(target=once, args=(p, n), name="observation-spot-" + p[5:], daemon=True)
+                    for p, n in spots.items()
+                ]
+                try:
+                    for thread in threads:
+                        thread.start()
+                    for thread in threads:
+                        while thread.is_alive():
+                            thread.join(0.1)  # Short waits, so an interrupt is handled at once.
+                finally:
+                    # After an interrupt no read starts. One under way may end, and exit need not wait for it.
+                    stop.set()
             return report
 
-    def serve(self, *, wait, emit=None, **options):
-        """Run passes one second apart until wait() returns True. Another active worker raises WorkerBusy."""
-        while True:
-            try:
-                report = self.step(**options)
-            except (StoreError, sqlite3.Error, ValueError, OSError, PredictionReadError) as exc:
-                report = {"error": "observation_pass_unavailable", "error_class": type(exc).__name__}
-            if emit:
-                emit(report)
-            if wait(1):
-                return
+    def serve(self, *, wait, emit=None, spot_budgets=None, **options):
+        """Run passes one second apart until wait() returns True. Another active worker raises WorkerBusy.
+
+        Spot passes never run inside a prediction pass. Each exchange has its own thread, started after
+        a pass that held this home's worker lock. Its passes are one second apart and its reads start
+        at least SPOT_GAP_S apart, so a slow exchange holds up only its own pairs. A report lists each
+        spot pass that ended since the one before.
+        """
+        spots = {p: n for p, n in _spot_work(spot_budgets).items() if n}
+        stop = threading.Event()
+        started = False
+        try:
+            while True:
+                try:
+                    report = self.step(**options)
+                except (StoreError, sqlite3.Error, ValueError, OSError, PredictionReadError) as exc:
+                    report = {"error": "observation_pass_unavailable", "error_class": type(exc).__name__}
+                else:
+                    if not started and not report.get("offline"):
+                        # Only after a pass that held this home's worker lock. Offline reads nothing.
+                        started = True
+                        for provider, budget in spots.items():
+                            threading.Thread(
+                                target=self._spot_loop,
+                                args=(provider, budget, stop),
+                                name="observation-spot-" + provider[5:],
+                                daemon=True,
+                            ).start()
+                with self._spot_lock:
+                    if self._spot_reports:
+                        report["spot"], self._spot_reports = self._spot_reports, {}
+                if emit:
+                    emit(report)
+                if wait(1):
+                    return
+        finally:
+            stop.set()
 
 
 def _reads(text):
     if not re.fullmatch(r"[0-9]{1,3}", text) or not MIN_READS <= int(text) <= MAX_READS:
         raise argparse.ArgumentTypeError(f"use a whole number from {MIN_READS} to {MAX_READS}")
+    return int(text)
+
+
+def _spot_budget(text):
+    if not re.fullmatch(r"[0-9]{1,2}", text) or int(text) > MAX_SPOT:
+        raise argparse.ArgumentTypeError(f"use a whole number from 0 to {MAX_SPOT}")
     return int(text)
 
 
@@ -331,17 +460,26 @@ def main(argv=None):
             metavar="N",
             help=f"most public requests to start in any rolling second, {MIN_READS} to {MAX_READS}",
         )
+    parser.add_argument(
+        "--spot-budget",
+        type=_spot_budget,
+        default=0,
+        metavar="N",
+        help=f"also record up to N due spot books per exchange each pass, 0 to {MAX_SPOT}; 0 reads none. "
+        "Reads on one exchange start at least a second apart and pause after failures",
+    )
     args = parser.parse_args(argv)
     worker = ObservationScheduler(paths.home(), limits={p: getattr(args, p + "_reads") for p in PROVIDERS})
+    spot_budgets = dict.fromkeys(SPOT_PROVIDERS, args.spot_budget) if args.spot_budget else None
 
     def emit(result):
         print(json.dumps(result, sort_keys=True), flush=True)
 
     try:
         if args.once:
-            emit(worker.step())
+            emit(worker.step(spot_budgets=spot_budgets))
         else:
-            worker.serve(wait=threading.Event().wait, emit=emit)
+            worker.serve(wait=threading.Event().wait, emit=emit, spot_budgets=spot_budgets)
     except KeyboardInterrupt:
         return 0
     except WorkerBusy as exc:

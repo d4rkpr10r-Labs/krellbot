@@ -23,10 +23,12 @@ FORMAT = "krellbot.experiment.v1"
 # A research run has one step per bar: 100,000 is about 11 years of hourly bars.
 MAX_STEPS = 100_000
 # A prediction replay reads at most this many observations (`predictions.replay.MAX_FRAMES`).
-MAX_OBSERVATIONS = 100
+# Most have no fill, so a full replay with one order is about 2 MB.
+MAX_OBSERVATIONS = 10_000
 # A bar fills a signal and its stop at most.
 MAX_SPOT_FILLS = 4
-# An event order fills once per book level it takes (`predictions.replay.LEVELS`).
+# An event order fills once per book level it takes. Capture keeps 20 (`predictions.replay.LEVELS`).
+# Replay reads up to 50 from an imported file, so v1 cannot record a run whose order took more than 20.
 MAX_EVENT_FILLS = 20
 MAX_PACK_BYTES = 256 * 1024
 # Room for long runs with exact amounts, since most bars have no fill. A run with fills
@@ -34,17 +36,24 @@ MAX_PACK_BYTES = 256 * 1024
 MAX_BYTES = 24 * 1024 * 1024
 # Every object and array a valid document can hold, counted before parsing.
 _MAX_CONTAINERS = max((2 + MAX_SPOT_FILLS) * MAX_STEPS, (2 + MAX_EVENT_FILLS) * MAX_OBSERVATIONS) + MAX_PACK_BYTES + 64
-# Python's default Decimal settings, fixed, so the caller's context cannot change a verdict.
-_CONTEXT = Context(
-    prec=28,
-    rounding=ROUND_HALF_EVEN,
-    Emin=-999999,
-    Emax=999999,
-    capitals=1,
-    clamp=0,
-    flags=[],
-    traps=[InvalidOperation, DivisionByZero, Overflow],
-)
+
+
+def decimal_context() -> Context:
+    """Python's default Decimal settings, fixed, so the caller's context cannot change a verdict.
+
+    The verifier also runs the engines in them, which compute in these settings by default. Each call
+    builds a new object, so no caller can change the settings another caller gets.
+    """
+    return Context(
+        prec=28,
+        rounding=ROUND_HALF_EVEN,
+        Emin=-999999,
+        Emax=999999,
+        capitals=1,
+        clamp=0,
+        flags=[],
+        traps=[InvalidOperation, DivisionByZero, Overflow],
+    )
 
 
 def dependency_digest(module: Path = Path(__file__)) -> str:
@@ -75,6 +84,11 @@ def _integer(maximum, minimum=0):
 
 def _optional(kind):
     return {"anyOf": [kind, {"type": "null"}]}
+
+
+def _fills(most, sides):
+    fills = {"maxItems": most, "items": {"properties": {"side": {"enum": sides}}}}
+    return {"properties": {"sequence": {"items": {"properties": {"fills": fills}}}}}
 
 
 def amount(value: Decimal) -> str:
@@ -159,6 +173,10 @@ SCHEMA = {
         ledger_sha256=_hash,
         manifest_sha256=_hash,
     ),
+    # A spot step holds at most a signal and its stop. An event step holds one fill per book level.
+    "if": {"properties": {"input": {"properties": {"kind": {"const": "spot"}}}}},
+    "then": _fills(MAX_SPOT_FILLS, ["buy", "sell"]),
+    "else": _fills(MAX_EVENT_FILLS, ["buy_yes", "buy_no"]),
 }
 _type_checker = Draft202012Validator.TYPE_CHECKER.redefine("integer", lambda _, v: type(v) is int)
 _validator = validators.extend(Draft202012Validator, type_checker=_type_checker)(SCHEMA)
@@ -181,10 +199,6 @@ def _slippage_below_price(model):
 def _check_model(body):
     pack, window, model = body["pack"], body["input"], body["costs"]
     kind = window["kind"]
-    sides, most = ({"buy", "sell"}, MAX_SPOT_FILLS) if kind == "spot" else ({"buy_yes", "buy_no"}, MAX_EVENT_FILLS)
-    for row in body["sequence"]:
-        if len(row["fills"]) > most or any(fill["side"] not in sides for fill in row["fills"]):
-            raise ValueError("Invalid experiment fills.")
     if (
         type(pack.get("schema_version")) is not int
         or pack_format(pack) != kind
@@ -233,13 +247,27 @@ def _check_model(body):
 def validate(body):
     """Raise ValueError, and only ValueError, unless ``body`` is a sealed v1 experiment."""
     try:
-        with localcontext(_CONTEXT):
+        with localcontext(decimal_context()):
             _validate(body)
     except (RecursionError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError) as exc:
         raise ValueError("Invalid experiment document.") from exc
 
 
+def _sized(body):
+    """Counts first. A document refused for its size never waits for the full schema."""
+    rows, kind = body["sequence"], body["input"]["kind"]
+    steps, most = (MAX_STEPS, MAX_SPOT_FILLS) if kind == "spot" else (MAX_OBSERVATIONS, MAX_EVENT_FILLS)
+    if (
+        not isinstance(rows, list)
+        or not 1 <= len(rows) <= steps
+        or body["input"]["count"] != len(rows)
+        or any(not isinstance(row, dict) or len(row.get("fills", ())) > most for row in rows)
+    ):
+        raise ValueError("Invalid experiment size.")
+
+
 def _validate(body):
+    _sized(body)
     if not _validator.is_valid(body):
         raise ValueError("Invalid experiment schema.")
     _check_model(body)
@@ -287,6 +315,31 @@ def decode(raw: bytes):
     return body
 
 
+def engine_identity():
+    """The engine an experiment records and a verifier compares before it reruns anything."""
+    return {
+        "version": __version__,
+        "python": f"{sys.version_info.major}.{sys.version_info.minor}",
+        "uv_lock_sha256": dependency_digest(),
+    }
+
+
+def check_spot_settings(cash, costs):
+    """Raise ValueError unless v1 can record a spot run with this starting cash and these costs."""
+    try:
+        with localcontext(decimal_context()):
+            valid = (
+                _validator.evolve(schema=_amount).is_valid(cash)
+                and _validator.evolve(schema=_spot).is_valid(costs)
+                and 0 < Decimal(cash) <= Decimal("1e20")
+                and _slippage_below_price(costs)
+            )
+    except ArithmeticError:
+        valid = False
+    if not valid:
+        raise ValueError("Invalid spot settings.")
+
+
 def build(
     *,
     pack,
@@ -309,11 +362,7 @@ def build(
     try:
         body = {
             "format": FORMAT,
-            "engine": {
-                "version": __version__,
-                "python": f"{sys.version_info.major}.{sys.version_info.minor}",
-                "uv_lock_sha256": dependency_digest(),
-            },
+            "engine": engine_identity(),
             "pack": pack,
             "pack_sha256": digest(pack),
             "input": {

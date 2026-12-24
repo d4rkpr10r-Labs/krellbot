@@ -61,6 +61,26 @@ def check_execution(pack: dict) -> list[dict]:
             elif i and row["gain_bps"] <= rows[i - 1]["gain_bps"]:
                 reject(f"execution.take_profits.{i}.gain_bps", "profit targets must be strictly increasing")
 
+    if "grid" in plan:
+        entries = plan["entries"]
+        sells = plan["grid"]["sell_limits"]
+        mode = pack.get("mode")
+        if isinstance(pack.get("risk"), dict) and set(pack["risk"]) - {"stop", "max_account_pct"}:
+            reject(
+                "execution.grid", "grid replay requires the account cap and stop without additional protection rules"
+            )
+        if mode is not None and mode != {"kind": "grid", "levels": len(entries)}:
+            reject("mode", "grid levels must match the entry count")
+        if set(plan) != {"entries", "grid"} or any(row["time_in_force"] != "gtc" for row in entries):
+            reject("execution.grid", "use only resting limit buys with good-till-cancelled duration")
+        elif len(sells) != len(entries) or len({Decimal(row["limit_price"]) for row in entries}) != len(entries):
+            reject("execution.grid", "supply a distinct buy and a corresponding sell for every level")
+        elif any(
+            not sell.isprintable() or Decimal(sell) <= Decimal(row["limit_price"])
+            for row, sell in zip(entries, sells, strict=True)
+        ):
+            reject("execution.grid", "each sell must be above its own buy price")
+
     schedule = plan.get("budget_schedule")
     if schedule:
         amounts = [schedule["installment_quote"], schedule["cap_quote"]]

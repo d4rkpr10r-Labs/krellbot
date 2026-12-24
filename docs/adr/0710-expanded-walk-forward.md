@@ -25,7 +25,7 @@ written; the job makes a full save instead. So does a write that fails. Each
 fold boundary writes the full ledger and folds document, then deletes the
 progress files. A read uses only the progress files of the fold the last
 good full save left in flight. So after a full save fails, each trial also
-makes a full save until one works.
+tries a full save until one works.
 
 A read takes the last full save, then the progress files of the one fold in
 flight. Then it reads the folds and the ledger again, in that order, and uses
