@@ -43,7 +43,10 @@ from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from fastapi.responses import JSONResponse
 
 from krellbot.application.research_batch import (
     BATCH_PROGRESS_UNIT,
@@ -1740,6 +1743,30 @@ class JobManager:
             if internal is None:
                 return None
             return internal.result_snapshot()
+
+    def result_renderer_for(self, job_id: str) -> Callable[[dict, dict[str, str]], JSONResponse] | None:
+        """Return a renderer for the stored result, or ``None`` exactly when result_for() would.
+
+        Completion publishes a new result object under the queue lock. It is never
+        mutated in place. Keep a reference while rendering outside the lock.
+        The renderer writes a new top-level object, the result's keys followed by
+        ``extra``, directly into response bytes, without copying all trace
+        dictionaries. It never hands out the reference, so the route can read
+        what it negotiates after it knows a result exists, as it did before.
+        Python consumers still use result_for() to get their own mutable copies.
+        """
+        from fastapi.responses import JSONResponse
+
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            result = internal.result if internal else None
+        if result is None:
+            return None
+
+        def render(extra: dict, headers: dict[str, str]) -> JSONResponse:
+            return JSONResponse({**result, **extra}, status_code=200, headers=headers)
+
+        return render
 
     def fills_for(self, job_id: str) -> dict | None:
         """Return a succeeded job's per-bar fills keyed by ``bar_ts``, or ``None``.

@@ -522,6 +522,8 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - storage/read_only.py `immutable=1` reads can tear if another process checkpoints on close during the read.
 - SpotStopVariant.tsx shows raw `result.pnl` (can read "0E-10") and counts bars from zero beside the sensitivity table's bar numbers from one.
 - The stop replay's `raise_count` includes a raise on the bar after the paper window.
+- A backtest with starting cash of 5E+19 or more at 100% of the account raises `AssertionError: cash negative` instead of refusing.
+- The price chart spreads every close into `Math.min` and `Math.max`, and `axisDecimals` in `frontend/src/components/format/decimalFormat.ts` spreads the price and equity chart series the same way, so either chart throws `RangeError` on a series longer than Node 22's limit of about 125,000 spread values (a research receipt's equity curve holds at most 64 points).
 - `formatMoney` drops the sign below one cent.
 - The forecast registry never consults the paper ledger's stored `market_state`, so an outcome seen before any forecast was registered does not disqualify a later one.
 - Forecast declarations accept market IDs that do not exist, Kalshi case variants, and `input_version` up to 256 characters against the pack schema's 64.
