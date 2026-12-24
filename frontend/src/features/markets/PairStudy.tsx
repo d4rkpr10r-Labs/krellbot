@@ -96,10 +96,36 @@ function exact(values: unknown[]): bigint[] | null {
   });
 }
 
+/**
+ * A fee term as the server writes it with Python's str(Decimal), as an exact plain decimal, or null for any other form.
+ * Below 0.000001 it has an exponent, as in 1E-7 or 0E-8, and a zero can keep a minus sign, as in -0.
+ */
+function feeTerm(text: unknown): string | null {
+  const [, minus, digits, fraction = "", exponent] =
+    typeof text === "string" ? /^(-?)(\d+)(?:\.(\d+))?(?:E-(\d{1,2}))?$/.exec(text) ?? [] : [];
+  if (digits === undefined) return null;
+  let plain = fraction ? digits + "." + fraction : digits;
+  if (exponent !== undefined) {
+    // One digit leads, a zero has no fraction, and only a value below 0.000001 is written this way.
+    if (digits.length !== 1 || (digits === "0" && fraction) || Number(exponent) < 7) return null;
+    plain = "0." + (digits + fraction).padStart(fraction.length + Number(exponent), "0");
+  }
+  return AMOUNT.test(plain) && !(minus && /[1-9]/.test(plain)) ? plain : null;
+}
+
 /** Two candidates show the same bet only once the exact pair is approved and both captures are current. */
 function sameBet(c: Candidate) {
   return c.equivalent && c.review === "approve" && !c.blocked.length && c.orientation === "same" &&
     VENUES.every(v => c.quotes[v].status === "current");
+}
+
+/** What keeps an approved pair from being the same bet: each blocked term by name, then any capture. */
+function hold(blocked: string[]) {
+  const terms = blocked.filter(code => code !== "unverified_frame").map(code => "the " + LABEL[code as Field].toLowerCase());
+  const named = terms.length > 1 ? terms.slice(0, -1).join(", ") + " and " + terms.at(-1) : terms[0];
+  const capture = blocked.includes("unverified_frame") ? "a capture is missing or not current" : "";
+  const term = named && `${named} ${terms.length > 1 ? "are unknown or differ" : "is unknown or differs"} between the venues`;
+  return [term, capture].filter(Boolean).join(", and ");
 }
 
 function readBatch(raw: string): Batch | null {
@@ -125,9 +151,9 @@ function readBatch(raw: string): Batch | null {
 function readSchedule(v: unknown, venue: Venue): Schedule | null {
   if (!isRecord(v) || !Object.values(v).every(x => typeof x === "string")) return null;
   const s = v as Schedule;
-  if (venue === "polymarket") return keys(s, ["rate"]) && AMOUNT.test(s.rate) ? s : null;
+  if (venue === "polymarket") return keys(s, ["rate"]) && feeTerm(s.rate) !== null ? s : null;
   const extra = Object.keys(s).filter(k => k !== "fee_type" && k !== "multiplier");
-  return typeof s.fee_type === "string" && AMOUNT.test(s.multiplier ?? "") &&
+  return typeof s.fee_type === "string" && feeTerm(s.multiplier) !== null &&
     extra.every(k => (k === "waiver_until_ms" || k === "valid_until_ms") && /^\d{1,15}$/.test(s[k]) && stamp(Number(s[k])))
     ? s : null;
 }
@@ -263,7 +289,8 @@ function refusal(route: Route, status: number, code: string) {
   if (status === 503) return "Krellbot is busy or unavailable. Try again shortly.";
   if (status === 400) {
     if (route === "candidates") return "Krellbot could not read these snapshots. Compare the file with the example format.";
-    if (route === "rule-review") return "Krellbot did not record this decision. Scan the snapshots again and check both sets of terms.";
+    // The review route also answers 400 when saving fails, possibly after the review file was replaced.
+    if (route === "rule-review") return "Krellbot refused this decision or could not finish saving it. Scan the snapshots again to see whether it was saved, and check both sets of terms.";
     return "Krellbot could not run this study. Check the number of contracts, then try again.";
   }
   return "Krellbot could not finish this request. Try again.";
@@ -298,7 +325,7 @@ async function post(route: Route, body: string, signal: AbortSignal): Promise<un
 
 function FeeTerms({ schedule, venue }: { schedule: Schedule | null | undefined; venue: Venue }) {
   if (!schedule) return null;
-  if (venue === "polymarket") return <> · fee rate {schedule.rate}</>;
+  if (venue === "polymarket") return <> · fee rate {feeTerm(schedule.rate)}</>;
   return <>
     {schedule.waiver_until_ms && <> · <strong>fee waived until {utc(Number(schedule.waiver_until_ms))}</strong></>}
     {schedule.valid_until_ms && <> · fee terms change at {utc(Number(schedule.valid_until_ms))}</>}
@@ -521,16 +548,16 @@ export function PairStudy() {
     } catch (cause) {
       if (controller.signal.aborted) return;
       end(controller);
-      if (cause instanceof Refused && [400, 401, 403, 413].includes(cause.status)) {
-        // Refused before anything was written.
+      if (cause instanceof Refused && [401, 403, 413].includes(cause.status)) {
+        // Refused before any review was read or written.
         setFailure(cause.message);
         return;
       }
-      // The decision may or may not be saved. Hide the list until the next scan reads the reviews again.
+      // The decision may or may not be saved, even after a 400. Hide the list until the next scan reads the reviews again.
       setItems(undefined);
       setActiveKey(undefined);
       setConfirming(false);
-      setFailure(UNCONFIRMED);
+      setFailure(cause instanceof Refused && cause.status === 400 ? cause.message : UNCONFIRMED);
       focusNext.current = "failure";
       return;
     }
@@ -605,7 +632,7 @@ export function PairStudy() {
           download="synthetic-pair.json">Download example format</a></p>
       {busy && <p role="status" className="market-note">{{ scan: "Scanning the snapshots…", review: "Saving the decision…", study: "Running the study…" }[busy]}</p>}
       {failure && <p role="alert" ref={failureRef} tabIndex={-1}>{failure}</p>}
-      {failure && source && !items && !busy && action("Scan again", () => void scan(source))}
+      {failure && source && !items && !busy && action("Scan again", () => void scan(source, undefined, "", "list"))}
       {items && source && <>
         <h3 ref={listRef} tabIndex={-1}>{source.synthetic ? "Synthetic example" : "Unverified local snapshots"} · {items.length} {items.length === 1 ? "candidate" : "candidates"}</h3>
         <p className="market-note">Reference time {utc(source.batch.at_ms)}. Checks and quotes are as of this time, not now.</p>
@@ -623,7 +650,7 @@ export function PairStudy() {
         {sameBet(active)
           ? <p><strong>Same bet.</strong> These exact terms are approved and both captures are current.</p>
           : <p><strong>Not shown to be the same bet.</strong> {active.review === "approve"
-            ? "These exact terms are approved, but a capture is missing or not current."
+            ? `These exact terms are approved, but ${hold(active.blocked)}.`
             : "Approve the exact terms first. Both captures must be current."}</p>}
         {active.blocked.length > 0 && <div className="market-caution">
           <p>{active.review === "approve" ? "Not the same bet yet:" : "Approval is blocked:"}</p>

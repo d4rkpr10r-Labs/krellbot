@@ -49,7 +49,8 @@ _NUMBER = re.compile(
 )
 _SCALE = {"k": 3, "thousand": 3, "m": 6, "million": 6, "b": 9, "bn": 9, "billion": 9, "trillion": 12}
 # A word ending in n't, such as won't or isn’t, is a negation like "not". Its letters are not extra words.
-_NEGATION = re.compile(r"[^\W\d_]+n['\u2019\u02bc]t(?![^\W\d_])")
+# A search starts only where a word starts, so each word is read once and a long title costs no more than its length.
+_NEGATION = re.compile(r"(?<![^\W\d_])[^\W\d_]+n['\u2019\u02bc]t(?![^\W\d_])")
 
 
 def _tokens(title):

@@ -102,3 +102,42 @@ it("refuses a study request without a positive number of contracts", async () =>
   }
   expect(calls).toHaveLength(1);
 });
+
+it("hides the list after a decision refused as a bad request, because a failed save answers the same way", async () => {
+  const invalid = { error: { code: "invalid_pair", message: "Check both contracts and review their exact terms." } };
+  const calls = serve({
+    candidates: [answer("candidates"), answer("approved")], "rule-review": [Response.json(invalid, { status: 400 })],
+  });
+  render(<PairStudy />);
+  fireEvent.click(await openExample());
+  await approve();
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toBe("Krellbot refused this decision or could not finish saving it. " +
+    "Scan the snapshots again to see whether it was saved, and check both sets of terms.");
+  expect(document.activeElement).toBe(alert);
+  expect(screen.queryByRole("button", { name: /^Review / })).toBeNull();
+  expect(document.body.textContent).not.toContain("Check both contracts");
+  fireEvent.click(screen.getByRole("button", { name: "Scan again" }));
+  fireEvent.click(await screen.findByRole("button", { name: `Review ${KALSHI} and 123` }));
+  expect(document.body.textContent).toContain("Same bet.");
+  expect(calls.map(c => c.route)).toEqual(["candidates", "rule-review", "candidates"]);
+});
+
+it("moves focus from Scan again to the alert when the scan fails again, and to the list when it answers", async () => {
+  const busy = () => Response.json({ error: { code: "unavailable", message: "Busy." } }, { status: 503 });
+  serve({ candidates: [busy(), busy(), answer("candidates")] });
+  render(<PairStudy />);
+  fireEvent.click(screen.getByRole("button", { name: "Compare two venues" }));
+  fireEvent.click(screen.getByRole("button", { name: "Try synthetic example" }));
+  await screen.findByRole("alert");
+  for (const expected of ["alert", "list"]) {
+    // A pressed button takes focus in a browser. jsdom needs to be told.
+    const again = screen.getByRole("button", { name: "Scan again" });
+    again.focus();
+    fireEvent.click(again);
+    const target = expected === "alert"
+      ? await screen.findByRole("alert")
+      : await screen.findByRole("heading", { name: "Synthetic example · 2 candidates" });
+    expect(document.activeElement).toBe(target);
+  }
+});

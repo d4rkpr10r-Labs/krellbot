@@ -79,6 +79,27 @@ it("approves only after an explicit confirmation of the exact digest, then reads
   expect(screen.queryByRole("button", { name: "Approve exact terms…" })).toBeNull();
 });
 
+type Shortlist = ReturnType<typeof answer<"approved">>;
+it.each<[string, string[], string]>([
+  ["one term", ["rules"], "but the rule text is unknown or differs between the venues."],
+  ["two terms", ["rules", "source"], "but the rule text and the settlement source are unknown or differ between the venues."],
+  ["a term and a capture", ["rules", "unverified_frame"],
+    "but the rule text is unknown or differs between the venues, and a capture is missing or not current."],
+  ["a capture", ["unverified_frame"], "but a capture is missing or not current."],
+])("says what keeps an approved pair from being the same bet: %s", async (_, blocked, words) => {
+  const body: Shortlist = answer("approved");
+  const pair = body.candidates[0] as Shortlist["candidates"][0] & Record<string, unknown>;
+  Object.assign(pair, { blocked, equivalent: false, orientation: "unknown" });
+  if (blocked.includes("unverified_frame")) (pair.quotes as Record<string, unknown>).kalshi = { status: "stale" };
+  serve({ candidates: [body] });
+  render(<PairStudy />);
+  fireEvent.click(await openExample());
+  const page = document.body.textContent!;
+  expect(page).toContain("Not shown to be the same bet. These exact terms are approved, " + words);
+  if (!blocked.includes("unverified_frame")) expect(page).not.toContain("capture is missing or not current");
+  expect(screen.queryByRole("button", { name: "Simulate pair" })).toBeNull();
+});
+
 it("shows both unmatched legs plainly in their own cash and clears the study when an input changes", async () => {
   const calls = serve({ candidates: [answer("approved")], "paired-simulation": [answer("study")] });
   render(<PairStudy />);
