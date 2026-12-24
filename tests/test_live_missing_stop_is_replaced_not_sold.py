@@ -797,6 +797,8 @@ def test_a_documented_stop_refusal_is_recorded_resolved_and_falls_back_to_an_exi
 class _NoStopVenue:
     """A live adapter that cannot rest a stop on its own: it has no ``place_stop``."""
 
+    mode = "live"
+
     def __init__(self, qty: Decimal, *, exit_outcome: str = "filled") -> None:
         self.calls: list[tuple] = []
         self.base = qty + EXTERNAL

@@ -11,7 +11,6 @@ from krellbot.data import spot_public
 from krellbot.data.cache import read_cache
 from krellbot.data.candles import TF_MS
 from krellbot.data.instruments import InstrumentMetadataClient, InstrumentMetadataError, pairrules_from_instrument
-from tests.fakes.paper_time import pin_observation
 from tests.test_krell_load_candles import FakeGetTransport, _load, _use_transport
 from tests.test_paper_venue_acceptance import _arm, _read_position_and_run, _validate_pack, workstation  # noqa: F401
 from tests.test_public_spot_feeds import NOW, envelope, row
@@ -115,11 +114,10 @@ def test_research_loads_four_hour_spot_bars_and_preserves_one_satoshi(home, monk
     assert candles[-1].volume == Decimal("0.00000001")
 
 
-def test_scheduled_tick_fills_from_spot_and_debits_usdt(home, workstation, fresh_keyring, monkeypatch):  # noqa: F811
+def test_scheduled_tick_fills_from_spot_and_debits_usdt(home, workstation, fresh_keyring):  # noqa: F811
     revision = _validate_pack(workstation, "phemex", "BTCUSDT")
     _arm(workstation, "phemex", "BTCUSDT", revision)
     step = TF_MS["1h"]
-    pin_observation(monkeypatch, spot_public.time.time_ns())
     current = spot_public.time.time_ns() // 1_000_000 // step * step
     rows = [row("phemex", current + (i - 3) * step, close=c) for i, c in enumerate(["11", "10", "13", "12"])]
     rows[-1][3:7] = [1300000000, 1400000000, 1290000000, 1325000000]
