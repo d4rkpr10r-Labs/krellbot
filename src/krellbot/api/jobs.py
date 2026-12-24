@@ -43,12 +43,14 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from fastapi.responses import JSONResponse
 
+from krellbot.api import fold_progress, trial_workers
 from krellbot.application.research_batch import (
     BATCH_PROGRESS_UNIT,
     CODE_MEMBER_CANCELLED,
@@ -128,6 +130,7 @@ from krellbot.application.research_walk_forward import (
     CODE_WALK_FORWARD_DATASET_CHANGED,
     CODE_WALK_FORWARD_NOT_SAVED,
     CODE_WALK_FORWARD_TIME_LIMIT,
+    EXPANDED_PROFILE,
     GUARD_TRIAL_MESSAGE,
     OUT_OF_SAMPLE_NOT_SCORED,
     OUT_OF_SAMPLE_REFUSED,
@@ -1149,6 +1152,12 @@ class _InternalJob:
         return copy.deepcopy(self.result)
 
 
+def _sweep_file_text(path: Path) -> str:
+    """A sweep store file's text (a test may hold a read here)."""
+
+    return path.read_text(encoding="utf-8")
+
+
 class JobManager:
     """Owns the bounded queue and workers for one FastAPI app.
 
@@ -1479,7 +1488,9 @@ class JobManager:
         Both live in the sweep store (``<home>/research-sweeps/<job_id>/``),
         outside ``research-jobs/``, and are rewritten whole, each by an atomic
         write, as each trial and each out-of-sample run is recorded. The
-        ledger goes first, so it is never behind the folds.
+        ledger goes first, so it is never behind the folds. An expanded fold
+        writes them at its boundaries, and a progress file after each trial
+        (``fold_progress``).
         """
         directory = self._sweep_dir(job_id)
         if directory is None:
@@ -1493,20 +1504,66 @@ class JobManager:
         return True
 
     def _read_walk_forward(self, job_id: str) -> tuple[dict, dict] | None:
-        """A research.walk_forward job's ``(ledger, folds document)``, when both are readable and name that job."""
+        """A research.walk_forward job's ``(ledger, folds document)``, when both are readable and name that job.
+
+        An expanded walk-forward is read twice (``_read_expanded_again``).
+        """
         directory = self._sweep_dir(job_id)
         if directory is None:
             return None
+        texts: dict[str, str] = {}
         documents: list[dict] = []
         for name in (LEDGER_FILENAME, WALK_FORWARD_FILENAME):
             try:
-                document = json.loads((directory / name).read_text(encoding="utf-8"))
+                texts[name] = _sweep_file_text(directory / name)
+                document = json.loads(texts[name])
             except (OSError, ValueError):
                 return None
             if not isinstance(document, dict) or document.get("job_id") != job_id:
                 return None
             documents.append(document)
-        return documents[0], documents[1]
+        if documents[1].get("profile") != EXPANDED_PROFILE:
+            return documents[0], documents[1]
+        return self._read_expanded_again(directory, job_id, texts, documents[0], documents[1])
+
+    def _read_expanded_again(
+        self, directory: Path, job_id: str, texts: dict[str, str], ledger: dict, document: dict
+    ) -> tuple[dict, dict] | None:
+        """An expanded walk-forward's ``(ledger, folds document)``, its fold in flight extended by its progress files.
+
+        A running job deletes progress files after each full save, and writes
+        the ledger before the folds. So the progress files of the fold in
+        flight are read after the first read (``fold_progress.read_blocks``),
+        and then the folds and then the ledger are read again and used. A
+        file missed because a full save deleted it was in that save, which
+        the second read holds; the ledger read last is never behind the
+        folds. So a read never shows fewer trials or records than one that
+        ended before it began, with no clock, retry or lock. A bad progress
+        file is ignored (``fold_progress``); only a full save this cannot
+        read is refused, as above.
+        """
+        try:
+            blocks = fold_progress.read_blocks(directory, document) if document.get("complete") is not True else None
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
+            return None
+        first = {LEDGER_FILENAME: ledger, WALK_FORWARD_FILENAME: document}
+        again: dict[str, dict] = {}
+        for name in (WALK_FORWARD_FILENAME, LEDGER_FILENAME):
+            try:
+                text = _sweep_file_text(directory / name)
+                # Unchanged since the first read, which nothing has changed yet: used without parsing again.
+                again[name] = first[name] if text == texts[name] else json.loads(text)
+            except (OSError, ValueError):
+                return None
+            if not isinstance(again[name], dict) or again[name].get("job_id") != job_id:
+                return None
+        ledger, document = again[LEDGER_FILENAME], again[WALK_FORWARD_FILENAME]
+        if document.get("complete") is not True:
+            try:
+                fold_progress.recover(ledger, document, blocks)
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
+                return None
+        return ledger, document
 
     def _walk_forward_runs(self, job_id: str) -> list:
         """The run records a walk-forward's folds hold, for variants tried; none when unreadable."""
@@ -2322,6 +2379,7 @@ class JobManager:
             stamps,
             in_sample_bars=request_payload["in_sample_bars"],
             out_of_sample_bars=request_payload["out_of_sample_bars"],
+            expanded=request_payload.get("profile") == EXPANDED_PROFILE,
         )
         refusal = fold_plan_refusal(plan)
         if refusal is not None:
@@ -3624,6 +3682,32 @@ class JobManager:
         reached: dict,
         scored: dict[str, tuple[int, int] | None],
     ) -> TrialOutcome:
+        return self._score_trial(
+            trial,
+            base_request,
+            base_identity,
+            base_payload,
+            sweep_digest,
+            service,
+            control,
+            reached,
+            scored,
+            self._keep_scored_run,
+        )
+
+    @staticmethod
+    def _score_trial(
+        trial: SweepTrial,
+        base_request: Any,
+        base_identity: dict,
+        base_payload: dict,
+        sweep_digest: str,
+        service: Any,
+        control: JobControl | None,
+        reached: dict,
+        scored: dict[str, tuple[int, int] | None],
+        keep: Callable | None,
+    ) -> TrialOutcome:
         """Run one sweep trial through ``ResearchService`` and keep it, or not, as a batch member is kept.
 
         A variant's trial at the first cost scenario is an ordinary run of
@@ -3632,10 +3716,13 @@ class JobManager:
         scenarios are cost reruns of it (``ResearchService.cost_rerun``,
         M28.9). Either way the trial is tied to the bytes the sweep read: a
         trial that scored others keeps no result (``dataset_changed``). A
-        scored trial is then kept through ``_keep_scored_run``: a cancel by
-        then keeps nothing, and a holdout lock the request declared is
-        recorded as a single run records it. Its run record names its own
-        inputs; codes are fixed and no service or exception text is kept.
+        scored trial is then kept through ``keep`` (``_keep_scored_run``): a
+        cancel by then keeps nothing, and a holdout lock the request declared
+        is recorded as a single run records it. Its run record names its own
+        inputs; codes are fixed and no service or exception text is kept. A
+        trial worker passes no ``keep`` (``trial_workers.score``): it holds
+        no job and no holdout writer, and its parent checks the cancel flag
+        (``_cancelled_once_scored``).
 
         ``scored`` gains the first and last bar this trial's backtest scored,
         whatever bytes it read and whatever state it ends in, or ``None``
@@ -3647,8 +3734,8 @@ class JobManager:
         bytes no trial was tied to.
         """
 
-        identity = self._trial_identity(base_identity, trial)
-        request = self._trial_request(base_request, trial)
+        identity = JobManager._trial_identity(base_identity, trial)
+        request = JobManager._trial_request(base_request, trial)
         reached.clear()
 
         def record(state: str, receipt: dict | None = None, digest: str | None = None) -> dict:
@@ -3704,7 +3791,7 @@ class JobManager:
                 state=TRIAL_FAILED, code=CODE_DATASET_CHANGED, run=record(JOB_STATE_FAILED), coverage=kept_coverage
             )
         outcome = {"ok": True, "legacy_receipt": receipt, "holdout_check": result.holdout_check}
-        code, _reveal = self._keep_scored_run(base_payload, outcome, identity, control)
+        code, _reveal = keep(base_payload, outcome, identity, control) if keep else (None, None)
         if code == CODE_MEMBER_CANCELLED:
             # Like a cancelled job: the inputs its receipt states, no digest, no result.
             return TrialOutcome(
@@ -3721,6 +3808,28 @@ class JobManager:
             run=record(JOB_STATE_SUCCEEDED, receipt, receipt_canonical_sha256(receipt)),
             metrics=copy.deepcopy(metrics) if isinstance(metrics, dict) else None,
             coverage=kept_coverage,
+        )
+
+    @staticmethod
+    def _cancelled_once_scored(outcome: TrialOutcome) -> TrialOutcome:
+        """A trial worker's outcome that a cancel overtook, kept as ``_score_trial`` keeps one through ``keep``.
+
+        A worker scores with no ``keep`` and no cancel flag, so its parent
+        applies a cancel that came by the time the outcome is back. A trial
+        that succeeded is then cancelled: it keeps the inputs its receipt
+        states and its coverage, but no digest and no result, as one worker
+        keeps a trial the cancel reaches once it has scored. Any other outcome
+        stays as it is, as one worker records a trial that failed before it
+        met the cancel.
+        """
+
+        if outcome.state != TRIAL_SUCCEEDED or not isinstance(outcome.run, dict):
+            return outcome
+        return TrialOutcome(
+            state=TRIAL_CANCELLED,
+            code=CODE_TRIAL_CANCELLED,
+            run={**outcome.run, "state": JOB_STATE_CANCELLED, "receipt_canonical_sha256": None},
+            coverage=outcome.coverage,
         )
 
     def _score_sweep_holdout(
@@ -3887,6 +3996,10 @@ class JobManager:
         return {"ok": False, "code": code, "message": walk_forward_message(code)}
 
     def _run_walk_forward(self, request_payload: dict, control: JobControl | None) -> dict:
+        with ExitStack() as resources:
+            return self._evaluate_walk_forward(request_payload, control, resources)
+
+    def _evaluate_walk_forward(self, request_payload: dict, control: JobControl | None, resources: ExitStack) -> dict:
         """Run a research.walk_forward job's folds in order (``application/research_walk_forward``).
 
         The shared inputs are resolved once, as for a sweep (``_grid_setup``),
@@ -3906,6 +4019,14 @@ class JobManager:
         stops the walk-forward there (``holdout_locked_mid_run``), in the
         guard's own words. A run that failed never stops it: its bars lie
         inside its window, which the guard reads.
+
+        An expanded study with more than one research worker, and no holdout
+        bounds, scores its in-sample trials in a few processes
+        (``trial_workers``, ADR 0711). This thread still records them in the
+        planned order, selects, runs every out-of-sample run and owns every
+        lock and holdout step. So a study that completes writes and answers
+        the same as with one worker, and a cancelled one keeps what one worker
+        keeps when the cancel comes once the trial in flight has scored.
 
         With ``control`` the cancel flag is checked before every fold, every
         trial and every out-of-sample run, progress counts every fold's
@@ -3940,6 +4061,7 @@ class JobManager:
             stamps,
             in_sample_bars=request_payload["in_sample_bars"],
             out_of_sample_bars=request_payload["out_of_sample_bars"],
+            expanded=request_payload.get("profile") == EXPANDED_PROFILE,
         )
         refusal = fold_plan_refusal(plan)
         if refusal is not None:
@@ -3953,6 +4075,16 @@ class JobManager:
         if refusal is not None:
             return {"ok": False, **refusal}
 
+        # Only an expanded study may score its in-sample trials in processes, and never one that declares holdout
+        # bounds: every lock and reveal is written by this thread alone (``trial_workers``).
+        workers = trial_workers.width(self._limit)
+        pool = None
+        if (
+            request_payload.get("profile") == EXPANDED_PROFILE
+            and setup.request.holdout_from_ms is None
+            and setup.request.holdout_to_ms is None
+        ):
+            pool = trial_workers.open_pool(resources, workers)
         trials_by_fold = [fold_trials(setup.pack, request_payload, fold) for fold in plan.folds]
         ledger = new_ledger_document(job_id)
         document = new_walk_forward_document(job_id, setup.pack, request_payload, plan, trials_by_fold)
@@ -3972,6 +4104,10 @@ class JobManager:
 
         service = ResearchService(home=self._home, checkpoint=checkpoint)
 
+        # The expanded profile's progress files written since the last full save (``fold_progress``).
+        expanded = document.get("profile") == EXPANDED_PROFILE
+        progress_files: set[Path] = set()
+
         def record() -> None:
             if control is None:
                 return
@@ -3981,6 +4117,44 @@ class JobManager:
                 if internal is not None:
                     internal.member_runs = copy.deepcopy(runs)
             saved["last"] = self._persist_walk_forward(job_id, ledger, document)
+            if saved["last"]:
+                # The full save holds every trial those files did.
+                fold_progress.discard(progress_files)
+                progress_files.clear()
+
+        def record_trial(sweep: SweepRun, number: int) -> None:
+            """After each in-sample trial: a full save, or for the expanded profile one small progress file.
+
+            The expanded profile also saves in full while the last full save failed.
+            """
+
+            if control is None:
+                return
+            if not expanded or sweep.stopped is not None:
+                record()
+                return
+            directory = self._sweep_dir(job_id)
+            try:
+                if directory is None:
+                    raise ValueError("no sweep store for this job")
+                progress_files.add(fold_progress.checkpoint(directory, job_id, number, ledger, sweep.results))
+            except (OSError, TypeError, ValueError, KeyError, IndexError):
+                # A progress file that cannot be written whole falls back to a full save.
+                record()
+                return
+            if not saved["last"]:
+                # A read uses only the progress files of the fold the last good full save left in flight, and that
+                # may be an earlier fold. So while full saves fail, each trial also tries one. One that works
+                # deletes every progress file it now holds; while they fail, this trial's progress file stays.
+                record()
+                return
+            entry = sweep.results["trials"][ledger["records"][-1]["trial_id"]]
+            if isinstance(entry.get("run"), dict):
+                # The trial counts toward variants tried at once, as a full save would count it.
+                with self._lock:
+                    internal = self._jobs.get(job_id)
+                    if internal is not None:
+                        internal.member_runs.append(copy.deepcopy(entry["run"]))
 
         total = document["trial_count"]
         done_before = {"trials": 0}
@@ -4031,18 +4205,41 @@ class JobManager:
                 continue
 
             started_windows[f"f{fold.fold:02d}-in-sample"] = (fold.in_sample_from_ms, fold.in_sample_to_ms)
+
+            def score_here(trial: SweepTrial, request=fold_request, identity=fold_identity) -> TrialOutcome:
+                return self._run_sweep_trial(
+                    trial, request, identity, setup.payload, setup.digest, service, control, reached, coverage_windows
+                )
+
+            run_trial: Callable[[SweepTrial], TrialOutcome] = score_here
+            if pool is not None:
+                run_trial = trial_workers.ordered(
+                    pool,
+                    workers,
+                    trials,
+                    partial(
+                        trial_workers.score,
+                        home=self._home,
+                        request=fold_request,
+                        identity=fold_identity,
+                        payload=setup.payload,
+                        digest=setup.digest,
+                    ),
+                    score_here,
+                    control.cancel_requested if control is not None else lambda: False,
+                    deadline_passed,
+                    self._cancelled_once_scored,
+                )
             sweep = run_sweep(
                 trials,
                 ledger=ledger,
                 results=results,
-                run_trial=lambda trial, request=fold_request, identity=fold_identity: self._run_sweep_trial(
-                    trial, request, identity, setup.payload, setup.digest, service, control, reached, coverage_windows
-                ),
+                run_trial=run_trial,
                 not_reached=not_reached,
                 stop_requested=control.cancel_requested if control is not None else None,
                 deadline_passed=deadline_passed,
                 report=report,
-                on_trial=lambda _sweep: record(),
+                on_trial=lambda sweep, number=fold.fold: record_trial(sweep, number),
             )
             done_before["trials"] += len(trials)
             if sweep.stopped is not None:

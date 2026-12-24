@@ -462,7 +462,7 @@ simulated backtest, never market performance.
   the in-sample and out-of-sample windows hold different numbers of bars,
   their figures are not like for like (a total return over 6 bars against
   one over 4), and Research says so beside the gap.
-- **Caps.** At most 8 folds and at least one; each fold's grid is a sweep's
+- **Default caps.** At most 8 folds and at least one; each fold's grid is a sweep's
   (at most 64 trials and 9 cost scenarios); so at most 512 in-sample trials
   and 8 out-of-sample runs. One run at a time inside the one job, and 15
   minutes of wall time for the whole walk-forward, checked before each
@@ -470,6 +470,54 @@ simulated backtest, never market performance.
   before any job exists, with the arithmetic. The grid's size is checked
   before the pack is linted; a pack that then fails lint, or nests too deep
   to lint, is refused `invalid_pack` before any job exists.
+- **Expanded walk-forward.** Tick **Expanded walk-forward** or send
+  `profile: "expanded_v1"` to allow up to 16 folds and 256 trials a fold,
+  in the same 15 minutes. Nothing else changes. Without it, every cap,
+  file and response stays as above. The pack still declares at most 64
+  variants. A trial is one variant at one cost scenario, so 64 variants at
+  four fee/slippage pairs in basis points (`10/5, 10/10, 20/5, 20/10`) make
+  256 trials. The first pair picks each fold's choice. Leave the pairs
+  blank to use the setup's costs. A 17th fold, or more than 256 trials a
+  fold, is refused before any job exists, with the arithmetic. It takes
+  much longer: one fold of 256 trials on 1,250 synthetic bars took 13.5
+  seconds in one run.
+  More trials raise the chance that the best one won by luck. Every
+  figure is still a simulated backtest, never market performance.
+- **Expanded progress files.** After each expanded trial Krellbot writes
+  one small progress file for that trial's block of 16, not the whole
+  ledger and folds. Each fold boundary writes both in full and deletes the
+  progress files. A read uses a progress file only whole, and only when it
+  is a regular file that matches its digest, its job, its place and the
+  trials planned there. It ignores any other file. The fold then reads as
+  the run had recorded it at its last good trial, with each trial counted
+  once. A read while the job runs reads the full save again after the
+  progress files, so it never shows fewer trials than an earlier read. A
+  restart never resumes the job and never scores anything.
+- **Trial workers.** With `KRELLBOT_RESEARCH_WORKERS` at 2 to 4 (below),
+  an expanded walk-forward scores each fold's in-sample trials in that
+  many separate processes, never more than the computer's processors.
+  Each process scores one trial at a time and writes nothing. The job
+  records the trials in the planned order, picks each fold's variant and
+  runs every out-of-sample run itself. So when the study completes, the
+  ledger, receipts, digests and trial ids are the same as with one worker.
+  A request that declares holdout bounds scores its trials one at a time
+  in the job itself. A process never records a lock or a reveal; a lock
+  already set still refuses any trial over it. If a process fails to
+  return a trial, the job scores that trial and every later one itself, as
+  it does when the processes cannot start at all. A process ends by itself
+  if the app is killed outright. A process cannot stop mid-trial, so after
+  a cancel the job still waits for the trial it asked for. It keeps that
+  trial as one worker keeps a trial the cancel reaches once it has scored:
+  cancelled, with its inputs and coverage, but no digest and no result.
+  One worker can meet the same cancel earlier, inside the trial, so a
+  cancelled study matches one worker whose cancel came just after that
+  trial scored. Later trials already sent finish, but they are recorded
+  like trials the job never reached, and the job ends once they finish.
+  After the time limit, the trial the job waits for is kept, as with one
+  worker. A crash loses at most the trials in flight, one per process.
+  Without the profile, with one worker or in a frozen build,
+  trials run one at a time as before. Each process holds its own copy of
+  the code and the bars it reads, so memory use grows with the workers.
 - **The locked holdout.** No fold may touch it. A request with a fold window
   over the strategy's locked holdout, or over the holdout bounds it
   declares, is refused before any job exists (`holdout_overlap`), and so are
@@ -508,6 +556,8 @@ scores while another writes a new lock, pin or dataset. A cancelled job
 frees its worker only when its run stops. A job whose own record cannot be
 written still frees its worker. Workers are local threads that share one
 processor core. Overlapping backtests each run slower, the whole set ends
-later than on one worker, and they use more memory. More workers help when
+later than on one worker, and they use more memory. An expanded
+walk-forward is the one exception: it runs alone and uses the workers as
+processes (see **Trial workers** above). More workers help when
 more jobs must wait, or when a short backtest should start beside a long
 one. Results are the same as a run on one worker.
