@@ -462,7 +462,7 @@ simulated backtest, never market performance.
   the in-sample and out-of-sample windows hold different numbers of bars,
   their figures are not like for like (a total return over 6 bars against
   one over 4), and Research says so beside the gap.
-- **Caps.** At most 8 folds and at least one; each fold's grid is a sweep's
+- **Default caps.** At most 8 folds and at least one; each fold's grid is a sweep's
   (at most 64 trials and 9 cost scenarios); so at most 512 in-sample trials
   and 8 out-of-sample runs. One run at a time inside the one job, and 15
   minutes of wall time for the whole walk-forward, checked before each
@@ -470,6 +470,29 @@ simulated backtest, never market performance.
   before any job exists, with the arithmetic. The grid's size is checked
   before the pack is linted; a pack that then fails lint, or nests too deep
   to lint, is refused `invalid_pack` before any job exists.
+- **Expanded walk-forward.** Tick **Expanded walk-forward** or send
+  `profile: "expanded_v1"` to allow up to 16 folds and 256 trials a fold,
+  in the same 15 minutes. Nothing else changes. Without it, every cap,
+  file and response stays as above. The pack still declares at most 64
+  variants. A trial is one variant at one cost scenario, so 64 variants at
+  four fee/slippage pairs in basis points (`10/5, 10/10, 20/5, 20/10`) make
+  256 trials. The first pair picks each fold's choice. Leave the pairs
+  blank to use the setup's costs. A 17th fold, or more than 256 trials a
+  fold, is refused before any job exists, with the arithmetic. It takes
+  much longer: one fold of 256 trials on 1,250 synthetic bars took 13.5
+  seconds in one run.
+  More trials raise the chance that the best one won by luck. Every
+  figure is still a simulated backtest, never market performance.
+- **Expanded progress files.** After each expanded trial Krellbot writes
+  one small progress file for that trial's block of 16, not the whole
+  ledger and folds. Each fold boundary writes both in full and deletes the
+  progress files. A read uses a progress file only whole, and only when it
+  is a regular file that matches its digest, its job, its place and the
+  trials planned there. It ignores any other file. The fold then reads as
+  the run had recorded it at its last good trial, with each trial counted
+  once. A read while the job runs reads the full save again after the
+  progress files, so it never shows fewer trials than an earlier read. A
+  restart never resumes the job and never scores anything.
 - **The locked holdout.** No fold may touch it. A request with a fold window
   over the strategy's locked holdout, or over the holdout bounds it
   declares, is refused before any job exists (`holdout_overlap`), and so are
