@@ -39,6 +39,9 @@ function refusal(status: number, code: unknown) {
   if (status === 400)
     return "Check the bar and prices. Use a whole bar number, plain decimals and a positive stop below the take-profit level.";
   if (status === 413) return "Use a smaller CSV for a single bar.";
+  // Only Tailscale answers 401: it no longer knows this login, as after a restart. A reload opens its login page.
+  if (status === 401)
+    return "This page's session has ended. Reload the page and log in again, then check the order again.";
   // A read-only Tailscale session refuses every POST before the route runs, even this read-only check.
   if (code === "remote_read_only")
     return "This Tailscale session is read-only, so it can't run this check. Check the order from a local session on this computer.";

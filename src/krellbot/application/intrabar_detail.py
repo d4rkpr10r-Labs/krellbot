@@ -78,7 +78,11 @@ def inspect_bar(
             "status": "unavailable",
             "unavailable": {
                 "code": "invalid_detail",
-                "message": f"Check the candles. Include every interval from {parent.ts_ms} ms and match the full bar’s OHLCV.",
+                "message": (
+                    f"Check the candles. Include every interval from {parent.ts_ms} ms, 2 to 1,440 candles in all, "
+                    "and match the full bar’s OHLCV. Write each price and volume as a plain number with up to 12 "
+                    "digits before the decimal point and 18 after."
+                ),
             },
         }
     first, ts = first_touch(rows, Decimal(stop), Decimal(take_profit))

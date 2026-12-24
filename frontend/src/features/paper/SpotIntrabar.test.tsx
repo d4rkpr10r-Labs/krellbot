@@ -97,6 +97,8 @@ it("names the true reason for a refused check instead of asking for a fresh repl
       /Tailscale session is read-only.*local session/,
     ],
     [Response.json({ detail: "csrf required" }, { status: 403 }), /session has ended.*Reload the page/],
+    // Tailscale after a restart: a fresh replay would be refused too, so only logging in again helps.
+    [Response.json({ detail: "session required" }, { status: 401 }), /session has ended.*log in again/],
     [Response.json({ code: "invalid_detail_request" }, { status: 400 }), /whole bar number.*plain decimals/],
   ] as const) {
     await inspect(reply);

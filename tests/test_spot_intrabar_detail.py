@@ -7,6 +7,7 @@ from decimal import Decimal
 import pytest
 
 from krellbot.application.intrabar_detail import _children
+from krellbot.application.spot_variants import _digest
 from krellbot.data.candles import TF_MS
 from krellbot.pack.model import Candle
 from krellbot.research.holdout_locks import HoldoutLockKey, record_holdout_lock
@@ -32,16 +33,20 @@ PROFIT = HEADER + f"{TS},3061.52,3067.64,3051,3063,300\n{TS + 1800000},3063,3064
 STOP = HEADER + f"{TS},3061.52,3063,3009.57,3052,400\n{TS + 1800000},3052,3067.64,3012,3015.60,200\n"
 BOTH = PROFIT.replace("3051", "3009.57")
 THIRDS = ["3061.52,3067.64,3051,3063", "3063,3064,3020,3030", "3030,3040,3009.57,3015.60"]
+# These reconcile to bar 10 as a whole, but the middle candle opens outside its own range.
+OPEN_ABOVE_HIGH = ["3061.52,3064,3051,3063", "3066,3064,3020,3030", "3030,3067.64,3009.57,3015.60"]
+OPEN_BELOW_LOW = ["3061.52,3064,3051,3063", "3010,3064,3020,3030", "3030,3067.64,3009.57,3015.60"]
 
 
-def _rows(*starts: int) -> str:
+def _rows(*starts: int, prices: list[str] = THIRDS) -> str:
     """Three candles that reconcile to bar 10 when they start at its 20-minute marks."""
-    return HEADER + "".join(f"{TS + s},{prices},200\n" for s, prices in zip(starts, THIRDS, strict=True))
+    return HEADER + "".join(f"{TS + s},{row},200\n" for s, row in zip(starts, prices, strict=True))
 
 
 @pytest.fixture
-def inspect_bar(home):
-    _eth_engine_run(home)
+def inspect_bar(request, home):
+    # Parametrized indirectly with a bar number, the paper run first ticks there and earlier bars are history.
+    _eth_engine_run(home, skip=tuple(range(getattr(request, "param", 0))))
     _store_dataset(home, J10_ROWS)
     app = _build_app(home)
     csrf, session = _bootstrap_session(app)
@@ -95,9 +100,25 @@ def test_same_parent_two_opposite_orders_and_unresolved_crossing(home, inspect_b
     assert before == _tree(home)
 
 
+def test_the_inspection_hash_binds_the_csv_and_both_levels(inspect_bar):
+    row = inspect_bar()[1]
+    assert row["inspection_sha256"] == _digest({k: v for k, v in row.items() if k != "inspection_sha256"})
+    # Each change keeps the outcome, so only the changed input itself can move the hash.
+    split = HEADER + f"{TS},3061.52,3067.64,3051,3063,400\n{TS + 1800000},3063,3064,3009.57,3015.60,200\n"
+    for change, field in [
+        ({"csv": split}, "csv_sha256"),
+        ({"stop": "3049"}, "stop"),
+        ({"take_profit": "3066"}, "take_profit"),
+    ]:
+        other = inspect_bar(**change)[1]
+        assert {k for k in row if other[k] != row[k]} == {field, "inspection_sha256"}
+
+
 def test_opening_gaps_precede_extrema_and_no_touch_is_distinct_from_unknown(inspect_bar):
     for stop, profit, expected in [
         ("3062", "3065", "stop"),
+        # An open equal to the stop is a stop, even though the same candle then reaches the take-profit.
+        ("3061.52", "3065", "stop"),
         ("3050", "3061.52", "take_profit"),
         ("2999", "3070", "none"),
         # A level equal to a candle's low or high counts as reached, as a stop at the low does in the engines.
@@ -131,6 +152,8 @@ def test_declines_stale_replays_partial_or_unrelated_candles_and_invalid_bounds(
         PROFIT.replace(f"{TS},", f"{TS - 1800000},"),
         _rows(0, 900000, 2700000),
         _rows(1200000, 2400000, 3600000),
+        _rows(0, 1200000, 2400000, prices=OPEN_ABOVE_HIGH),
+        _rows(0, 1200000, 2400000, prices=OPEN_BELOW_LOW),
     ]:
         status, body = inspect_bar(csv=bad)
         assert status == 200 and body["unavailable"]["code"] == "invalid_detail"
@@ -188,14 +211,29 @@ def test_a_negative_bar_index_is_stale_and_never_wraps_to_the_last_bar(inspect_b
     assert status == 200 and body["unavailable"]["code"] == "stale_scenario" and "first" not in body
 
 
+@pytest.mark.parametrize("inspect_bar", [6], indirect=True)
+def test_a_bar_index_counts_from_the_first_traded_bar_after_the_history(inspect_bar):
+    # The run first ticked on bar 6, so bars 0 to 5 are history and bar 4 of the replay is the dataset's bar 10.
+    status, row = inspect_bar(index=4)
+    assert status == 200 and row["status"] == "inspected" and row["first"] == "take_profit"
+    assert (row["index"], row["bar_ts_ms"], row["child_ts_ms"]) == (4, TS, TS)
+
+
 def test_a_child_count_that_splits_minutes_is_refused(inspect_bar):
-    # Seven candles would each span 514,285.7 ms of the hour, which is not a whole number of minutes.
-    step = 3600000 // 7
-    prices = ["3061.52,3067.64,3051,3063"] + ["3063,3064,3020,3063"] * 5 + ["3063,3064,3009.57,3015.60"]
-    volumes = [100] * 5 + [50, 50]
-    csv = HEADER + "".join(f"{TS + step * i},{p},{v}\n" for i, (p, v) in enumerate(zip(prices, volumes, strict=True)))
+    # Eight candles split the hour into whole 450,000 ms steps, but each is 7.5 minutes, not a whole number.
+    step = 3600000 // 8
+    prices = ["3061.52,3067.64,3051,3063"] + ["3063,3064,3020,3063"] * 6 + ["3063,3064,3009.57,3015.60"]
+    csv = HEADER + "".join(f"{TS + step * i},{p},75\n" for i, p in enumerate(prices))
     status, body = inspect_bar(csv=csv)
     assert status == 200 and body["unavailable"]["code"] == "invalid_detail" and "first" not in body
+
+
+def test_the_candle_refusal_names_the_count_and_number_limits(inspect_bar):
+    # A 13-digit volume breaks the number format, so the reason must name that format, not only the bar's totals.
+    status, body = inspect_bar(csv=PROFIT.replace(",300\n", ",1000000000000\n", 1))
+    assert status == 200 and body["unavailable"]["code"] == "invalid_detail" and "first" not in body
+    message = body["unavailable"]["message"]
+    assert "2 to 1,440 candles" in message and "12 digits before the decimal point and 18 after" in message
 
 
 def test_1440_one_minute_volumes_at_the_precision_limit_sum_exactly():
