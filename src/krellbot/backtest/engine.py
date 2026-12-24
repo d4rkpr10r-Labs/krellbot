@@ -6,7 +6,7 @@ Public surface:
     * `Backtester.step_bar` / `LoopState` - one pack's bar step, the seam the
       shared-capital engine (`backtest/portfolio.py`) drives per pack
 
-Locked rules:
+Locked rules (the default ``next_open`` fill model):
     * Signal on the close of bar t -> fill at the open of bar t+1
     * Stop, while long, checked on bar t before the signal fill of that bar
     * Stop, while long, fills on the triggering bar at min(stop, open) * (1 - sell_slip), before any signal fill.
@@ -15,13 +15,24 @@ Locked rules:
     * Fee on every fill, subtracted from cash on buys, deducted from proceeds on sells
     * Equity each bar = cash + qty * close
     * No trade when the desired side equals the current side
+
+The ``bar_close`` fill model, a sensitivity scenario only, differs in two ways:
+    * Signal on the close of bar t -> fill at that close, with the same slippage
+    * Bar t's low came before that fill, so a fresh long's stop first protects bar t+1
+
+A bar at or after ``decision_end`` (default: none) still fills what the bar
+before it queued, and its stop is checked and raised as usual, but its own
+entry or exit signal never fills.
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+import json
+from dataclasses import dataclass, field
 from decimal import ROUND_DOWN, Decimal
 
+from krellbot.data.candles import TF_MS
+from krellbot.domain.protections import Close, assess
 from krellbot.pack.evaluate import run_series
 from krellbot.pack.model import Candle, Target
 
@@ -35,6 +46,12 @@ QTY_QUANT = Decimal("0.00000001")
 # arithmetic exact only below 1e20; beyond it the engine refuses instead of
 # rounding or clamping. See ``NumericRangeExceeded``.
 MAX_MONEY = Decimal("1E20")
+STATIC_STOP = "static_v1"
+RATCHETED_STOP = "ratcheted_v1"
+STOP_MODELS = {
+    STATIC_STOP: "Keep the entry signal’s protective stop until the position closes.",
+    RATCHETED_STOP: "After each continuing entry signal, raise the stop if higher. The new level applies from the next bar.",
+}
 
 
 class NumericRangeExceeded(OverflowError):
@@ -65,10 +82,13 @@ class BarRecord:
 
 @dataclass
 class PendingFill:
-    """A fill queued at the close of bar t, to execute at open[t+1]."""
+    """A fill decided at the close of bar t.
+
+    It executes at open[t+1], or at once at close[t] in the bar-close model.
+    """
 
     side: str  # "buy" or "sell"
-    base_price: Decimal  # open (signal) or min(stop, open) (stop)
+    base_price: Decimal  # open[t+1] or close[t] (signal); min(stop, open) (stop)
     is_stop: bool = False
 
 
@@ -85,6 +105,8 @@ class LoopState:
     pending: PendingFill | None = None
     trade_count: int = 0
     round_trip_open_qty: Decimal | None = None
+    closed: list[Close] = field(default_factory=list)
+    round_trip_cash: Decimal = ZERO
 
 
 class Backtester:
@@ -98,7 +120,19 @@ class Backtester:
         fee_bps: int = 0,
         slippage_bps: int = 0,
         slippage_mult: float = 1.0,
+        *,
+        stop_model: str = STATIC_STOP,
+        fill_model: str = "next_open",
+        decision_end: int | None = None,
     ) -> None:
+        if fill_model not in ("next_open", "bar_close"):
+            raise ValueError("Bar simulation requires a supported bar pricing rule")
+        self.fill_model = fill_model
+        # Bars from this index on act on no signal (see the module docstring).
+        self.decision_end = len(candles) if decision_end is None else decision_end
+        if stop_model not in STOP_MODELS:
+            raise ValueError("Unknown stop model")
+        self.stop_model = stop_model
         self.pack = pack
         self.candles = candles
         self.starting_cash = starting_cash
@@ -107,6 +141,7 @@ class Backtester:
         self.slippage_mult = Decimal(str(slippage_mult))
         self.slip = (Decimal(self.slippage_bps) / TEN_THOUSAND) * self.slippage_mult
         self._targets: tuple[Target, ...] = ()
+        self.protections: list[dict] = []
 
     @property
     def targets(self) -> tuple[Target, ...]:
@@ -158,12 +193,30 @@ class Backtester:
         self.trade_count = state.trade_count
         return records
 
+    _cost_signals: tuple[Target, ...] | None = None
+
+    def _reuse_cost_signals(self, source: Backtester) -> None:
+        """Reuse immutable decisions once for identical packs and frozen candle objects.
+
+        They are the signals ``source.run()`` traded on, never its overridable ``targets`` view.
+        """
+        if (
+            len(source._targets) == len(source.candles) == len(self.candles)
+            and json.dumps(source.pack, sort_keys=True) == json.dumps(self.pack, sort_keys=True)
+            and all(a is b for a, b in zip(source.candles, self.candles, strict=True))
+        ):
+            self._cost_signals = source._targets
+
     def prepare_targets(self) -> list[Target]:
         """Evaluate every bar's Target once and keep them for ``targets``.
 
         Bit-identical to per-prefix evaluation because every pack indicator
         is causal (see run_series).
         """
+        self.protections.clear()
+        if self._cost_signals is not None:
+            self._targets, self._cost_signals = self._cost_signals, None
+            return list(self._targets)
         targets = run_series(self.pack, self.candles)
         self._targets = tuple(targets)
         return targets
@@ -175,10 +228,13 @@ class Backtester:
         stopped before any signal fill; otherwise the fill queued at the last
         close executes, and a long it opens is protected on this candle too.
         At the close, unless a stop fired, ``target`` queues the next bar's
-        fill. Each leg is ``{side, price, qty, fee, is_stop}`` in execution
-        order; a buy the ledger cannot fund is a leg with ``qty`` 0. The
-        ledger and ``state`` are updated in place; nothing else is read or
-        written, so a caller may hand each pack the ledger in turn.
+        fill; in the bar-close model it fills at this close instead, and its
+        stop first protects the next bar. From ``decision_end`` on, a bar
+        acts on no signal. Each leg is ``{side, price, qty, fee, is_stop}``
+        in execution order; a buy the ledger cannot fund is a leg with
+        ``qty`` 0. The ledger and ``state`` are updated in place; nothing
+        else is read or written, so a caller may hand each pack the ledger
+        in turn.
         """
         candle = self.candles[t]
         legs: list[dict] = []
@@ -190,21 +246,7 @@ class Backtester:
             legs.append(self._stop_out(state, ledger, candle))
         elif state.pending is not None:
             pending = state.pending
-            fill = self._execute_pending(pending, ledger, candle.open)
-            legs.append(
-                {
-                    "side": pending.side,
-                    "price": fill,
-                    "qty": ledger.last_fill_qty,
-                    "fee": ledger.last_fill_fee,
-                    "is_stop": pending.is_stop,
-                }
-            )
-            if pending.side == "buy" and state.round_trip_open_qty is None:
-                state.round_trip_open_qty = ledger.qty
-            if pending.side == "sell" and state.round_trip_open_qty is not None:
-                state.trade_count += 1
-                state.round_trip_open_qty = None
+            legs.append(self._signal_leg(pending, ledger, state))
             # A long filled at this open is protected for this candle too.
             if (
                 pending.side == "buy"
@@ -216,14 +258,81 @@ class Backtester:
                 legs.append(self._stop_out(state, ledger, candle))
             state.pending = None
 
-        if not stop_fired:
-            if target.reason == "entry" and ledger.qty == ZERO and t + 1 < len(self.candles):
-                if target.stop_price is not None:
-                    state.stop_price = target.stop_price
-                state.pending = PendingFill(side="buy", base_price=self.candles[t + 1].open)
-            elif target.reason == "exit" and ledger.qty > ZERO and t + 1 < len(self.candles):
-                state.pending = PendingFill(side="sell", base_price=self.candles[t + 1].open, is_stop=False)
+        # A stop raised from this close cannot trigger on this candle's earlier low.
+        if (
+            self.stop_model == RATCHETED_STOP
+            and ledger.qty > ZERO
+            and target.reason == "entry"
+            and target.stop_price is not None
+            and (state.stop_price is None or target.stop_price > state.stop_price)
+        ):
+            state.stop_price = target.stop_price
+
+        rules = self.pack.get("risk", {}).get("protections")
+        held = False
+        if rules:
+            self._record_protection_fills(state, legs, candle)
+            report = assess(
+                rules,
+                state.closed,
+                bar_ms=candle.ts_ms,
+                period_ms=TF_MS[self.pack["timeframe"]],
+                capital=self.starting_cash,
+            )
+            self.protections.append(report)
+            held = report["status"] != "clear"
+
+        # Past the decisions, a bar is stepped for its stop and a queued fill alone.
+        if t >= self.decision_end:
+            return legs
+        at_close = self.fill_model == "bar_close"
+        if not stop_fired and (at_close or t + 1 < len(self.candles)):
+            if target.reason == "entry" and ledger.qty == ZERO and not held:
+                state.stop_price = target.stop_price
+                state.pending = PendingFill(
+                    side="buy", base_price=candle.close if at_close else self.candles[t + 1].open
+                )
+            elif target.reason == "exit" and ledger.qty > ZERO:
+                state.pending = PendingFill(
+                    side="sell", base_price=candle.close if at_close else self.candles[t + 1].open
+                )
+            # This candle's low predates a close fill. Its stop first protects the next candle.
+            if at_close and state.pending is not None:
+                legs.append(self._signal_leg(state.pending, ledger, state))
+                state.pending = None
+                if rules:
+                    # A signal sale on the close first affects the next entry decision.
+                    self._record_protection_fills(state, [legs[-1]], candle)
         return legs
+
+    @staticmethod
+    def _record_protection_fills(state: LoopState, legs: list[dict], candle: Candle) -> None:
+        for leg in legs:
+            if not leg["qty"]:
+                continue
+            amount = leg["price"] * leg["qty"]
+            if leg["side"] == "buy":
+                state.round_trip_cash -= amount + leg["fee"]
+            else:
+                net = state.round_trip_cash + amount - leg["fee"]
+                state.closed.append(Close(candle.ts_ms, net, leg["is_stop"]))
+                state.closed = state.closed[-100:]
+                state.round_trip_cash = ZERO
+
+    def _signal_leg(self, pending: PendingFill, ledger: Ledger, state: LoopState) -> dict:
+        fill = self._execute_pending(pending, ledger, pending.base_price)
+        if pending.side == "buy" and state.round_trip_open_qty is None:
+            state.round_trip_open_qty = ledger.qty
+        if pending.side == "sell" and state.round_trip_open_qty is not None:
+            state.trade_count += 1
+            state.round_trip_open_qty = None
+        return {
+            "side": pending.side,
+            "price": fill,
+            "qty": ledger.last_fill_qty,
+            "fee": ledger.last_fill_fee,
+            "is_stop": pending.is_stop,
+        }
 
     def _stop_out(self, state: LoopState, ledger: Ledger, candle: Candle) -> dict:
         """Sell the whole long at ``min(stop, open)`` less slippage; return the leg."""
@@ -250,7 +359,12 @@ class Backtester:
         return base_price * (ONE + self.slip)
 
     def _execute_pending(self, pending: PendingFill, ledger: Ledger, candle_open: Decimal) -> Decimal:
-        """Apply a pending fill at the bar's open. Updates ledger in place."""
+        """Apply a pending fill at its base price. Updates ledger in place.
+
+        ``candle_open`` is the price reported for a buy the ledger cannot
+        fund: the open it would fill at, or the signal's close in the
+        bar-close model.
+        """
         if pending.side == "buy":
             fill_price = self.buy_price(pending.base_price)
             equity = ledger.cash  # qty == 0 here

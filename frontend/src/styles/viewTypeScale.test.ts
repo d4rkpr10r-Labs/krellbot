@@ -13,8 +13,8 @@
  * custom property outside the scale. Fluid titles may still `clamp()`
  * between two scale steps with a `vw` middle.
  *
- * Each view lists the stylesheets its screen renders. Components that no
- * view mounts are not listed.
+ * Each view, calm or power, lists the stylesheets its screen renders.
+ * Components that no view mounts are not listed.
  */
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -101,6 +101,65 @@ const CALM_VIEWS: Record<string, ReadonlyArray<string>> = {
   Krell: ["features/krell/krell.css", "features/ai-connect/aiConnect.css"],
 };
 
+/**
+ * Power views: Research, Studio, Operations and Deploy. Dense tables may use
+ * 14px rows and 12px meta, but every size still comes from the scale.
+ */
+const POWER_VIEWS: Record<string, ReadonlyArray<string>> = {
+  Research: [
+    "features/research/ResearchView.signal.css",
+    "features/research/ResearchView.batch.signal.css",
+    "features/research/ResearchView.local-preview.signal.css",
+    "features/research/ResearchView.portfolio.signal.css",
+    "features/research/ResearchView.resultLabel.signal.css",
+    "features/research/ResearchView.sweep.signal.css",
+    "features/research/ResearchView.walkForward.signal.css",
+    "components/disclosure/DisclosureSection.signal.css",
+    "shell/PreviewChip.signal.css",
+  ],
+  Studio: [
+    "features/studio/ModePackPicker.signal.css",
+    "features/studio/GraphCanvas.signal.css",
+    "features/studio/StudioNode.signal.css",
+    "features/studio/StudioNodeInspector.signal.css",
+    "shell/StudioGraphAuthoring.signal.css",
+    "shell/PreviewChip.signal.css",
+  ],
+  Operations: [
+    "features/operations/OperationsView.signal.css",
+    "features/operations/AgentActivity.signal.css",
+    "features/operations/DeploymentHistory.signal.css",
+    "features/operations/HomeExportPanel.signal.css",
+    "features/operations/HomeRestorePanel.signal.css",
+    "features/operations/JournalBrowsePanel.signal.css",
+    "features/operations/LiveAuthorizationPanel.signal.css",
+    "features/operations/NotificationsPanel.signal.css",
+    "features/operations/SchedulerPanel.signal.css",
+    "features/operations/UnresolvedOrdersList.signal.css",
+    "features/paper/StatusPanel.signal.css",
+    "features/paper/StatusPanel.position.css",
+    "features/paper/StatusPanel.sizePreview.css",
+    "features/paper/ArmedRecordsList.signal.css",
+    "features/paper/RehearsalPanel.signal.css",
+    "features/paper/PaperPnlLedger.signal.css",
+    "features/paper/PaperPnlPositionChart.signal.css",
+    "features/paper/PaperStatusCsvExport.signal.css",
+    "features/strategies/RevisionCompare.signal.css",
+    "features/diagnostics/DiagnosticReport.css",
+    "components/disclosure/DisclosureSection.signal.css",
+    "components/format/NameDetails.signal.css",
+    "release/LiveRiskDisclosure.signal.css",
+  ],
+  Deploy: [
+    "features/deployments/LivePreflight.signal.css",
+    "features/deployments/LiveGuardrails.signal.css",
+    "features/deployments/LiveArmConfirm.signal.css",
+    "features/deployments/DeployLiveSection.signal.css",
+    "release/LiveRiskDisclosure.signal.css",
+    "components/disclosure/DisclosureSection.signal.css",
+  ],
+};
+
 /** Drop comments but keep their line breaks, so line numbers still match. */
 function stripComments(css: string): string {
   return css.replace(/\/\*[\s\S]*?\*\//g, (comment) => comment.replace(/[^\n]/g, ""));
@@ -170,4 +229,16 @@ describe("calm views' type", () => {
       "sample.css:11",
     ]);
   });
+});
+
+describe("power views' type", () => {
+  it.each(Object.entries(POWER_VIEWS))(
+    "%s takes every font size from the type scale",
+    (_view, files) => {
+      const offenders = files.flatMap((file) =>
+        offScaleSizes(readFileSync(join(srcDir, file), "utf8"), file),
+      );
+      expect(offenders).toEqual([]);
+    },
+  );
 });
