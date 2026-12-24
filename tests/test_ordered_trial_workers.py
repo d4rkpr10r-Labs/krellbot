@@ -241,6 +241,7 @@ def test_a_time_limit_during_a_trial_keeps_what_one_worker_keeps(tmp_path, monke
     request, _stamps = _expanded_request(tmp_path)
     pools = _count_pools(monkeypatch)
     clock = {"expired": False}
+    sent = []
     monkeypatch.setattr(jobs_module, "_sweep_clock", lambda: 10**9 if clock["expired"] else 0.0)
     real_keep = JobManager._keep_scored_run
     real_ordered = trial_workers.ordered
@@ -253,6 +254,7 @@ def test_a_time_limit_during_a_trial_keeps_what_one_worker_keeps(tmp_path, monke
         class ExpireOnSend:
             def submit(self, fn, trial):
                 future = pool.submit(fn, trial)
+                sent.append(trial.index)
                 clock["expired"] = True  # Workers: the limit passes once the first trial is sent.
                 return future
 
@@ -274,6 +276,8 @@ def test_a_time_limit_during_a_trial_keeps_what_one_worker_keeps(tmp_path, monke
         # Unlike a cancel, the limit keeps the trial it passed during. Only later trials are stopped.
         assert first["state"] == "succeeded" and first["metrics"] is not None
         assert (second["state"], second["code"]) == ("cancelled", "sweep_time_limit")
+        # Nothing more is sent to the workers once the limit has passed.
+        assert sent == ([] if workers == 1 else [0])
         views.append(json.dumps(view).replace(key, "<job>"))
         assert multiprocessing.active_children() == []
     assert pools == [(2, "spawn")]
