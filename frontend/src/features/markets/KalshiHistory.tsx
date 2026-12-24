@@ -1,3 +1,4 @@
+import { PriceWindow, previewWindow, type Preview } from "./PriceWindow";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { readJson } from "./client";
@@ -49,6 +50,8 @@ export function KalshiHistory({ market = "" }: { market?: string }) {
   const [resource, setResource] = useState("trades");
   const [defaults] = useState(() => ({ start: localTime(Date.now() - 86400000), end: localTime(Date.now()) }));
   const [result, setResult] = useState<History | null>(null);
+  const [preview, setPreview] = useState<Preview | null>(null);
+  const [saving, setSaving] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
@@ -56,7 +59,7 @@ export function KalshiHistory({ market = "" }: { market?: string }) {
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (request.current) return;
-    setError(""); setResult(null);
+    setError(""); setResult(null); setPreview(null);
     const fields = new FormData(event.currentTarget);
     const id = String(fields.get("ticker")).trim();
     const start = Math.floor(Date.parse(String(fields.get("from"))) / 1000);
@@ -65,7 +68,7 @@ export function KalshiHistory({ market = "" }: { market?: string }) {
     if (!/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(id) || !Number.isSafeInteger(start) || start < 0 || !Number.isSafeInteger(end) || end <= start || end - start > 7 * 86400) {
       setError("Enter a Kalshi ticker and a time range of up to seven days."); return;
     }
-    if (resource === "candles" && Math.ceil((end - start) / (period * 60)) > 1500) {
+    if (resource !== "trades" && Math.ceil((end - start) / (period * 60)) > 1500) {
       setError("Choose a shorter range or a longer interval to request up to 1,500 candles."); return;
     }
     const query = new URLSearchParams({ provider: "kalshi", resource, start_ts: String(start), end_ts: String(end) });
@@ -73,6 +76,11 @@ export function KalshiHistory({ market = "" }: { market?: string }) {
     const controller = new AbortController();
     request.current = controller; setBusy(true);
     try {
+      if (resource === "window") {
+        const summary = await previewWindow({ market_id: id, start_ts: start, end_ts: end, period_minutes: period }, controller.signal);
+        if (!controller.signal.aborted) setPreview(summary);
+        return;
+      }
       const data = await readJson<History>("/api/v1/markets/prediction/" + encodeURIComponent(id) + "/history?" + query, controller.signal);
       if (!controller.signal.aborted) setResult(data);
     } catch (cause) { if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : "Unable to load historical data."); }
@@ -80,21 +88,22 @@ export function KalshiHistory({ market = "" }: { market?: string }) {
   }
   return <details className="market-panel market-history"><summary>Historical trades and candles</summary>
     <p className="market-note">Look up to seven days of trades or candles for an active or retired Kalshi ticker. Paper replay needs recorded order books.</p>
-    <form className="market-arm" onSubmit={submit} onChange={() => { setResult(null); setError(""); }}>
-      <fieldset disabled={busy}><legend>History request</legend>
+    <form className="market-arm" onSubmit={submit} onChange={() => { setResult(null); setError(""); setPreview(null); }}>
+      <fieldset disabled={busy || saving}><legend>History request</legend>
         <label>Kalshi ticker<input name="ticker" defaultValue={market} required maxLength={128} /></label>
         <label>Historical data<select value={resource} onChange={event => setResource(event.target.value)}>
-          <option value="trades">Trades</option><option value="candles">Candles</option></select></label>
-        {resource === "candles" && <label>Candle interval<select name="period" defaultValue="60">
+          <option value="trades">Trades</option><option value="candles">Candles</option><option value="window">Trades and candles together</option></select></label>
+        {resource !== "trades" && <label>Candle interval<select name="period" defaultValue="60">
           <option value="1">1 minute</option><option value="60">1 hour</option><option value="1440">1 day</option>
         </select></label>}
         <label>History starts (local time)<input type="datetime-local" name="from" required defaultValue={defaults.start} /></label>
         <label>History ends (local time)<input type="datetime-local" name="to" required defaultValue={defaults.end} /></label>
       </fieldset>
-      <button type="submit" disabled={busy}>Load history</button>
+      <button type="submit" disabled={busy || saving}>{resource === "window" ? "Preview data window" : "Load history"}</button>
     </form>
     {busy && <p role="status">Loading historical data…</p>}
     {error && <p role="alert">{error}</p>}
+    {preview && <PriceWindow preview={preview} saving={setSaving} />}
     {result && <HistoryResult history={result} />}
   </details>;
 }
