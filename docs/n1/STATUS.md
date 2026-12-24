@@ -81,7 +81,6 @@
 - The #1122 entry names the generator commit before publication. Confirm the current reporting head directly on [#1122](https://github.com/d4rkpr10r-Labs/krellbot/pull/1122) after the separate review of [a6887e186a](https://github.com/d4rkpr10r-Labs/krellbot/commit/a6887e186aaf241fd314e2eaa7cad583080fbafd).
 - **M47 proposal.** [#1164](https://github.com/d4rkpr10r-Labs/krellbot/pull/1164) `dfe862775090596fcf83077b889cfe5ce3a3051c` specifies one trusted snapshot for both preview validation and requests. [CI passed](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/50136550302). Decide whether to schedule after M46 and confirm legal text, consent, export, attempt and token limits before implementation. Neither beta nor 1.0 depends on it.
 - **M46.H1 naming.** [#888](https://github.com/d4rkpr10r-Labs/krellbot/pull/888) `5f0c04bf56ad39644bff192e605dd8dc75ff68b5` now includes #870’s unchecked M32.2 correction. [CI](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/50081610527), frozen and smoke passed. Retain the #870 scope decision and settle XT versus XT.COM separately.
-- **[M46.K15 simultaneous arms](https://github.com/d4rkpr10r-Labs/krellbot/pull/1205).** Authorize a narrow change to `src/krellbot/config.py` under the existing save lock. Before numbering a new arm, reject an opposite-mode run on the same venue even when the pair differs. A concurrent ETHUSD live save and SUIUSD paper save reproduced the mixed Kraken state offline. Keep both existing stale-arm tests intact and add both race directions to the K15 suite. Also authorize only the fixture order in `test_a_live_arm_first_on_the_exchange_neither_seeds_the_wallet_nor_sizes_first` in `tests/test_entry_size_preview_matches_tick_sizing.py`. Arm paper first, then prepend the live record to model a legacy mixed home. Preserve all assertions. [CI reproduction](https://github.com/d4rkpr10r-Labs/krellbot/actions/runs/51591357761/job/159457246204).
 
 ## [Review batches](reviews/README.md)
 
@@ -747,6 +746,8 @@ Recomputed 18 December from [the paired v2 receipt](measurements/local-49225970.
 - #1111 recovered all 2,858 bytes of the smoke evidence. #1112 linked its navigation output to the exact 30-click evidence file. The CLI tests used synthetic latencies. Both use the existing thresholds. The integrated report tests passed 54 cases.
 
 ## Blockers and parallel work
+
+- **[M46.K15 simultaneous arms](https://github.com/d4rkpr10r-Labs/krellbot/pull/1205).** On 24 December Joe authorized the config save-lock guard and the single legacy sizing fixture change. [150845139](https://github.com/d4rkpr10r-Labs/krellbot/commit/15084513999f015285618c6519652f00edc6f027) checks both modes before allocating arm IDs. The 16 offline cases passed, including both stale-writer orders and concurrent saves. Independent review and the earlier arm writers still gate landing.
 
 - 17 December · [#908 and #893 integration rehearsal](https://github.com/d4rkpr10r-Labs/krellbot/pull/893#issuecomment-7817185266) on local tree `6083c5bc9f08830337d39d90066c537bb4e5f8f8` passed 25 Python cases, 48 Markets UI cases, TypeScript and a separate offline Chromium search and comparison journey. Repeat on the actual landing tree. The existing #895 phone test remains blocked.
 
