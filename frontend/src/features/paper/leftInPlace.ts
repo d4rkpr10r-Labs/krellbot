@@ -1,8 +1,7 @@
 /**
  * What a stopped paper run left in place: the strategy-owned position and
- * the resting stop that Stop paper run leaves in the paper wallet, with
- * nothing managing them. Paper status, Paper runs and Portfolio say it in
- * the same plain sentence.
+ * the resting stop in the paper wallet. A historical record alone cannot
+ * distinguish a legacy stop from a new exit-only manager.
  */
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 
@@ -81,15 +80,22 @@ export function leftInPlaceKey(run: { venue: string; pack_id: string; pair: stri
  * as sent up to 8 places, rounding only past 8 (M39.41). With `exact` the
  * sentence quotes the wire values, for a `title`.
  */
-export function leftInPlaceSentence(left: PaperLeftInPlace, exact = false): string {
+export function leftInPlaceSentence(
+  left: PaperLeftInPlace,
+  exact = false,
+  source: "history" | "confirmed-stop" = "history",
+): string {
   const price = exact || left.stop === null ? left.stop : (formatPrice(left.stop) ?? left.stop);
   const stop = price === null ? "with no stop" : `stop at ${price}`;
   const qty = exact ? left.qty : (formatQuantity(left.qty) ?? left.qty);
-  return `Left in place when you stopped this run: ${qty} ${left.asset}, ${stop}. Nothing manages it now.`;
+  const management = source === "confirmed-stop"
+    ? "The strategy keeps managing exits on paper ticks until this position is sold."
+    : "This record alone cannot confirm whether exits are managed.";
+  return `Left in place when you stopped this run: ${qty} ${left.asset}, ${stop}. ${management}`;
 }
 
 /** The exact sentence for a `title`, when the one on screen is rounded. */
-export function leftInPlaceTitle(left: PaperLeftInPlace): string | undefined {
-  const exact = leftInPlaceSentence(left, true);
-  return exact === leftInPlaceSentence(left) ? undefined : exact;
+export function leftInPlaceTitle(left: PaperLeftInPlace, source: "history" | "confirmed-stop" = "history"): string | undefined {
+  const exact = leftInPlaceSentence(left, true, source);
+  return exact === leftInPlaceSentence(left, false, source) ? undefined : exact;
 }

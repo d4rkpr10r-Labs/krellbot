@@ -112,3 +112,16 @@ def test_direct_and_combined_spot_output_name_the_same_domains(wrapped, monkeypa
     assert check_line(stdout, path)["count"] == 30
     if not wrapped:
         assert stdout.splitlines()[-1].startswith("30 verified simulations")
+
+
+def test_dangling_symlink_is_never_followed(monkeypatch, tmp_path):
+    target, path = tmp_path / "elsewhere.json", tmp_path / "spot.json"
+    try:
+        path.symlink_to(target)
+    except OSError:
+        pytest.skip("symlinks unavailable")
+    monkeypatch.setattr(spot_report, "revision", lambda: "a" * 40)
+    with pytest.raises(FileExistsError):
+        spot_report.write(path)
+    assert path.is_symlink() and not target.exists()
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["spot.json"]
