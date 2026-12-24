@@ -13,6 +13,8 @@ filters classify records for the Operations journal panel (M20.5).
 from __future__ import annotations
 
 import datetime
+import hashlib
+import io
 import json
 import os
 import sys
@@ -126,6 +128,20 @@ def summarize_record(record: dict, *, mode: str | None = None) -> str:
         return f"user policy refused: {code}{suffix}"
 
     if kind == "tick":
+        slot = detail.get("installment")
+        if isinstance(slot, dict) and slot.get("reason") == "take_profit":
+            # A sale reconciled from the wallet's receipt has no remaining quantity on record.
+            rest = f", remaining {qty('owned_qty_after')}" if "owned_qty_after" in detail else ""
+            return f"{head} take-profit sale {qty('exit_qty')}{rest}"
+        if isinstance(slot, dict) and slot.get("outcome") == "filled":
+            return f"{head} recurring buy {qty('entry_qty')}, spent {slot.get('debit', '?')}, allocated {slot.get('allocated', '?')} of {slot.get('cap', '?')}"
+        if (
+            isinstance(slot, dict)
+            and slot.get("outcome") == "skipped"
+            and reason != "exit"
+            and qty("stop_qty") in ("0", "0.0")
+        ):
+            return f"{head} installment skipped ({str(slot.get('reason', 'unknown')).replace('_', ' ')})"
         if reason == "entry" and qty("entry_qty") not in ("0", "0.0"):
             return f"{head} bought {qty('entry_qty')}, protective stop resting"
         if reason == "exit" and qty("exit_qty") not in ("0", "0.0"):
@@ -154,6 +170,69 @@ def summarize_record(record: dict, *, mode: str | None = None) -> str:
         return kind or "—"
 
 
+def _model_digest(end: int, line: bytes, model: dict) -> str:
+    """Bind a declaration to one occurrence, including the redacted line's LF."""
+    header = json.dumps([end, model], sort_keys=True, separators=(",", ":")).encode()
+    return hashlib.sha256(header + b"\n" + line).hexdigest()
+
+
+def _model_path(path: Path) -> Path:
+    return path.parent.parent / "paper-fill-models" / path.name
+
+
+def _known_model(model: dict) -> dict | None:
+    from krellbot.domain.spot_fill_models import declaration
+
+    expected = declaration("bar_close", model.get("timeframe"))
+    return expected if type(model.get("version")) is int and model == expected else None
+
+
+def _save_model(path: Path, fd: int, line: bytes, model: dict) -> None:
+    # The journal is already durable. Evidence failure must not change the
+    # order outcome. SEEK_CUR identifies our write even with other appenders.
+    try:
+        if _known_model(model) is None:
+            return
+        end = os.lseek(fd, 0, os.SEEK_CUR)
+        target = _model_path(path)
+        target.parent.mkdir(mode=0o700, exist_ok=True)
+        data = json.dumps([end, model, _model_digest(end, line, model)], separators=(",", ":"))
+        dest = os.open(target, os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
+        try:
+            os.write(dest, data.encode() + b"\n")
+            os.fsync(dest)
+        finally:
+            os.close(dest)
+    except (OSError, ValueError, TypeError, RecursionError):
+        return
+
+
+_MODEL_MONTH_BYTES = 8 * 1024 * 1024
+_MODEL_MONTH_RECORDS = 32_768
+
+
+def _models(path: Path) -> dict:
+    """Read a month once. Ambiguous, torn and unknown declarations stay unavailable."""
+    from krellbot.application.strategy import _read_regular_file
+
+    data = _read_regular_file(_model_path(path), _MODEL_MONTH_BYTES)
+    # Never trust a prefix. A later declaration can invalidate an earlier offset.
+    if data is None or data.count(b"\n") > _MODEL_MONTH_RECORDS:
+        return {}
+    models = {}
+    for line in io.BytesIO(data):
+        if not line.endswith(b"\n"):
+            continue
+        try:
+            end, model, digest = json.loads(line)
+            if type(end) is int and isinstance(model, dict):
+                expected = _known_model(model)
+                models[end] = (expected, digest) if end not in models and expected else None
+        except (ValueError, TypeError, RecursionError):
+            continue
+    return models
+
+
 def append(record: dict) -> Path:
     """Append one record to this-month's journal file. Returns the file path."""
     for key in _REQUIRED_KEYS:
@@ -165,13 +244,21 @@ def append(record: dict) -> Path:
     file_path = journal_dir / f"{utc_ts:%Y-%m}.jsonl"
 
     safe = sanitize.redact(record)
+    detail = safe.get("detail")
+    model = None
+    if safe.get("kind") == "tick" and isinstance(detail, dict) and detail.get("mode") == "paper":
+        # The daily-loss ledger keys cash flows by the whole journal record.
+        model = detail.pop("fill_model", None)
+    line = json.dumps(safe, separators=(",", ":"), ensure_ascii=False) + "\n"
 
     fd = os.open(str(file_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
     try:
         with os.fdopen(fd, "a", encoding="utf-8", newline="\n", closefd=False) as fh:
-            fh.write(json.dumps(safe, separators=(",", ":"), ensure_ascii=False) + "\n")
+            fh.write(line)
             fh.flush()
             os.fsync(fd)
+            if isinstance(model, dict):
+                _save_model(file_path, fd, line.encode(), model)
     finally:
         os.close(fd)
     if not _IS_WINDOWS:
@@ -198,7 +285,8 @@ def read_records_lenient(home: Path) -> list[dict]:
 
     Malformed lines and unreadable files are skipped (API/history style),
     never fatal: a torn last line must not take the browse panel down.
-    Non-dict JSON values are skipped.
+    Non-dict JSON values are skipped. For paper ticks, attach only a
+    verified model declaration. Never expose sidecar offsets or digests.
     """
 
     journal_dir = Path(home) / "journal"
@@ -207,19 +295,26 @@ def read_records_lenient(home: Path) -> list[dict]:
     records: list[dict] = []
     for path in sorted(journal_dir.glob("*.jsonl")):
         try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeDecodeError):
+            data = path.read_bytes()
+        except OSError:
             continue
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
+        models = _models(path)
+        end = 0
+        for line in data.splitlines(keepends=True):
+            end += len(line)
             try:
-                record = json.loads(line)
-            except (json.JSONDecodeError, ValueError):
+                record = json.loads(line.decode("utf-8"))
+            except (ValueError, RecursionError):
                 continue
-            if isinstance(record, dict):
-                records.append(record)
+            if not isinstance(record, dict):
+                continue
+            detail = record.get("detail")
+            if record.get("kind") == "tick" and isinstance(detail, dict) and detail.get("mode") == "paper":
+                detail.pop("fill_model", None)
+                evidence = models.get(end)
+                if evidence and evidence[1] == _model_digest(end, line, evidence[0]):
+                    detail["fill_model"] = evidence[0]
+            records.append(record)
     return records
 
 
