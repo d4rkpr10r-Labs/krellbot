@@ -1,0 +1,10 @@
+{
+  "format": "krellbot.public-tape.spot.v1",
+  "starting_cash": "1000",
+  "fee_bps": 10,
+  "slippage_bps": 5,
+  "slippage_mult": 1.0,
+  "fill_model": "signal-close-next-open",
+  "resolution": "hourly-ohlcv",
+  "volume_capacity": "unknown"
+}

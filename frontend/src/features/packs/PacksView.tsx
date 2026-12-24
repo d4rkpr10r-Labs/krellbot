@@ -1,4 +1,5 @@
 import { useCallback, useState, type JSX } from "react";
+import { PageHeader } from "../../components/page/PageHeader";
 import type { SettingsSection } from "../../shell/route";
 import { CommunityIndex } from "./CommunityIndex";
 import { PackCatalogue } from "./PackCatalogue";
@@ -35,15 +36,12 @@ export function PacksView({ client, onOpenSettings, onOpenMarkets }: PacksViewPr
         className="kbot-packs-view__first-viewport"
         data-testid="packs-first-viewport"
       >
-        <header className="kbot-shell__pagehead">
-          <div className="kbot-shell__pagehead-copy">
-            <h1 className="kbot-shell__heading">Packs</h1>
-            <p className="kbot-shell__pagesub kbot-packs-view__lede">
-              Add ready-made strategies to your library from the signed catalogue
-              or the community index.
-            </p>
-          </div>
-          {onOpenMarkets ? (
+        <PageHeader
+          title="Packs"
+          subtitle="Add ready-made strategies to your library from the signed catalogue or the community index."
+          subtitleClassName="kbot-packs-view__lede"
+          actions={
+          onOpenMarkets ? (
             <button
               type="button"
               onClick={onOpenMarkets}
@@ -51,8 +49,9 @@ export function PacksView({ client, onOpenSettings, onOpenMarkets }: PacksViewPr
             >
               Prediction market packs
             </button>
-          ) : null}
-        </header>
+          ) : null
+          }
+        />
         <div className="kbot-packs-view__tools">
           <details className="kbot-packs-view__how" data-testid="packs-how-packs-work">
             <summary className="kbot-packs-view__how-summary">How packs work</summary>
@@ -108,10 +107,9 @@ export function PacksView({ client, onOpenSettings, onOpenMarkets }: PacksViewPr
             </ul>
             <p className="kbot-packs-view__how-copy" data-testid="pack-catalogue-honesty">
               {PACK_SOURCES.signed_catalogue.exact} One-click install queues a free
-              pack into the local library. Paid packs come with the subscription;
-              Checkout on a paid row starts a local entitlement for that one SKU
-              on its own (fake processor in CI). This lane is not the community
-              index and not starter examples.
+              pack into the local library. Paid packs come with the subscription.
+              Individual pack purchases are unavailable. Tests use a fake processor in CI.
+              This lane is not the community index and not starter examples.
             </p>
           </details>
           <div data-testid="packs-settings-note">
@@ -132,7 +130,6 @@ export function PacksView({ client, onOpenSettings, onOpenMarkets }: PacksViewPr
         <PackCatalogue
           client={client}
           onInstalled={handleInstalled}
-          onCheckoutPaid={handleInstalled}
         />
       </div>
       <CommunityIndex client={client} onInstalled={handleInstalled} />
