@@ -446,3 +446,31 @@ If the freeze was engaged and released since the decision, the next check
 makes no entry, and a check after that can decide again. If the card
 cannot read the freeze status, it says it cannot tell whether the entry
 can fill.
+
+## Stress a replay with queue and latency assumptions
+
+**Simulate queue and latency** is off by default. Enable it to test the
+same recorded events against competition for visible depth. Enter contracts
+ahead from 0 to 1,000,000 (up to two decimal places) and an order latency
+from 0 to 60,000 whole milliseconds. The authenticated replay API accepts
+`"execution":{"queue_ahead":"9","latency_ms":1000}` alongside the strategy.
+
+The strategy makes its decision against the original book. The matcher waits
+for a strictly newer book whose timestamp is at least the chosen latency past
+the intent. This can leave an order waiting when the recording ends, or until
+the market closes. The default replay matches the first newer book. The
+ledger still checks that book, with its market, time, fees and price grid,
+and the receipt records its times. Depth that the book the order arrives at
+no longer shows at the same price is removed. Competing orders then take the
+chosen quantity from the best prices on the selected outcome. The market must
+still be open and the forecast current when the order arrives. With 10
+contracts at the limit, nine ahead and two requested, at most one fills
+there. The assumptions never give a decision more contracts or better prices
+than the default replay, and never let it pass a check that the default
+replay fails. This holds for each decision, not the whole run, because a
+missed entry can lead to a cheaper later fill.
+
+This is a sensitivity check. Public snapshots cannot establish actual queue
+position, cancellation priority or arrival time. The evidence manifest
+records the assumptions and `prediction-paper-queue-v1`. Disable the setting
+to reproduce the default immediate-or-cancel simulation.

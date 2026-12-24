@@ -175,7 +175,7 @@ export function EventDifference({evidence, recording, strategy}: {
     setRerun(null);
     if (selected === undefined) setReport(null);
     try {
-      const options = JSON.stringify({strategy, recording_sha256: evidence.recording_sha256,
+      const options = JSON.stringify({strategy, execution: evidence.scenario.execution, recording_sha256: evidence.recording_sha256,
         comparison: {scenario_sha256: evidence.scenario_sha256, rerun_index: selected}});
       const response = await fetch("/api/v1/prediction-replay", {
         method: "POST", signal: ctl.signal, credentials: "same-origin", redirect: "error",
