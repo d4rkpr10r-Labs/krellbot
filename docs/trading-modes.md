@@ -8,6 +8,17 @@ pinned data.
 
 See also: [Pack format](pack-format.md).
 
+## Names in Studio
+
+Studio names each example for the rule it runs. The original labels remain in the
+pack files so previously saved revisions and receipts keep their identities.
+
+| Studio example | Stored label | What happens |
+| --- | --- | --- |
+| Buy and hold with a stop | DCA | Buys while flat and holds until stopped. No recurring adds. |
+| Range entry and exit | Grid | Buys at the low band and exits at the high band or stop. No order ladder. |
+| Moving average switch | Rebalance | Trades a single pair above and below its moving average. No basket allocation. |
+
 ## Reserved mode ids
 
 | Mode       | Pack `id`         | `mode.kind`  | Default label   |
@@ -50,6 +61,38 @@ after the exit or the stop leaves it flat. The built-in pack's exit
 "mode": { "kind": "dca" }
 ```
 
+### Recurring paper buys in 1.1
+
+To buy more than once while holding, edit a spot pack in **Technical JSON**.
+Set numeric `schema_version` to `1.1` and add the following top-level field.
+
+```json
+"execution": {
+  "entries": [{"order_type": "market", "time_in_force": "ioc", "weight_bps": 10000}],
+  "budget_schedule": {"every_bars": 2, "installment_quote": "25", "cap_quote": "60"}
+}
+```
+
+Save and validate, then open in Run. A closed bar sets the schedule when
+first observed. With an eligible entry every two bars, this example allocates
+25, 25 and 10 quote units. The original account cap can reduce this total.
+The wallet charges the actual fill plus fees, keeping rounding dust in cash.
+Each buy adds to one protected position. A lower price cannot lower its stop.
+
+See **Operations → Journal** for each installment or skip. Missed intervals,
+paused or frozen entries, insufficient cash, minimums and false signals
+never queue delayed buys. The next tick records how many scheduled slots
+were missed. A restart keeps the budget.
+
+Applying a revision, or stopping and starting the run, makes a new arm with
+a new schedule and budget. A new arm starts its budget only from a flat
+position. While the run still holds anything bought before the new arm, by
+earlier installments or by a v1 run of the same strategy, the plan buys
+nothing, as a v1 run does, and the journal shows each due bar as skipped
+(holding). Its exits and stop still work. Once the exit or the stop sells
+that position, the next due bar buys from the new budget. Close position
+sells it too, but then holds new buys until you resume them.
+
 ### Grid (`kind: "grid"`)
 
 Requires `mode.levels` (integer 2–50): how many long-only grid steps the pack
@@ -76,8 +119,7 @@ Requires:
 - `mode.targets`: 1–8 `{ "symbol": "...", "weight_pct": N }` rows
 - `mode.threshold_pct`: drift band (exclusive of 0, ≤ 100)
 
-Target weights must sum to 100 (±0.01). Thresholds and targets are pack fields
-the engine can evaluate; strategy-owned versus external inventory separation is
+Target weights must sum to 100 (±0.01). The pack validator checks thresholds and targets. The built-in execution rule uses the moving average; strategy-owned versus external inventory separation is
 unchanged. Entry/exit still express when a rebalance decision is eligible.
 
 ```json

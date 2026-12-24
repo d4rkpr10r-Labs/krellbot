@@ -71,7 +71,7 @@ export function ReplayHashes({ evidence, compare }: {
       !/^(0|[1-9][0-9]{0,6})([.][0-9]{1,2})?$/.test(execution.queue_ahead) || Number(execution.queue_ahead) > 1000000 ||
       !Number.isSafeInteger(execution.latency_ms) || execution.latency_ms < 0 || execution.latency_ms > 60000)) ||
     (evidence.kind === "variant") !== (evidence.pack_sha256 !== evidence.effective_pack_sha256))
-    return <p>Replay evidence unavailable. Recompute the recording to compare inputs.</p>;
+    return <p>Replay evidence unavailable. Run the replay again to compare inputs.</p>;
   const names = [
     [evidence.kind === "manual" ? "Manual pack" : "Saved pack", evidence.pack_sha256],
     ["Recording", evidence.recording_sha256],
@@ -87,7 +87,6 @@ export function ReplayHashes({ evidence, compare }: {
     {evidence.kind === "variant" && <p>Changed fields · {Object.entries(evidence.scenario.changes)
       .map(([field, value]) => field.replaceAll("_", " ") + " = " + value).join(" · ")}</p>}
     {evidence.scenario.execution && <p>Simulated execution · {evidence.scenario.execution.queue_ahead} contracts ahead · {evidence.scenario.execution.latency_ms} ms latency</p>}
-    {compare?.(evidence)}
     <p className="market-note">Compare the pack, observations and scenario before comparing outcomes.
       A digest alone cannot verify the origin of a file.</p>
     <dl className="market-facts">
@@ -98,5 +97,6 @@ export function ReplayHashes({ evidence, compare }: {
     <button type="button" onClick={() => download(evidence)}>Export replay evidence</button>
     <p className="market-note">Includes hashes, model versions, market, timing and changed values.
       Forecast source text and account records stay here.</p>
+    {compare?.(evidence)}
   </>;
 }

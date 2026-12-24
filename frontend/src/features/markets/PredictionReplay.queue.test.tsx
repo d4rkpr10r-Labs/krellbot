@@ -5,16 +5,17 @@ import type { PredictionPack } from "./PredictionPack";
 
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); });
 
+const pack: PredictionPack = {
+  schema_version:2, asset_class:"event_contract", id:"demo", minimum_edge:"0.02", leg_policy:"best_edge",
+  market:{provider:"kalshi",market_id:"KX"},
+  forecast:{probability_yes:"0.84",source:"station",input_version:"2",as_of_ms:1,expires_at_ms:1000000},
+  risk:{per_order_contracts:"2",per_market_capital:"10",per_run_capital:"14",max_loss:"4",max_open_markets:1},
+};
+const saved = {pack,pack_revision:"1".repeat(64)};
+const recording = {format:"krellbot.prediction-recording.v1", ...pack.market, source:"Fixture",
+  observations:[{captured_at_ms:1000},{captured_at_ms:2000}]};
+
 it("keeps queue changes opt in and binds Why different to the same execution assumptions", async () => {
-  const pack: PredictionPack = {
-    schema_version:2, asset_class:"event_contract", id:"demo", minimum_edge:"0.02", leg_policy:"best_edge",
-    market:{provider:"kalshi",market_id:"KX"},
-    forecast:{probability_yes:"0.84",source:"station",input_version:"2",as_of_ms:1,expires_at_ms:1000000},
-    risk:{per_order_contracts:"2",per_market_capital:"10",per_run_capital:"14",max_loss:"4",max_open_markets:1},
-  };
-  const saved = {pack,pack_revision:"1".repeat(64)};
-  const recording = {format:"krellbot.prediction-recording.v1", ...pack.market, source:"Fixture",
-    observations:[{captured_at_ms:1000},{captured_at_ms:2000}]};
   const requests: RequestInit[] = [];
   vi.stubGlobal("fetch", vi.fn(async (_: string, init: RequestInit) => {
     requests.push(init);
@@ -51,6 +52,29 @@ it("keeps queue changes opt in and binds Why different to the same execution ass
   }
   fireEvent.click(enable);
   expect(screen.queryByLabelText("Contracts ahead")).toBeNull();
+});
+
+it("accepts only the queue sizes the replay API accepts and says the real queue is unknown", async () => {
+  render(<PredictionReplay {...pack.market} saved={saved} />);
+  fireEvent.change(screen.getByLabelText("Import recording"),{target:{files:[{size:200,text:async () => JSON.stringify(recording)}]}});
+  await screen.findByRole("button", {name:"Replay recording"});
+  fireEvent.click(screen.getByLabelText("Simulate queue and latency"));
+  expect(screen.getByText(/The real queue position and latency are unknown/)).toBeDefined();
+  const ahead = screen.getByLabelText("Contracts ahead") as HTMLInputElement;
+  const refused = (value: string) => {
+    fireEvent.change(ahead, {target:{value}});
+    return ahead.validity.patternMismatch;
+  };
+  for (const value of ["0", "0.00", "9.25", "999999.99", "1000000", "1000000.0", "1000000.00"]) expect(refused(value)).toBe(false);
+  for (const value of ["1000000.5", "1000000.01", "1000001", "-1", "01", "1.234", "1e3"]) expect(refused(value)).toBe(true);
+});
+
+it("says the assumptions bound each decision, not the whole run", async () => {
+  render(<PredictionReplay {...pack.market} saved={saved} />);
+  fireEvent.change(screen.getByLabelText("Import recording"),{target:{files:[{size:200,text:async () => JSON.stringify(recording)}]}});
+  await screen.findByRole("button", {name:"Replay recording"});
+  fireEvent.click(screen.getByLabelText("Simulate queue and latency"));
+  expect(screen.getByText(/each decision, not the whole run/)).toBeDefined();
 });
 
 it("suppresses incomplete queue evidence and its export", async () => {

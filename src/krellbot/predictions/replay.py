@@ -22,6 +22,7 @@ from krellbot.domain.event_contract import (
     PRODUCTION,
     EventContractId,
     EventContractMarket,
+    trading_eligibility,
 )
 from krellbot.domain.event_prices import MAX_PLACES, EventContractBook, parse_fixed_point
 from krellbot.predictions import queue
@@ -382,7 +383,7 @@ def replay(
     if not isinstance(rows, list) or not 2 <= len(rows) <= MAX_FRAMES:
         raise ValueError(f"Supply 2 to {MAX_FRAMES} observations.")
     recorded_digest = _digest(recording)
-    if recording_sha256 is not None and recording_sha256 != recorded_digest:
+    if recording_sha256 is not None and recording_sha256.lower() != recorded_digest:
         raise ValueError("Recording SHA-256 does not match. Check the selected file.")
     if provider == "polymarket":
         _check_tokens(rows, identity.market_ticker)
@@ -440,7 +441,8 @@ def replay(
             result = service.command("tick", {"run_id": armed["run_id"], "request_id": f"observation-{index}"})
             decision = result["last_decision"]
             if _step is not None:
-                _step(current.at_ms, decision, result["account"])
+                # The experiment verifier reads each tick. It gets copies, so it cannot change this replay.
+                _step(current.at_ms, deepcopy(decision), deepcopy(result["account"]))
             event = {"at_ms": current.at_ms, "status": decision["status"], "reason": decision["reason"]}
             event["pack_revision"] = decision["pack_revision"]
             if decision.get("order"):
@@ -472,7 +474,7 @@ def replay(
         "last_ms": stamps[-1],
         "gaps_over_60s": sum(b - a > MAX_AGE_MS for a, b in itertools.pairwise(stamps)),
         "pending_at_end": bool(result.get("signal"))
-        and current.market.lifecycle == "open"
+        and trading_eligibility(current.market, now_ms=current.at_ms).eligible
         and current.at_ms < result["expires_at_ms"]
         and current.at_ms - result["signal"]["created_ms"] <= MAX_AGE_MS,
         "events": events,
