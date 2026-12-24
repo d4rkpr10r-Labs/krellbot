@@ -209,6 +209,10 @@ OPTIMIZER_SWEEP_ONLY_MESSAGE = "Bayesian search (optimizer) runs on research.swe
 OPTIMIZER_SHAPE_MESSAGE = "optimizer must be an object with exactly two fields: model and budget."
 OPTIMIZER_MODEL_MESSAGE = f"The only optimizer model is {OPTIMIZER_MODEL}."
 OPTIMIZER_BUDGET_MESSAGE = f"The optimizer budget must be a whole number of variants from 1 to {MAX_SWEEP_TRIALS}."
+# A full sweep scores the locked holdout itself (``SWEEP_CONFIRMATION_MESSAGE``); a search never scores one.
+SEARCH_CONFIRMATION_MESSAGE = (
+    "Bayesian search never scores a holdout, so it takes no confirmation. Send it without confirmation."
+)
 
 HOLDOUT_SCORED = "scored"
 HOLDOUT_REFUSED = "refused"
@@ -350,7 +354,8 @@ def sweep_request_refusal(payload: Any) -> dict | None:
     if payload.get("pin_id") is not None:
         return _refusal(SWEEP_PIN_MESSAGE)
     if payload.get("confirmation") is True:
-        return _refusal(SWEEP_CONFIRMATION_MESSAGE)
+        # A well-formed optimizer is a Bayesian search here (``optimizer_refusal`` passed it).
+        return _refusal(SEARCH_CONFIRMATION_MESSAGE if "optimizer" in payload else SWEEP_CONFIRMATION_MESSAGE)
     if sum(_is_text(payload.get(key)) for key in ("pack_path", "revision_id")) != 1:
         return _refusal(SWEEP_STRATEGY_MESSAGE)
     metric = payload.get("selection_metric")

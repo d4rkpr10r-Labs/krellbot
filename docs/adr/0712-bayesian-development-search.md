@@ -46,21 +46,31 @@ and no variant that never ran counts as tried. Trial ids follow run order.
 Only the first cost scenario's score steers the search, and every
 scenario's trial is kept as evidence.
 
-The search never calls the sweep's holdout scorer and records no reveal.
-Declared holdout bounds are still locked. Each trial meets the lock before
-it runs, but another Krellbot on the same home can lock a holdout over bars
-an earlier trial already scored. So when the search ends, however it ends,
-and a trial has succeeded, the job reads the lock once more, read-only, and
-applies the full sweep's own check and words: a lock over bars a trial
-scored, or a lock while some trial's bars are unknown, refuses the entry
-(`best_trial_scored_holdout`), and a lock file that cannot be read refuses
-it (`holdout_locks_unreadable`). Otherwise the entry is not scored
-(`optimizer_development_only`). The reader accepts exactly these entries.
+The search never calls the sweep's holdout scorer and records no reveal. A
+search sent with `confirmation: true` is refused before a job exists, in
+words that say a search never scores a holdout. Declared holdout bounds are
+locked as in any run, when a trial that declared them succeeds. Each trial
+meets the lock in place before it runs, but another Krellbot on the same
+home can lock a holdout over bars an earlier trial already scored. So when
+the search ends, however it ends, the job reads the lock for its strategy
+and market once more, read-only, and its entry says only what is then true.
+No lock gives the full sweep's `no_lock` status and code
+(`holdout_not_locked`) in words for a search, as do declared bounds that no
+trial locked. A lock file that cannot be read refuses the entry
+(`holdout_locks_unreadable`), whether or not a trial succeeded. Once a trial
+has succeeded, the full sweep's own check and words apply: a lock over bars
+a trial scored, or a lock while some trial's bars are unknown, refuses the
+entry (`best_trial_scored_holdout`). Any other lock gives not scored
+(`optimizer_development_only`), saying a lock exists and covered no bars a
+succeeded trial scored. The entry is written in the save that ends the
+search, so a finished search always has one. The reader accepts exactly
+these entries, the search's own two in their fixed words.
 
 ## Consequences and reversal
 
 Rank distance assumes nearby declared settings behave alike. A small budget
 can miss the best variant, and a best chosen from the results that steered
-the search is optimistic: the result says both and makes no claim of a
-better strategy. This exposes no plugin or imported code. Omit `optimizer`
-to restore the full sweep, which scores a locked holdout once.
+the search is optimistic: the result says both, the second beside the best
+itself, and makes no claim of a better strategy. This exposes no plugin or
+imported code. Omit `optimizer` to restore the full sweep, which scores a
+locked holdout once.

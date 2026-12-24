@@ -2432,6 +2432,7 @@ class JobManager:
     def _walk_forward_lock_key(self, pack: dict, *, venue: Any, pair: str | None, timeframe: Any) -> Any:
         """The holdout lock key every run of the walk-forward meets, as the research service keys it; or ``None``.
 
+        A Bayesian search reads its lock by this key when it ends (``_search_holdout``).
         ``None`` too for a pack whose ``markets`` is not a list of objects: it
         names no market to lock (lint refuses such a pack before this).
         """
@@ -3574,16 +3575,16 @@ class JobManager:
         (``research_sweep.select``) and its locked holdout scored once
         (``_score_sweep_holdout``). A Bayesian search (``optimizer``) runs only
         the variants it proposes (``bayesian_sweep.search``) and never scores
-        the holdout or records a reveal; its entry says whether a lock covers
-        bars it scored (``_search_holdout``). A sweep cut short by a cancel returns
-        ``cancelled``; one that reached its wall-time limit fails with
+        the holdout or records a reveal; its entry says whether a lock exists
+        and covers bars it scored (``_search_holdout``). A sweep cut short by
+        a cancel returns ``cancelled``; one that reached its wall-time limit fails with
         ``sweep_time_limit``; one whose files could not be written fails
         with ``sweep_not_saved``. A sweep that recorded every trial reads
         ``succeeded`` even when every trial was refused: its trials say what
         scored. Messages are fixed text chosen by code.
         """
 
-        from krellbot.application.research import ResearchService
+        from krellbot.application.research import ResearchService, holdout_lock_key
 
         refusal = sweep_request_refusal(request_payload)
         if refusal is not None:
@@ -3605,9 +3606,21 @@ class JobManager:
         optimizer = request_payload.get("optimizer")
         results = new_results_document(job_id, pack, request_payload, trials if optimizer is None else [])
         execute = run_sweep
+        search_key = None
         if optimizer is not None:
             execute = bayesian_sweep.search
             results["optimizer"] = bayesian_sweep.new_search_record(optimizer, trials)
+            # The lock every trial's run meets, keyed as the research service keys it; read when the search ends.
+            search_key = self._walk_forward_lock_key(
+                pack, venue=base_request.venue, pair=base_request.pair, timeframe=base_request.timeframe
+            )
+            named = (base_request.venue, base_request.pair, pack.get("timeframe"))
+            if search_key is None and all(isinstance(text, str) and text for text in named):
+                # A pair the pack names no market for on this venue: every trial is refused before it meets a
+                # lock, but a lock can outlast a market the strategy dropped, so the entry reads the one named.
+                search_key = holdout_lock_key(
+                    pack, venue=base_request.venue, pair=base_request.pair, timeframe=pack["timeframe"]
+                )
         saved = {"last": self._persist_sweep(job_id, ledger, results) if control is not None else True}
         # What the run in flight had resolved at its last phase boundary.
         reached: dict = {}
@@ -3665,7 +3678,7 @@ class JobManager:
             results["holdout"] = (
                 holdout_entry(HOLDOUT_NOT_SCORED, code=sweep.stopped, message=not_scored_message(sweep.stopped))
                 if optimizer is None
-                else self._search_holdout(trials, results, scored)
+                else self._search_holdout(search_key, results, scored)
             )
             record(sweep)
             if sweep.stopped == CODE_SWEEP_TIME_LIMIT:
@@ -3675,7 +3688,7 @@ class JobManager:
         best = select(results)
         if optimizer is not None:
             # The search steered itself by development results: its holdout is never scored or revealed.
-            results["holdout"] = self._search_holdout(trials, results, scored)
+            results["holdout"] = self._search_holdout(search_key, results, scored)
         elif best is None:
             results["holdout"] = holdout_entry(
                 HOLDOUT_NOT_SCORED, code=CODE_NO_BEST_TRIAL, message=not_scored_message(CODE_NO_BEST_TRIAL)
@@ -3857,44 +3870,40 @@ class JobManager:
             coverage=outcome.coverage,
         )
 
-    def _search_holdout(
-        self, trials: list[SweepTrial], results: dict, scored: dict[str, tuple[int, int] | None]
-    ) -> dict:
+    def _search_holdout(self, key: Any, results: dict, scored: dict[str, tuple[int, int] | None]) -> dict:
         """A Bayesian search's ``holdout`` entry, written when it ends however it ends; never a score or a reveal.
 
-        The search never scores the holdout. Each trial met the lock before it
-        ran, but a lock set on this home while the search ran can cover bars a
-        trial already scored. So, once a trial has succeeded, the lock is read
-        again here, read-only, and checked as ``_score_sweep_holdout`` checks a
-        full sweep's: keyed by a succeeded trial's market, with ``scored`` as
-        its scored bars (one unknown makes them all unknown). Bars it covers,
-        or bars that cannot be known while it exists, refuse the entry in the
-        full sweep's words; so does a lock store that cannot be read. Otherwise
-        the entry is ``bayesian_sweep.development_holdout``, as it is when no
-        trial succeeded: then no result came from a trial's scored bars.
+        The search never scores the holdout, and its entry says only what is
+        true of the lock when it ends. The lock is read again here, read-only,
+        for ``key``: the market every trial's run meets or, for a pair the
+        pack names no market for, the one the request named (``None``: a
+        pack with no ``id``, which lint refuses). No lock is said plainly,
+        with the full sweep's ``no_lock`` status and code
+        (``bayesian_sweep.no_lock_holdout``), also when declared bounds were
+        never locked because no trial succeeded. A lock store that cannot be
+        read refuses the entry in the store's own words. Each trial met the
+        lock in place when it ran, but a lock set on this home while the
+        search ran can cover bars a trial already scored. So, once a trial
+        has succeeded, the lock is checked as ``_score_sweep_holdout`` checks
+        a full sweep's, with ``scored`` as the trials' scored bars (one
+        unknown makes them all unknown): bars it covers, or bars that cannot
+        be known while it exists, refuse the entry in the full sweep's words.
+        Otherwise the entry says a lock exists and covered no bars a
+        succeeded trial scored (``bayesian_sweep.development_holdout``), as it
+        does when no trial succeeded: then no result came from a trial's
+        scored bars.
         """
 
-        from krellbot.application.research import holdout_lock_key
-
-        development = bayesian_sweep.development_holdout()
-        run = next(
-            (entry.get("run") for entry in results["trials"].values() if entry.get("state") == TRIAL_SUCCEEDED),
-            None,
-        )
-        if not trials or not isinstance(run, dict):
-            return development
-        inputs = run.get("inputs") if isinstance(run.get("inputs"), dict) else {}
-        venue, pair, tf = inputs.get("venue"), inputs.get("pair"), inputs.get("tf")
-        if not all(isinstance(value, str) and value for value in (venue, pair, tf)):
-            return development
-        key = holdout_lock_key(trials[0].pack, venue=venue, pair=pair, timeframe=tf)
         if key is None:
-            return development
+            return bayesian_sweep.no_lock_holdout()
         try:
             lock = read_holdout_locks(self._home).get(key)
         except HoldoutLockRefusal as exc:
             return holdout_entry(HOLDOUT_REFUSED, code=exc.code, message=refusal_message(exc.code, key))
         if lock is None:
+            return bayesian_sweep.no_lock_holdout()
+        development = bayesian_sweep.development_holdout()
+        if not any(entry.get("state") == TRIAL_SUCCEEDED for entry in results["trials"].values()):
             return development
         windows = list(scored.values())
         if any(window is None for window in windows):

@@ -1150,10 +1150,30 @@ function readSweepHoldout(value: unknown, metric: string): ResearchSweepHoldout 
 }
 
 const OPTIMIZER_MODEL = "gp_ucb_v1";
-const OPTIMIZER_HOLDOUT_CODE = "optimizer_development_only";
-// The full sweep's refusals a search's entry can carry once a trial has succeeded: a lock read when it
-// ended covers bars a trial scored, or they can't be known, or the lock file can't be read.
-const OPTIMIZER_REFUSED_CODES = new Set(["best_trial_scored_holdout", "holdout_locks_unreadable"]);
+// A search's own holdout entries, in the server's fixed words (bayesian_sweep.py): no lock for its market
+// when it ended (the full sweep's no-lock status and code), or a lock that covered no bars a succeeded
+// trial scored.
+const OPTIMIZER_HOLDOUT_ENTRIES: ReadonlyArray<{ status: string; code: string; message: string }> = [
+  {
+    status: "no_lock",
+    code: "holdout_not_locked",
+    message:
+      "No holdout is locked for this strategy on this market. Bayesian search never scores a holdout and " +
+      "records no reveal. Every trial here is in-sample.",
+  },
+  {
+    status: "not_scored",
+    code: "optimizer_development_only",
+    message:
+      "A holdout is locked for this strategy on this market. Bayesian search chose its variants from " +
+      "development results, so it never scores the holdout and records no reveal. When the search ended, " +
+      "the lock covered no bars scored by a trial that succeeded.",
+  },
+];
+// The full sweep's refusals, in its words: a lock file that can't be read when the search ended; and, once
+// a trial has succeeded, a lock over bars a trial scored, or over bars that can't be known.
+const OPTIMIZER_UNREADABLE_CODE = "holdout_locks_unreadable";
+const OPTIMIZER_SCORED_CODE = "best_trial_scored_holdout";
 // What the server writes: fixed scale, 12 places for the estimate and spread, 13 for the bound.
 const OPTIMIZER_ESTIMATE = /^-?\d+\.\d{12}$/;
 const OPTIMIZER_SPREAD = /^\d+\.\d{12}$/;
@@ -1179,21 +1199,27 @@ function readOptimizerFigure(value: unknown, pattern: RegExp): bigint | null {
  * (ADR 0712). Each proposal is one variant of the declared grid, never
  * proposed twice, with its trials at every cost scenario in run order; its
  * prior-score count is the earlier proposals that scored; its figures are at
- * the server's fixed scale and its bound is exactly mean + 1.5 x spread. The
- * search never scores the holdout, so its holdout entry, if any, is the
- * development-only one or, once a trial has succeeded, one of the full
- * sweep's refusals in its words; it names no trial, run or reveal, and no
+ * the server's fixed scale and its bound is exactly mean + 1.5 x spread,
+ * and a proposal no earlier score informed is the flat prior. The best, its
+ * neighbours and the best per cost scenario are trials the search ran. The
+ * search never scores the holdout. Its entry is written in the save that
+ * ends the search, so a finished search has one; it is a search's no-lock or
+ * development entry in the server's words, the full sweep's refusal of a
+ * lock file it cannot read or, once a trial has succeeded, its refusal of a
+ * lock over bars a trial scored. It names no trial, run or reveal, and no
  * trial reads as a confirmation. Anything else contradicts how the search
  * runs and makes the whole sweep unavailable.
  */
 function readSweepOptimizer(
   value: unknown,
+  state: string,
   complete: boolean,
   parameters: ResearchSweepParameter[],
   scenarios: ResearchSweepScenario[],
   trials: ResearchSweepTrial[],
   best: ResearchSweepRef | null,
   neighbours: ResearchSweepNeighbour[],
+  bestByScenario: Array<{ best: ResearchSweepRef | null }>,
   holdout: unknown,
 ): NonNullable<ResearchSweep["optimizer"]> | null {
   if (!isRecord(value) || value.model !== OPTIMIZER_MODEL || !Array.isArray(value.proposals)) {
@@ -1261,25 +1287,35 @@ function readSweepOptimizer(
       scored += 1;
     }
   }
-  // The best and its neighbours can only be trials the search ran.
+  // The best, its neighbours and the best per cost scenario can only be trials the search ran.
   const ran = (ref: ResearchSweepRef | null) =>
     ref === null || trials.some((t) => t.trial_id === ref.trial_id && t.cost_scenario === ref.cost_scenario);
-  if (!ran(best) || !neighbours.every((entry) => ran(entry.lower) && ran(entry.higher))) {
+  if (
+    !ran(best) ||
+    !neighbours.every((entry) => ran(entry.lower) && ran(entry.higher)) ||
+    !bestByScenario.every((entry) => ran(entry.best))
+  ) {
     return null;
   }
+  if (holdout === null) {
+    // Still running, interrupted, or stopped with its last save not written: no entry yet.
+    return complete || state === "succeeded" ? null : { model: OPTIMIZER_MODEL, budget, candidates, proposals };
+  }
   if (
-    holdout !== null &&
-    !(
-      isRecord(holdout) &&
-      ((holdout.status === "not_scored" && holdout.code === OPTIMIZER_HOLDOUT_CODE) ||
-        (holdout.status === "refused" &&
-          typeof holdout.code === "string" &&
-          OPTIMIZER_REFUSED_CODES.has(holdout.code) &&
-          trials.some((trial) => trial.state === "succeeded"))) &&
-      typeof holdout.message === "string" &&
-      ["trial_id", "window", "run_id", "run", "metrics", "reveal", "label"].every((key) => holdout[key] === null)
-    )
+    !isRecord(holdout) ||
+    !["trial_id", "window", "run_id", "run", "metrics", "reveal", "label"].every((key) => holdout[key] === null)
   ) {
+    return null;
+  }
+  const own = OPTIMIZER_HOLDOUT_ENTRIES.some(
+    (entry) => holdout.status === entry.status && holdout.code === entry.code && holdout.message === entry.message,
+  );
+  const refused =
+    holdout.status === "refused" &&
+    typeof holdout.message === "string" &&
+    (holdout.code === OPTIMIZER_UNREADABLE_CODE ||
+      (holdout.code === OPTIMIZER_SCORED_CODE && trials.some((trial) => trial.state === "succeeded")));
+  if (!own && !refused) {
     return null;
   }
   return { model: OPTIMIZER_MODEL, budget, candidates, proposals };
@@ -1387,7 +1423,18 @@ function readSweep(raw: unknown, trialLimit: number): ResearchSweep | null {
   const optimizer =
     s.optimizer === undefined
       ? undefined
-      : readSweepOptimizer(s.optimizer, s.complete, parameters, scenarios, trials, best, neighbours, s.holdout);
+      : readSweepOptimizer(
+          s.optimizer,
+          raw.state,
+          s.complete,
+          parameters,
+          scenarios,
+          trials,
+          best,
+          neighbours,
+          bestByScenario,
+          s.holdout,
+        );
   if (optimizer === null) {
     return null;
   }

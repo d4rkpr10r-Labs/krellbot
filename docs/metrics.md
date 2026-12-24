@@ -474,28 +474,40 @@ the budget runs each of them once.
   more. A restart reads interrupted, with each proposal saved and the last
   one's trials that never ran still `not_run`.
 - **The holdout is never scored.** The search steered itself by
-  development results, so it never runs a confirmation, scores a locked
-  holdout or records a reveal. Every trial still meets the strategy's
-  locked holdout before it runs, as any research run does, and a trial
+  development results, so it never runs a confirmation, scores a holdout
+  or records a reveal. A search sent with `confirmation: true` is refused
+  before any job exists (`invalid_sweep`), in words that say a search never
+  scores a holdout. Every trial still meets the strategy's locked holdout,
+  if one exists, before it runs, as any research run does, and a trial
   whose window touches it is refused (`holdout_overlap`). Declared holdout
-  bounds are still locked. Changing only the holdout's bars changes nothing
-  the search proposes or scores.
-- **The lock is read again when the search ends.** Another Krellbot on the
-  same home can lock a holdout while the search runs, over bars a trial
-  already scored. So when the search ends (finished, cancelled or at the
-  time limit) and a trial has succeeded, the lock is read once more and
-  checked as a full sweep checks it before scoring. If it covers bars a
-  trial scored, the holdout entry is refused (`best_trial_scored_holdout`)
-  and says the lock was set while the sweep ran. If some trial's bars
-  cannot be known (a trial failed, or the dataset changed) while a lock
-  exists, it is refused in the same code and says so, as a full sweep's
-  is; so is a lock file that cannot be read (`holdout_locks_unreadable`).
-  Otherwise it reads not scored (`optimizer_development_only`): no locked
-  holdout covers bars a trial that succeeded scored. Either way nothing is
-  scored and no reveal is recorded.
+  bounds are locked as in any run: when a trial that declared them
+  succeeds. Changing only the holdout's bars changes nothing the search
+  proposes or scores.
+- **The lock is read again when the search ends.** When the search ends
+  (finished, cancelled or at the time limit), the lock for its strategy and
+  market is read once more, and the holdout entry says only what is then
+  true:
+  - No lock: `no_lock` (`holdout_not_locked`), the code a full sweep gives,
+    in words for a search. Declared bounds that no trial locked, because
+    none succeeded, read the same way.
+  - A lock file that cannot be read: refused (`holdout_locks_unreadable`),
+    whether or not a trial succeeded, as a full sweep's is.
+  - A lock over bars a trial scored: another Krellbot on the same home can
+    lock a holdout while the search runs, over bars a trial already scored.
+    Once a trial has succeeded, the lock is checked as a full sweep checks
+    it before scoring. If it covers bars a trial scored, the entry is
+    refused (`best_trial_scored_holdout`) and says the lock was set while
+    the sweep ran. If some trial's bars cannot be known (a trial failed, or
+    the dataset changed) while a lock exists, it is refused in the same code
+    and says so, as a full sweep's is.
+  - Any other lock: not scored (`optimizer_development_only`), saying a
+    holdout is locked and covered no bars a trial that succeeded scored.
+
+  In every case nothing is scored and no reveal is recorded.
 - **What it cannot show.** The best is picked, by the selection rule above,
   among the variants the search proposed, from the same development results
-  that steered it, so it is optimistic. A variant it did not propose never
+  that steered it, so it is optimistic. The result says so beside the best,
+  not only inside the proposals' record. A variant it did not propose never
   ran and could score better. A neighbour step the search did not propose
   has no trial. A small budget can miss the best variant of the grid. Omit
   `optimizer` to run every variant and score the locked holdout once.

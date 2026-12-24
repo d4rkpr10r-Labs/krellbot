@@ -13,6 +13,7 @@ Every value below is a synthetic score, never a market figure.
 from __future__ import annotations
 
 import decimal
+import itertools
 import threading
 from decimal import ROUND_DOWN, ROUND_FLOOR, Decimal, DefaultContext, Inexact, Rounded
 
@@ -104,9 +105,20 @@ def test_equal_scores_carry_no_preference_so_the_least_known_variant_is_next() -
 def test_a_proposal_ignores_the_order_the_scores_arrived_in() -> None:
     items = [((1, 1), 2.5), ((0, 0), -1), ((2, 2), 0.25), ((0, 2), None)]
     expected = repr(propose(GRID, dict(items), higher=True))
-    for order in ([3, 2, 1, 0], [2, 0, 3, 1], [1, 3, 0, 2]):
-        assert repr(propose(GRID, dict(items[i] for i in order), higher=True)) == expected
-    assert repr(propose(GRID, dict(items), higher=True)) == expected
+    for order in itertools.permutations(items):
+        assert repr(propose(GRID, dict(order), higher=True)) == expected
+    # These scores put the estimate within a rounding of a half-way point at the recorded scale, so the order the
+    # scores are factored in decides the last place: taken in arrival order, two of the six orders record
+    # 0.471521904086. Only a fixed order records the same figures for all six.
+    tie = [((0,), 10**35), ((7,), -(10**35)), ((3,), -147334364348419581334141)]
+    for order in itertools.permutations(tie):
+        assert _figures(propose(LINE, dict(order), higher=True)) == (
+            (1,),
+            3,
+            "0.471521904085",
+            "0.846694688077",
+            "1.7415639362005",
+        )
 
 
 def test_an_integer_score_and_its_float_agree_and_the_scores_scale_does_not_matter() -> None:
@@ -154,7 +166,8 @@ def test_a_proposal_ignores_the_callers_context_and_the_process_default(monkeypa
 
 def test_the_search_context_is_fully_specified() -> None:
     context = bayesian_sweep._context()
-    assert context.prec == bayesian_sweep.PRECISION
+    # 36 significant digits, pinned: the recorded figures are rounded to 12 places from it.
+    assert context.prec == 36
     assert context.rounding == decimal.ROUND_HALF_EVEN
     assert not context.traps[Inexact] and not context.traps[Rounded]
     assert context.traps[decimal.InvalidOperation] and context.traps[decimal.DivisionByZero]

@@ -4549,12 +4549,12 @@ const SWEEP_BASIS = "Backtest, simulated: never market performance.";
 const SWEEP_SEARCH_NOTE =
   "Runs only a budget of the declared variants, chosen one at a time from the development results " +
   "so far. It adapts to those results, so its best trial is optimistic and is not shown to be a better " +
-  "strategy. The locked holdout is never scored and no reveal is recorded.";
+  "strategy. No holdout is scored and no reveal is recorded.";
 const SWEEP_SEARCH_LIMITS_NOTE =
   "Runs up to the variant budget of the values the strategy's pack declares under parameters, each at " +
   `every cost scenario, one trial at a time: at most ${RESEARCH_SWEEP_MAX_TRIALS} trials and 15 minutes. ` +
-  "The dataset, window, market and holdout come from the setup. Declared holdout bounds are locked, " +
-  "but the search never scores the holdout.";
+  "The dataset, window, market and holdout come from the setup. Declared holdout bounds are locked " +
+  "once a trial succeeds, but the search never scores a holdout.";
 const SWEEP_BUDGET_NOTE =
   `From 1 to ${RESEARCH_SWEEP_MAX_TRIALS} variants. A grid with fewer variants runs each of them once.`;
 const SWEEP_BUDGET_ERROR = `Choose a variant budget from 1 to ${RESEARCH_SWEEP_MAX_TRIALS}.`;
@@ -4562,8 +4562,10 @@ const SWEEP_SEARCH_RESULT_NOTE =
   "Each proposal is the untried variant with the highest estimate plus 1.5 times its uncertainty, from " +
   "the development scores under the first cost scenario so far. Scores are rescaled at each proposal, so " +
   "figures cannot be compared between proposals. Variants the search did not propose never ran, and one " +
-  "of them could score better. The best below was picked from the same development results that steered " +
-  "the search, so it is optimistic. The locked holdout was not scored.";
+  "of them could score better. The search scored no holdout.";
+// Shown beside a search's best, outside the proposals' disclosure.
+const SWEEP_SEARCH_CAVEAT =
+  "Each best here was picked from the same development results that steered the search, so it is optimistic.";
 const SWEEP_COSTS_NOTE =
   "Without cost scenarios the sweep runs at the setup's fee and slippage. The best trial is picked " +
   "under the first scenario; the others show which parameters win under them.";
@@ -4762,6 +4764,11 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
           </span>
         )}
       </p>
+      {sweep.optimizer && (sweep.best !== null || sweep.best_by_cost_scenario.some((row) => row.best !== null)) ? (
+        <p className="kbot-research__sweep-note" data-testid="research-sweep-search-caveat">
+          {SWEEP_SEARCH_CAVEAT}
+        </p>
+      ) : null}
       <p className="kbot-research__panel-note" data-testid="research-sweep-selection">
         {`Picked by ${metricLabel} (${direction}) under scenario ${sweep.selection.cost_scenario + 1}, on the setup's window only. A tie goes to the earliest trial.`}
         {sweep.optimizer ? " Only the variants the search proposed were ranked." : ""}

@@ -8,8 +8,11 @@ saved with its trials before they run. Trials are scored, refused, cancelled
 and stopped by the wall-time limit exactly as a full sweep's are. The search
 never calls the sweep's holdout scorer, records no reveal and never hands the
 engine a holdout bar, so changing only the holdout's bars changes nothing it
-proposes or scores. A malformed optimizer, or one on any other job kind, is
-refused before a job exists.
+proposes or scores. When it ends, its holdout entry says only what is true of
+the lock then: none, one it never scored, one over bars a trial scored, or a
+lock file it cannot read. A malformed optimizer, or one on any other job
+kind, is refused before a job exists, and so is a search sent as a
+confirmation, in its own words.
 
 Every candle below is synthetic local data, never market data, and every
 number is a simulated backtest figure, never market performance.
@@ -21,6 +24,7 @@ import hashlib
 import itertools
 import json
 import math
+import threading
 import time
 from decimal import ROUND_DOWN, DefaultContext
 from pathlib import Path
@@ -29,9 +33,11 @@ import pytest
 
 from krellbot.api import jobs as jobs_module
 from krellbot.api.jobs import JobManager
+from krellbot.application import bayesian_sweep
 from krellbot.application.bayesian_sweep import (
     CODE_DEVELOPMENT_ONLY,
     DEVELOPMENT_ONLY_MESSAGE,
+    NO_LOCK_MESSAGE,
     new_search_record,
     search,
 )
@@ -41,27 +47,36 @@ from krellbot.application.research_sweep import (
     OPTIMIZER_MODEL_MESSAGE,
     OPTIMIZER_SHAPE_MESSAGE,
     OPTIMIZER_SWEEP_ONLY_MESSAGE,
+    SEARCH_CONFIRMATION_MESSAGE,
+    SWEEP_CONFIRMATION_MESSAGE,
     SweepTrial,
     TrialOutcome,
     new_ledger_document,
     new_results_document,
+    no_lock_message,
+    sweep_size_refusal,
     trial_id_for,
     trial_scored_holdout_message,
     unknown_scored_bars_message,
 )
 from krellbot.backtest.engine import Backtester
+from krellbot.pack import lint as pack_lint
 from krellbot.research.holdout_locks import (
     HOLDOUT_LOCKS_UNREADABLE_MESSAGE,
+    HoldoutLockKey,
     holdout_locks_for_strategy,
     holdout_locks_path,
+    record_holdout_lock,
 )
 from tests.test_expanded_walk_forward import GRID_64
 from tests.test_ns06_jobs import _bootstrap_session, _build_app, _cancel_job, _get_job, _submit_job
 from tests.test_research_sweep_trial_ledger import (
     GRID,
+    SCENARIOS,
     SWEEP_VIEW_KEYS,
     _get,
     _hold_trial,
+    _holdout,
     _inputs,
     _read_headers,
     _run,
@@ -83,6 +98,8 @@ DEVELOPMENT_HOLDOUT = {
     "reveal": None,
     "label": None,
 }
+# No lock for the market when the search ended: the full sweep's status and code, in a search's words.
+NO_LOCK_HOLDOUT = {**DEVELOPMENT_HOLDOUT, "status": "no_lock", "code": "holdout_not_locked", "message": NO_LOCK_MESSAGE}
 
 
 # ---------------------------------------------------------------------------
@@ -479,6 +496,48 @@ def test_a_grid_over_64_variants_is_refused_before_any_job_exists_whatever_the_b
     _no_job(app, home, csrf, session)
 
 
+@pytest.mark.parametrize(
+    ("budget", "scenarios", "total"),
+    [(64, 1, None), (32, 2, None), (16, 4, None), (13, 5, 65), (33, 2, 66)],
+)
+def test_a_search_may_run_exactly_64_trials_and_not_one_more(budget: int, scenarios: int, total) -> None:
+    payload = {
+        "selection_metric": "total_return_pct",
+        "cost_scenarios": [{"fee_bps": fee, "slippage_bps": 0} for fee in range(scenarios)],
+        "optimizer": {**SEARCH, "budget": budget},
+    }
+    refusal = sweep_size_refusal({"parameters": GRID_64}, payload)
+    if total is None:
+        assert refusal is None
+        return
+    assert refusal == {
+        "code": "sweep_too_large",
+        "message": (
+            f"This Bayesian search could run {total} trials ({budget} variants times {scenarios} cost scenarios); "
+            "at most 64 are allowed. Choose a smaller variant budget or list fewer cost scenarios."
+        ),
+    }
+
+
+def test_a_budget_of_64_on_a_64_variant_grid_at_one_cost_scenario_is_accepted_and_runs(home: Path, monkeypatch) -> None:
+    csv, pack, stamps = _inputs(home, GRID_64)
+    # With no score yet the search proposes the earliest variant, account 10 and stop 2: hold it, then cancel.
+    entered, release, _started = _hold_trial(monkeypatch, 2, 10)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    payload = _sweep(pack, csv, stamps, optimizer={**SEARCH, "budget": 64}, cost_scenarios=SCENARIOS[:1])
+    try:
+        status, job = _submit_job(app, csrf, session, payload)
+        assert status == 200, job
+        assert entered.wait(20)
+        # The runner sized it again and runs it: 64 trials, one per variant.
+        assert _get_job(app, csrf, session, job["id"])[1]["progress"] == {"done": 0, "total": 64, "unit": "trial"}
+        _cancel_job(app, csrf, session, job["id"])
+    finally:
+        release.set()
+    assert _wait_terminal(app, csrf, session, job["id"])["state"] == "cancelled"
+
+
 def _spies(monkeypatch) -> dict:
     """Count holdout scoring, reveals and confirmation runs, and the last bar each backtest is handed."""
 
@@ -679,7 +738,8 @@ def test_the_wall_time_limit_stops_the_search_and_fails_the_job_in_fixed_words(h
     assert [(r["trial_id"], r["state"]) for r in sweep["ledger"]] == [
         (t["trial_id"], "succeeded") for t in sweep["trials"]
     ]
-    assert sweep["complete"] is False and sweep["best"] is None and sweep["holdout"] == DEVELOPMENT_HOLDOUT
+    # No holdout is locked on this home, and the entry says so.
+    assert sweep["complete"] is False and sweep["best"] is None and sweep["holdout"] == NO_LOCK_HOLDOUT
 
 
 def test_a_restart_mid_search_reads_interrupted_with_each_proposal_and_its_trials(home: Path, monkeypatch) -> None:
@@ -750,9 +810,9 @@ def test_a_failing_trial_is_recorded_and_the_next_proposal_ignores_it(home: Path
     assert len(set(variants)) == 4 and variants[1] == (0, 1)
     assert "boom" not in json.dumps(sweep) and str(home) not in json.dumps(sweep)
     # Which bars the failed trial scored is unknown, so while a lock exists the search cannot show they missed it,
-    # in the full sweep's words; with no lock there is nothing to miss.
+    # in the full sweep's words; with no lock there is nothing to miss, and the entry says none is locked.
     assert sweep["holdout"] == (
-        _refused("best_trial_scored_holdout", unknown_scored_bars_message(MARKET)) if locked else DEVELOPMENT_HOLDOUT
+        _refused("best_trial_scored_holdout", unknown_scored_bars_message(MARKET)) if locked else NO_LOCK_HOLDOUT
     )
     assert _reveal_count(home) == 0
 
@@ -770,7 +830,7 @@ def test_a_metric_no_trial_has_a_value_for_steers_by_uncertainty_alone_and_picks
     ] * 4
     # A flat prior: the earliest variants in declared order.
     assert [tuple(t["grid_position"]) for t in sweep["trials"][::3]] == [(0, 0), (0, 1), (0, 2), (1, 0)]
-    assert sweep["complete"] is True and sweep["best"] is None and sweep["holdout"] == DEVELOPMENT_HOLDOUT
+    assert sweep["complete"] is True and sweep["best"] is None and sweep["holdout"] == NO_LOCK_HOLDOUT
 
 
 def test_a_grid_smaller_than_the_budget_runs_every_variant_once_and_picks_the_full_sweeps_best(home: Path) -> None:
@@ -924,3 +984,161 @@ def test_a_lock_store_that_cannot_be_read_when_the_search_ends_refuses_the_entry
     assert [t["state"] for t in sweep["trials"]] == ["succeeded"] * 3
     assert sweep["holdout"] == _refused("holdout_locks_unreadable", HOLDOUT_LOCKS_UNREADABLE_MESSAGE)
     assert holdout_locks_path(home).read_text(encoding="utf-8") == "{"
+
+
+def test_with_no_lock_the_search_says_none_is_locked_with_the_full_sweeps_status_and_code(home: Path) -> None:
+    csv, pack, stamps = _inputs(home)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    job_id = _run(app, csrf, session, _sweep(pack, csv, stamps, optimizer=SEARCH))
+    sweep = _view(app, csrf, session, job_id)["sweep"]
+    assert all(t["state"] == "succeeded" for t in sweep["trials"]) and sweep["best"] is not None
+    assert sweep["holdout"] == NO_LOCK_HOLDOUT
+    assert not holdout_locks_path(home).exists()
+    # A full sweep on the same home answers with the same status and code, in words about a full sweep.
+    exhaustive = _run(app, csrf, session, _sweep(pack, csv, stamps))
+    exhaustive = app.state.krellbot.jobs.sweep_for(exhaustive)["sweep"]["holdout"]
+    assert (exhaustive["status"], exhaustive["code"], exhaustive["message"]) == (
+        "no_lock",
+        "holdout_not_locked",
+        no_lock_message(MARKET),
+    )
+    assert not holdout_locks_path(home).exists()
+
+
+def test_declared_bounds_no_trial_could_lock_read_as_no_lock(home: Path) -> None:
+    csv, pack, stamps = _inputs(home)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    # Bounds on bars 15 and 16, inside the window (bars 3 to 21): every trial is refused, so none writes the lock.
+    payload = _sweep(
+        pack, csv, stamps, optimizer={**SEARCH, "budget": 2}, holdout_from_ms=stamps[15], holdout_to_ms=stamps[16]
+    )
+    job_id = _run(app, csrf, session, payload)
+    sweep = _view(app, csrf, session, job_id)["sweep"]
+    assert {(t["state"], t["code"]) for t in sweep["trials"]} == {("failed", "holdout_overlap")}
+    assert sweep["best"] is None and sweep["holdout"] == NO_LOCK_HOLDOUT
+    assert not holdout_locks_path(home).exists()
+
+
+@pytest.mark.parametrize("locked", [False, True], ids=["no_lock", "lock_past_the_window"])
+def test_a_cancel_before_the_first_proposal_says_only_what_is_true_of_the_lock(home: Path, monkeypatch, locked) -> None:
+    csv, pack, stamps = _inputs(home)
+    if locked:
+        _lock(home, stamps[22], stamps[23])
+    held, go = threading.Event(), threading.Event()
+    propose = bayesian_sweep.propose
+
+    def held_propose(*args, **kwargs):
+        held.set()
+        assert go.wait(20)
+        return propose(*args, **kwargs)
+
+    monkeypatch.setattr(bayesian_sweep, "propose", held_propose)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    try:
+        status, job = _submit_job(app, csrf, session, _sweep(pack, csv, stamps, optimizer=SEARCH))
+        assert status == 200 and held.wait(20), job
+        _cancel_job(app, csrf, session, job["id"])
+    finally:
+        go.set()
+    assert _wait_terminal(app, csrf, session, job["id"])["state"] == "cancelled"
+    sweep = _view(app, csrf, session, job["id"])["sweep"]
+    assert sweep["trials"] == [] and sweep["optimizer"]["proposals"] == []
+    # With a lock, no trial scored any bar it could cover; without one, none is locked.
+    assert sweep["holdout"] == (DEVELOPMENT_HOLDOUT if locked else NO_LOCK_HOLDOUT)
+
+
+def test_a_lock_store_that_cannot_be_read_from_the_start_refuses_every_trial_and_the_entry(home: Path) -> None:
+    csv, pack, stamps = _inputs(home)
+    holdout_locks_path(home).parent.mkdir(parents=True, exist_ok=True)
+    holdout_locks_path(home).write_text("{", encoding="utf-8")
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    job_id = _run(app, csrf, session, _sweep(pack, csv, stamps, optimizer={**SEARCH, "budget": 2}))
+    sweep = _view(app, csrf, session, job_id)["sweep"]
+    assert {(t["state"], t["code"]) for t in sweep["trials"]} == {("failed", "holdout_locks_unreadable")}
+    # No trial succeeded, and still the entry does not say whether a lock exists: it cannot be known.
+    assert sweep["holdout"] == _refused("holdout_locks_unreadable", HOLDOUT_LOCKS_UNREADABLE_MESSAGE)
+    assert holdout_locks_path(home).read_text(encoding="utf-8") == "{"
+
+
+@pytest.mark.parametrize(
+    ("locked_pair", "expected"),
+    [("XRPUSD", DEVELOPMENT_HOLDOUT), ("SUIUSD", NO_LOCK_HOLDOUT)],
+    ids=["lock_on_the_market_searched", "lock_on_the_packs_first_market"],
+)
+def test_the_search_reads_the_lock_of_the_market_it_ran_not_the_packs_first(home: Path, locked_pair, expected) -> None:
+    csv, pack, stamps = _inputs(home)
+    declared = json.loads(pack.read_text(encoding="utf-8"))
+    declared["markets"] = [{"venue": "kraken", "pair": "SUIUSD"}, {"venue": "kraken", "pair": "XRPUSD"}]
+    assert pack_lint.check(declared) == []
+    pack.write_text(json.dumps(declared), encoding="utf-8")
+    # A lock past the window (bars 22 and 23), which no trial's bars reach.
+    record_holdout_lock(
+        home,
+        HoldoutLockKey("sma-cross", "kraken", locked_pair, "1h"),
+        holdout_from_ms=stamps[22],
+        holdout_to_ms=stamps[23],
+        locked_at="2026-12-01T00:00:00Z",
+        job_id="lock",
+        run_id=None,
+    )
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    job_id = _run(app, csrf, session, _sweep(pack, csv, stamps, optimizer={**SEARCH, "budget": 2}, pair="XRPUSD"))
+    sweep = _view(app, csrf, session, job_id)["sweep"]
+    assert [(t["state"], t["run"]["inputs"]["pair"]) for t in sweep["trials"]] == [("succeeded", "XRPUSD")] * 6
+    assert sweep["holdout"] == expected
+
+
+@pytest.mark.parametrize(
+    ("pair", "locked"),
+    [("DOGEUSD", False), ("DOGEUSD", True), ("", False)],
+    ids=["no_lock", "lock_left_on_a_market_the_strategy_dropped", "an_empty_pair"],
+)
+def test_a_search_on_a_pair_its_strategy_has_no_market_for_says_whether_one_is_locked_there(
+    home: Path, pair: str, locked: bool
+) -> None:
+    csv, pack, stamps = _inputs(home)
+    if locked:
+        # Locks are the strategy's: one set while it still named DOGEUSD stays after the pack drops that market.
+        record_holdout_lock(
+            home,
+            HoldoutLockKey("sma-cross", "kraken", "DOGEUSD", "1h"),
+            holdout_from_ms=stamps[22],
+            holdout_to_ms=stamps[23],
+            locked_at="2026-12-01T00:00:00Z",
+            job_id="lock",
+            run_id=None,
+        )
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    job_id = _run(app, csrf, session, _sweep(pack, csv, stamps, optimizer={**SEARCH, "budget": 2}, pair=pair))
+    sweep = _view(app, csrf, session, job_id)["sweep"]
+    # The pack names only kraken SUIUSD: every trial is refused before it meets a lock or scores a bar.
+    assert {(t["state"], t["code"]) for t in sweep["trials"]} == {("failed", "pack_has_no_market")}
+    assert len(sweep["trials"]) == 6 and sweep["best"] is None
+    assert sweep["holdout"] == (DEVELOPMENT_HOLDOUT if locked else NO_LOCK_HOLDOUT)
+
+
+def test_a_search_sent_as_a_confirmation_is_refused_in_its_own_words_before_any_job_exists(home: Path) -> None:
+    csv, pack, stamps = _inputs(home)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    status, body = _submit_job(
+        app, csrf, session, _sweep(pack, csv, stamps, optimizer=SEARCH, confirmation=True, **_holdout(stamps))
+    )
+    assert (status, body["code"], body["message"]) == (400, "invalid_sweep", SEARCH_CONFIRMATION_MESSAGE)
+    assert body["message"] == (
+        "Bayesian search never scores a holdout, so it takes no confirmation. Send it without confirmation."
+    )
+    _no_job(app, home, csrf, session)
+    # A full sweep sent as a confirmation keeps its own words.
+    status, body = _submit_job(app, csrf, session, _sweep(pack, csv, stamps, confirmation=True, **_holdout(stamps)))
+    assert (status, body["code"], body["message"]) == (400, "invalid_sweep", SWEEP_CONFIRMATION_MESSAGE)
+    assert body["message"] == (
+        "A sweep scores the locked holdout itself, once, for its best trial. Send it without confirmation."
+    )
+    _no_job(app, home, csrf, session)

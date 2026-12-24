@@ -2,15 +2,17 @@
 
 ``frontend/src/features/research/bayesianSearchAnswers.json`` holds real
 ``GET /api/v1/jobs/{id}/sweep`` answers for a search that ends in each way a
-search can: complete; with no trial scoring the selection metric; with a
-failing trial; with every trial refused by a lock it met; with a lock set
-while it ran, finished and cancelled; running, and interrupted mid-search
-and before its first proposal; cancelled mid-proposal and before its first
-proposal; stopped by the time limit between proposals; and ending with a
-lock store that cannot be read. This module captures them afresh through
-the real API and job manager and checks the file still holds them, apart
-from job ids and what a release changes (the engine version and the digests
-built from it).
+search can: complete, with a lock past its window and with no lock at all;
+with no trial scoring the selection metric; with a failing trial; with every
+trial refused by a lock it met, and by declared bounds never locked; with a
+lock set while it ran, finished and cancelled; running, and interrupted
+mid-search and before its first proposal; cancelled mid-proposal and before
+its first proposal; stopped by the time limit between proposals; with a lock
+store that cannot be read when it ends, and from before it starts; and with
+its last save not written. This module captures them afresh through the real
+API and job manager and checks the file still holds them, apart from job ids
+and what a release changes (the engine version and the digests built from
+it).
 
 After a deliberate change to what the server answers, rebuild the file with
 ``KRELLBOT_HOME=$(mktemp -d) uv run --no-sync python -c "from
@@ -31,6 +33,7 @@ from pathlib import Path
 import pytest
 
 from krellbot.api import jobs as jobs_module
+from krellbot.api.jobs import JobManager
 from krellbot.application import bayesian_sweep
 from krellbot.application.research import ResearchService
 from krellbot.research.holdout_locks import holdout_locks_path
@@ -115,6 +118,31 @@ def capture(root: Path) -> dict[str, dict]:
     at = _Home(root, beyond)
     answers["complete"] = at.answer(at.run())
     answers["null_metric"] = at.answer(at.run(selection_metric="cagr_pct"))
+
+    # No lock on the home: every trial runs, and none writes a lock.
+    at = _Home(root)
+    answers["no_lock"] = at.answer(at.run())
+    # Declared bounds inside the window: every trial is refused, so none writes the lock they declare.
+    at = _Home(root)
+    answers["declared_bounds_never_locked"] = at.answer(
+        at.run(holdout_from_ms=at.stamps[15], holdout_to_ms=at.stamps[16])
+    )
+    # A lock store that cannot be read from the start: every trial is refused.
+    at = _Home(root)
+    holdout_locks_path(at.home).parent.mkdir(parents=True, exist_ok=True)
+    holdout_locks_path(at.home).write_text("{", encoding="utf-8")
+    answers["lock_store_unreadable_before_the_search"] = at.answer(at.run())
+
+    with pytest.MonkeyPatch.context() as mp:
+        at = _Home(root, beyond)
+        persist = JobManager._persist_sweep
+
+        def unsaved_end(self, job_id, ledger, results):
+            # The save that writes the holdout entry, the search's last, fails.
+            return False if results.get("holdout") is not None else persist(self, job_id, ledger, results)
+
+        mp.setattr(JobManager, "_persist_sweep", unsaved_end)
+        answers["final_save_failed"] = at.answer(at.run(expect="failed"))
 
     with pytest.MonkeyPatch.context() as mp:
         at = _Home(root, beyond)
@@ -240,6 +268,9 @@ def test_the_recorded_answers_cover_every_holdout_entry_a_search_writes() -> Non
     assert entries == {
         "complete": "optimizer_development_only",
         "null_metric": "optimizer_development_only",
+        # No lock exists: the full sweep's no-lock code, also for declared bounds no trial locked.
+        "no_lock": "holdout_not_locked",
+        "declared_bounds_never_locked": "holdout_not_locked",
         # A trial that raised: which bars it scored is unknown while a lock exists.
         "failing_trial": "best_trial_scored_holdout",
         "window_reaches_lock": "optimizer_development_only",
@@ -250,15 +281,23 @@ def test_the_recorded_answers_cover_every_holdout_entry_a_search_writes() -> Non
         "cancelled_mid_proposal": "optimizer_development_only",
         "time_limit_between_proposals": "optimizer_development_only",
         "lock_store_unreadable": "holdout_locks_unreadable",
+        "lock_store_unreadable_before_the_search": "holdout_locks_unreadable",
         "interrupted_before_first_proposal": None,
         "cancelled_before_first_proposal": "optimizer_development_only",
+        # The save that writes the entry failed, so the last one written has none.
+        "final_save_failed": None,
     }
-    # None of them is a score or a reveal.
+    # None of them is a score or a reveal, and a finished search always has its entry.
     assert all(
         body["sweep"]["holdout"] is None
         or (
-            body["sweep"]["holdout"]["status"] in ("not_scored", "refused")
+            body["sweep"]["holdout"]["status"] in ("no_lock", "not_scored", "refused")
             and body["sweep"]["holdout"]["reveal"] is None
         )
         for body in recorded.values()
+    )
+    assert all(
+        body["sweep"]["holdout"] is not None
+        for body in recorded.values()
+        if body["sweep"]["complete"] or body["state"] == "succeeded"
     )

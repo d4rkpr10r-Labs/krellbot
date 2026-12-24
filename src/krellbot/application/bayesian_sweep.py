@@ -40,13 +40,16 @@ in, changes a proposal. A metric value enters as ``Decimal(str(value))``.
 
 The search never scores the locked holdout and records no reveal: the job
 layer never calls its holdout scorer. When the search ends, however it ends,
-and a trial has succeeded, the job layer reads the lock once more: a lock set
-while the search ran over bars a trial already scored, or a lock while some
-trial's bars are unknown, gives the full sweep's refusal in its words
-(``best_trial_scored_holdout``); otherwise the entry is
-``development_holdout``. Its best trial is the best of the variants it
-proposed, chosen from the same development results that steered it, so it is
-a development figure only.
+the job layer reads the lock for its market once more and its entry says what
+is then true. No lock: ``no_lock_holdout``, the full sweep's ``no_lock``
+status and code in a search's words, also when declared bounds were never
+locked because no trial succeeded. A lock file that cannot be read: refused
+(``holdout_locks_unreadable``). Once a trial has succeeded, a lock set while
+the search ran over bars a trial already scored, or a lock while some trial's
+bars are unknown, gives the full sweep's refusal in its words
+(``best_trial_scored_holdout``). Any other lock: ``development_holdout``. Its
+best trial is the best of the variants it proposed, chosen from the same
+development results that steered it, so it is a development figure only.
 """
 
 from __future__ import annotations
@@ -57,8 +60,10 @@ from decimal import Context, Decimal, localcontext
 from typing import Any
 
 from krellbot.application.research_sweep import (
+    CODE_HOLDOUT_NOT_LOCKED,
     CODE_SWEEP_TIME_LIMIT,
     CODE_TRIAL_CANCELLED,
+    HOLDOUT_NO_LOCK,
     HOLDOUT_NOT_SCORED,
     OPTIMIZER_MODEL,
     SELECTION_COST_SCENARIO,
@@ -86,10 +91,17 @@ NOISE = Decimal("0.01")
 EXPLORATION = Decimal("1.5")
 
 CODE_DEVELOPMENT_ONLY = "optimizer_development_only"
+# A lock exists for the search's market and, when the search ended, covered no bars a succeeded trial scored.
 DEVELOPMENT_ONLY_MESSAGE = (
-    "Bayesian search chose its variants from development results, so it never scores a locked holdout "
-    "and records no reveal. Each trial met the holdout lock before it ran, and when the search ended no "
-    "locked holdout covered bars scored by a trial that succeeded."
+    "A holdout is locked for this strategy on this market. Bayesian search chose its variants from "
+    "development results, so it never scores the holdout and records no reveal. When the search ended, "
+    "the lock covered no bars scored by a trial that succeeded."
+)
+# No lock exists for the search's market when it ended: the full sweep's no-lock words, said of a search,
+# which would not score a lock either.
+NO_LOCK_MESSAGE = (
+    "No holdout is locked for this strategy on this market. Bayesian search never scores a holdout and "
+    "records no reveal. Every trial here is in-sample."
 )
 
 Position = tuple[int, ...]
@@ -184,9 +196,15 @@ def new_search_record(optimizer: dict, trials: Sequence[SweepTrial]) -> dict:
 
 
 def development_holdout() -> dict:
-    """A Bayesian sweep's holdout entry when no lock covers bars a succeeded trial scored: not scored, and why."""
+    """A Bayesian sweep's holdout entry when a lock exists and covers no bars a succeeded trial scored."""
 
     return holdout_entry(HOLDOUT_NOT_SCORED, code=CODE_DEVELOPMENT_ONLY, message=DEVELOPMENT_ONLY_MESSAGE)
+
+
+def no_lock_holdout() -> dict:
+    """A Bayesian sweep's holdout entry when no holdout is locked for its market: the full sweep's status and code."""
+
+    return holdout_entry(HOLDOUT_NO_LOCK, code=CODE_HOLDOUT_NOT_LOCKED, message=NO_LOCK_MESSAGE)
 
 
 def _text(value: Decimal) -> str:
@@ -286,11 +304,13 @@ __all__ = [
     "DEVELOPMENT_ONLY_MESSAGE",
     "EXPLORATION",
     "NOISE",
+    "NO_LOCK_MESSAGE",
     "PRECISION",
     "SCALE",
     "Proposal",
     "development_holdout",
     "new_search_record",
+    "no_lock_holdout",
     "propose",
     "search",
 ]

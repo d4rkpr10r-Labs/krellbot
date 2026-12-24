@@ -7,9 +7,10 @@ import recorded from "./bayesianSearchAnswers.json";
 /**
  * Bayesian search (ADR 0712): a research.sweep may run only a budget of its
  * declared variants, chosen one at a time from development results, and
- * never scores the locked holdout. The panel offers it as a labelled option
- * that says so; the result lists each proposal's figures; the reader refuses
- * any record that contradicts how the search runs.
+ * never scores a holdout. The panel offers it as a labelled option that says
+ * so; the result lists each proposal's figures, says beside its best that
+ * the best is optimistic, and says only what is true of the lock; the reader
+ * refuses any record that contradicts how the search runs.
  *
  * Transport note: the view tests use in-memory vi.fn() clients standing in
  * for the loopback research API, and the client tests stub fetch. Every
@@ -29,7 +30,12 @@ type Wire = Record<string, any>;
 
 const ANSWERS = recorded as unknown as Record<string, Wire>;
 const NAMES = Object.keys(ANSWERS);
+// A lock past the window, which no trial's bars reached.
 const HOLDOUT_WORDS: string = ANSWERS.complete.sweep.holdout.message;
+// No lock at all.
+const NO_LOCK_WORDS: string = ANSWERS.no_lock.sweep.holdout.message;
+const CAVEAT =
+  "Each best here was picked from the same development results that steered the search, so it is optimistic.";
 
 /** A recorded answer, changed by ``change``. */
 function answer(name: string, change: (sweep: Wire) => void = () => undefined): Wire {
@@ -100,14 +106,19 @@ describe("Bayesian search: the panel option", () => {
     const note = described(toggle);
     expect(note).toContain("chosen one at a time from the development results so far");
     expect(note).toContain("best trial is optimistic and is not shown to be a better strategy");
-    expect(note).toContain("The locked holdout is never scored and no reveal is recorded.");
+    // True whether or not a lock exists.
+    expect(note).toContain("No holdout is scored and no reveal is recorded.");
+    expect(note).not.toContain("locked holdout");
     // The full sweep's words until the option is chosen; no budget field until then.
     expect(within(panel()).getByText(/a locked holdout is then scored once/)).toBeTruthy();
     expect(within(panel()).queryByLabelText("Variant budget")).toBeNull();
 
     fireEvent.click(toggle);
     expect(within(panel()).queryByText(/a locked holdout is then scored once/)).toBeNull();
-    expect(within(panel()).getByText(/Declared holdout bounds are locked, but the search never scores the holdout\./)).toBeTruthy();
+    // A declared lock is written only when a trial succeeds.
+    expect(
+      within(panel()).getByText(/Declared holdout bounds are locked once a trial succeeds, but the search never scores a holdout\./),
+    ).toBeTruthy();
     const budget = within(panel()).getByLabelText("Variant budget") as HTMLInputElement;
     expect(budget.getAttribute("inputmode")).toBe("numeric");
     expect(described(budget)).toBe("From 1 to 64 variants. A grid with fewer variants runs each of them once.");
@@ -181,14 +192,89 @@ describe("Bayesian search: the result", () => {
     ]);
     const note = within(record).getByTestId("research-sweep-search-note").textContent ?? "";
     expect(note).toContain("Variants the search did not propose never ran, and one of them could score better.");
-    expect(note).toContain("so it is optimistic. The locked holdout was not scored.");
+    expect(note).toContain("The search scored no holdout.");
     expect(within(result).getByTestId("research-sweep-holdout-words").textContent).toBe(HOLDOUT_WORDS);
-    expect(HOLDOUT_WORDS).toContain("it never scores a locked holdout and records no reveal");
+    expect(HOLDOUT_WORDS).toBe(
+      "A holdout is locked for this strategy on this market. Bayesian search chose its variants from development " +
+        "results, so it never scores the holdout and records no reveal. When the search ended, the lock covered " +
+        "no bars scored by a trial that succeeded.",
+    );
     expect(within(result).getByTestId("research-sweep-selection").textContent).toContain(
       "A tie goes to the earliest trial. Only the variants the search proposed were ranked.",
     );
     // Nothing on the result claims a better or optimal strategy.
     expect(result.textContent ?? "").not.toMatch(/better strategy|optimal|outperform|improve/i);
+  });
+
+  it("says beside the best, outside the closed record, that the best is optimistic", async () => {
+    const client = makeClient();
+    await openPanel(client);
+    fireEvent.click(within(panel()).getByRole("button", { name: "Run sweep" }));
+    const result = await screen.findByTestId("research-sweep-result");
+    const record = within(result).getByTestId("research-sweep-search") as HTMLDetailsElement;
+    expect(record.open).toBe(false);
+    const caveat = within(result).getByTestId("research-sweep-search-caveat");
+    expect(caveat.textContent).toBe(CAVEAT);
+    expect(record.contains(caveat)).toBe(false);
+    // A left-rule callout, right after the best line.
+    expect(caveat.tagName).toBe("P");
+    expect(caveat.className).toBe("kbot-research__sweep-note");
+    expect(caveat.previousElementSibling).toBe(within(result).getByTestId("research-sweep-best-line"));
+    expect(within(result).getByTestId("research-sweep-best").textContent).toMatch(/^t03 · /);
+  });
+
+  it("keeps the caveat when only another cost scenario has a best", async () => {
+    // Every first-scenario trial failed, say: no best, but a best under the second scenario.
+    const sweep = read("complete", (s) => {
+      s.best = null;
+      s.neighbours = [];
+      s.best_by_cost_scenario[0].best = null;
+    });
+    expect(sweep?.best_by_cost_scenario[1].best?.trial_id).toBe("t04");
+    const client = makeClient(sweep);
+    await openPanel(client);
+    fireEvent.click(within(panel()).getByRole("button", { name: "Run sweep" }));
+    const result = await screen.findByTestId("research-sweep-result");
+    expect(within(result).getByTestId("research-sweep-search-caveat").textContent).toBe(CAVEAT);
+  });
+
+  it.each(["null_metric", "time_limit_between_proposals", "cancelled_before_first_proposal"])(
+    "shows no caveat when the %s answer has no best to qualify",
+    async (name) => {
+      const sweep = sweepOf(name);
+      expect([sweep.best, ...sweep.best_by_cost_scenario.map((row) => row.best)].every((ref) => ref === null)).toBe(
+        true,
+      );
+      const client = makeClient(sweep);
+      await openPanel(client);
+      fireEvent.click(within(panel()).getByRole("button", { name: "Run sweep" }));
+      const result = await screen.findByTestId("research-sweep-result");
+      expect(within(result).queryByTestId("research-sweep-search-caveat")).toBeNull();
+    },
+  );
+
+  it.each<[string, string]>([
+    ["no_lock", "No holdout is locked"],
+    ["declared_bounds_never_locked", "No holdout is locked"],
+    ["window_reaches_lock", "A holdout is locked"],
+    ["cancelled_before_first_proposal", "A holdout is locked"],
+  ])("says only what is true of the lock in the %s answer", async (name, start) => {
+    const client = makeClient(sweepOf(name));
+    await openPanel(client);
+    fireEvent.click(within(panel()).getByRole("button", { name: "Run sweep" }));
+    const result = await screen.findByTestId("research-sweep-result");
+    const shown = within(result).getByTestId("research-sweep-holdout-words").textContent ?? "";
+    expect(shown).toBe(ANSWERS[name].sweep.holdout.message);
+    expect(shown.startsWith(start)).toBe(true);
+    expect(shown).toBe(start === "No holdout is locked" ? NO_LOCK_WORDS : HOLDOUT_WORDS);
+    expect(NO_LOCK_WORDS).toBe(
+      "No holdout is locked for this strategy on this market. Bayesian search never scores a holdout and records " +
+        "no reveal. Every trial here is in-sample.",
+    );
+    // Nowhere on the result is a lock assumed that may not exist.
+    if (start === "No holdout is locked") {
+      expect(result.textContent ?? "").not.toMatch(/locked holdout|A holdout is locked/);
+    }
   });
 
   it("tells a step the grid never declared from one the search never proposed", async () => {
@@ -264,6 +350,31 @@ describe("Bayesian search: the reader", () => {
     expect(read("interrupted_before_first_proposal", (s) => delete s.optimizer)).toBeNull();
   });
 
+  it("reads a search with no holdout entry only while it has not finished", () => {
+    // Running, interrupted by a restart, or stopped with its last save not written: the server's answers.
+    for (const name of ["running", "interrupted", "interrupted_before_first_proposal", "final_save_failed"]) {
+      expect(ANSWERS[name].sweep.holdout).toBeNull();
+      expect(ANSWERS[name].sweep.complete).toBe(false);
+      expect(read(name)).not.toBeNull();
+    }
+    expect(ANSWERS.final_save_failed.state).toBe("failed");
+    // The entry is written in the save that finishes a search, so a finished one always has it.
+    expect(read("complete", (s) => (s.holdout = null))).toBeNull();
+    const stopped = answer("time_limit_between_proposals", (s) => (s.holdout = null));
+    expect(readResearchSweep({ ...stopped, state: "failed" })).not.toBeNull();
+    expect(readResearchSweep({ ...stopped, state: "cancelled" })).not.toBeNull();
+    expect(readResearchSweep({ ...stopped, state: "succeeded" })).toBeNull();
+  });
+
+  it("reads a lock file it cannot read as refused whether or not a trial succeeded", () => {
+    const sweep = read("lock_store_unreadable_before_the_search");
+    expect(sweep?.trials.map((t) => [t.state, t.code])).toEqual(
+      Array(6).fill(["failed", "holdout_locks_unreadable"]),
+    );
+    expect(sweep?.holdout?.code).toBe("holdout_locks_unreadable");
+    expect(read("lock_store_unreadable")?.trials.some((t) => t.state === "succeeded")).toBe(true);
+  });
+
   it.each<[string, (s: Wire) => void]>([
     ["another model", (s) => (s.optimizer.model = "gp_ucb_v2")],
     ["a budget of 0", (s) => (s.optimizer.budget = 0)],
@@ -295,6 +406,10 @@ describe("Bayesian search: the reader", () => {
       s.optimizer.proposals[0].mean = "0.100000000000";
       s.optimizer.proposals[0].upper_bound = "1.6000000000000";
     }],
+    ["a first proposal whose spread is not the prior's", (s) => {
+      s.optimizer.proposals[0].spread = "0.900000000000";
+      s.optimizer.proposals[0].upper_bound = "1.3500000000000";
+    }],
     ["a variant proposed twice", (s) => {
       for (const t of s.trials.slice(4)) t.parameters = { ...s.trials[2].parameters };
     }],
@@ -312,20 +427,48 @@ describe("Bayesian search: the reader", () => {
     ["a confirmation trial", (s) => (s.trials[4].label = "confirmation — holdout revealed 1 time")],
     ["a best the search never ran", (s) => (s.best = { ...s.best, trial_id: "t09" })],
     ["a neighbour the search never ran", (s) => (s.neighbours[0].lower = { ...s.neighbours[0].lower, trial_id: "t11" })],
+    ["a higher neighbour the search never ran", (s) => {
+      s.neighbours[0].higher = { ...s.neighbours[0].lower, trial_id: "t11", value: 100 };
+    }],
+    ["a best under a cost scenario the search never ran", (s) => {
+      s.best_by_cost_scenario[1].best = { ...s.best_by_cost_scenario[1].best, trial_id: "t09" };
+    }],
+    ["a finished search with no holdout entry", (s) => (s.holdout = null)],
     ["a scored holdout", (s) => {
       Object.assign(s.holdout, { status: "scored", code: null, trial_id: "t03", metrics: { total_return_pct: 2 } });
     }],
     ["a recorded reveal", (s) => (s.holdout.reveal = { count: 1, revealed_at: "2026-12-01T00:00:00Z" })],
     ["a holdout run", (s) => (s.holdout.run = { run_id: "9".repeat(64), state: "succeeded" })],
+    ["a holdout run id", (s) => (s.holdout.run_id = "9".repeat(64))],
     ["another holdout code", (s) => (s.holdout.code = "no_best_trial")],
     ["the development entry as a refusal", (s) => (s.holdout.status = "refused")],
+    ["the development entry as no lock", (s) => (s.holdout.status = "no_lock")],
     ["a holdout entry without words", (s) => (s.holdout.message = null)],
+    ["a development entry in other words", (s) => (s.holdout.message = "Bayesian search found the best strategy.")],
+    ["the development entry in the no-lock words", (s) => (s.holdout.message = NO_LOCK_WORDS)],
   ])("refuses the complete answer with %s", (_name, change) => {
     expect(read("complete", change)).toBeNull();
   });
 
   it.each<[string, string, (s: Wire) => void]>([
-    // The server refuses an entry only once a trial has succeeded.
+    // Proposal 2 followed a failed trial: no score informed it either.
+    ["a later proposal no score informed that is not the flat prior", "failing_trial", (s) => {
+      s.optimizer.proposals[1].mean = "0.100000000000";
+      s.optimizer.proposals[1].upper_bound = "1.6000000000000";
+    }],
+    ["a later proposal no score informed whose spread is not the prior's", "null_metric", (s) => {
+      s.optimizer.proposals[2].spread = "0.900000000000";
+      s.optimizer.proposals[2].upper_bound = "1.3500000000000";
+    }],
+    ["a no-lock entry in other words", "no_lock", (s) => (s.holdout.message = "No holdout is locked.")],
+    ["a no-lock entry with the development code", "no_lock", (s) => (s.holdout.code = "optimizer_development_only")],
+    ["the no-lock entry as not scored", "declared_bounds_never_locked", (s) => (s.holdout.status = "not_scored")],
+    ["a no-lock entry in the development words", "no_lock", (s) => (s.holdout.message = HOLDOUT_WORDS)],
+    ["a no-lock entry naming a trial", "no_lock", (s) => (s.holdout.trial_id = "t03")],
+    ["an unreadable lock file without words", "lock_store_unreadable_before_the_search", (s) => {
+      s.holdout.message = null;
+    }],
+    // The server refuses an entry for bars a trial scored only once a trial has succeeded.
     ["a refusal where no trial succeeded", "window_reaches_lock", (s) => {
       s.holdout = structuredClone(ANSWERS.lock_set_mid_search.sweep.holdout);
     }],
@@ -335,7 +478,9 @@ describe("Bayesian search: the reader", () => {
     ["another refusal code", "lock_set_mid_search", (s) => (s.holdout.code = "holdout_overlap")],
     ["the lock-change refusal", "lock_set_mid_search", (s) => (s.holdout.code = "holdout_lock_changed")],
     ["a refusal code as not scored", "lock_set_mid_search", (s) => (s.holdout.status = "not_scored")],
-    ["a no-lock entry", "lock_set_mid_search", (s) => Object.assign(s.holdout, { status: "no_lock", code: "holdout_not_locked" })],
+    ["a no-lock entry in a refusal's words", "lock_set_mid_search", (s) => {
+      Object.assign(s.holdout, { status: "no_lock", code: "holdout_not_locked" });
+    }],
     ["a refusal naming the best trial, as a full sweep's does", "lock_set_mid_search", (s) => (s.holdout.trial_id = "t01")],
     ["a refusal without words", "lock_set_mid_search_cancelled", (s) => (s.holdout.message = null)],
     ["a refusal with a reveal", "lock_store_unreadable", (s) => (s.holdout.reveal = { count: 1, revealed_at: "2026-12-01T00:00:00Z" })],
