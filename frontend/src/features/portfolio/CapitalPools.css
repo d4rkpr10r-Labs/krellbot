@@ -51,6 +51,11 @@
 }
 .kbot-risk :is(input, textarea) { width: 100%; }
 .kbot-risk :is(form, fieldset) > button { justify-self: start; }
+/* Unavailable while a save runs, yet focusable, like the shell's disabled buttons. */
+.kbot-risk button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
 /* A note that needs attention, and a caution callout: a coloured rule on the left, never a box. */
 .kbot-risk__alert { color: var(--caution-text); }
 .kbot-risk__callout {

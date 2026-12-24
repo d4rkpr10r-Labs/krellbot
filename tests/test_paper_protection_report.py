@@ -166,6 +166,23 @@ def _tick(home, bar, *, at=None):
     fixture._Paper(home).tick(*CLOSES[: bar + 1], at=fixture.T0 + bar * 3600 if at is None else at)
 
 
+def _months(home):
+    return sorted((home / "journal").glob("*.jsonl"))
+
+
+def _close(home, paper):
+    """The operator closes the run's position on the last bar of ``paper.bars``, at ``paper.now``."""
+    closed = run.close_position(
+        venue="kraken",
+        pair=fixture.PAIR,
+        confirmation=fixture.PAIR,
+        open_venue=lambda _armed: (paper.venue, lambda *_: paper.bars),
+        home=home,
+        clock=lambda: paper.now,
+    )
+    assert closed.code == "position_closed"
+
+
 @pytest.mark.parametrize("ahead", [2, 4])
 def test_a_check_written_while_the_clock_ran_ahead_never_stands_for_the_checks_after_it(home, ahead):
     arm = fixture._arm(home)
@@ -232,18 +249,57 @@ def test_an_operator_close_after_the_last_check_leaves_the_run_unknown_until_the
     for bar in (1, 2):
         paper.tick(*CLOSES[: bar + 1], at=fixture.T0 + bar * 3600)
     assert _row(home)["status"] == "clear"
-    closed = run.close_position(
-        venue="kraken",
-        pair=fixture.PAIR,
-        confirmation=fixture.PAIR,
-        open_venue=lambda _armed: (paper.venue, lambda *_: paper.bars),
-        home=home,
-        clock=lambda: paper.now,
-    )
-    assert closed.code == "position_closed"
+    _close(home, paper)
     # The close ended a trade that the check of bar 2 never read.
     row = _row(home)
     assert (row["status"], row["bar_ms"], row["locks"]) == ("unknown", None, [])
     paper.tick(*CLOSES[:4], at=fixture.T0 + 3 * 3600)
     row = _row(home)
     assert (row["status"], row["bar_ms"]) == ("locked", 3 * fixture.H)
+
+
+def test_a_close_filed_in_an_earlier_month_on_the_bar_of_a_check_written_while_the_clock_ran_ahead_leaves_it_unknown(
+    home,
+):
+    arm = fixture._arm(home)
+    Path(arm.pack_path).write_text(json.dumps(pack(cooldown={"lock_bars": 2})))
+    paper = fixture._Paper(home)
+    paper.tick(*CLOSES[:2], at=fixture.T0 + 3600)
+    paper.tick(*CLOSES[:3], at=DECEMBER)
+    # Nothing follows the check of bar 2, so it stands although its clock ran ahead.
+    assert (_row(home)["status"], _row(home)["bar_ms"]) == ("clear", 2 * fixture.H)
+    # The clock is set right and the operator closes on bar 2, so the close is filed before the check.
+    paper.now = fixture.T0 + 2 * 3600 + 60
+    _close(home, paper)
+    early, late = (
+        [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines()] for path in _months(home)
+    )
+    assert (early[-1]["bar_ts"], early[-1]["detail"]["reason"]) == (2 * fixture.H, "close")
+    assert [record["bar_ts"] for record in late] == [2 * fixture.H]
+    row = _row(home)
+    assert (row["status"], row["bar_ms"], row["reason"], row["locks"]) == ("unknown", None, None, [])
+    # Once the clock reaches December again, the next check follows both and stands.
+    paper.tick(*CLOSES[:4], at=DECEMBER + 3600)
+    receipt = fixture._bar_record(home, 3)["protections"]
+    row = _row(home)
+    assert (row["bar_ms"], row["status"], row["reason"]) == (3 * fixture.H, receipt["status"], receipt["reason"])
+
+
+def test_a_check_after_a_close_on_the_same_bar_in_the_same_month_stands(home):
+    arm = fixture._arm(home)
+    Path(arm.pack_path).write_text(json.dumps(pack(cooldown={"lock_bars": 2})))
+    paper = fixture._Paper(home)
+    paper.tick(*CLOSES[:2], at=fixture.T0 + 3600)
+    # The operator closes once bar 2 has closed, before the tick checks it.
+    paper.bars = fixture._bars(*CLOSES[:3])
+    paper.now = fixture.T0 + 2 * 3600 - 60
+    _close(home, paper)
+    assert _row(home)["status"] == "unknown"
+    paper.tick(*CLOSES[:3], at=fixture.T0 + 2 * 3600)
+    [receipt] = [
+        record["detail"]["protections"]
+        for record in fixture._records(home)
+        if record["bar_ts"] == 2 * fixture.H and "protections" in record["detail"]
+    ]
+    row = _row(home)
+    assert (row["bar_ms"], row["status"], row["reason"]) == (2 * fixture.H, receipt["status"], receipt["reason"])

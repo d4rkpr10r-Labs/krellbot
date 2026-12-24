@@ -7,12 +7,14 @@ close. It counts only when that record carries a check that names this run
 and the rules it checked (``run.protections.protection_ref``), so a new run,
 changed rules, rules changed back, or a tick or close that ran without these
 rules never leaves an earlier check standing. A record whose bar is lower
-than the bar of one before it (a clock set back or ahead across a month's
-file) cannot show which check is the latest, so the run stays unknown. Only
-a version 1 receipt of the exact shape ``domain.protections`` writes is
-read. Anything else, and a journal month that cannot be read (a later check
-may be in it), leaves the run unknown. The read never runs a check and never
-writes.
+than the bar of one before it, or no higher than a bar in an earlier
+month's file (a clock set back or ahead across a month's end), cannot show
+which check is the latest, so the run stays unknown. One file holds its
+records in the order they were written, so a close and then a check of the
+same bar there leave the check standing. Only a version 1 receipt of the
+exact shape ``domain.protections`` writes is read. Anything else, and a
+journal month that cannot be read (a later check may be in it), leaves the
+run unknown. The read never runs a check and never writes.
 """
 
 import json
@@ -84,16 +86,18 @@ def _check(row, rules, record):
 
 
 def _latest_evaluations(home, runs):
-    """For each run in ``runs``, its last evaluation's ``(highest bar before it, bar, detail)``.
+    """For each run in ``runs``, its last evaluation and the bars of the ones before it.
 
-    A run is its venue, pack and pair. The journal is read as the tick reads
-    it for these rules (``run.protections``): a line that is not JSON (a torn
-    write) is skipped, and a file that cannot be read or decoded makes every
-    check unknown (None).
+    Each is ``(highest bar in an earlier month's file, highest bar earlier in
+    its own file, bar, detail, file)``. A run is its venue, pack and pair. The
+    journal is read as the tick reads it for these rules
+    (``run.protections``): a line that is not JSON (a torn write) is skipped,
+    and a file that cannot be read or decoded makes every check unknown
+    (None).
     """
     directory = Path(home) / "journal"
     latest = {}
-    for path in sorted(directory.glob("*.jsonl")) if directory.is_dir() else []:
+    for index, path in enumerate(sorted(directory.glob("*.jsonl")) if directory.is_dir() else []):
         try:
             lines = path.read_text(encoding="utf-8").splitlines()
         except (OSError, ValueError):
@@ -111,8 +115,11 @@ def _latest_evaluations(home, runs):
             run = record.get("venue"), record.get("pack"), detail.get("pair")
             if not all(isinstance(part, str) for part in run) or run not in runs:
                 continue
-            highest, bar, _ = latest.get(run, (-1, -1, None))
-            latest[run] = max(highest, bar if type(bar) is int else -1), record.get("bar_ts"), detail
+            earlier, here, bar, _, seen = latest.get(run, (-1, -1, -1, None, index))
+            bar = bar if type(bar) is int else -1
+            # In a later file, every record before this one is in an earlier file.
+            earlier, here = (earlier, max(here, bar)) if seen == index else (max(earlier, here, bar), -1)
+            latest[run] = earlier, here, record.get("bar_ts"), detail, index
     return latest
 
 
@@ -152,8 +159,9 @@ def protection_report(home):
     for run, (ref, row, rules) in active.items():
         if latest is None or run not in latest:
             continue
-        highest, bar, detail = latest[run]
-        # Only a check of this run and these rules, recorded after every bar before it, stands for the run.
-        if detail.get("protection_ref") == ref and not (type(bar) is int and bar < highest):
+        earlier, here, bar, detail, _ = latest[run]
+        # Only a check of this run and these rules stands for the run, and only when no record before it has a
+        # later bar, nor the same bar in an earlier month's file: a clock set ahead files a check after what followed.
+        if detail.get("protection_ref") == ref and not (type(bar) is int and (bar <= earlier or bar < here)):
             _check(row, rules, (bar, detail.get("protections")))
     return {"schema_version": 1, "runs": rows}

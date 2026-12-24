@@ -283,3 +283,78 @@ it("refuses a family report naming a market for a reason it cannot explain", asy
   expect(screen.queryByText("Add event family")).toBeNull();
   expect(screen.getByText("Save loss limits")).toBeTruthy();
 });
+
+it("says a save is in progress instead of dropping a second one, and never calls edits made during it saved", async () => {
+  let answer!: (response: Response) => void;
+  const submit = serve({
+    "global-loss": [ready], protections: [noRuns], "family-risk": [noFamilies],
+    "PUT global-loss": [new Promise<Response>(resolve => { answer = resolve; }), {...saved, revision: 6, limits: {USD: "99"}}],
+  });
+  await addLimit("12.5");
+  const field = screen.getByLabelText("Loss amount 1") as HTMLInputElement;
+  const save = screen.getByText("Save loss limits") as HTMLButtonElement;
+  save.focus();
+  fireEvent.click(save);
+  await waitFor(() => expect(submit).toHaveBeenCalledTimes(1));
+  // Unavailable while the save runs, yet still focusable, so focus stays on it.
+  expect(save.getAttribute("aria-disabled")).toBe("true");
+  expect(save.disabled).toBe(false);
+  expect(document.activeElement).toBe(save);
+  fireEvent.change(field, {target: {value: "99"}});
+  // Enter in a field submits the form.
+  fireEvent.submit(field.form!);
+  expect(regions()[1].textContent).toBe("A save is in progress. Wait for it to finish before saving again.");
+  fireEvent.click(save);
+  expect(submit).toHaveBeenCalledTimes(1);
+  await act(async () => { answer(Response.json(saved)); });
+  await waitFor(() => expect(regions()[1].textContent).toBe(
+    "Loss limits saved. Edits made during the save are not saved yet."));
+  expect(field.value).toBe("99");
+  expect(save.getAttribute("aria-disabled")).toBe("false");
+  fireEvent.submit(field.form!);
+  await waitFor(() => expect(regions()[1].textContent).toBe("Loss limits saved"));
+  expect(JSON.parse(submit.mock.calls[1][0].body)).toEqual({revision: 5, max_age_seconds: 300, limits: {USD: "99"}});
+});
+
+it.each([["brings unchanged settings", ready], ["brings newer settings", saved], ["fails", 503]])(
+  "keeps the note of a save it could not confirm when a refresh queued behind it %s, until Reload", async (_name, reply) => {
+    let answer!: (response: Response) => void;
+    serve({
+      "global-loss": [ready, reply, saved], protections: [noRuns], "family-risk": [noFamilies],
+      "PUT global-loss": [new Promise<Response>(resolve => { answer = resolve; })],
+    });
+    await addLimit();
+    fireEvent.click(screen.getByText("Save loss limits"));
+    await waitFor(() => expect(calls).toContain("PUT global-loss"));
+    view.rerender(<RiskControls refreshKey={1} onChange={vi.fn()} />);
+    await act(async () => { answer(new Response(null, {status: 500})); });
+    await waitFor(() => expect(calls.filter(route => route === "global-loss")).toHaveLength(2));
+    await waitFor(() => expect(screen.queryAllByText(/^(Checking|Saving)…$/)).toHaveLength(0));
+    expect(regions()[1].textContent).toBe("Could not confirm the save. Reload to check the saved settings.");
+    expect((screen.getByLabelText("Loss amount 1") as HTMLInputElement).value).toBe("12.5");
+    const reload = screen.getByRole("button", {name: "Reload global paper loss"});
+    expect(reload.textContent).toBe("Reload");
+    fireEvent.click(reload);
+    await waitFor(() => expect(regions()[1].textContent).toBe("Reloaded."));
+  });
+
+it("says event families were saved when their usage could not be read, and saves next from the saved revision", async () => {
+  const submit = serve({
+    "global-loss": [ready], protections: [noRuns], "family-risk": [{...noFamilies, revision: 7, limits: [rain], usage: [unused]}],
+    "PUT family-risk": [
+      Promise.resolve(Response.json({code: "family_policy_saved_usage_unknown", revision: 8}, {status: 503})),
+      {...noFamilies, revision: 9, limits: [{...rain, max_markets: 4}], usage: [unused]},
+    ],
+  });
+  expect(await screen.findByText(/0 of 3 markets/)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Market cap 1"), {target: {value: "2"}});
+  fireEvent.click(screen.getByText("Save event families"));
+  await waitFor(() => expect(regions()[2].textContent).toBe(
+    "Event families saved, but their usage could not be read. Reload to check it."));
+  expect(screen.queryByText(/of 3 markets/)).toBeNull();
+  expect((screen.getByLabelText("Market cap 1") as HTMLInputElement).value).toBe("2");
+  fireEvent.change(screen.getByLabelText("Market cap 1"), {target: {value: "4"}});
+  fireEvent.click(screen.getByText("Save event families"));
+  await waitFor(() => expect(regions()[2].textContent).toBe("Event families saved"));
+  expect(JSON.parse(submit.mock.calls[1][0].body).revision).toBe(8);
+});

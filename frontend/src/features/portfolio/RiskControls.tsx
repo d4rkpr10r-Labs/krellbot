@@ -19,8 +19,8 @@ type Guards = { runs: Guard[] };
 type LimitRow = { id: string; unit: string; amount: string };
 type GroupEdit = { id: string; ids: string; markets: string; limits: Limits };
 type Route = "protections" | "global-loss" | "family-risk";
-// A save. `saved` runs with the confirmed report in the same update that shows it.
-type Save<T> = (body: object, saved: (data: T) => void) => Promise<T | undefined>;
+// A save. `saved` runs with the saved report in the update that shows it, and says if the editor holds newer edits.
+type Save<T> = (body: object, saved: (data: T) => boolean) => Promise<T | undefined>;
 // The server's fixed-point text: no exponent, no leading zeros, at most 12 decimal places.
 const decimal = /^(0|[1-9]\d{0,17})(\.\d{1,12})?$/;
 const units = (ids: string[]) => [...new Set(ids.map(id => id.startsWith("polymarket:") ? "pUSD" : "USD"))];
@@ -29,6 +29,14 @@ let rowCount = 0;
 const rowId = () => String(++rowCount);
 const UNVERIFIED = "closed_trade_unverified";
 const RELOADED = "Reloaded.";
+const SAVING = "Saving…";
+const IN_PROGRESS = "A save is in progress. Wait for it to finish before saving again.";
+const UNSAVED = "Edits made during the save are not saved yet.";
+// Kept until a Reload or a confirmed save: settings read meanwhile cannot say whether this save went through.
+const UNCONFIRMED = "Could not confirm the save. Reload to check the saved settings.";
+const sectionNames: Record<Route, string> = {
+  protections: "spot entry protections", "global-loss": "global paper loss", "family-risk": "event family risk",
+};
 const STALE = "The saved settings changed since these edits began. Your edits are kept. Reload to start from the saved settings.";
 // Past this many, markets without a usable event identity wait behind a disclosure, so a phone is not flooded.
 const SHOWN = 3;
@@ -69,7 +77,7 @@ function failure(route: Route, status: number, save = false) {
   if (status === 409) return "Settings changed elsewhere. Reload before saving.";
   if (status === 400) return route === "global-loss" ? "Check the age, each currency and amount." : "Check the event IDs, caps and currencies.";
   // Any other answer, or none, may hide a save that went through.
-  if (save) return "Could not confirm the save. Reload to check the saved settings.";
+  if (save) return UNCONFIRMED;
   return route === "protections" ? "Protection checks unavailable. Reload to try again."
     : "Status unavailable. Reload to check the saved limits.";
 }
@@ -105,16 +113,19 @@ function useReport<T extends object>(route: Route, refresh: number, done: string
   const [current, setCurrent] = useState(false);
   // The text of the section's one live region. An alert offers Reload beside it.
   const [note, setNote] = useState({text: "", alert: false});
-  const [busy, setBusy] = useState(false);
+  // What the section waits for: "Checking…" or "Saving…". Not announced: the live region says how it ended.
+  const [busy, setBusy] = useState("");
   // Successful reloads asked for from a note: the editor then starts again from settings saved since its edits began.
   const [reloads, setReloads] = useState(0);
   const active = useRef<AbortController | null>(null);
-  // A save in flight is never aborted or repeated. A read asked for meanwhile runs after it.
+  // A read never aborts a save in flight, and a save is never sent twice: only the 10-second timeout stops it.
+  // A read asked for meanwhile runs after it.
   const saving = useRef(false);
   const queued = useRef(false);
-  async function request(update?: object, saved?: (data: T) => void, reload = false): Promise<T | undefined> {
+  async function request(update?: object, saved?: (data: T) => boolean, reload = false): Promise<T | undefined> {
     if (saving.current) {
-      if (!update) queued.current = true;
+      if (update) setNote({text: IN_PROGRESS, alert: true});
+      else queued.current = true;
       return;
     }
     if (update && active.current) queued.current = true;
@@ -123,9 +134,12 @@ function useReport<T extends object>(route: Route, refresh: number, done: string
     active.current = controller;
     saving.current = Boolean(update);
     const timer = setTimeout(() => controller.abort(), 10_000);
+    // A failed read replaces the note, except a plain read's for a save that could not be confirmed.
+    const tell = (text: string) =>
+      setNote(old => !update && !reload && old.text === UNCONFIRMED ? old : {text, alert: true});
     // Cleared first, so a second save announces "saved" again.
     if (update) setNote({text: "", alert: false});
-    setBusy(true);
+    setBusy(update ? SAVING : "Checking…");
     try {
       const response = await fetch("/api/v1/paper/" + route, {
         method: update ? "PUT" : "GET", redirect: "error", credentials: "same-origin", cache: "no-store",
@@ -135,9 +149,23 @@ function useReport<T extends object>(route: Route, refresh: number, done: string
       });
       if (active.current !== controller) return;
       if (!response.ok) {
+        const answer = update && response.status === 503 ? await response.json().catch(() => null) : null;
+        if (active.current !== controller) return;
+        if (route === "family-risk" && answer?.code === "family_policy_saved_usage_unknown"
+            && Number.isSafeInteger(answer.revision)) {
+          // Saved, but its usage could not be read. The editor goes on from the saved revision.
+          const next = {...value!, revision: answer.revision};
+          const newer = saved?.(next);
+          setValue(next);
+          setCurrent(false);
+          setNote({text: `${done}, but their usage could not be read. Reload to check it.${newer ? " " + UNSAVED : ""}`,
+            alert: true});
+          changed?.();
+          return;
+        }
         // A refused save (400, 409) changed nothing. After any other answer the save may have gone through.
         if (!update || (response.status !== 400 && response.status !== 409)) setCurrent(false);
-        setNote({text: failure(route, response.status, Boolean(update)), alert: true});
+        tell(failure(route, response.status, Boolean(update)));
         return;
       }
       const data = await response.json();
@@ -145,25 +173,26 @@ function useReport<T extends object>(route: Route, refresh: number, done: string
       if (!validReport(route, data)) {
         throw new Error("Invalid report");
       }
-      saved?.(data);
+      const newer = saved?.(data);
       setValue(data);
       setCurrent(true);
       if (reload) setReloads(n => n + 1);
-      setNote(old => update ? {text: done, alert: false} : reload ? {text: RELOADED, alert: false}
-        : old.alert ? {text: "", alert: false} : old);
+      setNote(old => update ? {text: newer ? `${done}. ${UNSAVED}` : done, alert: false}
+        : reload ? {text: RELOADED, alert: false}
+        : old.alert && old.text !== UNCONFIRMED ? {text: "", alert: false} : old);
       if (update) changed?.();
       return data;
     } catch {
       if (active.current === controller) {
         setCurrent(false);
-        setNote({alert: true, text: update ? failure(route, 0, true) : route === "protections" ? failure(route, 0)
-          : "Could not confirm the current settings. Reload before continuing."});
+        tell(update ? UNCONFIRMED : route === "protections" ? failure(route, 0)
+          : "Could not confirm the current settings. Reload before continuing.");
       }
     } finally {
       clearTimeout(timer);
       if (active.current === controller) {
         active.current = null;
-        setBusy(false);
+        setBusy("");
       }
       if (update) {
         saving.current = false;
@@ -185,12 +214,14 @@ function useReport<T extends object>(route: Route, refresh: number, done: string
   }, []);
   const notice = <>
     <p role="status" className={note.alert ? "kbot-risk__alert" : undefined}>{note.text}</p>
-    {busy && <p>Checking…</p>}
-    {note.text && note.text !== done &&
-      <button type="button" onClick={() => void request(undefined, undefined, true)}>Reload</button>}
+    {busy && <p>{busy}</p>}
+    {((note.alert && busy !== SAVING) || note.text === RELOADED) &&
+      <button type="button" aria-label={"Reload " + sectionNames[route]}
+        onClick={() => void request(undefined, undefined, true)}>Reload</button>}
   </>;
-  const warn = (text: string) => setNote({text, alert: true});
-  return {value: current ? value : undefined, draft: value, reloads, notice, busy, request, warn};
+  // Newer settings read after a save that could not be confirmed keep its note: Reload shows what was saved.
+  const warn = (text: string) => setNote(old => text === STALE && old.text === UNCONFIRMED ? old : {text, alert: true});
+  return {value: current ? value : undefined, draft: value, reloads, notice, saving: busy === SAVING, request, warn};
 }
 
 /**
@@ -201,6 +232,8 @@ function useDraft<T extends {revision: number}, E>(data: T, reloads: number, sav
   initial: (data: T) => E) {
   const fresh = () => ({edit: initial(data), revision: data.revision, seen: data, reloads, edited: false});
   const [draft, setDraft] = useState(fresh);
+  // Counts edits, so a save that returns can tell whether the editor holds edits made after it was sent.
+  const edits = useRef(0);
   if (draft.seen !== data || draft.reloads !== reloads) {
     // Newer saved settings replace the editor only when it holds no edits, or after a Reload.
     const restart = data.revision !== draft.revision && (!draft.edited || draft.reloads !== reloads);
@@ -212,12 +245,18 @@ function useDraft<T extends {revision: number}, E>(data: T, reloads: number, sav
   }, [stale, data]);
   return {
     edit: draft.edit,
-    change: (update: (edit: E) => E) => setDraft(old => ({...old, edit: update(old.edit), edited: true})),
+    change(update: (edit: E) => E) {
+      edits.current += 1;
+      setDraft(old => ({...old, edit: update(old.edit), edited: true}));
+    },
     submit(body: object) {
-      const sent = draft.edit;
-      // Edits made while the save was in flight stay unsaved.
-      void save({revision: draft.revision, ...body}, result =>
-        setDraft(old => ({...old, revision: result.revision, seen: result, edited: old.edit !== sent})));
+      const sent = edits.current;
+      void save({revision: draft.revision, ...body}, result => {
+        // Edits made while the save was in flight stay unsaved, and the note says so.
+        const newer = edits.current !== sent;
+        setDraft(old => ({...old, revision: result.revision, seen: result, edited: newer}));
+        return newer;
+      });
     },
   };
 }
@@ -234,7 +273,8 @@ function removeRow<R extends {id: string}>(event: MouseEvent<HTMLButtonElement>,
   form?.querySelector<HTMLElement>(next ? `[data-row="${next.id}"] :is(input, textarea)` : "[data-add]")?.focus();
 }
 
-function LossForm({ data, reloads, warn, save }: {data: Global; reloads: number; warn: (value:string)=>void; save: Save<Global>}) {
+function LossForm({ data, reloads, warn, save, saving }: {data: Global; reloads: number; warn: (value:string)=>void;
+  save: Save<Global>; saving: boolean}) {
   const draft = useDraft(data, reloads, save, warn, saved => ({
     age: String(saved.max_age_seconds),
     limits: Object.entries(saved.limits).map(([unit, amount]): LimitRow => ({id: rowId(), unit, amount})),
@@ -244,6 +284,7 @@ function LossForm({ data, reloads, warn, save }: {data: Global; reloads: number;
   const setLimit = (id: string, item: Partial<LimitRow>) => setLimits(list => list.map(row => row.id === id ? {...row, ...item} : row));
   return <form onSubmit={event => {
     event.preventDefault();
+    if (saving) return warn(IN_PROGRESS);
     if (new Set(limits.map(row => row.unit)).size !== limits.length ||
         limits.some(({unit, amount}) => !/^(pUSD|[A-Z][A-Z0-9]{1,11})$/.test(unit) ||
           !decimal.test(amount) || !/[1-9]/.test(amount))) {
@@ -266,11 +307,12 @@ function LossForm({ data, reloads, warn, save }: {data: Global; reloads: number;
     </div>)}
     <button type="button" data-add disabled={limits.length>=32}
       onClick={()=>setLimits(list => [...list, {id: rowId(), unit: "USD", amount: ""}])}>Add loss limit</button>
-    <button type="submit">Save loss limits</button>
+    <button type="submit" aria-disabled={saving}>Save loss limits</button>
   </form>;
 }
 
-function FamilyForm({ data, reloads, warn, save }: {data: Family; reloads: number; warn:(value:string)=>void; save: Save<Family>}) {
+function FamilyForm({ data, reloads, warn, save, saving }: {data: Family; reloads: number; warn:(value:string)=>void;
+  save: Save<Family>; saving: boolean}) {
   const draft = useDraft(data, reloads, save, warn, saved => saved.limits.map((g): GroupEdit => ({
     id: rowId(), ids: g.events.join("\n"), markets: String(g.max_markets), limits: g.max_loss,
   })));
@@ -278,6 +320,7 @@ function FamilyForm({ data, reloads, warn, save }: {data: Family; reloads: numbe
   const change = (id: string, item: Partial<GroupEdit>) => draft.change(list => list.map(g => g.id === id ? {...g, ...item} : g));
   return <form onSubmit={event => {
     event.preventDefault();
+    if (saving) return warn(IN_PROGRESS);
     const limits = [];
     for (const g of groups) {
       const events = keys(g.ids);
@@ -304,7 +347,7 @@ function FamilyForm({ data, reloads, warn, save }: {data: Family; reloads: numbe
     </fieldset>)}
     <button type="button" data-add disabled={groups.length>=64}
       onClick={()=>draft.change(list => [...list, {id: rowId(), ids: "", markets: "", limits: {}}])}>Add event family</button>
-    <button type="submit">Save event families</button>
+    <button type="submit" aria-disabled={saving}>Save event families</button>
   </form>;
 }
 
@@ -342,7 +385,7 @@ export function RiskControls({ refreshKey, onChange }: { refreshKey: number; onC
       </p>)}
     </>}
     {loss.draft && <fieldset><legend>Currency limits</legend>
-      <LossForm data={loss.draft} reloads={loss.reloads} save={loss.request} warn={loss.warn}/>
+      <LossForm data={loss.draft} reloads={loss.reloads} save={loss.request} warn={loss.warn} saving={loss.saving}/>
     </fieldset>}
     <h3>Event family risk</h3>
     <p>Group related outcomes across venues. Caps include open cost, fees, losses and reserved buys. Use one event ID per line, such as kalshi:RAIN or polymarket:234. New buys must fit every applicable cap.</p>
@@ -368,7 +411,8 @@ export function RiskControls({ refreshKey, onChange }: { refreshKey: number; onC
       })}
     </>}
     {family.draft && <fieldset><legend>Family limits</legend>
-      <FamilyForm data={family.draft} reloads={family.reloads} save={family.request} warn={family.warn}/>
+      <FamilyForm data={family.draft} reloads={family.reloads} save={family.request} warn={family.warn}
+        saving={family.saving}/>
     </fieldset>}
   </div>;
 }
