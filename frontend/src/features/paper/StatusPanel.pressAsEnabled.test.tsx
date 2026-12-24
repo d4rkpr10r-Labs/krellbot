@@ -13,6 +13,7 @@ const scope = globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean };
 let actEnvironment: boolean | undefined;
 let root: Root;
 let host: HTMLElement;
+let press: MutationObserver | undefined;
 
 beforeEach(() => {
   actEnvironment = scope.IS_REACT_ACT_ENVIRONMENT;
@@ -22,6 +23,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  press?.disconnect();
   root.unmount();
   await new Promise(resolve => setTimeout(resolve, 0));
   host.remove();
@@ -47,7 +49,7 @@ it("starts the run when the button is pressed as soon as it is enabled", async (
 
   // Runs right after React changes the page, before the browser's next task.
   let pressed = false;
-  const press = new MutationObserver(() => {
+  press = new MutationObserver(() => {
     const submit = host.querySelector<HTMLButtonElement>('[data-testid="paper-arm-submit"]');
     if (!pressed && submit && !submit.disabled) {
       pressed = true;
@@ -60,5 +62,4 @@ it("starts the run when the button is pressed as soon as it is enabled", async (
   await vi.waitFor(() => expect(pressed).toBe(true));
   await vi.waitFor(() => expect(arm).toHaveBeenCalledTimes(1));
   expect(arm).toHaveBeenCalledWith({ revision_id: "rev-1", venue: "kraken", mode: "paper", paper_balance: expect.any(String) });
-  press.disconnect();
 });
