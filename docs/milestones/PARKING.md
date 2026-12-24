@@ -596,3 +596,5 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - The public transport drops the raw HTTP status, so a provider 400 or 403 on one request pauses the whole provider.
 - The paper capabilities payload has no observation-worker status, so the estimated next check on a prediction run cannot account for a running worker.
 - A Research run refused because the job queue is full shows `request failed: 429`; it does not say the queue is full.
+- `JobManager` reads a research job's `ledger.json`, `results.json` and `walk-forward.json` with a plain `read_text()`, with no size cap and no regular-file check, so a named pipe there holds the read (at startup too) and a huge file is read whole (found in X-07b's review).
+- After a rollback to a build without the expanded walk-forward, an interrupted expanded job's trials kept only in progress files drop out of variants tried, and that build shows results with more than 8 folds or 64 trials a fold as unreadable (found in X-07b's review).

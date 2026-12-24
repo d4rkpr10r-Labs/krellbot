@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import errno
 import json
+import os
 import shutil
 import threading
 from pathlib import Path
@@ -608,3 +609,127 @@ def test_a_full_progress_file_stays_far_under_its_size_cap(home: Path, monkeypat
     auth = _bootstrap_session(app)
     _run(app, *auth, _two_folds(pack, csv, stamps, profile=EXPANDED))
     assert len(sizes) == 80 and max(sizes) * 8 < fold_progress.MAX_BYTES
+
+
+def _counts(stored: tuple[dict, dict] | None) -> tuple[int, int] | None:
+    """How many trials a read shows recorded, across every fold, and how many ledger records."""
+
+    if stored is None:
+        return None
+    ledger, document = stored
+    rows = [row for fold in document["folds"] for row in fold["sweep"]["trials"].values()]
+    return sum(1 for row in rows if row["state"] != "not_run"), len(ledger["records"])
+
+
+# Where a read is held while the job saves: (the save that starts the race, the save it waits out, the pause).
+RACES = {
+    # The progress files are deleted after the first full save was read and before they are.
+    "progress_files_deleted_after_the_full_save_was_read": ("fold_1", "fold_1", ("progress", 1)),
+    # The full save lands after the progress files were read.
+    "full_save_written_after_the_progress_files_were_read": ("fold_1", "fold_1", ("file", 3)),
+    # The full save lands between the folds and the ledger of the second read.
+    "full_save_written_between_the_folds_and_the_ledger": ("fold_1", "fold_1", ("file", 4)),
+    # The full save lands between the ledger and the folds of the first read.
+    "full_save_written_between_the_ledger_and_the_folds": ("fold_1", "fold_1", ("file", 2)),
+    # The last fold's save and the final save both land between the ledger and the folds of the first read.
+    "two_saves_between_the_ledger_and_the_folds_the_last_complete": ("fold_2", "complete", ("file", 2)),
+}
+
+
+@pytest.mark.parametrize("race", sorted(RACES))
+def test_a_read_racing_a_full_save_never_shows_fewer_trials_than_one_before_it(
+    home: Path, monkeypatch, race: str
+) -> None:
+    start, release, (point, at) = RACES[race]
+    csv, pack, stamps = _wf_inputs(home, GRID_40)
+    real_persist, real_discard = JobManager._persist_walk_forward, fold_progress.discard
+    real_read, real_text = fold_progress._read, jobs_module._sweep_file_text
+    paused, saved = threading.Event(), threading.Event()
+    out: dict = {"progress": 0, "file": 0, "releasing": False}
+
+    def hold(kind: str) -> None:
+        # Only the racing read pauses, once, at its chosen point, until the job's save and deletes are done.
+        if threading.current_thread().name != "racer":
+            return
+        out[kind] += 1
+        if (kind, out[kind]) == (point, at):
+            paused.set()
+            assert saved.wait(30), "the job never saved while the read was held"
+
+    def read(path):
+        hold("progress")
+        return real_read(path)
+
+    def text(path):
+        hold("file")
+        return real_text(path)
+
+    def phase(document: dict) -> str | None:
+        if document.get("complete") is True:
+            return "complete"
+        results = [fold["out_of_sample_result"]["status"] for fold in document["folds"]]
+        return f"fold_{sum(status != 'not_run' for status in results)}"
+
+    def persist(self, job_id, ledger, document):
+        if phase(document) == start and "racer" not in out:
+            out["before"] = _counts(self._read_walk_forward(job_id))
+            racer = threading.Thread(
+                name="racer", target=lambda: out.__setitem__("racing", _counts(self._read_walk_forward(job_id)))
+            )
+            out["racer"] = racer
+            racer.start()
+            assert paused.wait(30), "the racing read never reached its pause"
+        out["releasing"] = "racer" in out and phase(document) == release
+        return real_persist(self, job_id, ledger, document)
+
+    def discard(paths):
+        real_discard(paths)
+        if out["releasing"]:
+            saved.set()
+
+    monkeypatch.setattr(JobManager, "_persist_walk_forward", persist)
+    monkeypatch.setattr(fold_progress, "discard", discard)
+    monkeypatch.setattr(fold_progress, "_read", read)
+    monkeypatch.setattr(jobs_module, "_sweep_file_text", text)
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    key = _run(app, *auth, _two_folds(pack, csv, stamps, profile=EXPANDED))
+    out["racer"].join(30)
+    after = _counts(app.state.krellbot.jobs._read_walk_forward(key))
+    # Before the save the fold in flight was all in progress files; the save adds no trial.
+    assert out["before"] == ((40, 40) if start == "fold_1" else (80, 80))
+    assert out["racing"] == out["before"]
+    assert after == (80, 80)
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="named pipes need POSIX")
+def test_a_progress_file_that_is_not_a_regular_file_is_ignored_without_waiting(
+    home: Path, tmp_path_factory, monkeypatch
+) -> None:
+    csv, pack, stamps = _wf_inputs(home, GRID_40)
+    recorder = _Recorder(home, monkeypatch)
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    key = _run(app, *auth, _two_folds(pack, csv, stamps, profile=EXPANDED))
+    reader, reader_home = _reader(tmp_path_factory.mktemp("fifo"))
+    root = reader_home / "research-sweeps"
+    # Fold 1 after its 20th trial, its first progress file a named pipe that no one writes.
+    for name, data in recorder.after_trial[(1, 19)].items():
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        if name != f"{key}/progress-1-0.json":
+            (root / name).write_bytes(data)
+    fifo = root / key / "progress-1-0.json"
+    os.mkfifo(fifo)
+    out: dict = {}
+    worker = threading.Thread(target=lambda: out.__setitem__("stored", reader._read_walk_forward(key)), daemon=True)
+    try:
+        worker.start()
+        worker.join(30)
+        if worker.is_alive():
+            # Let the stuck read go before failing, so the suite can end.
+            os.close(os.open(fifo, os.O_RDWR))
+            pytest.fail("a named pipe called like a progress file held the read")
+    finally:
+        _stop(reader)
+    # The pipe is no block of trials: fold 1 reads as its full save alone, and the later file is not used.
+    assert _text(wf.walk_forward_view(*out["stored"])) == recorder.states[0]

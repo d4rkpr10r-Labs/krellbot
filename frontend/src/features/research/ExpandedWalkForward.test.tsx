@@ -206,6 +206,40 @@ describe("the expanded walk-forward option", () => {
     expect(screen.queryByLabelText("Fee and slippage pairs in basis points")).toBeNull();
   });
 
+  it("names only the limits that apply, ticked or not", async () => {
+    const research = client();
+    await openPanel(research);
+    const note = screen.getByTestId("research-walk-forward-limits-note");
+    expect(note.textContent).toContain("At most 8 folds, 64 trials a fold and 15 minutes in all.");
+    expect(note.textContent).not.toContain("16 folds");
+    fireEvent.click(screen.getByTestId("research-walk-forward-expanded"));
+    expect(note.textContent).toContain("At most 16 folds, 256 trials a fold and 15 minutes in all.");
+    expect(note.textContent).not.toContain("8 folds");
+    expect(note.textContent).not.toContain("64 trials");
+    fireEvent.click(screen.getByTestId("research-walk-forward-expanded"));
+    expect(note.textContent).toContain("At most 8 folds, 64 trials a fold and 15 minutes in all.");
+  });
+
+  it("turned off after pairs were typed, sends the default request with no profile and no cost list", async () => {
+    const research = client();
+    await openPanel(research);
+    fireEvent.click(screen.getByTestId("research-walk-forward-expanded"));
+    fireEvent.change(screen.getByLabelText("Fee and slippage pairs in basis points"), {
+      target: { value: "10/5, 10/10, 20/5, 20/10" },
+    });
+    fireEvent.click(screen.getByTestId("research-walk-forward-expanded"));
+    expect(screen.queryByLabelText("Fee and slippage pairs in basis points")).toBeNull();
+    fireEvent.click(screen.getByTestId("research-walk-forward-run"));
+    await waitFor(() => expect(research.submitWalkForward).toHaveBeenCalledOnce());
+    const request = vi.mocked(research.submitWalkForward!).mock.calls[0][0];
+    expect(request).not.toHaveProperty("profile");
+    expect(request).not.toHaveProperty("costScenarios");
+    const body = await sentBody(request);
+    expect(Object.keys(body).sort()).toEqual(
+      ["correlation_id", "dataset_csv", "in_sample_bars", "kind", "out_of_sample_bars", "pair", "revision_id", "selection_metric", "venue"],
+    );
+  });
+
   it("left off, sends the default request with no profile and no cost list", async () => {
     const research = client();
     await openPanel(research);

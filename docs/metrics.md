@@ -479,17 +479,19 @@ simulated backtest, never market performance.
   256 trials. The first pair picks each fold's choice. Leave the pairs
   blank to use the setup's costs. A 17th fold, or more than 256 trials a
   fold, is refused before any job exists, with the arithmetic. It takes
-  much longer: one fold of 256 trials on 1,250 synthetic bars took 14
+  much longer: one fold of 256 trials on 1,250 synthetic bars took 13.5
   seconds in one run.
   More trials raise the chance that the best one won by luck. Every
   figure is still a simulated backtest, never market performance.
 - **Expanded progress files.** After each expanded trial Krellbot writes
   one small progress file for that trial's block of 16, not the whole
   ledger and folds. Each fold boundary writes both in full and deletes the
-  progress files. A restart reads a progress file only whole, and only
-  when it matches its digest, its job, its place and the trials planned
-  there. It ignores any other file. The fold then reads as the run had
-  recorded it at its last good trial, with each trial counted once. A
+  progress files. A read uses a progress file only whole, and only when it
+  is a regular file that matches its digest, its job, its place and the
+  trials planned there. It ignores any other file. The fold then reads as
+  the run had recorded it at its last good trial, with each trial counted
+  once. A read while the job runs reads the full save again after the
+  progress files, so it never shows fewer trials than an earlier read. A
   restart never resumes the job and never scores anything.
 - **The locked holdout.** No fold may touch it. A request with a fold window
   over the strategy's locked holdout, or over the holdout bounds it

@@ -25,18 +25,25 @@ written; the job makes a full save instead. So does a write that fails. Each
 fold boundary writes the full ledger and folds document, then deletes the
 progress files.
 
-A restart reads the last full save, then the progress files of the one fold
-in flight. A file is used whole or not at all. It must pass every check
-first: size, format, digest, job, fold, position, and each row against the
-planned trial, the saved row and the ledger record. A file that fails is
-ignored. Rows are used only as a gap-free run from the first trial. The fold
-then reads as an uninterrupted run had recorded it at its last good trial.
-An interrupted job never resumes.
+A read takes the last full save, then the progress files of the one fold in
+flight. Then it reads the folds and the ledger again, in that order, and uses
+them. A full save that deleted a file the read missed is in that second read.
+The job writes the ledger first, so the ledger read last is never behind the
+folds. So a read never shows fewer trials than one that ended before it. No
+clock, retry or lock is involved, so coarse file times and Windows do not
+matter.
+
+A file is used whole or not at all. It must pass every check first: a
+regular file, size, format, digest, job, fold, position, and each row
+against the planned trial, the saved row and the ledger record. A file that
+fails is ignored. Rows are used only as a gap-free run from the first trial.
+The fold then reads as an uninterrupted run had recorded it at its last good
+trial. An interrupted job never resumes.
 
 ## Consequences and reversal
 
 An expanded study takes much longer and uses more memory and disk. In one
-measured run, 4 folds of 256 trials on 2,000 bars took 56 seconds and peaked
+measured run, 4 folds of 256 trials on 2,000 bars took 54 seconds and peaked
 at 104 MB. More trials raise the chance that the best one won by luck. The
 option says so.
 

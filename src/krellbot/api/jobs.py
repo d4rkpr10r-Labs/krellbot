@@ -1151,6 +1151,12 @@ class _InternalJob:
         return copy.deepcopy(self.result)
 
 
+def _sweep_file_text(path: Path) -> str:
+    """A sweep store file's text (a test may hold a read here)."""
+
+    return path.read_text(encoding="utf-8")
+
+
 class JobManager:
     """Owns the bounded queue and workers for one FastAPI app.
 
@@ -1497,27 +1503,66 @@ class JobManager:
         return True
 
     def _read_walk_forward(self, job_id: str) -> tuple[dict, dict] | None:
-        """A research.walk_forward job's ``(ledger, folds document)``, when both are readable and name that job."""
+        """A research.walk_forward job's ``(ledger, folds document)``, when both are readable and name that job.
+
+        An expanded walk-forward is read twice (``_read_expanded_again``).
+        """
         directory = self._sweep_dir(job_id)
         if directory is None:
             return None
+        texts: dict[str, str] = {}
         documents: list[dict] = []
         for name in (LEDGER_FILENAME, WALK_FORWARD_FILENAME):
             try:
-                document = json.loads((directory / name).read_text(encoding="utf-8"))
+                texts[name] = _sweep_file_text(directory / name)
+                document = json.loads(texts[name])
             except (OSError, ValueError):
                 return None
             if not isinstance(document, dict) or document.get("job_id") != job_id:
                 return None
             documents.append(document)
-        if documents[1].get("profile") == EXPANDED_PROFILE and documents[1].get("complete") is not True:
-            # The fold in flight may be further on in its progress files (``fold_progress``). A bad progress file
-            # is ignored there; only a full save this cannot read is refused, as above.
+        if documents[1].get("profile") != EXPANDED_PROFILE:
+            return documents[0], documents[1]
+        return self._read_expanded_again(directory, job_id, texts, documents[0], documents[1])
+
+    def _read_expanded_again(
+        self, directory: Path, job_id: str, texts: dict[str, str], ledger: dict, document: dict
+    ) -> tuple[dict, dict] | None:
+        """An expanded walk-forward's ``(ledger, folds document)``, its fold in flight extended by its progress files.
+
+        A running job deletes progress files after each full save, and writes
+        the ledger before the folds. So the progress files of the fold in
+        flight are read after the first read (``fold_progress.read_blocks``),
+        and then the folds and then the ledger are read again and used. A
+        file missed because a full save deleted it was in that save, which
+        the second read holds; the ledger read last is never behind the
+        folds. So a read never shows fewer trials or records than one that
+        ended before it began, with no clock, retry or lock. A bad progress
+        file is ignored (``fold_progress``); only a full save this cannot
+        read is refused, as above.
+        """
+        try:
+            blocks = fold_progress.read_blocks(directory, document) if document.get("complete") is not True else None
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
+            return None
+        first = {LEDGER_FILENAME: ledger, WALK_FORWARD_FILENAME: document}
+        again: dict[str, dict] = {}
+        for name in (WALK_FORWARD_FILENAME, LEDGER_FILENAME):
             try:
-                fold_progress.recover(directory, documents[0], documents[1])
+                text = _sweep_file_text(directory / name)
+                # Unchanged since the first read, which nothing has changed yet: used without parsing again.
+                again[name] = first[name] if text == texts[name] else json.loads(text)
+            except (OSError, ValueError):
+                return None
+            if not isinstance(again[name], dict) or again[name].get("job_id") != job_id:
+                return None
+        ledger, document = again[LEDGER_FILENAME], again[WALK_FORWARD_FILENAME]
+        if document.get("complete") is not True:
+            try:
+                fold_progress.recover(ledger, document, blocks)
             except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
                 return None
-        return documents[0], documents[1]
+        return ledger, document
 
     def _walk_forward_runs(self, job_id: str) -> list:
         """The run records a walk-forward's folds hold, for variants tried; none when unreadable."""

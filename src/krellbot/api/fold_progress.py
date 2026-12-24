@@ -8,15 +8,18 @@ instead: the block of at most ``WIDTH`` trials that the trial belongs to,
 save at a fold boundary writes the ledger and the folds document whole. Then
 the job deletes the progress files that save now holds.
 
-``recover`` reads it back. It extends the last full save with the progress
-files of the one fold in flight. A file is used whole or not at all. It must
-pass every check first: its size, its format, its digest, its job, fold and
-position, and each row against the trial the plan put there, the row the full
-save already holds and the ledger record already kept. A file that fails is
-ignored. Rows are used only as a gap-free run from the first trial, so the
-fold reads as an uninterrupted run had recorded it at its last good trial. A
-bad file never raises, never replaces a recorded trial and never adds one
-twice.
+``read_blocks`` and ``recover`` read it back. ``read_blocks`` reads the
+progress files of the one fold in flight, and ``recover`` extends a full save
+with them. The reader reads the full save again between the two, so a save
+that deletes a file it missed is one it then reads (``JobManager``). A file
+is used whole or not at all. It must pass every check first: it must be a
+regular file within the size cap, in this format and match its digest, and
+name its job, fold and position. Each row must match the trial the plan put
+there, the row the full save already holds and the ledger record already
+kept. A file that fails is ignored. Rows are used only as a gap-free run from
+the first trial, so the fold reads as an uninterrupted run had recorded it at
+its last good trial. A bad file never raises, never blocks, never replaces a
+recorded trial and never adds one twice.
 
 Nothing here runs, scores, selects or reveals anything, and nothing resumes
 a job.
@@ -31,6 +34,7 @@ from pathlib import Path
 from typing import Any
 
 from krellbot.application.research_walk_forward import EXPANDED_FOLDS, EXPANDED_TRIALS
+from krellbot.application.strategy import _read_regular_file
 from krellbot.paths import atomic_write
 
 # The progress format. A file in any other format is ignored.
@@ -115,14 +119,11 @@ def discard(paths: Iterable[Path]) -> None:
 
 
 def _read(path: Path) -> dict | None:
-    """A progress file's block when it is within the cap, in this format and matches its digest."""
+    """A progress file's block when it is a regular file within the cap, in this format and matches its digest."""
 
-    try:
-        with path.open("rb") as stream:
-            data = stream.read(MAX_BYTES + 1)
-    except OSError:
-        return None
-    if len(data) > MAX_BYTES:
+    # Never waits on a named pipe or a device called like a progress file (``_read_regular_file``).
+    data = _read_regular_file(path, MAX_BYTES)
+    if data is None:
         return None
     try:
         wrapper = json.loads(data)
@@ -180,43 +181,84 @@ def _checked(
     return pairs
 
 
-def recover(directory: Path, ledger: dict, document: dict) -> None:
-    """Extend the last full save (``ledger``, ``document``) in place with the fold in flight's progress files.
+def _in_flight(document: dict) -> tuple[dict, list[dict]] | None:
+    """The fold in flight and its trials in index order, when its numbers are within the profile's caps.
 
     The fold in flight is the first whose sweep is not complete and whose
     out-of-sample run has not run: every fold before it was fully saved, and
     none after it has started. A document this cannot read raises, as a
-    malformed full save would. A progress file never does.
+    malformed full save would.
     """
 
-    job_id = document["job_id"]
     for fold in document["folds"]:
         sweep = fold["sweep"]
         if sweep.get("complete") is True or fold["out_of_sample_result"]["status"] != _NOT_RUN:
             continue
-        _extend(directory, ledger, job_id, fold)
+        number, trials, count = fold["fold"], sweep["trials"], sweep["trial_count"]
+        if type(number) is not int or not 1 <= number <= EXPANDED_FOLDS:
+            return None
+        if type(count) is not int or not 1 <= count <= EXPANDED_TRIALS or not isinstance(trials, dict):
+            return None
+        slots = sorted(trials.values(), key=lambda entry: entry["index"])
+        if len(slots) != count or [slot["index"] for slot in slots] != list(range(count)):
+            return None
+        return fold, slots
+    return None
+
+
+def _frontier(slots: list[dict]) -> int:
+    """How many trials a full save already holds, from the first."""
+
+    return next((index for index, slot in enumerate(slots) if slot["state"] == _NOT_RUN), len(slots))
+
+
+def read_blocks(directory: Path, document: dict) -> tuple[int, dict[int, dict]] | None:
+    """The fold in flight in a full save, and the blocks of its progress files that read whole, by offset.
+
+    Only the file is checked here: ``recover`` checks every row against the
+    full save it extends. Blocks wholly before the trials this save holds add
+    nothing, so they are not read. Nothing is changed.
+    """
+
+    found = _in_flight(document)
+    if found is None:
+        return None
+    fold, slots = found
+    frontier = _frontier(slots)
+    blocks = {}
+    for offset in range(frontier - frontier % WIDTH, len(slots), WIDTH):
+        block = _read(progress_path(directory, fold["fold"], offset))
+        if block is not None:
+            blocks[offset] = block
+    return fold["fold"], blocks
+
+
+def recover(ledger: dict, document: dict, read: tuple[int, dict[int, dict]] | None) -> None:
+    """Extend a full save (``ledger``, ``document``) in place with blocks ``read_blocks`` read for its fold in flight.
+
+    The full save may be newer than the one the blocks were read for. When
+    its fold in flight is another, that fold was saved whole since, and the
+    blocks add nothing. A document this cannot read raises. A block never
+    does.
+    """
+
+    found = _in_flight(document)
+    if read is None or found is None or found[0]["fold"] != read[0]:
         return
+    _extend(ledger, document["job_id"], *found, read[1])
 
 
-def _extend(directory: Path, ledger: dict, job_id: str, fold: dict) -> None:
+def _extend(ledger: dict, job_id: str, fold: dict, slots: list[dict], blocks: dict[int, dict]) -> None:
     number, sweep = fold["fold"], fold["sweep"]
-    trials, count = sweep["trials"], sweep["trial_count"]
-    if type(number) is not int or not 1 <= number <= EXPANDED_FOLDS:
-        return
-    if type(count) is not int or not 1 <= count <= EXPANDED_TRIALS or not isinstance(trials, dict):
-        return
-    slots = sorted(trials.values(), key=lambda entry: entry["index"])
-    if len(slots) != count or [slot["index"] for slot in slots] != list(range(count)):
-        return
-    # How many trials the full save already holds, from the first.
-    frontier = next((index for index, slot in enumerate(slots) if slot["state"] == _NOT_RUN), count)
+    trials, count = sweep["trials"], len(slots)
+    frontier = _frontier(slots)
     kept = {record["trial_id"]: record for record in ledger["records"]}
     coverage = sweep.get("coverage")
     staged: list[tuple[dict, dict]] = []
     for offset in range(0, count, WIDTH):
         if offset > frontier:
             break
-        block = _read(progress_path(directory, number, offset))
+        block = blocks.get(offset)
         pairs = None
         if block is not None:
             try:
