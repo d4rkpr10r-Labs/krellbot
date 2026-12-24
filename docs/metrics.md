@@ -442,7 +442,9 @@ the budget runs each of them once.
   optimizer on any job kind other than `research.sweep`. The smaller of the
   grid and the budget, times the cost scenarios, must be at most 64 trials,
   and a grid over 64 variants is refused whatever the budget
-  (`sweep_too_large`).
+  (`sweep_too_large`). So a grid too large to sweep in full can still be
+  searched: 64 variants at 3 cost scenarios is 192 trials, but a budget of
+  4 runs 12.
 - **How it chooses.** Before each proposal, the scores so far under the
   first cost scenario are rescaled to −1 to 1, the better direction
   positive (lower is better for `max_drawdown_pct`, higher for the rest;
@@ -464,18 +466,33 @@ the budget runs each of them once.
   saved before its first trial runs. Only proposed variants become trials,
   in the ledger and in variants tried.
 - **Cancel, time limit and restart.** These work as in a full sweep, but
-  only for the trials the search proposed. A cancel or the wall-time limit
-  records the rest of the current proposal's trials cancelled and proposes
-  nothing more. A restart reads interrupted, with each proposal saved and
-  the last one's trials that never ran still `not_run`.
+  only for the trials the search proposed. Both are checked before each
+  proposal is made as well as before each trial. One seen between proposals,
+  or before the first, stops the search there: no further proposal is
+  recorded, so no variant that never ran counts as tried. One seen during a
+  proposal's trials records the rest of them cancelled and proposes nothing
+  more. A restart reads interrupted, with each proposal saved and the last
+  one's trials that never ran still `not_run`.
 - **The holdout is never scored.** The search steered itself by
   development results, so it never runs a confirmation, scores a locked
-  holdout or records a reveal. Its holdout entry reads not scored
-  (`optimizer_development_only`), even when the search is cut short. Every
-  trial still meets the strategy's locked holdout as any research run does,
-  and a trial whose window touches it is refused (`holdout_overlap`).
-  Declared holdout bounds are still locked. Changing only the holdout's
-  bars changes nothing the search proposes or scores.
+  holdout or records a reveal. Every trial still meets the strategy's
+  locked holdout before it runs, as any research run does, and a trial
+  whose window touches it is refused (`holdout_overlap`). Declared holdout
+  bounds are still locked. Changing only the holdout's bars changes nothing
+  the search proposes or scores.
+- **The lock is read again when the search ends.** Another Krellbot on the
+  same home can lock a holdout while the search runs, over bars a trial
+  already scored. So when the search ends (finished, cancelled or at the
+  time limit) and a trial has succeeded, the lock is read once more and
+  checked as a full sweep checks it before scoring. If it covers bars a
+  trial scored, the holdout entry is refused (`best_trial_scored_holdout`)
+  and says the lock was set while the sweep ran. If some trial's bars
+  cannot be known (a trial failed, or the dataset changed) while a lock
+  exists, it is refused in the same code and says so, as a full sweep's
+  is; so is a lock file that cannot be read (`holdout_locks_unreadable`).
+  Otherwise it reads not scored (`optimizer_development_only`): no locked
+  holdout covers bars a trial that succeeded scored. Either way nothing is
+  scored and no reveal is recorded.
 - **What it cannot show.** The best is picked, by the selection rule above,
   among the variants the search proposed, from the same development results
   that steered it, so it is optimistic. A variant it did not propose never

@@ -2,6 +2,7 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-li
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { createHttpClient, readResearchSweep, type ResearchSweep } from "./client";
 import { ResearchView, type ResearchClient, type StoredResult } from "./ResearchView";
+import recorded from "./bayesianSearchAnswers.json";
 
 /**
  * Bayesian search (ADR 0712): a research.sweep may run only a budget of its
@@ -11,10 +12,12 @@ import { ResearchView, type ResearchClient, type StoredResult } from "./Research
  * any record that contradicts how the search runs.
  *
  * Transport note: the view tests use in-memory vi.fn() clients standing in
- * for the loopback research API, and the client tests stub fetch. The search
- * record below is the server's own output for a synthetic fixture (3 x 3
- * grid, budget 4, two cost scenarios): simulated backtest figures, never
- * market data.
+ * for the loopback research API, and the client tests stub fetch. Every
+ * sweep below is a real answer of the server, recorded in
+ * bayesianSearchAnswers.json for a search that ends in each way one can
+ * (tests/test_bayesian_search_recorded_answers.py checks the file against
+ * the server). They come from a synthetic fixture (3 x 3 grid, budget 3, two
+ * cost scenarios): simulated backtest figures, never market data.
  */
 
 afterEach(() => {
@@ -24,136 +27,31 @@ afterEach(() => {
 
 type Wire = Record<string, any>;
 
-const RUN = (n: number): string => n.toString(16).padStart(64, "0");
-const HOLDOUT_WORDS =
-  "Bayesian search chose its variants from development results, so it never scores a locked holdout " +
-  "and records no reveal. A trial whose window reaches a locked holdout is refused before it runs.";
+const ANSWERS = recorded as unknown as Record<string, Wire>;
+const NAMES = Object.keys(ANSWERS);
+const HOLDOUT_WORDS: string = ANSWERS.complete.sweep.holdout.message;
 
-/** Each proposal's variant and its first-scenario and second-scenario total return. */
-const PROPOSED: Array<[number, number, number, number]> = [
-  [2, 25, 0.0171, 0.2413],
-  [50, 100, 1.889, 2.8099],
-  [5, 100, 1.889, 2.8099],
-  [50, 50, 0.9496, 1.4062],
-];
-
-function ref(trialId: string, stop: number, account: number, value: number, scenario = 0): Wire {
-  return {
-    trial_id: trialId,
-    parameters: { "risk.stop.pct": stop, "risk.max_account_pct": account },
-    cost_scenario: scenario,
-    state: "succeeded",
-    code: null,
-    metric_value: value,
-    run_id: RUN(Number(trialId.slice(1))),
-  };
-}
-
-function trial(index: number): Wire {
-  const [stop, account, first, second] = PROPOSED[Math.floor(index / 2)];
-  const scenario = index % 2;
-  const id = `t${String(index + 1).padStart(2, "0")}`;
-  return {
-    trial_id: id,
-    index,
-    parameters: { "risk.stop.pct": stop, "risk.max_account_pct": account },
-    grid_position: [0, 0],
-    cost_scenario: scenario,
-    fee_bps: scenario === 0 ? 10 : 0,
-    slippage_bps: scenario === 0 ? 20 : 0,
-    pack_sha256: "e".repeat(64),
-    config_sha256: "f".repeat(64),
-    state: "succeeded",
-    code: null,
-    message: null,
-    run_id: RUN(index + 1),
-    run: { run_id: RUN(index + 1), state: "succeeded" },
-    metrics: { total_return_pct: scenario === 0 ? first : second },
-    label: "development",
-  };
-}
-
-function wireSearch(): Wire {
-  return {
-    schema_version: "1",
-    job_id: "search-1",
-    state: "succeeded",
-    sweep: {
-      basis: "backtest",
-      labels: ["simulated"],
-      selection: {
-        metric: "total_return_pct",
-        direction: "higher",
-        cost_scenario: 0,
-        rule: "The best trial has the best value of the selection metric among the trials at the first cost scenario.",
-      },
-      parameters: [
-        { path: "risk.stop.pct", type: "number", values: [2, 5, 50] },
-        { path: "risk.max_account_pct", type: "integer", values: [25, 50, 100] },
-      ],
-      cost_scenarios: [
-        { index: 0, fee_bps: 10, slippage_bps: 20 },
-        { index: 1, fee_bps: 0, slippage_bps: 0 },
-      ],
-      complete: true,
-      trial_count: 8,
-      best: ref("t03", 50, 100, 1.889),
-      neighbours: [
-        { path: "risk.stop.pct", best_value: 50, lower: { ...ref("t05", 5, 100, 1.889), value: 5 }, higher: null },
-        {
-          path: "risk.max_account_pct",
-          best_value: 100,
-          lower: { ...ref("t07", 50, 50, 0.9496), value: 50 },
-          higher: null,
-        },
-      ],
-      best_by_cost_scenario: [
-        { index: 0, fee_bps: 10, slippage_bps: 20, best: ref("t03", 50, 100, 1.889) },
-        { index: 1, fee_bps: 0, slippage_bps: 0, best: ref("t04", 50, 100, 2.8099, 1) },
-      ],
-      holdout: {
-        status: "not_scored",
-        code: "optimizer_development_only",
-        message: HOLDOUT_WORDS,
-        trial_id: null,
-        window: null,
-        run_id: null,
-        run: null,
-        metrics: null,
-        reveal: null,
-        label: null,
-      },
-      coverage: null,
-      trials: Array.from({ length: 8 }, (_, index) => trial(index)),
-      ledger: [],
-      note: null,
-      optimizer: {
-        model: "gp_ucb_v1",
-        budget: 4,
-        candidates: 9,
-        proposals: [
-          { trial_id: "t01", prior_scores: 0, mean: "0.000000000000", spread: "1.000000000000", upper_bound: "1.5000000000000" },
-          { trial_id: "t03", prior_scores: 1, mean: "0.000000000000", spread: "0.998064339480", upper_bound: "1.4970965092200" },
-          { trial_id: "t05", prior_scores: 2, mean: "0.395778364116", spread: "0.862369989980", upper_bound: "1.6893333490860" },
-          { trial_id: "t07", prior_scores: 3, mean: "0.390713266996", spread: "0.862339281717", upper_bound: "1.6842221895715" },
-        ],
-      },
-    },
-  };
-}
-
-function read(change: (sweep: Wire) => void = () => undefined): ResearchSweep | null {
-  const wire = structuredClone(wireSearch());
+/** A recorded answer, changed by ``change``. */
+function answer(name: string, change: (sweep: Wire) => void = () => undefined): Wire {
+  const wire = structuredClone(ANSWERS[name]);
   change(wire.sweep);
-  return readResearchSweep(wire);
+  return wire;
 }
 
-function sweepOf(change?: (sweep: Wire) => void): ResearchSweep {
-  const sweep = read(change);
+function read(name = "complete", change?: (sweep: Wire) => void): ResearchSweep | null {
+  return readResearchSweep(answer(name, change));
+}
+
+function sweepOf(name = "complete"): ResearchSweep {
+  const sweep = read(name);
   if (sweep === null) {
-    throw new Error("fixture search did not read");
+    throw new Error(`recorded answer ${name} did not read`);
   }
   return sweep;
+}
+
+function priorScores(sweep: { optimizer?: { proposals: Array<{ prior_scores: number }> } } | null): number[] | null {
+  return sweep?.optimizer?.proposals.map((step) => step.prior_scores) ?? null;
 }
 
 function makeClient(sweep: ResearchSweep | null = sweepOf()): ResearchClient {
@@ -273,19 +171,19 @@ describe("Bayesian search: the result", () => {
     const record = within(result).getByTestId("research-sweep-search");
     expect(record.tagName).toBe("DETAILS");
     expect(record.querySelector("summary")?.textContent).toBe(
-      "Bayesian search: 4 of 4 variants proposed (budget 4, 9 declared)",
+      "Bayesian search: 3 of 3 variants proposed (budget 3, 9 declared)",
     );
     const items = within(record).getByTestId("research-sweep-proposals").querySelectorAll("li");
     expect(Array.from(items, (item) => item.textContent)).toEqual([
       "Proposal 1, trial t01: from 0 earlier development scores, estimate 0.000000000000, uncertainty 1.000000000000, upper bound 1.5000000000000.",
       "Proposal 2, trial t03: from 1 earlier development score, estimate 0.000000000000, uncertainty 0.998064339480, upper bound 1.4970965092200.",
       "Proposal 3, trial t05: from 2 earlier development scores, estimate 0.395778364116, uncertainty 0.862369989980, upper bound 1.6893333490860.",
-      "Proposal 4, trial t07: from 3 earlier development scores, estimate 0.390713266996, uncertainty 0.862339281717, upper bound 1.6842221895715.",
     ]);
     const note = within(record).getByTestId("research-sweep-search-note").textContent ?? "";
     expect(note).toContain("Variants the search did not propose never ran, and one of them could score better.");
     expect(note).toContain("so it is optimistic. The locked holdout was not scored.");
     expect(within(result).getByTestId("research-sweep-holdout-words").textContent).toBe(HOLDOUT_WORDS);
+    expect(HOLDOUT_WORDS).toContain("it never scores a locked holdout and records no reveal");
     expect(within(result).getByTestId("research-sweep-selection").textContent).toContain(
       "A tie goes to the earliest trial. Only the variants the search proposed were ranked.",
     );
@@ -294,44 +192,89 @@ describe("Bayesian search: the result", () => {
   });
 
   it("tells a step the grid never declared from one the search never proposed", async () => {
-    // Best at stop 5, account 100: stop 2 and account 50 are declared but were not proposed.
-    const sweep = sweepOf((s) => {
-      s.best = ref("t05", 5, 100, 1.889);
-      s.neighbours = [
-        { path: "risk.stop.pct", best_value: 5, lower: null, higher: { ...ref("t03", 50, 100, 1.889), value: 50 } },
-        { path: "risk.max_account_pct", best_value: 100, lower: null, higher: null },
-      ];
-    });
-    const client = makeClient(sweep);
+    // Best at stop 50, account 100: account 50 is declared but was not proposed; nothing is above either.
+    const client = makeClient();
     await openPanel(client);
     fireEvent.click(within(panel()).getByRole("button", { name: "Run sweep" }));
     await screen.findByTestId("research-sweep-result");
     const words = (path: string, side: string) =>
       screen.getByTestId(`research-sweep-neighbour-${path}-${side}`).textContent;
-    expect(words("risk.stop.pct", "lower")).toBe("not proposed by the search");
     expect(words("risk.max_account_pct", "lower")).toBe("not proposed by the search");
     expect(words("risk.max_account_pct", "higher")).toBe("none declared");
+    expect(words("risk.stop.pct", "higher")).toBe("none declared");
+  });
+
+  it.each<[string, RegExp]>([
+    ["lock_set_mid_search", /^Krellbot cannot tell which bars every trial of this sweep scored/],
+    ["lock_set_mid_search_cancelled", /^The holdout locked for sma-cross on kraken SUIUSD 1h covers bars a trial of this sweep already scored: it was locked while the sweep ran\./],
+    ["lock_store_unreadable", /^Krellbot cannot read the holdout lock file/],
+  ])("warns in the full sweep's words when the %s answer refuses the holdout", async (name, words) => {
+    const client = makeClient(sweepOf(name));
+    await openPanel(client);
+    fireEvent.click(within(panel()).getByRole("button", { name: "Run sweep" }));
+    const result = await screen.findByTestId("research-sweep-result");
+    const shown = within(result).getByTestId("research-sweep-holdout-words").textContent ?? "";
+    expect(shown).toBe(ANSWERS[name].sweep.holdout.message);
+    expect(shown).toMatch(words);
+    expect(within(result).getByTestId("research-sweep-holdout-details").textContent).toContain(
+      ANSWERS[name].sweep.holdout.code,
+    );
+    expect(result.textContent ?? "").not.toContain(HOLDOUT_WORDS);
   });
 });
 
-describe("Bayesian search: the reader refuses a record that contradicts the search", () => {
-  it("reads the server's own record", () => {
-    const sweep = read();
-    expect(sweep?.optimizer?.proposals.map((step) => step.trial_id)).toEqual(["t01", "t03", "t05", "t07"]);
-    expect(sweep?.optimizer?.candidates).toBe(9);
+describe("Bayesian search: the reader", () => {
+  it.each(NAMES)("reads the server's %s answer", (name) => {
+    const sweep = read(name);
+    expect(sweep).not.toBeNull();
+    expect(priorScores(sweep)).toEqual(priorScores(ANSWERS[name].sweep));
+    expect(sweep?.trials.map((t) => t.trial_id)).toEqual(ANSWERS[name].sweep.trials.map((t: Wire) => t.trial_id));
+  });
+
+  it("counts as informing the next proposal only a first-scenario trial that succeeded with a score", () => {
+    // Every trial succeeded without a cagr_pct: none informs.
+    expect(priorScores(read("null_metric"))).toEqual([0, 0, 0]);
+    // Proposal 1's first trial failed; proposal 2's scored.
+    expect(priorScores(read("failing_trial"))).toEqual([0, 0, 1]);
+    // Every trial was refused by the lock it met.
+    expect(priorScores(read("window_reaches_lock"))).toEqual([0, 0, 0]);
+    // Proposals 2 and 3 were refused by a lock set while the search ran.
+    expect(priorScores(read("lock_set_mid_search"))).toEqual([0, 1, 1]);
+    for (const [name, step] of [
+      ["null_metric", 1],
+      ["null_metric", 2],
+      ["failing_trial", 1],
+      ["window_reaches_lock", 2],
+      ["lock_set_mid_search", 2],
+    ] as const) {
+      expect(read(name, (s) => (s.optimizer.proposals[step].prior_scores += 1))).toBeNull();
+    }
+  });
+
+  it("reads a search stopped between proposals without a proposal it never made", () => {
+    const sweep = read("time_limit_between_proposals");
+    expect(sweep?.state).toBe("failed");
+    expect(sweep?.optimizer?.proposals.map((step) => step.trial_id)).toEqual(["t01"]);
+    expect(sweep?.trials.map((t) => t.state)).toEqual(["succeeded", "succeeded"]);
+    expect(read("cancelled_before_first_proposal")?.trials).toEqual([]);
+  });
+
+  it("reads none of a full sweep's trials as missing: an empty sweep is only a search's", () => {
+    expect(read("interrupted_before_first_proposal")?.trials).toEqual([]);
+    expect(read("interrupted_before_first_proposal", (s) => delete s.optimizer)).toBeNull();
   });
 
   it.each<[string, (s: Wire) => void]>([
     ["another model", (s) => (s.optimizer.model = "gp_ucb_v2")],
     ["a budget of 0", (s) => (s.optimizer.budget = 0)],
     ["a budget of 65", (s) => (s.optimizer.budget = 65)],
-    ["a budget in text", (s) => (s.optimizer.budget = "4")],
+    ["a budget in text", (s) => (s.optimizer.budget = "3")],
     ["candidates other than the declared grid", (s) => (s.optimizer.candidates = 8)],
-    ["more proposals than the budget", (s) => (s.optimizer.budget = 3)],
-    ["a complete search short of its budget", (s) => (s.optimizer.budget = 5)],
+    ["more proposals than the budget", (s) => (s.optimizer.budget = 2)],
+    ["a complete search short of its budget", (s) => (s.optimizer.budget = 4)],
     ["trials that are not every proposal at every scenario", (s) => {
-      s.trials = s.trials.slice(0, 7);
-      s.trial_count = 7;
+      s.trials = s.trials.slice(0, 5);
+      s.trial_count = 5;
     }],
     ["a proposal naming another trial", (s) => (s.optimizer.proposals[1].trial_id = "t04")],
     ["a prior-score count off by one", (s) => (s.optimizer.proposals[2].prior_scores = 1)],
@@ -353,7 +296,7 @@ describe("Bayesian search: the reader refuses a record that contradicts the sear
       s.optimizer.proposals[0].upper_bound = "1.6000000000000";
     }],
     ["a variant proposed twice", (s) => {
-      for (const t of s.trials.slice(6)) t.parameters = { "risk.stop.pct": 5, "risk.max_account_pct": 100 };
+      for (const t of s.trials.slice(4)) t.parameters = { ...s.trials[2].parameters };
     }],
     ["a proposal's trials at different variants", (s) => (s.trials[1].parameters = { "risk.stop.pct": 5, "risk.max_account_pct": 25 })],
     ["a proposal's trials out of scenario order", (s) => {
@@ -364,54 +307,41 @@ describe("Bayesian search: the reader refuses a record that contradicts the sear
       Object.assign(s.trials[3], { state: "not_run", metrics: null, run: null, run_id: null });
     }],
     ["a complete search with a cancelled trial", (s) => {
-      Object.assign(s.trials[7], { state: "cancelled", code: "cancelled", metrics: null, run: null, run_id: null });
+      Object.assign(s.trials[5], { state: "cancelled", code: "cancelled", metrics: null, run: null, run_id: null });
     }],
+    ["a confirmation trial", (s) => (s.trials[4].label = "confirmation — holdout revealed 1 time")],
+    ["a best the search never ran", (s) => (s.best = { ...s.best, trial_id: "t09" })],
+    ["a neighbour the search never ran", (s) => (s.neighbours[0].lower = { ...s.neighbours[0].lower, trial_id: "t11" })],
     ["a scored holdout", (s) => {
       Object.assign(s.holdout, { status: "scored", code: null, trial_id: "t03", metrics: { total_return_pct: 2 } });
     }],
     ["a recorded reveal", (s) => (s.holdout.reveal = { count: 1, revealed_at: "2026-12-01T00:00:00Z" })],
-    ["a holdout run", (s) => (s.holdout.run = { run_id: RUN(99), state: "succeeded" })],
+    ["a holdout run", (s) => (s.holdout.run = { run_id: "9".repeat(64), state: "succeeded" })],
     ["another holdout code", (s) => (s.holdout.code = "no_best_trial")],
-    ["a confirmation trial", (s) => (s.trials[4].label = "confirmation — holdout revealed 1 time")],
-    ["a best the search never ran", (s) => (s.best = ref("t09", 2, 50, 3))],
-    ["a neighbour the search never ran", (s) => (s.neighbours[0].lower = { ...ref("t11", 5, 100, 1.889), value: 5 })],
-  ])("refuses %s", (_name, change) => {
-    expect(read(change)).toBeNull();
+    ["the development entry as a refusal", (s) => (s.holdout.status = "refused")],
+    ["a holdout entry without words", (s) => (s.holdout.message = null)],
+  ])("refuses the complete answer with %s", (_name, change) => {
+    expect(read("complete", change)).toBeNull();
   });
 
-  it("reads a search cut short, and one interrupted before its first proposal", () => {
-    // Interrupted with the last proposal saved but not run.
-    const interrupted = read((s) => {
-      s.complete = false;
-      for (const t of s.trials.slice(6)) Object.assign(t, { state: "not_run", metrics: null, run: null, run_id: null, label: null });
-      s.holdout = null;
-      s.best = null;
-      s.neighbours = [];
-      s.best_by_cost_scenario = s.best_by_cost_scenario.map((row: Wire) => ({ ...row, best: null }));
-    });
-    expect(interrupted?.optimizer?.proposals).toHaveLength(4);
-    // Cancelled before the third proposal: two proposals, four trials.
-    const cancelled = read((s) => {
-      s.complete = false;
-      s.trials = s.trials.slice(0, 4);
-      s.trial_count = 4;
-      s.optimizer.proposals = s.optimizer.proposals.slice(0, 2);
-      s.neighbours = [];
-    });
-    expect(cancelled?.optimizer?.proposals).toHaveLength(2);
-    const empty = read((s) => {
-      Object.assign(s, { complete: false, trials: [], trial_count: 0, best: null, neighbours: [], holdout: null });
-      s.optimizer.proposals = [];
-      s.best_by_cost_scenario = s.best_by_cost_scenario.map((row: Wire) => ({ ...row, best: null }));
-    });
-    expect(empty?.trials).toEqual([]);
-    // A full sweep always lists its trials: none is still unreadable.
-    expect(
-      read((s) => {
-        Object.assign(s, { complete: false, trials: [], trial_count: 0, best: null, neighbours: [], holdout: null });
-        delete s.optimizer;
-        s.best_by_cost_scenario = s.best_by_cost_scenario.map((row: Wire) => ({ ...row, best: null }));
-      }),
-    ).toBeNull();
+  it.each<[string, string, (s: Wire) => void]>([
+    // The server refuses an entry only once a trial has succeeded.
+    ["a refusal where no trial succeeded", "window_reaches_lock", (s) => {
+      s.holdout = structuredClone(ANSWERS.lock_set_mid_search.sweep.holdout);
+    }],
+    ["a refusal for a search that ran nothing", "cancelled_before_first_proposal", (s) => {
+      s.holdout = structuredClone(ANSWERS.lock_set_mid_search.sweep.holdout);
+    }],
+    ["another refusal code", "lock_set_mid_search", (s) => (s.holdout.code = "holdout_overlap")],
+    ["the lock-change refusal", "lock_set_mid_search", (s) => (s.holdout.code = "holdout_lock_changed")],
+    ["a refusal code as not scored", "lock_set_mid_search", (s) => (s.holdout.status = "not_scored")],
+    ["a no-lock entry", "lock_set_mid_search", (s) => Object.assign(s.holdout, { status: "no_lock", code: "holdout_not_locked" })],
+    ["a refusal naming the best trial, as a full sweep's does", "lock_set_mid_search", (s) => (s.holdout.trial_id = "t01")],
+    ["a refusal without words", "lock_set_mid_search_cancelled", (s) => (s.holdout.message = null)],
+    ["a refusal with a reveal", "lock_store_unreadable", (s) => (s.holdout.reveal = { count: 1, revealed_at: "2026-12-01T00:00:00Z" })],
+    ["a refusal with a window", "failing_trial", (s) => (s.holdout.window = { from_ms: 1, to_ms: 2 })],
+  ])("refuses %s (%s answer)", (_name, name, change) => {
+    expect(read(name)).not.toBeNull();
+    expect(read(name, change)).toBeNull();
   });
 });

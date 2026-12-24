@@ -27,6 +27,10 @@ them, each at every cost scenario, choosing one variant at a time:
     ``research_sweep.run_sweep``, so a trial is scored, refused, cancelled and
     recorded exactly as in a full sweep, with the same cancel and wall-time
     checks before each trial. Trial ids are ``t01``, ``t02``, … in run order.
+  * The cancel and wall-time checks also run before each proposal is
+    recorded, so a stop between proposals proposes nothing more. A stop seen
+    during a proposal's trials records the rest of them cancelled, as a full
+    sweep records the trials it did not reach.
 
 Every number is a ``Decimal`` in one fixed context (``_context``): no float
 arithmetic, and nothing read from the caller's or the process's default
@@ -35,10 +39,14 @@ arithmetic, so neither dict nor set order, nor the order the scores arrived
 in, changes a proposal. A metric value enters as ``Decimal(str(value))``.
 
 The search never scores the locked holdout and records no reveal: the job
-layer gives every Bayesian sweep the holdout entry ``development_holdout``
-and never calls its holdout scorer. Its best trial is the best of the
-variants it proposed, chosen from the same development results that steered
-it, so it is a development figure only.
+layer never calls its holdout scorer. When the search ends, however it ends,
+and a trial has succeeded, the job layer reads the lock once more: a lock set
+while the search ran over bars a trial already scored, or a lock while some
+trial's bars are unknown, gives the full sweep's refusal in its words
+(``best_trial_scored_holdout``); otherwise the entry is
+``development_holdout``. Its best trial is the best of the variants it
+proposed, chosen from the same development results that steered it, so it is
+a development figure only.
 """
 
 from __future__ import annotations
@@ -49,6 +57,8 @@ from decimal import Context, Decimal, localcontext
 from typing import Any
 
 from krellbot.application.research_sweep import (
+    CODE_SWEEP_TIME_LIMIT,
+    CODE_TRIAL_CANCELLED,
     HOLDOUT_NOT_SCORED,
     OPTIMIZER_MODEL,
     SELECTION_COST_SCENARIO,
@@ -78,7 +88,8 @@ EXPLORATION = Decimal("1.5")
 CODE_DEVELOPMENT_ONLY = "optimizer_development_only"
 DEVELOPMENT_ONLY_MESSAGE = (
     "Bayesian search chose its variants from development results, so it never scores a locked holdout "
-    "and records no reveal. A trial whose window reaches a locked holdout is refused before it runs."
+    "and records no reveal. Each trial met the holdout lock before it ran, and when the search ended no "
+    "locked holdout covered bars scored by a trial that succeeded."
 )
 
 Position = tuple[int, ...]
@@ -173,7 +184,7 @@ def new_search_record(optimizer: dict, trials: Sequence[SweepTrial]) -> dict:
 
 
 def development_holdout() -> dict:
-    """The holdout entry of every Bayesian sweep, however it ended: not scored, and why."""
+    """A Bayesian sweep's holdout entry when no lock covers bars a succeeded trial scored: not scored, and why."""
 
     return holdout_entry(HOLDOUT_NOT_SCORED, code=CODE_DEVELOPMENT_ONLY, message=DEVELOPMENT_ONLY_MESSAGE)
 
@@ -200,8 +211,10 @@ def search(
     ``trials`` is the whole planned grid (``research_sweep.plan_trials``);
     ``results`` holds ``new_search_record``'s record under ``optimizer``.
     The arguments are ``run_sweep``'s, and so is the return: the sweep stops
-    at the first proposal whose trials were cut short, with its ``stopped``
-    code. ``report(done, total)`` counts trials against the budgeted total.
+    at a cancel or the wall-time limit seen before a proposal is recorded (no
+    proposal is made), or at the first proposal whose trials were cut short,
+    with its ``stopped`` code. ``report(done, total)`` counts trials against
+    the budgeted total.
     """
 
     width = len(results["cost_scenarios"])
@@ -218,6 +231,16 @@ def search(
         proposal = propose(list(variants), scores, higher=higher)
         if proposal is None:
             break
+        # A stop seen before a proposal is recorded ends the search there: no variant is proposed that never runs.
+        if stop_requested is not None and stop_requested():
+            sweep.stopped = CODE_TRIAL_CANCELLED
+        elif deadline_passed is not None and deadline_passed():
+            sweep.stopped = CODE_SWEEP_TIME_LIMIT
+        if sweep.stopped is not None:
+            results["complete"] = False
+            if report is not None:
+                report(step * width, steps * width)
+            return sweep
         first = step * width
         ordered = sorted(variants[proposal.position], key=lambda trial: trial.cost_scenario)
         chosen = [

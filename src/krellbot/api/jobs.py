@@ -908,6 +908,16 @@ def _sweep_coverage(coverage: Any, sweep_digest: str) -> dict | None:
     return None
 
 
+def _overlaps(window: Any, lock: Any) -> bool:
+    """Whether a trial's scored ``(first_ms, last_ms)`` reaches ``lock``'s bounds (``research.holdout``)."""
+
+    try:
+        assert_disjoint(window[0], window[1], lock.holdout_from_ms, lock.holdout_to_ms)
+    except HoldoutOverlap:
+        return True
+    return False
+
+
 def _trace_window(detail: Any) -> tuple[int, int] | None:
     """The first and last bar a run's decision trace names; ``None`` when it names none."""
 
@@ -3564,7 +3574,8 @@ class JobManager:
         (``research_sweep.select``) and its locked holdout scored once
         (``_score_sweep_holdout``). A Bayesian search (``optimizer``) runs only
         the variants it proposes (``bayesian_sweep.search``) and never scores
-        the holdout or records a reveal. A sweep cut short by a cancel returns
+        the holdout or records a reveal; its entry says whether a lock covers
+        bars it scored (``_search_holdout``). A sweep cut short by a cancel returns
         ``cancelled``; one that reached its wall-time limit fails with
         ``sweep_time_limit``; one whose files could not be written fails
         with ``sweep_not_saved``. A sweep that recorded every trial reads
@@ -3654,7 +3665,7 @@ class JobManager:
             results["holdout"] = (
                 holdout_entry(HOLDOUT_NOT_SCORED, code=sweep.stopped, message=not_scored_message(sweep.stopped))
                 if optimizer is None
-                else bayesian_sweep.development_holdout()
+                else self._search_holdout(trials, results, scored)
             )
             record(sweep)
             if sweep.stopped == CODE_SWEEP_TIME_LIMIT:
@@ -3664,7 +3675,7 @@ class JobManager:
         best = select(results)
         if optimizer is not None:
             # The search steered itself by development results: its holdout is never scored or revealed.
-            results["holdout"] = bayesian_sweep.development_holdout()
+            results["holdout"] = self._search_holdout(trials, results, scored)
         elif best is None:
             results["holdout"] = holdout_entry(
                 HOLDOUT_NOT_SCORED, code=CODE_NO_BEST_TRIAL, message=not_scored_message(CODE_NO_BEST_TRIAL)
@@ -3845,6 +3856,54 @@ class JobManager:
             run={**outcome.run, "state": JOB_STATE_CANCELLED, "receipt_canonical_sha256": None},
             coverage=outcome.coverage,
         )
+
+    def _search_holdout(
+        self, trials: list[SweepTrial], results: dict, scored: dict[str, tuple[int, int] | None]
+    ) -> dict:
+        """A Bayesian search's ``holdout`` entry, written when it ends however it ends; never a score or a reveal.
+
+        The search never scores the holdout. Each trial met the lock before it
+        ran, but a lock set on this home while the search ran can cover bars a
+        trial already scored. So, once a trial has succeeded, the lock is read
+        again here, read-only, and checked as ``_score_sweep_holdout`` checks a
+        full sweep's: keyed by a succeeded trial's market, with ``scored`` as
+        its scored bars (one unknown makes them all unknown). Bars it covers,
+        or bars that cannot be known while it exists, refuse the entry in the
+        full sweep's words; so does a lock store that cannot be read. Otherwise
+        the entry is ``bayesian_sweep.development_holdout``, as it is when no
+        trial succeeded: then no result came from a trial's scored bars.
+        """
+
+        from krellbot.application.research import holdout_lock_key
+
+        development = bayesian_sweep.development_holdout()
+        run = next(
+            (entry.get("run") for entry in results["trials"].values() if entry.get("state") == TRIAL_SUCCEEDED),
+            None,
+        )
+        if not trials or not isinstance(run, dict):
+            return development
+        inputs = run.get("inputs") if isinstance(run.get("inputs"), dict) else {}
+        venue, pair, tf = inputs.get("venue"), inputs.get("pair"), inputs.get("tf")
+        if not all(isinstance(value, str) and value for value in (venue, pair, tf)):
+            return development
+        key = holdout_lock_key(trials[0].pack, venue=venue, pair=pair, timeframe=tf)
+        if key is None:
+            return development
+        try:
+            lock = read_holdout_locks(self._home).get(key)
+        except HoldoutLockRefusal as exc:
+            return holdout_entry(HOLDOUT_REFUSED, code=exc.code, message=refusal_message(exc.code, key))
+        if lock is None:
+            return development
+        windows = list(scored.values())
+        if any(window is None for window in windows):
+            message = unknown_scored_bars_message(key.words())
+        elif any(_overlaps(window, lock) for window in windows):
+            message = trial_scored_holdout_message(key.words())
+        else:
+            return development
+        return holdout_entry(HOLDOUT_REFUSED, code=CODE_BEST_TRIAL_SCORED_HOLDOUT, message=message)
 
     def _score_sweep_holdout(
         self,

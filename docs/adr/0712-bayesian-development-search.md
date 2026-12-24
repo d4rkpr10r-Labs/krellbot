@@ -39,13 +39,23 @@ Python version.
 Each proposal is appended to the record, with its trials listed `not_run`,
 and saved before its first trial runs. Its trials then run at every cost
 scenario through the full sweep's own trial loop, so cancels, the wall-time
-limit, refusals and per-trial lock checks work as they do there. Trial ids
-follow run order. Only the first cost scenario's score steers the search,
-and every scenario's trial is kept as evidence.
+limit, refusals and per-trial lock checks work as they do there. A cancel
+or the wall-time limit is also checked before each proposal is recorded, so
+a stop between proposals, or before the first, records no further proposal
+and no variant that never ran counts as tried. Trial ids follow run order.
+Only the first cost scenario's score steers the search, and every
+scenario's trial is kept as evidence.
 
-The search never calls the sweep's holdout scorer and records no reveal. Its
-holdout entry is always not scored (`optimizer_development_only`). Declared
-holdout bounds are still locked.
+The search never calls the sweep's holdout scorer and records no reveal.
+Declared holdout bounds are still locked. Each trial meets the lock before
+it runs, but another Krellbot on the same home can lock a holdout over bars
+an earlier trial already scored. So when the search ends, however it ends,
+and a trial has succeeded, the job reads the lock once more, read-only, and
+applies the full sweep's own check and words: a lock over bars a trial
+scored, or a lock while some trial's bars are unknown, refuses the entry
+(`best_trial_scored_holdout`), and a lock file that cannot be read refuses
+it (`holdout_locks_unreadable`). Otherwise the entry is not scored
+(`optimizer_development_only`). The reader accepts exactly these entries.
 
 ## Consequences and reversal
 

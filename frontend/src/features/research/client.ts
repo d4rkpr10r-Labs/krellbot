@@ -1151,6 +1151,9 @@ function readSweepHoldout(value: unknown, metric: string): ResearchSweepHoldout 
 
 const OPTIMIZER_MODEL = "gp_ucb_v1";
 const OPTIMIZER_HOLDOUT_CODE = "optimizer_development_only";
+// The full sweep's refusals a search's entry can carry once a trial has succeeded: a lock read when it
+// ended covers bars a trial scored, or they can't be known, or the lock file can't be read.
+const OPTIMIZER_REFUSED_CODES = new Set(["best_trial_scored_holdout", "holdout_locks_unreadable"]);
 // What the server writes: fixed scale, 12 places for the estimate and spread, 13 for the bound.
 const OPTIMIZER_ESTIMATE = /^-?\d+\.\d{12}$/;
 const OPTIMIZER_SPREAD = /^\d+\.\d{12}$/;
@@ -1178,8 +1181,10 @@ function readOptimizerFigure(value: unknown, pattern: RegExp): bigint | null {
  * prior-score count is the earlier proposals that scored; its figures are at
  * the server's fixed scale and its bound is exactly mean + 1.5 x spread. The
  * search never scores the holdout, so its holdout entry, if any, is the
- * development-only one, and no trial reads as a confirmation. Anything else
- * contradicts how the search runs and makes the whole sweep unavailable.
+ * development-only one or, once a trial has succeeded, one of the full
+ * sweep's refusals in its words; it names no trial, run or reveal, and no
+ * trial reads as a confirmation. Anything else contradicts how the search
+ * runs and makes the whole sweep unavailable.
  */
 function readSweepOptimizer(
   value: unknown,
@@ -1266,8 +1271,11 @@ function readSweepOptimizer(
     holdout !== null &&
     !(
       isRecord(holdout) &&
-      holdout.status === "not_scored" &&
-      holdout.code === OPTIMIZER_HOLDOUT_CODE &&
+      ((holdout.status === "not_scored" && holdout.code === OPTIMIZER_HOLDOUT_CODE) ||
+        (holdout.status === "refused" &&
+          typeof holdout.code === "string" &&
+          OPTIMIZER_REFUSED_CODES.has(holdout.code) &&
+          trials.some((trial) => trial.state === "succeeded"))) &&
       typeof holdout.message === "string" &&
       ["trial_id", "window", "run_id", "run", "metrics", "reveal", "label"].every((key) => holdout[key] === null)
     )

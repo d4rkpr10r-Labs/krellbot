@@ -46,9 +46,15 @@ from krellbot.application.research_sweep import (
     new_ledger_document,
     new_results_document,
     trial_id_for,
+    trial_scored_holdout_message,
+    unknown_scored_bars_message,
 )
 from krellbot.backtest.engine import Backtester
-from krellbot.research.holdout_locks import holdout_locks_for_strategy
+from krellbot.research.holdout_locks import (
+    HOLDOUT_LOCKS_UNREADABLE_MESSAGE,
+    holdout_locks_for_strategy,
+    holdout_locks_path,
+)
 from tests.test_expanded_walk_forward import GRID_64
 from tests.test_ns06_jobs import _bootstrap_session, _build_app, _cancel_job, _get_job, _submit_job
 from tests.test_research_sweep_trial_ledger import (
@@ -62,7 +68,7 @@ from tests.test_research_sweep_trial_ledger import (
     _sweep,
     _wait_terminal,
 )
-from tests.test_research_walk_forward import _lock, _reveal_count
+from tests.test_research_walk_forward import _lock, _lock_elsewhere, _reveal_count
 
 SEARCH = {"model": "gp_ucb_v1", "budget": 4}
 DEVELOPMENT_HOLDOUT = {
@@ -255,17 +261,80 @@ def test_a_cancel_mid_proposal_records_its_other_trials_cancelled_and_proposes_n
 
 def test_the_wall_time_limit_stops_the_search_before_the_next_trial() -> None:
     trials, ledger, results = _plan([3, 3], 2, budget=4)
-    looks = {"n": 0}
+    started: list[str] = []
 
-    def deadline_passed() -> bool:
-        looks["n"] += 1
-        return looks["n"] > 3
+    def run_trial(trial):
+        started.append(trial.trial_id)
+        return TrialOutcome(state="succeeded", run={"run_id": None}, metrics={"total_return_pct": 1})
 
-    sweep = _search(trials, ledger, results, _scored(lambda p, s: 1), deadline_passed=deadline_passed)
-    assert sweep.stopped == "sweep_time_limit"
+    # The limit passes once t03, the first trial of proposal 2, has started.
+    sweep = _search(trials, ledger, results, run_trial, deadline_passed=lambda: len(started) >= 3)
+    assert sweep.stopped == "sweep_time_limit" and results["complete"] is False
+    assert started == ["t01", "t02", "t03"]
     entries = sorted(results["trials"].values(), key=lambda e: e["index"])
     assert [(e["state"], e["code"]) for e in entries] == [("succeeded", None)] * 3 + [("cancelled", "sweep_time_limit")]
     assert len(results["optimizer"]["proposals"]) == 2
+
+
+@pytest.mark.parametrize(
+    ("stop", "code"),
+    [("stop_requested", "cancelled"), ("deadline_passed", "sweep_time_limit")],
+)
+def test_a_stop_between_proposals_proposes_nothing_more(stop: str, code: str) -> None:
+    trials, ledger, results = _plan([3, 3], 3, budget=4)
+    started: list[str] = []
+    progress: list[tuple[int, int]] = []
+
+    def run_trial(trial):
+        started.append(trial.trial_id)
+        return TrialOutcome(state="succeeded", run={"run_id": None}, metrics={"total_return_pct": 1})
+
+    # The stop comes once proposal 1's three trials have run, before proposal 2 is made.
+    sweep = _search(
+        trials,
+        ledger,
+        results,
+        run_trial,
+        report=lambda done, total: progress.append((done, total)),
+        **{stop: lambda: len(started) >= 3},
+    )
+    assert sweep.stopped == code and results["complete"] is False
+    assert started == ["t01", "t02", "t03"]
+    # No variant that never ran is counted as tried: one proposal, its three trials, nothing cancelled.
+    assert [step["trial_id"] for step in results["optimizer"]["proposals"]] == ["t01"]
+    assert [(e["trial_id"], e["state"]) for e in results["trials"].values()] == [
+        ("t01", "succeeded"),
+        ("t02", "succeeded"),
+        ("t03", "succeeded"),
+    ]
+    assert results["trial_count"] == 3
+    assert [(r["trial_id"], r["state"]) for r in ledger["records"]] == [
+        ("t01", "succeeded"),
+        ("t02", "succeeded"),
+        ("t03", "succeeded"),
+    ]
+    # Progress ends on the trials that ran.
+    assert progress[-1] == (3, 12)
+
+
+@pytest.mark.parametrize(
+    ("stop", "code"),
+    [("stop_requested", "cancelled"), ("deadline_passed", "sweep_time_limit")],
+)
+def test_a_stop_before_the_first_proposal_proposes_and_runs_nothing(stop: str, code: str) -> None:
+    trials, ledger, results = _plan([3, 3], 2, budget=4)
+    saved: list[int] = []
+    sweep = _search(
+        trials,
+        ledger,
+        results,
+        lambda trial: pytest.fail("a trial ran"),
+        on_trial=lambda _sweep: saved.append(1),
+        **{stop: lambda: True},
+    )
+    assert sweep.stopped == code and results["complete"] is False
+    assert results["optimizer"]["proposals"] == [] and results["trials"] == {} and ledger["records"] == []
+    assert results["trial_count"] == 0 and saved == []
 
 
 def test_a_grid_smaller_than_the_budget_proposes_every_variant_exactly_once() -> None:
@@ -374,6 +443,22 @@ def test_a_budget_whose_trials_would_pass_the_cap_is_refused_before_any_job_exis
         "Choose a smaller variant budget or list fewer cost scenarios."
     )
     _no_job(app, home, csrf, session)
+
+
+def test_a_grid_too_large_to_sweep_runs_when_its_budget_fits_the_cap(home: Path) -> None:
+    csv, pack, stamps = _inputs(home, GRID_64)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    # A full sweep of these 64 variants at 3 cost scenarios is 192 trials, over the cap of 64.
+    status, body = _submit_job(app, csrf, session, _sweep(pack, csv, stamps))
+    assert (status, body["code"]) == (400, "sweep_too_large"), body
+    # Bayesian search runs 4 of them: 12 trials.
+    job_id = _run(app, csrf, session, _sweep(pack, csv, stamps, optimizer=SEARCH))
+    sweep = _view(app, csrf, session, job_id)["sweep"]
+    assert sweep["complete"] is True and sweep["optimizer"]["candidates"] == 64
+    assert len(sweep["optimizer"]["proposals"]) == 4 and len(sweep["trials"]) == 12
+    assert {t["state"] for t in sweep["trials"]} == {"succeeded"}
+    assert len({tuple(t["grid_position"]) for t in sweep["trials"]}) == 4
 
 
 def test_a_grid_over_64_variants_is_refused_before_any_job_exists_whatever_the_budget(home: Path) -> None:
@@ -573,13 +658,14 @@ def test_a_cancel_mid_search_keeps_the_proposals_and_trials_done_and_proposes_no
 
 def test_the_wall_time_limit_stops_the_search_and_fails_the_job_in_fixed_words(home: Path, monkeypatch) -> None:
     csv, pack, stamps = _inputs(home)
-    ticks = {"now": -250.0}
+    ticks = {"now": -200.0}
 
     def clock() -> float:
-        ticks["now"] += 250.0
+        ticks["now"] += 200.0
         return ticks["now"]
 
-    # Trials start at 250, 500 and 750 s; none at 1000 s, past the 900 s limit.
+    # Proposal 1 is made at 200 s and its trials start at 400, 600 and 800 s; proposal 2 is not made at
+    # 1000 s, past the 900 s limit.
     monkeypatch.setattr(jobs_module, "_sweep_clock", clock)
     app = _build_app(home)
     csrf, session = _bootstrap_session(app)
@@ -588,11 +674,12 @@ def test_the_wall_time_limit_stops_the_search_and_fails_the_job_in_fixed_words(h
     assert snap["error"]["code"] == "sweep_time_limit"
     assert snap["progress"] == {"done": 3, "total": 12, "unit": "trial"}
     sweep = _view(app, csrf, session, job_id)["sweep"]
-    assert len(sweep["optimizer"]["proposals"]) == 2
-    assert [(t["state"], t["code"]) for t in sweep["trials"]] == [("succeeded", None)] * 3 + [
-        ("cancelled", "sweep_time_limit")
-    ] * 3
-    assert sweep["best"] is None and sweep["holdout"] == DEVELOPMENT_HOLDOUT
+    assert len(sweep["optimizer"]["proposals"]) == 1
+    assert [(t["state"], t["code"]) for t in sweep["trials"]] == [("succeeded", None)] * 3
+    assert [(r["trial_id"], r["state"]) for r in sweep["ledger"]] == [
+        (t["trial_id"], "succeeded") for t in sweep["trials"]
+    ]
+    assert sweep["complete"] is False and sweep["best"] is None and sweep["holdout"] == DEVELOPMENT_HOLDOUT
 
 
 def test_a_restart_mid_search_reads_interrupted_with_each_proposal_and_its_trials(home: Path, monkeypatch) -> None:
@@ -634,8 +721,11 @@ def test_every_scored_trial_of_a_search_declares_its_fill_model(home: Path) -> N
     assert len(rows) == 12 and len(body["sweep"]["optimizer"]["proposals"]) == 4
 
 
-def test_a_failing_trial_is_recorded_and_the_next_proposal_ignores_it(home: Path, monkeypatch) -> None:
+@pytest.mark.parametrize("locked", [False, True], ids=["no_lock", "lock_past_the_window"])
+def test_a_failing_trial_is_recorded_and_the_next_proposal_ignores_it(home: Path, monkeypatch, locked) -> None:
     csv, pack, stamps = _inputs(home)
+    if locked:
+        _lock(home, stamps[22], stamps[23])
     research = ResearchService.run
 
     def run(self, request, **kwargs):
@@ -659,6 +749,12 @@ def test_a_failing_trial_is_recorded_and_the_next_proposal_ignores_it(home: Path
     variants = [tuple(t["grid_position"]) for t in sweep["trials"][::3]]
     assert len(set(variants)) == 4 and variants[1] == (0, 1)
     assert "boom" not in json.dumps(sweep) and str(home) not in json.dumps(sweep)
+    # Which bars the failed trial scored is unknown, so while a lock exists the search cannot show they missed it,
+    # in the full sweep's words; with no lock there is nothing to miss.
+    assert sweep["holdout"] == (
+        _refused("best_trial_scored_holdout", unknown_scored_bars_message(MARKET)) if locked else DEVELOPMENT_HOLDOUT
+    )
+    assert _reveal_count(home) == 0
 
 
 def test_a_metric_no_trial_has_a_value_for_steers_by_uncertainty_alone_and_picks_no_best(home: Path) -> None:
@@ -715,3 +811,116 @@ def test_a_window_that_reaches_the_lock_refuses_every_trial_and_the_search_learn
     assert [step["prior_scores"] for step in sweep["optimizer"]["proposals"]] == [0, 0, 0]
     assert sweep["best"] is None and sweep["holdout"] == DEVELOPMENT_HOLDOUT
     assert _reveal_count(home) == 0
+
+
+MARKET = "sma-cross on kraken SUIUSD 1h"
+
+
+def _refused(code: str, message: str) -> dict:
+    return {**DEVELOPMENT_HOLDOUT, "status": "refused", "code": code, "message": message}
+
+
+@pytest.mark.parametrize("optimizer", [SEARCH, None], ids=["search", "full_sweep"])
+def test_a_lock_set_mid_search_over_bars_a_trial_scored_refuses_the_entry_as_a_full_sweep_does(
+    home: Path, monkeypatch, optimizer
+) -> None:
+    csv, pack, stamps = _inputs(home)
+    entered, release, _started = _hold_trial(monkeypatch, 50, 100)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    try:
+        status, job = _submit_job(app, csrf, session, _sweep(pack, csv, stamps, optimizer=optimizer))
+        assert status == 200, job
+        assert entered.wait(20)
+        # Another Krellbot locks bars 20 and 21, which every trial so far scored.
+        _lock_elsewhere(home, stamps[20], stamps[21])
+    finally:
+        release.set()
+    final = _wait_terminal(app, csrf, session, job["id"])
+    assert final["state"] == "succeeded"
+    status, body = _get(app, f"/api/v1/jobs/{job['id']}/sweep", _read_headers(csrf, session))
+    assert status == 200, body
+    sweep = body["sweep"]
+    # Cost reruns after the lock were refused, so which bars they read is unknown: both answer in these words.
+    holdout = sweep["holdout"]
+    assert (holdout["status"], holdout["code"], holdout["message"]) == (
+        "refused",
+        "best_trial_scored_holdout",
+        unknown_scored_bars_message(MARKET),
+    )
+    if optimizer:
+        # The search's second proposal (t04) was held: proposal 1 had scored the bars now locked.
+        assert [t["state"] for t in sweep["trials"][:3]] == ["succeeded"] * 3
+        assert {(t["state"], t["code"]) for t in sweep["trials"][3:]} == {("failed", "holdout_overlap")}
+        assert holdout == _refused("best_trial_scored_holdout", unknown_scored_bars_message(MARKET))
+    assert _reveal_count(home) == 0
+
+
+def test_a_lock_set_mid_search_is_flagged_when_a_cancel_ends_the_search(home: Path, monkeypatch) -> None:
+    csv, pack, stamps = _inputs(home)
+    entered, release, _started = _hold_trial(monkeypatch, 50, 100)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    try:
+        status, job = _submit_job(app, csrf, session, _sweep(pack, csv, stamps, optimizer=SEARCH))
+        assert status == 200, job
+        assert entered.wait(20)
+        _lock_elsewhere(home, stamps[20], stamps[21])
+        _cancel_job(app, csrf, session, job["id"])
+    finally:
+        release.set()
+    assert _wait_terminal(app, csrf, session, job["id"])["state"] == "cancelled"
+    sweep = _view(app, csrf, session, job["id"])["sweep"]
+    assert [t["state"] for t in sweep["trials"][:3]] == ["succeeded"] * 3
+    assert sweep["holdout"] == _refused("best_trial_scored_holdout", trial_scored_holdout_message(MARKET))
+    assert _reveal_count(home) == 0
+
+
+def _limit_after_one_proposal(monkeypatch, at_limit) -> None:
+    """The wall-time limit passes when proposal 2 would be made; ``at_limit()`` runs just before."""
+
+    ticks = {"now": -200.0}
+
+    def clock() -> float:
+        ticks["now"] += 200.0
+        if ticks["now"] == 1000.0:
+            at_limit()
+        return ticks["now"]
+
+    monkeypatch.setattr(jobs_module, "_sweep_clock", clock)
+
+
+@pytest.mark.parametrize(
+    ("bars", "expected"),
+    [
+        ((20, 21), _refused("best_trial_scored_holdout", trial_scored_holdout_message(MARKET))),
+        # A lock on bars no trial scored covers nothing a trial scored.
+        ((22, 23), DEVELOPMENT_HOLDOUT),
+    ],
+    ids=["over_scored_bars", "past_the_window"],
+)
+def test_a_lock_set_mid_search_is_read_when_the_time_limit_ends_the_search(
+    home: Path, monkeypatch, bars, expected
+) -> None:
+    csv, pack, stamps = _inputs(home)
+    _limit_after_one_proposal(monkeypatch, lambda: _lock(home, stamps[bars[0]], stamps[bars[1]]))
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    job_id = _run(app, csrf, session, _sweep(pack, csv, stamps, optimizer=SEARCH), expect="failed")
+    sweep = _view(app, csrf, session, job_id)["sweep"]
+    assert [t["state"] for t in sweep["trials"]] == ["succeeded"] * 3
+    assert sweep["holdout"] == expected
+    assert _reveal_count(home) == 0
+
+
+def test_a_lock_store_that_cannot_be_read_when_the_search_ends_refuses_the_entry(home: Path, monkeypatch) -> None:
+    csv, pack, stamps = _inputs(home)
+    _lock(home, stamps[22], stamps[23])
+    _limit_after_one_proposal(monkeypatch, lambda: holdout_locks_path(home).write_text("{", encoding="utf-8"))
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    job_id = _run(app, csrf, session, _sweep(pack, csv, stamps, optimizer=SEARCH), expect="failed")
+    sweep = _view(app, csrf, session, job_id)["sweep"]
+    assert [t["state"] for t in sweep["trials"]] == ["succeeded"] * 3
+    assert sweep["holdout"] == _refused("holdout_locks_unreadable", HOLDOUT_LOCKS_UNREADABLE_MESSAGE)
+    assert holdout_locks_path(home).read_text(encoding="utf-8") == "{"
