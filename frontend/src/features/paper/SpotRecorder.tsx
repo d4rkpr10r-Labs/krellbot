@@ -1,4 +1,3 @@
-import { DepthFill } from "./DepthFill";
 import { useEffect, useRef, useState } from "react";
 import { getCsrf } from "../../session";
 import { plainTime } from "../../components/format/timeFormat";
@@ -248,7 +247,6 @@ function Recording({ venue, pair }: Market) {
           <h4>
             {item.venue} {item.pair} · Last five observations
           </h4>
-          {item.recent?.length ? <DepthFill item={{ ...item, recent: item.recent }} /> : null}
           {item.recent === null ? (
             <p>This recording can't be read by this version. It is kept as it is.</p>
           ) : item.recent.length === 0 ? (
