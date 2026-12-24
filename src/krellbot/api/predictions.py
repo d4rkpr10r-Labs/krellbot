@@ -61,6 +61,7 @@ _PUBLIC_MESSAGES = (
     "Capture requires public provider data.",
     "Another capture pass is still running.",
     "The local capture archive could not be read or written.",
+    "Review both legs and check the paired observations.",
 )
 _FALLBACK_MESSAGES = {
     400: "Check the market, strategy and request fields.",
@@ -109,6 +110,27 @@ async def _payload(request: Request, limit: int):
 
 def register(app: FastAPI) -> None:
     from krellbot.api.app import _gate_get, _gate_state_change
+
+    @app.post("/api/v1/research/paired-simulation")
+    async def paired_simulation(request: Request):
+        from krellbot.application.paired_simulation import simulate
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 256 * 1024)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            if set(body) != {"contracts", "observations", "at_ms", "quantity", "kalshi_side"}:
+                raise ValueError
+            result = await run_in_threadpool(simulate, state.home, **body)
+            return JSONResponse(result, headers=_NO_STORE)
+        except (TypeError, ValueError, KeyError, ArithmeticError, RecursionError):
+            return _error(
+                PredictionReadError(400, "invalid_pair", "Review both legs and check the paired observations.")
+            )
 
     @app.post("/api/v1/research/rule-review")
     async def rule_review(request: Request):
@@ -195,6 +217,10 @@ def register(app: FastAPI) -> None:
             return _error(exc)
         return JSONResponse(result, headers=_NO_STORE)
 
+    from krellbot.api import history_windows
+
+    history_windows.register(app, _BASE)
+
     @app.get(_BASE + "/{market_id}/observation")
     def observation(request: Request, market_id: str):
         state = request.app.state.krellbot
@@ -212,6 +238,10 @@ def register(app: FastAPI) -> None:
         except PredictionReadError as exc:
             return _error(exc)
         return JSONResponse(recording, headers=_NO_STORE)
+
+    from krellbot.api import discovery as _discovery
+
+    _discovery.register(app)
 
     @app.post("/api/v1/prediction-replay")
     async def prediction_replay(request: Request):

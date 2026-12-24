@@ -10,6 +10,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from bench.evidence_output import publish
 from bench.stages import partition
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -168,6 +169,8 @@ def main():
     args = parser.parse_args()
     if args.against and args.output.resolve() == args.against.resolve():
         parser.error("Preserve the reference file")
+    if args.output.exists() or args.output.is_symlink():
+        parser.error("Choose an unused result path")
     pairs = 1 if args.smoke else 30
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     with tempfile.TemporaryDirectory() as home:
@@ -193,7 +196,7 @@ def main():
         if len(runs) != pairs * 2:
             raise ValueError("Incomplete benchmark")
         result = document(runs, revision)
-    args.output.write_text(json.dumps(result, indent=2) + "\n")
+    publish(args.output, result, inline=args.smoke)
     print(json.dumps(result["summary"]))
     if args.against:
         verify(result, json.loads(args.against.read_text()), smoke=args.smoke)
