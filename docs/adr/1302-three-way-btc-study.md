@@ -1,21 +1,29 @@
-# 1302 — Frozen BTC counterfactuals
+# 1302 — Frozen three-way BTC study
 
 ## Context
 
-Changing a forecast and an execution assumption together confounds the interpretation of a backtest. A midpoint can be a useful probability estimate even when there is no executable later book.
+A backtest that changes the forecast and the execution assumption at the same time cannot say which change mattered. A market midpoint can be a fair probability even when no later book could have filled. Terminal cash hides skipped decisions. Scores over different sets of decisions turn sample selection into apparent skill.
 
 ## Options
 
-Comparing only terminal cash hides skipped decisions. Comparing differently covered forecast cohorts may attribute sample selection to the spot input.
+Comparing cash alone hides skips and blocks. Scoring each alternative over every decision it covers compares different samples. Copying the binding, scoring and replay code into the study would let it drift from the code that research runs use.
 
 ## Decision
 
-For each predeclared prior, compare the unchanged probability, a 50/50 blend with the v1 BTC threshold probe and the pre-decision YES midpoint. Use the same next observation, deadlines, fees, size and risk caps in isolated experiment replays. Compare probability errors on common outcomes and disclose coverage across all cases. Group simultaneous BTC cutoffs together for the seeded score interval.
+`krellbot.application.cross_market_study.study` takes one decision per contract and builds three alternatives on identical evidence: the YES midpoint of the reading `btc_events.bind` chose (by the scorer's `sample_baseline` rule, so only public provider data stands for the market), the declared prior blended equally with the v1 probe, and the prior with the spot input removed.
+
+Each alternative that has a probability runs `experiment_verifier.record` in its own temporary ledger on the same frames: the bound reading retimed to the decision clock, with its native book and market times unchanged; the first reading after the decision; and the first final after it. The pack, fees and limits are the same. The probability is rounded half-even to the pack's six places, and the forecast expires at the earliest of the close, the cutoff and the prior's expiry. Missing, stale, repeated or gapped depth, a missed deadline, an expired fee schedule or mixed fee models block every alternative before any replay.
+
+An outcome comes only from finalized readings after the decision. A final observed before the later of the close and the cutoff, or settled before that time or after it was observed, disputes the outcome. Finals that disagree contradict it. Both leave it unknown, and a later clean final cannot restore it. A contract the frozen split withholds, or a spot window that overlaps a holdout lock, is blocked once its inputs are checked: its probe, midpoint and outcome are never computed.
+
+Each decision reads `helped`, `failed` or `unchanged` (the blend against the prior on a settled outcome), or `too_late`, `skipped`, `unknown` or `blocked` with a named reason. Coverage is counted per alternative. Scores use only decisions where all three alternatives forecast and the outcome settled, grouped by cutoff for the seeded interval.
+
+Every Decimal step runs in the scorer's fixed context. The result holds no path, and its engine identity leaves out the Python version, so the same inputs give the same digest in any home, under any caller's Decimal context and on any supported Python. Malformed input raises `ValueError`. An unreadable forecast registry or holdout store raises `ExperimentRefused`.
 
 ## Consequences
 
-A later correction or withheld outcome cannot improve a past prediction. Missing depth blocks execution. A better Brier score may coincide with no fills or poorer cash performance. This controlled study uses one decision per contract, the first subsequent observation and a final observation when available. Its clock is the declared decision time. The native book time remains unchanged.
+The study is a library entry point only. No screen, route or command calls it, and its results are research evidence, never market performance. It checks every reading and spot row, including those after the decision, so a malformed later row refuses the whole study, but no later value reaches a probability. A better score can come with no fills or worse cash. A fixture recording has no market midpoint, so its market alternative is always skipped.
 
 ## Reversal
 
-Version the study before changing weights, thresholds, probability precision, grouping or execution timing. Retain v1 inputs and hashes for reproduction.
+Version the study before changing the blend, the probe, the rounding, the grouping, the execution frames or the blocks. Keep v1 inputs and digests reproducible.

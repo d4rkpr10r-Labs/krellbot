@@ -10,11 +10,11 @@ A terminal P&L loses sequence information. An archive of a workspace risks leaki
 
 ## Decision
 
-Bind canonical spot or event pack bytes, engine and Python versions, the release dependency lock digest, provider, market, input digest, inclusive range, costs, initial state and any disjoint spot holdout. Record each step in time order with decisions, fills, fees, cash and settlement. Seal the entire manifest with SHA-256. Keep the schema and semantic checks together in the Python package. Export privacy checks and explicit verification are separate operations.
+Bind canonical spot or event pack bytes, engine and Python versions, the release dependency lock digest, provider, market, the spot timeframe the run used, input digest, inclusive range, costs, initial state and any disjoint spot holdout. Costs use the names the engines record: research's spot fee model and the prediction replay's fill, fee and queue models. Record each step in time order with decisions, fills, fees, cash and settlement. Seal the entire manifest with SHA-256. Keep the schema and semantic checks together in the Python package. Export privacy checks and explicit verification are separate operations.
 
 ## Consequences
 
-The v1 scope is a single instrument starting flat. Decimal strings and a deterministic JSON encoding avoid conversion loss. The source checkout, wheel and frozen binary identify their own uv.lock, normalizing only CRLF to LF. A dependency update changes verification identity automatically. A missing lock refuses verification. An untrusted author can reseal a fabricated record. A valid hash never authenticates inputs, qualifies paper trading for live use or authorizes a run.
+The v1 scope is a single instrument starting flat: spot research runs that score outside any holdout lock, and exact replays of a saved prediction pack. Decimal strings and a deterministic JSON encoding avoid conversion loss. The source checkout, wheel and frozen binary identify their own uv.lock, normalizing only CRLF to LF. A dependency update changes verification identity automatically. Without a lock, building a manifest refuses. Reading one never needs the local lock. An untrusted author can reseal a fabricated record. A valid hash never authenticates inputs, qualifies paper trading for live use or authorizes a run.
 
 ## Reversal
 
