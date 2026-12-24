@@ -1,10 +1,16 @@
 """A detached BTC study draft reproduces every ordered decision at another home, or names the first that differs."""
 
 import json
+import re
 from copy import deepcopy
 from decimal import ROUND_UP, Inexact, Rounded, localcontext
 
 import pytest
+
+try:
+    from re import _parser as regex_parser  # Python 3.11 and later
+except ImportError:  # Python 3.10
+    import sre_parse as regex_parser
 from jsonschema import validators
 
 from krellbot.application import study_transfer as transfer
@@ -452,14 +458,145 @@ def longest_draft():
     )
 
 
+def items(value):
+    """Every array item in a parsed value, however deep."""
+    if isinstance(value, dict):
+        return sum(items(part) for part in value.values())
+    if isinstance(value, list):
+        return len(value) + sum(items(part) for part in value)
+    return 0
+
+
 def test_a_draft_at_every_schema_limit_is_read_within_the_byte_and_count_limits():
     longest = longest_draft()
     assert len(longest) <= transfer.MAX_BYTES
     # Built by hand, it reaches the limits the reader derives from the schema.
     assert longest.count(b"{") + longest.count(b"[") == transfer._MAX_CONTAINERS
-    assert longest.count(b":") == transfer._MAX_KEYS
-    assert longest.count(b":") + longest.count(b",") <= transfer._MAX_SEPARATORS
+    keys, values = longest.count(b":"), items(json.loads(longest))
+    assert (keys, values) == (transfer._MAX_KEYS, transfer._MAX_ITEMS)
+    # A "," ends a key or an item, so fewer than one per key and item. The limit allows one more per key.
+    assert longest.count(b",") < keys + values
+    assert transfer._MAX_SEPARATORS == 2 * keys + values
     assert transfer.inspect(longest)["count"] == transfer.MAX_CASES
+
+
+@pytest.mark.parametrize(("limit", "marks"), [("_MAX_CONTAINERS", b"{["), ("_MAX_SEPARATORS", b":,")])
+def test_the_container_and_separator_limits_admit_exactly_their_count_before_parsing(monkeypatch, limit, marks):
+    most, real, parsed = getattr(transfer, limit), json.loads, []
+    monkeypatch.setattr(transfer.json, "loads", lambda *a, **k: parsed.append(1) or real(*a, **k))
+    for count, reaches_parser in ((most, True), (most + 1, False)):
+        parsed.clear()
+        # One string holding every mark: the counts are taken from the bytes, before any parsing.
+        with pytest.raises(ValueError):
+            transfer.inspect(b'"' + (marks * count)[:count] + b'"')
+        assert bool(parsed) is reaches_parser
+
+
+STRUCTURE = "{[:,"
+CATEGORIES = {
+    "CATEGORY_DIGIT": r"\d",
+    "CATEGORY_NOT_DIGIT": r"\D",
+    "CATEGORY_SPACE": r"\s",
+    "CATEGORY_NOT_SPACE": r"\S",
+    "CATEGORY_WORD": r"\w",
+    "CATEGORY_NOT_WORD": r"\W",
+}
+
+
+def consumes(item, char):
+    """Whether one parsed regex item can consume ``char``. Anchors and lookarounds consume nothing."""
+    op, value = item
+    name = op.name
+    if name in {"AT", "ASSERT", "ASSERT_NOT"}:
+        return False
+    if name == "LITERAL":
+        return chr(value) == char
+    if name == "NOT_LITERAL":
+        return chr(value) != char
+    if name == "RANGE":
+        return value[0] <= ord(char) <= value[1]
+    if name == "CATEGORY":
+        return re.fullmatch(CATEGORIES[value.name], char) is not None
+    if name == "IN":
+        negated = any(part[0].name == "NEGATE" for part in value)
+        return negated != any(consumes(part, char) for part in value if part[0].name != "NEGATE")
+    if name in {"MAX_REPEAT", "MIN_REPEAT", "POSSESSIVE_REPEAT"}:
+        return any(consumes(part, char) for part in value[2])
+    if name == "SUBPATTERN":
+        return any(consumes(part, char) for part in value[-1])
+    if name == "BRANCH":
+        return any(consumes(part, char) for branch in value[1] for part in branch)
+    # ANY and anything not listed could consume it.
+    return True
+
+
+def whole(pattern):
+    """The pattern matches whole strings only, though jsonschema searches with it.
+
+    A top-level alternation parses as one branch, so a pattern that starts at the string's start and
+    ends with the lookahead for its end is one sequence between the two.
+    """
+    parsed = list(regex_parser.parse(pattern))
+    return (
+        not re.compile(pattern).flags & re.MULTILINE
+        and pattern.endswith(r"(?![\s\S])")
+        and (parsed[0][0].name, getattr(parsed[0][1], "name", None)) == ("AT", "AT_BEGINNING")
+        and parsed[-1][0].name == "ASSERT_NOT"
+    )
+
+
+def structure_in(rule, where="#"):
+    """Where a value valid under ``rule`` could hold "{", "[", ":" or "," inside a string or a key.
+
+    An "if" or "then" only narrows the rule it sits in, so it is not walked.
+    """
+    branches = rule.get("anyOf") or rule.get("oneOf")
+    if branches:
+        for number, branch in enumerate(branches):
+            yield from structure_in(branch, f"{where}/{number}")
+        return
+    if "const" in rule or "enum" in rule:
+        values = rule["enum"] if "enum" in rule else [rule["const"]]
+        yield from (f"{where}: {text!r}" for text in values if isinstance(text, str) and set(text) & set(STRUCTURE))
+        return
+    kind = rule.get("type")
+    if kind == "string":
+        pattern = rule.get("pattern")
+        if pattern is None or not whole(pattern):
+            yield f"{where}: free text"
+        elif any(consumes(item, char) for item in regex_parser.parse(pattern) for char in STRUCTURE):
+            yield f"{where}: {pattern}"
+    elif kind == "object" and rule.get("additionalProperties") is False:
+        for name, part in rule["properties"].items():
+            if set(name) & set(STRUCTURE):
+                yield f"{where}: key {name!r}"
+            yield from structure_in(part, f"{where}/{name}")
+    elif kind == "object" and "propertyNames" in rule:
+        yield from structure_in(rule["propertyNames"], f"{where}/keys")
+        yield from structure_in(rule["additionalProperties"], f"{where}/*")
+    elif kind == "array" and rule.get("maxItems") != 0:
+        yield from structure_in(rule.get("items", {}), f"{where}/items")
+    elif kind == "array":
+        pass  # It holds no items.
+    elif kind not in {"null", "boolean", "integer"}:
+        yield f"{where}: unchecked {kind or 'value'}"
+
+
+def test_no_string_or_key_a_valid_draft_holds_can_contain_a_brace_bracket_colon_or_comma():
+    # The walk finds each way one could: a pattern, a constant, an unanchored or missing pattern, free keys.
+    for leaky in (
+        manifest._market,
+        manifest.SCHEMA["properties"]["costs"],
+        manifest._text("[^a]"),
+        manifest._text("a)|(.*"),
+        {"type": "string", "pattern": "^[a-z]+"},
+        {"type": "string"},
+        {"type": "object"},
+        {"type": "array", "items": {}},
+    ):
+        assert list(structure_in(leaky)), leaky
+    # So the bytes "{", "[", ":" and "," in a valid draft are its structure, which the reader counts.
+    assert list(structure_in(transfer.SCHEMA)) == []
 
 
 def lock(home, pack_id):
@@ -494,24 +631,158 @@ def test_a_receiving_holdout_lock_blocks_its_case_and_carries_no_result(tmp_path
     assert transfer.rerun(tmp_path, raw, inputs(), 1)["status"] == "decision_reproduced"
 
 
+def unverifiable(index, reason="holdout_overlap"):
+    return {**blocked(index, reason), "status": "unverifiable"}
+
+
+def claim(row, reason="holdout_overlap"):
+    """The decision as a home that blocks it writes it: no forecast, no outcome, every execution blocked alike."""
+    idle = dict.fromkeys(
+        ("probability_yes", "pack_sha256", "input_sha256", "costs", "sequence_sha256", "ledger_sha256")
+    )
+    return {
+        **row,
+        "probabilities": dict.fromkeys(row["probabilities"]),
+        "executions": {
+            mode: {"status": "blocked", "reason": reason, **idle, "sequence": []} for mode in row["executions"]
+        },
+        "outcome": None,
+        "target_yes": None,
+        "effect": "blocked",
+        "reason": reason,
+    }
+
+
 def test_a_decision_the_sender_blocked_is_shown_before_sharing_and_unverifiable_at_every_home(tmp_path, monkeypatch):
     lock(tmp_path, PACK_ID)
+    real, runs = transfer.study, []
+    monkeypatch.setattr(transfer, "study", lambda home, cases: runs.append(len(cases)) or real(home, cases))
     sent = transfer.export(tmp_path, inputs())
     row = json.loads(sent)["decisions"][0]
-    assert (row["effect"], row["reason"], row["outcome"]) == ("blocked", "holdout_overlap", None)
-    assert {(run["status"], run["probability_yes"], len(run["sequence"])) for run in row["executions"].values()} == {
-        ("blocked", None, 0)
-    }
+    assert row == claim(row)
     assert transfer.inspect(sent)["blocked"] == [0]
+    # The sending home blocks that decision again. The draft gives no evidence for it, so its block stops no check.
     homes = (tmp_path, tmp_path / "unlocked")
     for home in homes:
+        runs.clear()
+        assert transfer.verify(home, sent, inputs()) == unverifiable(0)
+        assert runs == [3]
         assert transfer.rerun(home, sent, inputs(), 1)["status"] == "decision_reproduced"
     nothing_runs(monkeypatch)
-    claim = {**blocked(0, "holdout_overlap"), "status": "unverifiable"}
     for home in homes:
-        assert transfer.verify(home, sent, inputs()) == claim
-        assert transfer.rerun(home, sent, inputs(), 0) == claim
+        assert transfer.rerun(home, sent, inputs(), 0) == unverifiable(0)
         assert named(transfer.verify(home, sent, inputs()[::-1])) == ("mismatch", "input", 0, None, None)
+
+
+def test_the_receiving_home_reports_its_own_block_first_unless_the_sender_blocked_that_decision_too(tmp_path):
+    sender, receiver = tmp_path / "sender", tmp_path / "receiver"
+    lock(sender, PACK_ID)
+    sent = transfer.export(sender, inputs())
+    assert transfer.inspect(sent)["blocked"] == [0]
+    # The receiving home blocks the two decisions the draft gives evidence for, and only then the sender's.
+    lock(receiver, "example")
+    assert transfer.verify(receiver, sent, inputs()) == blocked(1, "holdout_overlap")
+    lock(receiver, PACK_ID)
+    assert transfer.verify(receiver, sent, inputs()) == blocked(1, "holdout_overlap")
+    assert transfer.rerun(receiver, sent, inputs(), 2) == blocked(2, "holdout_overlap")
+    assert transfer.rerun(receiver, sent, inputs(), 0) == unverifiable(0)
+
+
+def forge_aggregates(draft):
+    draft["effects"]["helped"] = 99
+    draft["common"]["scores"]["spot"]["brier"] = "0.0001"
+    return draft
+
+
+@pytest.mark.parametrize(
+    ("claimed", "damage", "found"),
+    [
+        (2, "fill", ("mismatch", "fill", 0, "spot", 1)),
+        (1, "fill", ("mismatch", "fill", 0, "spot", 1)),
+        (0, "extra step", ("mismatch", "count", 2, "spot", 2)),
+        (0, "outcome", ("mismatch", "outcome", 1, None, None)),
+        (2, None, ("unverifiable", None, 2, None, None)),
+    ],
+)
+def test_a_claimed_block_hides_no_difference_in_the_decisions_that_carry_evidence(
+    tmp_path, raw, monkeypatch, claimed, damage, found
+):
+    draft = json.loads(forge(json.loads(raw), damage)) if damage else json.loads(raw)
+    draft["decisions"][claimed] = claim(draft["decisions"][claimed])
+    # Forged aggregates too: with a claimed block they can never be compared, so they never verify.
+    forged = reseal(forge_aggregates(draft))
+    assert transfer.inspect(forged)["blocked"] == [claimed]
+    result = transfer.verify(tmp_path, forged, inputs())
+    assert named(result) == found
+    if damage:
+        assert named(transfer.rerun(tmp_path, forged, inputs(), found[2])) == found
+    else:
+        assert result == unverifiable(claimed)
+    nothing_runs(monkeypatch)
+    assert transfer.rerun(tmp_path, forged, inputs(), claimed) == unverifiable(claimed)
+
+
+def false_claim(row, name):
+    """A decision marked blocked that no blocking home writes. The last decision ran and has no final yet."""
+    if name == "every replay kept":
+        return {**row, "effect": "blocked", "reason": "holdout_overlap"}
+    if name == "a reason no home blocks for":
+        return claim(row, "independently_audited_ok")
+    if name == "a reason no home blocks for, replays kept":
+        return {**row, "effect": "blocked", "reason": "independently_audited_ok"}
+    changed = claim(row)
+    if name == "the replays kept":
+        changed["executions"] = row["executions"]
+    elif name == "one replay kept":
+        changed["executions"]["spot"] = row["executions"]["spot"]
+    elif name == "an execution skipped":
+        changed["executions"]["spot"]["status"] = "skipped"
+    elif name == "executions blocked for the other reason":
+        for run in changed["executions"].values():
+            run["reason"] = "forecast_withheld"
+    elif name == "an execution blocked for a depth reason":
+        changed["executions"]["market"]["reason"] = "missing_later_depth"
+    elif name == "a forecast":
+        changed["probabilities"]["spot"] = "0.5"
+    elif name == "an outcome":
+        changed["outcome"] = row["outcome"]
+    else:
+        changed["target_yes"] = "0"
+    return changed
+
+
+@pytest.mark.parametrize(
+    "name",
+    [
+        "every replay kept",
+        "a reason no home blocks for",
+        "a reason no home blocks for, replays kept",
+        "the replays kept",
+        "one replay kept",
+        "an execution skipped",
+        "executions blocked for the other reason",
+        "an execution blocked for a depth reason",
+        "a forecast",
+        "an outcome",
+        "a target",
+    ],
+)
+def test_a_claimed_block_is_read_only_in_the_shape_a_blocking_home_writes(tmp_path, raw, monkeypatch, name):
+    draft = json.loads(raw)
+    row = draft["decisions"][2]
+    assert row["outcome"] and all(run["status"] == "ran" for run in row["executions"].values())
+    draft["decisions"][2] = claim(row, "forecast_withheld")
+    assert transfer.inspect(reseal(draft))["blocked"] == [2]
+    draft["decisions"][2] = false_claim(row, name)
+    hostile = reseal(draft)
+    nothing_runs(monkeypatch)
+    for read in (
+        lambda: transfer.inspect(hostile),
+        lambda: transfer.verify(tmp_path, hostile, inputs()),
+        lambda: transfer.rerun(tmp_path, hostile, inputs(), 0),
+    ):
+        with pytest.raises(ValueError, match="Invalid study draft"):
+            read()
 
 
 def test_a_forecast_the_receiving_home_withholds_blocks_its_case_and_the_split_is_untouched(tmp_path, fixture):
@@ -524,6 +795,12 @@ def test_a_forecast_the_receiving_home_withholds_blocks_its_case_and_the_split_i
     assert transfer.verify(tmp_path, raw, cases) == blocked(1, "forecast_withheld")
     assert transfer.rerun(tmp_path, raw, cases, 1) == blocked(1, "forecast_withheld")
     assert transfer.rerun(tmp_path, raw, cases, 0)["status"] == "decision_reproduced"
+    # Shared from this home, the withheld decision is a claim another home cannot check.
+    sent = transfer.export(tmp_path, cases)
+    row = json.loads(sent)["decisions"][1]
+    assert row == claim(row, "forecast_withheld")
+    assert transfer.verify(tmp_path / "unlocked", sent, cases) == unverifiable(1, "forecast_withheld")
+    assert transfer.verify(tmp_path, sent, cases) == unverifiable(1, "forecast_withheld")
     assert (tmp_path / "ops.sqlite").read_bytes() == before
 
 

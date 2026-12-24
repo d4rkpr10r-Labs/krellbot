@@ -6,7 +6,9 @@ rows or free text, only their digests. It reuses the experiment manifest's byte 
 
 Reading a draft never runs a strategy. Verification runs the whole study again on the caller's cases
 and compares every field of the draft with the local result. A draft's own digests are never evidence.
-Malformed input raises ValueError.
+A decision the draft says the sending home blocked holds only the closed shape a block writes, so it
+carries nothing to compare, and it is named only when no other decision differs. Malformed input
+raises ValueError.
 """
 
 from __future__ import annotations
@@ -86,6 +88,29 @@ _idle = manifest._object(
     sequence_sha256=_null,
     ledger_sha256=_null,
 )
+# Why a home blocks a decision (`cross_market_study._case`): it withholds the forecast, or a holdout lock
+# covers the spot window the decision reads.
+_BLOCKS = ("forecast_withheld", "holdout_overlap")
+
+
+def _closed(reason):
+    """What a home that blocks a decision writes: no forecast and no outcome, each execution blocked for its reason.
+
+    A block is the sending home's claim, which no other home can check, so it may carry nothing else. A
+    decision the study evaluates can still have every execution blocked, for missing depth, say.
+    """
+    blocked = {"properties": {"status": {"const": "blocked"}, "reason": {"const": reason}}}
+    return {
+        "properties": {
+            "reason": {"const": reason},
+            "probabilities": _each(_null),
+            "executions": _each(blocked),
+            "outcome": _null,
+            "target_yes": _null,
+        }
+    }
+
+
 _decision = {
     **manifest._object(
         decision_ms=manifest._ms,
@@ -99,9 +124,8 @@ _decision = {
         reason=manifest._optional(manifest._code),
         decision_sha256=manifest._hash,
     ),
-    # A blocked decision names why: a verifier shows it as the sender's claim.
     "if": {"properties": {"effect": {"const": "blocked"}}},
-    "then": {"properties": {"reason": manifest._code}},
+    "then": {"anyOf": [_closed(reason) for reason in _BLOCKS]},
 }
 _coverage = manifest._object(
     decisions=_count,
@@ -350,29 +374,37 @@ def _unverifiable(doc, index):
 def verify(home, raw, cases):
     """Run the whole study on ``cases`` and compare every field of the draft with the result, in order.
 
-    Returns ``verified``; ``mismatch`` naming the first group that differs, with its case, alternative
-    and step where it has them; ``unverifiable`` naming the first decision the draft says the sending home
-    blocked, once the inputs are checked and before anything runs; ``blocked`` naming the first case the
-    receiving home blocks (a withheld forecast or a holdout lock), before any decision is compared; or
-    ``refused`` when the home's registry or locks cannot be read. Raises ValueError for a malformed draft
-    or malformed cases.
+    Returns, after the engine and every input are checked:
+
+    - ``refused`` when the home's registry or locks cannot be read;
+    - ``blocked`` naming the first decision the receiving home blocks (a withheld forecast or a holdout
+      lock) among those the draft does not mark blocked, before any decision is compared;
+    - ``mismatch`` naming the first group that differs, with its case, alternative and step where it has
+      them, among the decisions the draft does not mark blocked, in order;
+    - ``unverifiable`` naming the first decision the draft says the sending home blocked, only when none of
+      the others differs. The effects, coverage, common scores and study digest count the blocked
+      decisions, so they are not compared then;
+    - ``verified`` when every field matches.
+
+    A decision the draft marks blocked carries no evidence, so the receiving home blocking it as well stops
+    no comparison and is not reported. Raises ValueError for a malformed draft or malformed cases.
     """
     doc = _read(raw)
     if failure := _check_inputs(doc, cases):
         return failure
-    if claimed := _sender_blocked(doc):
-        return _unverifiable(doc, claimed[0])
     report, refusal = _run(home, cases)
     if refusal:
         return refusal
     local = _draft(report)
-    rows = local["decisions"]
+    rows, claimed = local["decisions"], _sender_blocked(doc)
     for index, row in enumerate(rows):
-        if row["effect"] == "blocked":
+        if row["effect"] == "blocked" and index not in claimed:
             return _blocked(index, row)
     for index, (draft, row) in enumerate(zip(doc["decisions"], rows, strict=True)):
-        if difference := _compare(index, draft, row):
+        if index not in claimed and (difference := _compare(index, draft, row)):
             return difference
+    if claimed:
+        return _unverifiable(doc, claimed[0])
     for group, key in _TOTALS:
         if doc[key] != local[key]:
             return _result("mismatch", group, expected=doc[key], actual=local[key])
@@ -396,8 +428,8 @@ def rerun(home, raw, cases, index):
     so it is the decision the whole study gives here. The other decisions, the effects, the coverage, the
     common scores and the study digest need every case and are never checked: ``unchecked`` names them.
     Returns ``decision_reproduced`` or ``mismatch`` with both decisions side by side, or ``unverifiable``,
-    ``blocked`` or ``refused`` with neither. Raises ValueError for a malformed draft, malformed cases or an
-    unknown index.
+    ``blocked`` or ``refused`` with neither. A decision the draft marks blocked is ``unverifiable`` before
+    anything runs. Raises ValueError for a malformed draft, malformed cases or an unknown index.
     """
     doc = _read(raw)
     if type(index) is not int or not 0 <= index < len(doc["decisions"]):
