@@ -82,7 +82,11 @@ def test_a_verdict_needs_a_revealed_test_sample_and_a_whole_interval_on_one_side
         test = assess(revealed(better, {**better, "interval": interval}))["test"]
         assert test["comparison"] == "inconclusive" and test["interval"] == interval
     # The point estimate must agree with the interval's side.
-    assert assess(revealed(better, {**better, "difference": "0"}))["test"]["comparison"] == "inconclusive"
+    for scores in (better, worse):
+        assert assess(revealed(better, {**scores, "difference": "0"}))["test"]["comparison"] == "inconclusive"
+    # An interval that only touches zero is not below it.
+    touching = {**worse, "interval": [worse["interval"][0], "0"]}
+    assert assess(revealed(better, touching))["test"]["comparison"] == "inconclusive"
 
 
 def test_inconsistent_counts_or_interval_are_refused():

@@ -309,7 +309,7 @@ Each floor is checked in whole numbers, so 199 midpoints for 250 forecasts (79.6
 
 A sample that meets every floor gives the same figures as the scores route, with `"coverage_only": false`. Only revealed test forecasts get a `comparison`. It is `lower_error` when the difference and its whole interval are above zero, and `higher_error` when both are below zero. Anything else is `inconclusive`. Training never gets one, because you fitted against it. A comparison describes this frozen sample only. It does not show an edge or predict returns.
 
-Before the reveal, the answer has no test figures and does not say whether the test forecasts would meet a floor. Of the held-back forecasts it shows only their total, as the scores route does. A damaged record answers 503 `forecasts_unavailable`. The scores route still gives every figure, for checking the arithmetic.
+Before the reveal, the answer has no test figures. Of the held-back forecasts it shows only their total, as the scores route does. Damaged records answer 503 `forecasts_unavailable` in the same cases as the scores route. The Markets panel does not read this route yet, so it still shows figures for samples below a floor. The scores route still gives every figure, for checking the arithmetic.
 
 ### Evaluate forecasts in Markets
 
