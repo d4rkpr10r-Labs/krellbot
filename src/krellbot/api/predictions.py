@@ -69,20 +69,6 @@ _PUBLIC_MESSAGES = (
     "The local capture archive could not be read. Repair or move it before freezing a split.",
     "The local capture archive is busy. Try again shortly.",
     "Review both legs and check the paired observations.",
-    # The shared Polymarket request window, which a wallet refresh also uses.
-    "The provider is paused after failures.",
-    "No local provider request slot became free.",
-    "Choose track, refresh or remove for one address.",
-    "Use a public address: 0x and 40 hexadecimal characters.",
-    "Track this address first.",
-    "Track at most eight addresses.",
-    "Another wallet change is still running.",
-    "Wait 15 seconds between refreshes of one address.",
-    "This computer's clock is out of step with the wallet history. Check the clock.",
-    "Refresh requires public provider data.",
-    "Polymarket returned trades that could not be checked. Nothing was saved.",
-    "The saved wallet history could not be read.",
-    "Cannot save wallet history.",
     "Check both sets of contracts and exclusions.",
 )
 _FALLBACK_MESSAGES = {
@@ -283,10 +269,8 @@ def register(app: FastAPI) -> None:
         return JSONResponse(recording, headers=_NO_STORE)
 
     from krellbot.api import discovery as _discovery
-    from krellbot.api import wallets as _wallets
 
     _discovery.register(app)
-    _wallets.register(app)
 
     @app.post("/api/v1/prediction-replay")
     async def prediction_replay(request: Request):
