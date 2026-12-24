@@ -1,8 +1,9 @@
-"""Session-gated, read-only simulation experiments for active paper runs."""
+"""Session-gated spot research, local watchlists and public book capture."""
 
 import asyncio
 import json
 import re
+import sqlite3
 from decimal import Decimal
 from functools import partial
 
@@ -11,15 +12,66 @@ from fastapi.responses import JSONResponse
 
 from krellbot.application.intrabar_detail import LEVEL, inspect_bar
 from krellbot.application.paper_replay_compare import REPLAY_VENUES, project_replay_compare
+from krellbot.application.spot_capture import (
+    PROVIDERS,
+    SpotCaptureService,
+    WatchlistBusy,
+    WatchlistFull,
+    WatchlistUnreadable,
+)
 from krellbot.application.spot_variants import bar_sensitivity, stop_variant
 from krellbot.backtest.engine import STOP_MODELS
 from krellbot.data import spot_books
+from krellbot.predictions.public_http import PredictionReadError
 
 
 def register(app: FastAPI) -> None:
     from krellbot.api.app import _PAPER_FILLS_PAIR, _gate_get, _gate_state_change
 
     headers = {"Cache-Control": "no-store"}
+
+    @app.get("/api/v1/paper/spot-books")
+    @app.post("/api/v1/paper/spot-books")
+    async def recorder(request: Request):
+        state = request.app.state.krellbot
+        gate = _gate_get if request.method == "GET" else _gate_state_change
+        denied = gate(request, state)
+        if denied is not None:
+            return denied
+        invalid = JSONResponse({"code": "invalid_spot_watch"}, status_code=400, headers=headers)
+        async for chunk in request.stream():
+            if chunk:
+                return invalid
+        q = request.query_params
+        action = q.get("action")
+        service = SpotCaptureService(state.home)
+        try:
+            report = None
+            if request.method == "GET":
+                if q:
+                    return invalid
+            elif len(q.multi_items()) == 1 and action == "capture":
+                report = await asyncio.to_thread(service.run_once, dict.fromkeys(PROVIDERS, 2))
+            elif len(q.multi_items()) == 1 and action == "reset":
+                await asyncio.to_thread(service.start_new_list)
+            elif len(q.multi_items()) == 3 and action in ("watch", "unwatch"):
+                venue, pair = q.get("venue", ""), q.get("pair", "")
+                if not spot_books.supported(venue, pair):
+                    return invalid
+                await asyncio.to_thread(service.watch, venue, pair, action == "watch")
+            else:
+                return invalid
+            body = await asyncio.to_thread(service.coverage)
+            if report is not None:
+                body["pass"] = report
+            return JSONResponse(body, headers=headers)
+        except PredictionReadError as exc:
+            return JSONResponse({"code": exc.code}, status_code=exc.status, headers=headers)
+        except (WatchlistUnreadable, WatchlistFull, WatchlistBusy) as exc:
+            code = {WatchlistUnreadable: "unreadable", WatchlistFull: "full", WatchlistBusy: "busy"}[type(exc)]
+            return JSONResponse({"code": "spot_watchlist_" + code}, status_code=409, headers=headers)
+        except (ValueError, OSError, TypeError, KeyError, sqlite3.Error, RecursionError):
+            return JSONResponse({"code": "spot_capture_unavailable"}, status_code=409, headers=headers)
 
     @app.get("/api/v1/paper/spot-book")
     def preview(request: Request):
