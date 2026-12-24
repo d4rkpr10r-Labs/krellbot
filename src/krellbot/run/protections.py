@@ -24,6 +24,7 @@ journal file, holds entries under ``protection_state_unreadable`` until it
 can be read; nothing here rewrites either.
 """
 
+import hashlib
 import json
 from decimal import Context, Decimal, localcontext
 
@@ -261,3 +262,19 @@ def _priced_records(home, identity, flows):
             aligned = aligned and twin == record
             out.append((record, daily_loss._decimal(flows.get(key)) if aligned else None))
     return out
+
+
+def protection_ref(arm, rules):
+    """A digest that binds a recorded protection receipt to one run and the rules it checked; None if it cannot.
+
+    The run is what ``run._same_run`` compares (venue, pair, mode, pack, arm
+    time and arm id), with the pack version and the rules themselves. A new
+    run, or changed rules, never matches an earlier receipt. It is evidence
+    for a read only: nothing decides on it.
+    """
+    fields = [arm.venue, arm.pair, arm.mode, arm.pack_id, arm.armed_at_ts, arm.arm_id, arm.pack_version, rules]
+    try:
+        text = json.dumps(fields, sort_keys=True, separators=(",", ":"))
+    except (TypeError, ValueError, RecursionError):
+        return None
+    return hashlib.sha256(text.encode()).hexdigest()
