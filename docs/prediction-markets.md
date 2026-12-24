@@ -468,8 +468,8 @@ not use it. Differences describe evidence and cannot establish cause.
 
 Data compares the market and each book both checks read, in order. A book
 only one check read, for example while entries are paused, counts as a
-timing difference. Recordings keep 20 levels on each side of a book, so a
-deeper paper book counts as a data difference. Settlement covers the
+timing difference. Captured recordings keep 20 levels on each side of a
+book, so a deeper paper book counts as a data difference. Settlement covers the
 market's provider status, lifecycle, result, settled time and settlement
 value. It also covers the position's status, settled quantity, payout and
 realized P&L. A lifecycle change counts there rather than under data. A
@@ -544,16 +544,66 @@ the intent. This can leave an order waiting when the recording ends, or until
 the market closes. The default replay matches the first newer book. The
 ledger still checks that book, with its market, time, fees and price grid,
 and the receipt records its times. Depth that the book the order arrives at
-no longer shows at the same price is removed. Competing orders then take the
+no longer shows at the same price is removed. A level off the price grid
+within the order's limit keeps its depth, because the ledger refuses an
+order that reaches such a level either way. Competing orders then take the
 chosen quantity from the best prices on the selected outcome. The market must
 still be open and the forecast current when the order arrives. With 10
 contracts at the limit, nine ahead and two requested, at most one fills
-there. The assumptions never give a decision more contracts or better prices
-than the default replay, and never let it pass a check that the default
-replay fails. This holds for each decision, not the whole run, because a
-missed entry can lead to a cheaper later fill.
+there. An order that the default replay fills can still be refused. For
+example, competition can push it onto an off-grid level that the default
+fill never reached. The assumptions never give a decision more contracts or
+better prices than the default replay, and never let it pass a check that
+the default replay fails. This holds for each decision, not the whole run.
+A missed entry can lead to a cheaper later fill, and filling less can end
+with more cash.
 
 This is a sensitivity check. Public snapshots cannot establish actual queue
 position, cancellation priority or arrival time. The evidence manifest
 records the assumptions and `prediction-paper-queue-v1`. Disable the setting
 to reproduce the default immediate-or-cancel simulation.
+
+## Large local recordings
+
+Use **Import recording** for UTF-8 v1 files with up to 10,000 observations
+and 50 price levels on each side of each outcome. Less depth remains less
+depth. Capture still keeps 20 levels, and paired simulation still accepts
+20. The panel checks larger files when you run replay, shows 100 decisions
+per page and keeps the selected file for comparison and reruns.
+
+Allow free disk space for the uploaded file, a working copy of its
+observations and a local simulated ledger. The working copy stores each
+character outside printable ASCII as an escape. Text in other alphabets
+takes two or three times its size there, and the copy can reach six times
+the size of the file.
+
+A large replay is slow. A file with 10,000 observations and 50 levels can
+take about half an hour. Keep the page open until it ends. If the page
+closes, the connection drops or the workstation stops, the replay stops at
+its next observation and its temporary files are removed. The workstation
+runs one large import at a time. Another one is refused until the first
+ends.
+
+The 2 MiB JSON API stays available. For larger recordings, use the same
+authenticated session and CSRF header with
+`POST /api/v1/prediction-replay/import`. Send a single UTF-8 JSON line
+containing the replay options without `recording`, a newline, then the
+original recording bytes. The line can use 64 KiB including its newline.
+The complete body can use 256 MiB. A larger `Content-Length` is refused
+before any of the body is read. Each observation is limited to 2,097,152
+decoded characters. A byte order mark at the start of the recording is
+ignored. Duplicate fields, truncated files, extra content or invalid depth
+reject the whole request before the first check. An upload that sends
+nothing for 60 seconds is refused with status 408. A second import while
+one runs gets status 409. If the workstation stops during an upload or a
+replay, the request gets status 503 with code `workstation_stopping`.
+
+A replay still running 15 seconds after the whole file passed its checks
+answers with status 200 at once. The body then receives a space every 15
+seconds, so the request is never silent for longer, and ends with the same
+result as the 2 MiB request. A replay that fails after that point ends the
+body with an `error` object instead. It holds `code`, `message` and
+`status`, the status the request would have had. Read the body to the end
+and check for `error`, not only the status line. Refusals of the file
+itself come before the first byte of the response and keep their own
+status.
