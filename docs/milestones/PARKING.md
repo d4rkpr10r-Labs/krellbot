@@ -543,7 +543,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - `prediction_ticks` and the observation archive have no retention limit.
 - `replay()` and `capture()` let a RecursionError from a deeply nested provider body reach `/observation` as a 500.
 - A clock set ahead and then corrected suspends watched capture until it catches up.
-- The manual watchlist capture route and the discovery scan route read providers outside the worker's request window and ignore a provider pause after faults.
+- The manual watchlist capture route and the discovery scan route read providers outside the worker's request window and ignore a provider pause after faults. A scan whose provider reads take over 15 s can make the worker record `missed_interval` gaps on watched markets, and each blocked scan holds one of the 40 shared worker threads for up to 2 s.
 - Paper wallet reads in application/paper.py block on a named pipe.
 - docs/live-trading.md still says "Release kill switch", and docs/paper.md has two "Reading the current pause state" headings.
 - `frontend/playwright-journey-report/` is not ignored by git.

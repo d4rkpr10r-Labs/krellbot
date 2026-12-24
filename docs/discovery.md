@@ -30,9 +30,10 @@ If the observation worker or another pass holds that lock, the scan waits up
 to two seconds. Then it answers 409 `capture_busy`. In offline fixture mode it
 answers 403 `prediction_offline` and reads nothing.
 
-A malformed request answers 400 `invalid_request`. An unreadable watchlist
-answers 409 `watchlist_unreadable`. An unreadable archive answers 503
-`discovery_unavailable`.
+A malformed request answers 400 `invalid_request`. A trial body over 1,024
+bytes or a scan body over 2,048 bytes answers 413 `payload_too_large`. An
+unreadable watchlist answers 409 `watchlist_unreadable`. An unreadable
+archive answers 503 `discovery_unavailable`.
 
 The latest book and market must be no older than 60 seconds. Older
 evidence, or a capture dated after the local clock, reads as `stale`. A
@@ -49,6 +50,17 @@ The window never spans a capture gap. A failed latest read shows only
 `capture_gap`. The first capture after a missed interval still shows its
 midpoint and its new or closing soon match. It reads `capture_gap` until a
 later capture can be compared with it.
+
+Other reasons:
+
+- `no_observations`: the archive holds no capture of the market.
+- `not_open`: the latest capture shows the market is not open to new trades
+  at the local time, for example before it opens or after it closes.
+- `depth_unknown`: the latest capture has no book, no YES bid or ask, or a
+  crossed, locked or off-grid leg. The item keeps its new or closing soon
+  match but shows no prices.
+- `need_comparable_book`: no earlier capture can be compared with the latest
+  one. The item shows the latest prices without a change.
 
 ## Try the selected evidence
 

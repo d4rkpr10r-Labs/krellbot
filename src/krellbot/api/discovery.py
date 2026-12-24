@@ -56,8 +56,10 @@ def register(app):
         except (KeyError, TypeError, ValueError):
             return _failure(400, "invalid_request")
         try:
-            now = int((state.clock or time.time)() * 1000)
-            data = await run_in_threadpool(discovery.trial, state.home, now, body)
+            # The worker reads the clock, so a queued trial judges the 60-second expiry when it starts.
+            data = await run_in_threadpool(
+                lambda: discovery.trial(state.home, int((state.clock or time.time)() * 1000), body)
+            )
             return JSONResponse(data, headers=_HEADERS)
         except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError):
             return _failure(409, "evidence_changed")

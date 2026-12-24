@@ -613,3 +613,91 @@ def test_the_feed_reads_what_the_archive_records_for_both_providers(workstation)
         assert status == 200 and body["captured"] == 1
         (row,) = body["items"]
         assert row["reason"] == "need_comparable_book" and row["midpoint"] and row["bid"] and row["ask"]
+
+
+def test_a_queued_trial_judges_expiry_when_its_worker_starts(tmp_path, monkeypatch):
+    from krellbot.api import discovery as routes
+
+    app, headers = read_pair(tmp_path)
+    (row,) = call(app, BASE, headers)[2]["items"]
+    queued = routes.run_in_threadpool
+
+    async def start_late(*args, **kwargs):
+        # The request arrives in time. Its worker starts once the pinned capture is over 60 seconds old.
+        app.state.krellbot.clock = lambda: (NOW + 75001) / 1000
+        return await queued(*args, **kwargs)
+
+    monkeypatch.setattr(routes, "run_in_threadpool", start_late)
+    assert post(app, headers, row["trial"])[::2] == (409, {"code": "evidence_changed"})
+
+
+def polymarket_row(home, monkeypatch, edit):
+    """Capture public Polymarket market 123 once at NOW. edit(observation) runs before it lands."""
+    from krellbot.predictions.replay import capture
+    from tests.test_polymarket_public_binary_markets import Transport
+
+    monkeypatch.setattr("time.time_ns", lambda: NOW * 1000000)
+    monkeypatch.delenv("KRELLBOT_PREDICTIONS_OFFLINE", raising=False)
+    change_watchlist(home, {"provider": "polymarket", "action": "save", "market_id": "123", "title": "Public market"})
+    transport = Transport()
+
+    def read(*args):
+        data = capture(*args, transport=transport)
+        edit(data["observations"][0])
+        return data
+
+    assert CaptureService(home, reader=read).run_once({"polymarket": 1})["captured"] == 1
+    _, _, (row,) = feed_at(home, NOW)
+    return row
+
+
+def test_a_polymarket_capture_with_another_markets_tokens_is_invalid(tmp_path, monkeypatch):
+    def elsewhere(raw):
+        # The book carries the same identity, so only the token check can see it names market 124.
+        raw["instrument"] = raw["book"]["instrument"] = {**raw["instrument"], "market_id": "124"}
+
+    row = polymarket_row(tmp_path, monkeypatch, elsewhere)
+    assert row["reason"] == "invalid_observation" and row["midpoint"] is None and row["trial"] is None
+
+
+def test_a_tie_on_movement_ranks_the_sooner_close_first_and_an_unknown_close_last(tmp_path):
+    from krellbot.application.discovery import feed
+
+    def later(data):
+        if data["market_id"] == "KX-0":
+            data["observations"][0]["market"]["close_ts_ms"] = NOW + 7200000
+
+    record(tmp_path, NOW, {"KX-0": ("0.40", "0.50"), "KX-1": ("0.40", "0.50")}, later)
+    items = [{"provider": "kalshi", "market_id": market} for market in ("ABSENT", "KX-0", "KX-1")]
+    ranked = feed(tmp_path, NOW + 1000, items=items)["items"]
+    assert [(row["market_id"], row["close_ms"]) for row in ranked] == [
+        ("KX-1", NOW + 3600000),
+        ("KX-0", NOW + 7200000),
+        ("ABSENT", None),
+    ]
+
+
+@pytest.mark.parametrize("no_bids,no_asks", [(["0.31"], ["0.30"]), (["0.315"], [])])
+def test_a_crossed_or_off_grid_no_leg_has_no_quote(tmp_path, monkeypatch, no_bids, no_asks):
+    def no_leg(raw):
+        # Polymarket records its own NO ladder. A Kalshi NO ladder must mirror the YES ladder.
+        for side, prices in (("no_bids", no_bids), ("no_asks", no_asks)):
+            raw["book"][side] = [{"price": price, "quantity": "1"} for price in prices]
+
+    row = polymarket_row(tmp_path, monkeypatch, no_leg)
+    assert row["reason"] == "depth_unknown" and row["midpoint"] is None
+
+
+@pytest.mark.parametrize("route", ["/trial", "/scan"])
+def test_a_post_with_query_parameters_is_a_bad_request(tmp_path, monkeypatch, route):
+    from krellbot.predictions import replay
+
+    calls = []
+    monkeypatch.setattr(replay, "capture", lambda *args, **kwargs: calls.append(args))
+    app, headers = read_pair(tmp_path)
+    (row,) = call(app, BASE, headers)[2]["items"]
+    body = row["trial"] if route == "/trial" else {"provider": "kalshi", "market_ids": ["KX-0"]}
+    raw = json.dumps(body).encode()
+    sent = [*headers, ("Content-Type", "application/json"), ("Content-Length", str(len(raw)))]
+    assert call(app, BASE + route + "?x=1", sent, "POST", raw)[::2] == (400, {"code": "invalid_request"})
+    assert call(app, BASE + route, sent, "POST", raw)[0] == 200 and not calls
