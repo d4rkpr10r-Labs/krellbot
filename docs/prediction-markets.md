@@ -339,7 +339,7 @@ A document that breaks any rule answers 400 `invalid_history` with one fixed mes
 
 ### Read forecast scores
 
-There is no screen for forecast scores yet. GET `/api/v1/prediction-forecasts/scores` in the workstation session. Before a split is locked it answers `{"state":"unlocked"}`.
+Open **Forecast evaluation** in Markets to read them, or GET `/api/v1/prediction-forecasts/scores` in the workstation session. Before a split is locked it answers `{"state":"unlocked"}`.
 
 While the split is locked, you get scores for the training forecasts only. `counts` gives the training and held-back totals, as the lock did. Nothing shows a test score, the test count or any other detail of a held-back forecast. After the reveal, the reply adds the test scores and the test and purged counts.
 
@@ -349,7 +349,7 @@ The lock saves a market midpoint with each training and test forecast. It is the
 
 If the last reading failed, does not qualify or cannot be read, the forecast has no midpoint. An earlier reading never takes its place. A reading that only came late still counts.
 
-The midpoint, spread, capture time and SHA-256 of the reading are saved in the locked split. Later captures, edits or a removed archive cannot change a score. Without an archive every forecast is unmatched. If the archive exists but cannot be read, the lock answers 503 `capture_unavailable` and locks nothing. If another connection holds the archive, the lock answers 409 `capture_busy` at once and locks nothing. Try again shortly. Do not move the archive to get past it, because the lock would then save no midpoints. A split locked before midpoints were saved stays readable, with every forecast unmatched.
+The midpoint, spread, capture time and SHA-256 of the reading are saved in the locked split. Later captures, edits or a removed archive cannot change a score. Without an archive every forecast is unmatched. If the archive exists but cannot be read, the lock answers 503 `capture_unavailable` and locks nothing. If another connection holds the archive, the lock answers 409 `capture_busy` at once and locks nothing. Try again shortly. Do not move the archive to get past it, because the lock would then save no midpoints. If a crash left an archive write unfinished, the lock answers 409 `capture_interrupted` and locks nothing. The lock only reads the archive, so it cannot clear that write. The next capture pass clears it, and then the lock can go ahead. The lock reads the archive in one snapshot. A capture pass waits up to five seconds to save, so a very long lock read can make one capture pass fail. A split locked before midpoints were saved stays readable, with every forecast unmatched.
 
 Paired scores use only forecasts with a midpoint. `difference` is the midpoint's Brier score minus the forecast's, on those forecasts. It is the mean of each forecast's difference, rounded once. A positive difference says the forecasts had smaller errors on this sample. It does not show an edge. Unmatched forecasts count only in the overall score. Always check `paired` and `unmatched`.
 
@@ -358,6 +358,21 @@ There are ten calibration ranges of 10 percentage points each. Each range includ
 `interval` resamples whole event groups 1,000 times with seed 4703, and keeps every forecast of a group together. It gives the 2.5% and 97.5% values of the paired difference. With fewer than two groups that have a midpoint, it is null. The same locked split always gives the same interval.
 
 Scores use the outcomes sealed at the lock. A later dispute or correction in the registry does not change them, so compare the forecast list first. A damaged holdout or training record answers 503 `forecasts_unavailable` with no scores. Held-back records are scored only after the reveal. Until then, damage that only scoring would find in one leaves the reply unchanged. After the reveal it answers 503.
+
+### Evaluate forecasts in Markets
+
+Open **Forecast evaluation** in Markets. Nothing is read until you open it, and closing it drops what it showed. It shows four separate steps.
+
+1. **Declare forecasts.** Arming a paper run declares its forecast. Research declarations use the route above. The panel lists every declaration by contract and horizon.
+2. **Check outcomes.** **Check outcome for** a pending contract reads that contract from its provider. It never takes a typed result. A forecast scores only if a reading showed its market still open after you declared it.
+3. **Lock the split.** Enter the cutoff in UTC and the embargo in whole minutes, then choose **Review lock**. The list shows declaration times in UTC, like the cutoff. The review shows the exact boundary. It also shows the cutoff in your browser's time zone and how many listed forecasts were declared before it and at or after it, so a local time entered as UTC is visible before anything is sent. **Lock split permanently** sends it. **Cancel** sends nothing.
+4. **Reveal the test set.** **Review reveal** shows the full frozen sample digest. **Reveal test scores permanently** sends that digest and no other.
+
+While the split is locked, the list shows which declarations are in training and which are not. It shows no outcome for any of them. The panel shows training scores only. It never shows a test score or count before you reveal that digest.
+
+Each score says what it is measured on. It gives the number of settled forecasts, how many have a midpoint, how many event groups they come from and how many have none. The split facts give the training count and the held-back total. After the reveal they give the test and excluded counts. The interval shows only with at least two event groups. With one group the panel says why there is none. A calibration range with fewer than 10 forecasts shows no YES share, because so few events cannot show calibration. No figure is a profit, a return or market performance.
+
+The panel checks every answer against what it asked. An answer with a field it does not expect, a count that does not add up or a value out of range shows nothing. So does a lock or reveal answer for another boundary or digest. Then refresh before you do anything else. If the workstation does not answer a check, lock or reveal, or fails it with no reason the panel knows, the panel says it cannot tell whether anything changed and shows nothing until a refresh. When the workstation accepts a change, the panel reads the forecasts again. If that read fails or does not match the change, the panel still says the change happened and says what could not be read. It then shows no step until you refresh, so it never offers a lock or reveal again from what it showed before. The panel describes every refusal in its own words. A refusal the route sends before it changes anything keeps what the panel showed. A busy store, archive or provider says how long to wait. Unreadable forecast records show nothing.
 
 ## Compare and export replay evidence
 
