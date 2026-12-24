@@ -293,6 +293,8 @@ class _Untouchable:
 class _Venue:
     """In-memory venue that records every call; ``order_outcome`` says absent for any order."""
 
+    mode = "paper"
+
     def __init__(self, *, base: Decimal = Decimal(0), resting_stop: Decimal | None = None, pair: str = PAIR) -> None:
         self.base = base
         self.pair = pair
@@ -463,6 +465,7 @@ def test_a_live_intent_raises_the_marker_before_its_commit(home, managing, monke
 
     monkeypatch.setattr(Outbox, "_commit", commit_and_look)
     venue = _Venue()
+    venue.mode = "live"
 
     assert _tick(home, venue, ENTRY) == 0
 
@@ -478,6 +481,7 @@ def test_a_live_tick_records_the_open_position_and_the_resting_stop(home, managi
     save_config(home, Config(armed=[_armed(home, mode="live")]))
     _seed_owned(home)
     venue = _Venue(base=OWNED, resting_stop=ENTRY_STOP)
+    venue.mode = "live"
 
     assert _tick(home, venue, HOLD) == 0
 
@@ -547,6 +551,7 @@ def test_an_entry_is_refused_before_any_venue_call_when_the_marker_cannot_be_wri
 
     monkeypatch.setattr(paths, "atomic_write", refuse_marker)
     venue = _Venue()
+    venue.mode = "live"
 
     assert _tick(home, venue, ENTRY) == 1
 
@@ -564,6 +569,7 @@ def test_a_stop_repair_is_still_sent_when_the_marker_cannot_be_written(home, man
     _seed_owned(home)
     monkeypatch.setattr(paths, "atomic_write", _refuse_marker_writes(paths.atomic_write))
     venue = _Venue(base=OWNED)  # owned, and no stop rests for it
+    venue.mode = "live"
 
     assert _tick(home, venue, HOLD) == 0
 
@@ -1584,6 +1590,7 @@ def test_without_a_marker_a_live_tick_is_gated_as_before(home, monkeypatch, caps
 def test_a_build_that_can_manage_the_marker_ticks_live_as_before(home, managing, monkeypatch):
     _live_home(home, monkeypatch)
     venue = _Venue(base=OWNED, resting_stop=ENTRY_STOP)
+    venue.mode = "live"
 
     assert _tick(home, venue, EXIT) == 0
 

@@ -1,8 +1,12 @@
 # Replay a spot grid
 
-Use a copy of a spot pack for a single-market paper simulation. Change
-`schema_version` to `1.1`. Keep your entry, exit, market and risk rules.
-Add the following top-level field.
+A 1.1 spot plan can describe a grid for one market. The grid replay engine
+simulates it on a recording you supply. It is a library function,
+`krellbot.execution.grid.replay_grid(plan, recording)`. No page or route
+calls it yet, so you cannot run a grid from the workstation today.
+
+Start from a copy of a spot pack. Change `schema_version` to `1.1`. Keep
+your entry, exit, market and risk rules. Add the following top-level field.
 
 ```json
 "execution": {
@@ -14,10 +18,10 @@ Add the following top-level field.
 }
 ```
 
-Run `krellbot grid grid.json recording.json`. The command reads local JSON.
-It never arms a wallet. V1 teaching packs retain their original behavior.
+Validate accepts the plan. The paper engine cannot arm or backtest it, so
+it stays inspection-only. V1 teaching packs keep their original behavior.
 The grid accepts the account cap and protective stop. It refuses packs
-with additional risk controls that cannot be modeled in this replay.
+with other risk controls that the replay cannot model.
 
 The recording market must match the pack. Use consecutive bars, integer
 timestamps in milliseconds and decimal strings for prices, volumes and cash.
@@ -46,11 +50,17 @@ bid again on a later bar. Quantity rounds down to eight decimals.
 - **depth_constrained** requires a book at every bar close. For the first
   example frame, add `"book":{"observed_at_ms":3600000,"asks":[["11","3"]],"bids":[["10","2"]]}`.
   List price and quantity in pairs, best first. Empty sides provide no size.
-  A level only consumes compatible quotes. Higher bids and lower offers
-  match first. A partial buy starts its own sale. A triggered stop or signal
+  A level only consumes compatible quotes, at their quoted prices. Higher
+  bids and lower offers match first. A partial buy starts its own sale. A
+  stop triggers when the bar's low or the best bid reaches it. It sells
+  into observed bids at no more than the stop. A triggered stop or signal
   exit persists across frames until sold. No queue position is inferred.
 
 Inspect `levels` for inventory, remaining orders and realized P&L after fees.
 Unrealized P&L marks units at the last close before exit costs. Each
 `fills` row names the zero-based bar, one-based level and remaining cash.
 `sha256` separates the plan, recording, ordered decisions and cash ledger.
+
+The replay adds no slippage and ignores venue minimum order sizes and lot
+steps. Its results describe your recording under these rules. They are not
+market performance.

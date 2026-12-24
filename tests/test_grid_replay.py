@@ -1,7 +1,7 @@
 """Known crossings with real pack validation and no paper wallet mutations."""
 
 import json
-from decimal import Decimal
+from decimal import ROUND_FLOOR, Decimal, Inexact, localcontext
 from pathlib import Path
 
 import pytest
@@ -44,34 +44,40 @@ def recording():
     }
 
 
+def booked():
+    tape = recording()
+    for frame in tape["frames"]:
+        frame["book"] = {"observed_at_ms": frame["ts_ms"] + 3600000, "asks": [], "bids": []}
+    return tape
+
+
 def simulate(plan, tape):
     from krellbot.execution.grid import replay_grid
 
     return replay_grid(plan, tape)
 
 
-def test_known_crossings_touch_is_not_a_fill_round_trip_and_replenish(tmp_path, capsys):
+def test_known_crossings_touch_is_not_a_fill_round_trip_and_replenish():
     assert check_document(pack()) == []
     result = simulate(pack(), recording())
-    assert result["model"]["size"] == "unknown"
-    assert [(f["bar"], f["level"], f["side"]) for f in result["fills"]] == [
-        (3, 1, "buy"),
-        (4, 2, "buy"),
-        (5, 1, "sell"),
-        (5, 2, "sell"),
-        (6, 1, "buy"),
+    assert (result["model"]["id"], result["model"]["resolution"], result["model"]["size"]) == (
+        "grid_cross",
+        "bar",
+        "unknown",
+    )
+    # Bar 2 only touches 10. Bar 3 crosses it.
+    assert [(f["bar"], f["level"], f["side"], Decimal(f["price"]), Decimal(f["qty"])) for f in result["fills"]] == [
+        (3, 1, "buy", 10, 4),
+        (4, 2, "buy", 8, 5),
+        (5, 1, "sell", 12, 4),
+        (5, 2, "sell", 10, 5),
+        (6, 1, "buy", 10, 4),
     ]
     assert [Decimal(row["realized"]) for row in result["levels"]] == [8, 10]
     assert [Decimal(row["held"]) for row in result["levels"]] == [4, 0]
     assert Decimal(result["cash"]) == 378
     assert simulate(pack(), recording()) == result
-    files = [tmp_path / name for name in ("grid.json", "recording.json")]
-    for path, item in zip(files, [pack(), recording()], strict=True):
-        path.write_text(json.dumps(item))
-    assert cli.main(["krellbot", "grid", *map(str, files)]) == 0
-    output = capsys.readouterr().out
-    assert json.loads(output) == result
-    assert str(tmp_path) not in output
+    assert json.loads(json.dumps(result)) == result  # Plain JSON, ready for a later workstation route.
 
 
 def test_stop_precedes_profitable_cross_and_costs_lower_returns():
@@ -88,9 +94,7 @@ def test_stop_precedes_profitable_cross_and_costs_lower_returns():
 
 
 def test_observed_depth_is_consumed_once_and_partial_sales_keep_inventory():
-    tape = recording()
-    for frame in tape["frames"]:
-        frame["book"] = {"observed_at_ms": frame["ts_ms"] + 3600000, "asks": [], "bids": []}
+    tape = booked()
     tape["frames"][3]["book"].update(asks=[["8", "5"]], bids=[["7.9", "3"]])
     tape["frames"][5]["book"].update(asks=[["13", "2"]], bids=[["12", "2"]])
     result = simulate(pack("depth_constrained"), tape)
@@ -156,15 +160,95 @@ def test_consecutive_bars_and_depth_price_priority_are_mandatory():
         simulate(pack("depth_constrained"), tape)
 
 
-def test_integer_json_numbers_with_decimal_points_still_have_exact_allocation():
+def test_a_whole_cap_written_as_a_float_allocates_exactly_and_a_float_weight_is_refused():
     grid = pack()
-    grid["risk"]["max_account_pct"] = 20.0
-    grid["execution"]["entries"][0]["weight_bps"] = 5000.0
+    grid["risk"]["max_account_pct"] = 20.0  # The v1 rules accept this cap.
     assert check_document(grid) == []
     assert simulate(grid, recording())["levels"] == simulate(pack(), recording())["levels"]
+    grid["execution"]["entries"][0]["weight_bps"] = 5000.0  # Execution counts refuse a decimal point.
+    assert [error["field"] for error in check_document(grid)] == ["execution.entries.0.weight_bps"]
+    with pytest.raises(ValueError):
+        simulate(grid, recording())
 
 
 def test_expanded_risk_controls_cannot_silently_drop_out_of_grid_replay():
     grid = pack()
-    grid["risk"]["protections"] = {"cooldown_bars": 3}
-    assert any(error["field"] == "execution.grid" for error in check_document(grid))
+    grid["risk"]["protections"] = {"version": 1, "cooldown": {"lock_bars": 3}}  # Valid in a v1 pack.
+    assert [error["field"] for error in check_document(grid)] == ["execution.grid"]
+    with pytest.raises(ValueError):
+        simulate(grid, recording())
+
+
+@pytest.mark.parametrize("execution", ["grid", ["grid"], {"grid": 1}])
+def test_a_document_that_is_not_a_spot_plan_is_refused_as_a_value(execution):
+    legacy = {"id": "old-pack", "public_label": "Old pack", "execution": execution}
+    with pytest.raises(ValueError):
+        simulate(legacy, recording())
+
+
+def test_a_deeply_nested_plan_is_refused_as_a_value():
+    deep = pack()
+    rule = ["close", ">", 1]
+    for _ in range(5000):
+        rule = {"all": [rule]}
+    deep["entry"] = rule
+    with pytest.raises(ValueError):
+        simulate(deep, recording())
+
+
+def test_replay_never_reads_the_callers_decimal_context():
+    tape = recording()
+    tape["fee_bps"] = 7
+    expected = simulate(pack(), tape)
+    with localcontext() as context:
+        context.rounding = ROUND_FLOOR
+        context.traps[Inexact] = True
+        assert simulate(pack(), tape) == expected
+
+
+def test_book_mode_stop_wins_a_bar_whose_low_reached_it():
+    tape = booked()
+    tape["frames"][3]["book"]["asks"] = [["10", "4"]]  # Level 1 buys 4 at 10. Its stop is 7.
+    tape["frames"][4].update(low="6", high="13")
+    tape["frames"][4]["book"].update(bids=[["12.5", "10"]], asks=[["12.6", "1"]])
+    result = simulate(pack("depth_constrained"), tape)
+    sale = result["fills"][-1]
+    assert (sale["bar"], sale["level"], sale["side"], sale["reason"]) == (4, 1, "sell", "stop")
+    assert Decimal(sale["price"]) == 7  # Never above the stop, though the closing bid was 12.5.
+    assert Decimal(result["levels"][0]["realized"]) == -12
+
+
+def test_a_grid_plan_stays_inspection_only_wherever_it_could_arm_or_backtest(tmp_path, capsys):
+    from krellbot.application.strategy import DraftNotRunnable, StrategyDraftService
+    from krellbot.pack import evaluate
+    from krellbot.pack.formats import PLAN_ARM_REFUSAL
+    from krellbot.pack.lint import check
+    from krellbot.pack.spot_plan import recurring_plan
+    from krellbot.run import arm_terms_from_pack
+
+    grid = pack()
+    assert not recurring_plan(grid)
+    # Arming, backtests and research all run this check.
+    assert check(grid) == [{"field": "execution", "message": PLAN_ARM_REFUSAL}]
+    assert arm_terms_from_pack(grid, venue="kraken", mode="paper") == 2
+    with pytest.raises(ValueError):
+        evaluate.run(grid, [])
+    drafts = StrategyDraftService(tmp_path)
+    saved = drafts.validate(drafts.create(grid)["revision_id"])
+    assert (saved["state"], saved["runnable"]) == ("validated", False)
+    with pytest.raises(DraftNotRunnable):
+        drafts.pack_for_arm(saved["revision_id"])
+    capsys.readouterr()
+    cli._print_dsl_pack(grid)
+    assert "Inspection only. Cannot arm or backtest." in capsys.readouterr().out
+
+
+def test_a_validator_from_before_the_grid_field_refuses_a_grid_plan():
+    from importlib import resources
+
+    from jsonschema import Draft202012Validator
+
+    schema = json.loads(resources.files("krellbot.pack").joinpath("schema-execution-v1.1.json").read_text())
+    del schema["properties"]["grid"]
+    errors = list(Draft202012Validator(schema).iter_errors(pack()["execution"]))
+    assert [error.validator for error in errors] == ["additionalProperties"]

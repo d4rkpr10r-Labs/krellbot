@@ -78,7 +78,7 @@ import os
 import threading
 import time
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass, field, fields
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -111,9 +111,16 @@ def _paper_command_transaction(home: Path, *, timeout: float = 5.0) -> Iterator[
     Keep the lock file's identity stable across handoffs. Kernel locks release
     on process exit, and the deadline bounds waiting on another command.
     """
+    with home_file_lock(home, ".paper-command.lock", timeout=timeout) as acquired:
+        yield acquired
+
+
+@contextmanager
+def home_file_lock(home: Path, filename: str, *, timeout: float = 5.0) -> Iterator[bool]:
+    """Take a bounded cross-process lock using a stable, application-owned filename."""
     home = Path(home)
     home.mkdir(parents=True, exist_ok=True)
-    fd = os.open(home / ".paper-command.lock", os.O_RDWR | os.O_CREAT, 0o600)
+    fd = os.open(home / filename, os.O_RDWR | os.O_CREAT, 0o600)
     acquired = False
     try:
         if os.name == "nt":
@@ -183,6 +190,7 @@ class ArmedPack:
     closed_by_operator_at: int | None = None
     daily_loss_limit_pct: Decimal | None = None
     arm_id: str | None = None
+    hold_generation: int = 0
     # The record as stored, and as this build serialized it when it loaded it.
     stored: StoredRecord | None = field(default=None, compare=False, repr=False)
 
@@ -205,6 +213,12 @@ class Config:
     unread: list = field(default_factory=list, compare=False, repr=False)
     # The file as it was loaded, so a save applies only its own changes to what is there now.
     loaded: LoadedFile | None = field(default=None, compare=False, repr=False)
+    # Transient only. A paper arm must still have permission when the save begins.
+    entry_generation: int | None = field(default=None, compare=False, repr=False)
+    # Entry holds and stops have to serialize with buys, even during a freeze.
+    holding_entries: bool = field(default=False, compare=False, repr=False)
+    # One paper stop transferred atomically with its removal from the fleet.
+    retiring: ArmedPack | None = field(default=None, compare=False, repr=False)
 
 
 @dataclass(frozen=True)
@@ -234,11 +248,11 @@ _RUN_FIELDS = ("mode", "pack_id", "armed_at_ts", "arm_id")
 class ConfigConflict(OSError):
     """Another writer armed, or armed again, a venue and pair this save adds, changes or removes.
 
-    Nothing was written. ``venue`` and ``pair`` name the record.
+    Nothing was written. ``venue`` and ``pair`` name the record, or are empty when no one record is named.
     """
 
     def __init__(self, venue: str, pair: str, what: str) -> None:
-        super().__init__(f"{venue} {pair} {what}")
+        super().__init__(" ".join(part for part in (venue, pair, what) if part))
         self.venue = venue
         self.pair = pair
 
@@ -265,6 +279,10 @@ def load_config(home: Path) -> Config:
         return Config()
     if not isinstance(raw, dict):
         return Config()
+    return _decode_config(raw)
+
+
+def _decode_config(raw: dict) -> Config:
     armed_raw = raw.get("armed", [])
     armed: list[ArmedPack] = []
     unread: list = []
@@ -274,6 +292,8 @@ def load_config(home: Path) -> Config:
                 unread.append(entry)
                 continue
             try:
+                generation = entry.get("hold_generation", 0)
+                corrupt = type(generation) is not int or generation < 0
                 record = ArmedPack(
                     pack_path=str(entry.get("pack_path", "")),
                     pack_sha256=str(entry.get("pack_sha256", "")),
@@ -293,7 +313,9 @@ def load_config(home: Path) -> Config:
                     pending_version=(
                         str(entry["pending_version"]) if entry.get("pending_version") is not None else None
                     ),
-                    entries_paused=bool(entry.get("entries_paused", False)),
+                    entries_paused=bool(entry.get("entries_paused", False))
+                    or (entry.get("mode", "paper") == "paper" and corrupt),
+                    hold_generation=0 if corrupt else generation,
                     closed_by_operator_at=_stored_closed_at(entry),
                     daily_loss_limit_pct=_stored_loss_limit(entry),
                     arm_id=_stored_arm_id(entry),
@@ -311,10 +333,31 @@ def load_config(home: Path) -> Config:
     )
 
 
+@contextmanager
+def _holding_entries(home: Path) -> Iterator[None]:
+    """The paper entry lock for a pause or stop. Busy, it refuses before the save lock is waited on."""
+    from krellbot.application import live_gate
+
+    with live_gate.entry_lock(home) as acquired:
+        if not acquired:
+            raise ConfigConflict(
+                "", "", "A paper buy or another change to your runs is being saved. Try again in a moment."
+            )
+        yield
+
+
 def save_config(home: Path, config: Config) -> None:
     """Persist the config atomically, keeping what other writers saved since it was loaded."""
     path = config_path(home)
-    with _save_lock(home):
+    guard = nullcontext()
+    if config.entry_generation is not None:
+        from krellbot.application import live_gate
+
+        guard = live_gate.entry_commit(home, config.entry_generation)
+    elif config.holding_entries or config.retiring is not None:
+        guard = _holding_entries(home)
+    # Keep the entry lock outside the config lock, in the same order as resume.
+    with guard, _save_lock(home):
         current = _read_file(path)
         numbered = _number_new_arms(home, config, current)
         try:
@@ -329,12 +372,125 @@ def save_config(home: Path, config: Config) -> None:
             if config.loaded is not None and len(set(keys)) == len(keys) and changed:
                 payload = _apply_to(current, config)
                 exact = False
+            if config.retiring is not None or numbered:
+                _transfer_paper_exits(home, payload, config.retiring, numbered)
             paths.atomic_write(path, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
         except BaseException:
             for record in numbered:
                 record.arm_id = NEW_ARM_ID  # the numbers stay used: a gap, never a repeat
             raise
+        config.retiring = None
+        config.holding_entries = False
         _now_loaded(config, payload, exact=exact)
+
+
+_EXIT_KEY = "paper_exits_v1"
+
+
+def _still_held(home: Path, record: ArmedPack) -> bool:
+    from krellbot.run.reconcile import OwnershipIdentity, project_ownership
+
+    identity = OwnershipIdentity(pack_id=record.pack_id, venue=record.venue, pair=record.pair, mode="paper")
+    held = project_ownership(home, identity)
+    return held.ambiguous or held.attributable_qty > 0
+
+
+def _pin_pack(home: Path, record: ArmedPack) -> Path | None:
+    """Keep the exact declarative exit rules available if the operator removes the original."""
+    import hashlib
+
+    digest = record.pack_sha256
+    if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+        return None
+    target = home / "run" / "managed-exits" / (digest + ".json")
+    if target.is_file() and hashlib.sha256(target.read_bytes()).hexdigest() == digest:
+        return target
+    try:
+        data = Path(record.pack_path).read_bytes()
+    except OSError:
+        return None
+    if hashlib.sha256(data).hexdigest() != digest:
+        return None
+    target.parent.mkdir(parents=True, exist_ok=True)
+    paths.atomic_write(target, data)
+    return target
+
+
+def _transfer_paper_exits(home: Path, payload: dict, retiring: ArmedPack | None, numbered: list[ArmedPack]) -> None:
+    """Called under the config writer lock. Keep even a flat stop if a tick could be committing."""
+    from krellbot.run.lock import TickLock
+
+    managers = _decode_config({"armed": payload.get(_EXIT_KEY, [])})
+    if managers.unread:
+        raise OSError("unreadable paper exit records")
+    existing = {_record_key(a): a for a in managers.armed if a.mode == "paper"}
+    for new in numbered:
+        key = _record_key(new)
+        old = existing.get(key)
+        if old is not None:
+            with TickLock(home, old.venue) as idle:
+                held = not idle or _still_held(home, old)
+                if held and (new.mode != "paper" or new.pack_id != old.pack_id):
+                    raise ConfigConflict(*key, "has managed paper exits")
+                # Dormant while rearmed. A failed loss-limit write can roll the new
+                # arm back at any point, so retain the original until flat.
+                if not held:
+                    del existing[key]
+        if new.mode == "paper":
+            _pin_pack(home, new)
+    if retiring is not None and retiring.mode == "paper":
+        key = _record_key(retiring)
+        with TickLock(home, retiring.venue) as idle:
+            if not idle or _still_held(home, retiring):
+                manager = copy.copy(retiring)
+                pinned = _pin_pack(home, manager)
+                if pinned is None and manager.arm_id is None:
+                    # Unnumbered legacy arms used the file itself for each tick.
+                    # Bind the currently evaluated rules to their actual bytes.
+                    import hashlib
+
+                    from krellbot.pack import lint
+
+                    try:
+                        rules = Path(manager.pack_path).read_bytes()
+                        pack = json.loads(rules)
+                        if (
+                            isinstance(pack, dict)
+                            and pack.get("id") == manager.pack_id
+                            and not lint.is_legacy(pack)
+                            and not lint.check(pack)
+                            and any(_entry_key(m) == key for m in pack["markets"])
+                        ):
+                            manager.pack_sha256 = hashlib.sha256(rules).hexdigest()
+                            pinned = _pin_pack(home, manager)
+                    except (KeyError, TypeError, ValueError, OSError):
+                        pass
+                if pinned is None:
+                    raise ConfigConflict(*key, "cannot verify the paper exit rules")
+                manager.entries_paused = True
+                manager.pack_path = str(pinned)
+                existing[key] = manager
+            else:
+                existing.pop(key, None)
+    if existing:
+        payload[_EXIT_KEY] = [_serialize_armed(a) for a in existing.values()]
+    else:
+        payload.pop(_EXIT_KEY, None)
+
+
+def tick_records(home: Path) -> list[ArmedPack]:
+    """Include stopped paper positions only for the exit and protection loop."""
+    config = load_config(home)
+    raw = config.loaded.raw if config.loaded is not None else {}
+    managers = _decode_config({"armed": raw.get(_EXIT_KEY, [])})
+    records = list(config.armed)
+    for record in managers.armed:
+        if record.mode != "paper" or find_armed(config, record.venue, record.pair) is not None:
+            continue
+        if _still_held(home, record):
+            record.entries_paused = True
+            records.append(record)
+    return records
 
 
 def _number_new_arms(home: Path, config: Config, current: dict | None) -> list[ArmedPack]:
@@ -596,6 +752,8 @@ def _serialize_fields(a: ArmedPack) -> dict:
     # Absent on arms saved before it existed, so they keep their exact bytes.
     if a.arm_id is None:
         del out["arm_id"]
+    if not a.hold_generation:
+        del out["hold_generation"]
     return out
 
 

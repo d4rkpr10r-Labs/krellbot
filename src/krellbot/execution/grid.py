@@ -4,12 +4,22 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from decimal import ROUND_DOWN, Decimal, localcontext
+from decimal import (
+    ROUND_DOWN,
+    ROUND_HALF_EVEN,
+    Context,
+    Decimal,
+    DivisionByZero,
+    InvalidOperation,
+    Overflow,
+    localcontext,
+)
 
 from krellbot.backtest.receipt import pack_sha256 as digest
 from krellbot.data.candles import TF_MS
-from krellbot.domain.spot_fill_models import declaration
+from krellbot.domain.spot_fill_models import GRID_MODELS, declaration
 from krellbot.pack import evaluate
+from krellbot.pack.formats import pack_format
 from krellbot.pack.lint import check_document
 from krellbot.pack.model import Candle
 from krellbot.pack.spot_plan import signal_rules
@@ -17,6 +27,17 @@ from krellbot.pack.spot_plan import signal_rules
 ZERO = Decimal(0)
 LOT = Decimal("0.00000001")
 OHLCV = {"open", "high", "low", "close", "volume"}
+# Every field is fixed, so the caller's decimal context never changes a result or a digest.
+CONTEXT = Context(
+    prec=60,
+    rounding=ROUND_HALF_EVEN,
+    Emin=-999999,
+    Emax=999999,
+    capitals=1,
+    clamp=0,
+    flags=[],
+    traps=[InvalidOperation, DivisionByZero, Overflow],
+)
 
 
 def _number(value, *, allow_zero=False):
@@ -141,14 +162,17 @@ def _bids(levels, signal, close, cash, fee):
 
 
 def replay_grid(pack: dict, tape: dict) -> dict:
-    with localcontext() as context:
-        context.prec = 60
-        return _replay(pack, tape)
+    """Replay a validated 1.1 grid over one recording. Malformed input raises ValueError."""
+    try:
+        with localcontext(CONTEXT):
+            return _replay(pack, tape)
+    except RecursionError:
+        raise ValueError("plan or recording nests too deeply") from None
 
 
 def _replay(pack: dict, tape: dict) -> dict:
     """Signals come from the preceding closed bar. Never touch a forward paper account."""
-    if not isinstance(pack, dict) or check_document(pack) or "grid" not in pack.get("execution", {}):
+    if pack_format(pack) != "spot_plan" or check_document(pack) or "grid" not in pack["execution"]:
         raise ValueError("expected a validated spot grid")
     plan = pack["execution"]
     grid = plan["grid"]
@@ -220,10 +244,12 @@ def _replay(pack: dict, tape: dict) -> dict:
                 elif candle.high > level.sell:
                     fill(level, i, "sell", level.sell, level.held, "limit")
             else:
-                if book["bids"] and book["bids"][0][0] <= level.stop:
+                # The stop wins a bar whose low reached it, as in bar mode, and never sells above it.
+                if candle.low <= level.stop or (book["bids"] and book["bids"][0][0] <= level.stop):
                     level.pending = "stop"
                 for price, qty in _match(book["bids"], level.held, "sell", None if level.pending else level.sell):
-                    fill(level, i, "sell", price, qty, level.pending or "limit")
+                    sale = min(price, level.stop) if level.pending == "stop" else price
+                    fill(level, i, "sell", sale, qty, level.pending or "limit")
         if not signal.long or any(level.pending for level in levels):
             continue
         for index, wanted in bids.items():
@@ -258,7 +284,7 @@ def _replay(pack: dict, tape: dict) -> dict:
     return {
         "version": 1,
         "mode": "paper_replay",
-        "model": declaration(grid["model"], pack["timeframe"]),
+        "model": declaration(grid["model"], pack["timeframe"], GRID_MODELS),
         **ledger,
         "fills": events,
         "decisions": decisions,
