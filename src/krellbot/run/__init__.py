@@ -413,6 +413,13 @@ def arm_pack(
         return terms
     pair, pack_id, pack_version, cap, stop = terms.pair, terms.pack_id, terms.pack_version, terms.cap, terms.stop
 
+    from krellbot.application.paper import venue_mode_refusal
+
+    conflict = venue_mode_refusal(home, venue, mode)
+    if conflict:
+        print(conflict, flush=True)
+        return 1
+
     config = kb_config.load_config(home)
     if kb_config.find_armed(config, venue, pair) is not None or kb_config.unread_market(config, venue, pair):
         print(f"already armed: {venue} {pair}", flush=True)
@@ -487,6 +494,12 @@ def arm_pack(
         refused = paper_cash_refusal(paper_balance, cap)
         if refused is not None:
             return refused
+
+    # Validation can involve a slow key probe. Check again before recording an arm.
+    conflict = venue_mode_refusal(home, venue, mode)
+    if conflict:
+        print(conflict, flush=True)
+        return 1
 
     kb_paths.ensure_layout()
     armed = armed_record(
