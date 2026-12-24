@@ -177,8 +177,13 @@ async def _payload(request: Request, limit: int):
 def register(app: FastAPI) -> None:
     from krellbot.api.app import _gate_get, _gate_state_change
 
-    @app.post("/api/v1/research/candidates")
-    async def venue_candidates(request: Request):
+    def scope(request: Request, native: bool) -> bool:
+        """Exactly one version 2 review header on a native route, and none on a declaration route."""
+        from krellbot.application.rule_mapping import NATIVE
+
+        return request.headers.getlist("x-krellbot-pair-review") == ([NATIVE] if native else [])
+
+    async def candidates(request: Request, native: bool):
         from krellbot.application.cross_venue import scan
 
         state = request.app.state.krellbot
@@ -189,17 +194,16 @@ def register(app: FastAPI) -> None:
         if isinstance(body, JSONResponse):
             return body
         try:
-            if set(body) != {"kalshi", "polymarket", "exclude", "at_ms"}:
+            if not scope(request, native) or set(body) != {"kalshi", "polymarket", "exclude", "at_ms"}:
                 raise ValueError
-            result = await run_in_threadpool(scan, state.home, **body)
+            result = await run_in_threadpool(scan, state.home, native=native, **body)
             return JSONResponse(result, headers=_NO_STORE)
         except (TypeError, ValueError, KeyError, ArithmeticError, RecursionError):
             return _error(
                 PredictionReadError(400, "invalid_candidates", "Check both sets of contracts and exclusions.")
             )
 
-    @app.post("/api/v1/research/paired-simulation")
-    async def paired_simulation(request: Request):
+    async def study(request: Request, native: bool):
         from krellbot.application.paired_simulation import simulate
 
         state = request.app.state.krellbot
@@ -210,39 +214,76 @@ def register(app: FastAPI) -> None:
         if isinstance(body, JSONResponse):
             return body
         try:
-            if set(body) != {"contracts", "observations", "at_ms", "quantity", "kalshi_side"}:
+            fields = {"contracts", "observations", "at_ms", "quantity", "kalshi_side"}
+            # A version 2 study names the approval it reproduces.
+            if not scope(request, native) or set(body) != (fields | {"sha256"} if native else fields):
                 raise ValueError
-            result = await run_in_threadpool(simulate, state.home, **body)
+            result = await run_in_threadpool(simulate, state.home, native=native, **body)
             return JSONResponse(result, headers=_NO_STORE)
         except (TypeError, ValueError, KeyError, ArithmeticError, RecursionError):
             return _error(
                 PredictionReadError(400, "invalid_pair", "Review both legs and check the paired observations.")
             )
 
-    @app.post("/api/v1/research/rule-review")
-    async def rule_review(request: Request):
+    async def review(request: Request, native: bool):
+        from krellbot.application.cross_venue import native_review
         from krellbot.application.rule_mapping import RuleReview
 
         state = request.app.state.krellbot
         denied = _gate_state_change(request, state)
         if denied is not None:
             return denied
-        body = await _payload(request, 128 * 1024)
+        # A version 2 review carries both captures, as the study it approves does.
+        body = await _payload(request, (256 if native else 128) * 1024)
         if isinstance(body, JSONResponse):
             return body
         try:
-            review = RuleReview(state.home)
-            if set(body) == {"contracts"}:
-                data = await run_in_threadpool(review.inspect, **body)
-            elif set(body) == {"contracts", "sha256", "decision"}:
-                data = await run_in_threadpool(review.decide, **body)
-            else:
+            # A native review also carries both captures and the reference time.
+            extra = {"observations", "at_ms"} if native else set()
+            shapes = ({"contracts", *extra}, {"contracts", "sha256", "decision", *extra})
+            if not scope(request, native) or set(body) not in shapes:
                 raise ValueError
+            observed = [body.pop(key) for key in ("observations", "at_ms") if native]
+            if native:
+                reviewer = await run_in_threadpool(native_review, state.home, body["contracts"], *observed)
+                if "sha256" in body:
+                    # A decision answers with both declarations. Text that answer cannot carry, such as a lone
+                    # surrogate, is refused here, before anything is saved, rather than after.
+                    JSONResponse(await run_in_threadpool(reviewer.inspect, body["contracts"]))
+            else:
+                reviewer = RuleReview(state.home)
+            data = await run_in_threadpool(reviewer.decide if "sha256" in body else reviewer.inspect, **body)
             return JSONResponse(data, headers=_NO_STORE)
         except (ValueError, OSError, RecursionError):
             return _error(
                 PredictionReadError(400, "invalid_pair", "Check both contracts and review their exact terms.")
             )
+
+    # The declaration routes review and study the supplied terms alone. The native-v2 routes also bind what both
+    # captures are, under the review header. A decision made on one never counts on the other.
+    @app.post("/api/v1/research/candidates")
+    async def venue_candidates(request: Request):
+        return await candidates(request, False)
+
+    @app.post("/api/v1/research/paired-simulation")
+    async def paired_simulation(request: Request):
+        return await study(request, False)
+
+    @app.post("/api/v1/research/rule-review")
+    async def rule_review(request: Request):
+        return await review(request, False)
+
+    @app.post("/api/v1/research/native-v2/candidates")
+    async def native_venue_candidates(request: Request):
+        return await candidates(request, True)
+
+    @app.post("/api/v1/research/native-v2/paired-simulation")
+    async def native_paired_simulation(request: Request):
+        return await study(request, True)
+
+    @app.post("/api/v1/research/native-v2/rule-review")
+    async def native_rule_review(request: Request):
+        return await review(request, True)
 
     def read(request: Request, market_id: str | None = None, *, book: bool = False):
         state = request.app.state.krellbot
