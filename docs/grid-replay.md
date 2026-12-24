@@ -88,28 +88,39 @@ JSON, import and export**, then save and validate it. **Grid replay**
 appears under **Run this strategy** once the saved revision is validated
 and has no unsaved edits. Choose a local JSON recording of at most 1 MiB or
 paste it, then select **Replay grid**. A larger recording is refused, and
-the workstation cannot replay it. The limits above still apply.
+the workstation cannot replay it. The limits above still apply. Most
+replays take about a second. Each indicator adds work for every bar, so a
+plan with many long indicators can take from several seconds to a minute or
+more on a long recording.
 
 The result shows the number of simulated fills, the remaining cash and each
 level's inventory, realized and unrealized P&L, resting order and stop.
 **Pack exit pending** or **Stop exit pending** marks a level whose sale the
-recording ended before. Fills are listed 25 at a time. Expand **SHA-256
-digests** to check which pack and recording produced the result, and
-download it to keep a copy. Editing the plan or the recording clears the
-result, and an answer for an earlier recording or revision is never shown.
+recording ended before, and a sale a pack exit made is listed as **pack
+exit**. Fills are listed 25 at a time, with bars counted from zero and
+levels from one, as in the downloaded result. Expand **SHA-256 digests** to
+check which pack and recording produced the result, and download it to
+keep a copy. Each digest covers the canonical JSON of what it names: keys
+sorted, no spaces and non-ASCII characters escaped. The pack digest equals
+the revision id. A checksum of your file, such as `sha256sum`, matches only
+a file written exactly that way. Editing the plan or the recording clears
+the result, and an answer for an earlier recording or revision is never
+shown.
 
-The replay reads the saved revision only while its bytes still hash to its
-id, so a revision file changed on disk is refused. The simulation starts
+The replay reads the saved revision only while the SHA-256 of its canonical
+JSON still equals its id, so a revision file changed on disk is refused. It
+also checks the plan again as validation does, so a plan marked validated by
+hand, or validated before a newer rule, is refused. The simulation starts
 from the recording's cash. It saves nothing, never arms a run and never
 writes to a paper wallet.
 
 The local route is `POST /api/v1/strategies/drafts/{revision_id}/grid-replay`
 with the recording as its `application/json` body. A revision that does not
-exist answers 404 `draft_not_found`. One that is not a validated grid, or
-whose bytes changed, answers 409 `grid_not_validated`. A saved revision that
-cannot be read answers 500 `grid_revision_unreadable`. Query parameters or
-another content type answer 400 `invalid_request`, and a body over 1 MiB
-answers 413 `recording_too_large`. A recording the engine refuses, a body
-that repeats a key or one that is not JSON answers 400
-`invalid_grid_recording` with one fixed message. No refusal repeats the
-recording or a file path.
+exist answers 404 `draft_not_found`. One that is not a validated grid, fails
+validation now or whose canonical JSON changed answers 409
+`grid_not_validated`. A saved revision that cannot be read answers 500
+`grid_revision_unreadable`. Query parameters or another content type answer
+400 `invalid_request`, and a body over 1 MiB answers 413
+`recording_too_large`. A recording the engine refuses, a body that repeats a
+key or one that is not JSON answers 400 `invalid_grid_recording` with one
+fixed message. No refusal repeats the recording or a file path.

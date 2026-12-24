@@ -1,4 +1,4 @@
-import { useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { getCsrf } from "../../session";
 import "./GridReplay.signal.css";
 
@@ -15,6 +15,8 @@ type Result = {
 };
 const pageSize = 25;
 const domains = { pack: "Pack", recording: "Recording", decisions: "Ordered decisions", cash: "Cash ledger" } as const;
+// A pack exit has one name in fills and levels.
+const reasons: Record<string, string> = { limit: "limit", stop: "stop", signal_exit: "pack exit" };
 const button = "kbot-strategy-editor__action";
 // The route's own limit, refused here before the file is read.
 const limit = 1024 * 1024;
@@ -31,7 +33,24 @@ function standing(level: Level) {
   return "No resting order";
 }
 
-function Results({ result }: { result: Result }) {
+function summary(result: Result) {
+  const count = result.fills.length;
+  return count + " simulated fill" + (count === 1 ? "" : "s") + " · Remaining cash " + result.cash;
+}
+
+function refusal(status: number, answer: { code?: unknown; error?: { message?: unknown } } | null) {
+  // Only Tailscale answers 401: it no longer knows this login, as after a restart. A reload opens its login page.
+  if (status === 401) return "This page's session has ended. Reload the page and log in again, then replay the grid again.";
+  // A read-only Tailscale session refuses every POST before the route runs, even this simulation.
+  if (status === 403 && answer?.code === "remote_read_only")
+    return "This Tailscale session is read-only, so it can't run this replay. Replay the grid from a local session on this computer.";
+  if (status === 403) return "This page's session has ended. Reload the page, then replay the grid again.";
+  // The route answers with fixed words only. Anything else names no cause.
+  const message = answer?.error?.message;
+  return typeof message === "string" ? message : "The replay could not run. Reload the workstation and try again.";
+}
+
+function Results({ result, heading }: { result: Result; heading: Ref<HTMLHeadingElement> }) {
   const [start, setStart] = useState(0);
   const range = useRef<HTMLHeadingElement>(null);
   const end = Math.min(result.fills.length, start + pageSize);
@@ -49,7 +68,7 @@ function Results({ result }: { result: Result }) {
     window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   return <section aria-label="Grid results">
-    <p role="status">{result.fills.length} simulated fills · Remaining cash {result.cash}</p>
+    <h5 ref={heading} tabIndex={-1}>Simulated result</h5>
     <p>Simulated on this recording. Not market performance.</p>
     <p>{result.model.id === "grid_cross" ? "Bar crossings · Available size unknown" : "Recorded book · Queue position unknown"}</p>
     <p>{result.model.assumptions}</p>
@@ -64,9 +83,11 @@ function Results({ result }: { result: Result }) {
     </ol>
     {result.fills.length > 0 && <>
       <h5 ref={range} tabIndex={-1}>Fills {start+1}–{end} of {result.fills.length}</h5>
+      <p>Bars count from zero and levels from one, as in the downloaded result.</p>
       <ol start={start+1}>
         {result.fills.slice(start,end).map((fill,i) => <li key={start+i}>
-          Bar {fill.bar} · Level {fill.level} · {order(fill)} · {fill.reason.replaceAll("_", " ")} · Fee {fill.fee} · Cash {fill.cash}
+          Bar {fill.bar} · Level {fill.level} · {order(fill)} · {reasons[fill.reason] ?? fill.reason.replaceAll("_", " ")}
+          {" "}· Fee {fill.fee} · Cash {fill.cash}
         </li>)}
       </ol>
       {result.fills.length > pageSize && <>
@@ -88,8 +109,26 @@ export function GridReplay({revision}: {revision: string}) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const operation = useRef(0);
+  const request = useRef<AbortController | null>(null);
+  const replay = useRef<HTMLButtonElement>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
+  const alert = useRef<HTMLParagraphElement>(null);
+  const wasBusy = useRef(false);
+  useEffect(() => () => request.current?.abort(), []);
+  // A layout effect, so focus is in place before the outcome is painted. Only focus still on Replay, or
+  // dropped to the page, moves. Focus the person took elsewhere stays there.
+  useLayoutEffect(() => {
+    const finished = wasBusy.current && !busy;
+    wasBusy.current = busy;
+    const active = document.activeElement;
+    if (!finished || (active && active !== document.body && active !== replay.current)) return;
+    if (result) heading.current?.focus();
+    else if (error) alert.current?.focus();
+  }, [busy, result, error]);
   function reset(value:string) {
     operation.current++;
+    request.current?.abort();
+    request.current = null;
     setRaw(value);
     setError("");
     setResult(null);
@@ -107,19 +146,22 @@ export function GridReplay({revision}: {revision: string}) {
     }
   }
   async function run() {
+    // Replay stays focusable while busy, so a repeated press must not send a second replay.
+    if (busy) return;
     reset(raw);
     const token = operation.current;
+    const controller = new AbortController();
+    request.current = controller;
     setBusy(true);
     try {
       const response = await fetch("/api/v1/strategies/drafts/"+encodeURIComponent(revision)+"/grid-replay",{
-        method:"POST", credentials:"include", headers:{"Content-Type":"application/json","X-Krellbot-CSRF":getCsrf()}, body:raw,
+        method:"POST", credentials:"include", signal:controller.signal,
+        headers:{"Content-Type":"application/json","X-Krellbot-CSRF":getCsrf()}, body:raw,
       });
       const answer = await response.json().catch(() => null);
       if (token !== operation.current) return;
       if (!response.ok) {
-        // The route answers with fixed words only. Anything else names no cause.
-        const message = answer?.error?.message;
-        setError(typeof message === "string" ? message : "The replay could not run. Reload the workstation and try again.");
+        setError(refusal(response.status, answer));
         return;
       }
       const data:Result = answer?.result;
@@ -134,7 +176,10 @@ export function GridReplay({revision}: {revision: string}) {
     } catch {
       if (token === operation.current) setError("Replay unavailable. Check the local connection.");
     } finally {
-      if (token === operation.current) setBusy(false);
+      if (token === operation.current) {
+        request.current = null;
+        setBusy(false);
+      }
     }
   }
   return <section className="kbot-grid-replay" aria-label="Grid replay">
@@ -146,12 +191,14 @@ export function GridReplay({revision}: {revision: string}) {
       if (file) void load(file);
     }}/></label>
     <label>Recording JSON<textarea rows={5} spellCheck={false} value={raw} onChange={event=>reset(event.target.value)}/></label>
-    <button type="button" className={button+" "+button+"--primary"} disabled={busy || !raw.trim()} aria-busy={busy}
-      onClick={run}>
+    {/* aria-disabled, not disabled, while busy: a disabled button would drop keyboard focus mid-replay. */}
+    <button type="button" ref={replay} className={button+" "+button+"--primary"} disabled={!raw.trim()}
+      aria-disabled={busy} onClick={run}>
       Replay grid
     </button>
-    {busy && <p role="status">Replaying the recording…</p>}
-    {error && <p role="alert">{error}</p>}
-    {result && <Results result={result}/>}
+    {/* One region, always present, so the replay and then its outcome are each announced once. */}
+    <div role="status">{busy ? "Replaying the recording…" : result ? summary(result) : ""}</div>
+    {error && <p role="alert" tabIndex={-1} ref={alert}>{error}</p>}
+    {result && <Results result={result} heading={heading}/>}
   </section>;
 }

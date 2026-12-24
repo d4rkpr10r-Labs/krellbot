@@ -117,20 +117,44 @@ def _not_a_grid(home):
     return _validated(home, json.loads((Path(__file__).parent / "fixtures/packs/valid.json").read_bytes()))[1]
 
 
+def _recurring():
+    plan = pack()
+    plan["execution"] = {
+        "entries": [{"order_type": "market", "time_in_force": "ioc", "weight_bps": 10000}],
+        "budget_schedule": {"every_bars": 2, "installment_quote": "25", "cap_quote": "60"},
+    }
+    return plan
+
+
+def _marked_validated(home, revision):
+    """Edit the saved state by hand, as a person or an older version could leave it."""
+    meta = StrategyDraftService(home).revision_path(revision).with_name(f"{revision}.meta.json")
+    record = json.loads(meta.read_bytes())
+    meta.write_text(json.dumps({**record, "state": "validated", "errors": []}))
+
+
+NESTED = b"[" * 100_000 + b"]" * 100_000  # json.loads raises RecursionError on this, not ValueError
+
+
 @pytest.mark.parametrize(
     ("case", "status", "code"),
     [
         ("unknown revision", 404, "draft_not_found"),
         ("malformed revision", 404, "draft_not_found"),
         ("not validated", 409, "grid_not_validated"),
-        ("validated pack that is not a grid", 409, "grid_not_validated"),
+        ("validated v1 spot pack", 409, "grid_not_validated"),
+        ("validated recurring plan", 409, "grid_not_validated"),
+        ("marked validated by hand", 409, "grid_not_validated"),
+        ("lint rule added since validation", 409, "grid_not_validated"),
         ("bytes changed on disk", 409, "grid_not_validated"),
         ("unreadable saved revision", 500, "grid_revision_unreadable"),
+        ("saved revision nested too deeply", 500, "grid_revision_unreadable"),
         ("query parameter", 400, "invalid_request"),
         ("text content type", 400, "invalid_request"),
         ("no content type", 400, "invalid_request"),
         ("repeated field", 400, "invalid_grid_recording"),
         ("not JSON", 400, "invalid_grid_recording"),
+        ("recording nested too deeply", 400, "invalid_grid_recording"),
         ("wrong market", 400, "invalid_grid_recording"),
         ("more than 100,000 fills", 400, "invalid_grid_recording"),
         ("over 1 MiB", 413, "recording_too_large"),
@@ -148,14 +172,34 @@ def test_every_refusal_has_a_fixed_code_and_message_and_echoes_nothing(home, mon
         revision = "CANARY"
     elif case == "not validated":
         revision = drafts.create({**pack(), "label": "Unvalidated grid"})["revision_id"]
-    elif case == "validated pack that is not a grid":
+    elif case == "validated v1 spot pack":
         revision = _not_a_grid(home)
+    elif case == "validated recurring plan":
+        revision = _validated(home, _recurring())[1]
+    elif case == "marked validated by hand":
+        # The weights total 9,000, so validation keeps it a draft with errors.
+        broken = pack()
+        broken["execution"]["entries"][0]["weight_bps"] = 4000
+        revision = drafts.create(broken)["revision_id"]
+        assert drafts.validate(revision)["state"] == "draft"
+        _marked_validated(home, revision)
+    elif case == "lint rule added since validation":
+        from krellbot.api import grid as grid_api
+        from krellbot.execution import grid
+
+        def newer_rule(plan):
+            return [{"field": "execution.grid", "message": "a rule this revision predates"}]
+
+        monkeypatch.setattr(grid, "check_document", newer_rule)
+        monkeypatch.setattr(grid_api, "check_document", newer_rule, raising=False)
     elif case == "bytes changed on disk":
         forged = pack()
         forged["execution"]["grid"]["sell_limits"][0] = "15"
         drafts.revision_path(revision).write_text(json.dumps(forged))
     elif case == "unreadable saved revision":
         _unreadable(home, revision)
+    elif case == "saved revision nested too deeply":
+        drafts.revision_path(revision).with_name(f"{revision}.meta.json").write_bytes(b'{"state":' + NESTED + b"}")
     elif case == "query parameter":
         query = "?path=/private/CANARY"
     elif case == "text content type":
@@ -167,6 +211,8 @@ def test_every_refusal_has_a_fixed_code_and_message_and_echoes_nothing(home, mon
         body = body[:-1] + b',"pair":' + json.dumps(tape["pair"]).encode() + b"}"
     elif case == "not JSON":
         body = b"/private/CANARY"
+    elif case == "recording nested too deeply":
+        body = NESTED
     elif case == "wrong market":
         tape["pair"] = "/private/CANARY"
         body = json.dumps(tape).encode()
@@ -183,6 +229,24 @@ def test_every_refusal_has_a_fixed_code_and_message_and_echoes_nothing(home, mon
     assert isinstance(json.loads(raw)["error"]["message"], str)
     assert headers["cache-control"] == "no-store"
     assert b"CANARY" not in raw and b"private" not in raw and len(raw) < 500
+
+
+@pytest.mark.parametrize(
+    "revision",
+    # The server decodes the path before routing, so these are the decoded ids a route can receive.
+    ["A" * 64, "a" * 63, "a" * 65, "a" * 64 + "\n", "..", "g" * 64],
+    ids=["upper case", "63 digits", "65 digits", "trailing newline", "dot dot", "not hex"],
+)
+def test_a_malformed_revision_id_is_not_found_without_reading_any_revision(home, monkeypatch, revision):
+    _validated(home, pack())
+    app, auth = _session(home)
+    reads = []
+    monkeypatch.setattr(StrategyDraftService, "get", lambda self, revision_id: reads.append(revision_id))
+    status, _, raw = _send(
+        app, f"/api/v1/strategies/drafts/{revision}/grid-replay", json.dumps(recording()).encode(), auth
+    )
+    assert (status, json.loads(raw)["error"]["code"]) == (404, "draft_not_found")
+    assert reads == []
 
 
 def test_each_refusal_code_always_carries_the_same_message(home):

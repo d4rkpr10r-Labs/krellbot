@@ -13,8 +13,10 @@ from krellbot.api.predictions import _unique_keys
 from krellbot.application.strategy import StrategyDraftService
 from krellbot.backtest.receipt import pack_sha256
 from krellbot.execution.grid import replay_grid
+from krellbot.pack.lint import check_document
 
-# One recording per request. Within this size the engine's own bounds keep a replay to about a second.
+# One recording per request. Within this size most replays take about a second. Each indicator adds work for
+# every bar, so a plan with many long indicators can take a minute or more; it runs in a worker thread.
 MAX_BYTES = 1024 * 1024
 _NO_STORE = {"Cache-Control": "no-store"}
 _REVISION = re.compile("[0-9a-f]{64}")
@@ -58,7 +60,7 @@ def register(app: FastAPI) -> None:
 
 
 def _replay(drafts: StrategyDraftService, revision_id: str, raw: bytes) -> JSONResponse:
-    """Replay the stored bytes that this id names, if they are a validated grid. Runs in a worker thread."""
+    """Replay the saved revision this id names, if it is a validated grid. Runs in a worker thread."""
     try:
         draft = drafts.get(revision_id)
     except (OSError, ValueError, TypeError, AttributeError, RecursionError):
@@ -66,11 +68,13 @@ def _replay(drafts: StrategyDraftService, revision_id: str, raw: bytes) -> JSONR
     if draft is None:
         return _refused(*_NOT_FOUND)
     pack = draft["pack"]
+    # The id is the SHA-256 of the pack's canonical JSON. A saved state can be edited by hand or predate a
+    # lint rule, so the document is checked again, as the engine will check it, before any replay.
     if (
         pack_sha256(pack) != revision_id
         or draft["state"] != "validated"
         or draft["pack_format"] != "spot_plan"
-        or not isinstance(pack.get("execution"), dict)
+        or check_document(pack)
         or "grid" not in pack["execution"]
     ):
         return _refused(*_NOT_VALIDATED)
