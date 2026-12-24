@@ -190,6 +190,22 @@ A leg's `status` is `filled` or `partial` when it bought something. Otherwise it
 
 `basis` is `quote_only` when either leg has only a quote. Otherwise it is `recorded_depth` when both legs filled something, and `unmatched` when they did not.
 
+### Shortlist related questions
+
+This is a library step with a local route. There is no screen yet. The library function is `scan` in `krellbot.application.cross_venue`. The route is the authenticated, CSRF-protected local POST `/api/v1/research/candidates`. Send exactly four fields:
+
+- `kalshi` and `polymarket`: up to 16 contracts each. Each contract has a `title` of up to 512 printable characters, its rule-review `terms` (`market_id` and the seven terms above) and a captured `frame`, or null. In a title, a no-break space or any other space character counts as a space. A market can appear only once in its list.
+- `exclude`: up to 256 pairs to skip. Each pair is a Kalshi ticker, then a Polymarket ID.
+- `at_ms`: the UTC reference time in milliseconds, up to 253402300799999. Quotes are as of this time, not now.
+
+Titles only nominate a pair. The two titles must share a word, and the shared words must be at least half of all their words. Common words such as "will", "above" and "not" do not count, so a question and its opposite can still pair up. The numbers in both titles must match, in order. A number keeps its sign, a percent and a k, m or b scale. So "100k" matches "100,000" but not "100". "5%" does not match "5", ".5" does not match "5", and "-1" does not match "1". A pair is dropped when it is excluded, or when its exact terms were rejected in rule review. A shared word never shows that two rules are the same. At most 256 pairs are compared, and each capture is checked once.
+
+Each candidate shows the shared words, the review decision and digest, and the blocked fields. `equivalent` is true only when the exact terms were approved and both venues are `current`. An approval covers only the exact terms it was made on. `orientation` is `same` only when the pair is `equivalent`, and `unknown` otherwise. Titles never decide it, and the declared orientations do not either. Each contract has one declaration for all its partners. Two questions such as "Chiefs win" and "Eagles win" exclude each other, but both can lose, so they are not two sides of one bet. `declared_orientation` shows each venue's declaration, `yes` or `no`, or null when it is unknown. It is what was declared, not a check. A pair whose declarations differ stays on the list for review. Rule review blocks `orientation` for it, so it cannot be approved as it is.
+
+Each venue has a `status`. `current` means its capture passed the same checks as a two-leg study leg. The capture's rule text and close time equal the reviewed terms, and on Polymarket its source does too. The capture was taken no later than `at_ms`. The market is open at `at_ms`, settles in its own venue's cash and has no result. The book and market observation are at most 60 seconds old. Otherwise the status is `missing`, `invalid` or the study's reason, such as `terms_change` or `stale`. A venue that is not `current` adds `unverified_frame` to the blocked fields. No capture checks the other terms. The timezone, void, settlement and orientation terms on both venues, and the Kalshi source, are declarations only.
+
+For a `current` venue, each outcome shows its best ask, the venue's `minimum` order, and the estimated `fee` and `cost` of one order of that minimum, in the venue's own currency. Its status is then `estimated`, and `fee_schedule` shows the fee terms behind the fee, as in the two-leg study. During a Kalshi fee waiver the fee is 0 and `fee_schedule` shows `waiver_until_ms`, when the waiver ends. The fee rounds as one paper order does. A Kalshi order of 0.01 contracts at 0.50 costs 0.0052 USD, and 0.0002 of that is fee. That is not a rate per contract, so do not scale it. Missing, unversioned or expired fee terms leave the fee, cost and `fee_schedule` empty, with the status `fees_unknown`, `fees_unverified` or `fees_expired`. An outcome without usable depth shows only `no_depth`, `invalid_depth`, `crossed` or `quantity_rule`. USD and pUSD are never added together. The shortlist never uses recorded size, so it claims no fill. Only the two-leg study uses size. Nothing here places an order, paper or live, or saves anything.
+
 ### Entry freeze
 
 A workstation freeze blocks arming, resuming and buying on Kalshi and Polymarket.
