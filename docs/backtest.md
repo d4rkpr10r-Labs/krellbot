@@ -84,6 +84,26 @@ window's last signal there. Every row checks stops on that bar, and may
 raise a ratcheted stop there, but no row trades on its signal. Candle
 prices cannot establish tradable size.
 
+### Check a stop against a take-profit
+
+After running a stop replay, choose **Inspect a bar**. The first stop
+supplies the initial bar index and stop price when available. Set both
+hypothetical levels for a long held from the open. Paste 2 to 1,440
+shorter candles from the same market for exactly that bar, starting
+with the header `ts_ms,open,high,low,close,volume`. Use opening times
+in milliseconds and unquoted decimals. Each price and volume can have
+up to 12 digits before the decimal point and 18 after. Include every
+interval. The intervals must be equal, each a whole number of minutes.
+The candles must reproduce the complete bar, including volume.
+
+**Check order** shows the earliest touch. A price equal to a level
+counts as a touch, as a low equal to the stop does in paper and
+backtests. An opening gap can settle the order immediately. If a
+shorter candle still spans both levels with its open between them,
+order stays unknown. The local check retains no CSV,
+changes no fills and treats your input as unverified. Keep the pasted
+text and inspection hash to repeat the check.
+
 ### Workstation model receipts
 
 New research results show **Next open v1**, the timeframe, pricing rule
