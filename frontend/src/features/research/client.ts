@@ -43,6 +43,7 @@ export type ResearchJobSummary = {
 };
 
 export type StoredResult = {
+  fill_model?: unknown;
   legacy_receipt: Record<string, unknown>;
   trace: Array<Record<string, unknown>>;
 };
@@ -352,7 +353,7 @@ export type ResearchClient = {
   cancelJob(jobId: string): Promise<void>;
   getResult(jobId: string): Promise<StoredResult | null>;
   getJob(jobId: string): Promise<ResearchJobSnapshot | null>;
-  getResultDownload(jobId: string, profile?: "canonical" | "window-v1"): Promise<Response>;
+  getResultDownload(jobId: string): Promise<Response>;
   /** Null when the run recorded no fills (404) or the body is malformed. */
   getFills?(jobId: string): Promise<ResearchFills | null>;
   /** `null` when the job has no cost side-car (404) or it is malformed. */
@@ -751,6 +752,7 @@ export type ResearchBatchMember = {
 
 /** A research batch: the job's state now, and every member. */
 export type ResearchBatch = {
+  fill_models?: unknown[];
   state: string;
   basis: string;
   /** Honesty labels the engine sent, e.g. "simulated". */
@@ -941,6 +943,7 @@ export type ResearchSweepHoldout = {
 
 /** A research sweep: the job's state now, every trial, and what the sweep chose. */
 export type ResearchSweep = {
+  fill_models?: unknown[];
   state: string;
   basis: string;
   /** Honesty labels the engine sent, e.g. "simulated". */
@@ -1145,6 +1148,10 @@ function readSweepHoldout(value: unknown, metric: string): ResearchSweepHoldout 
  * that invents or drops a trial.
  */
 export function readResearchSweep(raw: unknown): ResearchSweep | null {
+  return readSweep(raw, RESEARCH_SWEEP_MAX_TRIALS);
+}
+
+function readSweep(raw: unknown, trialLimit: number): ResearchSweep | null {
   if (!isRecord(raw) || typeof raw.state !== "string" || !isRecord(raw.sweep)) {
     return null;
   }
@@ -1168,7 +1175,7 @@ export function readResearchSweep(raw: unknown): ResearchSweep | null {
     !Array.isArray(s.trials) ||
     s.trials.length !== s.trial_count ||
     s.trials.length === 0 ||
-    s.trials.length > RESEARCH_SWEEP_MAX_TRIALS ||
+    s.trials.length > trialLimit ||
     !Array.isArray(s.neighbours) ||
     !Array.isArray(s.best_by_cost_scenario)
   ) {
@@ -1267,9 +1274,14 @@ export function readResearchSweep(raw: unknown): ResearchSweep | null {
 
 /** At most this many folds run in one walk-forward. */
 export const RESEARCH_WALK_FORWARD_MAX_FOLDS = 8;
+/** The opt-in expanded profile (ADR 0710): up to 16 folds and 256 trials a fold. Nothing else changes. */
+export const RESEARCH_WALK_FORWARD_EXPANDED_PROFILE = "expanded_v1";
+export const RESEARCH_WALK_FORWARD_EXPANDED_MAX_FOLDS = 16;
+export const RESEARCH_WALK_FORWARD_EXPANDED_MAX_TRIALS = 256;
 
 /** A research.walk_forward request: a sweep's setup, at the setup's costs, and the fold lengths in bars. */
-export type WalkForwardRunRequest = Omit<SweepRunRequest, "costScenarios"> & {
+export type WalkForwardRunRequest = SweepRunRequest & {
+  profile?: typeof RESEARCH_WALK_FORWARD_EXPANDED_PROFILE;
   inSampleBars: number;
   outOfSampleBars: number;
 };
@@ -1314,6 +1326,7 @@ export type ResearchWalkForwardAggregate = {
 
 /** A walk-forward: the job's state now, its plan, every fold, and the aggregate once every fold ran. */
 export type ResearchWalkForward = {
+  fill_models?: unknown[];
   state: string;
   basis: string;
   /** Honesty labels the engine sent, e.g. "simulated". */
@@ -1375,6 +1388,7 @@ function readWalkForwardFold(
   position: number,
   state: string,
   metric: string,
+  expanded: boolean,
 ): ResearchWalkForwardFold | null {
   if (!isRecord(value) || value.fold !== position + 1) {
     return null;
@@ -1384,7 +1398,10 @@ function readWalkForwardFold(
   const chosen = readSweepRef(value.chosen);
   const result = value.out_of_sample_result;
   // The fold's in-sample sweep reads exactly as a sweep body does: a malformed trial makes it unavailable.
-  const sweep = readResearchSweep({ state, sweep: value.sweep });
+  const sweep = readSweep(
+    { state, sweep: value.sweep },
+    expanded ? RESEARCH_WALK_FORWARD_EXPANDED_MAX_TRIALS : RESEARCH_SWEEP_MAX_TRIALS,
+  );
   const gap = value.gap;
   if (
     inSample === null ||
@@ -1493,7 +1510,11 @@ export function readResearchWalkForward(raw: unknown): ResearchWalkForward | nul
       (!isRecord(stopped) || typeof stopped.code !== "string" || typeof stopped.message !== "string")) ||
     !Array.isArray(w.folds) ||
     w.folds.length === 0 ||
-    w.folds.length > RESEARCH_WALK_FORWARD_MAX_FOLDS ||
+    (w.profile !== undefined && w.profile !== RESEARCH_WALK_FORWARD_EXPANDED_PROFILE) ||
+    w.folds.length >
+      (w.profile === RESEARCH_WALK_FORWARD_EXPANDED_PROFILE
+        ? RESEARCH_WALK_FORWARD_EXPANDED_MAX_FOLDS
+        : RESEARCH_WALK_FORWARD_MAX_FOLDS) ||
     w.folds.length !== plan.fold_count
   ) {
     return null;
@@ -1501,7 +1522,13 @@ export function readResearchWalkForward(raw: unknown): ResearchWalkForward | nul
   const metric = selection.metric;
   const folds: ResearchWalkForwardFold[] = [];
   for (const [position, entry] of w.folds.entries()) {
-    const fold = readWalkForwardFold(entry, position, raw.state, metric);
+    const fold = readWalkForwardFold(
+      entry,
+      position,
+      raw.state,
+      metric,
+      w.profile === RESEARCH_WALK_FORWARD_EXPANDED_PROFILE,
+    );
     if (fold === null) {
       return null;
     }
@@ -1700,6 +1727,7 @@ export type ResearchPortfolioPackCounts = {
 
 /** `GET /api/v1/jobs/{id}/portfolio`: the job's state and run label, and its side-car. */
 export type ResearchPortfolio = {
+  fill_models?: unknown[];
   state: string;
   label: string | null;
   basis: string;
@@ -2560,12 +2588,11 @@ function readFills(raw: unknown): ResearchFills | null {
   return { fills: out };
 }
 
-async function postJson(url: string, body: unknown, exactWindow = false): Promise<unknown> {
+async function postJson(url: string, body: unknown): Promise<unknown> {
   const response = await fetch(url, {
     method: "POST",
     credentials: "include",
     headers: {
-      ...(exactWindow ? { "X-Krellbot-Research-Export":"window-v1" } : {}),
       "Content-Type": "application/json",
       "X-Krellbot-CSRF": getCsrf(),
     },
@@ -2597,7 +2624,13 @@ async function readErrorCode(response: Response, deadline: Promise<never>): Prom
   return null;
 }
 
-async function getJson(url: string): Promise<unknown | null> {
+function scoredModels<T>(result: T | null, raw: unknown): T | null {
+  const rows = (raw as { fill_models?: unknown } | null)?.fill_models;
+  if (!result || !Array.isArray(rows)) return result;
+  return { ...result, fill_models: rows.map((row) => row?.model) };
+}
+
+async function getJson(url: string, models = false): Promise<unknown | null> {
   const controller = new AbortController();
   let expired = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2615,6 +2648,7 @@ async function getJson(url: string): Promise<unknown | null> {
         credentials: "include",
         headers: {
           "X-Krellbot-CSRF": getCsrf(),
+          ...(models ? { "X-Krellbot-Fill-Models": "1" } : {}),
         },
         signal: controller.signal,
       }),
@@ -2676,7 +2710,7 @@ export function createHttpClient(): ResearchClient {
       if (request.confirmation === true) {
         body.confirmation = true;
       }
-      const raw = (await postJson("/api/v1/research/jobs", body, true)) as {
+      const raw = (await postJson("/api/v1/research/jobs", body)) as {
         id?: string;
         state?: string;
       };
@@ -2693,7 +2727,7 @@ export function createHttpClient(): ResearchClient {
     },
     async getResult(jobId: string): Promise<StoredResult | null> {
       const raw = await getJson(
-        `/api/v1/jobs/${encodeURIComponent(jobId)}/result`,
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/result`, true,
       );
       if (raw === null) {
         return null;
@@ -2701,7 +2735,7 @@ export function createHttpClient(): ResearchClient {
       if (raw === null || typeof raw !== "object") {
         return null;
       }
-      const obj = raw as { legacy_receipt?: unknown; trace?: unknown };
+      const obj = raw as { legacy_receipt?: unknown; trace?: unknown; fill_models?: unknown };
       if (!obj.legacy_receipt || typeof obj.legacy_receipt !== "object") {
         return null;
       }
@@ -2709,6 +2743,9 @@ export function createHttpClient(): ResearchClient {
         ? (obj.trace as Array<Record<string, unknown>>)
         : [];
       return {
+        ...(Array.isArray(obj.fill_models) && obj.fill_models.length === 1
+          ? { fill_model: obj.fill_models[0]?.model }
+          : {}),
         legacy_receipt: obj.legacy_receipt as Record<string, unknown>,
         trace,
       };
@@ -2811,9 +2848,9 @@ export function createHttpClient(): ResearchClient {
     },
     async getBatch(jobId: string): Promise<ResearchBatch | null> {
       const raw = await getJson(
-        `/api/v1/jobs/${encodeURIComponent(jobId)}/batch`,
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/batch`, true,
       );
-      return readResearchBatch(raw);
+      return scoredModels(readResearchBatch(raw), raw);
     },
     async submitSweep(request: SweepRunRequest): Promise<ResearchJobSummary> {
       const body = gridJobBody("research.sweep", request);
@@ -2834,27 +2871,37 @@ export function createHttpClient(): ResearchClient {
     },
     async getSweep(jobId: string): Promise<ResearchSweep | null> {
       const raw = await getJson(
-        `/api/v1/jobs/${encodeURIComponent(jobId)}/sweep`,
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/sweep`, true,
       );
-      return readResearchSweep(raw);
+      return scoredModels(readResearchSweep(raw), raw);
     },
     async submitWalkForward(request: WalkForwardRunRequest): Promise<ResearchJobSummary> {
       const body = gridJobBody("research.walk_forward", request);
       body.in_sample_bars = request.inSampleBars;
       body.out_of_sample_bars = request.outOfSampleBars;
-      if (typeof request.feeBps === "number") {
-        body.fee_bps = request.feeBps;
+      if (request.profile !== undefined) {
+        body.profile = request.profile;
       }
-      if (typeof request.slippageBps === "number") {
-        body.slippage_bps = request.slippageBps;
+      if (request.costScenarios !== undefined && request.costScenarios.length > 0) {
+        body.cost_scenarios = request.costScenarios.map((scenario) => ({
+          fee_bps: scenario.feeBps,
+          slippage_bps: scenario.slippageBps,
+        }));
+      } else {
+        if (typeof request.feeBps === "number") {
+          body.fee_bps = request.feeBps;
+        }
+        if (typeof request.slippageBps === "number") {
+          body.slippage_bps = request.slippageBps;
+        }
       }
       return await postRefusableJob(body, (code, message) => new WalkForwardRefused(code, message));
     },
     async getWalkForward(jobId: string): Promise<ResearchWalkForward | null> {
       const raw = await getJson(
-        `/api/v1/jobs/${encodeURIComponent(jobId)}/walk-forward`,
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/walk-forward`, true,
       );
-      return readResearchWalkForward(raw);
+      return scoredModels(readResearchWalkForward(raw), raw);
     },
     async submitPortfolio(request: PortfolioRunRequest): Promise<ResearchJobSummary> {
       const body: Record<string, unknown> = {
@@ -2875,18 +2922,17 @@ export function createHttpClient(): ResearchClient {
     },
     async getPortfolio(jobId: string): Promise<ResearchPortfolio | null> {
       const raw = await getJson(
-        `/api/v1/jobs/${encodeURIComponent(jobId)}/portfolio`,
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/portfolio`, true,
       );
-      return readResearchPortfolio(raw);
+      return scoredModels(readResearchPortfolio(raw), raw);
     },
-    async getResultDownload(jobId: string, profile?: "canonical" | "window-v1"): Promise<Response> {
+    async getResultDownload(jobId: string): Promise<Response> {
       const response = await fetch(
         `/api/v1/jobs/${encodeURIComponent(jobId)}/result/download`,
         {
           method: "GET",
           credentials: "include",
           headers: {
-            ...(profile ? { "X-Krellbot-Research-Export":profile } : {}),
             "X-Krellbot-CSRF": getCsrf(),
           },
         },

@@ -1,7 +1,4 @@
 /** Fresh guarded workstation and browser per scenario: no order-dependent state. */
-import {mkdtemp, rm} from "node:fs/promises";
-import {tmpdir} from "node:os";
-import {join} from "node:path";
 import {test as base, expect, chromium, type Page} from "@playwright/test";
 import {seedDismissedFirstRunWizard, skipFirstRunWizard} from "../../journeys/helpers/journey-steps";
 import {attachNetworkGuard, assertNoOffLoopback, type NetworkGuard} from "./network-guard";
@@ -26,27 +23,16 @@ export async function waitForSessionReady(page: Page): Promise<void> {
 
 export const jTest = base.extend<{
   journey: JourneyScope;
-  browserHome: string;
   /** `fresh` leaves the wizard on cold open. Default seeds a skip. */
   wizardColdOpen: "dismissed" | "fresh";
   predictionVenueFixtures: boolean;
 }>({
   wizardColdOpen: ["dismissed", { option: true }],
   predictionVenueFixtures: [false, { option: true }],
-  browserHome: async ({}, use) => {
-    // The workstation backup owns only the workstation's files. Browser state
-    // can contain a live session and files Chromium replaces during export.
-    const browserHome = await mkdtemp(join(tmpdir(), "krell-journey-browser-"));
-    try {
-      await use(browserHome);
-    } finally {
-      await rm(browserHome, {recursive: true, force: true});
-    }
-  },
-  journey: [async ({ browserHome, wizardColdOpen, predictionVenueFixtures }, use, testInfo) => {
+  journey: [async ({ wizardColdOpen, predictionVenueFixtures }, use, testInfo) => {
     const workstation = await startJourneyWorkstation(predictionVenueFixtures);
-    const browserEnv = Object.fromEntries(Object.entries(sanitizedJourneyEnv(browserHome)).filter((entry): entry is [string, string] => entry[1] !== undefined));
-    const context = await chromium.launchPersistentContext(join(browserHome, ".chromium-profile"), {headless: true, serviceWorkers: "block", acceptDownloads: true, env: browserEnv});
+    const browserEnv = Object.fromEntries(Object.entries(sanitizedJourneyEnv(workstation.homeDir)).filter((entry): entry is [string, string] => entry[1] !== undefined));
+    const context = await chromium.launchPersistentContext(`${workstation.homeDir}/.chromium-profile`, {headless: true, serviceWorkers: "block", acceptDownloads: true, env: browserEnv});
     // Shell suites seed a skip so cold open mounts WorkstationShell.
     // Wizard-first specs set wizardColdOpen: "fresh".
     if (wizardColdOpen !== "fresh") {

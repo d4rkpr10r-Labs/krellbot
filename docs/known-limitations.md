@@ -104,14 +104,13 @@ Both work today, and each shows a **Preview** label in its page header.
 Research's screens and backtest options, and Strategy studio's graph editor,
 may change in a later release.
 
-## The canonical backtest receipt records UTC dates
+## An exported backtest records whole days, not exact times
 
-Use **Research → Export result** to retain the exact first and last scored
-bar opens in milliseconds. Keep the original strategy and price data.
-The export identifies those files by their fingerprints. It omits the
-files themselves.
+When you export a backtest from **Research** (**Export result**), the file
+carries the strategy's fingerprint, the price data's fingerprint, and the fee
+and slippage settings. It records the start and end of the test as dates
+only, in UTC.
 
-**Download canonical receipt** preserves the engine's original date-only
-format for checking existing hashes. Its UTC dates alone cannot recover
-an intraday range. Older runs without enough evidence may have only this
-format available.
+If your test started or ended partway through a day, the file alone does not
+give the exact window. A rerun from it can cover more bars and give a
+different result. Keep a note of the exact start and end times.

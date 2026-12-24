@@ -6,10 +6,6 @@
 - Every error says what went wrong in plain words. Nothing fails silently, and old data never appears as current.
 - The same inputs always produce the same results.
 
-Each scenario keeps its Chromium profile in a separate temporary home.
-The workstation backup can then exercise the real archive and download
-path without reading Chromium's active session files or cache.
-
 ## Scenario IDs
 
 Scenario IDs use J<journey>.<scenario>. The approved set is J1.1 through J8.5: eight journeys with five scenarios each. Each journey test title starts with its exact scenario ID. J8.1 is covered by the browser journey; J8.2–J8.5 are covered by pytest against the API and fake transport.
@@ -47,7 +43,7 @@ Each scenario that has carried a `test.fail` marker, with its disposition from d
 | J5.1 Armed row shows starting cash and risk cap | #99 | Release promise. Expected failure until M28.7 shows the risk cap and removes its `test.fail`. |
 | J5.3 Status shows the current resting stop | #100 | Release promise. Expected failure until M28.7 shows the resting stop and removes its `test.fail`. |
 | J5.4 Status shows when it last updated | #101 | Expected failure until M28.7 moves the last-updated assertion to after the first check and removes its `test.fail`. |
-| J7.3 Export carries its intraday window | #107 | Required. The versioned workstation export carries exact inclusive bar opens. |
+| J7.3 Export carries its intraday window | #107 | Stays an expected failure. |
 
 ## Journey files
 

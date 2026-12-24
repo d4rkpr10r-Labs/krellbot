@@ -1,35 +1,11 @@
-# 1207. Keep uploaded historical scores separate in Markets
+# 1207 · Show a forecast history in Markets as unverified and apart from local evaluation
 
-## Context
+**Context** ADR 1205 scores a forecast history document in memory, but only through the API, and its answer gives every figure even for two forecasts from one event family. ADR 1206 applies coverage floors to the local frozen split only. In the workstation, sparse figures from a file the person wrote could pass for evidence of skill or for their own declared forecasts.
 
-An operator may have an existing sample with known outcomes. The file
-can contain hindsight, repeated horizons or incorrect family boundaries.
-Reusing the local evaluation workflow could let an unverified sample
-appear to qualify for held-out assessment.
+**Options** Show the raw scores in Markets, apply the floors in the browser, or have the server apply the floors to the scored document and show only its answer.
 
-## Decision
+**Decision** `POST /api/v1/prediction-forecasts/assessment/history` scores the document as ADR 1205 does, with the same session, CSRF, origin, host and read-only Tailscale checks, body limit and fixed refusals. It then checks the scores against the version 1 floors of ADR 1206. Below any floor it gives the counts and each missed floor. Above them it gives the figures. It never gives a comparison, because the document declares its own times, outcomes and readings and nothing held its forecasts back from fitting. This narrows ADR 1206's "never an imported sample": a history gets the floors for display, never a verdict, and never joins the local assessment. The answer keeps the scored document's basis, input digest, excluded counts and readings. It drops `result_sha256`, which covers every figure of the raw answer. Its format, `forecast-history-assessment/v1`, names the floor version. Markets shows it in an **Unverified forecast history** panel beside **Forecast evaluation**. The panel opens on demand and sends the chosen file's own bytes only when the person presses **Score file**. It shows only what the server answers, in its own words for refusals. It refuses an answer in another format, with a field it does not expect, or whose counts, readings or missed floors disagree. It sends one request at a time, and drops an answer that arrives after another file is chosen or the panel closes.
 
-Give historical research its own file selector and explicit scoring
-action. Send only the selected file to the workstation's authenticated
-history endpoint with a CSRF token. Pass the original bytes so the API
-can reject repeated JSON properties. Keep the 2 MiB and 2,000 row limits.
-Identify the parsed document with the server digest.
+**Consequences** The raw history route is unchanged and keeps every figure for checking the arithmetic. Nothing is written and no lock is held. The registry, frozen split and their scores are never read, so a file cannot unlock, join or count toward them. The browser does not decide coverage. It recomputes the floors from the answer's counts only to refuse a disagreeing answer, so it shows no figure the server withheld. A new floor version needs a new format, which the panel refuses until it is taught it. The panel repeats the score reader and tables of Forecast evaluation, so a change to the scores format must change both.
 
-The existing history endpoint remains available for arithmetic checks.
-The workstation projects a sample below any ADR 1206 floor to counts
-before storing a result in UI state. Compare integer counts before
-rounding. Require the unverified origin, valid digest, bounded counts
-and consistent scores. Reject a response claiming any held-out finding.
-Above the floors the shared tables describe only the submitted sample.
-
-## Consequences
-
-A new file clears the old report. Errors expose no submitted content.
-Neither a local declaration nor a frozen sample can change. No historical
-file can be promoted, admitted to a holdout or used as a paper instruction.
-
-## Reversal
-
-Removing this panel leaves the independent historical API and local
-forecast evaluation intact. A later reporting policy must update both
-the assessment projection and historical display tests together.
+**Reversal** Remove the route, the panel and its recorded examples. The raw route stays.

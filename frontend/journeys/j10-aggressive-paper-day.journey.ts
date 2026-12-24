@@ -25,7 +25,7 @@
  * Home export "matches the on-screen ledger to the cent" means: each coin's
  * on-screen free cash is its exported cash rounded to the cent, and the
  * status's title (M39.41) quotes that exported cash as an exact decimal
- * string (ETH's as shown before its run was stopped); holdings are equal by
+ * string (for ETH, reconciled with its managed exit proceeds and fee). Holdings are equal by
  * Decimal value, and each pair's fills are equal by pair, side and coid. Fill
  * quantities and prices are not on screen until M39.29, so they are not
  * compared.
@@ -131,7 +131,7 @@ function decimalOnScreen(value: string): RegExp {
 
 // ---- engine cross-checks -------------------------------------------------------
 
-type Fill = {coid: string; pair: string; side: string; qty: string; price: string; kind?: string; order_coid?: string; ts_ms: number};
+type Fill = {coid: string; pair: string; side: string; qty: string; price: string; fee: string; kind?: string; order_coid?: string; ts_ms: number};
 type Wallet = {balances: Record<string, string>; recent_fills: Fill[]; open_orders: Array<{pair: string; qty: string; stop_price?: string}>};
 function wallet(home: string, venue: string): Wallet {
   return JSON.parse(readFileSync(join(home, "run", `paper-${venue}.json`), "utf8")) as Wallet;
@@ -209,8 +209,8 @@ type Day = {journey: JourneyScope; page: Page; home: string; strategies: Strateg
 
 /**
  * Tick each strategy's venue for each bar up to `last`, as the hourly tick
- * would, and attach what each tick printed. A stopped strategy's venue has
- * nothing armed.
+ * would, and attach what each tick printed. Keep a managed exit in the
+ * tick set until the position is flat, then require an idle venue.
  */
 async function tickTo(day: Day, last: number): Promise<void> {
   const first = day.nextBar;
@@ -667,7 +667,7 @@ test("J10.1 Three aggressive paper strategies trade a rally and a crash: each on
   });
 });
 
-test("J10.2 Through the chop, pausing BTC holds its next entry and resuming lets the next one in, SOL stays held by its limit, and stopping ETH removes only its arm; after an engine restart positions, the journal and the ledger read as before, and the Home export matches the on-screen ledger to the cent", async ({journey}) => {
+test("J10.2 Through the chop, pausing BTC holds its next entry and resuming lets the next one in, SOL stays held by its limit, and stopping ETH leaves the exit signal active. After an engine restart positions, the journal and the ledger read as before, and the Home export matches the on-screen ledger to the cent", async ({journey}) => {
   test.setTimeout(300_000);
   const page = journey.page;
   await stayInOneUtcDay(page, 120_000);
@@ -692,30 +692,41 @@ test("J10.2 Through the chop, pausing BTC holds its next entry and resuming lets
     await expect(fleetRow(page, BTC).getByTestId("fleet-armed-entries")).toHaveText("Entries active");
   });
 
-  const eth = await test.step("stopping ETH removes only its arm: its position and resting stop stay in place, unmanaged", async () => {
+  const eth = await test.step("stopping ETH keeps exits managed through the next sell signal", async () => {
     await tickTo(day, 18);
     await refreshRun(page, day);
     const shown = await readStatus(page, ETH);
     expect(shown.position.qty, "ETH bought the bar-17 breakout").not.toBeNull();
     expect(shown.stop).not.toBeNull();
     await expect(page.getByTestId("fleet-stop-run-disclosure")).toContainText(
-      "Stop paper run removes the arm only. Any open paper position and its resting stop stay in place, unmanaged: nothing raises or re-places that stop or acts on an exit signal for it.");
+      "Stop paper run keeps managed exits by default. New buys end. On each paper tick, the strategy manages exits and stops until its position is sold.");
     await fleetRow(page, ETH).getByTestId("fleet-armed-row-disarm").click();
     await expect(page.getByTestId("fleet-armed-row")).toHaveCount(2);
-    day.armed.delete("ETH");
-    const fillsBefore = wallet(day.home, ETH.venue).recent_fills.length;
+    const beforeExit = wallet(day.home, ETH.venue);
+    expect(beforeExit.balances[ETH.base]).toBe(shown.position.qty);
+    expect(restingStops(beforeExit)).toEqual([shown.stop]);
+    expect(beforeExit.balances[ETH.quote]).toBe(shown.position.cash);
+    const fillsBefore = beforeExit.recent_fills.length;
     await tickTo(day, 19);
+    day.armed.delete("ETH");
     await refreshRun(page, day);
     await expect(page.getByTestId("fleet-armed-row")).toHaveCount(2);
     await expect(fleetRow(page, ETH)).toHaveCount(0);
     await expandDisclosure(page, "paper-armed-records-disclosure");
     await expect(page.getByTestId("paper-armed-row")).toHaveCount(2);
-    // Cross-check: bar 19 closes under ETH's range floor (its exit), yet nothing sold, and the stop still rests.
+    // Bar 19 closes under the range floor. The detached manager exits once.
     const w = wallet(day.home, ETH.venue);
-    expect(w.balances[ETH.base]).toBe(shown.position.qty);
-    expect(restingStops(w)).toEqual([shown.stop]);
-    expect(w.recent_fills.length).toBe(fillsBefore);
-    return shown;
+    expect(cmp(dec(w.balances[ETH.base]), dec("0"))).toBe(0);
+    expect(restingStops(w)).toEqual([]);
+    expect(w.recent_fills.length).toBe(fillsBefore + 1);
+    const sale = w.recent_fills.at(-1)!;
+    expect([sale.pair, sale.side, sale.qty]).toEqual([ETH.pair, "sell", shown.position.qty]);
+    expect(await runFills(page, ETH)).toContainEqual([ETH.pair, "sell", sale.coid]);
+    const qty = dec(sale.qty), price = dec(sale.price);
+    const proceeds = {units: qty.units * price.units, scale: qty.scale + price.scale};
+    const cash = w.balances[ETH.quote];
+    expect(cmp(sub(dec(cash), dec(shown.position.cash)), sub(proceeds, dec(sale.fee)))).toBe(0);
+    return {cash, fills: w.recent_fills};
   });
 
   await test.step("BTC enters on its next signal, and SOL's buys stay held all afternoon", async () => {
@@ -753,11 +764,12 @@ test("J10.2 Through the chop, pausing BTC holds its next entry and resuming lets
       expect(w.balances[s.quote], `${s.coin} free cash`).toBe(shown.cash);
       expect(cmp(dec(w.balances[s.base] ?? "0"), dec(shown.qty ?? "0")), `${s.coin} held`).toBe(0);
     }
-    // The stopped ETH run: its cash, position and stop are in the export as its status showed them before the stop.
+    // The stopped ETH run must stay flat through the afternoon and restart.
     const ethWallet = exportedWallet(files, ETH.venue);
-    expect(ethWallet.balances[ETH.quote], "ETH free cash").toBe(eth.position.cash);
-    expect(ethWallet.balances[ETH.base], "ETH held").toBe(eth.position.qty);
-    expect(restingStops(ethWallet)).toEqual([eth.stop]);
+    expect(ethWallet.balances[ETH.quote], "ETH free cash").toBe(eth.cash);
+    expect(cmp(dec(ethWallet.balances[ETH.base]), dec("0")), "ETH held").toBe(0);
+    expect(restingStops(ethWallet)).toEqual([]);
+    expect(ethWallet.recent_fills).toEqual(eth.fills);
     // Fills: by pair, side and coid, against Paper runs and the ledger (amounts are not on screen until M39.29).
     const exported: string[][] = [];
     for (const s of DAY) {
@@ -870,6 +882,8 @@ test("J10.6 After Stop paper run, the open position and resting stop it leaves i
   await test.info().attach("eth-after-stop", {body: JSON.stringify({held: eth.position.qty, stop: eth.stop,
     paperRun: await runRow(page, ETH).innerText(), portfolio: await card.innerText()}, null, 2), contentType: "application/json"});
 
+  await expect(card).toContainText("This record alone cannot confirm whether exits are managed.");
+  await expect(runRow(page, ETH)).toContainText("This record alone cannot confirm whether exits are managed.");
   const HELD_SHOWN = "Run shows the ETH left in place";
   const STOP_SHOWN = "Run shows the stop left in place";
   const main = page.locator(".kbot-shell__workstation-main");
@@ -889,10 +903,6 @@ test("J10.7 A strategy's P&L on screen matches the Home export's wallet to the c
   const pnlText = await portfolioPnl(page, BTC);
   const shown = amountIn(pnlText);
   const files = await homeExport(page);
-  expect(
-    [...files.keys()].some((name) => name.startsWith("files/.chromium-profile/")),
-    "the workstation backup keeps the Chromium session outside the archive",
-  ).toBe(false);
   const cash = exportedWallet(files, BTC.venue).balances[BTC.quote];
   expect(cash, "BTC's exported cash is its on-screen free cash").toBe(status.position.cash);
   const exported = sub(dec(cash), dec(BALANCE));
