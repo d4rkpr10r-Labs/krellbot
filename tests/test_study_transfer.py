@@ -5,9 +5,11 @@ from copy import deepcopy
 from decimal import ROUND_UP, Inexact, Rounded, localcontext
 
 import pytest
+from jsonschema import validators
 
 from krellbot.application import study_transfer as transfer
 from krellbot.application.experiment_verifier import ExperimentRefused
+from krellbot.application.forecast_scores import SEED
 from krellbot.research import experiment_manifest as manifest
 from krellbot.research.holdout_locks import HoldoutLockKey, holdout_locks_path, record_holdout_lock
 from tests.test_btc_events import DECISION, NOW
@@ -95,6 +97,7 @@ def test_a_draft_holds_no_input_and_reverifies_every_fill_and_skip_in_a_fresh_ho
         "count": 3,
         "study_sha256": draft["study_sha256"],
         "inputs": [row["input_sha256"] for row in draft["decisions"]],
+        "blocked": [],
     }
     home = tmp_path / "fresh"
     result = transfer.verify(home, raw, inputs())
@@ -298,6 +301,7 @@ HOSTILE = {
     "unordered steps": lambda raw: resealed(raw, lambda d: spot_run(d)["sequence"].reverse()),
     "repeated case": lambda raw: resealed(raw, lambda d: d["decisions"].__setitem__(1, d["decisions"][0])),
     "no decisions": lambda raw: resealed(raw, lambda d: d.update(decisions=[])),
+    "blocked with no reason": lambda raw: resealed(raw, lambda d: d["decisions"][0].update(effect="blocked")),
     "broken seal": lambda raw: edit(raw, b'"helped"', b'"failed"'),
     "deep nesting": lambda raw: b'{"format":' + b"[" * 20_000 + b"]" * 20_000 + b"}",
     "too many containers": lambda raw: b"[" * (transfer._MAX_CONTAINERS + 1),
@@ -327,6 +331,135 @@ def test_a_draft_over_the_byte_limit_is_refused_before_it_is_parsed(raw, monkeyp
     monkeypatch.setattr(transfer.json, "loads", lambda *_a, **_k: pytest.fail("parsed"))
     with pytest.raises(ValueError):
         transfer.inspect(at_limit + b"\n")
+
+
+def many_keys(raw):
+    draft = json.loads(raw)
+    draft["coverage"]["market"]["no_forecast"] = {f"a{index}": 1 for index in range(transfer._MAX_SEPARATORS // 2)}
+    return reseal(draft)
+
+
+def many_items(raw):
+    return edit(raw, b'"decisions":[', b'"decisions":[' + b"0," * transfer._MAX_SEPARATORS)
+
+
+def many_containers(raw):
+    return edit(raw, b'"decisions":[', b'"decisions":[' + b"[]," * (transfer._MAX_CONTAINERS - raw.count(b"[")))
+
+
+@pytest.mark.parametrize("build", [many_keys, many_items, many_containers])
+def test_a_draft_over_the_key_item_or_container_count_is_refused_before_it_is_parsed(raw, monkeypatch, build):
+    hostile = build(raw)
+    assert len(hostile) <= transfer.MAX_BYTES
+    monkeypatch.setattr(transfer.json, "loads", lambda *_a, **_k: pytest.fail("parsed"))
+    with pytest.raises(ValueError):
+        transfer.inspect(hostile)
+
+
+def test_a_count_map_over_its_limit_is_refused_before_any_of_its_keys_is_read(raw, monkeypatch):
+    read = []
+    checker = type(transfer._VALIDATOR)
+
+    def watched(keyword):
+        def check(validator, value, instance, schema):
+            if isinstance(instance, dict) and len(instance) > schema.get("maxProperties", len(instance)):
+                read.append(keyword)
+            return checker.VALIDATORS[keyword](validator, value, instance, schema)
+
+        return check
+
+    spy = validators.extend(
+        checker, {keyword: watched(keyword) for keyword in ("propertyNames", "additionalProperties")}
+    )
+    monkeypatch.setattr(transfer, "_VALIDATOR", spy(transfer.SCHEMA))
+    draft = json.loads(raw)
+    draft["coverage"]["spot"]["not_run"] = {f"a{index}": 1 for index in range(transfer.MAX_CASES + 1)}
+    with pytest.raises(ValueError):
+        transfer.inspect(reseal(draft))
+    assert not read
+    draft["coverage"]["spot"]["not_run"] = {f"a{index}": 1 for index in range(transfer.MAX_CASES)}
+    transfer.inspect(reseal(draft))
+    assert not read
+
+
+def longest_draft():
+    """A draft at every limit of the schema: each string at its longest, each list and map at its fullest."""
+    code, amount, score, digest = "z" * 128, "9" * 36 + "." + "9" * 60, "-" + "9" * 127, "f" * 64
+    last, modes = manifest._ms["maximum"], ("market", "spot", "removed")
+    fill = {"side": "buy_yes", "quantity": amount, "price": amount, "fee": amount, "is_stop": False}
+    steps = [
+        {
+            "at_ms": at_ms,
+            **{key: code for key in ("status", "reason", "intent")},
+            **{key: amount for key in ("limit", "requested", "stop", "cash", "quantity", "fees", "payout")},
+            "fills": [fill] * manifest.MAX_EVENT_FILLS,
+        }
+        for at_ms in (last - 2, last - 1, last)
+    ]
+    run = {
+        "status": "ran",
+        "reason": None,
+        "probability_yes": amount,
+        "pack_sha256": digest,
+        "input_sha256": digest,
+        "costs": {
+            "fill_model": "prediction-paper-queue-v1",
+            "fee_model": "polymarket-usdc-taker-v1",
+            "execution": {"queue_ahead": "9999999.99", "latency_ms": 60000},
+        },
+        "sequence": steps,
+        "sequence_sha256": digest,
+        "ledger_sha256": digest,
+    }
+    decisions = [
+        {
+            "decision_ms": last,
+            "as_of_ms": last,
+            "input_sha256": f"{index:064x}",
+            "probabilities": {mode: "0." + "9" * 18 for mode in modes},
+            "executions": {mode: run for mode in modes},
+            "outcome": code,
+            "target_yes": "1",
+            "effect": "unchanged",
+            "reason": code,
+            "decision_sha256": digest,
+        }
+        for index in range(transfer.MAX_CASES)
+    ]
+    counts = {f"{code[:125]}{index:03d}": transfer.MAX_CASES for index in range(transfer.MAX_CASES)}
+    total = transfer.MAX_CASES
+    coverage = {"decisions": total, "forecasts": total, "resolved": total, "no_forecast": counts, "ran": total}
+    means = {key: score for key in ("brier", "paired_brier", "midpoint_brier", "difference")}
+    scores = {
+        **{key: total for key in ("n", "paired", "unmatched", "clusters")},
+        **means,
+        "seed": SEED,
+        "interval": [score, score],
+        "deciles": [{"n": total, "forecast": score, "observed": score}] * 10,
+        "spreads": [{"n": total, "brier": score, "midpoint_brier": score}] * 10,
+    }
+    effects = ("blocked", "failed", "helped", "skipped", "too_late", "unchanged", "unknown")
+    return reseal(
+        {
+            "format": transfer.FORMAT,
+            "engine": {"version": "9" * 124 + ".9.9", "uv_lock_sha256": digest},
+            "decisions": decisions,
+            "effects": {effect: total for effect in effects},
+            "coverage": {mode: {**coverage, "not_run": counts} for mode in modes},
+            "common": {"n": total, "scores": {mode: scores for mode in modes}},
+            "study_sha256": digest,
+        }
+    )
+
+
+def test_a_draft_at_every_schema_limit_is_read_within_the_byte_and_count_limits():
+    longest = longest_draft()
+    assert len(longest) <= transfer.MAX_BYTES
+    # Built by hand, it reaches the limits the reader derives from the schema.
+    assert longest.count(b"{") + longest.count(b"[") == transfer._MAX_CONTAINERS
+    assert longest.count(b":") == transfer._MAX_KEYS
+    assert longest.count(b":") + longest.count(b",") <= transfer._MAX_SEPARATORS
+    assert transfer.inspect(longest)["count"] == transfer.MAX_CASES
 
 
 def lock(home, pack_id):
@@ -359,15 +492,26 @@ def test_a_receiving_holdout_lock_blocks_its_case_and_carries_no_result(tmp_path
     assert transfer.verify(tmp_path, raw, inputs()) == blocked(0, "holdout_overlap")
     assert transfer.rerun(tmp_path, raw, inputs(), 0) == blocked(0, "holdout_overlap")
     assert transfer.rerun(tmp_path, raw, inputs(), 1)["status"] == "decision_reproduced"
-    # A decision the sender's lock blocked travels with no evidence, so a home without that lock computes it.
+
+
+def test_a_decision_the_sender_blocked_is_shown_before_sharing_and_unverifiable_at_every_home(tmp_path, monkeypatch):
+    lock(tmp_path, PACK_ID)
     sent = transfer.export(tmp_path, inputs())
     row = json.loads(sent)["decisions"][0]
     assert (row["effect"], row["reason"], row["outcome"]) == ("blocked", "holdout_overlap", None)
     assert {(run["status"], run["probability_yes"], len(run["sequence"])) for run in row["executions"].values()} == {
         ("blocked", None, 0)
     }
-    result = transfer.verify(tmp_path / "unlocked", sent, inputs())
-    assert named(result) == ("mismatch", "forecast", 0, "market", None)
+    assert transfer.inspect(sent)["blocked"] == [0]
+    homes = (tmp_path, tmp_path / "unlocked")
+    for home in homes:
+        assert transfer.rerun(home, sent, inputs(), 1)["status"] == "decision_reproduced"
+    nothing_runs(monkeypatch)
+    claim = {**blocked(0, "holdout_overlap"), "status": "unverifiable"}
+    for home in homes:
+        assert transfer.verify(home, sent, inputs()) == claim
+        assert transfer.rerun(home, sent, inputs(), 0) == claim
+        assert named(transfer.verify(home, sent, inputs()[::-1])) == ("mismatch", "input", 0, None, None)
 
 
 def test_a_forecast_the_receiving_home_withholds_blocks_its_case_and_the_split_is_untouched(tmp_path, fixture):

@@ -25,8 +25,6 @@ FORMAT = "krellbot.btc-study-transfer.v1"
 MAX_BYTES = manifest.MAX_BYTES
 # A replay reads the decision reading, the first later reading and the first final after it.
 _STEPS = 3
-# Every object and array a valid draft can hold, counted before parsing.
-_MAX_CONTAINERS = MAX_CASES * (3 + len(ALTERNATIVES) * (4 + _STEPS * (2 + manifest.MAX_EVENT_FILLS))) + 128
 _EFFECTS = ["blocked", "failed", "helped", "skipped", "too_late", "unchanged", "unknown"]
 # What a draft keeps of each decision. Everything else is bound only by `decision_sha256`.
 _KEPT = (
@@ -56,12 +54,13 @@ def _each(rule):
     return manifest._object(**{mode: rule for mode in ALTERNATIVES})
 
 
-def _counts(names):
+def _counts(names, most=MAX_CASES):
+    # The count comes first, so a map with too many keys is refused before any key is read.
     return {
         "type": "object",
+        "maxProperties": most,
         "propertyNames": names,
         "additionalProperties": manifest._integer(MAX_CASES, 1),
-        "maxProperties": MAX_CASES,
     }
 
 
@@ -87,18 +86,23 @@ _idle = manifest._object(
     sequence_sha256=_null,
     ledger_sha256=_null,
 )
-_decision = manifest._object(
-    decision_ms=manifest._ms,
-    as_of_ms=manifest._ms,
-    input_sha256=manifest._hash,
-    probabilities=_each(manifest._optional(manifest._text(PROBABILITY.pattern))),
-    executions=_each({"oneOf": [_ran, _idle]}),
-    outcome=manifest._optional(manifest._code),
-    target_yes={"enum": [None, "0", "1"]},
-    effect={"enum": _EFFECTS},
-    reason=manifest._optional(manifest._code),
-    decision_sha256=manifest._hash,
-)
+_decision = {
+    **manifest._object(
+        decision_ms=manifest._ms,
+        as_of_ms=manifest._ms,
+        input_sha256=manifest._hash,
+        probabilities=_each(manifest._optional(manifest._text(PROBABILITY.pattern))),
+        executions=_each({"oneOf": [_ran, _idle]}),
+        outcome=manifest._optional(manifest._code),
+        target_yes={"enum": [None, "0", "1"]},
+        effect={"enum": _EFFECTS},
+        reason=manifest._optional(manifest._code),
+        decision_sha256=manifest._hash,
+    ),
+    # A blocked decision names why: a verifier shows it as the sender's claim.
+    "if": {"properties": {"effect": {"const": "blocked"}}},
+    "then": {"properties": {"reason": manifest._code}},
+}
 _coverage = manifest._object(
     decisions=_count,
     forecasts=_count,
@@ -129,7 +133,7 @@ SCHEMA = {
         # The study's engine identity, which leaves out the Python version.
         engine=manifest._object(**{key: rule for key, rule in _engine.items() if key != "python"}),
         decisions={"type": "array", "minItems": 1, "maxItems": MAX_CASES, "items": _decision},
-        effects=_counts({"enum": _EFFECTS}),
+        effects=_counts({"enum": _EFFECTS}, len(_EFFECTS)),
         coverage=_each(_coverage),
         common=manifest._object(n=_count, scores=_each(_score)),
         study_sha256=manifest._hash,
@@ -139,6 +143,30 @@ SCHEMA = {
 # The manifest's own validator class, whose integers are never floats or booleans. `evolve` would pick
 # the plain draft 2020-12 class from the schema's "$schema" and accept 1.0 as an integer.
 _VALIDATOR = type(manifest._validator)(SCHEMA)
+
+
+def _most(rule):
+    """The most objects and arrays, keys and array items a value valid under ``rule`` can hold, by its limits."""
+    branches = rule.get("anyOf") or rule.get("oneOf")
+    if branches:
+        return tuple(max(column) for column in zip(*(_most(branch) for branch in branches)))
+    if rule.get("type") == "object":
+        if "properties" in rule:
+            parts = [_most(part) for part in rule["properties"].values()]
+        else:
+            parts = [_most(rule["additionalProperties"])] * rule["maxProperties"]
+        return 1 + sum(p[0] for p in parts), len(parts) + sum(p[1] for p in parts), sum(p[2] for p in parts)
+    if rule.get("type") == "array":
+        most = rule["maxItems"]
+        containers, keys, items = _most(rule.get("items", {}))
+        return 1 + most * containers, most * keys, most * (1 + items)
+    return 0, 0, 0
+
+
+# No string in a valid draft holds "{", "[", ":" or ",", so those bytes count its structure, before parsing:
+# one "{" or "[" per object or array, one ":" per key, and fewer "," than keys and array items together.
+_MAX_CONTAINERS, _MAX_KEYS, _MAX_ITEMS = _most(SCHEMA)
+_MAX_SEPARATORS = 2 * _MAX_KEYS + _MAX_ITEMS
 
 # The order a mismatch is looked for in. Each step is compared by the experiment verifier's own groups.
 _CLOCK = (("clock", ("decision_ms", "as_of_ms")),)
@@ -153,8 +181,13 @@ def _constant(name):
 
 
 def _parse(raw):
-    """Bounded UTF-8 JSON with unique keys and finite numbers, sized before it is parsed."""
-    if not isinstance(raw, bytes) or len(raw) > MAX_BYTES or raw.count(b"{") + raw.count(b"[") > _MAX_CONTAINERS:
+    """Bounded UTF-8 JSON with unique keys and finite numbers, sized and counted before it is parsed."""
+    if (
+        not isinstance(raw, bytes)
+        or len(raw) > MAX_BYTES
+        or raw.count(b"{") + raw.count(b"[") > _MAX_CONTAINERS
+        or raw.count(b":") + raw.count(b",") > _MAX_SEPARATORS
+    ):
         raise ValueError("Invalid study draft bytes.")
     try:
         return json.loads(raw.decode("utf-8"), object_pairs_hook=manifest._unique, parse_constant=_constant)
@@ -209,14 +242,20 @@ def export(home, cases):
     return raw
 
 
+def _sender_blocked(doc):
+    """The decisions the draft says the sending home blocked. They carry no evidence to check."""
+    return [index for index, row in enumerate(doc["decisions"]) if row["effect"] == "blocked"]
+
+
 def inspect(raw):
-    """What an untrusted draft claims: digests and a count. Nothing runs."""
+    """What an untrusted draft claims: digests, a count and the decisions no home can verify. Nothing runs."""
     doc = _read(raw)
     return {
         "status": "draft",
         "count": len(doc["decisions"]),
         "study_sha256": doc["study_sha256"],
         "inputs": [row["input_sha256"] for row in doc["decisions"]],
+        "blocked": _sender_blocked(doc),
     }
 
 
@@ -303,17 +342,26 @@ def _blocked(index, row):
     return _result("blocked", index=index, reason=row["reason"])
 
 
+def _unverifiable(doc, index):
+    """A decision the sending home blocked, with the reason the draft claims. No home can check it."""
+    return _result("unverifiable", index=index, reason=doc["decisions"][index]["reason"])
+
+
 def verify(home, raw, cases):
     """Run the whole study on ``cases`` and compare every field of the draft with the result, in order.
 
     Returns ``verified``; ``mismatch`` naming the first group that differs, with its case, alternative
-    and step where it has them; ``blocked`` naming the first case the receiving home blocks (a withheld
-    forecast or a holdout lock), before any decision is compared; or ``refused`` when the home's registry
-    or locks cannot be read. Raises ValueError for a malformed draft or malformed cases.
+    and step where it has them; ``unverifiable`` naming the first decision the draft says the sending home
+    blocked, once the inputs are checked and before anything runs; ``blocked`` naming the first case the
+    receiving home blocks (a withheld forecast or a holdout lock), before any decision is compared; or
+    ``refused`` when the home's registry or locks cannot be read. Raises ValueError for a malformed draft
+    or malformed cases.
     """
     doc = _read(raw)
     if failure := _check_inputs(doc, cases):
         return failure
+    if claimed := _sender_blocked(doc):
+        return _unverifiable(doc, claimed[0])
     report, refusal = _run(home, cases)
     if refusal:
         return refusal
@@ -347,14 +395,17 @@ def rerun(home, raw, cases, index):
     The inputs are checked as `verify` checks them. A decision depends only on its own case and the home,
     so it is the decision the whole study gives here. The other decisions, the effects, the coverage, the
     common scores and the study digest need every case and are never checked: ``unchecked`` names them.
-    Returns ``decision_reproduced`` or ``mismatch`` with both decisions side by side, or ``blocked`` or
-    ``refused`` with neither. Raises ValueError for a malformed draft, malformed cases or an unknown index.
+    Returns ``decision_reproduced`` or ``mismatch`` with both decisions side by side, or ``unverifiable``,
+    ``blocked`` or ``refused`` with neither. Raises ValueError for a malformed draft, malformed cases or an
+    unknown index.
     """
     doc = _read(raw)
     if type(index) is not int or not 0 <= index < len(doc["decisions"]):
         raise ValueError("Choose a decision in the draft.")
     if failure := _check_inputs(doc, cases):
         return failure
+    if index in _sender_blocked(doc):
+        return _unverifiable(doc, index)
     report, refusal = _run(home, [cases[index]])
     if refusal:
         return refusal
