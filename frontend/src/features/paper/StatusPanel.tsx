@@ -23,6 +23,7 @@ import type {
   PaperStatus,
   PaperStatusSelect,
 } from "./client";
+import { ReplayComparePanel } from "./ReplayComparePanel";
 import { PaperStatusCsvExport } from "./PaperStatusCsvExport";
 import { PaperPnlPositionChart } from "./PaperPnlPositionChart";
 import { PaperPnlLedger, hasPnlLedger } from "./PaperPnlLedger";
@@ -2943,6 +2944,13 @@ function ClientStatusPanel({
             {/* M30.5: the next entry's size, beside (never inside) the Owned
                 position sentence, from `GET /api/v1/paper/size-preview`. */}
             <SizePreviewNote read={sizePreview} testId="paper-size-preview" />
+            {paperControls && chartMarket && state.status?.pack_id && (
+              <ReplayComparePanel
+                key={JSON.stringify([chartMarket.venue, chartMarket.pair, state.status.pack_id, armEpoch, runRereads])}
+                {...chartMarket}
+                pack={state.status.pack_id}
+              />
+            )}
             {/* M41: the run's controls are one "Control the run" group, Stop
                 in the destructive style, with what Pause and Stop do inside
                 it. The panel's own tools (Export, Refresh status) sit apart,
