@@ -8,9 +8,8 @@ Earn rule (1) from ``docs/product-direction.md``:
 
 This module records a **local receipt** under ``$KRELLBOT_HOME/receipts/``
 and posts a closed attribution payload to the server seam. Tests inject
-a fake transport so CI never egresses. Pack purchase attribution uses
-the same seam (second monetization surface that still discloses fee
-share / referral honestly).
+a fake transport so CI never egresses. Legacy pack receipts use a separate disclosure
+and do not establish an exchange referral.
 
 No exchange credentials, license keys, or balances are ever included.
 """
@@ -41,10 +40,9 @@ DISCLOSURE_HEADLINE = "Exchange fee share / referral"
 DISCLOSURE_BODY = (
     "Disclosed attribution when an operator creates or links an exchange account through a Krellbot referral path."
 )
-# Packs surface: same earn rule, stated for pack purchase context.
 PACKS_DISCLOSURE = (
-    "Fee share / referral: pack purchases may include disclosed "
-    "attribution under the exchange fee share / referral earn rule."
+    "Exchange fee share / referral applies only when you create or link an exchange account "
+    "through a Krellbot referral. Buying a subscription does not create an exchange referral."
 )
 
 SAFE_MESSAGES: frozenset[str] = frozenset(
@@ -247,7 +245,7 @@ def attribute(
         "ts": ts,
         "venue": venue_s,
         "pack_id": pack_s,
-        "disclosure": DISCLOSURE_HEADLINE,
+        "disclosure": DISCLOSURE_HEADLINE if kind == "exchange_signup" else "Pack purchase",
     }
 
     server_posted = False

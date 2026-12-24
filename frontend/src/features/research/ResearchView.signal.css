@@ -694,6 +694,11 @@
   stroke-width: 1;
 }
 
+.kbot-research__price-trades-marker[data-shared="true"] {
+  fill: none;
+  stroke-width: 2;
+}
+
 .kbot-research__price-trades-tick,
 .kbot-research__price-trades-axis {
   fill: var(--muted);

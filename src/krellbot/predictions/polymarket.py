@@ -125,6 +125,26 @@ def _identity(row: dict) -> dict:
     }
 
 
+def valid_recorded_identity(instrument: dict, market_id: str) -> bool:
+    """Require the same canonical identifiers and uint256 bounds as a public read."""
+    if not isinstance(instrument, dict):
+        return False
+    try:
+        key = "positionIds" if instrument["version"] == "v2" else "clobTokenIds"
+        expected = _identity(
+            {
+                "id": market_id,
+                "conditionId": instrument["condition_id"],
+                "version": instrument["version"],
+                "outcomes": ["Yes", "No"],
+                key: [instrument["yes_asset_id"], instrument["no_asset_id"]],
+            }
+        )
+    except (KeyError, ValueError):
+        return False
+    return instrument == expected
+
+
 def _signal(row: dict) -> str:
     resolution_key = "resolutionStatus" if row.get("version") == "v2" else "umaResolutionStatus"
     resolution = row.get(resolution_key)
@@ -148,9 +168,11 @@ def _summary(row: dict) -> dict:
     if not title.strip():
         raise PolymarketDataError("Polymarket: missing question")
     end = row.get("endDate")
+    category = row.get("category")
     return {
         **_identity(row),
         "title": title,
+        **({"category": category} if isinstance(category, str) and 0 < len(category) <= 128 else {}),
         "status": lifecycle_from_polymarket(_signal(row)),
         "close_time": None if end is None else _date(end).isoformat().replace("+00:00", "Z"),
     }
@@ -230,6 +252,10 @@ class PolymarketPublic:
         }
 
     def get_book(self, market_id: str) -> dict:
+        return self.get_recording_book(market_id)[0]
+
+    def get_recording_book(self, market_id: str) -> tuple[dict, dict]:
+        """Retain the exact identity used to check each native CLOB response."""
         market = _identity(self._row(market_id))
         result = {"provider": POLYMARKET, "market_id": market_id}
         stamps = []
@@ -249,7 +275,7 @@ class PolymarketPublic:
             result[f"{leg}_bids"] = _levels(book.get("bids"), bids=True)
             result[f"{leg}_asks"] = _levels(book.get("asks"), bids=False)
         result["observed_at_ms"] = min(stamps)
-        return result
+        return result, market
 
     def _winner(self, market: dict) -> str:
         """An explicit, single winning token from a closed, identity-matched CLOB market."""
@@ -275,6 +301,10 @@ class PolymarketPublic:
         return winners[0] if len(winners) == 1 else ""
 
     def get_paper_market(self, market_id: str) -> EventContractMarket:
+        return self.get_recording_market(market_id)[0]
+
+    def get_recording_market(self, market_id: str) -> tuple[EventContractMarket, dict]:
+        """Pair the contract with its Gamma token mapping from the very same read."""
         row = self._row(market_id)
         market = _summary(row)
         events = row.get("events")
@@ -323,7 +353,7 @@ class PolymarketPublic:
             rules_primary=_text(row.get("description") or "", "rules"),
             rules_secondary=_text(row.get("resolutionSource") or "", "resolution source"),
             observed_at_ms=self.now_ms(),
-        )
+        ), _identity(row)
 
     def get_paper_fees(self, market_id: str) -> PaperFeeRate | FeeUnavailable:
         row = self._row(market_id)

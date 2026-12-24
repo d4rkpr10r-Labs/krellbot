@@ -381,6 +381,9 @@ export function PaperPnlLedger({
           simulated fills, not live P&amp;L
         </span>
       </h3>
+      <p className="kbot-paper-pnl-ledger__muted">
+        Historical fill replay. For current observed prices, open the Paper risk dashboard.
+      </p>
       {state.status === "loading" ? (
         <p className="kbot-paper-pnl-ledger__muted" data-testid="paper-pnl-ledger-loading">
           Reading the paper ledger…

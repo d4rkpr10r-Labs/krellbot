@@ -19,10 +19,8 @@ then lines each bar up with the run's journal tick and names what happened:
   * ``decision_differs``: the two read different signals, or held different
     positions coming into the bar; both decisions are shown.
   * ``unknown``: the journal cannot tell, and ``reason`` says why. The tick
-    does not journal ``reconcile_blocked`` (unresolved orders holding new
-    entries), so a flat entry signal with nothing sent and no gate journaled
-    is unknown, never guessed (parked with ``modeled_px``, the price a paper
-    fill was modelled from, which the tick keeps only for telemetry).
+    may predate recorded reconciliation holds and price references.
+    A flat entry signal with nothing sent and no gate journaled is unknown.
 
 The comparison starts where paper started. Its first bar is the first bar
 the paper run was due to evaluate: the bar forming when it was armed, which
@@ -80,6 +78,7 @@ from krellbot import __version__ as ENGINE_VERSION
 from krellbot import config as kb_config
 from krellbot import journal as kb_journal
 from krellbot.api.jobs import DATASET_CATALOG_FILENAME, JOB_STATE_SUCCEEDED
+from krellbot.application.comparison_attribution import attribute
 from krellbot.application.paper import _PAPER_TAKER_BPS, _read_paper_wallet, _tick_mode, _wallet_decimal
 from krellbot.application.research import (
     SOURCE_KIND_USER_CSV,
@@ -100,6 +99,7 @@ from krellbot.research.holdout_locks import HoldoutLockRefusal, check_holdout_lo
 # and the paper venue's slippage.
 from krellbot.run import OWNERSHIP_AMBIGUOUS, coid_for
 from krellbot.run.daily_loss import CODE_DAILY_LOSS_LIMIT, CODE_LOSS_LIMIT_UNAVAILABLE
+from krellbot.storage import paper_tick_evidence
 from krellbot.strategy_ir.v1 import strip_editor
 from krellbot.venues.paper import SLIPPAGE_BPS
 
@@ -120,7 +120,7 @@ REPLAY_HISTORY_BARS = 720
 REPLAY_SLIPPAGE_MULT = 1.0
 # Research's starting cash when a request names none; only an arm with no recorded balance uses it.
 DEFAULT_STARTING_CASH = Decimal(10000)
-# The newest bars listed; ``counts`` always cover every bar.
+# Maximum rows on any page. The legacy view lists the newest bars.
 BARS_LISTED_MAX = 1000
 
 STATUS_COMPARED = "compared"
@@ -177,6 +177,7 @@ GATE_TEXT: dict[str, str] = {
     "kill_switch": "The kill switch held new paper entries.",
     "entries_paused": "New buys were paused (Pause new buys, or the hold after Close position).",
     "license": "The license gate held new entries.",
+    "reconciliation": "An unresolved order or unreadable order state held new entries pending reconciliation.",
     "daily_loss": "The daily loss limit held new entries.",
     "ownership_ambiguous": "The run's holdings could not be attributed, so new entries were held.",
     "intent_refused": "The order was refused before the paper wallet filled it.",
@@ -200,8 +201,8 @@ REASON_TEXT: dict[str, str] = {
     "paper_exit_not_filled": "An exit was due, but the paper wallet recorded no sale for it.",
     "replay_entry_not_funded": "The backtest could not fund the entry: its sized quantity was zero.",
     "entry_hold_not_journaled": (
-        "Paper sent no entry and journaled no gate. The tick does not journal reconcile_blocked "
-        "(unresolved orders holding new entries), so why is unknown."
+        "Paper sent no entry and recorded no gate explaining the hold. Earlier ticks can lack "
+        "reconcile_blocked evidence, so the reason is unknown."
     ),
     "duplicate_ticks": "The journal has more than one paper tick for this bar, so which one acted is unknown.",
     "tick_unreadable": "This paper tick's quantities cannot be read.",
@@ -223,8 +224,8 @@ _POSITIONS_FORMING_STOP = (
 _POSITIONS_REPLAY_STOP = "The backtest's stop filled on this bar and paper's did not, so they hold different positions."
 
 NOTE_MODELED_PX = (
-    "The tick does not journal the price it modelled a paper fill from (modeled_px), "
-    "so a paper fill is compared with the backtest's modelled fill only."
+    "When recorded, modeled_px is the paper order's decision price reference. "
+    "The wallet fill and the backtest fill are separate prices. Earlier ticks may lack this reference."
 )
 NOTE_NO_RESEARCH_RUN = "No research run of these pack bytes on this market is on record."
 NOTE_RUNS_NOT_READ = "Stored research runs were not read, so no research run is linked."
@@ -514,6 +515,8 @@ def _entry_gate(detail: dict) -> tuple[str, str] | None:
         return "entries_paused", "entries_paused"
     if detail.get("entries_blocked") is True:
         return "license", "entries_blocked"
+    if detail.get("reconcile_blocked") is True:
+        return "reconciliation", "reconcile_blocked"
     refused = _text(detail.get("intent_refused"))
     if refused in (CODE_DAILY_LOSS_LIMIT, CODE_LOSS_LIMIT_UNAVAILABLE):
         return "daily_loss", refused
@@ -636,6 +639,28 @@ def _replay(
 
 
 # ---- datasets ----------------------------------------------------------------------
+
+
+@dataclass(frozen=True)
+class ReplayInputs:
+    """A validated paper replay window. Earlier candles supply indicator history only.
+
+    A candle from ``end`` on comes after the window: it lets the window's
+    last decision fill and a resting stop trigger or rise, but no trade
+    starts from its own signal.
+    ``None`` means the window runs to the last candle.
+    """
+
+    venue: str
+    pair: str
+    pack: dict
+    pack_sha256: str
+    data_manifest_sha256: str
+    candles: list[Candle]
+    start: int
+    starting_cash: Decimal
+    fee_bps: int
+    end: int | None = None
 
 
 @dataclass
@@ -1078,12 +1103,86 @@ def _unavailable(body: dict, code: str, *, refusal_code: str | None = None) -> d
     return body
 
 
+@dataclass(frozen=True)
+class ComparisonPage:
+    """A zero-based window, or center the window on the first differing decision."""
+
+    start: int | None
+    limit: int
+
+    def __post_init__(self) -> None:
+        if self.start is not None and (type(self.start) is not int or self.start < 0):
+            raise ValueError("Invalid start")
+        if type(self.limit) is not int or not 1 <= self.limit <= BARS_LISTED_MAX:
+            raise ValueError("Invalid limit")
+
+
+def comparison_page(starts: list[str], limits: list[str]) -> ComparisonPage | None:
+    """Validate query fields without opening any paper evidence. No fields keeps the v1 shape."""
+    if not starts and not limits:
+        return None
+    if len(starts) > 1 or len(limits) > 1:
+        raise ValueError("Repeated comparison parameter")
+
+    def number(text: str) -> int:
+        if not re.fullmatch(r"[0-9]{1,10}", text):
+            raise ValueError("Invalid page parameter")
+        return int(text)
+
+    start = None if not starts or starts[0] == "first" else number(starts[0])
+    return ComparisonPage(start, number(limits[0]) if limits else BARS_LISTED_MAX)
+
+
+def _publish_rows(body: dict, rows: list[dict], page: ComparisonPage | None) -> None:
+    counts = dict.fromkeys(CLASSES, 0)
+    first = unknown = None
+    for index, row in enumerate(rows):
+        key = row["class"]
+        counts[key] += 1
+        if key == CLASS_MATCH:
+            continue
+        ref = {"index": index, "bar_ts": row["bar_ts"], "class": key, "reason_code": row["reason_code"]}
+        if key == CLASS_UNKNOWN:
+            unknown = unknown or ref
+        else:
+            first = first or ref
+
+    total = len(rows)
+    body.update(status=STATUS_COMPARED, counts=counts, bar_count=total)
+    if page is None:
+        body["bars"] = rows[-BARS_LISTED_MAX:]
+    else:
+        limit = page.limit
+        latest = max(0, total - limit)
+        focus = first or unknown
+        if page.start is None:
+            start = min(latest, max(0, focus["index"] - limit // 2)) if focus else latest
+        else:
+            start = min(total, page.start)
+        body["comparison"] = {
+            "version": "1",
+            "attribution": attribute(rows, TF_MS[body["timeframe"]], body["window"]["from_bar_ms"]),
+            "first_divergence": first,
+            "first_unknown": unknown,
+            "page": {
+                "start": start,
+                "limit": limit,
+                "previous": max(0, start - limit) if start else None,
+                "next": start + limit if start + limit < total else None,
+            },
+        }
+        body["bars"] = rows[start : start + limit]
+    body["bars_omitted"] = total - len(body["bars"])
+
+
 def project_replay_compare(
     home: Path,
     *,
     venue: str,
     pair: str,
+    page: ComparisonPage | None = None,
     read_runs: RunReader | None = None,
+    variant: Callable[[ReplayInputs], dict] | None = None,
 ) -> dict | None:
     """Classify every bar the paper run armed on ``(venue, pair)`` evaluated since arm; ``None`` for no paper arm.
 
@@ -1165,6 +1264,13 @@ def project_replay_compare(
         body["notes"].append(NOTE_DEFAULT_CASH)
     fee_bps = _PAPER_TAKER_BPS[armed.venue]
     try:
+        # A variant must pass every original pack, data and holdout check.
+        if variant is not None:
+            end = next((index for index, c in enumerate(candles) if c.ts_ms > window[1]), len(candles))
+            inputs = ReplayInputs(
+                venue, pair, strip_editor(pack), identity, chosen.digest, candles, start, starting_cash, fee_bps, end
+            )
+            return variant(inputs)
         replayed = _replay(strip_editor(pack), candles, start, starting_cash=starting_cash, fee_bps=fee_bps)
     except (ArithmeticError, OverflowError):
         return _unavailable(body, CODE_REPLAY_REFUSED, refusal_code="numeric_out_of_range")
@@ -1200,15 +1306,18 @@ def project_replay_compare(
     rows = []
     for bar_ts in sorted(set(ticks) | inside):
         paper = _paper_bar(ticks[bar_ts], armed, bar_ts, by_coid, stops) if bar_ts in ticks else None
-        rows.append(_classify(bar_ts, paper, replayed.get(bar_ts) if bar_ts in inside else None, tf_ms=tf_ms))
-    counts = dict.fromkeys(CLASSES, 0)
-    for row in rows:
-        counts[row["class"]] += 1
-    body["status"] = STATUS_COMPARED
-    body["counts"] = counts
-    body["bar_count"] = len(rows)
-    body["bars"] = rows[-BARS_LISTED_MAX:]
-    body["bars_omitted"] = len(rows) - len(body["bars"])
+        if paper is not None and paper.unreadable is None:
+            supplement = paper_tick_evidence.read(home, ticks[bar_ts][0], armed.pack_sha256)
+            paper.detail = {**paper.detail, "reconcile_blocked": None, "modeled_px": None, **supplement}
+        row = _classify(bar_ts, paper, replayed.get(bar_ts) if bar_ts in inside else None, tf_ms=tf_ms)
+        if page is not None and paper is not None:
+            detail = paper.detail if paper.unreadable is None else {}
+            gate = detail.get("reconcile_blocked")
+            price = _wallet_decimal(detail.get("modeled_px")) if paper.fill else None
+            row["paper"]["reconcile_blocked"] = gate if type(gate) is bool else None
+            row["paper"]["modeled_px"] = _exact(price) if price is not None and price > 0 else None
+        rows.append(row)
+    _publish_rows(body, rows, page)
     return body
 
 
@@ -1220,5 +1329,7 @@ __all__ = [
     "MODEL_DIFFERENCES",
     "REPLAY_HISTORY_BARS",
     "REPLAY_VENUES",
+    "ComparisonPage",
+    "comparison_page",
     "project_replay_compare",
 ]

@@ -46,13 +46,16 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 from krellbot import release_policy
 from krellbot.application.distribution_venues import QUALIFIED_LIVE_VENUES
+from krellbot.config import home_file_lock
 from krellbot.paths import atomic_write
 
 SCHEMA_VERSION = "1"
@@ -370,15 +373,169 @@ def revoke_authorization(home: Path, *, now: int | None = None) -> LiveGateResul
 # ---------------------------------------------------------------------------
 
 
+@dataclass(frozen=True)
+class FreezeState:
+    generation: int | None
+    engaged: bool
+
+
+class EntryFrozen(ValueError):
+    """The current entry instruction must be discarded, even after release."""
+
+
+def _generation_path(home: Path) -> Path:
+    return kill_path(home).with_name("entry-freeze.json")
+
+
+def _generation(home: Path) -> FreezeState:
+    try:
+        record = json.loads(_generation_path(home).read_bytes())
+        if (
+            type(record) is dict
+            and record.get("schema_version") == "1"
+            and type(record.get("engaged")) is bool
+            and type(record.get("generation")) is int
+            and record["generation"] > 0
+        ):
+            return FreezeState(record["generation"], record["engaged"])
+    except FileNotFoundError:
+        return FreezeState(0, False)  # untouched or legacy home
+    except (OSError, ValueError, RecursionError):
+        pass
+    return FreezeState(None, True)
+
+
+def freeze_state(home: Path) -> FreezeState:
+    """Snapshot only. A writer must compare under entry_commit through durable commit."""
+    record = _generation(home)
+    return FreezeState(record.generation, record.engaged or _legacy_kill(home).engaged)
+
+
 def kill_state(home: Path) -> KillState:
+    legacy = _legacy_kill(home)
+    if not legacy.engaged and _generation(home).engaged:
+        return KillState(True, "entry freeze state unavailable", None)
+    return legacy
+
+
+_ENTRY_LOCK = ".entry-freeze.lock"
+
+
+@contextmanager
+def _freeze_lock(home: Path) -> Iterator[None]:
+    with home_file_lock(home, _ENTRY_LOCK) as acquired:
+        if not acquired:
+            raise EntryFrozen("freeze_lock_busy")
+        yield
+
+
+@contextmanager
+def entry_commit(home: Path, expected: int | None) -> Iterator[None]:
+    """Compare and hold the generation through a local paper commit. Never hold across network I/O."""
+    with entry_decision(home, expected) as permitted:
+        if not permitted:
+            raise EntryFrozen(CODE_KILL_SWITCH)
+        yield
+
+
+_entry_holders = threading.local()
+
+
+@contextmanager
+def _entry_lock(home: Path) -> Iterator[bool]:
+    """Only nested commits in the same process, thread and home may reuse a lock.
+
+    Local venue callbacks can synchronously re-arm. The outer commit still owns
+    the kernel lock throughout. Freeze and release writers always take it anew.
+    """
+    key = (os.getpid(), Path(home).resolve())
+    held = getattr(_entry_holders, "homes", frozenset())
+    if key in held:
+        yield True
+        return
+    with home_file_lock(home, _ENTRY_LOCK) as acquired:
+        if not acquired:
+            yield False
+            return
+        _entry_holders.homes = held | {key}
+        try:
+            yield True
+        finally:
+            _entry_holders.homes = held
+
+
+# The lock alone, yielding whether it was taken: for a local pause or stop,
+# which needs no permission to buy, and for a buy telling a busy lock from a freeze.
+entry_lock = _entry_lock
+
+
+@contextmanager
+def entry_decision(home: Path, expected: int | None) -> Iterator[bool]:
+    """Keep freeze writers out while a ledger commits a fill or releases its reservation."""
+    with _entry_lock(home) as acquired:
+        if not acquired:
+            # A timeout is a denial too. The caller can still cancel a
+            # previous reservation without obtaining permission to buy.
+            yield False
+            return
+        state = freeze_state(home)
+        permitted = not state.engaged and type(expected) is int and state.generation == expected
+        yield permitted and not _paper_loss_hold(home)
+
+
+def _paper_loss_hold(home: Path) -> bool:
+    """Evaluate local paper limits under the entry lock. No provider reads here."""
+    from krellbot.application import global_loss
+
+    if not global_loss.enabled(home):
+        return False
+    try:
+        reason = global_loss.refusal(home)
+    except (OSError, ValueError, TypeError, ArithmeticError):
+        reason = "paper_loss_unknown"
+    if reason is None:
+        return False
+    try:
+        _engage_locked(home, reason, int(time.time()))
+    except (OSError, EntryFrozen):
+        # Admission must still refuse so a pending reservation can be cancelled.
+        pass
+    return True
+
+
+def check_paper_loss(home: Path, *, update: dict | None = None) -> None:
+    """Run after a paper observation or settlement, even if nobody tries to enter."""
+    from krellbot.application import global_loss
+
+    if update is None and not global_loss.enabled(home):
+        return
+    with _entry_lock(home) as acquired:
+        if not acquired:
+            if update is not None:
+                raise EntryFrozen("freeze_lock_busy")
+            return
+        if update is not None:
+            global_loss.save(home, update)
+        if not freeze_state(home).engaged:
+            _paper_loss_hold(home)
+
+
+def _advance(home: Path, *, engaged: bool) -> None:
+    current = _generation(home)
+    if current.generation is None:
+        raise EntryFrozen("freeze_generation_unavailable")
+    payload = {"schema_version": "1", "generation": current.generation + 1, "engaged": engaged}
+    atomic_write(_generation_path(home), json.dumps(payload, sort_keys=True).encode("utf-8"), mode=0o600)
+
+
+def _legacy_kill(home: Path) -> KillState:
     """Read the kill switch file. Fail closed if it is unreadable or malformed."""
     path = kill_path(home)
-    if not path.exists():
-        return KillState(False, None, None)
     try:
-        raw = path.read_bytes()
-        data = json.loads(raw)
-    except (OSError, json.JSONDecodeError, UnicodeDecodeError):
+        data = json.loads(path.read_bytes())
+    except FileNotFoundError:
+        return KillState(False, None, None)
+    except (OSError, ValueError, RecursionError):
         return KillState(True, "kill switch file unreadable", None)
     if type(data) is not dict:
         return KillState(True, "kill switch file unreadable", None)
@@ -412,8 +569,26 @@ def _validate_engage_now(now: object) -> int:
 
 def engage_kill(home: Path, *, reason: str, now: int) -> KillState:
     """Write the kill switch file and return the new state."""
+    return _engage(home, reason=reason, now=now, expected=None)
+
+
+def freeze_paper_entries(home: Path, *, generation: int, now: int) -> KillState:
+    """A remote request may freeze only the observed, still-released generation."""
+    if type(generation) is not int or generation < 0:
+        raise EntryFrozen("stale_generation")
+    return _engage(home, reason="Remote entry freeze", now=now, expected=generation)
+
+
+def _engage(home: Path, *, reason: str, now: int, expected: int | None) -> KillState:
     clean_reason = _validate_engage_reason(reason)
     clean_now = _validate_engage_now(now)
+    with _freeze_lock(home):
+        if expected is not None and freeze_state(home) != FreezeState(expected, False):
+            raise EntryFrozen("stale_generation")
+        return _engage_locked(home, clean_reason, clean_now)
+
+
+def _engage_locked(home: Path, clean_reason: str, clean_now: int) -> KillState:
     path = kill_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(
@@ -421,17 +596,20 @@ def engage_kill(home: Path, *, reason: str, now: int) -> KillState:
         sort_keys=True,
         separators=(",", ":"),
     )
+    # A crash between writes must leave at least one engaged record.
     atomic_write(path, payload.encode("utf-8"), mode=0o600)
+    _advance(home, engaged=True)
     return KillState(True, clean_reason, clean_now)
 
 
 def release_kill(home: Path) -> KillState:
     """Remove the kill switch file if present and return the released state."""
     path = kill_path(home)
-    try:
-        path.unlink()
-    except FileNotFoundError:
-        pass
+    with _freeze_lock(home):
+        if freeze_state(home).engaged:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            _advance(home, engaged=False)
+            path.unlink(missing_ok=True)
     return KillState(False, None, None)
 
 

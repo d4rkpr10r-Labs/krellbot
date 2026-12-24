@@ -107,17 +107,32 @@ def install(folder: Path, stack=None):
             stack.callback(observer.stop)
 
 
+# The production scorer. ``measure`` swaps ``trial_workers.score`` in its own process only; a spawned worker imports
+# this module to run ``observed_score`` and finds the real scorer here.
+_REAL_SCORE = trial_workers.score
+_WORKER_FOLDER = []
+
+
+def observed_score(trial, *, folder, **kwargs):
+    """``trial_workers.score`` in a spawned worker (ADR 0711): observe this process once, then score as usual."""
+    if not _WORKER_FOLDER:
+        install(Path(folder))
+        _WORKER_FOLDER.append(folder)
+    return _REAL_SCORE(trial, **kwargs)
+
+
 def measure(home: Path, workers: int, *, smoke=False):
     home.mkdir(exist_ok=True)
     folder = home / "evidence"
     folder.mkdir()
     payload, identity = workload(home, smoke)
     machine = fingerprint({"node": "unused", "browser": "unused"})
+    job_process = os.getpid()
     with ExitStack() as stack:
         stack.enter_context(patch.dict(os.environ, KRELLBOT_RESEARCH_WORKERS=str(workers), KRELLBOT_HOME=str(home)))
         install(folder, stack)
-        instrumented = partial(trial_workers.ProcessPoolExecutor, initializer=install, initargs=(folder,))
-        stack.enter_context(patch.object(trial_workers, "ProcessPoolExecutor", instrumented))
+        # The job sends each in-sample trial to its pool as ``trial_workers.score``, read when each fold starts.
+        stack.enter_context(patch.object(trial_workers, "score", partial(observed_score, folder=str(folder))))
         manager = JobManager(home=home)
         start = time.perf_counter_ns()
         job = manager.submit(kind="research.walk_forward", correlation_id="bench", request=payload)
@@ -145,12 +160,23 @@ def measure(home: Path, workers: int, *, smoke=False):
         inputs = [(t["trial_id"], t["run"]) for t in trials]
         inputs.append((f"f{number:02d}-out-of-sample", fold["out_of_sample_result"]["run"]))
         for name, run in inputs:
-            observed = json.loads((folder / f"{name}.json").read_bytes())
+            path = folder / f"{name}.json"
+            observed = json.loads(path.read_bytes()) if path.is_file() else {}
+            if set(observed) != {"receipt", "ledger", "events", "fills", "legs", "pid"}:
+                raise ValueError(f"Missing evidence for {name}")
             if observed["receipt"] != run["receipt_canonical_sha256"]:
                 raise ValueError("Receipt mismatch")
-            if not name.endswith("out-of-sample"):
+            if name.endswith("out-of-sample"):
+                if observed["pid"] != job_process:
+                    raise ValueError("Out-of-sample run scored outside the job")
+            else:
+                # One worker scores every trial in the job's process. With more, none falls back to it.
+                if (observed["pid"] == job_process) != (workers == 1):
+                    raise ValueError("Trial scored in the wrong process")
                 processes.add(observed["pid"])
             rows.append((name, observed))
+    if len(list(folder.iterdir())) != len(rows):
+        raise ValueError("Evidence for a run the study does not hold")
 
     def rollup(key):
         return digest([[name, row[key]] for name, row in rows])
@@ -172,37 +198,56 @@ def measure(home: Path, workers: int, *, smoke=False):
     }
 
 
+FORMAT = "expanded-walk-forward-v1"
+COUNTS = ("workers", "processes", "trials", "out_of_sample", "fills", "elapsed_ns")
+DIGESTS = (
+    "workload_sha256",
+    "ordered_event_sha256",
+    "receipt_sha256",
+    "fills_sha256",
+    "final_ledger_sha256",
+    "study_sha256",
+)
+
+
 def validate(report):
+    # Exactly these fields at the top and in each run. The machine is ``bench.runner.fingerprint`` as it was read.
+    if (
+        not isinstance(report, dict)
+        or set(report) != {"format", "revision", "machine", "runs"}
+        or report["format"] != FORMAT
+        or not isinstance(report["revision"], str)
+        or not re.fullmatch("[a-f0-9]{40}", report["revision"])
+        or not isinstance(report["machine"], dict)
+        or not isinstance(report["runs"], list)
+    ):
+        raise ValueError("Not an expanded walk-forward report")
     rows = report["runs"]
+    if any(not isinstance(row, dict) or set(row) != {"machine_sha256", *COUNTS, *DIGESTS} for row in rows):
+        raise ValueError("Unexpected run fields")
     if [r["workers"] for r in rows] != [1, 2]:
         raise ValueError("Expected the serial and two-worker pair")
     for row in rows:
         if (
             row["machine_sha256"] != digest(report["machine"])
+            or any(type(row[k]) is not int for k in COUNTS)
             or row["processes"] != row["workers"]
             or row["trials"] != 4096
             or row["out_of_sample"] != 16
-            or type(row["elapsed_ns"]) is not int
             or row["elapsed_ns"] <= 0
-            or any(type(row[k]) is not int for k in ("workers", "processes", "trials", "out_of_sample", "fills"))
             or row["fills"] <= 0
             or row["fills"] != rows[0]["fills"]
         ):
             raise ValueError("Invalid run or machine")
-        for field in (
-            "workload_sha256",
-            "ordered_event_sha256",
-            "receipt_sha256",
-            "fills_sha256",
-            "final_ledger_sha256",
-            "study_sha256",
-        ):
-            if not re.fullmatch("[a-f0-9]{64}", row[field]) or row[field] != rows[0][field]:
+        for field in DIGESTS:
+            value = row[field]
+            if not isinstance(value, str) or not re.fullmatch("[a-f0-9]{64}", value) or value != rows[0][field]:
                 raise ValueError(f"Inconsistent {field}")
 
 
-# Deterministic results from the original expanded-walk-forward-v1 reference
-# at 6203beac. Machine, elapsed times and checkout revision vary by run.
+# What the recorded pair (walk-forward.json) produced for this workload with one and with two workers. It lives here, so
+# replacing that file cannot redefine it. Machine, revision and elapsed times belong to each measurement. Receipts name
+# the engine version, so the receipt and study hashes are those of Krellbot 0.9.7 (ADR 1122).
 _REFERENCE = {
     "fills": 41024,
     "workload_sha256": "f746f9c928c78e8097ca7c210778d9c47bc17bedc1aec664277841b4bc1d8237",
@@ -215,16 +260,7 @@ _REFERENCE = {
 
 
 def validate_for_publication(report):
-    """Require both internally consistent workers and the original full study."""
-    revision = report.get("revision")
-    if (
-        report.get("format") != "expanded-walk-forward-v1"
-        or not isinstance(revision, str)
-        or not re.fullmatch("[0-9a-f]{40}", revision)
-        or not isinstance(report.get("machine"), dict)
-        or not report["machine"]
-    ):
-        raise ValueError("Missing expanded walk-forward identity")
+    """``validate``, then both runs against the reference: a change both workers share cannot publish."""
     validate(report)
     for row in report["runs"]:
         for field, expected in _REFERENCE.items():
@@ -240,7 +276,7 @@ def main():
         parser.error("Choose a new output path")
     with tempfile.TemporaryDirectory() as scratch:
         report = {
-            "format": "expanded-walk-forward-v1",
+            "format": FORMAT,
             "revision": subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip(),
             "machine": fingerprint({"node": "unused", "browser": "unused"}),
             "runs": [measure(Path(scratch) / str(n), n) for n in (1, 2)],
