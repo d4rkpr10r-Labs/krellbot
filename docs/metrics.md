@@ -491,7 +491,7 @@ the budget runs each of them once.
     in words for a search. Declared bounds that no trial locked, because
     none succeeded, read the same way.
   - A lock file that cannot be read: refused (`holdout_locks_unreadable`),
-    whether or not a trial succeeded, as a full sweep's is.
+    whether or not a trial succeeded.
   - A lock over bars a trial scored: another Krellbot on the same home can
     lock a holdout while the search runs, over bars a trial already scored.
     Once a trial has succeeded, the lock is checked as a full sweep checks
@@ -506,8 +506,8 @@ the budget runs each of them once.
   In every case nothing is scored and no reveal is recorded.
 - **What it cannot show.** The best is picked, by the selection rule above,
   among the variants the search proposed, from the same development results
-  that steered it, so it is optimistic. The result says so beside the best,
-  not only inside the proposals' record. A variant it did not propose never
+  that steered it, so it is optimistic. The result says so right after the
+  best, outside the proposals' record. A variant it did not propose never
   ran and could score better. A neighbour step the search did not propose
   has no trial. A small budget can miss the best variant of the grid. Omit
   `optimizer` to run every variant and score the locked holdout once.

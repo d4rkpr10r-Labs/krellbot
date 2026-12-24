@@ -238,6 +238,18 @@ describe("Bayesian search: the result", () => {
     expect(within(result).getByTestId("research-sweep-search-caveat").textContent).toBe(CAVEAT);
   });
 
+  it("shows no search caveat on a full sweep's best", async () => {
+    // The same answer without the search: every variant ran, so no result steered which ones did.
+    const sweep = { ...sweepOf("complete"), optimizer: undefined };
+    expect(sweep.best?.trial_id).toBe("t03");
+    const client = makeClient(sweep);
+    await openPanel(client);
+    fireEvent.click(within(panel()).getByRole("button", { name: "Run sweep" }));
+    const result = await screen.findByTestId("research-sweep-result");
+    expect(within(result).getByTestId("research-sweep-best").textContent).toMatch(/^t03 · /);
+    expect(within(result).queryByTestId("research-sweep-search-caveat")).toBeNull();
+  });
+
   it.each(["null_metric", "time_limit_between_proposals", "cancelled_before_first_proposal"])(
     "shows no caveat when the %s answer has no best to qualify",
     async (name) => {

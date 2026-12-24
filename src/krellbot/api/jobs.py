@@ -3877,8 +3877,8 @@ class JobManager:
         true of the lock when it ends. The lock is read again here, read-only,
         for ``key``: the market every trial's run meets or, for a pair the
         pack names no market for, the one the request named (``None``: a
-        pack with no ``id``, which lint refuses). No lock is said plainly,
-        with the full sweep's ``no_lock`` status and code
+        pack with no ``id``, which lint refuses, or an empty pair). No lock is
+        said plainly, with the full sweep's ``no_lock`` status and code
         (``bayesian_sweep.no_lock_holdout``), also when declared bounds were
         never locked because no trial succeeded. A lock store that cannot be
         read refuses the entry in the store's own words. Each trial met the
