@@ -1,11 +1,11 @@
 """Compare a spot-informed BTC forecast, the market midpoint and the same forecast without spot input (ADR 1302).
 
 Library only: no route, page, run or command calls it yet, and nothing it returns is a claim about
-market performance. The home is read for two things only: the forecast registry's masked list, to see
-which contracts the frozen split withholds, and the spot holdout locks. Nothing is written to it. Each
-alternative runs main's exact prediction replay (`experiment_verifier.record`) in its own temporary
-ledger. Every Decimal step runs in the scorer's fixed context, so the caller's context cannot change a
-result.
+market performance. The home is read for two things only, each once per study: the forecast registry's
+masked list, to see which contracts the frozen split withholds, and the spot holdout locks. Nothing is
+written to it. Each alternative runs main's exact prediction replay (`experiment_verifier.record`) in
+its own temporary ledger. Every Decimal step runs in the scorer's fixed context, so the caller's context
+cannot change a result.
 
 Malformed input raises ValueError. A refusal raises `ExperimentRefused`, a kind of ValueError.
 """
@@ -32,12 +32,8 @@ from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.recording_stream import MAX_FRAMES
 from krellbot.predictions.replay import _check_tokens, _fee_identity, _frame, _integer
 from krellbot.research import experiment_manifest as manifest
-from krellbot.research.holdout_locks import (
-    HoldoutLockRefusal,
-    LockedHoldoutOverlap,
-    check_holdout_lock,
-    refusal_message,
-)
+from krellbot.research.holdout import HoldoutOverlap, assert_disjoint
+from krellbot.research.holdout_locks import HoldoutLockRefusal, read_holdout_locks, refusal_message
 
 STUDY = "krellbot.btc-study.v1"
 MAX_CASES = 128
@@ -45,9 +41,10 @@ ALTERNATIVES = ("market", "spot", "removed")
 _CASE = frozenset({"recording", "mapping", "spot", "pack", "decision_ms", "as_of_ms"})
 # An event pack holds a probability to six places, so a replay runs on the forecast rounded to six.
 _PLACES = Decimal("0.000001")
-# Skips that mean the decision itself came too late: at or after the close or cutoff, or after the outcome.
-_LATE = frozenset({"past_close_time", "outcome_known", "past_cutoff"})
+# The forecast registry's void results (`forecasts.py`).
 _VOID = frozenset({"void", "cancelled", "canceled"})
+# The effects that compare the spot blend with the prior on a settled outcome, in time.
+_JUDGED = frozenset({"helped", "failed", "unchanged"})
 _IDLE = {
     "probability_yes": None,
     "pack_sha256": None,
@@ -72,9 +69,9 @@ def study(home, cases):
     with localcontext(_CONTEXT):
         try:
             home = Path(home)
-            withheld = _withheld(home)
+            withheld, locks = _withheld(home), _locks(home)
             seen = set()
-            rows = [_case(home, item, withheld, seen) for item in cases]
+            rows = [_case(home, item, withheld, locks, seen) for item in cases]
             result = {
                 "format": STUDY,
                 "engine": {k: v for k, v in manifest.engine_identity().items() if k != "python"},
@@ -99,18 +96,39 @@ def _withheld(home):
         raise ExperimentRefused(REGISTRY_UNAVAILABLE, _REGISTRY_MESSAGE) from None
 
 
-def _readings(recording):
-    """Every reading, fully checked, in strictly increasing capture order, with one token identity."""
+def _locks(home):
+    """Every holdout lock, read once so that one report uses one state of the store."""
+    try:
+        return read_holdout_locks(home)
+    except HoldoutLockRefusal as exc:
+        raise ExperimentRefused(exc.code, refusal_message(exc.code, None)) from None
+
+
+def _readings(recording, limit):
+    """Every reading, fully checked, in capture order: those `bind` reads, then the later ones.
+
+    A reading captured at or before ``limit`` is checked as `bind` checks it, so a defect `bind` names
+    (two readings at one capture time, Polymarket tokens that differ) stays that decision's skip. Each
+    later reading comes strictly after the one before it, and the later Polymarket readings name one
+    token identity, in their books too.
+    """
     identity = btc_events._recording(recording)
     rows = recording["observations"]
     if not isinstance(rows, list) or len(rows) > MAX_FRAMES:
         raise ValueError(f"Supply at most {MAX_FRAMES} readings.")
-    if identity.provider == "polymarket" and rows:
-        _check_tokens(rows, identity.market_ticker)
-    frames = [_frame(row, identity) for row in rows]
-    if any(b.at_ms <= a.at_ms for a, b in itertools.pairwise(frames)):
+    early, late, stamps = [], [], []
+    for raw in rows:
+        at = _integer(raw["captured_at_ms"])
+        if at <= limit:
+            early.append((raw, at, btc_events._reading(raw, identity)[0]))
+        else:
+            late.append((raw, _frame(raw, identity)))
+        stamps.append(at)
+    if any(b < a or b == a > limit for a, b in itertools.pairwise(stamps)):
         raise ValueError("Order readings by strictly increasing capture time.")
-    return identity, list(zip(rows, frames, strict=True))
+    if identity.provider == "polymarket" and late:
+        _check_tokens([raw for raw, _ in late], identity.market_ticker)
+    return identity, early, late
 
 
 def _candles(stream, mapping):
@@ -132,17 +150,37 @@ def _candles(stream, mapping):
     return stream["candles"]
 
 
-def _holdout_overlap(home, pack, mapping, candles, decision):
-    """The spot window the study reads overlaps the holdout this pack's id has locked on the proxy."""
+def _holdout_overlap(locks, pack, mapping, candles, decision):
+    """The spot window the study reads overlaps the holdout this pack's id has locked on the proxy.
+
+    The window runs from the earliest bar start among every spot row (or the decision, if earlier) to
+    the decision. One shared millisecond is overlap, as `check_holdout_lock` judges it.
+    """
     key = holdout_lock_key(pack, venue=mapping["venue"], pair=mapping["pair"], timeframe=mapping["timeframe"])
+    lock = locks.get(key)
+    if lock is None:
+        return False
     start = min([decision, *(row["ts_ms"] for row in candles)])
     try:
-        check_holdout_lock(home, key, declared=None, scored_from_ms=start, scored_to_ms=decision, confirmation=False)
-    except LockedHoldoutOverlap:
+        assert_disjoint(start, decision, lock.holdout_from_ms, lock.holdout_to_ms)
+    except HoldoutOverlap:
         return True
-    except HoldoutLockRefusal as exc:
-        raise ExperimentRefused(exc.code, refusal_message(exc.code, key)) from None
     return False
+
+
+def _late(early, cutoff, decision):
+    """Why the decision came too late, read from its own clock and the readings `bind` reads, or None.
+
+    Never from a later reading. A reading by the source time that shows an outcome, a close that the
+    newest of those readings has reached, or the cutoff each make it too late, whatever `bind` would say.
+    """
+    if any(_shows_outcome(market) for _, _, market in early):
+        return "outcome_known"
+    if early and any(decision >= market.close_ts_ms for _, at, market in early if at == early[-1][1]):
+        return "past_close_time"
+    if decision >= cutoff:
+        return "past_cutoff"
+    return None
 
 
 def _row(key, item, decision, as_of):
@@ -172,12 +210,13 @@ def _closed(row, effect, reason):
     return {**row, "executions": executions, "effect": effect, "reason": reason}
 
 
-def _case(home, item, withheld, seen):
+def _case(home, item, withheld, locks, seen):
     if not isinstance(item, dict) or set(item) != _CASE:
         raise ValueError("Specify one complete BTC study case.")
     decision, as_of = _integer(item["decision_ms"]), _integer(item["as_of_ms"])
     recording, mapping, pack = item["recording"], item["mapping"], item["pack"]
-    identity, readings = _readings(recording)
+    # The latest capture time `bind` may read.
+    identity, early, late = _readings(recording, min(as_of, decision - 1))
     key = identity.provider, identity.market_ticker
     if key in seen:
         raise ValueError("Study each contract once.")
@@ -199,18 +238,29 @@ def _case(home, item, withheld, seen):
     row = _row(key, item, decision, as_of)
     if key in withheld:
         return _closed(row, "blocked", "forecast_withheld")
-    if _holdout_overlap(home, pack, mapping, candles, decision):
+    if _holdout_overlap(locks, pack, mapping, candles, decision):
         return _closed(row, "blocked", "holdout_overlap")
+    late_reason = _late(early, mapping["cutoff_ms"], decision)
+    if late_reason:
+        return _closed(row, "too_late", late_reason)
     if anchor is None:
-        return _closed(row, "too_late" if skip in _LATE else "skipped", skip)
-    probe = btc_events.forecast(anchor, item["spot"], decision_ms=decision, as_of_ms=as_of)
-    first = next(raw for raw, frame in readings if frame.at_ms == anchor["captured_at_ms"])
-    after = [(raw, frame) for raw, frame in readings if frame.at_ms > decision]
+        return _closed(row, "skipped", skip)
+    first = next(raw for raw, at, _ in early if at == anchor["captured_at_ms"])
+    if identity.provider == "polymarket" and late:
+        # The later readings name the bound reading's tokens.
+        _check_tokens([first, *(raw for raw, _ in late)], key[1])
+    after = [(raw, frame) for raw, frame in late if frame.at_ms > decision]
     for raw, _ in after:
         _, close, rules = _terms({"provider": key[0], "market_id": key[1], "observations": [raw]}, key)
         if (close, rules) != (anchor["close_ms"], anchor["rules_digest"]):
             raise ValueError("The recorded contract changed after the decision.")
-    outcome, target, final = _outcome(after, anchor)
+    probe = btc_events.forecast(anchor, item["spot"], decision_ms=decision, as_of_ms=as_of)
+    earliest = max(anchor["close_ms"], anchor["cutoff_ms"])
+    # The label reads every final after the source time. Only finals after the decision reach a replay.
+    outcome, target, _ = _outcome(late, earliest)
+    _, _, final = _outcome(after, earliest)
+    # A reading after the source time and by the decision changes only the label.
+    known = any(_shows_outcome(frame.market) for _, frame in late if frame.at_ms <= decision)
     forecast = {
         "provider": key[0],
         "market_id": key[1],
@@ -246,7 +296,10 @@ def _case(home, item, withheld, seen):
             executions[mode] = {"status": "blocked", "reason": block, **_IDLE}
         else:
             executions[mode] = _replay(home, pack, recording, replayed, probabilities[mode], deadline)
-    effect, reason = _effect(probe, spot, prior, target, outcome, candles, mapping, decision, as_of)
+    if known:
+        effect, reason = "too_late", "outcome_known"
+    else:
+        effect, reason = _effect(probe, spot, prior, target, outcome, candles, mapping, decision, as_of)
     return {
         **row,
         "group": f"btc-cutoff:{anchor['cutoff_ms']}",
@@ -267,9 +320,11 @@ def _asks(book):
 
 
 def _blocked(identity, timed, later, final, decision, deadline):
-    """Why no alternative may trade on this evidence, or None. A fill needs fresh depth strictly after the decision."""
-    if deadline <= decision:
-        return "missed_deadline"
+    """Why no alternative may trade on this evidence, or None. A fill needs fresh depth strictly after the decision.
+
+    The deadline is after the decision here: a decision at or after the close or cutoff is too late,
+    and a prior that has expired by then refuses the case.
+    """
     try:
         first = _frame(timed, identity)
     except ValueError:
@@ -298,12 +353,14 @@ def _blocked(identity, timed, later, final, decision, deadline):
     return None
 
 
-def _outcome(after, anchor):
-    """The result of every finalized reading after the decision, or why there is none to score."""
-    finals = [pair for pair in after if pair[1].market.lifecycle == FINALIZED]
+def _outcome(readings, earliest):
+    """The result every finalized reading among ``readings`` shows, and the first final, or why there is none.
+
+    ``earliest`` is the later of the close and the cutoff.
+    """
+    finals = [pair for pair in readings if pair[1].market.lifecycle == FINALIZED]
     if not finals:
         return "no_final", None, None
-    earliest = max(anchor["close_ms"], anchor["cutoff_ms"])
     for _, frame in finals:
         market = frame.market
         settled = market.settled_ts_ms
@@ -347,8 +404,6 @@ def _published_late(candles, mapping, decision, as_of):
 def _effect(probe, spot, prior, target, outcome, candles, mapping, decision, as_of):
     if spot is None:
         skip = probe["skip_reason"]
-        if skip in _LATE:
-            return "too_late", skip
         if skip in ("no_available_close", "stale_close") and _published_late(candles, mapping, decision, as_of):
             # Read after the fact from receipt times only. The late price never enters the forecast.
             return "too_late", "late_publication"
@@ -376,8 +431,8 @@ def _coverage(rows, mode):
 
 
 def _common(rows):
-    """Scores on the decisions where all three alternatives forecast and the outcome settled yes or no."""
-    cohort = [row for row in rows if row["target_yes"] is not None and None not in row["probabilities"].values()]
+    """Scores on the decisions judged on a settled outcome, in time, where all three alternatives forecast."""
+    cohort = [row for row in rows if row["effect"] in _JUDGED and None not in row["probabilities"].values()]
     scores = {}
     for mode in ALTERNATIVES:
         sealed = [

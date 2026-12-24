@@ -117,10 +117,14 @@ def far(*rows):
     return case(recording=tape(*rows), cutoff_ms=NOW + 10 * HOUR)
 
 
-def gapped():
+def gapped(at=DECISION + MAX_AGE_MS + 1, change=lambda row: row):
     terms = {"close_ts_ms": NOW + 10 * HOUR}
-    later = frame(DECISION + MAX_AGE_MS + 1, **terms)
+    later = change(frame(at, **terms))
     return far(frame(NOW, **terms), later, final(frame(NOW + 10 * HOUR + 1000, **terms)))
+
+
+def gapped_and_paused():
+    return gapped(change=paused)
 
 
 def empty(row):
@@ -162,17 +166,20 @@ def test_missing_repeated_or_stale_depth_blocks_every_fill(tmp_path, name):
     row = study(tmp_path, [item])["decisions"][0]
     # The forecasts are still judged against the outcome. Only execution is blocked.
     assert row["effect"] == "helped"
+    # A decision book that cannot be traded at the decision gives no midpoint either: a stale one is judged
+    # at the decision clock, although it was fresh at the source time.
+    unpriced = name.startswith("decision")
     for mode, run in row["executions"].items():
-        expected = ("skipped", "no_midpoint") if mode == "market" and row["baseline"] is None else ("blocked", reason)
+        expected = ("skipped", "no_midpoint") if mode == "market" and unpriced else ("blocked", reason)
         assert (run["status"], run["reason"], run["sequence"]) == (*expected, [])
-    if name.startswith("later"):
-        assert row["baseline"]["midpoint"] == "0.45"
+    assert row["baseline"] is None if unpriced else row["baseline"]["midpoint"] == "0.45"
 
 
 @pytest.mark.parametrize(
     ("build", "reason", "effect"),
     [
         (gapped, "gapped_depth", "helped"),
+        (gapped_and_paused, "missing_later_depth", "helped"),
         (late_final, "missing_later_depth", "helped"),
         (only_reading, "missing_later_depth", "unknown"),
     ],
@@ -188,6 +195,38 @@ def test_far_close_control_fills_on_the_later_book(tmp_path):
     assert statuses(row, "spot") == ["waiting", "filled", "settled"] and len(fills(row)) == 1
 
 
+def one_sided(asks):
+    """The decision book with asks on one side only, its Kalshi ladders still derived from each other."""
+
+    def build():
+        item = case()
+        book = item["recording"]["observations"][0]["book"]
+        if asks == "no":
+            book.update(yes_asks=[], no_bids=[])
+        else:
+            book.update(yes_bids=[], no_asks=[])
+        return item
+
+    return build
+
+
+def stale_edge():
+    item = case()
+    item["recording"]["observations"][0]["book"]["observed_at_ms"] = DECISION - MAX_AGE_MS
+    return item
+
+
+@pytest.mark.parametrize(
+    "build",
+    [stale_edge, lambda: gapped(at=DECISION + MAX_AGE_MS), one_sided("no"), one_sided("yes")],
+    ids=["decision book a minute old", "later book a minute after", "only no asks", "only yes asks"],
+)
+def test_depth_a_minute_from_the_decision_or_with_asks_on_one_side_still_counts(tmp_path, build):
+    row = study(tmp_path, [build()])["decisions"][0]
+    assert row["executions"]["spot"]["status"] == "ran"
+    assert "blocked" not in {run["status"] for run in row["executions"].values()}
+
+
 @pytest.mark.parametrize("terms", [{"cutoff_ms": NOW + 900}, {}])
 def test_a_later_book_at_the_cutoff_or_forecast_expiry_is_missed(tmp_path, terms):
     item = case(**terms)
@@ -196,6 +235,13 @@ def test_a_later_book_at_the_cutoff_or_forecast_expiry_is_missed(tmp_path, terms
     row = study(tmp_path, [item])["decisions"][0]
     assert row["effect"] == "helped" and not fills(row)
     assert {(run["status"], run["reason"]) for run in row["executions"].values()} == {("blocked", "missed_deadline")}
+
+
+def test_a_bar_received_exactly_at_the_decision_is_late_even_when_the_source_time_is_the_decision(tmp_path):
+    item = case(spot=stream(candle(at=DECISION)))
+    item["as_of_ms"] = DECISION
+    row = study(tmp_path, [item])["decisions"][0]
+    assert (row["effect"], row["reason"], row["probabilities"]["spot"]) == ("too_late", "late_publication", None)
 
 
 @pytest.mark.parametrize("close", ["90", "250"])
@@ -216,24 +262,74 @@ def test_late_publication_reads_too_late_and_its_price_never_enters(tmp_path, cl
     }
 
 
-def test_decision_at_the_cutoff_or_after_the_close_is_too_late(tmp_path):
-    row = study(tmp_path, [case(cutoff_ms=DECISION)])["decisions"][0]
-    assert (row["effect"], row["reason"]) == ("too_late", "past_cutoff")
-    assert row["executions"]["spot"]["status"] == "skipped"
-    assert {row["executions"][m]["reason"] for m in ("market", "removed")} == {"missed_deadline"}
-    item = case(cutoff_ms=DECISION, recording=tape(frame(NOW)))
-    blocked = study(tmp_path, [item])["decisions"][0]["executions"]
-    assert {blocked[m]["reason"] for m in ("market", "removed")} == {"missed_deadline"}
-    item = case()
-    item["decision_ms"] = item["as_of_ms"] = NOW + 1900
-    row = study(tmp_path, [item])["decisions"][0]
-    assert (row["effect"], row["reason"], row["contract"], row["outcome"]) == (
-        "too_late",
-        "past_close_time",
-        None,
-        None,
-    )
-    assert {(run["status"], run["reason"]) for run in row["executions"].values()} == {("skipped", "past_close_time")}
+def deciding(item, decision):
+    """``item`` decided at ``decision``, with the source time a millisecond before it."""
+    item["decision_ms"], item["as_of_ms"] = decision, decision - 1
+    return item
+
+
+def closed_by_provider(row):
+    row.update(book=None, fees=None)
+    row["market"].update(lifecycle="closed", provider_status="closed")
+    return row
+
+
+def paused(row):
+    row["market"].update(lifecycle="paused", provider_status="inactive")
+    return row
+
+
+NEWEST = {"open": lambda row: row, "paused": paused, "closed": closed_by_provider, "finalized": final}
+
+
+def assert_too_late(row, reason):
+    """Nothing is computed for a decision that came too late."""
+    assert (row["effect"], row["reason"]) == ("too_late", reason)
+    assert row["contract"] is row["probe"] is row["baseline"] is row["outcome"] is None
+    assert row["probabilities"] == dict.fromkeys(("market", "spot", "removed"))
+    assert {(run["status"], run["reason"]) for run in row["executions"].values()} == {("skipped", reason)}
+
+
+@pytest.mark.parametrize("newest", NEWEST)
+@pytest.mark.parametrize(
+    ("terms", "decision", "reason"),
+    [({}, NOW + 1900, "past_close_time"), ({"cutoff_ms": NOW + 900}, NOW + 950, "past_cutoff")],
+)
+def test_a_decision_after_the_close_or_cutoff_is_too_late_whatever_the_market_status(
+    tmp_path, newest, terms, decision, reason
+):
+    # The newest reading by the source time, 50 ms before the decision, is open, paused, closed or final.
+    reading = NEWEST[newest](frame(decision - 50))
+    item = deciding(case(recording=tape(frame(NOW), reading, final(frame(NOW + 2000))), **terms), decision)
+    assert_too_late(study(tmp_path, [item])["decisions"][0], "outcome_known" if newest == "finalized" else reason)
+
+
+@pytest.mark.parametrize(
+    ("terms", "edge", "reason"),
+    [({"cutoff_ms": NOW + 5000}, NOW + 1800, "past_close_time"), ({"cutoff_ms": NOW + 900}, NOW + 900, "past_cutoff")],
+)
+def test_lateness_starts_at_the_exact_close_or_cutoff(tmp_path, terms, edge, reason):
+    rows = tape(frame(NOW), frame(NOW + 1000), final(frame(NOW + 6000)))
+    late = deciding(case(recording=deepcopy(rows), **terms), edge)
+    in_time = deciding(case(recording=rows, market="KXBTC-OTHER", **terms), edge - 1)
+    too_late, judged = study(tmp_path, [late, in_time])["decisions"]
+    assert_too_late(too_late, reason)
+    assert (judged["effect"], judged["outcome"]) == ("helped", "settled")
+
+
+def test_lateness_reads_the_newest_readings_by_the_source_time_and_any_outcome_shown_by_then(tmp_path):
+    # An older reading with an earlier close does not make the decision late: the newest reading's close does.
+    older_close = case(recording=tape(frame(NOW - 1000, close_ts_ms=NOW + 50), frame(NOW), final(frame(NOW + 2000))))
+    # Two newest readings at one capture time, one of them past its close.
+    tied = tape(frame(NOW), frame(NOW + 90, close_ts_ms=NOW + 50), frame(NOW + 90), final(frame(NOW + 2000)))
+    # An outcome an older reading showed is still known at the decision.
+    shown = tape(frame(NOW - 1000), frame(NOW), final(frame(NOW + 2000)))
+    shown["observations"][0]["market"]["result"] = "yes"
+    cases = [older_close, case(recording=tied, market="KXBTC-TIED"), case(recording=shown, market="KXBTC-SHOWN")]
+    judged, tied, known = study(tmp_path, cases)["decisions"]
+    assert judged["effect"] == "helped"
+    assert_too_late(tied, "past_close_time")
+    assert_too_late(known, "outcome_known")
 
 
 @pytest.mark.parametrize(
@@ -260,6 +356,41 @@ def test_a_named_bind_skip_is_one_explicit_decision(tmp_path):
     )
     assert evaluated["effect"] == "helped"
     assert report["coverage"]["removed"]["no_forecast"] == {"unknown_reference": 1}
+
+
+def test_two_readings_at_one_capture_time_by_the_source_time_are_one_named_skip(tmp_path):
+    item = case()
+    rows = item["recording"]["observations"]
+    rows.insert(1, deepcopy(rows[0]))
+    skipped, evaluated = study(tmp_path, [item, case(market="KXBTC-OTHER")])["decisions"]
+    assert (skipped["effect"], skipped["reason"]) == ("skipped", "ambiguous_contract_observation")
+    assert evaluated["effect"] == "helped"
+
+
+def test_polymarket_tokens_that_differ_by_the_source_time_are_one_named_skip(tmp_path, monkeypatch):
+    def recorded():
+        data = polymarket(tmp_path, monkeypatch, NOW)
+        later = polymarket(tmp_path, monkeypatch, NOW + 1000)["observations"][0]
+        later["market"]["rules_primary"] = data["observations"][0]["market"]["rules_primary"]
+        later["book"]["observed_at_ms"] = NOW + 1000
+        data["observations"].append(later)
+        return data
+
+    # An earlier reading that names other tokens.
+    between = recorded()
+    earlier = deepcopy(between["observations"][0])
+    earlier["captured_at_ms"] = earlier["market"]["observed_at_ms"] = earlier["book"]["observed_at_ms"] = NOW - 1000
+    swap_tokens(earlier)
+    between["observations"].insert(0, earlier)
+    # The bound reading's book names another token than the reading.
+    own_book = recorded()
+    own_book["observations"][0]["book"]["instrument"]["no_asset_id"] = "99"
+    for n, data in enumerate((between, own_book)):
+        item = case(recording=data, market="123")
+        item["pack"]["market"]["provider"] = "polymarket"
+        skipped, evaluated = study(tmp_path / f"study{n}", [item, case()])["decisions"]
+        assert (skipped["effect"], skipped["reason"]) == ("skipped", "outcome_token_mismatch")
+        assert evaluated["effect"] == "helped"
 
 
 def contradictory():
@@ -297,16 +428,33 @@ def pending():
     return item
 
 
+def settled_after_observed():
+    item = case()
+    item["recording"]["observations"][-1]["market"]["settled_ts_ms"] = NOW + 2001
+    return item
+
+
+def another_payout():
+    """Two finals that agree on the result, one with a settlement value that does not pay it."""
+    item = contradictory()
+    item["recording"]["observations"][-1]["market"].update(result="yes", settlement_value="0.5")
+    return item
+
+
 @pytest.mark.parametrize(
     ("build", "outcome"),
     [
         (pending, "no_final"),
         (unresolved("void"), "void"),
+        (unresolved("cancelled"), "void"),
+        (unresolved("canceled"), "void"),
         (unresolved("scalar"), "unresolved"),
         (backdated, "disputed_clock"),
+        (settled_after_observed, "disputed_clock"),
         (early, "disputed_clock"),
         (early_unstamped, "disputed_clock"),
         (contradictory, "contradictory_final"),
+        (another_payout, "contradictory_final"),
     ],
 )
 def test_unknown_or_contradictory_outcomes_never_score_or_count_as_failed(tmp_path, build, outcome):
@@ -316,6 +464,30 @@ def test_unknown_or_contradictory_outcomes_never_score_or_count_as_failed(tmp_pa
     assert report["common"]["n"] == 0 and report["coverage"]["spot"]["resolved"] == 0
     settles = outcome in ("void", "unresolved")
     assert "settled" not in statuses(row, "spot") and (len(statuses(row, "spot")) == 3) == settles
+
+
+@pytest.mark.parametrize(
+    ("terms", "observed"),
+    # The cutoff before the close, then after it: a final observed before the later of the two is disputed.
+    [({"cutoff_ms": NOW + 900}, NOW + 1500), ({"cutoff_ms": NOW + 3000}, NOW + 2000)],
+)
+def test_a_final_before_the_later_of_the_close_and_the_cutoff_is_disputed(tmp_path, terms, observed):
+    item = case(recording=tape(frame(NOW), frame(NOW + 500), final(frame(observed))), **terms)
+    row = study(tmp_path, [item])["decisions"][0]
+    assert (row["outcome"], row["effect"]) == ("disputed_clock", "unknown")
+
+
+def test_a_final_observed_and_settled_exactly_at_the_close_and_cutoff_settles(tmp_path):
+    item = case(recording=tape(frame(NOW), frame(NOW + 1000), final(frame(NOW + 1800))))
+    row = study(tmp_path, [item])["decisions"][0]
+    assert (row["outcome"], row["target_yes"], row["effect"]) == ("settled", "1", "helped")
+
+
+def test_the_replay_settles_on_the_first_of_agreeing_finals(tmp_path):
+    item = case(recording=tape(frame(NOW), frame(NOW + 1000), final(frame(NOW + 2000)), final(frame(NOW + 3000))))
+    row = study(tmp_path, [item])["decisions"][0]
+    assert row["outcome"] == "settled"
+    assert [step["at_ms"] for step in row["executions"]["spot"]["sequence"]] == [DECISION, NOW + 1000, NOW + 2000]
 
 
 @pytest.mark.parametrize(
@@ -369,6 +541,9 @@ MALFORMED = {
     "decision not an integer": malformed(lambda i: i.update(decision_ms=True)),
     "source after decision": malformed(lambda i: i.update(as_of_ms=DECISION + 1)),
     "unordered readings": malformed(swap),
+    "readings by the source time out of order": malformed(
+        lambda i: i["recording"]["observations"].insert(0, frame(NOW + 50))
+    ),
     "two later readings at one capture time": malformed(
         lambda i: i["recording"]["observations"].append(final(frame(NOW + 2000)))
     ),
@@ -382,6 +557,9 @@ MALFORMED = {
     "late spot row": malformed(lambda i: i["spot"]["candles"].append(candle("1e3", at=DECISION + 5))),
     "late spot row off its interval": malformed(
         lambda i: i["spot"]["candles"].append(candle(at=NOW + HOUR, start=NOW + 1))
+    ),
+    "unreadable spot receipt for a skipped decision": malformed(
+        lambda i: (i["mapping"].update(reference="unknown"), i["spot"]["candles"].append(candle(at="later")))
     ),
     "recording not an object": malformed(lambda i: i.update(recording=[])),
     "pack not an object": malformed(lambda i: i.update(pack="pack")),
@@ -481,6 +659,57 @@ def test_withheld_forecast_is_blocked_and_the_sealed_split_is_neither_read_out_n
     assert frozen_scores(tmp_path)["state"] == "locked"
 
 
+def spy(monkeypatch):
+    """Record which contract each probe, midpoint and outcome the study computes is for."""
+    seen = []
+
+    def wrap(target, name, contract):
+        real = getattr(target, name)
+        monkeypatch.setattr(target, name, lambda *a, **k: seen.append((name, contract(*a))) or real(*a, **k))
+
+    wrap(cross_market_study.btc_events, "forecast", lambda binding, *_: binding["market_id"])
+    wrap(cross_market_study, "sample_baseline", lambda forecast, *_: forecast["market_id"])
+    wrap(cross_market_study, "_outcome", lambda readings, *_: readings[0][1].market.id.market_ticker)
+    return seen
+
+
+def test_blocks_come_first_and_a_blocked_contract_is_never_forecast_priced_or_resolved(tmp_path, fixture, monkeypatch):
+    _, clock, client, _ = fixture
+    locked_registry(tmp_path, client, clock)
+    withheld, visible = case(market="TEST"), case(market="TRAIN")
+    visible["pack"]["id"] = "another-pack"
+    record_holdout_lock(
+        tmp_path,
+        HoldoutLockKey(withheld["pack"]["id"], "kraken", "BTCUSD", "1h"),
+        holdout_from_ms=NOW - 10,
+        holdout_to_ms=NOW + 1000,
+        locked_at="2026-12-13T00:00:00Z",
+        job_id="x",
+        run_id=None,
+    )
+    # Withheld and locked; locked and unbound; locked and too late.
+    cases = [withheld, case(reference="unknown", market="KXBTC-UNBOUND"), case(cutoff_ms=DECISION, market="KXBTC-LATE")]
+    seen = spy(monkeypatch)
+    rows = study(tmp_path, [*cases, visible])["decisions"]
+    assert [(row["effect"], row["reason"]) for row in rows] == [
+        ("blocked", "forecast_withheld"),
+        ("blocked", "holdout_overlap"),
+        ("blocked", "holdout_overlap"),
+        ("helped", None),
+    ]
+    assert {name for name, _ in seen} == {"forecast", "sample_baseline", "_outcome"}
+    assert {contract for _, contract in seen} == {"TRAIN"}
+
+
+def test_one_study_reads_the_registry_and_the_holdout_locks_once(tmp_path, monkeypatch):
+    calls = []
+    for target, name in ((cross_market_study, "read_holdout_locks"), (cross_market_study.ForecastRegistry, "rows")):
+        real = getattr(target, name)
+        monkeypatch.setattr(target, name, lambda *a, _real=real, _name=name, **k: calls.append(_name) or _real(*a, **k))
+    study(tmp_path, [case(), case(market="KXBTC-OTHER"), case(market="KXBTC-THIRD")])
+    assert sorted(calls) == ["read_holdout_locks", "rows"]
+
+
 def test_unreadable_forecast_registry_refuses_the_whole_study(tmp_path, fixture):
     _, clock, client, _ = fixture
     locked_registry(tmp_path, client, clock)
@@ -508,7 +737,7 @@ def test_fee_schedule_that_expires_before_the_decision_blocks_execution(tmp_path
     }
 
 
-def test_polymarket_case_runs_and_a_token_change_in_any_reading_refuses(tmp_path, monkeypatch):
+def test_polymarket_case_runs_and_a_token_change_after_the_source_time_refuses(tmp_path, monkeypatch):
     data = polymarket(tmp_path, monkeypatch, NOW)
     later = polymarket(tmp_path, monkeypatch, NOW + 1000)["observations"][0]
     later["market"]["rules_primary"] = data["observations"][0]["market"]["rules_primary"]
@@ -527,6 +756,13 @@ def test_polymarket_case_runs_and_a_token_change_in_any_reading_refuses(tmp_path
     again = study(tmp_path / "study", [item])["decisions"][0]
     assert {**again, "input_sha256": None} == {**row, "input_sha256": None}
     swap_tokens(extra)
+    with pytest.raises(ValueError):
+        study(tmp_path / "study", [item])
+    # Later readings that disagree refuse the study even when the decision itself is skipped.
+    with pytest.raises(ValueError):
+        study(tmp_path / "study", [{**item, "mapping": {**item["mapping"], "reference": "unknown"}}])
+    # With no reading after the decision, the one at it must still name the bound reading's tokens.
+    data["observations"].pop()
     with pytest.raises(ValueError):
         study(tmp_path / "study", [item])
 
@@ -574,6 +810,33 @@ def test_nothing_after_the_source_time_changes_what_was_decided(tmp_path):
     assert row["executions"]["spot"]["sequence"][1]["fills"][0]["price"] == "0.3"
 
 
+def shown_result(row):
+    row["market"]["result"] = "yes"
+    return row
+
+
+@pytest.mark.parametrize(
+    ("shown", "outcome"),
+    [
+        (lambda row: final(row, settled=DECISION), "disputed_clock"),
+        (lambda row: final(row, "no", settled=DECISION), "disputed_clock"),
+        (shown_result, "settled"),
+    ],
+    ids=["final", "contradictory final", "result on an open reading"],
+)
+def test_an_outcome_shown_by_the_decision_makes_it_too_late_and_changes_only_the_label(tmp_path, shown, outcome):
+    base = study(tmp_path, [case()])["decisions"][0]
+    item = case()
+    # A reading after the source time and at the decision.
+    item["recording"]["observations"].insert(1, shown(frame(DECISION)))
+    report = study(tmp_path, [item])
+    row = report["decisions"][0]
+    assert (row["effect"], row["reason"], row["outcome"]) == ("too_late", "outcome_known", outcome)
+    for key in ("group", "contract", "probe", "baseline", "probabilities", "executions"):
+        assert row[key] == base[key]
+    assert report["common"]["n"] == 0 and report["effects"] == {"too_late": 1}
+
+
 def test_a_final_with_another_fee_model_blocks_execution_too(tmp_path):
     item = case()
     fees = {"fee_type": "quadratic", "multiplier": "1", "model_version": WAIVER_MODEL}
@@ -602,3 +865,30 @@ def test_a_holdout_over_the_spot_bar_alone_still_blocks(tmp_path):
         run_id=None,
     )
     assert study(tmp_path, [item])["decisions"][0]["reason"] == "holdout_overlap"
+
+
+@pytest.mark.parametrize(
+    ("bar", "holdout", "blocked"),
+    [
+        (NOW - 2 * HOUR, (NOW - 2 * HOUR, NOW - 2 * HOUR), True),
+        (NOW - 2 * HOUR, (NOW - 2 * HOUR - 10, NOW - 2 * HOUR - 1), False),
+        (NOW + HOUR, (DECISION, DECISION), True),
+        (NOW + HOUR, (DECISION + 1, NOW + 2 * HOUR), False),
+    ],
+)
+def test_the_holdout_window_runs_from_the_earliest_spot_bar_to_the_decision(tmp_path, bar, holdout, blocked):
+    # A bar received only after the decision widens the window back to its start, never past the decision.
+    item = case()
+    item["spot"]["candles"].append(candle(at=NOW + 3 * HOUR, start=bar))
+    key = HoldoutLockKey(item["pack"]["id"], "kraken", "BTCUSD", "1h")
+    record_holdout_lock(
+        tmp_path,
+        key,
+        holdout_from_ms=holdout[0],
+        holdout_to_ms=holdout[1],
+        locked_at="2026-12-13T00:00:00Z",
+        job_id="x",
+        run_id=None,
+    )
+    row = study(tmp_path, [item])["decisions"][0]
+    assert (row["effect"], row["reason"]) == (("blocked", "holdout_overlap") if blocked else ("helped", None))
