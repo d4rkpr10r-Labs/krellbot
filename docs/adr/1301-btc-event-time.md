@@ -14,7 +14,9 @@ Bind one reviewed, strict above-or-below threshold, USD strike, named reference,
 
 Refuse with a named skip, never a guess: a placeholder reference, a missing or duplicated reading, Polymarket outcome tokens that disagree, a reading that shows an outcome, a market that `trading_eligibility` refuses at the decision, a market reading more than `MAX_AGE_MS` older than the decision, or missing rules.
 
-Use only a bar that had closed and was received by the source time and strictly before the decision, at its latest revision then. Skip past the cutoff, with no such close, with two rows for one bar at one receipt time, or with a close older than one interval. Keep provider observations, proxy data and eventual settlement separate.
+Use only a bar that had closed and was received by the source time and strictly before the decision, at its latest revision then. Skip past the cutoff, with no such close, with different rows for the bar and receipt time used, or with a close older than one interval. Keep provider observations, proxy data and eventual settlement separate.
+
+Raise `ValueError` for malformed input before any skip. Ignore a row dated after the limit whatever it holds, and never count it toward the row limits. Refuse the input when a row's own time cannot be read, because it cannot be placed. That row can stop a call even if it was written later, but no value from it reaches a result. Fully check every row at or before the limit.
 
 ## Consequences
 

@@ -2,6 +2,11 @@
 
 Library only: no route, page or run calls it yet. The spot proxy can inform a
 forecast. It never settles a contract.
+
+Malformed input always raises ValueError, and it is checked before any skip.
+A row dated after the limit is ignored whatever else it holds. A row whose own
+time cannot be read cannot be placed, so the input is refused. Every row at or
+before the limit is fully checked.
 """
 
 from __future__ import annotations
@@ -19,21 +24,22 @@ from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.replay import FORMAT, _check_tokens, _digest, _frame, _integer
 
 MODEL = "btc-threshold-proxy-v1"
+READINGS = 10_000  # Most contract readings at or before the limit.
+CANDLES = 100_000  # Most spot rows at or before the limit.
 _MAPPING = frozenset({"reference", "timezone", "cutoff_ms", "strike_usd", "comparison", "venue", "pair", "timeframe"})
 _RECORDING = frozenset({"format", "provider", "market_id", "source", "observations"})
-_BOUND = frozenset(
-    {"provider", "market_id", "source", "event_ticker", "close_ms", "payoff_currency", "rules_digest"}
-    | {"frame_sha256", "captured_at_ms", "decision_ms", "as_of_ms"}
-)
-_CONTRACT = _MAPPING | _BOUND | {"contract_sha256"}
+_TEXT = ("provider", "market_id", "source", "event_ticker", "payoff_currency", "rules_digest", "frame_sha256")
+_TIMES = ("close_ms", "captured_at_ms", "decision_ms", "as_of_ms")
+_CONTRACT = _MAPPING | {*_TEXT, *_TIMES, "contract_sha256"}
 _STREAM = frozenset({"venue", "pair", "timeframe", "candles"})
 _ROW = frozenset({"ts_ms", "received_ms", "close"})
 _FEEDS = {"kraken": {"BTCUSD", "XBTUSD"}, "coinbase": {"BTC-USD"}}
 _PRICE = re.compile(r"(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,12})?")
+_DAMAGED = (TypeError, KeyError, AttributeError, ArithmeticError, RecursionError)
 
 
 class Skip(ValueError):
-    """A named reason that a decision gets no forecast. Never a guess."""
+    """A named reason that a decision gets no forecast. Never a guess. Only ``bind`` raises it."""
 
     def __init__(self, reason):
         super().__init__(reason)
@@ -46,13 +52,14 @@ def _price(value):
     return Decimal(value)
 
 
-def _settings(terms):
-    """The operator's mapping. A placeholder reference is a named skip. Any other bad field raises."""
-    if not _known("source", terms["reference"]):
-        raise Skip("unknown_reference")
-    venue, pair, timeframe = terms["venue"], terms["pair"], terms["timeframe"]
+def _check(terms):
+    """The mapping's fields. A placeholder reference is well formed: it becomes a skip later."""
+    reference, venue, pair, timeframe = terms["reference"], terms["venue"], terms["pair"], terms["timeframe"]
     if (
-        terms["timezone"] != "UTC"
+        not isinstance(reference, str)
+        or len(reference) > 1024
+        or not reference.isprintable()
+        or terms["timezone"] != "UTC"
         or not _known("cutoff_ms", terms["cutoff_ms"])
         or terms["comparison"] not in ("above", "below")
         or not all(isinstance(v, str) for v in (venue, pair, timeframe))
@@ -63,6 +70,27 @@ def _settings(terms):
     _price(terms["strike_usd"])
 
 
+def _placed(rows, field, limit, cap):
+    """The rows whose ``field`` time is at or before ``limit``, in their order.
+
+    A row dated later is ignored whatever else it holds, so it never counts
+    against ``cap``. A row whose time cannot be read cannot be placed, so the
+    input is refused.
+    """
+    if not isinstance(rows, list):
+        raise ValueError("Supply a list of dated rows.")  # noqa: TRY004 - malformed input is a ValueError
+    counted = []
+    for row in rows:
+        if not isinstance(row, dict):
+            raise ValueError("A row without a readable time cannot be placed.")  # noqa: TRY004
+        if _integer(row.get(field)) > limit:
+            continue
+        if len(counted) == cap:
+            raise ValueError(f"Supply at most {cap} rows at or before the source time.")
+        counted.append(row)
+    return counted
+
+
 def _recording(recording):
     if (
         not isinstance(recording, dict)
@@ -71,9 +99,6 @@ def _recording(recording):
         or not isinstance(recording["provider"], str)
         or recording["provider"] not in PROVIDERS
         or recording["source"] not in ("Fixture", PROVIDERS[recording["provider"]] + " public data")
-        or not isinstance(recording["observations"], list)
-        or not 1 <= len(recording["observations"]) <= 10_000
-        or not all(isinstance(row, dict) for row in recording["observations"])
     ):
         raise ValueError("Choose a supported event recording.")
     identity = EventContractId(recording["provider"], PRODUCTION, recording["market_id"])
@@ -82,21 +107,37 @@ def _recording(recording):
     return identity
 
 
+def _reading(raw, identity):
+    """Fully check one reading. Whether its Polymarket book names the reading's tokens is returned for a skip."""
+    agrees = True
+    if identity.provider == "polymarket" and isinstance(raw.get("book"), dict) and "instrument" in raw:
+        agrees = raw["book"].get("instrument") == raw["instrument"]
+        raw = {**raw, "book": {**raw["book"], "instrument": raw["instrument"]}}
+    try:
+        return _frame(raw, identity).market, agrees
+    except _DAMAGED as exc:
+        raise ValueError("Choose a supported event recording.") from exc
+
+
 def bind(recording, mapping, *, decision_ms, as_of_ms):
     """Bind the mapping to the latest contract reading captured by the source time and before the decision.
 
-    A reading that cannot carry a forecast raises Skip with a named reason.
-    Operators must still check their mapping against the bound rules.
+    A reading that cannot carry a forecast raises Skip with a named reason,
+    after every malformed input has raised ValueError. Operators must still
+    check their mapping against the bound rules.
     """
     if not isinstance(mapping, dict) or set(mapping) != _MAPPING:
         raise ValueError("Declare the full BTC event mapping.")
-    _settings(mapping)
+    _check(mapping)
     if _integer(as_of_ms) > _integer(decision_ms):
         raise ValueError("A forecast cannot read a later source.")
     identity = _recording(recording)
     venue, market = identity.provider, identity.market_ticker
-    limit = min(as_of_ms, decision_ms - 1)
-    rows = [row for row in recording["observations"] if _integer(row.get("captured_at_ms")) <= limit]
+    rows = _placed(recording["observations"], "captured_at_ms", min(as_of_ms, decision_ms - 1), READINGS)
+    readings = [_reading(row, identity) for row in rows]
+    # Every input is well formed. Skips from here on.
+    if not _known("source", mapping["reference"]):
+        raise Skip("unknown_reference")
     if not rows:
         raise Skip("no_contract_observation")
     if len({row["captured_at_ms"] for row in rows}) != len(rows):
@@ -106,15 +147,14 @@ def bind(recording, mapping, *, decision_ms, as_of_ms):
             _check_tokens(rows, market)
         except (ValueError, TypeError) as exc:
             raise Skip("outcome_token_mismatch") from exc
-        books = [row["book"] for row in rows if isinstance(row.get("book"), dict)]
-        if any(book.get("instrument") != rows[0]["instrument"] for book in books):
+        if not all(agrees for _, agrees in readings):
             raise Skip("outcome_token_mismatch")
-    raw = max(rows, key=lambda row: row["captured_at_ms"])
+    latest = max(range(len(rows)), key=lambda i: rows[i]["captured_at_ms"])
+    raw, contract = rows[latest], readings[latest][0]
     try:
         # The capture archive stores this digest for the same reading (D-03).
         at, close, rules = _terms({"provider": venue, "market_id": market, "observations": [raw]}, (venue, market))
-        contract = _frame(raw, identity).market
-    except (TypeError, KeyError, ArithmeticError) as exc:
+    except _DAMAGED as exc:
         raise ValueError("Choose a supported event recording.") from exc
     if _shows_outcome(contract):
         raise Skip("outcome_known")
@@ -142,51 +182,53 @@ def bind(recording, mapping, *, decision_ms, as_of_ms):
     return {**terms, "contract_sha256": _digest(terms)}
 
 
-def _latest(candles, interval, through):
-    """The newest bar completed and received by ``through``, at its latest revision then.
+def _contract(contract):
+    """A binding in the form ``bind`` returns. Anything else raises ValueError, never TypeError."""
+    if not isinstance(contract, dict) or set(contract) != _CONTRACT:
+        raise ValueError("Review contract terms for this decision.")
+    _check(contract)
+    for key in _TIMES:
+        _integer(contract[key])
+    if (
+        not all(isinstance(contract[key], str) for key in (*_TEXT, "contract_sha256"))
+        or contract["provider"] not in PROVIDERS
+        or contract["source"] not in ("Fixture", PROVIDERS[contract["provider"]] + " public data")
+        or not _MARKET_IDS[contract["provider"]].fullmatch(contract["market_id"])
+        or contract["as_of_ms"] > contract["decision_ms"]
+        or contract["captured_at_ms"] > min(contract["as_of_ms"], contract["decision_ms"] - 1)
+        or contract["contract_sha256"] != _digest({k: v for k, v in contract.items() if k != "contract_sha256"})
+    ):
+        raise ValueError("Review contract terms for this decision.")
 
-    A bar is complete once its interval has ended, as ``drop_forming`` judges it.
-    A row received before then stays provisional: waiting never turns it into a close.
-    """
-    available = {}
-    ambiguous = False
-    for row in candles:
-        if not isinstance(row, dict) or set(row) != _ROW:
-            raise ValueError("Invalid spot publication.")
-        received = _integer(row["received_ms"])
-        if received > through:
-            continue
-        start = _integer(row["ts_ms"])
-        if start + interval > received:
-            continue
-        _price(row["close"])
-        ambiguous |= (start, received) in available
-        available[start, received] = {**row, "closed_ms": start + interval}
-    if ambiguous:
-        raise Skip("ambiguous_publication")
-    return available[max(available)] if available else None
+
+def _spot(row, interval):
+    """Fully check one spot row at or before the limit. Bars start on their interval, as provider bars do."""
+    if set(row) != _ROW or _integer(row["ts_ms"]) % interval:
+        raise ValueError("Invalid spot publication.")
+    _price(row["close"])
+    return row
 
 
 def forecast(contract, stream, *, decision_ms, as_of_ms):
-    """A fixed, intentionally uncalibrated probability probe. The spot proxy never settles the contract."""
-    if (
-        not isinstance(contract, dict)
-        or set(contract) != _CONTRACT
-        or contract["contract_sha256"] != _digest({k: v for k, v in contract.items() if k != "contract_sha256"})
-        or _integer(decision_ms) != _integer(contract["decision_ms"])
-        or _integer(as_of_ms) != _integer(contract["as_of_ms"])
-        or as_of_ms > decision_ms
-    ):
+    """A fixed, intentionally uncalibrated probability probe. The spot proxy never settles the contract.
+
+    Malformed input raises ValueError. Every skip is returned as a record: this never raises Skip.
+    """
+    _contract(contract)
+    if _integer(decision_ms) != contract["decision_ms"] or _integer(as_of_ms) != contract["as_of_ms"]:
         raise ValueError("Review contract terms for this decision.")
-    _settings(contract)
     if (
         not isinstance(stream, dict)
         or set(stream) != _STREAM
         or any(stream[k] != contract[k] for k in ("venue", "pair", "timeframe"))
-        or not isinstance(stream["candles"], list)
-        or len(stream["candles"]) > 100_000
     ):
         raise ValueError("Supply matching spot publication history.")
+    interval = TF_MS[contract["timeframe"]]
+    rows = [
+        _spot(row, interval)
+        for row in _placed(stream["candles"], "received_ms", min(as_of_ms, decision_ms - 1), CANDLES)
+    ]
+    # Every input is well formed. Skips from here on.
     result = {
         "model": MODEL,
         "reference": contract["reference"],
@@ -195,15 +237,21 @@ def forecast(contract, stream, *, decision_ms, as_of_ms):
         "spot": None,
         "probability_yes": None,
     }
-    if decision_ms >= min(contract["cutoff_ms"], _integer(contract["close_ms"])):
+    if not _known("source", contract["reference"]):
+        return {**result, "skip_reason": "unknown_reference"}
+    if decision_ms >= min(contract["cutoff_ms"], contract["close_ms"]):
         return {**result, "skip_reason": "past_cutoff"}
-    interval = TF_MS[contract["timeframe"]]
-    try:
-        latest = _latest(stream["candles"], interval, min(as_of_ms, decision_ms - 1))
-    except Skip as skip:
-        return {**result, "skip_reason": skip.reason}
-    if latest is None:
+    # A bar is complete once its interval has ended, as ``drop_forming`` judges it. A row
+    # received before then stays provisional: waiting never turns it into a close.
+    completed = [row for row in rows if row["ts_ms"] + interval <= row["received_ms"]]
+    if not completed:
         return {**result, "skip_reason": "no_available_close"}
+    # The newest bar, at its latest revision known then. Identical copies of that row are one row.
+    key = max((row["ts_ms"], row["received_ms"]) for row in completed)
+    used = [row for row in completed if (row["ts_ms"], row["received_ms"]) == key]
+    if any(row != used[0] for row in used):
+        return {**result, "skip_reason": "ambiguous_publication"}
+    latest = {**used[0], "closed_ms": key[0] + interval}
     if decision_ms - latest["closed_ms"] > interval:
         return {**result, "skip_reason": "stale_close"}
     close, strike = _price(latest["close"]), _price(contract["strike_usd"])

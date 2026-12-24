@@ -1,6 +1,7 @@
 """As-of BTC/USD research uses available publications, never the eventual revised close."""
 
 from copy import deepcopy
+from decimal import Decimal
 
 import pytest
 
@@ -164,12 +165,122 @@ def test_bound_rule_digest_is_the_capture_archive_digest_and_covers_orientation_
         ("no_available_close", [candle(start=NOW)]),
         ("stale_close", [candle(start=NOW - 4 * HOUR)]),
         ("ambiguous_publication", [candle(), candle("99")]),
-        ("ambiguous_publication", [candle(at=NOW - 20, start=NOW - 2 * HOUR), candle()] * 2),
+        ("ambiguous_publication", [candle("99", at=NOW + 50), candle(), candle("98", at=NOW + 50)]),
     ],
 )
 def test_missing_forming_stale_or_ambiguous_input_has_no_probability(reason, rows):
     output = project(rows)
     assert output["probability_yes"] is None and output["spot"] is None and output["skip_reason"] == reason
+
+
+def test_only_an_ambiguous_used_row_skips_and_identical_rows_are_not_ambiguous():
+    expected = project([candle()])
+    assert expected["probability_yes"] == "0.60"
+    assert project([candle(), candle()]) == expected
+    old_bar = [candle("1", at=NOW - 20, start=NOW - 2 * HOUR), candle("2", at=NOW - 20, start=NOW - 2 * HOUR)]
+    assert project([*old_bar, candle()]) == expected
+    old_revision = [candle("98", at=NOW + 1), candle("99", at=NOW + 1)]
+    assert project([*old_revision, candle()]) == expected
+
+
+def test_readings_and_candles_after_the_limit_never_count_against_the_caps():
+    alone = bind(source(frame(NOW)), mapping(), decision_ms=DECISION, as_of_ms=AS_OF)
+    crowded = source(frame(NOW), *[frame(DECISION)] * 10_000)
+    assert bind(crowded, mapping(), decision_ms=DECISION, as_of_ms=AS_OF) == alone
+    with pytest.raises(ValueError) as caught:
+        bind(source(*[frame(NOW)] * 10_001), mapping(), decision_ms=DECISION, as_of_ms=AS_OF)
+    assert not isinstance(caught.value, Skip)
+    expected = project([candle()])
+    assert project([candle(), *[candle(at=DECISION)] * 100_000]) == expected
+    with pytest.raises(ValueError) as caught:
+        project([candle()] * 100_001)
+    assert not isinstance(caught.value, Skip)
+
+
+def test_a_row_after_the_limit_is_ignored_whatever_it_holds_and_a_row_that_cannot_be_placed_is_refused():
+    alone = bind(source(frame(NOW)), mapping(), decision_ms=DECISION, as_of_ms=AS_OF)
+    for junk in (
+        {"captured_at_ms": DECISION},
+        {k: v for k, v in frame(DECISION).items() if k != "book"},
+        frame(DECISION, title=5),
+        {**frame(DECISION), "extra": 1},
+    ):
+        assert bind(source(frame(NOW), junk), mapping(), decision_ms=DECISION, as_of_ms=AS_OF) == alone
+    expected = project([candle()])
+    for junk in (
+        {"received_ms": DECISION},
+        candle("garbage", at=DECISION),
+        candle(at=DECISION, start=True),
+        candle(at=DECISION, start=NOW + 7),
+        {**candle(at=DECISION), "extra": 1},
+    ):
+        assert project([candle(), junk]) == expected
+    unplaced = (
+        {**frame(NOW), "captured_at_ms": "later"},
+        {k: v for k, v in frame(NOW).items() if k != "captured_at_ms"},
+    )
+    for junk in (*unplaced, "not a frame", None):
+        with pytest.raises(ValueError) as caught:
+            bind(source(frame(NOW), junk), mapping(), decision_ms=DECISION, as_of_ms=AS_OF)
+        assert not isinstance(caught.value, Skip)
+    earlier = {k: v for k, v in frame(NOW - 1000).items() if k != "book"}
+    for junk in (earlier, frame(NOW - 1000, title=5)):
+        with pytest.raises(ValueError) as caught:
+            bind(source(junk, frame(NOW)), mapping(), decision_ms=DECISION, as_of_ms=AS_OF)
+        assert not isinstance(caught.value, Skip)
+    for junk in (
+        {"ts_ms": NOW - HOUR, "received_ms": 10**20, "close": "1"},
+        {"ts_ms": NOW - HOUR, "close": "1"},
+        candle(at=True),
+        "not a row",
+        candle("garbage", at=NOW + 50, start=NOW),  # Provisional, but at or before the limit.
+        candle(at=NOW + 50, start=NOW - HOUR + 7),  # Not aligned to the hour.
+        {**candle(at=NOW + 50, start=NOW), "extra": 1},
+    ):
+        with pytest.raises(ValueError) as caught:
+            project([candle(), junk])
+        assert not isinstance(caught.value, Skip)
+
+
+def rehash(terms, **changes):
+    changed = {k: v for k, v in {**terms, **changes}.items() if k != "contract_sha256"}
+    return {
+        **changed,
+        "contract_sha256": _digest(changed) if all(type(v) in (str, int) for v in changed.values()) else "0",
+    }
+
+
+def test_malformed_input_is_a_value_error_before_any_skip_and_forecast_never_raises_a_skip():
+    placeholder = mapping(reference="unknown")
+    for call in (
+        lambda: bind(source(), placeholder, decision_ms=DECISION, as_of_ms=DECISION + 5),
+        lambda: bind(source(), placeholder, decision_ms=True, as_of_ms=True),
+        lambda: bind({"x": 1}, placeholder, decision_ms=DECISION, as_of_ms=AS_OF),
+        lambda: bind(source(), mapping(reference="unknown", timezone="EST"), decision_ms=DECISION, as_of_ms=AS_OF),
+        lambda: bind(source(), mapping(reference=5), decision_ms=DECISION, as_of_ms=AS_OF),
+        lambda: bind(source(), mapping(reference="index\nB"), decision_ms=DECISION, as_of_ms=AS_OF),
+        lambda: bind(source(), mapping(reference="x" * 1025), decision_ms=DECISION, as_of_ms=AS_OF),
+    ):
+        with pytest.raises(ValueError) as caught:
+            call()
+        assert not isinstance(caught.value, Skip)
+    terms = contract()
+    for changes in (
+        {"strike_usd": Decimal("100.5")},
+        {"reference": {"a"}},
+        {"close_ms": True},
+        {"captured_at_ms": DECISION + 999},
+        {"captured_at_ms": AS_OF + 1},
+        {"provider": "elsewhere"},
+    ):
+        with pytest.raises(ValueError) as caught:
+            forecast(rehash(terms, **changes), stream(candle()), decision_ms=DECISION, as_of_ms=AS_OF)
+        assert not isinstance(caught.value, Skip)
+    unknown = forecast(rehash(terms, reference="unknown"), stream(candle()), decision_ms=DECISION, as_of_ms=AS_OF)
+    assert unknown["probability_yes"] is None and unknown["skip_reason"] == "unknown_reference"
+    past = bind(source(), mapping(cutoff_ms=DECISION), decision_ms=DECISION, as_of_ms=AS_OF)
+    with pytest.raises(ValueError):
+        forecast(past, stream(candle("garbage")), decision_ms=DECISION, as_of_ms=AS_OF)
 
 
 @pytest.mark.parametrize(
