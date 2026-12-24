@@ -300,7 +300,7 @@ def read_records_lenient(home: Path) -> list[dict]:
             continue
         models = _models(path)
         end = 0
-        for line in data.splitlines(keepends=True):
+        for line in io.BytesIO(data):
             end += len(line)
             try:
                 record = json.loads(line.decode("utf-8"))

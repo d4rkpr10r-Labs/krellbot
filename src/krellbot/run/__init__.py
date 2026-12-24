@@ -5734,36 +5734,32 @@ def _record_tick(
 
 
 def _already_journaled(home: Path, pack_id: str, bar_ts: int, *, venue: str, pair: str) -> bool:
-    journal_dir = Path(home) / "journal"
-    if not journal_dir.is_dir():
-        return False
-    for path in sorted(journal_dir.glob("*.jsonl")):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except OSError:
+    from krellbot.run.reconcile import _tick_records
+
+    for rec in _tick_records(home):
+        if rec.get("pack") != pack_id:
             continue
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
+        stamp = rec.get("bar_ts")
+        if type(stamp) not in (int, str):
+            continue
+        try:
+            if int(stamp) != bar_ts:
                 continue
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if rec.get("kind") == "tick" and rec.get("pack") == pack_id and int(rec.get("bar_ts", 0)) == int(bar_ts):
-                recorded_venue = rec.get("venue")
-                detail = rec.get("detail")
-                # Neither a reconciled outcome nor an operator close is the
-                # tick's own evaluation of the bar, so the bar still runs.
-                if isinstance(detail, dict) and detail.get("reason") in (RECONCILED_REASON, CLOSE_REASON):
-                    continue
-                recorded_pair = detail.get("pair") if isinstance(detail, dict) else None
-                # Ambiguous legacy dimensions remain conservative wildcards.
-                if isinstance(recorded_venue, str) and recorded_venue.strip() and recorded_venue != venue:
-                    continue
-                if isinstance(recorded_pair, str) and recorded_pair.strip() and recorded_pair != pair:
-                    continue
-                return True
+        except ValueError:
+            continue
+        recorded_venue = rec.get("venue")
+        detail = rec.get("detail")
+        # Neither a reconciled outcome nor an operator close is the
+        # tick's own evaluation of the bar, so the bar still runs.
+        if isinstance(detail, dict) and detail.get("reason") in (RECONCILED_REASON, CLOSE_REASON):
+            continue
+        recorded_pair = detail.get("pair") if isinstance(detail, dict) else None
+        # Ambiguous legacy dimensions remain conservative wildcards.
+        if isinstance(recorded_venue, str) and recorded_venue.strip() and recorded_venue != venue:
+            continue
+        if isinstance(recorded_pair, str) and recorded_pair.strip() and recorded_pair != pair:
+            continue
+        return True
     return False
 
 
