@@ -62,6 +62,17 @@ it.each([
   expect(screen.queryByText(/2\.500/)).toBeNull();
 });
 
+it.each([401, 403])("says to reload after a %i, not to check the pair", async (status) => {
+  render(<SpotBooks />);
+  fireEvent.click(screen.getByText("Spot order books"));
+  const button = await screen.findByRole("button", { name: "Read public book" });
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ detail: "session required" }, { status })));
+  fireEvent.click(button);
+  const message = (await screen.findByRole("alert")).textContent;
+  expect(message).toMatch(/session has ended.*Reload the page.*log in again/);
+  expect(message).not.toContain("pair");
+});
+
 it("lets a keyboard reach the scrolling levels and counts one level in the singular", async () => {
   await open(book);
   const levels = await screen.findByRole("region", { name: "Order book levels" });

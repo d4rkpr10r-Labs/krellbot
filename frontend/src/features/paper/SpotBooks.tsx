@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
-import { readJson } from "../markets/client";
+import { readJson, SessionEnded } from "../markets/client";
 
 type Level = [string, string];
 type Book = {
@@ -109,8 +109,13 @@ function SpotBookPreview() {
       ) {
         setError("Depth unavailable. The snapshot could not be verified.");
       } else setBook(row);
-    } catch {
-      if (!controller.signal.aborted) setError("Depth unavailable. Check the pair and reconnect if needed.");
+    } catch (failure) {
+      if (controller.signal.aborted) return;
+      setError(
+        failure instanceof SessionEnded
+          ? "This page's session has ended. Reload the page, log in again if asked, then read the book again."
+          : "Depth unavailable. Check the pair and reconnect if needed.",
+      );
     } finally {
       if (!controller.signal.aborted) setBusy(false);
     }
