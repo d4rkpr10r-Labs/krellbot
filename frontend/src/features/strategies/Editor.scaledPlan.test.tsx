@@ -29,16 +29,28 @@ async function hintFor(execution: Record<string, unknown>): Promise<string | nul
   return (await screen.findByText(/recurring paper buys/i)).textContent;
 }
 
+const opening =
+  "Recurring paper buys can add to the position they build. A run started while this strategy holds a " +
+  "position buys nothing until it sells. ";
+const weights = "Entry weights split each cycle. ";
+const targets = "Profit targets sell part of the position, and one stop covers the rest. ";
+const trail = "The stop trails the highest price since the first buy and never moves down. ";
+const split = [{ ...entry, weight_bps: 4000 }, { ...entry, weight_bps: 6000 }];
+const whole = [{ ...entry, weight_bps: 10000 }];
+const sales = [{ gain_bps: 500, weight_bps: 10000 }];
+
 it.each([
-  ["weighted entries", { entries: [{ ...entry, weight_bps: 4000 }, { ...entry, weight_bps: 6000 }] }],
-  ["profit targets", { entries: [{ ...entry, weight_bps: 10000 }], take_profits: [{ gain_bps: 500, weight_bps: 10000 }] }],
-  ["a trailing stop", { entries: [{ ...entry, weight_bps: 10000 }], trailing_stop_bps: 200 }],
-])("explains a plan with %s before Run", async (_name, plan) => {
+  ["weighted entries", { entries: split }, weights + "Each installment and skip"],
+  ["profit targets", { entries: whole, take_profits: sales }, targets + "Each installment, sale and skip"],
+  ["a trailing stop", { entries: whole, trailing_stop_bps: 200 }, trail + "Each installment and skip"],
+  [
+    "all three",
+    { entries: split, take_profits: sales, trailing_stop_bps: 200 },
+    weights + targets + trail + "Each installment, sale and skip",
+  ],
+])("explains a plan with %s, and only what it has, before Run", async (_name, plan, middle) => {
   expect(await hintFor({ ...plan, budget_schedule: schedule })).toBe(
-    "Recurring paper buys can add to the position they build. A run started while this strategy holds a " +
-      "position buys nothing until it sells. Entry weights split each cycle. Profit targets sell part of the " +
-      "position, and one stop covers the rest. Each installment, sale and skip is recorded in Operations. " +
-      "Backtesting is unavailable for this plan.",
+    opening + middle + " is recorded in Operations. Backtesting is unavailable for this plan.",
   );
 });
 

@@ -200,6 +200,12 @@ ENTRY_SKIPPED_MINIMUM_NOT_MET = "minimum_not_met"
 # a plan file that no longer passes the plan check. It buys nothing; its exits,
 # stop repair and stop raise still follow its v1 rules (``signal_rules``).
 PLAN_REFUSED = "plan_refused"
+# Tick ``intent_refused`` code on each bar, other than an exit bar, a spot plan
+# 1.1 arm finds stops on its pair other than its own resting sell for exactly
+# what it owns (``Installment.protected_by``). It is also the reason of a due
+# installment it holds. The arm buys nothing, sells nothing at a profit target
+# and raises no stop. Its pack exit still sells what it owns.
+PROTECTION_MISMATCH = "protection_mismatch"
 
 
 # ---- coid ----------------------------------------------------------------
@@ -1462,6 +1468,9 @@ def tick(
             except InstrumentMetadataError as exc:
                 metadata_refusal = exc.code
             order = None
+            # The pack's own decision. A plan's profit sale replaces ``target``.
+            signal = target
+            mismatch = False
             if schedule is not None and latest is not None:
                 order = installment(
                     armed,
@@ -1512,11 +1521,16 @@ def tick(
                 current_stops = [
                     (o.coid, o.side, o.qty) for o in snap_orders if o.pair == armed.pair and o.stop_price is not None
                 ]
-                if not ensure_stop_entry and target.reason != "exit" and not order.protected_by(current_stops):
+                mismatch = not ensure_stop_entry and target.reason != "exit" and not order.protected_by(current_stops)
+                if mismatch:
                     # A stop this arm cannot verify holds its scheduled buys,
-                    # profit sales and stop raises. The pack's own exit still
-                    # sells what is owned, as it does for any run.
-                    order.reason = "protection_mismatch"
+                    # profit sales and stop raises, and is recorded on every
+                    # bar. The pack's own exit still sells what is owned, as
+                    # it does for any run.
+                    if order.ready:
+                        order.reason = PROTECTION_MISMATCH
+                    pack_intent_refused.setdefault(armed.pack_id, PROTECTION_MISMATCH)
+                    print("scheduled orders held: the arm's protection cannot be verified", flush=True)
                 elif order.ladder is not None:
                     target = order.ladder.evaluate(
                         order,
@@ -1530,9 +1544,14 @@ def tick(
                         if rules is not None and owned
                         else None,
                     )
-            stop_to_raise = None if order and order.reason == "protection_mismatch" else target.stop_price
-            if order and order.ladder and order.ladder.trailing_price and target.reason == "flat":
-                stop_to_raise = order.ladder.trailing_price
+            stop_to_raise = target.stop_price
+            if order is not None and order.ladder is not None and (order.ladder.targets or target.reason == "flat"):
+                # A flat bar raises a plan's trail. A bar that decides a profit
+                # sale still raises the signal's stop, or the trail where it is
+                # higher, whether the sale fills, is refused or is held.
+                stop_to_raise = order.ladder.stop
+            if mismatch:
+                stop_to_raise = None
             entry_ready = (
                 not blocked
                 and not entries_suppressed
@@ -1741,11 +1760,13 @@ def tick(
             elif target.reason == "exit" and owned > Decimal(0) and not exits_held and not repair_exited:
                 # What the exit sells, and whether it may sell at all.
                 exit_sell: Decimal | None = owned
-                scaled = order.ladder if order is not None and order.ladder and order.ladder.sell else None
+                scaled = order.ladder if order is not None and order.ladder and order.ladder.targets else None
                 if scaled:
                     # The paper venue atomically resizes the stop with the
                     # sale. Cancelling first would expose the unsold units.
-                    exit_sell = scaled.sell
+                    # A profit sale of no units sells nothing: it is never
+                    # the whole exit.
+                    exit_sell = scaled.sell if scaled.sell > 0 else None
                 elif _tells_own_stops(venue_obj):
                     # A live venue: cancel only this arm's stops, and sell only
                     # once the venue shows none of them open. Otherwise the
@@ -1940,6 +1961,8 @@ def tick(
             if order is not None:
                 refusal = pack_intent_refused.get(armed.pack_id) or entry_skipped.get(ENTRY_SKIPPED_KEY)
                 trace_extra["installment"] = order.finish(refusal)
+            # A profit sale that was refused, held or empty sold nothing.
+            scaled_unsold = bool(order and order.ladder and order.ladder.targets) and not exit_qty
             armed.owned_qty = owned
             transient.remember(home, venue_obj, armed)
             _record_tick(
@@ -1951,7 +1974,8 @@ def tick(
                 detail={
                     "pair": armed.pair,
                     "mode": armed.mode,
-                    "reason": target.reason,
+                    # It records the pack's own decision, not an exit.
+                    "reason": (signal if scaled_unsold else target).reason,
                     "entry_qty": str(entry_qty),
                     "exit_qty": str(exit_qty),
                     "stop_qty": str(stop_fill_qty),

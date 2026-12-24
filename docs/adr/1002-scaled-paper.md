@@ -9,3 +9,4 @@
 **Consequences** A partial sale, the resized stop and the completed levels persist together. A trail uses the close at entry and subsequent observed highs, only raising protection. The existing stop is checked before raising it. A trail does not imply a fill against an earlier low of the same bar. A new arm without a cost basis holds scaled sales and additions. A stop the arm cannot verify holds buys, profit sales and raises. In both cases the underlying exit and protective stop remain available. The wallet's receipt names each sale, so a sale whose record is lost is journaled once from it. Only paper arms admit schedules. No live or v1 backtest behavior changes.
 
 **Reversal** Remove the expanded capability for new arms. Keep completion records and exit handling while old positions are open.
+An older build would journal a lost take-profit sale record as a zero-quantity buy.

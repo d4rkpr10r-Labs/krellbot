@@ -48,6 +48,8 @@ the run holds a position bought before it.
 - A schedule is optional. Bar counts are integers from 1 to 1,000,000.
   Prices and amounts are positive fixed-point strings with at most 12 digits
   on each side of the decimal point. One installment must fit within the cap.
+- Weights, gains, the trailing distance and bar counts are written without a
+  decimal point: `4000.0` is refused.
 
 **Validate** checks the signals and order instructions. The paper engine
 accepts [recurring market buys](trading-modes.md#recurring-paper-buys-in-11),

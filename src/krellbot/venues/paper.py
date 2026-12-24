@@ -428,8 +428,13 @@ class PaperVenue:
         if sell_price is None:
             raise ValueError("paper: no candle available to price exit")
         remainder = None
-        if order is not None and order.ladder is not None and order.ladder.sell:
-            if (coid, pair, qty) != (order.coid, order.pair, order.ladder.sell) or sell_price < order.ladder.minimum:
+        if order is not None and order.ladder is not None:
+            # Only the sale the ladder decided, and never a sale of no units.
+            if (
+                not qty > 0
+                or (coid, pair, qty) != (order.coid, order.pair, order.ladder.sell)
+                or sell_price < order.ladder.minimum
+            ):
                 order.reason = "profit_price_not_met"
                 raise ValueError("paper: profit target not reached at execution")
             old = [o for o in self._state["open_orders"] if o["pair"] == pair and o.get("stop_price") is not None]
@@ -441,10 +446,11 @@ class PaperVenue:
                 raise ValueError("paper: scaled sale has no matching protection")
             if qty < order.owned:
                 remainder = {**old[0], "qty": order.owned - qty}
-                if order.ladder.trailing_price is not None:
+                if order.ladder.stop is not None:
+                    # The higher of the resting stop and this bar's: the signal's own, or the trail.
                     remainder["stop_price"] = max(
                         Decimal(str(remainder["stop_price"])),
-                        _quantize(order.ladder.trailing_price, rules.price_decimals),
+                        _quantize(order.ladder.stop, rules.price_decimals),
                     )
             order.ladder.complete()
             order.reason = TAKE_PROFIT

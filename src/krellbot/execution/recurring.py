@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 
 from krellbot.data.candles import TF_MS
 from krellbot.execution.ladder import Ladder, progress
@@ -83,6 +83,18 @@ class Installment:
         return receipt
 
 
+def _journaled_peak(ladder: object) -> str | None:
+    """A journaled trail peak, or None for a damaged record: the wallet's own peak then stands."""
+    peak = ladder.get("peak") if isinstance(ladder, dict) else None
+    if not isinstance(peak, str):
+        return None
+    try:
+        value = Decimal(peak)
+    except InvalidOperation:
+        return None
+    return peak if value.is_finite() and value >= 0 else None
+
+
 def previous_installment(wallet: dict, records: list[dict], armed) -> dict:
     """The wallet owns committed spending. The journal advances the clock on skipped slots."""
     previous = dict(wallet.get(armed.arm_id, {}))
@@ -105,8 +117,9 @@ def previous_installment(wallet: dict, records: list[dict], armed) -> dict:
         if slot["bar_ms"] > previous.get("bar_ms", -1):
             previous.setdefault("anchor_ms", slot["anchor_ms"])
             previous["bar_ms"] = slot["bar_ms"]
-            if "ladder" in previous and "ladder" in slot:
-                previous["ladder"] = {**previous["ladder"], "peak": slot["ladder"]["peak"]}
+            peak = _journaled_peak(slot.get("ladder"))
+            if isinstance(previous.get("ladder"), dict) and peak is not None:
+                previous["ladder"] = {**previous["ladder"], "peak": peak}
         # A protective repair can occur between buys. Trust its journaled
         # identity only when the repair and its own receipt agree.
         if (

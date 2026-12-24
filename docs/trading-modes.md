@@ -121,14 +121,18 @@ Profit sales are checked every observed closed bar. A modeled price at least
 5% above the average buy fill sells 30% of the position. At 10%, the engine
 sells the rest. Fees still apply. A jump over both targets sells once. Small
 sales wait if they would leave less than the venue minimum. No buys follow
-a partial sale until flat. One stop covers all remaining units. The 2% trail
-starts at the entry close and follows later observed highs. It takes effect
-after that bar. A pack exit or a triggered stop can sell sooner.
+a partial sale until flat. One stop covers all remaining units. It rises to
+the pack's stop or the trail, whichever is higher, on the bar of a sale too,
+and never moves down. The 2% trail starts at the entry close and follows later
+observed highs. It takes effect after that bar. A due buy waits while the
+trail is at or above the close. A pack exit or a triggered stop can sell sooner.
 
 **Operations → Journal** shows the amount sold and the remaining quantity.
 The installment receipt records the skipped buy and the target numbers sold.
 A mismatched stop identifier, side or quantity holds scheduled changes until
-protection can be verified. The pack's exit and the stop still sell.
+protection can be verified. Each such bar is journaled as
+`refused: protection_mismatch` and raises an Operations alert. The pack's exit
+and the stop still sell.
 A newly armed position with no recorded average cost waits for an ordinary
 exit or manual close before using profit targets.
 

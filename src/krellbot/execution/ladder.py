@@ -16,6 +16,8 @@ class Ladder:
     completed: int
     peak: Decimal
     trailing_price: Decimal | None = None
+    # The stop for what stays owned after this bar's profit sale.
+    stop: Decimal | None = None
     sell: Decimal = Decimal(0)
     minimum: Decimal = Decimal(0)
     targets: list[int] = field(default_factory=list)
@@ -56,6 +58,10 @@ class Ladder:
             # A re-arm with an existing position may lack its original basis.
             hold("basis_unknown")
             return target
+        rows = plan.get("take_profits", [])
+        remaining = rows[self.completed :]
+        if owned and self.completed and remaining:
+            hold("scaling_out")
         trailing = plan.get("trailing_stop_bps")
         if trailing:
             self.peak = max(self.peak, Decimal(str(latest.high if owned else latest.close)))
@@ -63,14 +69,13 @@ class Ladder:
             self.trailing_price = max(target.stop_price or Decimal(0), stop)
             if target.long:
                 target = Target(True, self.trailing_price, "entry")
-        rows = plan.get("take_profits", [])
-        if not owned or not rows or rules is None:
+        # The signal's own stop, or the trail where it is higher.
+        self.stop = self.trailing_price if trailing else target.stop_price
+        if target.long and target.stop_price >= Decimal(str(latest.close)):
+            # Units bought now would rest under a stop the next bar can reach at once.
+            hold("stop_at_or_above_close")
+        if not owned or not remaining or rules is None:
             return target
-        remaining = rows[self.completed :]
-        if not remaining:
-            return target
-        if self.completed:
-            hold("scaling_out")
         crossed = []
         for row in remaining:
             threshold = self.average * (10000 + row["gain_bps"]) / 10000
@@ -90,7 +95,8 @@ class Ladder:
             quantity = (owned * fraction).quantize(Decimal(1).scaleb(-rules.lot_decimals), rounding=ROUND_DOWN)
         rest = owned - quantity
         if (
-            quantity < rules.ordermin
+            quantity <= 0
+            or quantity < rules.ordermin
             or quantity * self.minimum < rules.costmin
             or (rest and (rest < rules.ordermin or rest * self.minimum < rules.costmin))
         ):
