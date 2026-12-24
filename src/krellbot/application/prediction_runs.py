@@ -12,7 +12,7 @@ from dataclasses import asdict
 from decimal import Decimal
 from pathlib import Path
 
-from krellbot.application import live_gate
+from krellbot.application import global_loss, live_gate
 from krellbot.domain.event_contract import (
     LOCAL_PAPER,
     PRODUCTION,
@@ -81,7 +81,23 @@ def _read_runs(path, run_id=None):
     return read_sqlite_snapshot(path, select, missing=[])
 
 
-def _book(provider, run, now, trace):
+def _read_each_run(path):
+    """Restore each stored run on its own: the runs, and the error class of each row that failed."""
+
+    def select(db):
+        runs, failed = [], {}
+        if db.execute("SELECT 1 FROM sqlite_master WHERE name='prediction_runs'").fetchone():
+            for run_id, payload in db.execute("SELECT id, payload FROM prediction_runs ORDER BY id"):
+                try:
+                    runs.append(_restore_run(payload))
+                except Exception as exc:  # noqa: BLE001 - name the row and keep reading the others
+                    failed[run_id] = type(exc).__name__
+        return runs, failed
+
+    return read_sqlite_snapshot(path, select, missing=([], {}))
+
+
+def _book(provider, run, now, trace=None):
     if run["provider"] == "polymarket" and hasattr(provider, "get_recording_book"):
         raw, native_ids = provider.get_recording_book(run["market_id"])
     else:
@@ -99,8 +115,30 @@ def _book(provider, run, now, trace):
         return EventContractBook.from_yes_coordinate(bids=levels("bids"), asks=levels("asks"))
 
     yes = native("yes")
-    observe_book(trace, raw, native_ids)
+    if trace is not None:
+        observe_book(trace, raw, native_ids)
     return (OutcomeBooks(yes, native("no")) if run["provider"] == "polymarket" else yes), stamp
+
+
+def _record_bid(home, run, market, book, stamp, side, trace=None):
+    levels = book.executable("sell_" + side)
+    native = getattr(book, side) if isinstance(book, OutcomeBooks) else book
+    price = levels[0].price if levels and not native.crossed else None
+    if run["provider"] == "polymarket" and trace is not None and not trace.get("native_sha256"):
+        price = None
+    if price is not None:
+        coordinate = native.payout - price if run["provider"] == "kalshi" and side == "no" else price
+        if not market.price_grid.check(coordinate).ok:
+            price = None
+    # Without a loss limit the mark only values the display, which then reads stale or unknown.
+    try:
+        global_loss.record_mark(home, run["provider"], run["market_id"], side, price, stamp)
+    except OSError as exc:
+        if global_loss.enabled(home):
+            raise ValueError("paper_mark_unavailable") from exc
+    except ValueError:
+        if global_loss.enabled(home):
+            raise
 
 
 class _RunBusy(ValueError):
@@ -123,6 +161,20 @@ class PredictionRuns:
             return {"runs": []}
         store = OperationalStore(self.path)
         return {"runs": [self._view(run, store) for run in _read_runs(self.path)]}
+
+    def status_each(self):
+        """Like status(), but a run that cannot be read or valued is named instead of hiding the others."""
+        if not (self.home / "run" / "prediction-runs.enabled").is_file():
+            return [], {}
+        store = OperationalStore(self.path)
+        rows, failed = _read_each_run(self.path)
+        views = []
+        for run in rows:
+            try:
+                views.append(self._view(run, store))
+            except Exception as exc:  # noqa: BLE001 - one run's account never hides another's
+                failed[run["run_id"]] = type(exc).__name__
+        return views, failed
 
     def detail(self, run_id):
         strategy_owner(run_id)
@@ -162,8 +214,10 @@ class PredictionRuns:
                 if run:
                     self._recover(db, run, _ledger(store, run), owner)
                 if action == "arm":
-                    if run is None:
-                        require_current_forecast(config, self.now())
+                    creating = run is None
+                    if creating:
+                        declared_ms = self.now()
+                        require_current_forecast(config, declared_ms)
                         run = {
                             **config,
                             "pack": pack,
@@ -175,7 +229,12 @@ class PredictionRuns:
                     # Persist identity first. Funding is idempotent on the same allocation.
                     with live_gate.entry_commit(self.home, freeze.generation):
                         (self.home / "run" / "prediction-runs.enabled").touch(exist_ok=True)
-                        self._save(db, run)
+                        from krellbot.application.forecasts import declare_arm
+
+                        with store.transaction() as tx:
+                            self._save(tx, run)
+                            if creating:
+                                declare_arm(tx, run, declared_ms)
                         _ledger(store, run).fund(owner, Decimal(run["capital"]))
                 elif run is None:
                     raise ValueError("Unknown prediction run.")
@@ -259,6 +318,7 @@ class PredictionRuns:
                 "UPDATE prediction_ticks SET decision=? WHERE run_id=? AND request_id=?", (_json(decision), *params)
             )
             self._save(tx, run)
+        live_gate.check_paper_loss(self.home)
         return self._view(run, store)
 
     def _decide(self, run, ledger, owner, request_id, freeze, trace):
@@ -272,9 +332,26 @@ class PredictionRuns:
         if not 0 <= self.now() - market.observed_at_ms <= MAX_AGE_MS:
             raise ValueError("stale_market")
         observe_market(trace, market, native_ids)
+        from krellbot.application.forecasts import note_market
+
+        # Best effort. Evidence that the event was undecided never changes this tick.
+        note_market(ledger.store, market, self.now())
         position = ledger.observe(market, owner=owner)
         if position["status"] != "no_position":
             status = position["status"]
+            if status == "open":
+                # A valuation read serves current value and the workstation limit, not this strategy.
+                # Its private trace checks the outcome token mapping and never enters the comparison.
+                check = {}
+                observe_market(check, market, native_ids)
+                try:
+                    current, stamp = _book(client, run, self.now, check)
+                except (PredictionReadError, ValueError, KeyError, ArithmeticError, TypeError):
+                    # A failed, stale or malformed read observed nothing. The last bid stays and ages out.
+                    pass
+                else:
+                    # A book that was read without a usable bid records an unknown price.
+                    _record_bid(self.home, run, market, current, stamp, position["leg"], check)
             return {
                 "status": "holding" if status == "open" else status,
                 "reason": "observe_position",
@@ -355,6 +432,7 @@ class PredictionRuns:
         now = self.now()
         if now >= run["expires_at_ms"]:
             return {"status": "refused", "reason": "forecast_expired"}
+        _record_bid(self.home, run, market, fresh, when, choice["intent"].removeprefix("buy_"), trace)
         order = ledger.execute(
             market=market,
             book=fresh,

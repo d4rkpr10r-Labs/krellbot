@@ -26,7 +26,7 @@
 
 .kbot-ops__home-restore .kbot-ops__panel-title {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   letter-spacing: -0.01em;
   color: var(--text, #e9f0f5);
@@ -38,7 +38,7 @@
 .kbot-ops__home-restore .kbot-ops__home-restore-error,
 .kbot-ops__home-restore .kbot-ops__home-restore-live-ready {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.45;
   max-width: 62ch;
 }
@@ -60,7 +60,7 @@
 .kbot-ops__home-restore .kbot-ops__home-restore-file-label {
   display: grid;
   gap: 6px;
-  font-size: 12px;
+  font-size: var(--font-size-xs);
   font-weight: 600;
   color: var(--muted, #abc4d8);
 }
@@ -73,7 +73,7 @@
   border-radius: 6px;
   background: var(--panel, #18354a);
   color: var(--text, #e9f0f5);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   cursor: pointer;
 }

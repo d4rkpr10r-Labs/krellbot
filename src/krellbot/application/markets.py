@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import time
 import unicodedata
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 from krellbot.predictions.public_http import FixtureTransport, PredictionReadError, PublicPredictionTransport
@@ -65,6 +67,98 @@ def _clean(value):
     return value
 
 
+# Bound the number of public requests per explicit search, even for an
+# empty match set. The provider's continuation stays a native cursor.
+SEARCH_PAGE_CAP = 8
+_CLOSE_WINDOWS = {"1h": 1, "24h": 24, "7d": 168}
+_GROUP_FIELDS = ("category", "series_ticker", "event_ticker")
+_SEARCH_FIELDS = ("title", "yes_label", "market_id", "condition_id", *_GROUP_FIELDS)
+
+
+def _list_page(client, provider, limit, cursor):
+    body = client.list_markets(limit=limit, cursor=cursor)
+    if len(body["markets"]) > limit or any(
+        not _MARKET_IDS[provider].fullmatch(row["market_id"]) or row["provider"] != provider for row in body["markets"]
+    ):
+        raise ValueError("unexpected market list")
+    following = body.get("next_cursor")
+    if following is not None and (
+        not isinstance(following, str) or not _CURSORS[provider].fullmatch(following) or following == cursor
+    ):
+        raise ValueError("invalid next page")
+    return body
+
+
+def _cursor_tag(cursor):
+    return hashlib.sha256(cursor.encode()).hexdigest()[:24]
+
+
+def _search(client, transport, provider, limit, cursor, q, group, closes, prior):
+    """Filter validated provider pages locally. Never send search text upstream."""
+    q, group = q.strip().casefold(), group.strip().casefold()
+    seen = {cursor}
+    history = [prior[i : i + 24] for i in range(0, len(prior), 24)]
+    cycle = False
+    matches = {}
+    checked = missing_close = 0
+    groups = set()
+    as_of = transport.oldest_receipt_ms if isinstance(transport, FixtureTransport) else int(time.time() * 1000)
+    start = datetime.fromtimestamp(as_of / 1000, timezone.utc)
+    end = start + timedelta(hours=_CLOSE_WINDOWS.get(closes, 0))
+    times = []
+    for count in range(1, SEARCH_PAGE_CAP + 1):
+        # Request only as many additional rows as we can return. A cursor
+        # always points beyond a fully examined page, even on broad queries.
+        if cursor is not None:
+            history.append(_cursor_tag(cursor))
+        page = _list_page(client, provider, limit - len(matches), cursor)
+        cursor = page.get("next_cursor")
+        if cursor is not None and cursor in seen:
+            raise ValueError("repeated market cursor")
+        if cursor is not None and _cursor_tag(cursor) in history:
+            cycle, cursor = True, None
+        seen.add(cursor)
+        stamp = page.get("observed_at_ms", as_of)
+        if type(stamp) is not int or stamp < 0:
+            raise ValueError("invalid observation time")
+        times.append(stamp)
+        for raw in page["markets"]:
+            row = _clean(raw)
+            checked += 1
+            labels = [row[k] for k in _GROUP_FIELDS if row.get(k) and len(row[k]) <= 128]
+            groups.update(labels)
+            if group and all(group != label.casefold() for label in labels):
+                continue
+            if q and not any(q in (row.get(k) or "").casefold() for k in _SEARCH_FIELDS):
+                continue
+            if closes:
+                if not row.get("close_time"):
+                    missing_close += 1
+                    continue
+                close_at = datetime.fromisoformat(row["close_time"].replace("Z", "+00:00"))
+                if not start < close_at <= end:
+                    continue
+            matches.setdefault(row["market_id"], row)
+        busy = getattr(transport, "provider_busy", False) is True
+        if busy or cursor is None or len(matches) == limit:
+            break
+    return {
+        "markets": list(matches.values()),
+        "next_cursor": cursor,
+        "observed_at_ms": min(times),
+        "search": {
+            "as_of_ms": as_of,
+            "contracts_checked": checked,
+            "pages_checked": count,
+            "complete": cursor is None and not busy and not cycle,
+            "cycle": cycle,
+            "prior": "".join(history[-96:]),
+            "groups": sorted(groups),
+            "missing_close": missing_close,
+        },
+    }
+
+
 def read_market(
     home: Path,
     *,
@@ -73,6 +167,10 @@ def read_market(
     book: bool = False,
     limit: str = "20",
     cursor: str | None = None,
+    q: str = "",
+    group: str = "",
+    closes: str = "",
+    prior: str = "",
     transport=None,
     use_cache: bool = True,
 ) -> dict:
@@ -85,6 +183,20 @@ def read_market(
     if cursor is not None and not _CURSORS[provider].fullmatch(cursor):
         raise _invalid("Invalid pagination cursor.")
 
+    if any(not isinstance(term, str) or len(term) > 128 or _clean(term) != term for term in (q, group)):
+        raise _invalid("Use at most 128 printable characters per search field.")
+    if closes and closes not in _CLOSE_WINDOWS:
+        raise _invalid("Choose a closing window of 1h, 24h or 7d.")
+    searching = bool(q.strip() or group.strip() or closes)
+    if prior and (
+        not searching
+        or not cursor
+        or not re.fullmatch(r"(?:[a-f0-9]{24}){1,96}", prior)
+        or _cursor_tag(cursor) in [prior[i : i + 24] for i in range(0, len(prior), 24)]
+    ):
+        raise _invalid("Invalid search continuation.")
+    if searching and (market_id is not None or book):
+        raise _invalid("Search is available on contract lists only.")
     offline = prediction_offline()
     if offline:
         transport = FixtureTransport(home, provider)
@@ -95,19 +207,10 @@ def read_market(
     client = _provider(provider, transport)
     try:
         if market_id is None:
-            body = client.list_markets(limit=int(limit), cursor=cursor)
-            if len(body["markets"]) > int(limit) or any(
-                not _MARKET_IDS[provider].fullmatch(row["market_id"]) or row["provider"] != provider
-                for row in body["markets"]
-            ):
-                raise ValueError("unexpected market list")
-            next_cursor = body.get("next_cursor")
-            if next_cursor is not None and (
-                not isinstance(next_cursor, str)
-                or not _CURSORS[provider].fullmatch(next_cursor)
-                or next_cursor == cursor
-            ):
-                raise ValueError("invalid next page")
+            if searching:
+                body = _search(client, transport, provider, int(limit), cursor, q, group, closes, prior)
+            else:
+                body = _list_page(client, provider, int(limit), cursor)
         else:
             body = client.get_book(market_id) if book else client.get_market(market_id)
             if body["market_id"] != market_id or body["provider"] != provider:

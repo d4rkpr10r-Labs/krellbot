@@ -1,0 +1,15 @@
+{
+  "tests/fixtures/packs/cross_first_bar.json": "252c2d9045e70c5273e812adf7b3b6dace27372bbf8ec2d0fa159f6ad1604e4d",
+  "tests/fixtures/packs/deep_ok.json": "21f576f86d40a5ae50a19a4f5ad0c9e4abdb1d418a84f3965b995238ab2a3070",
+  "tests/fixtures/packs/exit_overrides.json": "0ac910e8c7aa1eda33cbd4b9927b4c4a250a0f6edb499c72fc37d365f8d55c1e",
+  "tests/fixtures/packs/flat_only.json": "a0356de20c0bba0d9eea664d147bc99c2cb0d6ad43186b588e456fdd2b7d6828",
+  "tests/fixtures/packs/sma_cross.json": "8d4f0f61b3bedda41722440ce92d89fd8cbadbad32fb340dc8e038215f439883",
+  "tests/fixtures/packs/valid.json": "8aa686ea3ac8babc477a611793b1a360add3d755c691a9e519b6d86c30b3424b",
+  "tests/fixtures/packs/valid_atr.json": "fd4df3d296ab1c98f5c937c3f2eb16c8d283e72a772fd8a853a06318318e59f9",
+  "src/krellbot/packs/examples/starter-dual-ma-crossover.json": "b4977cae9db7091018c34a901900ee1455c0b96265b0719a3b7663074c6b9b74",
+  "src/krellbot/packs/examples/starter-mean-reversion-band.json": "2ce0d614f4f960da7a08d687d8bf2c83836c3f9ed01bfe127a57e4824a555182",
+  "src/krellbot/packs/examples/starter-range-breakout.json": "9bc4dca7bf419fd3f2b3a40e3c1d7e1880fbd58ff57cb9a4dcc02c86d80df1d2",
+  "src/krellbot/packs/modes/mode-dca.json": "c53cc55392cb2a1bd8b74ef3f3884cc4dfea497c5104e09bf62c0b7cdc7b11a3",
+  "src/krellbot/packs/modes/mode-grid.json": "097ba9ee04687f6d78dd306405cca4c954670d2fa58143a3e003eac1fdd4491f",
+  "src/krellbot/packs/modes/mode-rebalance.json": "fb45266e35392d5f4639844766a451cc878ef54a826ce2a14de54f71eed4d3f3"
+}
