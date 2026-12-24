@@ -18,6 +18,7 @@ from decimal import Decimal
 from typing import Any
 
 from . import indicators as ind
+from .formats import PLAN_ARM_REFUSAL
 from .model import Candle, Target
 
 OPS = {">", "<", ">=", "<=", "crosses_above", "crosses_below"}
@@ -25,6 +26,8 @@ OPS = {">", "<", ">=", "<=", "crosses_above", "crosses_below"}
 
 def run(pack: dict, candles: list[Candle]) -> Target:
     """Evaluate a DSL pack on the given candles and return the Target."""
+    if pack.get("schema_version") == 1.1:
+        raise ValueError(PLAN_ARM_REFUSAL)
     if not candles:
         return Target(long=False, stop_price=None, reason="flat")
 
@@ -41,6 +44,8 @@ def run_series(pack: dict, candles: list[Candle]) -> list[Target]:
     + 1])`` returns at its last index. The precomputed series therefore yields
     bit-identical Targets to the per-prefix ``run`` call.
     """
+    if pack.get("schema_version") == 1.1:
+        raise ValueError(PLAN_ARM_REFUSAL)
     if not candles:
         return []
     computed, atr_series = _compute_all(pack, candles)
@@ -56,7 +61,7 @@ def stop_price(pack: dict, candles: list[Candle]) -> Decimal | None:
     can be computed: no candles, an ATR without a value on the last bar, or a
     stop rule this engine cannot read. Never a fallback price.
     """
-    if not candles or not isinstance(pack, dict):
+    if not candles or not isinstance(pack, dict) or pack.get("schema_version") == 1.1:
         return None
     risk = pack.get("risk")
     stop = risk.get("stop") if isinstance(risk, dict) else None

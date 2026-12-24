@@ -1,6 +1,6 @@
 # Research benchmark
 
-See the [fixed-runner procedure](fixed-runner.md) for the full integrated measurement and regression set.
+See the [fixed-runner procedure](fixed-runner.md) for matched measurements and regression checks on one machine.
 
 Use the repository's frozen Python 3.13 environment, Node 24, the frontend
 lockfile and Playwright Chromium. Run from the repository root on a fixed
@@ -125,7 +125,7 @@ interpreter. Reproduce it offline from the repository root.
 
 ```sh
 python -I -S bench/independent_spot.py
-python -m bench.conformance
+uv run --no-sync python -m bench.conformance
 ```
 
 The first command runs without site packages. The second prints both sets
@@ -143,9 +143,18 @@ lower of the open and stop before slippage. This includes an entry-bar
 stop and a later gap through a resting stop. A stopped bar cannot queue a
 new order. The last entry signal has no following open.
 
+This tape does not test every one of those rules. No close equals the
+mean, and no low equals a stop. The open after each signal equals that
+signal's close. No stopped bar carries an entry
+signal, and no queued sale meets a stop on its own bar. The report is not
+evidence for those cases.
+
 For an adapter, use the exact input bytes and field layouts emitted by
 `bench.independent_spot.replay`. Compute SHA-256 over UTF-8 compact JSON
-with sorted object keys, ordered arrays and decimal money strings.
+with sorted object keys and ordered arrays. The digests cover exact text,
+so equal values written differently do not match. Money strings are
+Python `str(Decimal)` results, where trailing zeros count (`89.955000`).
+Event numbers are Python float text (`103.0`).
 Compare ordered events, decisions, fills, cash history, ending cash,
 quantity and equity, plus event and fill counts. A missing field or
 different workload cannot support an agreement or speed claim. See
