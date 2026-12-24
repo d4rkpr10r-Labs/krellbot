@@ -108,11 +108,23 @@ def _recording(recording):
 
 
 def _reading(raw, identity):
-    """Fully check one reading. Whether its Polymarket book names the reading's tokens is returned for a skip."""
+    """Fully check one reading. Whether its Polymarket book names the reading's tokens is returned for a skip.
+
+    Capture writes a token identity into the reading and into its book. One that
+    is missing or not a well-formed identity is damage, not a token mismatch.
+    """
     agrees = True
-    if identity.provider == "polymarket" and isinstance(raw.get("book"), dict) and "instrument" in raw:
-        agrees = raw["book"].get("instrument") == raw["instrument"]
-        raw = {**raw, "book": {**raw["book"], "instrument": raw["instrument"]}}
+    if identity.provider == "polymarket":
+        from krellbot.predictions.polymarket import valid_recorded_identity
+
+        book, market = raw.get("book"), identity.market_ticker
+        if not valid_recorded_identity(raw.get("instrument"), market) or (
+            isinstance(book, dict) and not valid_recorded_identity(book.get("instrument"), market)
+        ):
+            raise ValueError("A Polymarket reading or book has no well-formed token identity.")
+        if isinstance(book, dict):
+            agrees = book["instrument"] == raw["instrument"]
+            raw = {**raw, "book": {**book, "instrument": raw["instrument"]}}
     try:
         return _frame(raw, identity).market, agrees
     except _DAMAGED as exc:

@@ -600,3 +600,4 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - `OperationalStore` transactions report any sqlite3 error raised inside the block as an ops store fault, even one from another database file such as the capture archive.
 - Forecast scores keep the outcomes sealed at the lock and do not say which sealed outcomes the registry later disputed.
 - A Research run refused because the job queue is full shows `request failed: 429`; it does not say the queue is full.
+- A frame-schema version change would make one older reading refuse a whole BTC event archive, because `btc_events.bind` fully checks every earlier reading.

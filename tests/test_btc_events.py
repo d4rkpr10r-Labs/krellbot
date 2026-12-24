@@ -417,6 +417,45 @@ def test_polymarket_binds_condition_tokens_and_declared_reference_separately(tmp
     skipped("outcome_token_mismatch", bind, alone, mapping(), decision_ms=DECISION, as_of_ms=AS_OF)
 
 
+def without_book_instrument(row):
+    del row["book"]["instrument"]
+
+
+def instrument(value):
+    def damage(row):
+        row["instrument"] = row["book"]["instrument"] = value
+
+    return damage
+
+
+def other_book_tokens(row):
+    row["book"]["instrument"]["no_asset_id"] = "99"
+
+
+@pytest.mark.parametrize("damage", [without_book_instrument, instrument(5), instrument(None)])
+@pytest.mark.parametrize("damaged", ["earlier", "latest"])
+@pytest.mark.parametrize("reference", ["Synthetic BTC/USD test index", "unknown"])
+def test_polymarket_reading_or_book_without_a_well_formed_token_identity_is_refused_not_skipped(
+    tmp_path, monkeypatch, damage, damaged, reference
+):
+    earlier = polymarket(tmp_path, monkeypatch, NOW)["observations"][0]
+    latest = polymarket(tmp_path, monkeypatch, NOW + 50)
+    damage(earlier if damaged == "earlier" else latest["observations"][0])
+    tape = {**latest, "observations": [earlier, *latest["observations"]]}
+    with pytest.raises(ValueError) as caught:
+        bind(tape, mapping(reference=reference), decision_ms=DECISION, as_of_ms=AS_OF)
+    assert not isinstance(caught.value, Skip)
+
+
+@pytest.mark.parametrize("damaged", ["earlier", "latest"])
+def test_polymarket_well_formed_book_with_other_tokens_is_a_named_skip(tmp_path, monkeypatch, damaged):
+    earlier = polymarket(tmp_path, monkeypatch, NOW)["observations"][0]
+    latest = polymarket(tmp_path, monkeypatch, NOW + 50)
+    other_book_tokens(earlier if damaged == "earlier" else latest["observations"][0])
+    tape = {**latest, "observations": [earlier, *latest["observations"]]}
+    skipped("outcome_token_mismatch", bind, tape, mapping(), decision_ms=DECISION, as_of_ms=AS_OF)
+
+
 def test_unknown_mapping_field_or_rebound_decision_is_not_used_as_a_forecast():
     terms = contract()
     terms["reference"] = "different"
