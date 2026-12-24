@@ -96,14 +96,7 @@ class ObservationStore:
         next_due_ms: int,
         expires_ms: int | None,
         gap: str | None = None,
-        now_ms: int | None = None,
     ) -> bool:
-        """Add the next row of a series. False, with nothing written, when the last row is not earlier.
-
-        With ``now_ms``, a last row stamped after it cannot be real: the clock has stepped back
-        since. The new row then follows it in sequence although its time is earlier, and a time
-        the series already holds is refused.
-        """
         if not provider or not market_id or type(observed_ms) is not int or observed_ms < 0:
             raise ValueError("Invalid observation identity.")
         if sample is None and not gap:
@@ -114,16 +107,8 @@ class ObservationStore:
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             previous = self._last(conn, provider, market_id)
-            stepped_back = now_ms is not None and previous is not None and previous["observed_ms"] > now_ms
-            if previous and previous["observed_ms"] >= observed_ms and not stepped_back:
+            if previous and previous["observed_ms"] >= observed_ms:
                 return False
-            if now_ms is not None:
-                taken = conn.execute(
-                    "SELECT 1 FROM observation_v1 WHERE provider=? AND market_id=? AND observed_ms=?",
-                    (provider, market_id, observed_ms),
-                ).fetchone()
-                if taken:
-                    return False
             sequence = previous["sequence"] + 1 if previous else 1
             conn.execute(
                 "INSERT INTO observation_v1 VALUES (?,?,?,?,?,?,?,?,?)",
@@ -143,26 +128,6 @@ class ObservationStore:
         with closing(self._connect()) as conn:
             return {key: dict(row) for key in keys if (row := self._last(conn, *key))}
 
-    def latest_sample_or_gap(self, provider, market_id, gap, *, within):
-        """The newest row that holds a sample or this gap among the series' last ``within`` rows, or None.
-
-        The walk back from the newest row stops at the first such row, so it reads at most ``within`` rows.
-        """
-        if type(within) is not int or within < 1:
-            raise ValueError("Invalid observation window.")
-        with closing(self._connect()) as conn:
-            head = self._last(conn, provider, market_id)
-            if head is None or type(head["sequence"]) is not int:
-                return None
-            row = conn.execute(
-                """SELECT * FROM observation_v1 WHERE provider=? AND market_id=? AND sequence>?
-                   AND (sample IS NOT NULL OR gap=?) ORDER BY sequence DESC LIMIT 1""",
-                (provider, market_id, head["sequence"] - within, gap),
-            ).fetchone()
-        if row is None:
-            return None
-        return {**row, "sample": json.loads(row["sample"]) if row["sample"] is not None else None}
-
     def latest_samples(self, keys):
         with closing(self._connect()) as conn:
             for key in keys:
@@ -176,19 +141,10 @@ class ObservationStore:
                     payload = None
                 yield key, row[0] if row else None, payload
 
-    def history(self, provider, market_id, *, limit=None, samples_only=False):
-        """Read the latest N in chronological order. Default to all observations, including gaps."""
-        if limit is not None and (type(limit) is not int or not 1 <= limit <= 100_000):
-            raise ValueError("Invalid observation window.")
-        query = "SELECT * FROM observation_v1 WHERE provider=? AND market_id=?"
-        if samples_only:
-            query += " AND sample IS NOT NULL"
+    def history(self, provider, market_id):
         with closing(self._connect()) as conn:
             rows = conn.execute(
-                query + " ORDER BY sequence DESC LIMIT ?", (provider, market_id, -1 if limit is None else limit)
+                "SELECT * FROM observation_v1 WHERE provider=? AND market_id=? ORDER BY sequence",
+                (provider, market_id),
             )
-            parsed = [
-                {**row, "sample": json.loads(row["sample"]) if row["sample"] is not None else None} for row in rows
-            ]
-            parsed.reverse()
-            return parsed
+            return [{**row, "sample": json.loads(row["sample"]) if row["sample"] is not None else None} for row in rows]
