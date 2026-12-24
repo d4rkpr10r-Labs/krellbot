@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from krellbot.application import spot_capture
 from krellbot.application.observation_store import ObservationStore
 from krellbot.application.spot_capture import SpotCaptureService
 from krellbot.data import spot_books
@@ -303,6 +304,53 @@ def test_a_sequence_reset_leaves_one_gap_and_recording_continues_from_the_new_se
     ]
 
 
+def _replies(home, monkeypatch, replies):
+    """Record one Coinbase pair once per interval. Each reply is an exchange sequence, or "fail"."""
+    clock, reply = [NOW], [None]
+
+    def fetch(host, path):
+        if reply[0] == "fail":
+            raise ConnectionResetError("private")
+        return json.dumps(dict(COINBASE, sequence=reply[0])).encode()
+
+    monkeypatch.setattr(spot_books, "_fetch", fetch)
+    service = SpotCaptureService(home, reader=_clocked(clock), clock_ms=lambda: clock[0])
+    service.watch("coinbase", "ETH-USD", True)
+    for reply[0] in replies:
+        service.run_once({"spot-coinbase": 1})
+        clock[0] += 15_000
+    rows = ObservationStore(home).history("spot-coinbase", "ETH-USD")
+    return [(r["gap"], r["sample"] and r["sample"]["source_sequence"]) for r in rows]
+
+
+def test_a_sequence_reset_with_failed_reads_around_it_still_keeps_every_later_book(home, monkeypatch):
+    # Failed reads hold no book, so the check looks past them: to the reset's gap, or to the newest book.
+    assert _replies(home, monkeypatch, [1_000_000, 10, "fail", 12, "fail", 14, "fail", 13, 16]) == [
+        (None, "1000000"),
+        ("source_regression", None),
+        ("provider_unavailable", None),
+        (None, "12"),
+        ("provider_unavailable", None),
+        (None, "14"),
+        ("provider_unavailable", None),
+        ("source_regression", None),
+        (None, "16"),
+    ]
+
+
+def test_the_sequence_check_looks_back_only_so_far_past_gaps_with_no_book(home, monkeypatch):
+    assert spot_capture.LOOK_BACK == 1_000
+    monkeypatch.setattr(spot_capture, "LOOK_BACK", 2)
+    # Past the bound there is nothing to compare with, so 50 is kept. 40 is then compared with it.
+    assert _replies(home, monkeypatch, [100, "fail", "fail", 50, 40]) == [
+        (None, "100"),
+        ("provider_unavailable", None),
+        ("provider_unavailable", None),
+        (None, "50"),
+        ("source_regression", None),
+    ]
+
+
 def test_a_book_this_version_cannot_read_neither_raises_nor_holds_up_the_exchange(home, monkeypatch):
     monkeypatch.setattr(spot_books, "_fetch", lambda *_: json.dumps(COINBASE).encode())
     clock = [NOW]
@@ -367,9 +415,10 @@ def test_a_manual_pass_reads_each_exchange_on_its_own_and_holds_only_that_exchan
 
     def read(venue, pair):
         if venue == "kraken":
-            # A slow Kraken read. Coinbase is read meanwhile, then its lock is free again.
-            seen.append(coinbase_read.wait(2))
-            deadline = time.monotonic() + 2
+            # A slow Kraken read. Coinbase is read meanwhile, then its lock is free again. The limits
+            # end only a pass that reads the exchanges in turn, never a slow runner.
+            seen.append(coinbase_read.wait(30))
+            deadline = time.monotonic() + 30
             while True:
                 with TickLock(home, "spot-capture-coinbase") as free:
                     if free:
@@ -426,6 +475,36 @@ def test_a_watch_list_nested_too_deep_to_parse_is_unreadable_and_can_be_set_asid
     assert _get(app, PATH, session=session) == (409, {"code": "spot_watchlist_unreadable"})
     status, view = _post(app, csrf, session, "action=reset")
     assert status == 200 and view["items"] == []
+
+
+def test_a_watch_list_path_that_cannot_be_opened_is_named_as_such_and_left_as_it_is(home, monkeypatch):
+    monkeypatch.setattr(spot_books, "_fetch", lambda *_: pytest.fail("Attempted public read"))
+    listed = home / "markets" / "spot-watch-v1.json"
+    listed.mkdir(parents=True)  # A folder where the file belongs.
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    watch = "action=watch&venue=kraken&pair=XBTUSD"
+    unavailable = (409, {"code": "spot_watchlist_unavailable"})
+    assert _get(app, PATH, session=session) == unavailable
+    for query in ("action=capture", "action=reset", watch, watch.replace("watch", "unwatch")):
+        assert _post(app, csrf, session, query) == unavailable
+    # A new list cannot replace it, so nothing is set aside.
+    assert listed.is_dir() and [p.name for p in listed.parent.iterdir()] == [listed.name]
+    listed.rmdir()
+    assert _get(app, PATH, session=session) == (200, {"schema_version": "1", "items": []})
+    SpotCaptureService(home).watch("kraken", "XBTUSD", True)
+    read_bytes = Path.read_bytes
+
+    def refused(path):
+        if path == listed:
+            raise PermissionError(13, "Permission denied")
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", refused)
+    assert _get(app, PATH, session=session) == unavailable
+    assert _post(app, csrf, session, "action=reset") == unavailable
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    assert json.loads(listed.read_bytes()) == [["spot-kraken", "XBTUSD"]]
 
 
 _INTERRUPTED_WRITE = r"""

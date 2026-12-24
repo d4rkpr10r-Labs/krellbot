@@ -20,10 +20,16 @@ MAX_WATCHED = 64
 # A gap row with no book. The reader reports the first two; this service decides the others.
 _BOOKLESS = ("invalid_book", "provider_unavailable", "read_failed", "source_regression")
 _SOURCE = re.compile("[0-9]{1,20}")
+# How far a sequence check looks back past gaps that hold no book: 1,000 rows, about four hours of reads.
+LOOK_BACK = 1_000
 
 
 class WatchlistUnreadable(ValueError):
     """This version cannot read the watch list file. It is left as it is."""
+
+
+class WatchlistUnavailable(OSError):
+    """The watch list path cannot be opened, as when a folder is in its place. It is left as it is."""
 
 
 class WatchlistFull(ValueError):
@@ -78,18 +84,19 @@ def _reply_time(result, venue, pair):
     return at
 
 
-def _regressed(store, key, previous, source):
-    """Whether a numbered book is older than the last recorded book.
+def _regressed(store, key, source):
+    """Whether a numbered book is older than the newest earlier book.
 
-    The read after a source_regression gap starts from whatever number the exchange
-    sends, so a sequence reset leaves one gap. A book this version cannot read has
-    no number to compare with.
+    The check looks back past gaps that hold no book, at most LOOK_BACK rows. If it meets a
+    source_regression gap first, the exchange may have restarted its numbering, so the book is
+    kept, and a sequence reset leaves one gap. So is a book with nothing to compare with, as
+    when the earlier book is one this version cannot read.
     """
-    if source is None or previous.get("gap") == "source_regression":
+    if source is None:
         return False
     try:
-        (last,) = store.history(*key, limit=1, samples_only=True)
-        known = last["sample"]["source_sequence"]
+        row = store.latest_sample_or_gap(*key, "source_regression", within=LOOK_BACK)
+        known = row["sample"]["source_sequence"] if row is not None and row["sample"] is not None else None
     except (ValueError, KeyError, TypeError, RecursionError):
         return False
     return type(known) is str and bool(_SOURCE.fullmatch(known)) and int(known) > int(source)
@@ -107,6 +114,8 @@ class SpotCaptureService:
             rows = json.loads(self.path.read_bytes())
         except FileNotFoundError:
             return set()
+        except OSError as exc:
+            raise WatchlistUnavailable from exc
         except (ValueError, RecursionError) as exc:
             raise WatchlistUnreadable from exc
         try:
@@ -147,7 +156,8 @@ class SpotCaptureService:
     def start_new_list(self):
         """Set an unreadable watch list aside, in the same folder, and start an empty one.
 
-        A readable list is left as it is. Recordings are never touched.
+        A readable list is left as it is. Recordings are never touched. A path that cannot be opened
+        raises WatchlistUnavailable: the same fault can stop the move, so the user fixes or moves it.
         """
         with TickLock(self.home, "spot-watchlist") as acquired:
             if not acquired:
@@ -238,7 +248,7 @@ class SpotCaptureService:
                     at = _reply_time(result, venue, pair)
                     if at > self.clock() or (at <= last and not stepped_back):
                         raise ValueError("Non-monotonic or future observation.")
-                    if result["status"] == "observed" and _regressed(store, key, previous, result["source_sequence"]):
+                    if result["status"] == "observed" and _regressed(store, key, result["source_sequence"]):
                         result = {"status": "gap", "gap": "source_regression"}
                 except Exception:  # noqa: BLE001 - any unusable reply is this pair's gap
                     # Only a storage failure, below and outside this handler, ends the pass.

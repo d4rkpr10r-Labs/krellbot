@@ -159,6 +159,15 @@ def _evidence(old, declared, market):
     return {"undecided_ms": proof, "not_open_ms": stop, "decided_ms": decided}
 
 
+def _events(old, market):
+    """Every event a reading has named for this market. A provider can move a market to another event."""
+    named = old.get("events", [])
+    if not isinstance(named, list):
+        raise TypeError("Unreadable forecast events.")
+    outcome = [old["event_ticker"]] if "event_ticker" in old else []
+    return sorted({*named, *outcome, market.event_ticker})
+
+
 def _proven(declared, horizon, evidence, market):
     """The whole lead time after registration must be covered by an undecided reading.
 
@@ -180,9 +189,9 @@ def _pending_updates(db, pair, market):
     for horizon, declaration, prior in rows.fetchall():
         declared = json.loads(declaration)["declared_ms"]
         old = json.loads(prior)
-        if old["outcome"] != "pending":
-            continue
-        new = {**old, **_evidence(old, declared, market)}
+        new = {**old, "events": _events(old, market)}
+        if old["outcome"] == "pending":
+            new.update(_evidence(old, declared, market))
         if new != old:
             updates.append((json.dumps(new, sort_keys=True), *pair, horizon))
     return updates
@@ -190,6 +199,8 @@ def _pending_updates(db, pair, market):
 
 def note_market(store, market, now):
     """Record a paper tick's own fresh market reading as evidence for pending forecasts.
+
+    It also keeps the reading's event for every forecast of the market, settled or not.
 
     Best effort: it never changes the tick. A reading that is not recorded only
     leaves a forecast unproven, so it can never create a binary target. The
@@ -221,6 +232,39 @@ def note_market(store, market, now):
                 db.execute("ROLLBACK")
 
 
+class _Unreadable(ValueError):
+    """A stored record that does not parse: bad JSON, bytes that are not UTF-8 or a number too long to read."""
+
+
+def _stored(text):
+    """One stored record. A parse failure is damage to the store, never a bad request."""
+    try:
+        return json.loads(text)
+    except ValueError as exc:
+        raise _Unreadable("Unreadable forecast record.") from exc
+
+
+def _declared(db, provider, market):
+    """A forecast is stored for this contract, whatever the holdout may withhold."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forecast_v1'").fetchone():
+        return False
+    found = db.execute("SELECT 1 FROM forecast_v1 WHERE provider=? AND market=?", (provider, market)).fetchone()
+    return found is not None
+
+
+def _records(db):
+    """Every registry record as stored, with evidence fields that older rows lack."""
+    if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forecast_v1'").fetchone():
+        return []
+    rows = []
+    for declaration, outcome in db.execute(
+        "SELECT declaration,outcome FROM forecast_v1 ORDER BY provider,market,horizon"
+    ):
+        result = json.loads(outcome)
+        rows.append({**EVIDENCE, **json.loads(declaration), **result, "decided_ms": _decided_ms(result)})
+    return rows
+
+
 class ForecastRegistry:
     def __init__(self, home, *, clock_ms=None):
         self.path = Path(home) / "ops.sqlite"
@@ -235,26 +279,21 @@ class ForecastRegistry:
             return _insert(db, item, now)
 
     def rows(self):
-        def shown(declaration, outcome):
-            return {**EVIDENCE, **declaration, **outcome, "decided_ms": _decided_ms(outcome)}
+        from krellbot.application.forecast_split import mask
 
-        def read(db):
-            if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forecast_v1'").fetchone():
-                return []
-            return [
-                shown(json.loads(declaration), json.loads(outcome))
-                for declaration, outcome in db.execute(
-                    "SELECT declaration,outcome FROM forecast_v1 ORDER BY provider,market,horizon"
-                )
-            ]
-
-        return read_sqlite_snapshot(self.path, read, missing=[])
+        return read_sqlite_snapshot(self.path, lambda db: mask(db, _records(db)), missing=[])
 
     def refresh(self, providers, body):
         if set(body) != {"provider", "market_id"}:
             raise ValueError("Outcome inputs are not accepted.")
         provider, market = body["provider"], body["market_id"]
-        if not any(row["provider"] == provider and row["market_id"] == market for row in self.rows()):
+        # The holdout masks only the list. A damaged holdout record must not
+        # stop an open reading from being recorded, so look the record up as stored.
+        if not (
+            isinstance(provider, str)
+            and isinstance(market, str)
+            and read_sqlite_snapshot(self.path, lambda db: _declared(db, provider, market), missing=False)
+        ):
             raise ValueError("Unknown forecast.")
         client = providers[provider]
         try:
@@ -265,7 +304,13 @@ class ForecastRegistry:
             raise PredictionReadError(
                 502, "prediction_bad_response", "The provider returned invalid market data."
             ) from exc
-        self.observe(current)
+        try:
+            self.observe(current)
+        except (_Unreadable, TypeError, KeyError, AttributeError, RecursionError) as exc:
+            # A stored record is damaged, so no horizon recorded this reading.
+            raise PredictionReadError(
+                503, "forecasts_unavailable", "The local forecast records could not be read."
+            ) from exc
 
     def observe(self, market):
         """Only a local provider adapter passes a domain market. No caller-supplied outcomes."""
@@ -293,16 +338,14 @@ class ForecastRegistry:
             if not rows:
                 raise ValueError("No declared event.")
             for horizon, declaration, prior in rows:
-                declared = json.loads(declaration)["declared_ms"]
-                old = json.loads(prior)
+                declared = _stored(declaration)["declared_ms"]
+                old = _stored(prior)
+                # Every reading keeps its event, even after the outcome is recorded.
+                kept = {**old, "events": _events(old, market)}
                 if status == "pending" or market.observed_at_ms < declared:
                     # Evidence stops accumulating once an outcome is recorded. A
                     # reading stamped before registration never sets the outcome.
-                    if old["outcome"] != "pending":
-                        continue
-                    new = {**old, **_evidence(old, declared, market)}
-                    if new == old:
-                        continue
+                    new = {**kept, **_evidence(old, declared, market)} if old["outcome"] == "pending" else kept
                 else:
                     new = {
                         "outcome": status,
@@ -310,14 +353,18 @@ class ForecastRegistry:
                         "target_yes": target,
                         "close_ms": market.close_ts_ms,
                         "event_ticker": market.event_ticker,
+                        "events": kept["events"],
                         **_evidence(old, declared, market),
                     }
                     if target is not None and not _proven(declared, horizon, new, market):
                         new.update(outcome="late", target_yes=None)
                     if old["outcome"] != "pending":
                         if (old["outcome"], old["target_yes"]) == (new["outcome"], new["target_yes"]):
-                            continue
-                        new.update(outcome="disputed", target_yes=None)
+                            new = kept
+                        else:
+                            new.update(outcome="disputed", target_yes=None)
+                if new == old:
+                    continue
                 db.execute(
                     "UPDATE forecast_v1 SET outcome=? WHERE provider=? AND market=? AND horizon=?",
                     (json.dumps(new, sort_keys=True), *pair, horizon),

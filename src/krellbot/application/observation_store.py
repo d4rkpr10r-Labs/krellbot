@@ -141,6 +141,26 @@ class ObservationStore:
         with closing(self._connect()) as conn:
             return {key: dict(row) for key in keys if (row := self._last(conn, *key))}
 
+    def latest_sample_or_gap(self, provider, market_id, gap, *, within):
+        """The newest row that holds a sample or this gap among the series' last ``within`` rows, or None.
+
+        The walk back from the newest row stops at the first such row, so it reads at most ``within`` rows.
+        """
+        if type(within) is not int or within < 1:
+            raise ValueError("Invalid observation window.")
+        with closing(self._connect()) as conn:
+            head = self._last(conn, provider, market_id)
+            if head is None or type(head["sequence"]) is not int:
+                return None
+            row = conn.execute(
+                """SELECT * FROM observation_v1 WHERE provider=? AND market_id=? AND sequence>?
+                   AND (sample IS NOT NULL OR gap=?) ORDER BY sequence DESC LIMIT 1""",
+                (provider, market_id, head["sequence"] - within, gap),
+            ).fetchone()
+        if row is None:
+            return None
+        return {**row, "sample": json.loads(row["sample"]) if row["sample"] is not None else None}
+
     def latest_samples(self, keys):
         with closing(self._connect()) as conn:
             for key in keys:
