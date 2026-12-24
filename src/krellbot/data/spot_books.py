@@ -9,6 +9,7 @@ import time
 import urllib.error
 import urllib.request
 from decimal import Decimal
+from time import monotonic
 
 from krellbot.predictions.public_http import MAX_BODY, _NoRedirect
 from krellbot.tls import ssl_context
@@ -57,8 +58,10 @@ def _fetch(host: str, path: str) -> bytes:
     return raw
 
 
-# Per venue, a read that outlived READ_S. That venue starts no new read until it ends.
-_overdue: dict[str, threading.Thread] = {}
+# Per venue, each read that has started, with the time it must end by. Reads on one venue may
+# overlap, as when a preview and a pass run at once, but none starts while one is past its time.
+_reads: dict[str, list[tuple[threading.Thread, float]]] = {}
+_reads_lock = threading.Lock()
 
 
 def _fetch_by_deadline(venue: str, host: str, path: str) -> bytes:
@@ -67,9 +70,6 @@ def _fetch_by_deadline(venue: str, host: str, path: str) -> bytes:
     Each socket wait ends after 5 seconds, but a reply that keeps arriving a
     few bytes at a time could hold a read far longer. A late read is a gap.
     """
-    stuck = _overdue.get(venue)
-    if stuck is not None and stuck.is_alive():
-        raise TimeoutError("An earlier read from this exchange has not ended")
     outcome = []
 
     def run():
@@ -79,10 +79,16 @@ def _fetch_by_deadline(venue: str, host: str, path: str) -> bytes:
             outcome.append((False, exc))
 
     thread = threading.Thread(target=run, name=f"spot-book-{venue}", daemon=True)
-    thread.start()
+    with _reads_lock:
+        now = monotonic()
+        reads = [(read, end) for read, end in _reads.get(venue, ()) if read.is_alive()]
+        _reads[venue] = reads
+        if any(end <= now for _, end in reads):
+            raise TimeoutError("An earlier read from this exchange has not ended")
+        reads.append((thread, now + READ_S))
+        thread.start()
     thread.join(READ_S)
     if thread.is_alive():
-        _overdue[venue] = thread
         raise TimeoutError("The book read took too long")
     ok, value = outcome[0]
     if not ok:

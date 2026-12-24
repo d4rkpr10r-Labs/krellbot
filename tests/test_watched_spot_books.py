@@ -1,6 +1,13 @@
 """Watched pairs have independent local sequences and explicit failed and missed reads."""
 
 import json
+import sqlite3
+import subprocess
+import sys
+import threading
+import time
+from contextlib import closing
+from pathlib import Path
 
 import pytest
 
@@ -260,3 +267,183 @@ def test_an_unreadable_recording_stays_listed_so_it_can_be_unwatched_and_echoes_
         body=b"",
     )
     assert status == 200 and [i["pair"] for i in json.loads(raw)["items"]] == ["XBTUSD"]
+
+
+def _post(app, csrf, session, query):
+    status, _headers, raw, _ = asgi_call(
+        app,
+        method="POST",
+        path=PATH + "?" + query,
+        headers=[("Host", f"127.0.0.1:{TEST_PORT}"), *_auth_headers(csrf, session)],
+        body=b"",
+    )
+    return status, json.loads(raw)
+
+
+def test_a_sequence_reset_leaves_one_gap_and_recording_continues_from_the_new_sequence(home, monkeypatch):
+    clock = [NOW]
+    sequence = [1_000_000]
+    monkeypatch.setattr(spot_books, "_fetch", lambda *_: json.dumps(dict(COINBASE, sequence=sequence[0])).encode())
+    service = SpotCaptureService(home, reader=_clocked(clock), clock_ms=lambda: clock[0])
+    service.watch("coinbase", "ETH-USD", True)
+    assert service.run_once({"spot-coinbase": 1})["captured"] == 1
+    # The exchange restarts its numbering, then one stale reply arrives between two current books.
+    for later in (10, 11, 12, 9, 13):
+        clock[0] += 15_000
+        sequence[0] = later
+        service.run_once({"spot-coinbase": 1})
+    rows = ObservationStore(home).history("spot-coinbase", "ETH-USD")
+    assert [(r["gap"], r["sample"] and r["sample"]["source_sequence"]) for r in rows] == [
+        (None, "1000000"),
+        ("source_regression", None),
+        (None, "11"),
+        (None, "12"),
+        ("source_regression", None),
+        (None, "13"),
+    ]
+
+
+def test_a_book_this_version_cannot_read_neither_raises_nor_holds_up_the_exchange(home, monkeypatch):
+    monkeypatch.setattr(spot_books, "_fetch", lambda *_: json.dumps(COINBASE).encode())
+    clock = [NOW]
+    service = SpotCaptureService(home, reader=_clocked(clock), clock_ms=lambda: clock[0])
+    for pair in ("BTC-USD", "ETH-USD", "SOL-USD"):
+        service.watch("coinbase", pair, True)
+    store = ObservationStore(home)
+    for pair in ("BTC-USD", "SOL-USD"):
+        # Due first. Another version wrote it without an exchange sequence.
+        foreign = {"status": "observed", "venue": "coinbase", "pair": pair, "observed_ms": NOW - 30_000, "v": 2}
+        store.append(
+            "spot-coinbase",
+            pair,
+            sample={**foreign, "source_sequence": None},
+            observed_ms=NOW - 30_000,
+            rules_digest=None,
+            next_due_ms=NOW - 15_000,
+            expires_ms=None,
+        )
+    with closing(sqlite3.connect(store.path)) as db, db:
+        db.execute("UPDATE observation_v1 SET sample='{' WHERE market_id='SOL-USD'")
+    for _ in range(2):
+        result = service.run_once({"spot-coinbase": 3})
+        assert result["attempts"]["spot-coinbase"] == 3 and result["captured"] == 3
+        clock[0] += 15_000
+    for pair in ("BTC-USD", "SOL-USD"):
+        rows = store.history("spot-coinbase", pair, limit=2)
+        assert [r["sample"]["source_sequence"] for r in rows] == [str(COINBASE["sequence"])] * 2
+    assert len(store.history("spot-coinbase", "ETH-USD")) == 2
+
+
+def test_after_the_clock_steps_back_a_pair_is_read_again_and_its_rows_stay_in_sequence(home, monkeypatch):
+    year = 365 * 86_400_000
+    monkeypatch.setattr(spot_books, "_fetch", lambda *_: json.dumps(KRAKEN).encode())
+    clock = [NOW + year]
+    service = SpotCaptureService(home, reader=_clocked(clock), clock_ms=lambda: clock[0])
+    service.watch("kraken", "XBTUSD", True)
+    assert service.run_once({"spot-kraken": 1})["captured"] == 1
+    # The clock was a year ahead. Once it is corrected, a pair that is due comes first, then XBTUSD.
+    clock[0] = NOW
+    service.watch("kraken", "XXBTZUSD", True)
+    first = service.run_once({"spot-kraken": 1})
+    assert first["attempts"]["spot-kraken"] == 1 and first["backlog"]["spot-kraken"] == 1
+    clock[0] += 1_000
+    assert service.run_once({"spot-kraken": 1})["captured"] == 1
+    clock[0] += 15_000
+    assert service.run_once({"spot-kraken": 2})["captured"] == 2
+    rows = ObservationStore(home).history("spot-kraken", "XBTUSD")
+    assert [(r["sequence"], r["observed_ms"], r["gap"]) for r in rows] == [
+        (1, NOW + year, None),
+        (2, NOW + 1_000, None),
+        (3, NOW + 16_000, None),
+    ]
+
+
+def test_a_manual_pass_reads_each_exchange_on_its_own_and_holds_only_that_exchanges_lock(home, monkeypatch):
+    monkeypatch.setattr(
+        spot_books, "_fetch", lambda host, path: json.dumps(COINBASE if "coinbase" in host else KRAKEN).encode()
+    )
+    coinbase_read = threading.Event()
+    seen = []
+
+    def read(venue, pair):
+        if venue == "kraken":
+            # A slow Kraken read. Coinbase is read meanwhile, then its lock is free again.
+            seen.append(coinbase_read.wait(2))
+            deadline = time.monotonic() + 2
+            while True:
+                with TickLock(home, "spot-capture-coinbase") as free:
+                    if free:
+                        break
+                if time.monotonic() > deadline:
+                    seen.append(False)
+                    break
+                time.sleep(0.01)
+        else:
+            coinbase_read.set()
+        return {**spot_books.observe(venue, pair), "observed_ms": NOW}
+
+    service = SpotCaptureService(home, reader=read, clock_ms=lambda: NOW)
+    service.watch("kraken", "XBTUSD", True)
+    service.watch("coinbase", "ETH-USD", True)
+    result = service.run_once({"spot-kraken": 1, "spot-coinbase": 1})
+    assert result["captured"] == 2 and seen == [True]
+
+
+def test_an_unreadable_watch_list_says_so_and_a_new_list_keeps_the_old_file(home, monkeypatch):
+    monkeypatch.setattr(spot_books, "_fetch", lambda *_: pytest.fail("Attempted public read"))
+    newer = json.dumps([["spot-kraken", "XBTUSD"], ["spot-binance", "BTCUSDT"]]).encode()
+    (home / "markets").mkdir(parents=True, exist_ok=True)
+    (home / "markets" / "spot-watch-v1.json").write_bytes(newer)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    watch = "action=watch&venue=kraken&pair=XBTUSD"
+    assert _get(app, PATH, session=session) == (409, {"code": "spot_watchlist_unreadable"})
+    for query in ("action=capture", watch, watch.replace("watch", "unwatch")):
+        assert _post(app, csrf, session, query) == (409, {"code": "spot_watchlist_unreadable"})
+    status, view = _post(app, csrf, session, "action=reset")
+    assert status == 200 and view["items"] == []
+    (kept,) = (home / "markets").glob("spot-watch-v1.unreadable-*.json")
+    assert kept.read_bytes() == newer
+    assert _post(app, csrf, session, watch)[1]["items"] == [{"venue": "kraken", "pair": "XBTUSD", "recent": []}]
+    # A readable list is never set aside.
+    assert _post(app, csrf, session, "action=reset")[1]["items"][0]["pair"] == "XBTUSD"
+    assert len(list((home / "markets").glob("spot-watch-v1.unreadable-*.json"))) == 1
+    service = SpotCaptureService(home)
+    for n in range(63):
+        service.watch("kraken", f"P{n:03d}USD", True)
+    assert _post(app, csrf, session, "action=watch&venue=kraken&pair=SUIUSD") == (409, {"code": "spot_watchlist_full"})
+    with TickLock(home, "spot-watchlist") as held:
+        assert held
+        assert _post(app, csrf, session, watch.replace("watch", "unwatch")) == (409, {"code": "spot_watchlist_busy"})
+
+
+_INTERRUPTED_WRITE = r"""
+import os, sqlite3, sys
+conn = sqlite3.connect(sys.argv[1], isolation_level=None)
+conn.execute("PRAGMA cache_size=2")
+conn.execute("BEGIN IMMEDIATE")
+for i in range(2000):
+    conn.execute(
+        "INSERT INTO observation_v1 VALUES ('spot-kraken','XBTUSD',?,?,?,NULL,NULL,'read_failed',NULL)", (i + 1, i + 1, i + 2)
+    )
+os._exit(9)
+"""
+
+
+def test_record_due_books_repairs_an_interrupted_archive_write_that_stops_reading(home, monkeypatch):
+    monkeypatch.setattr(spot_books, "_fetch", lambda *_: json.dumps(KRAKEN).encode())
+    store = ObservationStore(home)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    # A writer killed in a transaction leaves a journal that only a later writer can roll back.
+    subprocess.run([sys.executable, "-c", _INTERRUPTED_WRITE, str(store.path)], check=False, timeout=60)
+    assert Path(f"{store.path}-journal").exists()
+    assert _get(app, PATH, session=session) == (200, {"schema_version": "1", "items": []})
+    assert _post(app, csrf, session, "action=watch&venue=kraken&pair=XBTUSD") == (
+        409,
+        {"code": "spot_capture_unavailable"},
+    )
+    assert _get(app, PATH, session=session)[0] == 409
+    status, view = _post(app, csrf, session, "action=capture")
+    assert status == 200 and view["pass"]["captured"] == 1
+    assert [r["gap"] for r in view["items"][0]["recent"]] == [None]

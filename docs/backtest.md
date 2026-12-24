@@ -134,16 +134,26 @@ becomes due 15 seconds after each attempt. Failed reads count too.
 
 **Refresh recordings** reads the latest five local sequence numbers per
 pair. A failed or invalid read, a reply that is late or out of order, and
-a backwards Coinbase sequence leave a gap with no usable depth. A missed
-interval can appear beside a new snapshot. The previous period stays
-unknown. **Stop watching** removes the pair from later passes and keeps
-its history. Watching the pair again continues the sequence.
+a backwards Coinbase sequence leave a gap with no usable depth. When
+Coinbase restarts its numbering, one gap marks the first lower number and
+recording continues from it. A missed interval can appear beside a new
+snapshot. The previous period stays unknown. **Stop watching** removes the
+pair from later passes and keeps its history. Watching the pair again
+continues the sequence.
+
+If the workstation's clock ran ahead and is then corrected, watched pairs
+are read again at once. Their listed times go back once at that point. If
+this version can't read the watch list, nothing is recorded or changed
+until **Start a new watch list** sets the old file aside beside the new
+one. A failed refresh keeps the last recordings on the page.
 
 Reads are public and keyless. Offline mode refuses every pass. One read
-ends after 10 seconds. Coinbase sends its whole book, and only the best 50
-levels per side are kept. Kraken sends 50 levels, so its deeper liquidity
-is unknown. Each snapshot takes about 5 KB in the local archive, and
-nothing is pruned. Paper runs, stops and orders never read these books.
+ends after 10 seconds. A pass reads Kraken and Coinbase at the same time,
+so a slow exchange delays only its own pairs. Coinbase sends its whole
+book, and only the best 50 levels per side are kept. Kraken sends 50
+levels, so its deeper liquidity is unknown. Each snapshot takes about 5 KB
+in the local archive, and nothing is pruned. Paper runs, stops and orders
+never read these books.
 
 ### Continuous spot collection
 

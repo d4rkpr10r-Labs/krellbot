@@ -24,10 +24,31 @@ invalid read and a backwards Coinbase sequence leave a gap with no depth.
 A snapshot that lands one full interval or more after its due time is
 marked `missed_interval`. Nothing is filled in.
 
+A Coinbase book numbered below the last recorded book is a
+`source_regression` gap. The read after that gap starts from the number
+the exchange sends, so a sequence reset leaves one gap. One stale reply
+also leaves one gap, and a current book after it is kept as usual. Two
+lower numbers in a row count as a reset. A last book this version cannot
+read has no number to compare with. The rule uses only what the archive
+already stores: the last row's gap and the last book's number.
+
+A due time more than one interval away, or a last observation stamped
+after the current time, comes from a clock that has since stepped back.
+Such a pair is due at once and its last time bounds nothing. Its next row
+follows the last one in sequence, although its time is earlier. No
+interval is judged missed across the step.
+
 One book read, here and in the preview (ADR 0704), ends after 10 seconds.
-A read still running then is a gap, and that exchange starts no new read
-until it ends. Each exchange has its own pass lock and watch list edits
-have another, so a slow exchange holds up only its own pairs.
+A read still running then is a gap. Reads on one exchange may overlap, as
+when a preview and a pass run at once, but none starts while an earlier
+one has outlived its 10 seconds. A pass reads each exchange on its own
+thread and holds only that exchange's lock, so a slow exchange holds up
+only its own pairs. Watch list edits have their own lock.
+
+A watch list this version cannot read, such as one a newer version wrote,
+stops recording and edits, and the page says so. **Start a new watch
+list** moves the file aside in the same folder and starts an empty list.
+Recordings stay.
 
 The observation worker records spot books only with `--spot-budget`. Each
 exchange then reads on its own thread, outside the prediction passes, and
