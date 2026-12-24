@@ -219,12 +219,31 @@ it("does not reopen a link it already opened when it mounts again, as after Stop
   second.unmount();
   // Going back to an entry that holds the link opens it, as a reload does.
   act(() => {
-    window.history.replaceState(null, "", "/?view=workstation" + link(10, "Rule"));
+    window.history.replaceState(null, "", "/?view=workstation" + link(10, "Journal"));
     window.dispatchEvent(new PopStateEvent("popstate"));
   });
   render(<ReplayComparePanel {...market} />);
   expect(await screen.findByRole("heading", { name: "Bar 10 · Decisions differ" })).toBeDefined();
   expect(read).toHaveBeenCalledTimes(2);
+});
+
+it("does not reopen a section link followed inside the panel when it mounts again", async () => {
+  const read = vi.fn(async (url: string) => compared(url, { divergence: 10 }));
+  vi.stubGlobal("fetch", read);
+  const first = render(<ReplayComparePanel {...market} />);
+  await open();
+  await screen.findByRole("heading", { name: "Bar 10 · Decisions differ" });
+  // A browser fires both events, in this order, when a fragment link is followed.
+  act(() => {
+    window.history.replaceState(null, "", "/?view=workstation" + link(10, "Journal"));
+    window.dispatchEvent(new PopStateEvent("popstate"));
+    window.dispatchEvent(new HashChangeEvent("hashchange"));
+  });
+  first.unmount();
+  render(<ReplayComparePanel {...market} />);
+  expect(screen.getByRole("button", { name: "Why different?" }).getAttribute("aria-expanded")).toBe("false");
+  expect(window.location.hash).toBe("");
+  expect(read).toHaveBeenCalledTimes(1);
 });
 
 it("announces the bar once it loads, and not again where focus already moves", async () => {
