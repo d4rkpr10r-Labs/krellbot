@@ -132,6 +132,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
+    # Windows creates a file through a broken link even in exclusive mode.
+    if args.output.exists() or args.output.is_symlink():
+        parser.error("Choose an unused result path")
     revision = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
     result = report(revision)
     publish(args.output, result)
