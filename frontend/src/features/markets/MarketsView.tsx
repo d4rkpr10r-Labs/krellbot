@@ -14,6 +14,7 @@ import { HistoricalForecastPanel } from "./HistoricalForecastPanel";
 import { useWatchlist, WatchAction, Watchlist } from "./Watchlist";
 import { DiscoveryFeed, ScanGroups, useDiscovery } from "./Discovery";
 import { PairStudy } from "./PairStudy";
+import { WalletResearch } from "./WalletResearch";
 import type { MarketSearch } from "./client";
 import "./MarketsView.css";
 
@@ -334,6 +335,8 @@ export function MarketsView() {
         </select>
       </label>} />
     <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
+    {/* An open Polymarket contract fills in the copy experiment's market. Nothing is read until the panel opens. */}
+    <WalletResearch market={location.provider === "polymarket" && !location.invalid ? location.market ?? "" : ""} />
     <DiscoveryFeed discovery={discovery} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
     <Watchlist watch={watch} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
     <ForecastPanel />
