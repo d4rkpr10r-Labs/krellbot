@@ -3721,7 +3721,8 @@ class JobManager:
         is recorded as a single run records it. Its run record names its own
         inputs; codes are fixed and no service or exception text is kept. A
         trial worker passes no ``keep`` (``trial_workers.score``): it holds
-        no job and no holdout writer, and its parent checks the cancel flag.
+        no job and no holdout writer, and its parent checks the cancel flag
+        (``_cancelled_once_scored``).
 
         ``scored`` gains the first and last bar this trial's backtest scored,
         whatever bytes it read and whatever state it ends in, or ``None``
@@ -3807,6 +3808,28 @@ class JobManager:
             run=record(JOB_STATE_SUCCEEDED, receipt, receipt_canonical_sha256(receipt)),
             metrics=copy.deepcopy(metrics) if isinstance(metrics, dict) else None,
             coverage=kept_coverage,
+        )
+
+    @staticmethod
+    def _cancelled_once_scored(outcome: TrialOutcome) -> TrialOutcome:
+        """A trial worker's outcome that a cancel overtook, kept as ``_score_trial`` keeps one through ``keep``.
+
+        A worker scores with no ``keep`` and no cancel flag, so its parent
+        applies a cancel that came by the time the outcome is back. A trial
+        that succeeded is then cancelled: it keeps the inputs its receipt
+        states and its coverage, but no digest and no result, as one worker
+        keeps a trial the cancel reaches once it has scored. Any other outcome
+        stays as it is, as one worker records a trial that failed before it
+        met the cancel.
+        """
+
+        if outcome.state != TRIAL_SUCCEEDED or not isinstance(outcome.run, dict):
+            return outcome
+        return TrialOutcome(
+            state=TRIAL_CANCELLED,
+            code=CODE_TRIAL_CANCELLED,
+            run={**outcome.run, "state": JOB_STATE_CANCELLED, "receipt_canonical_sha256": None},
+            coverage=outcome.coverage,
         )
 
     def _score_sweep_holdout(
@@ -4001,7 +4024,9 @@ class JobManager:
         bounds, scores its in-sample trials in a few processes
         (``trial_workers``, ADR 0711). This thread still records them in the
         planned order, selects, runs every out-of-sample run and owns every
-        lock and holdout step, so every file and response is the same.
+        lock and holdout step. So a study that completes writes and answers
+        the same as with one worker, and a cancelled one keeps what one worker
+        keeps when the cancel comes once the trial in flight has scored.
 
         With ``control`` the cancel flag is checked before every fold, every
         trial and every out-of-sample run, progress counts every fold's
@@ -4188,11 +4213,6 @@ class JobManager:
 
             run_trial: Callable[[SweepTrial], TrialOutcome] = score_here
             if pool is not None:
-
-                def discard(trial: SweepTrial, unreached=not_reached) -> TrialOutcome:
-                    # A worker's outcome a cancel overtook is recorded like a trial the job never reached.
-                    return TrialOutcome(state=TRIAL_CANCELLED, code=CODE_TRIAL_CANCELLED, run=unreached(trial))
-
                 run_trial = trial_workers.ordered(
                     pool,
                     workers,
@@ -4208,7 +4228,7 @@ class JobManager:
                     score_here,
                     control.cancel_requested if control is not None else lambda: False,
                     deadline_passed,
-                    discard,
+                    self._cancelled_once_scored,
                 )
             sweep = run_sweep(
                 trials,

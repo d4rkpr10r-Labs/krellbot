@@ -498,16 +498,24 @@ simulated backtest, never market performance.
   many separate processes, never more than the computer's processors.
   Each process scores one trial at a time and writes nothing. The job
   records the trials in the planned order, picks each fold's variant and
-  runs every out-of-sample run itself. So the ledger, receipts, digests
-  and trial ids are the same as with one worker. A request that declares
-  holdout bounds scores its trials one at a time in the job itself. A
-  process never records a lock or a reveal; a lock already set still
-  refuses any trial over it. If a process fails to return a trial, the
-  job scores that trial and every later one itself. After a cancel or the
-  time limit, trials already sent finish, but their results are not used:
-  they are recorded like trials the job never reached, and the job ends
-  once they finish. A crash loses at most the trials in flight, one per
-  process. Without the profile, with one worker or in a frozen build,
+  runs every out-of-sample run itself. So when the study completes, the
+  ledger, receipts, digests and trial ids are the same as with one worker.
+  A request that declares holdout bounds scores its trials one at a time
+  in the job itself. A process never records a lock or a reveal; a lock
+  already set still refuses any trial over it. If a process fails to
+  return a trial, the job scores that trial and every later one itself, as
+  it does when the processes cannot start at all. A process ends by itself
+  if the app is killed outright. A process cannot stop mid-trial, so after
+  a cancel the job still waits for the trial it asked for. It keeps that
+  trial as one worker keeps a trial the cancel reaches once it has scored:
+  cancelled, with its inputs and coverage, but no digest and no result.
+  One worker can meet the same cancel earlier, inside the trial, so a
+  cancelled study matches one worker whose cancel came just after that
+  trial scored. Later trials already sent finish, but they are recorded
+  like trials the job never reached, and the job ends once they finish.
+  After the time limit, the trial the job waits for is kept, as with one
+  worker. A crash loses at most the trials in flight, one per process.
+  Without the profile, with one worker or in a frozen build,
   trials run one at a time as before. Each process holds its own copy of
   the code and the bars it reads, so memory use grows with the workers.
 - **The locked holdout.** No fold may touch it. A request with a fold window
