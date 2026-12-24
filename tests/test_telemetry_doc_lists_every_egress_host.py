@@ -60,6 +60,8 @@ _LOOPBACK = frozenset({"127.0.0.1", "localhost", "::1"})
 # Addresses written in the code that no code path requests. Each is named
 # with the reason it is never contacted; everything else must be reachable.
 _NAMED_BUT_NEVER_CONTACTED = {
+    "pypi.org": "SDK source citation in predictions/fees.py",
+    "json-schema.org": "schema dialect identifier in research/experiment_manifest.py",
     "docs.kalshi.com": "fee-model sources cited as text in predictions/fees.py",
     "kalshi.com": "a fee-model source cited as text in predictions/fees.py",
     "www.apple.com": "the DOCTYPE of the launchd plist that service/render.py writes",
@@ -73,6 +75,8 @@ _SHAPED_LIKE_A_HOST = {
 # expression that gives the host. Each says where that host comes from; any
 # other such URL fails until it is named here.
 _HOSTS_SET_AT_RUN_TIME = {
+    ("src/krellbot/data/spot_books.py", "host"): "spot_books._HOSTS allowlist checked by _fetch",
+    ("src/krellbot/data/spot_books.py", "path"): "adjacent path starts with /, checked by recorded book requests",
     ("src/krellbot/api/serve.py", "self.bound_host"): "the workstation's own address, _BIND_HOST (127.0.0.1)",
 }
 # Generic top-level domains a bare host name in the code may end in, besides
@@ -145,14 +149,14 @@ def _pairs_to_try(venue: str) -> tuple[str, ...]:
 def reachable(tmp_path_factory: pytest.TempPathFactory) -> dict[str, set[str]]:
     """Every host the code can contact, mapped to the places in the code that name it."""
 
-    from krellbot import cli, community, referral, telemetry
+    from krellbot import chat_alerts, cli, community, referral, telemetry
     from krellbot import secrets as kb_secrets
     from krellbot import venues as venues_package
     from krellbot.agent import tools_research
     from krellbot.ai import oauth
     from krellbot.ai.providers import PRESETS
     from krellbot.application import activation, checkout, history_fetch, license_activation
-    from krellbot.data import kalshi_public
+    from krellbot.data import kalshi_public, spot_books
     from krellbot.data.instruments import InstrumentMetadataClient
     from krellbot.data.scheduled_venues import PUBLIC_CANDLE_HOSTS
     from krellbot.predictions import polymarket, public_http
@@ -175,6 +179,23 @@ def reachable(tmp_path_factory: pytest.TempPathFactory) -> dict[str, set[str]]:
         mp.setattr(socket, "create_connection", _no_socket)
         mp.delenv("KRELLBOT_API", raising=False)
         mp.setattr(cli, "API_FILE", tmp_path_factory.mktemp("cli") / "api-base")
+
+        # Validate the same destinations used by send(), without making a connection.
+        mp.setenv("KRELLBOT_TELEGRAM_BOT_TOKEN", "1:fixture")
+        mp.setenv("KRELLBOT_TELEGRAM_CHAT_ID", "1")
+        mp.setenv("KRELLBOT_DISCORD_WEBHOOK", "https://discord.com/api/webhooks/1/fixture")
+        mp.setenv("KRELLBOT_SLACK_WEBHOOK", "https://hooks.slack.com/services/a/b/fixture")
+        for channel in chat_alerts.CHANNELS:
+            destination = chat_alerts._destination(channel)
+            assert destination is not None
+            add(f"operations chat: {channel}", destination[0])
+
+        for venue, host in spot_books._HOSTS.items():
+            before = len(requested)
+            spot_books.observe(venue, {"coinbase": "BTC-USD", "kraken": "XBTUSD"}[venue])
+            assert len(requested) == before + 1
+            assert requested[before].startswith(f"https://{host}/")
+            add(f"spot book: {venue}", requested[before])
 
         # The scheduled tick: public candles for each venue it fetches.
         for venue, host in PUBLIC_CANDLE_HOSTS.items():
@@ -374,6 +395,9 @@ def _hosts_in_source() -> tuple[dict[str, set[str]], dict[tuple[str, str], set[s
                 for url in _URL.findall(node.value):
                     host = urlsplit(url).hostname
                     if host:
+                        # The webhook validators spell literal dots as regex escapes.
+                        if relative == "src/krellbot/chat_alerts.py":
+                            host = host.replace(r"\.", ".")
                         found[host.lower()].add(where)
                 if _is_bare_host(node.value):
                     found[node.value.lower()].add(where)
