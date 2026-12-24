@@ -453,8 +453,9 @@ def balance_assets(pair: str, split: tuple[str, str], balances: Collection[str])
     """Pick a single Balance key per side without another exchange read.
 
     The ordinary split of XXBTZUSD is XXBTZ/USD. Recognize the complete
-    legacy key before considering aliases. A trailing Z alone (AI16Z/USD)
-    is part of the base. An explicit zero takes priority over any alias.
+    legacy key before considering aliases. Any other trailing Z (AI16Z/USD)
+    is part of the base, except in USDT before a legacy code (USDTZUSD).
+    An explicit zero takes priority over any alias.
     """
     base, quote = split
     if len(pair) == 8 and pair[:4] in _BALANCE_CODES.values() and pair[4:] in _BALANCE_CODES.values():

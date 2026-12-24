@@ -164,6 +164,11 @@ def test_usdt_before_a_legacy_quote_code_reads_the_quote_that_code_names():
     assert balance_assets("USDTZEUR", run._base_quote("USDTZEUR"), BALANCES) == ("USDT", "ZEUR")
 
 
+def test_the_quote_is_found_when_the_account_lists_it_by_its_plain_name():
+    # An account that lists ``USD``, not ``ZUSD``, must not read as having no cash.
+    assert balance_assets(KEY, run._base_quote(KEY), {"USDT", "USD"}) == ("USDT", "USD")
+
+
 @pytest.mark.parametrize(
     "pair,keys",
     [
