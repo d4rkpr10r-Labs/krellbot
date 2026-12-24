@@ -541,6 +541,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - A paper loss freeze and the owner's freeze share one switch, so releasing one releases the other.
 - storage/database.py `_Write.__exit__` does not roll back after a failed COMMIT.
 - `OperationalStore.connect()` reads the whole database file to check its header.
+- The seeded study route reads the trace through `JobManager.result_for`, which deep-copies the whole stored result inside the job manager lock on every request, so a long trace stalls other job reads and job completion.
 - The forecast and paper prediction routes answer 500 when the store is busy.
 - Home backup copies the observation archive without its journal, so a backup taken during a write can be torn.
 - `prediction_ticks` and the observation archive have no retention limit.
