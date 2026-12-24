@@ -113,19 +113,40 @@ function feeTerm(text: unknown): string | null {
   return AMOUNT.test(plain) && !(minus && /[1-9]/.test(plain)) ? plain : null;
 }
 
-/** Two candidates show the same bet only once the exact pair is approved and both captures are current. */
-function sameBet(c: Candidate) {
-  return c.equivalent && c.review === "approve" && !c.blocked.length && c.orientation === "same" &&
-    VENUES.every(v => c.quotes[v].status === "current");
+/**
+ * Both captures are current and one direction has a quoted ask on each venue: Kalshi YES with Polymarket NO, or the
+ * reverse. An outcome refused as no_depth, invalid_depth, crossed or quantity_rule has no ask, whatever its book
+ * records. A quoted ask is a price only: missing fee terms or a size below one step can still leave a study unfilled.
+ */
+function opposing(quotes: Record<Venue, Quotes>) {
+  const { kalshi: k, polymarket: p } = quotes;
+  return "yes" in k && "yes" in p && (("ask" in k.yes && "ask" in p.no) || ("ask" in k.no && "ask" in p.yes));
 }
 
-/** What keeps an approved pair from being the same bet: each blocked term by name, then any capture. */
-function hold(blocked: string[]) {
+/** The same bet only once the exact pair is approved, both captures are current and one direction has quoted asks. */
+function sameBet(c: Candidate) {
+  return c.equivalent && c.review === "approve" && !c.blocked.length && c.orientation === "same" &&
+    VENUES.every(v => c.quotes[v].status === "current") && opposing(c.quotes);
+}
+
+/**
+ * An approved pair with both captures current. Without quoted opposing asks a study still runs, and a leg may fill
+ * nothing.
+ */
+function canStudy(c: Candidate) {
+  return c.review === "approve" && !c.blocked.length && VENUES.every(v => c.quotes[v].status === "current");
+}
+
+/** What keeps an approved pair from being the same bet: each blocked term by name, then any capture, then the asks. */
+function hold(c: Candidate) {
+  const { blocked } = c;
   const terms = blocked.filter(code => code !== "unverified_frame").map(code => "the " + LABEL[code as Field].toLowerCase());
   const named = terms.length > 1 ? terms.slice(0, -1).join(", ") + " and " + terms.at(-1) : terms[0];
   const capture = blocked.includes("unverified_frame") ? "a capture is missing or not current" : "";
+  // A capture that is not current has no quotes, so its asks are unknown rather than missing.
+  const asks = !capture && !opposing(c.quotes) ? "neither direction has a quoted ask on both venues" : "";
   const term = named && `${named} ${terms.length > 1 ? "are unknown or differ" : "is unknown or differs"} between the venues`;
-  return [term, capture].filter(Boolean).join(", and ");
+  return [term, capture, asks].filter(Boolean).join(", and ");
 }
 
 function readBatch(raw: string): Batch | null {
@@ -199,10 +220,11 @@ function readCandidates(body: unknown, batch: Batch): Candidate[] | null {
         !isRecord(c.quotes) || !keys(c.quotes, VENUES) || !VENUES.every(v => readQuotes((c.quotes as Record<string, unknown>)[v], v)) ||
         !isRecord(c.declared_orientation) || !keys(c.declared_orientation, VENUES) || c.basis !== "quote_only" ||
         typeof c.equivalent !== "boolean") return null;
-      const current = VENUES.every(v => ((c.quotes as Record<Venue, Quotes>)[v]).status === "current");
+      const quotes = c.quotes as Record<Venue, Quotes>;
+      const current = VENUES.every(v => quotes[v].status === "current");
       // The rules the shortlist keeps. An answer that breaks one shows nothing.
       if (c.blocked.includes("unverified_frame") === current ||
-        c.equivalent !== (c.review === "approve" && c.blocked.length === 0) ||
+        c.equivalent !== (c.review === "approve" && c.blocked.length === 0 && opposing(quotes)) ||
         c.orientation !== (c.equivalent ? "same" : "unknown") ||
         !VENUES.every((v, i) => (c.declared_orientation as Record<string, unknown>)[v] === declared(rows[i]!.terms.orientation))) return null;
     }
@@ -570,7 +592,7 @@ export function PairStudy() {
   }
 
   async function simulate() {
-    if (pending.current || !active || !sameBet(active) || !source || !rows) return;
+    if (pending.current || !active || !canStudy(active) || !source || !rows) return;
     const amount = quantity.trim();
     const value = exact([amount]);
     if (!value || value[0] === 0n) {
@@ -613,8 +635,9 @@ export function PairStudy() {
     <h2><button type="button" aria-expanded={open} aria-controls={open ? bodyId : undefined} onClick={toggle}>Compare two venues</button></h2>
     {open && <div id={bodyId} className="pair-study-body">
       <p>Compare a Kalshi question with a Polymarket question from your own snapshots. A title match only suggests
-        a pair to review. Krellbot calls two contracts the same bet only after you approve their exact terms and both
-        captures pass the study's checks. Nothing here places an order.</p>
+        a pair to review. Krellbot calls two contracts the same bet only after you approve their exact terms, both
+        captures pass the study's checks and one direction has a quoted ask on each venue. Nothing here places an
+        order.</p>
       <p className="market-caution">Real venues word their rules differently, so no unedited Kalshi and Polymarket pair
         can be approved yet. Approval needs the same rule text on both sides. The example is synthetic.</p>
       <div className="market-controls">
@@ -648,10 +671,14 @@ export function PairStudy() {
         <div className="pair-study-grid">{VENUES.map((v, i) => <Terms key={v} venue={v} row={rows[i]} pair={active} />)}</div>
         <p className="market-note">Pair digest <code>{active.review_sha256}</code> · {REVIEW[active.review]}</p>
         {sameBet(active)
-          ? <p><strong>Same bet.</strong> These exact terms are approved and both captures are current.</p>
+          ? <p><strong>Same bet.</strong> These exact terms are approved, both captures are current and one direction
+            has a quoted ask on each venue.</p>
           : <p><strong>Not shown to be the same bet.</strong> {active.review === "approve"
-            ? `These exact terms are approved, but ${hold(active.blocked)}.`
+            ? `These exact terms are approved, but ${hold(active)}.`
             : "Approve the exact terms first. Both captures must be current."}</p>}
+        {!active.blocked.length && !opposing(active.quotes) && <p className="market-caution">No quoted opposing asks:
+          neither direction has a quoted ask on both venues. Approval cannot supply a price. A study of an approved pair
+          still shows what each leg would fill, if anything, and what would stay unmatched.</p>}
         {active.blocked.length > 0 && <div className="market-caution">
           <p>{active.review === "approve" ? "Not the same bet yet:" : "Approval is blocked:"}</p>
           <ul>{active.blocked.map(code => <li key={code}>{code === "unverified_frame"
@@ -681,7 +708,7 @@ export function PairStudy() {
             setConfirming(true);
             focusNext.current = "confirm";
           }, { ref: approveRef }))}
-        {sameBet(active) && <form className="market-controls pair-study-form" onSubmit={event => {
+        {canStudy(active) && <form className="market-controls pair-study-form" onSubmit={event => {
           event.preventDefault();
           void simulate();
         }}>
@@ -696,7 +723,7 @@ export function PairStudy() {
           </label>
           <button type="submit" aria-disabled={busy !== null}>Simulate pair</button>
         </form>}
-        {sameBet(active) && <p className="market-note">Each leg buys from its own recorded book, so one leg can fill
+        {canStudy(active) && <p className="market-note">Each leg buys from its own recorded book, so one leg can fill
           less than the other.</p>}
         {action(active.review === "approve" ? "Reject and revoke this pair" : "Reject this pair", () => void decide("reject"))}
         {study && <StudyResult study={study} />}

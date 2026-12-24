@@ -28,15 +28,8 @@ export const PAID_DISCLOSURES_PRICE = `Price: the Krellbot packs subscription is
 export const PAID_DISCLOSURES_NOT_ADVICE =
   "Packs are tools — not personalized advice. Fixture and backtest results stay labeled. Does not promise gains.";
 
-/**
- * Where to ask for a refund, and what it covers (path in docs/refunds.md).
- * The refund form removes only a pack entitlement that Checkout recorded; a
- * subscription licence records none, so the line says the subscription is
- * not refunded there. Refund-window terms are the owner's (M21.6) and are not
- * set, so the line names no window.
- */
 export const PAID_DISCLOSURES_REFUND_WINDOW =
-  "Refunds: request a refund for a pack bought with Checkout in Settings → Trust & billing. On success the local entitlement is revoked. A pack refund does not refund or cancel the subscription. See docs/refunds.md.";
+  "The initial subscription purchase has a 14-day refund window. Stripe processes refunds. A full refund revokes access. Cancel in Stripe’s billing portal to keep access through the paid period. Your statutory rights still apply. The form for a pack bought with Checkout does not refund or cancel the subscription. See docs/refunds.md.";
 
 /** Telemetry stays opt-in; default off. */
 export const PAID_DISCLOSURES_TELEMETRY_OPT_IN =
@@ -48,7 +41,7 @@ export const PAID_DISCLOSURES_FEE_SHARE_REFERRAL = REFERRAL_PACKS_DISCLOSURE;
 export const PAID_DISCLOSURES_TITLE = "Paid disclosures";
 
 export const PAID_DISCLOSURES_LEDE =
-  "What Krellbot packs cost, and what stays true when you pay: fee share / referral when shown, packs are not advice, refunds for packs bought with Checkout, and opt-in telemetry.";
+  "Redeem your subscription key in Settings → Trust & billing → Redeem activation key.";
 
 /** Phrases the M21.5 accept command must find in docs/ + frontend/src. */
 export const PAID_DISCLOSURES_ACCEPT_PHRASES = [

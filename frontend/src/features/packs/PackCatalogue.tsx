@@ -11,6 +11,7 @@ import type {
   PackInstallResult,
   PacksClient,
 } from "./client";
+import { SubscriptionCheckout } from "./SubscriptionCheckout";
 import { PackLibraryHttpError } from "./client";
 import {
   isLaunchPackFamilySku,
@@ -176,6 +177,7 @@ export function PackCatalogue({
         Free packs cost nothing. Paid packs come with the Krellbot packs
         subscription: {SUBSCRIPTION_PRICE}.
       </p>
+      <SubscriptionCheckout client={client} />
       {hasLaunchFamily ? (
         <p
           className="kbot-pack-catalogue__helper"

@@ -8330,17 +8330,20 @@ def create_app(
 
     # ---- live checkout seam (M21.1; fake processor in CI) ---------------
 
+    @app.get("/api/v1/checkout/availability")
+    async def checkout_availability(request: Request) -> Response:
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        return JSONResponse(
+            {"schema_version": SCHEMA_VERSION, "subscription": callable(getattr(s.checkout_transport, "post", None))},
+            headers={"Cache-Control": "no-store"},
+        )
+
     @app.post("/api/v1/checkout/start")
     async def checkout_start(request: Request) -> Response:
-        """Start paid checkout for a catalogue SKU via injectable transport.
-
-        Same state-change gate as other POSTs (session + CSRF + loopback
-        Origin). Body is ``{"sku": "<catalogue id>"}``. Tests inject
-        ``checkout_transport`` (typically ``FakePaymentTransport``); the
-        default production transport never embeds processor keys. On
-        ``paid``, entitlements refresh; on failure the license cache and
-        trading/export paths are left untouched.
-        """
+        """Open a pending subscription. Legacy SKU purchases are fake-processor tests only."""
 
         from krellbot.application import checkout as checkout_app
 
@@ -8356,6 +8359,26 @@ def create_app(
         if not isinstance(payload, dict):
             return JSONResponse({"detail": "invalid body"}, status_code=400)
 
+        if "subscription" in payload:
+            if payload.get("subscription") is not True or len(payload) != 1:
+                return JSONResponse({"detail": "invalid body"}, status_code=400)
+            store = s.checkout_transport
+            if not callable(getattr(store, "post", None)):
+                return JSONResponse({"detail": "subscription checkout unavailable"}, status_code=503)
+            session = await asyncio.to_thread(checkout_app.start_subscription, s.home, store)
+            events = [("checkout_start", "subscription")]
+            if session is None:
+                events.append(("checkout_fail", "subscription"))
+                return JSONResponse(
+                    {"detail": "subscription checkout failed"},
+                    status_code=502,
+                    background=_funnel_after_response(s, events),
+                )
+            return JSONResponse(
+                {"schema_version": SCHEMA_VERSION, **session},
+                background=_funnel_after_response(s, events),
+            )
+
         sku = payload.get("sku")
         if not isinstance(sku, str) or not sku:
             nested = payload.get("payload")
@@ -8363,6 +8386,9 @@ def create_app(
                 sku = nested.get("sku")
         if not isinstance(sku, str) or not sku:
             return JSONResponse({"detail": "sku is required"}, status_code=400)
+
+        if not isinstance(s.checkout_transport, checkout_app.FakePaymentTransport):
+            return JSONResponse({"detail": "per-pack checkout unavailable"}, status_code=403)
 
         outcome = checkout_app.start_checkout(
             s.home,
