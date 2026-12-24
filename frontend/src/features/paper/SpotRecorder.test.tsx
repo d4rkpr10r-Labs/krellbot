@@ -183,6 +183,38 @@ it("says a watch list change couldn't be confirmed when the archive can't answer
   );
 });
 
+it("names the watch list file and offers no new list when the file can't be opened", async () => {
+  const unopened = () => Response.json({ code: "spot_watchlist_unavailable" }, { status: 409 });
+  const replies = [
+    Response.json({ code: "spot_watchlist_unreadable" }, { status: 409 }),
+    ...Array.from({ length: 4 }, unopened),
+  ];
+  vi.stubGlobal(
+    "fetch",
+    vi.fn(async (_path: string, _init: RequestInit) => replies.shift() as Response),
+  );
+  await openRecorder();
+  const start = await screen.findByRole("button", { name: "Start a new watch list" });
+  start.focus();
+  fireEvent.click(start);
+  // A new list can't replace a path that can't be opened, so its button goes and focus moves on.
+  await waitFor(() => expect(screen.queryByRole("button", { name: "Start a new watch list" })).toBeNull());
+  // Focus moves in an effect after the button goes, so the test waits for it too.
+  await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Watch pair" })));
+  // The fault may pass, as when too many files are open, so moving the file comes last.
+  const said =
+    "Krellbot can't open the watch list, markets/spot-watch-v1.json in your Krellbot folder, so it records " +
+    "and changes nothing. Refresh to try again. If it keeps happening, make it a file Krellbot can read, or " +
+    "move it out of the markets folder to start an empty list.";
+  expect(screen.getByRole("alert").textContent).toBe(said);
+  for (const name of ["Record due books", "Watch pair", "Refresh recordings"]) {
+    fireEvent.click(screen.getByRole("button", { name }));
+    expect((await screen.findByRole("alert")).textContent).toBe(said);
+  }
+  expect(replies).toEqual([]);
+  expect(screen.queryByRole("button", { name: "Start a new watch list" })).toBeNull();
+});
+
 it("explains a failed request in fixed words and never shows the failure's own text", async () => {
   const failures = [
     () => Promise.reject(new TypeError("Failed to fetch")),
@@ -237,4 +269,13 @@ it("shows seconds, counts in words, announces a pass and stays focusable while b
   await waitFor(() => expect(status.textContent).toBe("1 snapshot · 1 gap · 0 still due"));
   expect(screen.getByRole("status")).toBe(status);
   expect(record.getAttribute("aria-disabled")).toBe("false");
+});
+
+it("warns that continuous observation can run prediction strategies", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ schema_version: "1", items: [] })));
+  render(<SpotBooks />);
+  fireEvent.click(screen.getByText("Spot order books"));
+  fireEvent.click(await screen.findByText("Record watched pairs"));
+  const option = await screen.findByText("--spot-budget");
+  expect(option.parentElement?.textContent).toContain("prediction paper runs");
 });

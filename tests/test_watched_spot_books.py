@@ -477,6 +477,36 @@ def test_a_watch_list_nested_too_deep_to_parse_is_unreadable_and_can_be_set_asid
     assert status == 200 and view["items"] == []
 
 
+def test_a_watch_list_path_that_cannot_be_opened_is_named_as_such_and_left_as_it_is(home, monkeypatch):
+    monkeypatch.setattr(spot_books, "_fetch", lambda *_: pytest.fail("Attempted public read"))
+    listed = home / "markets" / "spot-watch-v1.json"
+    listed.mkdir(parents=True)  # A folder where the file belongs.
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    watch = "action=watch&venue=kraken&pair=XBTUSD"
+    unavailable = (409, {"code": "spot_watchlist_unavailable"})
+    assert _get(app, PATH, session=session) == unavailable
+    for query in ("action=capture", "action=reset", watch, watch.replace("watch", "unwatch")):
+        assert _post(app, csrf, session, query) == unavailable
+    # A new list cannot replace it, so nothing is set aside.
+    assert listed.is_dir() and [p.name for p in listed.parent.iterdir()] == [listed.name]
+    listed.rmdir()
+    assert _get(app, PATH, session=session) == (200, {"schema_version": "1", "items": []})
+    SpotCaptureService(home).watch("kraken", "XBTUSD", True)
+    read_bytes = Path.read_bytes
+
+    def refused(path):
+        if path == listed:
+            raise PermissionError(13, "Permission denied")
+        return read_bytes(path)
+
+    monkeypatch.setattr(Path, "read_bytes", refused)
+    assert _get(app, PATH, session=session) == unavailable
+    assert _post(app, csrf, session, "action=reset") == unavailable
+    monkeypatch.setattr(Path, "read_bytes", read_bytes)
+    assert json.loads(listed.read_bytes()) == [["spot-kraken", "XBTUSD"]]
+
+
 _INTERRUPTED_WRITE = r"""
 import os, sqlite3, sys
 conn = sqlite3.connect(sys.argv[1], isolation_level=None)

@@ -28,6 +28,13 @@ class WatchlistUnreadable(ValueError):
     """This version cannot read the watch list file. It is left as it is."""
 
 
+class WatchlistUnavailable(OSError):
+    """The watch list path cannot be opened. It is left as it is.
+
+    The cause may last, as with a folder in its place, or pass, as with too many open files.
+    """
+
+
 class WatchlistFull(ValueError):
     """The watch list already holds MAX_WATCHED pairs."""
 
@@ -110,6 +117,8 @@ class SpotCaptureService:
             rows = json.loads(self.path.read_bytes())
         except FileNotFoundError:
             return set()
+        except OSError as exc:
+            raise WatchlistUnavailable from exc
         except (ValueError, RecursionError) as exc:
             raise WatchlistUnreadable from exc
         try:
@@ -150,7 +159,8 @@ class SpotCaptureService:
     def start_new_list(self):
         """Set an unreadable watch list aside, in the same folder, and start an empty one.
 
-        A readable list is left as it is. Recordings are never touched.
+        A readable list is left as it is. Recordings are never touched. A path that cannot be opened
+        raises WatchlistUnavailable: the same fault can stop the move, so the page says what to do instead.
         """
         with TickLock(self.home, "spot-watchlist") as acquired:
             if not acquired:
@@ -160,7 +170,12 @@ class SpotCaptureService:
             except WatchlistUnreadable:
                 os.replace(self.path, self.path.with_name(f"spot-watch-v1.unreadable-{self.clock()}.json"))
 
-    def run_once(self, budgets: dict[str, int]) -> dict:
+    def run_once(self, budgets: dict[str, int], *, ready=None) -> dict:
+        """Read each exchange's due pairs, oldest due first, up to its budget.
+
+        With ``ready``, each read first asks ``ready(provider)``. False ends that exchange's pass,
+        and the pairs it did not read stay due.
+        """
         if set(budgets) - set(PROVIDERS) or any(type(n) is not int or n < 0 for n in budgets.values()):
             raise ValueError
         if prediction_offline():
@@ -176,7 +191,7 @@ class SpotCaptureService:
 
         def run(provider):
             try:
-                passes[provider] = self._pass(store, provider, budgets[provider], keys)
+                passes[provider] = self._pass(store, provider, budgets[provider], keys, ready)
             except BaseException as exc:  # noqa: BLE001 - raised again on the calling thread
                 passes[provider] = exc
 
@@ -197,7 +212,7 @@ class SpotCaptureService:
                 raise passes[provider]
         return {**_report(passes), "busy": [p[5:] for p in providers if passes[p] is None]}
 
-    def _pass(self, store, provider, budget, keys):
+    def _pass(self, store, provider, budget, keys, ready=None):
         """One exchange's due pairs, oldest due first. None when another pass holds the exchange."""
         venue = provider[5:]
         done = {"attempts": 0, "backlog": 0, "captured": 0, "gaps": 0}
@@ -213,12 +228,17 @@ class SpotCaptureService:
                 # A due time more than one interval away comes from a clock that has since stepped back.
                 return at if at <= now + INTERVAL_MS else now
 
+            stopped = False
             for key in sorted(keys, key=lambda k: (due(k), k)):
                 pair = key[1]
                 previous = heads.get(key, {})
                 if due(key) > now:
                     continue
-                if done["attempts"] >= budget:
+                if stopped or done["attempts"] >= budget:
+                    done["backlog"] += 1
+                    continue
+                if ready is not None and not ready(provider):
+                    stopped = True  # This pair and the rest stay due.
                     done["backlog"] += 1
                     continue
                 done["attempts"] += 1

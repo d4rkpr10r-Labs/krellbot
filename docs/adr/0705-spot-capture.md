@@ -52,7 +52,24 @@ only its own pairs. Watch list edits have their own lock.
 A watch list this version cannot read, such as one a newer version wrote,
 stops recording and edits, and the page says so. **Start a new watch
 list** moves the file aside in the same folder and starts an empty list.
-Recordings stay.
+Recordings stay. A path that cannot be opened at all, such as a folder in
+the file's place or a file Krellbot may not read, also stops recording and
+edits. The same fault can stop Krellbot moving it, so the page offers no
+new list. A passing fault, such as too many open files, looks the same. So
+the page names the file and says to refresh, and only if that keeps
+failing, to make the file readable or move it out of the folder.
+
+The observation worker records spot books only with `--spot-budget`. Each
+exchange then reads on its own thread and never uses or pauses a prediction
+request window (ADR 0404). The threads start after a pass that held the
+worker lock and run beside the prediction passes. With `--once`, they run
+after the prediction work, and an interrupt starts no further read.
+
+Reads on one exchange start at least a second apart, whatever the budget.
+Failed reads pause that exchange the way failures pause a prediction
+provider: 1 second, doubling up to 64, or a longer Retry-After given in
+seconds, up to 64. A successful read ends the pause. The worker keeps it
+in memory only.
 
 ## Consequences and reversal
 
