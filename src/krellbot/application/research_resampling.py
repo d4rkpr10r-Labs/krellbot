@@ -4,6 +4,7 @@ import hashlib
 import json
 import random
 import re
+from collections.abc import Callable
 from decimal import Context, Decimal, localcontext
 
 DRAWS = 1024
@@ -64,15 +65,60 @@ def _entry_rule(trace: list, seed: int) -> dict | None:
     }
 
 
-def resample(trades: list | None, trace: list, seed: int) -> dict:
+def inputs_sha256(trades: list | None, trace: list) -> str:
+    """Hash canonical [trades, trace] in blocks without a second full trace in memory."""
+    digest = hashlib.sha256(b"[")
+
+    def rows(values):
+        if values is None:
+            digest.update(b"null")
+            return
+        digest.update(b"[")
+        for start in range(0, len(values), 512):
+            if start:
+                digest.update(b",")
+            block = json.dumps(values[start : start + 512], sort_keys=True, separators=(",", ":"), allow_nan=False)
+            digest.update(block[1:-1].encode())
+        digest.update(b"]")
+
+    rows(trades)
+    digest.update(b",")
+    rows(trace)
+    digest.update(b"]")
+    return digest.hexdigest()
+
+
+def completed_inputs(outcome: object) -> str | None:
+    """An optional study must never invalidate a completed backtest."""
+    if not isinstance(outcome, dict) or outcome.get("ok") is not True:
+        return None
+    analytics, trace = outcome.get("analytics"), outcome.get("trace")
+    if not isinstance(analytics, dict) or not isinstance(trace, list):
+        return None
+    try:
+        trades = analytics["trades"]
+        return inputs_sha256(trades, trace) if trades is None or isinstance(trades, list) else None
+    except Exception:  # noqa: BLE001 — without a digest only the study is withheld
+        return None
+
+
+def study_binding(job_id: str, run_id: str, receipt: str, inputs: str) -> bytes:
+    """Local file integrity only. The portable study hash remains independent of job identity."""
+    fields = ["study_evidence_v1", job_id, run_id, receipt, inputs]
+    return hashlib.sha256(json.dumps(fields, separators=(",", ":")).encode()).hexdigest().encode("ascii")
+
+
+def resample(trades: list | None, trace: list, seed: int, *, verify: Callable[[str], bool] | None = None) -> dict:
     """Preserve the original amounts, including fees. Use separate random streams per statistic."""
     n = None if trades is None else len(trades)
-    inputs = json.dumps([trades, trace], sort_keys=True, separators=(",", ":"), allow_nan=False)
+    inputs = inputs_sha256(trades, trace)
+    if verify is not None and not verify(inputs):
+        raise ValueError("Unverified study inputs")
     with localcontext(Context(prec=28)):
         report = {
             "model": MODEL,
             "seed": seed,
-            "inputs_sha256": hashlib.sha256(inputs.encode()).hexdigest(),
+            "inputs_sha256": inputs,
             "trade_count": n,
             "draws": DRAWS,
             "entry_rule": _entry_rule(trace, seed),

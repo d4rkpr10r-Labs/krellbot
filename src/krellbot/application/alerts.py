@@ -84,9 +84,11 @@ import sqlite3
 from collections.abc import Iterable
 from collections.abc import Mapping as _Mapping
 from dataclasses import dataclass
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import Protocol
 
+from krellbot import config as kb_config
 from krellbot import paths as kb_paths
 from krellbot.application import live_gate, watch_activity
 from krellbot.doctor import TICK_STALE_SECONDS
@@ -851,6 +853,118 @@ def current_arm_ticks(records: Iterable[object], armed: ArmedFeed) -> list[dict]
             out.append(record)
     out.sort(key=lambda rec: rec["ts"])
     return out
+
+
+def read_journal_records(home: Path) -> list[dict]:
+    """Return every valid tick record under ``<home>/journal/*.jsonl``.
+
+    Malformed lines and unreadable files are skipped, never fatal: the
+    history view is read-only evidence over an append-only journal, so a
+    torn last line must not take the panel down. Paper health and the
+    Operations status both read through this, so a run never reads two ways.
+    """
+
+    journal_dir = Path(home) / "journal"
+    if not journal_dir.is_dir():
+        return []
+    records: list[dict] = []
+    for path in sorted(journal_dir.glob("*.jsonl")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if isinstance(record, dict):
+                records.append(record)
+    return records
+
+
+# Tick refusal codes that are a deliberate hold the person chose, not a fault:
+# the daily loss limit holding new buys. Paper health reports them as
+# ``held`` (with the code as ``held_reason``), and such a check still counts
+# as a successful one. The pause has its own ``paused`` state from config.
+# ``loss_limit_unavailable`` (the loss could not be measured) stays a refusal.
+DELIBERATE_HOLD_CODES = frozenset({"daily_loss_limit"})
+
+
+def tick_refusal_code(record: dict) -> str | None:
+    """Return the refusal code a tick record carries, else ``None``.
+
+    Refusal paths in the engine write a literal code: the live gate and
+    store refusals carry ``detail.code``, per-pack send refusals carry
+    ``detail.intent_refused``, and an instrument-metadata refusal carries
+    ``detail.metadata_refusal``. A plain decision ``reason`` is NOT a
+    refusal, so it is never reported as one.
+    """
+
+    detail = record.get("detail")
+    if not isinstance(detail, dict):
+        return None
+    for key in ("code", "intent_refused", "metadata_refusal"):
+        value = detail.get(key)
+        if isinstance(value, str) and value:
+            return value
+    return None
+
+
+def paper_health_state(
+    armed: kb_config.ArmedPack, records: list[dict], *, timeframe_seconds: int | None, now: float
+) -> tuple[str, str | None]:
+    """Paper health's state of ``armed``'s current arm, and the code of a ``held`` check.
+
+    ``records`` are the arm's ticks, oldest first (``current_arm_ticks``).
+    One rule for ``GET /api/v1/paper/health`` and the Operations status, so
+    the same run never reads two ways.
+    """
+
+    latest = records[-1] if records else None
+    detail = latest.get("detail", {}) if latest else {}
+    reason = detail.get("reason")
+    refusal = tick_refusal_code(latest) if latest else None
+    bar_ts = latest.get("bar_ts") if latest else None
+    candle_stale = latest is not None and not candle_is_fresh(
+        bar_ts_ms=bar_ts, read_at=latest["ts"], timeframe_seconds=timeframe_seconds
+    )
+    try:
+        has_fill = any(Decimal(str(detail.get(k, "0"))) > 0 for k in ("entry_qty", "exit_qty", "stop_qty"))
+    except (InvalidOperation, ValueError):
+        has_fill = False
+    if kb_config.entries_held(armed):
+        return "paused", None
+    if armed.armed_at_ts <= 0:
+        return "unavailable", None
+    if detail.get("kill_switch") or detail.get("ensure_stop_failed") or detail.get("entries_blocked"):
+        return "blocked", None
+    if reason == "fetch_error":
+        return "feed_error", None
+    if reason == "check_incomplete":
+        return "check_incomplete", None
+    if refusal == "metadata_stale":
+        return "stale_rules", None
+    if refusal and refusal not in DELIBERATE_HOLD_CODES:
+        return "refused", None
+    if reason == "no_candles":
+        return "no_candles", None
+    if latest and (timeframe_seconds is None or not isinstance(bar_ts, (int, float))):
+        return "unavailable", None
+    if candle_stale:
+        return "stale_candles", None
+    if latest and now - latest["ts"] >= max(7200, (timeframe_seconds or 0) + 7200):
+        return "stale_check", None
+    # A deliberate hold reads as held only on a check that is otherwise
+    # good: a stale candle or an out-of-date check is a fault, and wins.
+    if refusal in DELIBERATE_HOLD_CODES:
+        return "held", refusal
+    if latest:
+        return ("filled" if has_fill else "checked"), None
+    return "waiting", None
 
 
 def _read_candle(record: dict) -> int | float | None:
