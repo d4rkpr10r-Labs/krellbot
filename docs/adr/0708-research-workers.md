@@ -18,8 +18,11 @@ Keep cancellation and observable job records per ID.
 
 ## Consequences and reversal
 
-An exclusive job may leave other workers idle. Concurrent large traces
-can consume more memory. A job whose own record cannot be written still
+Workers are threads and share one processor core, so overlapping backtests
+each run slower and the whole set ends later than on one worker. In one
+check, four backtests took about 35% longer in total. More workers let more
+jobs wait and let a short job start beside a long one. An exclusive job may
+leave other workers idle. Concurrent large traces can consume more memory. A job whose own record cannot be written still
 frees its worker. The setting applies at process start. Unset
 `KRELLBOT_RESEARCH_WORKERS` and restart to return to the one-worker
 default. Stored receipts need no conversion.

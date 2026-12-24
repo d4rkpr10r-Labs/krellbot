@@ -55,6 +55,11 @@ export function WorkerCapacity() {
         worker adds four places in the queue.
       </p>
       <p className="kbot-research__panel-note">
+        Backtests that run at once share one processor core. Each one takes longer, and the whole set ends
+        later than on one worker. Use more workers to queue more jobs or to start a short backtest beside a
+        long one.
+      </p>
+      <p className="kbot-research__panel-note">
         A run that sets or confirms a holdout, or pins a window, runs alone. So do batches, sweeps,
         walk-forwards, shared-capital backtests and candle fetches. Jobs start in the order you send them. A
         new job is refused while the queue is full.

@@ -24,6 +24,7 @@ it("checks capacity only on demand, says when a job runs alone and clears stale 
   render(<WorkerCapacity />);
   fireEvent.click(screen.getByText("How many jobs can run at once"));
   expect(fetcher).not.toHaveBeenCalled();
+  screen.getByText(/share one processor core.*the whole set ends later than on one worker/);
   const button = screen.getByRole("button", { name: "Check job capacity" });
   fireEvent.click(button);
   await screen.findByText("Last check: 1 of 2 running, 5 of 8 waiting. The running job runs alone.");

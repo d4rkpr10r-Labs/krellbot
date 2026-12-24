@@ -506,6 +506,8 @@ public candle fetches. Jobs start in the order they arrive. A later job
 waits behind an exclusive job even when a worker is free, so one job never
 scores while another writes a new lock, pin or dataset. A cancelled job
 frees its worker only when its run stops. A job whose own record cannot be
-written still frees its worker. Workers are local threads. Overlap can use
-more memory, and it does not promise faster runs. Results are the same as
-a run on one worker.
+written still frees its worker. Workers are local threads that share one
+processor core. Overlapping backtests each run slower, the whole set ends
+later than on one worker, and they use more memory. More workers help when
+more jobs must wait, or when a short backtest should start beside a long
+one. Results are the same as a run on one worker.
