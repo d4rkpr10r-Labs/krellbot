@@ -10,7 +10,7 @@ A terminal P&L loses sequence information. An archive of a workspace risks leaki
 
 ## Decision
 
-Bind canonical spot or event pack bytes, engine and Python versions, the release dependency lock digest, provider, market, input digest, inclusive range, costs, initial state and any disjoint spot holdout. Record each step in time order with decisions, fills, fees, cash and settlement. Seal the entire manifest with SHA-256. Keep the schema and semantic checks together in the Python package. Export privacy checks and explicit verification are separate operations.
+Bind canonical spot or event pack bytes, engine and Python versions, the release dependency lock digest, provider, market, the spot timeframe the run used, input digest, inclusive range, costs, initial state and any disjoint spot holdout. Costs use the names the engines record: research's spot fee model and the prediction replay's fill, fee and queue models. Record each step in time order with decisions, fills, fees, cash and settlement. Seal the entire manifest with SHA-256. Keep the schema and semantic checks together in the Python package. Export privacy checks and explicit verification are separate operations.
 
 ## Consequences
 

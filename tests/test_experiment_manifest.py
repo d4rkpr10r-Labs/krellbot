@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from decimal import Decimal, localcontext
 from pathlib import Path
 
 import pytest
@@ -16,7 +17,7 @@ def options(event):
         return {"fill_model": "prediction-paper-ioc-v1", "fee_model": "kalshi-fees-2026-11-30", "execution": None}
     return {
         "fill_model": "next_open",
-        "fee_model": "spot-taker-bps-v1",
+        "fee_model": "taker, per side",
         "fee_bps": 40,
         "slippage_bps": 5,
         "slippage_mult": "1",
@@ -40,18 +41,28 @@ def row(at):
     }
 
 
-def sample(event=True):
+def sample(event=True, **overrides):
     pack = exact()["pack"] if event else _pack()
-    return manifest.build(
-        pack=pack,
-        provider=pack["market"]["provider"] if event else "kraken",
-        market_id=pack["market"]["market_id"] if event else "SUIUSD",
-        input_sha256="a" * 64,
-        starting_cash="4.2",
-        costs=options(event),
-        sequence=[row(1000), row(2000)],
-        ledger_sha256="b" * 64,
-    )
+    inputs = {
+        "pack": pack,
+        "provider": pack["market"]["provider"] if event else "kraken",
+        "market_id": pack["market"]["market_id"] if event else "SUIUSD",
+        "timeframe": None if event else "1h",
+        "input_sha256": "a" * 64,
+        "starting_cash": "4.2",
+        "costs": options(event),
+        "sequence": [row(1000), row(2000)],
+        "ledger_sha256": "b" * 64,
+    }
+    return manifest.build(**{**inputs, **overrides})
+
+
+def reseal(body):
+    body["pack_sha256"] = manifest.digest(body["pack"])
+    body["sequence_sha256"] = manifest.digest(body["sequence"])
+    body.pop("manifest_sha256", None)
+    body["manifest_sha256"] = manifest.digest(body)
+    return json.dumps(body).encode()
 
 
 @pytest.mark.parametrize("event", [False, True])
@@ -178,3 +189,96 @@ def test_fill_side_belongs_to_market_class(event, side):
     body["manifest_sha256"] = manifest.digest(body)
     with pytest.raises(ValueError):
         manifest.decode(json.dumps(body).encode())
+
+
+def test_spot_runs_bind_the_timeframe_they_ran_on():
+    assert sample(False, timeframe="4h")["input"]["timeframe"] == "4h"
+    assert sample(True)["input"]["timeframe"] is None
+    for event, timeframe in ((False, None), (False, "2h"), (True, "1h")):
+        body = sample(event)
+        body["input"]["timeframe"] = timeframe
+        with pytest.raises(ValueError):
+            manifest.decode(reseal(body))
+
+
+def test_holdout_must_not_share_a_bar_with_the_run():
+    after = {"from_ms": 2001, "to_ms": 3000, "lock_sha256": "e" * 64}
+    assert sample(False, holdout=after)["holdout"] == after
+    for event, lock in ((False, {**after, "from_ms": 2000}), (False, {**after, "to_ms": 2000}), (True, after)):
+        body = sample(event)
+        body["holdout"] = lock
+        with pytest.raises(ValueError):
+            manifest.decode(reseal(body))
+
+
+def test_lone_surrogate_in_pack_text_is_refused():
+    for event in (False, True):
+        body = sample(event)
+        if event:
+            body["pack"]["forecast"]["input_version"] = "station-\ud800"
+        else:
+            body["pack"]["label"] = "Synthetic \ud800"
+        with pytest.raises(ValueError):
+            manifest.decode(reseal(body))
+
+
+def test_python_callers_get_value_error_for_malformed_input():
+    deep = []
+    for _ in range(200_000):
+        deep = [deep]
+    for pack_value in (Decimal(1), {1, 2}, deep):
+        body = sample(False)
+        body["pack"]["extra"] = pack_value
+        with pytest.raises(ValueError):
+            manifest.validate(body)
+        with pytest.raises(ValueError):
+            manifest.encode(body)
+    for sequence in ([{}], {"at_ms": 1}, [row(1000), {"at_ms": None}]):
+        with pytest.raises(ValueError):
+            sample(False, sequence=sequence)
+    with pytest.raises(ValueError):
+        sample(False, pack={1, 2})
+
+
+@pytest.mark.parametrize("prec", [28, 3])
+def test_slippage_bound_is_exact_in_any_decimal_context(prec):
+    just_below = {"slippage_bps": 5000, "slippage_mult": "1." + "9" * 30}
+    with localcontext() as context:
+        context.prec = prec
+        body = sample(False, costs={**options(False), **just_below})
+        assert body["costs"]["slippage_mult"] == just_below["slippage_mult"]
+        body = sample(False, costs={**options(False), "slippage_bps": 5001, "slippage_mult": "1.9995"})
+        assert body["costs"]["slippage_bps"] == 5001
+        with pytest.raises(ValueError):
+            sample(False, costs={**options(False), "slippage_bps": 5000, "slippage_mult": "2"})
+
+
+def test_cost_vocabulary_and_pack_digests_match_the_engines_that_record_them():
+    from krellbot.application.research import FEE_MODEL
+    from krellbot.backtest.receipt import pack_sha256
+    from krellbot.predictions import queue
+    from krellbot.predictions.fees import NO_WAIVER_MODEL, WAIVER_MODEL
+    from krellbot.strategy_ir.v1 import strip_editor
+
+    spot = sample(False)
+    assert spot["costs"]["fee_model"] == FEE_MODEL
+    assert spot["pack_sha256"] == pack_sha256(strip_editor(spot["pack"]))
+    execution = {"queue_ahead": "12.50", "latency_ms": 250}
+    costs = {"fill_model": queue.MODEL, "fee_model": WAIVER_MODEL, "execution": execution}
+    event = sample(True, costs=costs)
+    assert event["costs"]["execution"] == queue.validate(execution)
+    assert sample(True, costs={**costs, "fee_model": NO_WAIVER_MODEL})["costs"]["fee_model"] == NO_WAIVER_MODEL
+
+
+def test_inspecting_a_manifest_never_runs_a_strategy(monkeypatch):
+    from krellbot.application.prediction_runs import PredictionRuns
+    from krellbot.backtest.engine import Backtester
+
+    def refuse(*_args, **_kwargs):
+        raise AssertionError("a strategy ran")
+
+    monkeypatch.setattr(Backtester, "run", refuse)
+    monkeypatch.setattr(PredictionRuns, "command", refuse)
+    for event in (False, True):
+        raw = manifest.encode(sample(event))
+        assert manifest.encode(manifest.decode(raw)) == raw

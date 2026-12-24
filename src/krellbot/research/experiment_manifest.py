@@ -12,9 +12,12 @@ from pathlib import Path
 from jsonschema import Draft202012Validator, validators
 
 from krellbot import __version__
+from krellbot.data.candles import TF_MS
+from krellbot.domain.event_prices import exact
 from krellbot.pack import lint
 from krellbot.pack.event_contract import check_event, run_from_pack
 from krellbot.pack.formats import pack_format
+from krellbot.research.holdout import HoldoutOverlap, assert_disjoint
 
 FORMAT = "krellbot.experiment.v1"
 MAX_BYTES = 64 * 1024 * 1024
@@ -60,7 +63,8 @@ _amount = _text(r"(?:0|[1-9][0-9]{0,35})(?:\.[0-9]{1,60})?")
 _queue = _object(queue_ahead=_text(r"(?:0|[1-9][0-9]{0,6})(?:\.[0-9]{1,2})?"), latency_ms=_integer(60000))
 _spot = _object(
     fill_model={"const": "next_open"},
-    fee_model={"const": "spot-taker-bps-v1"},
+    # The value research cost receipts record (`application.research.FEE_MODEL`).
+    fee_model={"const": "taker, per side"},
     fee_bps=_integer(10000),
     slippage_bps=_integer(10000),
     slippage_mult=_amount,
@@ -102,6 +106,7 @@ SCHEMA = {
             kind={"enum": ["spot", "event_contract"]},
             provider=_market,
             market_id=_market,
+            timeframe=_optional({"enum": sorted(TF_MS)}),
             sha256=_hash,
             first_ms=_ms,
             last_ms=_ms,
@@ -128,6 +133,12 @@ def digest(value):
     return hashlib.sha256(canonical(value)).hexdigest()
 
 
+@exact
+def _slippage_below_price(model):
+    """Computed in the private exact context, so the caller's Decimal settings cannot round it."""
+    return Decimal(model["slippage_mult"]) * model["slippage_bps"] < 10000
+
+
 def _check_model(body):
     pack, window, model = body["pack"], body["input"], body["costs"]
     kind = window["kind"]
@@ -136,15 +147,22 @@ def _check_model(body):
         raise ValueError("Invalid experiment fill side.")
     if type(pack.get("schema_version")) is not int or pack_format(pack) != kind or len(canonical(pack)) > 256 * 1024:
         raise ValueError("Invalid experiment pack.")
+    try:
+        # Lone surrogates survive ASCII escapes, but no UTF-8 reader or pack import accepts them.
+        json.dumps(pack, ensure_ascii=False).encode("utf-8")
+    except UnicodeEncodeError:
+        raise ValueError("Invalid experiment pack text.") from None
     if kind == "spot":
         market = {"venue": window["provider"], "pair": window["market_id"]}
         if lint.check(pack) or market not in pack["markets"] or model["fill_model"] != "next_open":
             raise ValueError("Invalid spot experiment.")
-        if Decimal(model["slippage_mult"]) * model["slippage_bps"] >= 10000:
+        if window["timeframe"] is None:
+            raise ValueError("Invalid spot experiment.")
+        if not _slippage_below_price(model):
             raise ValueError("Invalid experiment slippage.")
     else:
         market = {"provider": window["provider"], "market_id": window["market_id"]}
-        if check_event(pack) or market != pack["market"] or window["count"] < 2 or window["count"] > 10000:
+        if check_event(pack) or market != pack["market"] or window["timeframe"] or not 2 <= window["count"] <= 10000:
             raise ValueError("Invalid event experiment.")
         if Decimal(run_from_pack(pack)["capital"]) != Decimal(body["initial_state"]["cash"]):
             raise ValueError("Invalid experiment funding.")
@@ -156,15 +174,25 @@ def _check_model(body):
             queue and Decimal(queue["queue_ahead"]) > 1000000
         ):
             raise ValueError("Invalid experiment execution.")
-    if (lock := body["holdout"]) and (
-        kind != "spot"
-        or lock["to_ms"] < lock["from_ms"]
-        or not (lock["from_ms"] > window["last_ms"] or window["first_ms"] > lock["to_ms"])
-    ):
-        raise ValueError("Invalid experiment holdout.")
+    if (lock := body["holdout"]) is not None:
+        if kind != "spot" or lock["to_ms"] < lock["from_ms"]:
+            raise ValueError("Invalid experiment holdout.")
+        try:
+            # Research's own rule: closed bounds, so one shared bar is overlap.
+            assert_disjoint(window["first_ms"], window["last_ms"], lock["from_ms"], lock["to_ms"])
+        except HoldoutOverlap:
+            raise ValueError("Invalid experiment holdout.") from None
 
 
 def validate(body):
+    """Raise ValueError, and only ValueError, unless ``body`` is a sealed v1 experiment."""
+    try:
+        _validate(body)
+    except (RecursionError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError) as exc:
+        raise ValueError("Invalid experiment document.") from exc
+
+
+def _validate(body):
     if not _validator.is_valid(body):
         raise ValueError("Invalid experiment schema.")
     _check_model(body)
@@ -212,34 +240,53 @@ def decode(raw: bytes):
     return body
 
 
-def build(*, pack, provider, market_id, input_sha256, starting_cash, costs, sequence, ledger_sha256, holdout=None):
-    """Bind inputs, settings and ordered evidence without retaining the caller's mutable references."""
-    if not sequence:
+def build(
+    *,
+    pack,
+    provider,
+    market_id,
+    input_sha256,
+    starting_cash,
+    costs,
+    sequence,
+    ledger_sha256,
+    timeframe=None,
+    holdout=None,
+):
+    """Bind inputs, settings and ordered evidence without retaining the caller's mutable references.
+
+    A spot run names the timeframe it ran on, which can differ from the pack's. An event run names none.
+    """
+    if not isinstance(sequence, list) or not sequence:
         raise ValueError("Missing experiment sequence.")
-    body = {
-        "format": FORMAT,
-        "engine": {
-            "version": __version__,
-            "python": f"{sys.version_info.major}.{sys.version_info.minor}",
-            "uv_lock_sha256": dependency_digest(),
-        },
-        "pack": pack,
-        "pack_sha256": digest(pack),
-        "input": {
-            "kind": pack_format(pack),
-            "provider": provider,
-            "market_id": market_id,
-            "sha256": input_sha256,
-            "count": len(sequence),
-            "first_ms": sequence[0]["at_ms"],
-            "last_ms": sequence[-1]["at_ms"],
-        },
-        "costs": costs,
-        "initial_state": {"cash": starting_cash, "quantity": "0", "fees": "0", "pending": False},
-        "holdout": holdout,
-        "sequence": sequence,
-        "sequence_sha256": digest(sequence),
-        "ledger_sha256": ledger_sha256,
-    }
-    body["manifest_sha256"] = digest(body)
+    try:
+        body = {
+            "format": FORMAT,
+            "engine": {
+                "version": __version__,
+                "python": f"{sys.version_info.major}.{sys.version_info.minor}",
+                "uv_lock_sha256": dependency_digest(),
+            },
+            "pack": pack,
+            "pack_sha256": digest(pack),
+            "input": {
+                "kind": pack_format(pack),
+                "provider": provider,
+                "market_id": market_id,
+                "timeframe": timeframe,
+                "sha256": input_sha256,
+                "count": len(sequence),
+                "first_ms": sequence[0]["at_ms"],
+                "last_ms": sequence[-1]["at_ms"],
+            },
+            "costs": costs,
+            "initial_state": {"cash": starting_cash, "quantity": "0", "fees": "0", "pending": False},
+            "holdout": holdout,
+            "sequence": sequence,
+            "sequence_sha256": digest(sequence),
+            "ledger_sha256": ledger_sha256,
+        }
+        body["manifest_sha256"] = digest(body)
+    except (RecursionError, TypeError, KeyError) as exc:
+        raise ValueError("Invalid experiment inputs.") from exc
     return json.loads(encode(body))
