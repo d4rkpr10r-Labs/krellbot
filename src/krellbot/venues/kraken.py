@@ -458,6 +458,9 @@ def balance_assets(pair: str, split: tuple[str, str], balances: Collection[str])
     base, quote = split
     if len(pair) == 8 and pair[:4] in _BALANCE_CODES.values() and pair[4:] in _BALANCE_CODES.values():
         base, quote = pair[1:4], pair[5:]
+    elif pair[:-4] == "USDT" and pair[-4:] in _BALANCE_CODES.values():
+        # Kraken keys USDT/USD as USDTZUSD, whose ordinary split is USDTZ/USD.
+        base, quote = "USDT", pair[-3:]
 
     def key(asset: str) -> str:
         code = _BALANCE_CODES.get(asset)
