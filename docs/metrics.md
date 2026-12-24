@@ -487,3 +487,27 @@ simulated backtest, never market performance.
   out-of-sample, since it classes a run out-of-sample only when its holdout
   reveal is in the lock file. `GET /api/v1/jobs/{job_id}/walk-forward`
   serves every fold, the aggregate and the ledger.
+
+## Parallel research jobs
+
+The workstation runs one job and keeps up to four waiting by default.
+Set `KRELLBOT_RESEARCH_WORKERS=2` (or 3 or 4), then restart the
+workstation, to let ordinary backtests overlap. Each worker adds four
+waiting places. Any other value, including a blank one, uses the default.
+When the queue is full, a new submission gets HTTP 429 and creates no job.
+In **Research**, open **How many jobs can run at once** and choose
+**Check job capacity** to see how many jobs run and wait. The
+session-gated `GET /api/v1/research/capacity` reports the same counts and
+limits.
+
+A run that declares a holdout, confirms one or names a window pin runs
+alone. So do batches, sweeps, walk-forwards, shared-capital backtests and
+public candle fetches. Jobs start in the order they arrive. A later job
+waits behind an exclusive job even when a worker is free, so one job never
+scores while another writes a new lock, pin or dataset. A cancelled job
+frees its worker only when its run stops. A job whose own record cannot be
+written still frees its worker. Workers are local threads that share one
+processor core. Overlapping backtests each run slower, the whole set ends
+later than on one worker, and they use more memory. More workers help when
+more jobs must wait, or when a short backtest should start beside a long
+one. Results are the same as a run on one worker.
