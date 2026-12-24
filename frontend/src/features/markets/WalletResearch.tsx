@@ -309,14 +309,15 @@ type Fields = { market: string; capital: string; fraction: string; delay: string
 
 /** Each setting as a whole number in its range, or null when the form's own checks would refuse it. */
 function settingsFrom(fields: Fields, timing: Timing, history: string): Settings | null {
-  const whole = (text: string) => /^\d{1,7}$/.test(text.trim()) ? Number(text) : NaN;
+  // Number() reads an empty field as zero.
+  const whole = (text: string) => text.trim() ? Number(text) : NaN;
   const settings: Settings = {
     market_id: fields.market.trim(), timing, history_sha256: history,
     capital: whole(fields.capital), fraction_percent: whole(fields.fraction),
     delay_seconds: whole(fields.delay), limit_cents: whole(fields.limit),
   };
   const inRange = (Object.keys(BOUNDS) as (keyof typeof BOUNDS)[]).every(key =>
-    settings[key] >= BOUNDS[key][0] && settings[key] <= BOUNDS[key][1]);
+    Number.isSafeInteger(settings[key]) && settings[key] >= BOUNDS[key][0] && settings[key] <= BOUNDS[key][1]);
   return inRange && MARKET.test(settings.market_id) ? settings : null;
 }
 

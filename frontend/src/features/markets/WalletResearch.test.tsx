@@ -453,8 +453,10 @@ it("keeps typed experiment settings across a new saved history and another open 
   fireEvent.change(field("Polymarket market ID"), { target: { value: "" } });
   view.rerender(<WalletResearch market="126" />);
   expect(field("Polymarket market ID").value).toBe("126");
+  view.rerender(<WalletResearch market="127" />);
+  expect(field("Polymarket market ID").value).toBe("127");
   view.rerender(<WalletResearch market="" />);
-  expect(field("Polymarket market ID").value).toBe("126");
+  expect(field("Polymarket market ID").value).toBe("127");
 });
 
 it("refuses a saved list that breaks what the routes keep", async () => {
@@ -625,4 +627,12 @@ it("sends no replay for a setting that is empty or not a whole number in range, 
     fireEvent.change(input, { target: { value: before } });
   }
   await replay(panel);
+
+  // The browser accepts these as whole numbers, so a press must not do nothing.
+  const capital = panel.getByLabelText("Paper capital (pUSD)");
+  for (const [value, sent] of [["1e3", 1000], ["100.0", 100], ["00000100", 100]] as const) {
+    fireEvent.change(capital, { target: { value } });
+    await replay(panel);
+    expect((requests.at(-1)?.body as Body).capital, value).toBe(sent);
+  }
 });
