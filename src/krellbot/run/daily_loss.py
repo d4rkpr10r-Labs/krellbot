@@ -552,6 +552,7 @@ def _cash(
     if not coids and not ids:
         return None
     matched: dict[object, tuple[Decimal, Decimal]] = {}
+    exact = {}
     for fill in fills:
         if getattr(fill, "pair", None) != pair or getattr(fill, "side", None) != side:
             continue
@@ -567,10 +568,28 @@ def _cash(
         fill_qty, price = _decimal(getattr(fill, "qty", None)), _decimal(getattr(fill, "price", None))
         if fill_qty is None or price is None or fill_qty <= 0 or price <= 0:
             continue
+        if hasattr(fill, "cash_delta"):
+            amount = _decimal(fill.cash_delta)
+            managed = _decimal(fill.managed_qty)
+            if (
+                amount is None
+                or managed is None
+                or managed <= 0
+                or managed > fill_qty
+                or (amount >= 0 if side == "buy" else amount <= 0)
+            ):
+                return None
+            exact[fill_id] = (managed, amount)
         matched[fill_id or (getattr(fill, "coid", None), getattr(fill, "ts_ms", None), fill_qty, price)] = (
             fill_qty,
             price,
         )
+    if exact:
+        # For v2 public markets quote cash includes the actual charged fee.
+        # A buy may protect fewer base units than the gross amount purchased.
+        if exact.keys() != matched.keys() or sum(q for q, _ in exact.values()) != qty:
+            return None
+        return sum(delta for _, delta in exact.values())
     volume = sum((q for q, _p in matched.values()), Decimal(0))
     if volume <= 0 or (whole and volume < qty):
         return None

@@ -80,6 +80,8 @@ class _Call:
 
 
 class _FakeVenue:
+    mode = "paper"
+
     def __init__(
         self,
         *,

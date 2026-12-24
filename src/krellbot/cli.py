@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from decimal import Decimal
 from pathlib import Path
@@ -18,7 +19,6 @@ from krellbot import secrets as kb_secrets
 # workstation's size preview reads it too (M30.5); this name stays importable.
 from krellbot.application.paper import build_paper_rules_provider as _build_paper_rules_provider
 from krellbot.journal import _EXPORT_SECRET_FIELDS
-from krellbot.pack import check_event, pack_format
 from krellbot.pack import lint as kb_pack_lint
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -88,10 +88,26 @@ def save_state(state):
     os.chmod(STATE, 0o600)
 
 
+def _api_override(raw: str) -> str | None:
+    """KRELLBOT_API is an HTTPS origin. Accept the old CLI /api suffix once."""
+    if not raw.startswith("https://") or any(c.isspace() or c in "\\?#" for c in raw):
+        return None
+    try:
+        url = urllib.parse.urlsplit(raw.rstrip("/"))
+        if not url.hostname or url.username is not None or url.port == 0:
+            return None
+    except ValueError:
+        return None
+    if url.path not in ("", "/api"):
+        return None
+    return f"https://{url.netloc}/api"
+
+
 def api_bases():
     bases = []
-    if os.environ.get("KRELLBOT_API"):
-        bases.append(os.environ["KRELLBOT_API"].rstrip("/"))
+    override = _api_override(os.environ.get("KRELLBOT_API", ""))
+    if override:
+        bases.append(override)
     if API_FILE.exists():
         bases.append(API_FILE.read_text().strip().rstrip("/"))
     bases.extend(["https://krellbot.dev/api", "https://krellbot.pages.dev/api"])
@@ -195,6 +211,13 @@ def _print_dsl_pack(pack):
     """Print a DSL pack summary for `list`/`show`. Label is sanitize.text'd."""
     label = kb_sanitize.text(pack.get("label") or pack.get("id") or "pack")
     print(label)
+    if pack.get("schema_version") == 1.1:
+        from krellbot.pack.spot_plan import recurring_plan
+
+        if recurring_plan(pack):
+            print("  Spot execution plan 1.1. Recurring paper buys. See Operations for installment receipts.")
+        else:
+            print("  Spot execution plan 1.1. Inspection only. Cannot arm or backtest.")
     timeframe = pack.get("timeframe") or "?"
     author = kb_sanitize.text(pack.get("author") or "")
     markets = pack.get("markets") or []
@@ -254,7 +277,7 @@ def cmd_list():
         print("Your packs. The format is open.")
         print()
         for path, kind, pack in user:
-            if kind == "dsl":
+            if kind in ("dsl", "spot_plan"):
                 _print_dsl_pack(pack)
                 if _is_community_path(path):
                     print(f"  {COMMUNITY_BANNER}")
@@ -299,7 +322,7 @@ def cmd_show(key):
             break
     if found:
         _path, pack = found
-        if found_kind == "dsl":
+        if found_kind in ("dsl", "spot_plan"):
             _print_dsl_pack(pack)
             if _is_community_path(found_path):
                 print(f"  {COMMUNITY_BANNER}")
@@ -345,7 +368,7 @@ def cmd_lint(path_arg):
     if kb_pack_lint.is_legacy(data):
         print("legacy: not runnable")
         return 0
-    errors = check_event(data) if pack_format(data) == "event_contract" else kb_pack_lint.check(data)
+    errors = kb_pack_lint.check_document(data)
     if errors:
         for err in errors:
             print(f"{err['field']}: {err['message']}", file=sys.stderr)
@@ -995,7 +1018,9 @@ def cmd_arm(args):
         if kb_pack_lint.is_legacy(pack_data):
             print("legacy: not runnable", flush=True)
             return 2
-        errors = kb_pack_lint.check(pack_data)
+        from krellbot.pack.spot_plan import recurring_plan
+
+        errors = kb_pack_lint.check_document(pack_data) if recurring_plan(pack_data) else kb_pack_lint.check(pack_data)
         if errors:
             for err in errors:
                 print(f"{err['field']}: {err['message']}", flush=True)
@@ -1648,11 +1673,10 @@ def _deliver_alerts_after_tick(home) -> None:
 
 def _tick_venues(home, *, venue, offline, fetch, transport) -> int:
     """Tick ``venue``, or every armed venue when it is None."""
-    from krellbot.config import load_config
+    from krellbot.config import tick_records
 
     if venue is None:
-        config = load_config(home)
-        venues = sorted({a.venue for a in config.armed if a.venue})
+        venues = sorted({a.venue for a in tick_records(home) if a.venue})
         if not venues:
             print("no armed packs", flush=True)
             return 0
@@ -1694,7 +1718,7 @@ def _tick_one_venue(
     The tick itself is unchanged: it evaluates only the latest closed bar
     and outbox coids prevent a duplicate send for a bar that was already sent.
     """
-    from krellbot.config import load_config
+    from krellbot.config import tick_records
     from krellbot.service import supervise
     from krellbot.venues.paper import PaperVenue
 
@@ -1703,8 +1727,7 @@ def _tick_one_venue(
 
         supervise.record_wake_gap(home, venue, now=int(_run_now_seconds()))
 
-    config = load_config(home)
-    armed_list = [a for a in config.armed if a.venue == venue]
+    armed_list = [a for a in tick_records(home) if a.venue == venue]
     if not armed_list:
         print(f"no armed packs for {venue}", flush=True)
         return 0
@@ -1805,6 +1828,8 @@ def _tick_summary_line(rec: dict, mode: str) -> str | None:
         return f"{head} sold {qty('exit_qty')}"
     if qty("stop_qty") not in ("0", "0.0"):
         return f"{head} stop filled, sold {qty('stop_qty')}"
+    if mode == "paper" and reason == "entry" and d.get("metadata_refusal"):
+        return f"{head} entry signal, no simulated buy: instrument rules unavailable or invalid"
     owned = qty("owned_qty_after")
     if reason == "no_candles":
         return f"{head} no closed candle yet, nothing to do"
@@ -2538,6 +2563,10 @@ def main(argv):
         return cmd_uninstall_help()
     if argv[1] == "backup" and len(argv) >= 2:
         return cmd_backup(argv[2:])
+    if argv[1] == "operations-webhook":
+        from krellbot.api.operations_webhook import serve
+
+        return serve(_resolve_backup_home(), argv[2:])
     if argv[1:3] == ["service", "heartbeat"]:
         # The scheduler's heartbeat check reads no keys, so it runs before
         # the legacy key migration below.

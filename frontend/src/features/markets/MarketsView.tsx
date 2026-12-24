@@ -1,14 +1,19 @@
 import { useEffect, useId, useRef, useState, type MouseEvent, type ReactNode } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { PageHeader } from "../../components/page/PageHeader";
 import { formatPrice, formatQuantity } from "../../components/format/decimalFormat";
 import { plainTime } from "../../components/format/timeFormat";
 import { marketPath, PROVIDERS, type Book, type Level, type MarketDetail, type MarketPage, type Provider, type Snapshot } from "./client";
+import { observationAge } from "./predictionFreshness";
 import { useSnapshot } from "./useSnapshot";
 import { ArmPredictionRun, PredictionRunsPanel } from "./PaperMarkets";
 import { PredictionReplay } from "./PredictionReplay";
 import { KalshiHistory } from "./KalshiHistory";
+import { ForecastPanel } from "./ForecastPanel";
+import { HistoricalForecastPanel } from "./HistoricalForecastPanel";
 import { useWatchlist, WatchAction, Watchlist } from "./Watchlist";
 import { DiscoveryFeed, ScanGroups, useDiscovery } from "./Discovery";
+import { PairStudy } from "./PairStudy";
 import { WalletResearch } from "./WalletResearch";
 import type { MarketSearch } from "./client";
 import "./MarketsView.css";
@@ -57,16 +62,6 @@ function Stamp({ time }: { time?: string | number | null }) {
   return value.iso ? <time dateTime={value.iso} title={value.iso}>{value.text}</time> : <>Unavailable</>;
 }
 
-/** "45 s", "4 min", "3 h" or "2 days". */
-function ageText(ms: number): string {
-  const seconds = Math.max(0, Math.floor(ms / 1000));
-  if (seconds < 60) return `${seconds} s`;
-  const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return `${minutes} min`;
-  const hours = Math.floor(minutes / 60);
-  return hours < 48 ? `${hours} h` : `${Math.floor(hours / 24)} days`;
-}
-
 /** How long ago a snapshot was read, kept current while it stays on screen. */
 function Age({ observed }: { observed: number }) {
   const [now, setNow] = useState(Date.now);
@@ -74,14 +69,14 @@ function Age({ observed }: { observed: number }) {
     const timer = setInterval(() => setNow(Date.now()), 15_000);
     return () => clearInterval(timer);
   }, []);
-  return <>{ageText(now - observed)} old</>;
+  return <>{observationAge(observed, now)}</>;
 }
 
-/** With `aged`, a stale snapshot, or the last list a busy provider left (`busy`), also shows its age. */
+/** Shows the snapshot's age. With `aged`, only when it is stale or is the last list a busy provider left (`busy`). */
 function Source({ snapshot, aged = false, busy = false }: { snapshot: Snapshot; aged?: boolean; busy?: boolean }) {
   return <p className={snapshot.stale ? "market-caution" : "market-source"}>
     {snapshot.origin} · {snapshot.stale ? "Stale snapshot" : "Snapshot"} · <Stamp time={snapshot.observed_at_ms} />
-    {aged && (snapshot.stale || busy) && <> · <Age key={snapshot.observed_at_ms} observed={snapshot.observed_at_ms} /></>}
+    {(!aged || snapshot.stale || busy) && <> · <Age key={snapshot.observed_at_ms} observed={snapshot.observed_at_ms} /></>}
   </p>;
 }
 
@@ -299,6 +294,7 @@ function Contract({ provider, market, navigate, onStarted }: { provider: Provide
       </section>
     </div>
     <ArmPredictionRun provider={provider} market={market} onStarted={onStarted} refresh={detail.loading ? undefined : refresh}
+      closeTime={"value" in detail ? detail.value.close_time : null}
       canArm={"value" in detail && unavailable === null} />
     <PredictionReplay provider={provider} market_id={market} />
   </>;
@@ -331,19 +327,20 @@ export function MarketsView() {
     setLocation(next);
   };
   return <div className="market-view" ref={view}>
-    <div className="kbot-shell__pagehead">
-      <div className="kbot-shell__pagehead-copy"><h1 className="kbot-shell__heading">Markets</h1>
-        <p className="kbot-shell__pagesub">Browse prediction markets on Kalshi and Polymarket. Compare YES/NO prices and test forecasts with simulated capital.</p></div>
-      <label className="market-field market-provider">Provider
+    <PageHeader title="Markets"
+      subtitle="Browse prediction markets on Kalshi and Polymarket. Compare YES/NO prices and test forecasts with simulated capital."
+      actions={<label className="market-field market-provider">Provider
         <select value={location.provider} onChange={e => navigate({ provider: e.target.value as Provider, market: null }, false)}>
           {Object.entries(PROVIDERS).map(([id, name]) => <option key={id} value={id}>{name}</option>)}
         </select>
-      </label>
-    </div>
+      </label>} />
     <PredictionRunsPanel key={started} initiallyOpen={started > 0} />
-    <WalletResearch market={location.provider==="polymarket" ? location.market ?? "" : ""} />
+    {/* An open Polymarket contract fills in the copy experiment's market. Nothing is read until the panel opens. */}
+    <WalletResearch market={location.provider === "polymarket" && !location.invalid ? location.market ?? "" : ""} />
     <DiscoveryFeed discovery={discovery} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
     <Watchlist watch={watch} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
+    <ForecastPanel />
+    <HistoricalForecastPanel />
     {location.invalid
       ? <section className="market-panel"><p role="alert">This link has an unknown provider or contract ID.</p>
         <MarketLink to={{ provider: location.provider, market: null }} navigate={navigate}>Browse {PROVIDERS[location.provider]} contracts</MarketLink>
@@ -354,5 +351,6 @@ export function MarketsView() {
           filters={filters[location.provider]}
           onFilter={next => setFilters(current => ({ ...current, [location.provider]: next }))} />}
     {!location.invalid && location.provider === "kalshi" && <KalshiHistory key={location.market ?? ""} market={location.market ?? ""} />}
+    <PairStudy />
   </div>;
 }
