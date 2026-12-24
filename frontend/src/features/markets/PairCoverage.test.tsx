@@ -10,9 +10,9 @@ type Shortlist = ReturnType<typeof answer<"approved">>;
 type Pair = Record<string, unknown> & { quotes: Record<"kalshi" | "polymarket", Record<string, unknown>> };
 type Report = ReturnType<typeof answer<"study">>;
 const empty = { status: "no_depth" };
-const NO_ASKS = "Not shown to be the same bet. These exact terms are approved, but neither direction has a usable ask " +
+const NO_ASKS = "Not shown to be the same bet. These exact terms are approved, but neither direction has a quoted ask " +
   "on both venues.";
-const CAUTION = /^No usable opposing asks:/;
+const CAUTION = /^No quoted opposing asks:/;
 
 /** A recorded shortlist with its first pair edited. By default Polymarket has no asks, so nothing can pair. */
 function shortlist(name: "candidates" | "approved", edit: (pair: Pair) => void = pair => {
@@ -48,7 +48,7 @@ it("keeps the review apart from books with no usable opposing asks and still stu
   const page = document.body.textContent!;
   expect(page).toContain(NO_ASKS);
   expect(page).not.toContain("Same bet.");
-  expect(screen.getByText(CAUTION).textContent).toBe("No usable opposing asks: neither direction has a usable ask on " +
+  expect(screen.getByText(CAUTION).textContent).toBe("No quoted opposing asks: neither direction has a quoted ask on " +
     "both venues. Approval cannot supply a price. A study of an approved pair still shows what each leg would fill, " +
     "if anything, and what would stay unmatched.");
   // The local decision stands. There is nothing to approve again, and it can still be revoked.
@@ -120,7 +120,7 @@ it("calls a pair the same bet when one direction has an ask on each venue", asyn
   render(<PairStudy />);
   fireEvent.click(await openExample());
   expect(document.body.textContent).toContain("Same bet. These exact terms are approved, both captures are current " +
-    "and one direction has a usable ask on each venue.");
+    "and one direction has a quoted ask on each venue.");
   expect(screen.queryByText(CAUTION)).toBeNull();
   expect(screen.getByRole("button", { name: "Simulate pair" })).toBeTruthy();
 });

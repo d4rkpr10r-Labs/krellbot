@@ -114,23 +114,23 @@ function feeTerm(text: unknown): string | null {
 }
 
 /**
- * Both captures are current and one direction has a usable ask on each venue: Kalshi YES with Polymarket NO, or the
+ * Both captures are current and one direction has a quoted ask on each venue: Kalshi YES with Polymarket NO, or the
  * reverse. An outcome refused as no_depth, invalid_depth, crossed or quantity_rule has no ask, whatever its book
- * records.
+ * records. A quoted ask is a price only: missing fee terms or a size below one step can still leave a study unfilled.
  */
 function opposing(quotes: Record<Venue, Quotes>) {
   const { kalshi: k, polymarket: p } = quotes;
   return "yes" in k && "yes" in p && (("ask" in k.yes && "ask" in p.no) || ("ask" in k.no && "ask" in p.yes));
 }
 
-/** The same bet only once the exact pair is approved, both captures are current and one direction has usable asks. */
+/** The same bet only once the exact pair is approved, both captures are current and one direction has quoted asks. */
 function sameBet(c: Candidate) {
   return c.equivalent && c.review === "approve" && !c.blocked.length && c.orientation === "same" &&
     VENUES.every(v => c.quotes[v].status === "current") && opposing(c.quotes);
 }
 
 /**
- * An approved pair with both captures current. Without usable opposing asks a study still runs, and a leg may fill
+ * An approved pair with both captures current. Without quoted opposing asks a study still runs, and a leg may fill
  * nothing.
  */
 function canStudy(c: Candidate) {
@@ -144,7 +144,7 @@ function hold(c: Candidate) {
   const named = terms.length > 1 ? terms.slice(0, -1).join(", ") + " and " + terms.at(-1) : terms[0];
   const capture = blocked.includes("unverified_frame") ? "a capture is missing or not current" : "";
   // A capture that is not current has no quotes, so its asks are unknown rather than missing.
-  const asks = !capture && !opposing(c.quotes) ? "neither direction has a usable ask on both venues" : "";
+  const asks = !capture && !opposing(c.quotes) ? "neither direction has a quoted ask on both venues" : "";
   const term = named && `${named} ${terms.length > 1 ? "are unknown or differ" : "is unknown or differs"} between the venues`;
   return [term, capture, asks].filter(Boolean).join(", and ");
 }
@@ -636,7 +636,7 @@ export function PairStudy() {
     {open && <div id={bodyId} className="pair-study-body">
       <p>Compare a Kalshi question with a Polymarket question from your own snapshots. A title match only suggests
         a pair to review. Krellbot calls two contracts the same bet only after you approve their exact terms, both
-        captures pass the study's checks and one direction has a usable ask on each venue. Nothing here places an
+        captures pass the study's checks and one direction has a quoted ask on each venue. Nothing here places an
         order.</p>
       <p className="market-caution">Real venues word their rules differently, so no unedited Kalshi and Polymarket pair
         can be approved yet. Approval needs the same rule text on both sides. The example is synthetic.</p>
@@ -672,12 +672,12 @@ export function PairStudy() {
         <p className="market-note">Pair digest <code>{active.review_sha256}</code> · {REVIEW[active.review]}</p>
         {sameBet(active)
           ? <p><strong>Same bet.</strong> These exact terms are approved, both captures are current and one direction
-            has a usable ask on each venue.</p>
+            has a quoted ask on each venue.</p>
           : <p><strong>Not shown to be the same bet.</strong> {active.review === "approve"
             ? `These exact terms are approved, but ${hold(active)}.`
             : "Approve the exact terms first. Both captures must be current."}</p>}
-        {!active.blocked.length && !opposing(active.quotes) && <p className="market-caution">No usable opposing asks:
-          neither direction has a usable ask on both venues. Approval cannot supply a price. A study of an approved pair
+        {!active.blocked.length && !opposing(active.quotes) && <p className="market-caution">No quoted opposing asks:
+          neither direction has a quoted ask on both venues. Approval cannot supply a price. A study of an approved pair
           still shows what each leg would fill, if anything, and what would stay unmatched.</p>}
         {active.blocked.length > 0 && <div className="market-caution">
           <p>{active.review === "approve" ? "Not the same bet yet:" : "Approval is blocked:"}</p>

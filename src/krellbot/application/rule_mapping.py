@@ -14,6 +14,9 @@ from krellbot.run.lock import TickLock
 
 FIELDS = ("rules", "source", "timezone", "cutoff_ms", "orientation", "void", "settlement")
 VENUES = ("kalshi", "polymarket")
+# A review of both declarations and both observed contracts, in its own digest domain. Also the value of the
+# X-Krellbot-Pair-Review header that asks for it.
+NATIVE = "native-pair/v2"
 
 
 def _canonical(data):
@@ -45,7 +48,45 @@ def _known(key, value):
     return True
 
 
-def comparison(contracts):
+def _nameable(text):
+    """Text an identity can bind and an answer can repeat: at most a review term's 1,024 characters, all UTF-8."""
+    if not isinstance(text, str) or len(text) > 1024:
+        return False
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
+def native_identity(frame):
+    """What one parsed capture is, apart from price, size and fees, or None when it cannot be named.
+
+    The event and series, the recorded YES label, the settlement cash and, on Polymarket, the complete instrument:
+    the condition and the YES and NO tokens in that order. The caller has checked the instrument against the market
+    and the book's copy against the capture's (`recorded_leg`). Titles stay display text.
+    """
+    market = frame.market
+    # The market reader leaves the cash unchecked, so it can be any JSON value, and a YES label can hold a lone
+    # surrogate. Both keep a review term's length limit and must encode as UTF-8, so an answer never repeats more
+    # than that for each capture, and never text it cannot send. The tickers and the instrument are ASCII already.
+    label, cash = market.yes_label, market.payoff.currency
+    if not (_nameable(label) and _nameable(cash)):
+        return None
+    return {
+        "event_ticker": market.event_ticker,
+        "series_ticker": market.series_ticker,
+        "yes_label": label,
+        "currency": cash,
+        "instrument": None if frame.instrument is None else dict(frame.instrument),
+    }
+
+
+def comparison(contracts, native=None):
+    """Both declarations and their pair digest. With `native`, both observed identities join them in version 2.
+
+    `native` maps each venue to `native_identity` or None. A decision on one version never names the other.
+    """
     if not isinstance(contracts, dict) or set(contracts) != set(VENUES):
         raise ValueError("Specify a Kalshi and a Polymarket contract.")
     terms = {}
@@ -69,13 +110,39 @@ def comparison(contracts):
         if terms["kalshi"][key] != terms["polymarket"][key]:
             blocked.add(key)
     identity = {"format": "pair-review/v1", "terms": terms}
+    if native is not None:
+        if not isinstance(native, dict) or set(native) != set(VENUES):
+            raise ValueError("Supply both observed contracts.")
+        identity = {"format": NATIVE, "terms": terms, "native": native}
+        for provider, leg in native.items():
+            # Only Polymarket has an instrument. Without an identity nothing names the outcomes.
+            if leg is None or (leg["instrument"] is None) != (provider == "kalshi"):
+                blocked.add("unverified_frame")
+            elif not _known("yes_label", leg["yes_label"]):
+                blocked.add("yes_label")
     return {**identity, "sha256": _hash(identity), "blocked": sorted(blocked)}
 
 
 class RuleReview:
-    def __init__(self, home):
+    def __init__(self, home, *, native=None, current=None):
+        """Version 1 reviews the declarations. `native` reviews them with both observed identities (version 2).
+
+        A native review must state `current`, so leaving it out never gives a review that can approve. It is False
+        when a capture failed the study's checks at the reference time. That blocks approval without changing the
+        digest, so a rejection still names the pair. A declaration review checks no capture and takes no `current`.
+        """
+        if (native is None and current is not None) or (native is not None and type(current) is not bool):
+            raise TypeError("Only a native review, and every native review, states whether both captures passed.")
         self.home = Path(home)
         self.folder = self.home / "markets" / "rule-reviews"
+        self.native = native
+        self.current = current
+
+    def _preview(self, contracts):
+        preview = comparison(contracts, self.native)
+        if self.current is False:
+            preview["blocked"] = sorted({*preview["blocked"], "unverified_frame"})
+        return preview
 
     def _load(self, digest):
         try:
@@ -104,7 +171,7 @@ class RuleReview:
             return "unverifiable", None
 
     def inspect(self, contracts):
-        preview = comparison(contracts)
+        preview = self._preview(contracts)
         decision, at = self._load(preview["sha256"])
         return {
             **preview,
@@ -114,7 +181,7 @@ class RuleReview:
         }
 
     def decide(self, contracts, sha256, decision):
-        check = comparison(contracts)
+        check = self._preview(contracts)
         if sha256 != check["sha256"] or decision not in ("approve", "reject"):
             raise ValueError("Review the exact pair first.")
         if decision == "approve" and check["blocked"]:

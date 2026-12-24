@@ -5,7 +5,7 @@ from __future__ import annotations
 from dataclasses import asdict
 from decimal import Context, Decimal, localcontext
 
-from krellbot.application.rule_mapping import VENUES, RuleReview
+from krellbot.application.rule_mapping import VENUES, RuleReview, comparison, native_identity
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
 from krellbot.execution.event_contracts import PRECISION
 from krellbot.predictions.edge import MAX_AGE_MS
@@ -53,6 +53,14 @@ def recorded_leg(provider, terms, raw, at):
     if at - min(frame.book["observed_at_ms"], market.observed_at_ms) > MAX_AGE_MS:
         return "stale", frame
     return None, frame
+
+
+def _identity(provider, terms, raw, at):
+    """What one capture is (`native_identity`), or None when it cannot be read. A failed check does not hide it."""
+    try:
+        return native_identity(recorded_leg(provider, terms, raw, at)[1])
+    except (TypeError, ValueError, KeyError, ArithmeticError, AttributeError, RecursionError):
+        return None
 
 
 def fee_status(fees, at):
@@ -167,9 +175,26 @@ def _leg(provider, terms, raw, side, at, quantity):
     }
 
 
-def simulate(home, *, contracts, observations, at_ms, quantity, kalshi_side):
-    review = RuleReview(home).inspect(contracts)
-    if not review["equivalent"]:
+def simulate(home, *, contracts, observations, at_ms, quantity, kalshi_side, native=False, sha256=None):
+    """Both legs as one immediate buy each, at their recorded books.
+
+    `native` needs the version 2 approval named by `sha256`, which the study reproduces from what both captures are.
+    Version 1 needs the approval of the declarations alone. Prices, sizes and fees are checked here either way.
+    """
+    if native:
+        if not isinstance(observations, dict) or set(observations) != set(VENUES):
+            raise ValueError("Two named legs and one direction are required.")
+        comparison(contracts)
+        with localcontext(Context(prec=48)):
+            identities = {p: _identity(p, contracts[p], observations[p], at_ms) for p in VENUES}
+        # Each leg is checked again below, at use, and shows its own refusal, so the review does not block on it.
+        reviewer = RuleReview(home, native=identities, current=True)
+    elif sha256 is not None:
+        raise ValueError("Review these exact contracts first.")
+    else:
+        reviewer = RuleReview(home)
+    review = reviewer.inspect(contracts)
+    if not review["equivalent"] or (native and review["sha256"] != sha256):
         raise ValueError("Review these exact contracts first.")
     if not isinstance(observations, dict) or set(observations) != set(VENUES) or kalshi_side not in ("yes", "no"):
         raise ValueError("Two named legs and one direction are required.")
@@ -200,4 +225,7 @@ def simulate(home, *, contracts, observations, at_ms, quantity, kalshi_side):
             "matched": _text(matched),
             "unmatched": residual,
         }
+        if native:
+            # Inside the hashed data, so a version 2 result never reads as version 1. Version 1 keeps its bytes.
+            data.update(format="paired-research/v2", review_scope=review["format"])
         return {**data, "result_sha256": _digest(data)}
