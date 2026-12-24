@@ -262,3 +262,91 @@ Compare ordered events, decisions, fills, cash history, ending cash,
 quantity and equity, plus event and fill counts. A missing field or
 different workload cannot support an agreement or speed claim. See
 [ADR 1104](../docs/adr/1104-public-spot-conformance.md).
+
+## Expanded walk-forward
+
+Run the paired study from the repository root with a fresh output
+filename. The command refuses to overwrite an existing result.
+
+```sh
+uv run --no-sync python -m bench.walk_forward walk-forward-report.json
+```
+
+It creates isolated temporary homes, 144 synthetic hourly bars and the
+same SMA(2) study for one and two workers. Each of 16 folds trains on 16
+bars and tests on the next eight. Eight account fractions × eight stops ×
+four fee/slippage pairs give 256 trials per fold and 4,096 trials in all.
+
+Each study is a production job, run by `JobManager` with
+`KRELLBOT_RESEARCH_WORKERS` set to 1 and then 2. With two, the job scores
+each fold's in-sample trials in two spawned processes and records them in
+the planned order ([ADR 0711](../docs/adr/0711-ordered-trial-workers.md)).
+The harness wraps the trial scorer, the receipt builder and the research
+run in observers that pass every value through unchanged. In the job's
+process it also swaps `trial_workers.score`, the function the job sends to
+its processes, for one that installs the same observers in each process
+and then calls the real scorer.
+
+The observer reads each trace, fill leg and cash/quantity/equity path in
+order. It matches every receipt to the stored trial or selected run. With
+one worker every trial must run in the job's own process, and with two
+none may, so a trial the processes failed to return cannot count as
+parallel work. The comparison orders those hashes by fold, trial and
+selected run, and includes all 16 out-of-sample scores. The study hash
+covers the walk-forward answer the job serves, without the experiment ID
+in its trial records, after checking that each record names its own job.
+The job's own record, with its times and progress, is not part of it. The
+harness rejects incomplete studies, evidence for a run the study does not
+hold, fewer than two scoring processes on the parallel side, a changed
+machine fingerprint or any hash mismatch.
+
+Before it writes a report, the runner also checks both runs against
+[the recorded pair](walk-forward.json): its 41,024 fill legs and its
+workload, ordered event, final ledger, fills, receipt and study hashes. A
+change that both workers share fails, even though they agree with each
+other. The computer, source revision and elapsed time are not compared. The
+expected values live in `bench/walk_forward.py`, so replacing the recorded
+file cannot change them. CI checks that the recorded pair passes. Each
+receipt names the engine version, so the receipt and study hashes are those
+of Krellbot 0.9.7. A release that changes the version changes both without
+any model change. The study hash also covers the labels, notes and rule text
+the study returns, so rewording those changes it alone. The runner then
+refuses, printing the value it got and the one it expected, until a reviewed
+change updates the values in `bench/walk_forward.py`. See [ADR 1122](../docs/adr/1122-walk-forward-reference.md).
+
+Check a saved report again from the repository root. A refusal for shared
+drift names the first field that differs from the reference.
+
+```sh
+uv run --no-sync python - <<'PYTHON'
+import json
+from pathlib import Path
+from bench.walk_forward import validate_for_publication
+
+validate_for_publication(json.loads(Path("walk-forward-report.json").read_bytes()))
+PYTHON
+```
+
+Elapsed time starts at production job submission and ends when the
+terminal state is visible. It includes process launch, persistence,
+digest instrumentation and polling.
+
+[The recorded pair](walk-forward.json) ran on a shared 4-CPU Linux
+computer with Python 3.13, at reduced priority beside other work.
+`revision` names the commit whose application code ran. The harness and
+this report were added on top of it. Both runs completed 4,096 trials and
+16 out-of-sample runs with 41,024 fill legs, and every hash matched. One
+worker took 24.7 s and two took 32.7 s. These are single observations on
+a loaded, unpinned machine. They are not a speed result, and the fixed
+self-hosted runner remains required for any speed claim.
+
+The pair shows that one and two workers produced the same ordered
+decisions, fills, final ledgers, receipts and study for this workload. It
+does not cover more workers, other data or packs, other computers, or a
+cancelled or time-limited study. The bars and prices are invented, so the
+returns are not market performance.
+
+The CI test checks the recorded report's fields, its internal consistency
+and that it measured this workload, without rerunning the study. It also
+runs one serial fold of eight trials through the same observers. Timings
+from that smaller workload are incomparable.

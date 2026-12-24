@@ -104,9 +104,10 @@ once the latest book is over 60 seconds old or the contract has closed.
 Review the ordered decisions, fees and cash beside the decision digest.
 The result tests the engine on recorded books. It is not a forecast or
 market performance. If the evidence changed or expired, read the feed
-again.
+again. For a row from a scan, scan the group again.
 
 The page refuses a reply that names other contracts, another window or
-other terms. A lost session asks you to reconnect. Offline sample mode
-cannot scan. When another capture holds the lock, scan again in a few
-seconds.
+other terms. A lost session asks you to reconnect. A read-only Tailscale
+session cannot scan or try on paper. Change its scope in Settings from a
+local session. Offline sample mode cannot scan. When another capture holds
+the lock, scan again in a few seconds.

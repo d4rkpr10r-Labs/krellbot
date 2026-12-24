@@ -33,6 +33,8 @@ def _validator() -> Draft202012Validator:
 
 
 def check_execution(pack: dict) -> list[dict]:
+    if "venue_registry_version" in pack:
+        return [{"field": "venue_registry_version", "message": "Registry v2 requires a single-order v1 strategy."}]
     plan = pack.get("execution")
     errors = []
 

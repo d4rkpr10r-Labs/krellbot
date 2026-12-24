@@ -27,6 +27,7 @@ krellbot = "krellbot.cli:entry"
 [dependency-groups]
 dev = [
     "pytest>=8",
+    "pytest-xdist==3.9.0",
     "pyinstaller==6.22.3",
 ]
 

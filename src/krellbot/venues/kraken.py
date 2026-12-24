@@ -18,6 +18,7 @@ from __future__ import annotations
 import base64
 import hashlib
 import hmac
+import http.client
 import json
 import time
 import urllib.parse
@@ -422,6 +423,64 @@ class _PairNotListed(TypeError):
     """Kraken answered that it lists no pair by the name asked (``UNKNOWN_PAIR_ERROR``)."""
 
 
+# Balance uses these legacy names. Only expand known aliases: stripping
+# arbitrary X/Z prefixes would conflate unrelated assets such as XTZ.
+_BALANCE_CODES = {
+    code[1:]: code
+    for code in (
+        "XETC",
+        "XETH",
+        "XLTC",
+        "XMLN",
+        "XREP",
+        "XXBT",
+        "XXDG",
+        "XXLM",
+        "XXMR",
+        "XXRP",
+        "XZEC",
+        "ZAUD",
+        "ZCAD",
+        "ZEUR",
+        "ZGBP",
+        "ZJPY",
+        "ZUSD",
+    )
+}
+
+
+def balance_assets(pair: str, split: tuple[str, str], balances: Collection[str]) -> tuple[str, str]:
+    """Pick a single Balance key per side without another exchange read.
+
+    The ordinary split of XXBTZUSD is XXBTZ/USD. Recognize the complete
+    legacy key before considering aliases. A trailing Z alone (AI16Z/USD)
+    is part of the base. An explicit zero takes priority over any alias.
+    """
+    base, quote = split
+    if len(pair) == 8 and pair[:4] in _BALANCE_CODES.values() and pair[4:] in _BALANCE_CODES.values():
+        base, quote = pair[1:4], pair[5:]
+
+    def key(asset: str) -> str:
+        code = _BALANCE_CODES.get(asset)
+        return code if code is not None and code in balances else asset
+
+    return key(base), key(quote)
+
+
+def resolve_stop_pairs(venue: KrakenVenue, orders: list[OpenOrder], pair: str) -> list[OpenOrder] | None:
+    """Read Kraken pair identity only. Never change the snapshot or infer a missing stop."""
+    resolved = []
+    for order in orders:
+        if order.stop_price is not None and order.pair != pair:
+            same = venue._same_stop_market(order.pair, pair)
+            if same is None:
+                return None
+            if same:
+                order = replace(order, pair=pair)
+        resolved.append(order)
+    return resolved
+
+
 class KrakenVenue:
     """Kraken spot adapter.
 
@@ -737,6 +796,38 @@ class KrakenVenue:
             return []
         return [order for order, _client in self._own_stops(pair, wanted)[0]]
 
+    def _same_stop_market(self, reported: str, pair: str) -> bool | None:
+        """Use the cached arm entry first. Resolve a second key only for incomplete listings."""
+        if reported == pair:
+            return True
+        if not reported:
+            return None
+        try:
+            key, row = self._asset_pair(pair)
+        except (OSError, http.client.HTTPException, RuntimeError, TypeError, ValueError, KeyError):
+            return None
+        names = (key, row.get("altname"), row.get("wsname"))
+        if reported in names:
+            return True
+        if all(isinstance(name, str) and name.strip() for name in names):
+            return False
+        # A missing alias is not evidence of a different market. Slash
+        # spellings may be the absent wsname and cannot prove absence.
+        if "/" in reported:
+            return None
+        try:
+            other_key, _ = self._asset_pair(reported)
+        except (OSError, http.client.HTTPException, RuntimeError, TypeError, ValueError, KeyError):
+            return None
+        return other_key == key
+
+    def _stop_matches(self, reported: str, pair: str) -> bool:
+        """Never turn missing market evidence into permission to replace or sell."""
+        same = self._same_stop_market(reported, pair)
+        if same is None:
+            raise RuntimeError("kraken cannot identify the stop market")
+        return same
+
     def _own_stops(self, pair: str, wanted: set[str]) -> tuple[list[tuple[OpenOrder, str]], set[str]]:
         """The arm's stops on ``pair`` with the coid each belongs to, and every open txid; see ``own_stops``."""
         book = _result(self._private(OPEN_ORDERS, {})).get("open")
@@ -748,7 +839,7 @@ class KrakenVenue:
             order = _open_order(str(order_id), raw)
             if order is None or not order.pair:
                 raise RuntimeError("kraken listed an open order it cannot read")
-            if order.pair != pair:
+            if not self._stop_matches(order.pair, pair):
                 continue
             if order.stop_price is None and "stop" in str(raw["descr"].get("ordertype", "")):
                 raise RuntimeError("kraken listed a stop without a readable trigger price")
@@ -840,7 +931,7 @@ class KrakenVenue:
         stops = [
             order
             for order in snapshot.open_orders
-            if order.pair == pair and order.stop_price is not None and order.side == "sell"
+            if order.stop_price is not None and order.side == "sell" and self._stop_matches(order.pair, pair)
         ]
         if not own or not stops:
             return
@@ -1274,7 +1365,7 @@ class KrakenVenue:
                 keys.append(self._asset_pair(name)[0])
             except _PairNotListed:
                 return False
-            except (OSError, RuntimeError, TypeError, ValueError, KeyError):
+            except (OSError, http.client.HTTPException, RuntimeError, TypeError, ValueError, KeyError):
                 keys.append(None)
         if keys[0] is None or keys[1] is None:
             return None

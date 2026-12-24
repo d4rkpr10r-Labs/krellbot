@@ -28,6 +28,56 @@ hand: `tests/test_backtest_trade_excursions.py`,
 `tests/test_backtest_risk_metrics_reference.py` and
 `tests/test_research_trade_uncertainty_reference.py`.
 
+## Compare separately funded portfolios
+
+In Research, under **Shared-capital backtest**, tick **Separate capital
+pools**. Add the saved revisions and datasets of one venue, quote currency
+and interval, set **Pool starting capital** in that pool's quote currency,
+and select **Save pool**. Repeat for each pool. Packs you have not saved run
+as the last pool. One study holds at most 16 packs across its pools.
+
+Every pool shares the window and any fee or slippage you set; otherwise
+each pool's fee follows its venue's default. Inside a pool the packs share
+one balance exactly as an ordinary shared-capital backtest does: bars must
+align, markets must be distinct, and the first pack in order is funded first
+on a bar. No pool funds another. For example, nine hourly Kraken USD packs
+can compete for one USD balance while a four-hourly Coinbase USDC pack spends
+its own. Two pools on one venue, quote currency and interval are refused
+(`duplicate_pool`): their packs belong in one pool.
+
+Every pool is read and checked (revisions, markets, datasets, gaps, the
+window and holdout locks) before any pool is scored. A refusal names its
+pool, such as "Pool 2. Pack 1: its dataset has gaps.", and nothing is
+scored. A pool the engine refuses, a cancel, the 15-minute wall-time limit
+or a restart likewise ends the whole study with no pool's result kept. A
+pool over a locked holdout stops the study, and a portfolio never records a
+holdout reveal. Like every portfolio job, a study runs alone.
+
+**Inspect pool** names each pool by venue, quote currency and interval,
+with its starting and final equity in its own currency, and shows that
+pool's figures, fills, unfunded entries and fill model at its own interval.
+Nothing is converted, summed or moved between pools, and there is no
+combined return: compare pools side by side. Pools can cover different bar
+counts inside the window, so check each pool's bars before comparing
+percentages. Each pool keeps its own run ID; the study ID binds every pool's
+run inputs in order, so changing a pool, its packs or its capital, or the
+order of the pools, changes it. Related research on a pack lists a study
+once, by its study ID.
+
+API clients send `profile: "pools_v1"` on `research.portfolio`, with a
+`pools` list in place of the top-level `packs` and `starting_capital`. Each
+pool holds exactly `packs` and `starting_capital`, in the ordinary format;
+`from_ms`, `to_ms`, `fee_bps`, `slippage_bps` and `slippage_mult` stay at the
+top. Any other field, such as a fill model or a holdout, is refused before
+the job is saved. The stored study lists each pool's pack count in
+`pool_sizes` and each pool's own portfolio document under `result.pools`, in
+order; its own capital, quote and figures are null. Its fill-model receipt
+has one row per pool, at that pool's run ID. A study file that is not whole
+reads as unavailable, never as one of its pools. Without the profile a
+request is the single shared ledger it always was, with its eight-pack
+limit, result format and run IDs unchanged. See
+[ADR 0713](adr/0713-independent-portfolio-ledgers.md).
+
 ## Fee totals and fee impact
 
 Fee totals, the zero-cost rerun (gross return) and the rerun at twice the
@@ -425,6 +475,92 @@ performance (`src/krellbot/application/research_sweep.py`).
   cancelled with the inputs the sweep resolved for it, so every trial counts
   toward the run record's variants tried. `GET /api/v1/jobs/{job_id}/sweep`
   serves it all, with each trial's label.
+
+### Bayesian search on development data
+
+Turn on **Bayesian search** in Research → Parameter and cost sweep and
+give a variant budget from 1 to 64. The `research.sweep` request then
+carries `"optimizer": {"model": "gp_ucb_v1", "budget": 8}`
+(`src/krellbot/application/bayesian_sweep.py`, ADR 0712). Instead of every
+declared variant, the search runs at most the budget of them, chosen one
+at a time, each at every cost scenario. A grid with fewer variants than
+the budget runs each of them once.
+
+- **Refused before any job exists.** An optimizer that is not an object
+  with exactly `model` and `budget`, another model, or a budget that is not
+  a whole number from 1 to 64 is refused (`invalid_optimizer`), as is an
+  optimizer on any job kind other than `research.sweep`. The smaller of the
+  grid and the budget, times the cost scenarios, must be at most 64 trials,
+  and a grid over 64 variants is refused whatever the budget
+  (`sweep_too_large`). So a grid too large to sweep in full can still be
+  searched: 64 variants at 3 cost scenarios is 192 trials, but a budget of
+  4 runs 12.
+- **How it chooses.** Before each proposal, the scores so far under the
+  first cost scenario are rescaled to −1 to 1, the better direction
+  positive (lower is better for `max_drawdown_pct`, higher for the rest;
+  equal scores all read 0). A Gaussian process over the variants' positions
+  in the declared lists gives each untried variant an estimate and an
+  uncertainty, and the search proposes the one with the highest estimate
+  plus 1.5 times its uncertainty. Equal bounds go to the earliest variant in
+  declared order. Only a first-scenario trial that succeeded with a finite
+  value informs later proposals. A failed or refused trial, or a null
+  value, informs nothing, and no variant is proposed twice. With no score
+  yet, every variant is equally uncertain, so the earliest one is next. The
+  arithmetic is Decimal in a fixed context, so the same development scores
+  give the same proposals on every platform and Python version.
+- **What it records.** Each proposal lists the trial it started, how many
+  earlier scores informed it, its estimate and uncertainty (12 decimal
+  places) and its bound (13). Scores are rescaled at each proposal, so
+  figures cannot be compared between proposals. Trial ids number the trials
+  in the order they ran. A proposal and its trials, still `not_run`, are
+  saved before its first trial runs. Only proposed variants become trials,
+  in the ledger and in variants tried.
+- **Cancel, time limit and restart.** These work as in a full sweep, but
+  only for the trials the search proposed. Both are checked before each
+  proposal is made as well as before each trial. One seen between proposals,
+  or before the first, stops the search there: no further proposal is
+  recorded, so no variant that never ran counts as tried. One seen during a
+  proposal's trials records the rest of them cancelled and proposes nothing
+  more. A restart reads interrupted, with each proposal saved and the last
+  one's trials that never ran still `not_run`.
+- **The holdout is never scored.** The search steered itself by
+  development results, so it never runs a confirmation, scores a holdout
+  or records a reveal. A search sent with `confirmation: true` is refused
+  before any job exists (`invalid_sweep`), in words that say a search never
+  scores a holdout. Every trial still meets the strategy's locked holdout,
+  if one exists, before it runs, as any research run does, and a trial
+  whose window touches it is refused (`holdout_overlap`). Declared holdout
+  bounds are locked as in any run: when a trial that declared them
+  succeeds. Changing only the holdout's bars changes nothing the search
+  proposes or scores.
+- **The lock is read again when the search ends.** When the search ends
+  (finished, cancelled or at the time limit), the lock for its strategy and
+  market is read once more, and the holdout entry says only what is then
+  true:
+  - No lock: `no_lock` (`holdout_not_locked`), the code a full sweep gives,
+    in words for a search. Declared bounds that no trial locked, because
+    none succeeded, read the same way.
+  - A lock file that cannot be read: refused (`holdout_locks_unreadable`),
+    whether or not a trial succeeded.
+  - A lock over bars a trial scored: another Krellbot on the same home can
+    lock a holdout while the search runs, over bars a trial already scored.
+    Once a trial has succeeded, the lock is checked as a full sweep checks
+    it before scoring. If it covers bars a trial scored, the entry is
+    refused (`best_trial_scored_holdout`) and says the lock was set while
+    the sweep ran. If some trial's bars cannot be known (a trial failed, or
+    the dataset changed) while a lock exists, it is refused in the same code
+    and says so, as a full sweep's is.
+  - Any other lock: not scored (`optimizer_development_only`), saying a
+    holdout is locked and covered no bars a trial that succeeded scored.
+
+  In every case nothing is scored and no reveal is recorded.
+- **What it cannot show.** The best is picked, by the selection rule above,
+  among the variants the search proposed, from the same development results
+  that steered it, so it is optimistic. The result says so right after the
+  best, outside the proposals' record. A variant it did not propose never
+  ran and could score better. A neighbour step the search did not propose
+  has no trial. A small budget can miss the best variant of the grid. Omit
+  `optimizer` to run every variant and score the locked holdout once.
 
 ## Walk-forward evaluation
 

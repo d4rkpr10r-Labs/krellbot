@@ -1,5 +1,6 @@
+import { RecordingPreview, inspect, type Preview } from "./RecordingPreview";
 import { RecordingCoverage } from "./PriceWindow";
-import { useEffect, useRef, useState, type FormEvent } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent } from "react";
 import { MAX_IMPORT_BYTES, replayRequest } from "./replayRequest";
 import { PROVIDERS, readJson, type Provider } from "./client";
 
@@ -55,6 +56,7 @@ export function PredictionReplay({ provider, market_id, saved }: {
   const [recording, setRecording] = useState<Recording | null>(null);
   const [imported, setImported] = useState<string | File | null>(null);
   const large = imported instanceof File;
+  const [preview, setPreview] = useState<Preview | null>(null);
   const [start, setStart] = useState(0);
   const [expected, setExpected] = useState("");
   const [result, setResult] = useState<ReplayResult | null>(null);
@@ -62,7 +64,16 @@ export function PredictionReplay({ provider, market_id, saved }: {
   const [error, setError] = useState("");
   const request = useRef<AbortController | null>(null);
   const range = useRef<HTMLSpanElement>(null);
+  const previewButton = useRef<HTMLButtonElement>(null);
+  const summary = useRef<HTMLElement>(null);
+  const reveal = useRef(false);
   useEffect(() => () => { request.current?.abort(); }, []);
+  // A layout effect, so focus is on the checked summary in the commit that shows it.
+  useLayoutEffect(() => {
+    if (!reveal.current || !summary.current) return;
+    reveal.current = false;
+    summary.current.focus();
+  });
   function turn(to: number) {
     setStart(to);
     // As in the market list, focus moves to the new page. A pressed button can become disabled.
@@ -94,17 +105,33 @@ export function PredictionReplay({ provider, market_id, saved }: {
     });
   }
   function load(file: File) {
+    // A large file is not read here, so nothing is busy and its replay can start at once.
+    if (!request.current && file.size > MAX_FILE_BYTES - 65536 && file.size <= MAX_IMPORT_BYTES) {
+      setError("");
+      setRecording(null);
+      setImported(file);
+      setPreview(null);
+      setResult(null);
+      return;
+    }
     void act(async signal => {
-      if (file.size > MAX_IMPORT_BYTES) throw new Error("Choose a smaller recording. The request limit is 256 MiB including settings.");
-      if (file.size > MAX_FILE_BYTES - 65536) {
+      // Another file replaces the last one and its check, even if it cannot be used.
+      setPreview(null);
+      setResult(null);
+      if (imported !== null) {
+        setImported(null);
         setRecording(null);
-        setImported(file);
-        setResult(null);
-        return;
       }
-      const contents = await file.text();
+      if (file.size > MAX_IMPORT_BYTES) throw new Error("Choose a smaller recording. The request limit is 256 MiB including settings.");
+      let contents: string;
       let parsed: unknown;
-      try { parsed = JSON.parse(contents); }
+      try {
+        // Strict UTF-8, as the workstation reads a large file, so the text sent is the file's own bytes.
+        contents = typeof file.arrayBuffer === "function"
+          ? new TextDecoder("utf-8", {fatal: true}).decode(await file.arrayBuffer())
+          : await file.text();
+        parsed = JSON.parse(contents);
+      }
       catch { throw new Error("Choose a valid Krellbot JSON recording."); }
       const data = recordingFrom(parsed);
       if (saved && (data.provider !== provider || data.market_id !== market_id))
@@ -115,6 +142,20 @@ export function PredictionReplay({ provider, market_id, saved }: {
         setImported(contents);
         setResult(null);
       }
+    });
+  }
+  function checkFile() {
+    const file = imported;
+    if (!file) return;
+    void act(async signal => {
+      setPreview(null);
+      setResult(null);
+      const data = await inspect(file, signal, saved?.pack.market);
+      if (signal.aborted) return;
+      // The pressed button is disabled during the check. Focus left with it, or still on it, moves to the summary.
+      const at = document.activeElement;
+      reveal.current = at === null || at === document.body || at === previewButton.current;
+      setPreview(data);
     });
   }
   function download() {
@@ -135,9 +176,13 @@ export function PredictionReplay({ provider, market_id, saved }: {
     }
     void act(async signal => {
       setResult(null);
+      // A checked file replays only with the digest it was checked with, so a file changed since is refused.
+      if (preview && expected && expected !== preview.sha256)
+        throw new Error("Recording SHA-256 does not match. Check the selected file.");
+      const digest = expected || preview?.sha256;
       const payload = JSON.stringify({
         strategy: saved ? (variant ? {...saved, changes} : saved) : strategy,
-        ...(expected && {recording_sha256: expected}),
+        ...(digest && {recording_sha256: digest}),
         ...(execution && {execution: {queue_ahead:execution.ahead, latency_ms:Number(execution.latency)}}),
       });
       setStart(0);
@@ -149,7 +194,7 @@ export function PredictionReplay({ provider, market_id, saved }: {
       if (!signal.aborted) setResult(body as ReplayResult);
     });
   }
-  const count = recording?.observations.length ?? 0;
+  const count = recording?.observations.length ?? preview?.observation_count ?? 0;
   const content = <>
     {saved && <>
       <p className="market-note">{variant ? "Using a variant of the saved pack." : "Using the exact saved pack."} The smallest
@@ -162,18 +207,20 @@ export function PredictionReplay({ provider, market_id, saved }: {
       <button type="button" disabled={busy || imported !== null || count >= 100} onClick={capture}>Capture observation</button>
       <label className="market-field">Import recording <input type="file" accept=".json,application/json" disabled={busy}
         onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ""; if (file) load(file); }} /></label>
+      {imported && <button type="button" ref={previewButton} disabled={busy} onClick={checkFile}>Preview recording</button>}
       {(recording || large) && <>{!imported && <button type="button" onClick={download} disabled={busy}>Export recording</button>}
-        <button type="button" disabled={busy} onClick={() => { setRecording(null); setResult(null); setImported(null); setExpected(""); setError(""); }}>Clear recording</button></>}
+        <button type="button" disabled={busy} onClick={() => { setRecording(null); setResult(null); setImported(null); setPreview(null); setExpected(""); setError(""); }}>Clear recording</button></>}
     </div>
     {busy && <p role="status">Processing observations…</p>}
     {error && <p role="alert">{error}</p>}
     {recording && <p role="status">{imported ? "Imported file · declared source " : "Captured source "}{recording.source} · {PROVIDERS[recording.provider]} · {recording.market_id} · {count} observation{count===1?"":"s"} · {timeLabel(recording.observations[0].captured_at_ms)} – {timeLabel(recording.observations[count-1].captured_at_ms)}</p>}
-    {recording && typeof imported === "string" && <RecordingCoverage raw={imported} frames={recording.observations} />}
+    {!preview && recording && typeof imported === "string" && <RecordingCoverage raw={imported} frames={recording.observations} />}
+    {preview && <RecordingPreview ref={summary} data={preview} />}
     {count === 1 && <p className="market-note">{imported ? "Import a recording with at least two observations to run a replay." : "Capture a newer observation to unlock the replay form."}</p>}
     {large && <p role="status">{imported.name} · {(imported.size/1024/1024).toFixed(2)} MiB · {result
       ? result.source + " · " + PROVIDERS[result.provider] + " · " + result.market_id
       : "The market and recording are checked during replay. 10,000 observations can take about half an hour. Keep this page open until the replay ends."}</p>}
-    {(count >= 2 || large) && <form className="market-arm" onChange={() => setResult(null)} onSubmit={run}>
+    {(count >= 2 || (large && !preview)) && <form className="market-arm" onChange={() => setResult(null)} onSubmit={run}>
       <label>Expected recording SHA-256 (optional)
         <input value={expected} onChange={event => setExpected(event.target.value.trim().toLowerCase())}
           disabled={busy} autoComplete="off" maxLength={64} pattern="[0-9a-f]{64}" />

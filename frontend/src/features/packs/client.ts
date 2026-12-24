@@ -314,7 +314,9 @@ export type TelemetryConsent = {
 export type PacksClient = PackLibraryClient & {
   listCatalogue(): Promise<CatalogueDocument>;
   install(pack_id: string): Promise<PackInstallResult>;
-  /** Start live checkout for a paid catalogue SKU; refreshes entitlements on paid. */
+  subscriptionAvailable?(): Promise<boolean>;
+  startSubscription?(): Promise<{status: string; url: string; session_id: string}>;
+  /** Legacy per-pack fake processor. */
   startCheckout(sku: string): Promise<CheckoutResult>;
   /** Request a refund; on success revokes the local SKU entitlement. */
   requestRefund(sku: string): Promise<RefundResult>;
@@ -1112,6 +1114,25 @@ export function createHttpClient(): PacksClient {
     },
     install(pack_id: string): Promise<PackInstallResult> {
       return postInstall(pack_id);
+    },
+    async subscriptionAvailable() {
+      const response = await fetch("/api/v1/checkout/availability", {
+        credentials: "include",
+      });
+      return response.ok && (await response.json()).subscription === true;
+    },
+    async startSubscription() {
+      const response = await fetch("/api/v1/checkout/start", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Krellbot-CSRF": getCsrf(),
+        },
+        body: JSON.stringify({ subscription: true }),
+      });
+      if (!response.ok) throw new PackLibraryHttpError(response.status, "Checkout unavailable");
+      return response.json();
     },
     startCheckout(sku: string): Promise<CheckoutResult> {
       return postStartCheckout(sku);

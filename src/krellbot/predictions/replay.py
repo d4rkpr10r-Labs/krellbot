@@ -12,12 +12,13 @@ import itertools
 import json
 import tempfile
 import time
+from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from krellbot.application.markets import _MARKET_IDS, PROVIDERS, _clean, _provider, prediction_offline
-from krellbot.application.prediction_runs import MAX_AGE_MS, PredictionRuns
+from krellbot.application.prediction_runs import MAX_AGE_MS
 from krellbot.domain.event_contract import (
     PRODUCTION,
     EventContractId,
@@ -30,6 +31,7 @@ from krellbot.predictions.comparison import compare
 from krellbot.predictions.edge import prepare_arm
 from krellbot.predictions.fees import NO_WAIVER_MODEL, WAIVER_MODEL, FeeSchedule, FeeUnavailable
 from krellbot.predictions.polymarket_fees import PaperFeeRate
+from krellbot.predictions.private_replay import PrivateReplay
 from krellbot.predictions.public_http import FixtureTransport, PredictionReadError, PublicPredictionTransport
 from krellbot.predictions.recording_stream import MAX_FRAMES, FrameStore
 
@@ -359,16 +361,8 @@ def _check_tokens(rows, market_id):
         raise ValueError("Polymarket condition or outcome token mismatch.")
 
 
-def replay(
-    recording: dict,
-    strategy: dict,
-    *,
-    recording_sha256: str | None = None,
-    comparison=None,
-    home=None,
-    execution=None,
-    _step=None,
-) -> dict:
+def _validated_recording(recording, recording_sha256, *, minimum):
+    """Every check of the recording itself, in the same order for a preview and a replay."""
     if not isinstance(recording, dict) or set(recording) != {
         "format",
         "provider",
@@ -388,16 +382,18 @@ def replay(
     if not _MARKET_IDS[provider].fullmatch(identity.market_ticker):
         raise ValueError("Invalid recording market ID.")
     rows = recording["observations"]
-    if not isinstance(rows, (list, FrameStore)) or not 2 <= len(rows) <= MAX_FRAMES:
-        raise ValueError(f"Supply 2 to {MAX_FRAMES} observations.")
+    if not isinstance(rows, (list, FrameStore)) or not minimum <= len(rows) <= MAX_FRAMES:
+        raise ValueError(f"Supply {minimum} to {MAX_FRAMES} observations.")
     recorded_digest = rows.digest(recording) if isinstance(rows, FrameStore) else _digest(recording)
     if recording_sha256 is not None and recording_sha256.lower() != recorded_digest:
         raise ValueError("Recording SHA-256 does not match. Check the selected file.")
     if provider == "polymarket":
         _check_tokens(rows, identity.market_ticker)
     frames = []
+    books = 0
     for index, row in enumerate(rows):
         frame = _frame(row, identity, MAX_LEVELS)
+        books += frame.book is not None
         if isinstance(rows, FrameStore):
             # Retain the verified identity and fee terms. Load the original depth only when used.
             frame = replace(frame, book=None, archived=(rows, index))
@@ -413,6 +409,39 @@ def replay(
     fee_identity = _fee_identity(provider, frames)
     if any(b <= a for a, b in itertools.pairwise(stamps)):
         raise ValueError("Order observations by strictly increasing capture time.")
+    return identity, frames, stamps, fee_identity, recorded_digest, books
+
+
+def recording_preview(recording):
+    """What a replay of this recording would check, without a strategy, a ledger or a provider."""
+    identity, _, stamps, _, digest, books = _validated_recording(recording, None, minimum=1)
+    return {
+        "provider": identity.provider,
+        "market_id": identity.market_ticker,
+        "source": recording["source"],
+        "sha256": digest,
+        "observation_count": len(stamps),
+        "book_count": books,
+        "first_ms": stamps[0],
+        "last_ms": stamps[-1],
+        "gaps_over_60s": sum(b - a > MAX_AGE_MS for a, b in itertools.pairwise(stamps)),
+    }
+
+
+def replay(
+    recording: dict,
+    strategy: dict,
+    *,
+    recording_sha256: str | None = None,
+    comparison=None,
+    home=None,
+    execution=None,
+    _step=None,
+) -> dict:
+    identity, frames, stamps, fee_identity, recorded_digest, _ = _validated_recording(
+        recording, recording_sha256, minimum=2
+    )
+    provider = identity.provider
     config, revision, changes = _strategy(strategy, identity)
     model = {"fill_model": "prediction-paper-ioc-v1", **fee_identity}
     if execution is not None:
@@ -436,18 +465,21 @@ def replay(
             selected = comparison["rerun_index"]
             if type(selected) is not int or not 0 <= selected < len(frames):
                 raise ValueError("Choose a decision in the recording.")
-    with tempfile.TemporaryDirectory(prefix="krellbot-prediction-replay-") as folder:
+    with tempfile.TemporaryDirectory(prefix="krellbot-prediction-replay-") as folder, ExitStack() as stack:
         # The live run engine retains an unfilled decision until a later book.
         # A replay tick can see only its own frame, including on repeated reads.
         current = frames[0]
         providers = {provider: current}
         clocks = {"clock_ms": lambda: current.at_ms, "wait": lambda _: None}
         service = (
-            PredictionRuns(Path(folder), providers, **clocks)
+            PrivateReplay(Path(folder), providers, **clocks)
             if execution is None
             else queue.QueueReplay(Path(folder), providers, execution=model["execution"], **clocks)
         )
+        # One store for the whole replay, closed before its folder is removed. It keeps its account between checks.
+        stack.enter_context(service.session())
         armed = service.command("arm", config)
+        service.index_pending()
         events = []
         decisions = []
         for index, current in enumerate(frames):
