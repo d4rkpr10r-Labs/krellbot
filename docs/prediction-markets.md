@@ -44,6 +44,30 @@ Check the timestamp alongside the source. A stale snapshot or an empty side offe
 
 The normal unfiltered scheduler tick checks up to two prediction runs per invocation, starting with the least recently checked. You can also check a run from the workstation. An expired forecast must be replaced by a new run before opening new exposure.
 
+## Read the timing estimate
+
+A quote’s age starts at its book observation. A run’s last check is when
+the workstation finished checking, even if that check failed. When a
+decision has no book timestamp, its age stays unknown.
+
+**Prediction paper runs** estimates each run’s next turn from the hourly
+schedule and queue. It does not know about the optional observation worker,
+which checks runs more often while it is running. See
+[Run continuous observation](#run-continuous-observation). For example, six eligible runs across both providers
+share two checks per hour. The first two get the next slot, the next two
+get the following hour, and a full rotation takes three hours. Paused or
+stopped runs with any position, even a settled one, or a reservation still
+use slots. The order can change after a manual check, a new run or a run
+that is busy with another check. Refresh the runs
+after a slot passes to see what actually happened.
+
+One check can request two books. An entry requires a fresh observation
+later than the decision and before the forecast expires. If a retained
+signal ages past its limit, the simulator requires a new decision. Even
+when time remains, the contract may close first or lack executable depth.
+An open setup with a known close rechecks the local schedule when the
+earliest slot passes. It places no order and fetches no quotes.
+
 ## Reuse a paper strategy
 
 The workstation preserves each run's [version 2 strategy pack](pack-format.md#prediction-market-paper-packs).
@@ -238,6 +262,20 @@ supply fills. Check the decision list for the reason. Local replay under an
 entry freeze remains available in its own temporary ledger.
 
 ## Compare paper checks with replay
+
+Under **Replay this pack**, run an exact replay or a variant. Select
+**Why different?** to open the earliest difference. Check the market, time,
+pack hash and decision on both sides. A changed pack counts as unmatched
+even if the trade looks identical. Checks are numbered from 1, as in the
+replay's list of events. Each category shows its count and the check where
+it first appears, so a gate difference behind an early timing difference
+stays visible. A category reads "at least" while any check is unmatched,
+"first seen at" when an earlier unmatched check could hide an earlier
+difference, and "Unknown" when the run has no paper checks. Times are local,
+to the millisecond. A fee shows its unit only when the recording names it.
+The comparison reads paper checks once. Compare again to include newer ones.
+Choose any **Replay check** and use **Rerun decision** to inspect that check
+and the simulated balance then. Changing inputs clears the old comparison.
 
 Send the saved pack and recording to the authenticated replay endpoint again
 with the replay's `recording_sha256` and

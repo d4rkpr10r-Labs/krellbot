@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { PROVIDERS, type Provider } from "../markets/client";
 import { useSnapshot } from "../markets/useSnapshot";
@@ -80,11 +81,20 @@ export function EventContract({ provider, market, closeTime }: EventInput) {
 
 // A deadline comparison needs the scheduler only when the provider gave a close.
 function EventTiming({ provider, market, closeTime }: EventInput) {
-  const info = useCapabilities();
+  const [revision, setRevision] = useState(0);
+  const info = useCapabilities(revision);
   const schedule = info?.scheduler;
   const last = info?.last_checks?.events?.find(row => row.provider === provider && row.market_id === market);
   const close = closeTime ? Date.parse(closeTime) : NaN;
   const next = schedule?.next_tick_ms;
+  useEffect(() => {
+    // One local read at the next slot. Never contact a venue, poll or retry a stale response.
+    if (!next || !Number.isSafeInteger(next) || next <= Date.now() || schedule?.prediction_offline) return;
+    // A slot is at most one period away. Two or more means a wrong clock, and a very long timer fires at once.
+    if (next - Date.now() > 2 * (schedule?.tick_interval_ms ?? 0)) return;
+    const timeout = setTimeout(() => setRevision(current => current + 1), next - Date.now());
+    return () => clearTimeout(timeout);
+  }, [next, schedule?.prediction_offline, schedule?.tick_interval_ms]);
   const estimate = schedule?.enabled === true && schedule.prediction_offline === false
     && typeof next === "number" && Number.isSafeInteger(next) && next > Date.now()
     && Number.isSafeInteger(schedule.max_prediction_runs) && schedule.max_prediction_runs > 0;
