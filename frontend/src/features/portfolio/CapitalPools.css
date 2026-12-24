@@ -1,0 +1,75 @@
+.kbot-pools {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  color: var(--text);
+}
+.kbot-pools__row {
+  margin-block-start: var(--space-3);
+  border-block-start: 1px solid var(--line);
+}
+.kbot-pools__row dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+.kbot-pools__row dt {
+  color: var(--muted);
+}
+.kbot-pools__row dd {
+  margin-inline-start: 0;
+  font-variant-numeric: tabular-nums;
+}
+.kbot-risk h3 {
+  padding-block-start: var(--space-3);
+  border-block-start: 1px solid var(--line);
+}
+.kbot-risk :is(fieldset, form, label) {
+  min-width: 0;
+  min-inline-size: 0;
+  display: grid;
+  gap: var(--space-2);
+}
+/* Grouped by a hairline, never a box inside the panel (docs/design-system.md, Surfaces). */
+.kbot-risk fieldset {
+  margin: 0;
+  padding: var(--space-3) 0 0;
+  border: 0;
+  border-block-start: 1px solid var(--line);
+}
+.kbot-risk__line {
+  display: flex;
+  gap: var(--space-2);
+  flex-wrap: wrap;
+  align-items: end;
+}
+.kbot-risk__line > * { flex: 1 1 145px; }
+/* Buttons and fields keep the shell's ghost pills and field chrome; only their size is set here. */
+.kbot-risk :is(input, textarea, button) {
+  min-width: 0;
+  min-height: var(--control-height);
+  box-sizing: border-box;
+}
+.kbot-risk :is(input, textarea) { width: 100%; }
+.kbot-risk :is(form, fieldset) > button { justify-self: start; }
+/* Unavailable while a save runs, yet focusable, like the shell's disabled buttons. */
+.kbot-risk button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+/* A note that needs attention, and a caution callout: a coloured rule on the left, never a box. */
+.kbot-risk__alert { color: var(--caution-text); }
+.kbot-risk__callout {
+  border-inline-start: 2px solid var(--caution-text);
+  padding-inline-start: var(--space-3);
+}
+.kbot-risk__callout ul {
+  margin: 0;
+  padding-inline-start: var(--space-4);
+}
+/* Each section's live region stays mounted, so it takes no room while it has nothing to say. */
+.kbot-risk [role="status"]:empty { margin: 0; }
+.kbot-risk summary {
+  min-height: var(--control-height);
+  padding-block: var(--space-2);
+  box-sizing: border-box;
+}

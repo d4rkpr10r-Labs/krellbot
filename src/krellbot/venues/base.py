@@ -47,6 +47,18 @@ class OpenOrder:
 
 
 @dataclass(frozen=True)
+class UnreadOrder:
+    """An order the venue listed as not final that the snapshot could not read, as who it may be.
+
+    ``coid`` is its client order id and ``pair`` its pair, each None where
+    the venue did not give one the adapter can read.
+    """
+
+    coid: str | None = None
+    pair: str | None = None
+
+
+@dataclass(frozen=True)
 class Fill:
     """A historical fill reported in the venue's truth snapshot."""
 
@@ -94,6 +106,21 @@ class Truth:
     balances: list[Balance] = field(default_factory=list)
     open_orders: list[OpenOrder] = field(default_factory=list)
     recent_fills: list[Fill] = field(default_factory=list)
+    # Orders the venue listed as not final that the snapshot could not read
+    # (only Coinbase lists them), as who each may be. None is in
+    # ``open_orders``: one may be the arm's stop or hold base, so a live tick
+    # holds entries, stop repair and stop raise while any is listed
+    # (``run.OPEN_ORDERS_UNREAD``), and adopts no pending pack version. What
+    # an arm's stops hold is judged by these, the rows of the truth it is
+    # read from (``CoinbaseVenue.held_by_own_stops``).
+    unread: tuple[UnreadOrder, ...] = ()
+    # Last committed scheduled fill per paper arm. Live snapshots leave this empty.
+    installments: dict[str, dict] = field(default_factory=dict)
+
+    @property
+    def unread_orders(self) -> int:
+        """How many orders the snapshot listed as not final but could not read (``unread``)."""
+        return len(self.unread)
 
 
 @dataclass(frozen=True)
@@ -234,8 +261,12 @@ class ProtectiveStopRejectedError(RuntimeError):
 
 
 # Codes from the adapters' ``classify_documented_response`` that mean the
-# venue refused an order outright, so nothing executed.
-VENUE_REFUSAL_CODES = frozenset({"insufficient_funds", "order_minimum_not_met", "invalid_nonce"})
+# venue refused an order outright, so nothing executed. The paper wallet
+# refuses a plan's profit sale with the last two, before it changes anything
+# (``PaperVenue.place_exit``). No live adapter sends them.
+VENUE_REFUSAL_CODES = frozenset(
+    {"insufficient_funds", "order_minimum_not_met", "invalid_nonce", "profit_price_not_met", "protection_mismatch"}
+)
 
 
 class VenueRejectedError(RuntimeError):
