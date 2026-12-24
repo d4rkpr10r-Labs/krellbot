@@ -218,6 +218,134 @@ def test_book_mode_stop_wins_a_bar_whose_low_reached_it():
     assert Decimal(result["levels"][0]["realized"]) == -12
 
 
+def fills(result):
+    return [
+        (f["bar"], f["level"], f["side"], Decimal(f["price"]), Decimal(f["qty"]), f["reason"]) for f in result["fills"]
+    ]
+
+
+def test_book_mode_resting_orders_fill_at_their_own_limits_not_at_better_quotes():
+    tape = booked()
+    tape["frames"][3]["book"].update(asks=[["8.5", "10"]], bids=[["8.4", "1"]])
+    tape["frames"][5]["book"].update(asks=[["13.1", "10"]], bids=[["13", "10"]])
+    result = simulate(pack("depth_constrained"), tape)
+    assert fills(result) == [
+        (3, 1, "buy", 10, 4, "limit"),  # An ask of 8.5 only shows that the buy at 10 filled.
+        (5, 1, "sell", 12, 4, "limit"),  # A bid of 13 only shows that the sale at 12 filled.
+    ]
+    assert Decimal(result["levels"][0]["realized"]) == 8
+    assert Decimal(result["cash"]) == 408
+    assert "fills at its own limit" in result["model"]["assumptions"]
+
+
+def test_book_mode_pack_exit_sells_into_the_next_closing_bids():
+    plan = pack("depth_constrained")
+    plan["exit"] = ["sma2", "<", 10.5]
+    tape = booked()
+    tape["frames"][3]["book"]["asks"] = [["10", "4"]]
+    tape["frames"][4]["close"] = "9.9"  # Bar 4 closes on the exit signal.
+    tape["frames"][5]["book"]["bids"] = [["11.5", "1"], ["11", "10"]]
+    assert fills(simulate(plan, tape)) == [
+        (3, 1, "buy", 10, 4, "limit"),
+        (5, 1, "sell", Decimal("11.5"), 1, "signal_exit"),
+        (5, 1, "sell", 11, 3, "signal_exit"),
+    ]
+
+
+def test_book_mode_stop_applies_on_the_purchase_bar():
+    tape = booked()
+    # Bar 3 opens at 11, falls to 6 and closes at 9.5. Level 1 buys at 10, so its stop at 7 is hit too.
+    tape["frames"][3].update(open="11", high="11", low="6", close="9.5")
+    tape["frames"][3]["book"].update(asks=[["9.6", "10"]], bids=[["9.5", "1"]])
+    tape["frames"][4]["book"]["bids"] = [["8", "10"]]
+    result = simulate(pack("depth_constrained"), tape)
+    assert fills(result) == [
+        (3, 1, "buy", 10, 4, "limit"),
+        (3, 1, "sell", 7, 1, "stop"),  # The closing bids hold one unit, sold at no more than the stop.
+        (4, 1, "sell", 7, 3, "stop"),  # The triggered stop sells the rest into the next closing bids.
+    ]
+    assert Decimal(result["levels"][0]["realized"]) == -12
+
+
+def test_a_stop_left_unsold_on_its_purchase_bar_halts_the_other_buys():
+    tape = booked()
+    tape["frames"][3].update(open="11", high="11", low="6", close="8")
+    tape["frames"][3]["book"].update(asks=[["7.9", "10"]], bids=[["7.8", "1"]])
+    result = simulate(pack("depth_constrained"), tape)
+    assert fills(result) == [
+        (3, 1, "buy", 10, 4, "limit"),
+        (3, 1, "sell", 7, 1, "stop"),  # Three units are left to sell, so level 2 does not buy at 8.
+    ]
+    assert [row["pending_exit"] for row in result["levels"]] == ["stop", None]
+
+
+@pytest.mark.parametrize(
+    ("bids", "sold"),
+    [
+        ([[["12", "2"]], [["12", "2"]], []], "2"),  # The same displayed size is spent already.
+        ([[["12", "2"]], [["12", "3"]], []], "3"),  # Only the increase is new size.
+        ([[["12", "1"]], [["11", "5"]], [["12", "1"]]], "2"),  # A price gone inside the shown range resets.
+        ([[["12", "1"]], [["12.5", "0.5"]], [["12", "1"]]], "1.5"),  # One beyond the deepest row stays spent.
+    ],
+)
+def test_book_depth_taken_in_one_frame_stays_spent_in_later_frames(bids, sold):
+    tape = booked()
+    tape["frames"][3]["book"]["asks"] = [["10", "4"]]  # Level 1 buys 4 at 10 and rests its sale at 12.
+    for frame, rows in zip(tape["frames"][4:], bids, strict=True):
+        frame["book"]["bids"] = rows
+    result = simulate(pack("depth_constrained"), tape)
+    assert sum(Decimal(f["qty"]) for f in result["fills"] if f["side"] == "sell") == Decimal(sold)
+
+
+def test_a_closed_round_trip_books_realized_pnl_equal_to_its_cash_change():
+    tape = booked()
+    tape["fee_bps"] = 13
+    tape["frames"][3]["book"]["asks"] = [["9.7", "1"], ["9.9", "2"], ["10", "0.33333333"]]
+    tape["frames"][5]["book"].update(bids=[["12.3", "0.7"], ["12.1", "1.1"]], asks=[["12.4", "1"]])
+    tape["frames"][6]["book"].update(bids=[["12.05", "5"]], asks=[["12.4", "1"]])
+    result = simulate(pack("depth_constrained"), tape)
+    assert [Decimal(row["held"]) for row in result["levels"]] == [0, 0]
+    with localcontext() as context:
+        context.prec = 200
+        assert sum(Decimal(row["realized"]) for row in result["levels"]) == Decimal(result["cash"]) - 400
+
+
+def test_every_book_is_checked_before_any_bar_is_replayed(monkeypatch):
+    from krellbot.execution import grid
+
+    def replayed(*_args):
+        raise AssertionError("signals were computed before every book was checked")
+
+    monkeypatch.setattr(grid.evaluate, "run_series", replayed)
+    tape = booked()
+    tape["frames"][-1]["book"]["asks"] = [["13", "1"], ["12.9", "1"]]
+    with pytest.raises(ValueError, match="unordered book"):
+        simulate(pack("depth_constrained"), tape)
+
+
+def test_recorded_books_over_the_row_bound_are_refused(monkeypatch):
+    from krellbot.execution import grid
+
+    tape = booked()
+    for frame in tape["frames"]:
+        frame["book"].update(asks=[["13", "1"]], bids=[["9", "1"]])
+    monkeypatch.setattr(grid, "MAX_BOOK_ROWS", 14)  # Seven frames with two rows each fit exactly.
+    assert simulate(pack("depth_constrained"), tape)["fills"] == []
+    monkeypatch.setattr(grid, "MAX_BOOK_ROWS", 13)
+    with pytest.raises(ValueError, match="book rows"):
+        simulate(pack("depth_constrained"), tape)
+
+
+def test_a_replay_over_the_fill_bound_is_refused(monkeypatch):
+    from krellbot.execution import grid
+
+    monkeypatch.setattr(grid, "MAX_FILLS", 5)  # The known crossings make exactly five fills.
+    assert len(simulate(pack(), recording())["fills"]) == 5
+    monkeypatch.setattr(grid, "MAX_FILLS", 4)
+    with pytest.raises(ValueError, match="fills"):
+        simulate(pack(), recording())
+
+
 def test_a_grid_plan_stays_inspection_only_wherever_it_could_arm_or_backtest(tmp_path, capsys):
     from krellbot.application.strategy import DraftNotRunnable, StrategyDraftService
     from krellbot.pack import evaluate
