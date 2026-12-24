@@ -6,8 +6,10 @@ All candles and books are synthetic test data, not market data.
 import json
 import socket
 import sys
+import tracemalloc
 from decimal import ROUND_FLOOR, Context, Inexact, Rounded, localcontext
 from importlib import resources
+from types import SimpleNamespace
 
 import pytest
 
@@ -40,12 +42,17 @@ FIXED = {
 
 
 def reseal(doc):
-    """Every draft digest recomputed and nothing checked, as a sender who edits a draft would."""
-    draft = doc["draft"]
-    draft["sequence_sha256"] = manifest.digest(draft["sequence"])
+    """The transfer digest recomputed and nothing checked, as a sender who edits a draft would.
+
+    The draft's own sequence digest stays as it was, so a test that edits a step meets that check too.
+    """
     doc.pop("transfer_sha256", None)
     doc["transfer_sha256"] = manifest.digest(doc)
     return json.dumps(doc).encode()
+
+
+def parsed(*_args, **_kwargs):
+    pytest.fail("parsed before it was bounded")
 
 
 def refused(raw):
@@ -97,7 +104,7 @@ def test_changed_rehearsal_resources_are_refused_and_line_endings_are_not_a_chan
     folder.mkdir()
     for name in ("rehearsal_pack.json", "candles.json"):
         (folder / name).write_bytes(shipped.joinpath(name).read_bytes().replace(b"\r\n", b"\n").replace(b"\n", b"\r\n"))
-    monkeypatch.setattr(transfer.resources, "files", lambda _package: folder)
+    monkeypatch.setattr(transfer, "resources", SimpleNamespace(files=lambda _package: folder))
     assert transfer.inspect(transfer.export(body))["embedded"] is True
     changed = json.loads((folder / "candles.json").read_bytes())
     changed["candles"][-1]["volume"] = "1201"
@@ -121,13 +128,13 @@ def test_embedded_by_digest_never_by_label_filename_or_fixture_claim(tmp_path):
 def test_private_text_detached_even_when_it_is_valid_pack_metadata(event, tmp_path):
     pack = exact()["pack"] if event else _pack()
     source = tape() if event else candles()
-    planted = "Bearer PrivateSecret /Users/private/cache.csv"
+    planted = "Bearer PrivateSecret /Users/private/cache.csv zzsecret_code_token"
     if event:
         pack["forecast"]["source"] = planted
         body = record(tmp_path, pack, source)
         names = (pack["market"]["market_id"],)
     else:
-        pack.update(author="PrivateSecret", origin=planted, label="personal notes")
+        pack.update(author="PrivateSecret", origin=planted, label="personal notes", id="zzsecret-code-token")
         body = record(tmp_path, pack, source, starting_cash="10000", costs=options(False))
         names = ("kraken", "SUIUSD", pack["id"])
     raw = transfer.export(body)
@@ -144,6 +151,7 @@ def test_private_text_detached_even_when_it_is_valid_pack_metadata(event, tmp_pa
         "Fixture",
         "observations",
         "candles",
+        "zzsecret",
         *names,
     ):
         assert value not in raw.decode() and value not in str(overview)
@@ -330,25 +338,100 @@ def test_drafts_ignore_the_callers_decimal_settings_and_line_endings(tmp_path, k
 
 def test_hostile_bytes_are_bounded_before_parsing(tmp_path, monkeypatch):
     raw = transfer.export(spot(tmp_path, candles()))
-    hidden = b'"example":{"pack":{"x":"\\"]]]]]]]]]]"},"data":' + b"[" * 9 + b"1" + b"]" * 9 + b"}"
+    deep_data = b'},"data":' + b"[" * 9 + b"1" + b"]" * 9 + b"}"
     hostile = (
         raw.decode(),
         raw + b" " * manifest.MAX_BYTES,
-        b"[" * (manifest._MAX_CONTAINERS + 1),
+        # Only the count stops this one: it nests two deep.
+        b"[" + b"[]," * manifest._MAX_CONTAINERS + b"[]]",
         raw.replace(b'"example":null', b'"example":' + b"[" * 100_000 + b"]" * 100_000),
-        raw.replace(b'"example":null', hidden),
+        # One level past the limit.
+        raw.replace(b'"example":null', b'"example":' + b"[" * 6 + b"]" * 6),
+        # Closing brackets behind an escaped quote are still inside the string.
+        raw.replace(b'"example":null', b'"example":{"pack":{"x":"\\"]]]]]]]]]]"' + deep_data),
+        # So are closing brackets in a string that crosses the count's chunks.
+        raw.replace(b'"example":null', b'"example":{"pack":{"x":"' + b"]" * 2 * transfer._CHUNK + b'"' + deep_data),
     )
-
-    def parsed(*_args, **_kwargs):
-        pytest.fail("parsed before it was bounded")
-
-    monkeypatch.setattr(json, "loads", parsed)
+    monkeypatch.setattr(transfer, "json", SimpleNamespace(loads=parsed))
     for bad in hostile:
         assert refused(bad) == "Invalid experiment draft bytes."
     monkeypatch.undo()
-    # Brackets inside strings are text, not nesting.
-    quoted = raw.replace(b'"example":null', b'"example":{"pack":{"x":"[[[[[[[[\\"[[[["},"data":{}}')
-    assert refused(quoted) == "Experiment draft hash mismatch."
+    # At the limit, and brackets inside strings, are not too deep.
+    for fine in (
+        b"[" * 5 + b"]" * 5,
+        b'{"pack":{"x":"[[[[[[[[\\"[[[["},"data":{}}',
+        b'{"pack":{"x":"' + b"[" * 2 * transfer._CHUNK + b'"},"data":{}}',
+    ):
+        assert refused(raw.replace(b'"example":null', b'"example":' + fine)) == "Experiment draft hash mismatch."
+
+
+def test_the_nesting_count_holds_one_chunk_not_a_piece_per_string(monkeypatch):
+    # Strings with escaped quotes, then nesting one level past the limit at the very end.
+    raw = b'{"a":[' + b'"\\"x",' * (1 << 18) + b'1],"b":' + b"[" * 6 + b"]" * 6 + b"}"
+    monkeypatch.setattr(transfer, "json", SimpleNamespace(loads=parsed))
+    tracing = tracemalloc.is_tracing()
+    if not tracing:
+        tracemalloc.start()
+    tracemalloc.reset_peak()
+    base = tracemalloc.get_traced_memory()[0]
+    try:
+        assert refused(raw) == "Invalid experiment draft bytes."
+        peak = tracemalloc.get_traced_memory()[1] - base
+    finally:
+        if not tracing:
+            tracemalloc.stop()
+    # Two copies without escapes and one chunk's pieces fit. A piece per string takes about 30 times the input.
+    assert peak < 2 * len(raw) + (4 << 20)
+
+
+def test_each_draft_rule_refuses_what_only_it_can_see(tmp_path):
+    raw = transfer.export(spot(tmp_path / "spot", candles()))
+    pack, data = transfer.sample()
+    embedded = transfer.export(record(tmp_path / "rehearsal", pack, data, starting_cash="10000", costs=options(False)))
+
+    def edited(source, change):
+        doc = json.loads(source)
+        change(doc)
+        return reseal(doc)
+
+    cases = {
+        "format": (raw, lambda doc: doc.update(format="krellbot.experiment-transfer.v2"), "Invalid experiment draft."),
+        "extra field": (raw, lambda doc: doc.update(note="x"), "Invalid experiment draft."),
+        "step count": (raw, lambda doc: doc["draft"]["input"].update(count=7), "Invalid experiment draft."),
+        "first time": (raw, lambda doc: doc["draft"]["input"].update(first_ms=1), "Invalid experiment draft window."),
+        "last time": (
+            raw,
+            lambda doc: doc["draft"]["input"].update(last_ms=doc["draft"]["input"]["last_ms"] + HOUR),
+            "Invalid experiment draft window.",
+        ),
+        "step digest": (
+            raw,
+            lambda doc: doc["draft"]["sequence"][0].update(cash="9999"),
+            "Experiment draft hash mismatch.",
+        ),
+        "example field": (embedded, lambda doc: doc["example"].update(note="x"), "Unrecognized embedded example."),
+        "example list": (embedded, lambda doc: doc.update(example=["pack", "data"]), "Unrecognized embedded example."),
+        "example on another draft": (
+            raw,
+            lambda doc: doc.update(example={"pack": pack, "data": data}),
+            "Unrecognized embedded example.",
+        ),
+    }
+    assert transfer.inspect(raw)["count"] == 6
+    for name, (source, change, message) in cases.items():
+        assert refused(edited(source, change)) == message, name
+    for extra in ({"pack": pack}, {"data": data}, {"pack": pack, "data": data}):
+        with pytest.raises(ValueError, match="^Use the embedded example without extra attachments[.]$"):
+            transfer.attach(embedded, **extra)
+
+
+def test_integers_stop_at_fifteen_digits(tmp_path):
+    pack, data = transfer.sample()
+    raw = transfer.export(record(tmp_path, pack, data, starting_cash="10000", costs=options(False)))
+    first = b'"ts_ms":1735689600000,'
+    assert raw.count(first) == 1
+    assert refused(raw.replace(first, b'"ts_ms":173568960000000,')) == "Experiment draft hash mismatch."
+    assert refused(raw.replace(first, b'"ts_ms":1735689600000000,')) == "Invalid experiment draft."
 
 
 @pytest.mark.parametrize("unlimited", [False, True])

@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import itertools
 import json
-import re
 from copy import deepcopy
 from importlib import resources
 
@@ -34,7 +33,8 @@ _DETACHED = ("provider", "market_id")
 _MAX_DEPTH = 6
 # Its longest integer is a time in milliseconds, 15 digits.
 _MAX_DIGITS = 15
-_STRING = re.compile(rb'"[^"]*"')
+# The nesting count reads this much at a time.
+_CHUNK = 1 << 16
 _STEPS = bytes.maketrans(b"[{]}", b"\x01\x01\xff\xff")
 _OTHER = bytes(byte for byte in range(256) if byte not in b"[{]}")
 
@@ -70,13 +70,26 @@ def sample():
 
 
 def _depth(raw):
-    """The deepest nesting outside strings, counted before parsing.
+    """The deepest nesting outside strings, counted before parsing. It stops once it passes the limit.
 
-    Escapes go first, so every quote left opens or closes a string. Past the first byte a parser would
-    refuse, the count can be wrong, but a parser stops there.
+    Escapes go first, so every quote left opens or closes a string. Removing them copies the input only
+    when it has some. The count then runs chunk by chunk, carrying the depth and whether a string is
+    open, so it holds one chunk's pieces at a time. Past the first byte a parser would refuse, the count
+    can differ from a parser's, but a parser stops there.
     """
-    text = _STRING.sub(b"", raw.replace(b"\\\\", b"").replace(b'\\"', b""))
-    return max(itertools.accumulate(memoryview(text.translate(_STEPS, _OTHER)).cast("b")), default=0)
+    text = raw.replace(b"\\\\", b"").replace(b'\\"', b"")
+    depth = peak = 0
+    inside = False
+    for start in range(0, len(text), _CHUNK):
+        parts = text[start : start + _CHUNK].split(b'"')
+        steps = b"".join(parts[int(inside) :: 2]).translate(_STEPS, _OTHER)
+        # An odd number of quotes opens or closes a string across the chunk's end.
+        inside ^= len(parts) % 2 == 0
+        peak = max(peak, max(itertools.accumulate(memoryview(steps).cast("b"), initial=depth)))
+        depth += steps.count(1) - steps.count(255)
+        if peak > _MAX_DEPTH:
+            break
+    return peak
 
 
 def _number(_text):
