@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Callable
+from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 from typing import Any, Protocol
@@ -33,6 +34,7 @@ from typing import Any, Protocol
 from krellbot import paths as kb_paths
 from krellbot.data.candles import TF_MS, drop_forming, is_forming, pricing_close
 from krellbot.data.instruments import InstrumentMetadataError
+from krellbot.execution.recurring import Installment
 from krellbot.venues.base import (
     Balance,
     Fill,
@@ -112,6 +114,17 @@ SLIPPAGE_BPS = 5
 
 class InsufficientQuoteCash(ValueError):
     """Typed refusal: quote cash cannot fund execution price plus fees."""
+
+
+@dataclass(frozen=True)
+class UntimedFill(Fill):
+    """A fill whose ``ts_ms`` in the state file is missing or not a JSON integer above 0.
+
+    The paper venue stamps every fill it records with the clock, in whole
+    milliseconds, so such a fill was made at no known time. Its ``ts_ms``
+    reads 0, whatever JSON value the file holds there (null, text, a
+    fraction, true, Infinity, NaN), and the file keeps that value.
+    """
 
 
 def _fee_bps_for(venue: str) -> int:
@@ -273,6 +286,7 @@ class PaperVenue:
         stop: Decimal,
         *,
         pair: str,
+        order: Installment | None = None,
     ) -> OrderRef:
         existing = self.order_by_coid(coid)
         if existing is not None:
@@ -321,6 +335,26 @@ class PaperVenue:
         available = self._state["balances"].get(quote, Decimal(0))
         if notional + fee > available:
             raise InsufficientQuoteCash("paper: insufficient quote cash for execution price and fee")
+        protected = qty
+        if order is not None:
+            if (coid, pair) != (order.coid, order.pair) or not order.ready or notional + fee > order.budget:
+                order.reason = "budget_exceeded"
+                raise InsufficientQuoteCash("paper: installment refused")
+            # One stop covers the whole campaign. Never lower the previous
+            # protection or absorb unrelated holdings into the order.
+            old = [o for o in self._state["open_orders"] if o["pair"] == pair and o.get("stop_price") is not None]
+            if len(old) > 1 or sum((Decimal(str(o["qty"])) for o in old), Decimal(0)) != order.owned:
+                order.reason = "protection_mismatch"
+                raise ValueError("paper: protection mismatch")
+            if old:
+                stop = max(stop, Decimal(str(old[0]["stop_price"])))
+                self._state["open_orders"].remove(old[0])
+            protected += order.owned
+            order.allocated += order.budget
+            order.debit = notional + fee
+            order.reason = "filled"
+            # Same atomic write as the cash, fill and replacement stop.
+            self._state.setdefault("installments", {})[order.arm_id] = order.finish(None)
         self._state["balances"][quote] = available - notional - fee
         self._state["balances"][base] = self._state["balances"].get(base, Decimal(0)) + qty
 
@@ -346,7 +380,7 @@ class PaperVenue:
                 "coid": coid,
                 "pair": pair,
                 "side": "sell",
-                "qty": _quantize(qty, rules.lot_decimals),
+                "qty": _quantize(protected, rules.lot_decimals),
                 "stop_price": stop_q,
                 "ts_ms": ts_ms,
             }
@@ -805,19 +839,26 @@ def _to_truth(state: dict) -> Truth:
         )
     fills: list[Fill] = []
     for f in state.get("recent_fills", []):
+        made = f.get("ts_ms", 0)
+        timed = type(made) is int and made > 0
         fills.append(
-            Fill(
+            (Fill if timed else UntimedFill)(
                 id=str(f.get("id", "")),
                 coid=str(f.get("coid", "")),
                 pair=str(f.get("pair", "")),
                 side=str(f.get("side", "")),
                 qty=Decimal(str(f.get("qty", "0"))),
                 price=Decimal(str(f.get("price", "0"))),
-                ts_ms=int(f.get("ts_ms", 0)),
+                ts_ms=made if timed else 0,
                 order_coid=(str(f["order_coid"]) if f.get("order_coid") else None),
             )
         )
-    return Truth(balances=balances, open_orders=orders, recent_fills=fills)
+    return Truth(
+        balances=balances,
+        open_orders=orders,
+        recent_fills=fills,
+        installments={key: dict(value) for key, value in state.get("installments", {}).items()},
+    )
 
 
 def _now_seconds() -> float:

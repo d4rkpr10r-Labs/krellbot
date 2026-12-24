@@ -314,3 +314,13 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
 }
 .kbot-shell .market-arm .market-replay-variant input[type="checkbox"] { width: auto; }
 .market-result code { overflow-wrap: anywhere; }
+
+/* Why different? inside a replay result. Paper and replay sit side by side when they fit. */
+.market-compare { display: grid; gap: var(--space-3); min-width: 0; }
+.market-compare > button { justify-self: start; }
+.market-compare :is(h4, h5) { margin: 0; font-size: var(--font-size-md); font-weight: var(--font-weight-title); }
+.market-compare-sides {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: var(--space-4);
+}
