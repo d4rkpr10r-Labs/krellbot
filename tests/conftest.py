@@ -108,7 +108,8 @@ class _EveryTestFinished:
 
     @pytest.hookimpl(tryfirst=True)
     def pytest_sessionfinish(self, session, exitstatus):
-        if session.config.option.collectonly or exitstatus not in (0, 5):
+        option = session.config.option
+        if option.collectonly or option.showfixtures or option.show_fixtures_per_test or exitstatus not in (0, 5):
             return
         if not self.finished or self.finished < session.testscollected:
             print(f"\nOnly {self.finished} of {session.testscollected} tests finished: workers were lost.")
@@ -128,6 +129,17 @@ def pytest_xdist_make_scheduler(config, log):
             return _SAME_WORKER.get(file, file)
 
     return ByFile(config, log)
+
+
+@pytest.fixture(autouse=True, scope="module")
+def _forget_the_secrets_a_file_registered():
+    """Let no file's fake secrets redact text in the next one, whichever file a worker runs next."""
+    from krellbot import sanitize
+
+    before = set(sanitize._REGISTERED)
+    yield
+    sanitize._REGISTERED.clear()
+    sanitize._REGISTERED.update(before)
 
 
 def pytest_collection_modifyitems(config, items):
