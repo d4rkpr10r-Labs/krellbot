@@ -577,6 +577,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - An event market already determined against a held position keeps its pre-close bid as the mark until that bid expires.
 - AssetExposurePanel and PaperPnlLedger still value holdings at the last paper fill, labelled as history.
 - journal.append does not repair a torn last line, so the next record is joined to the half line and lost with it.
+- The journey harness starts the workstation before it launches the browser and outside its try/finally, so a browser that fails to launch leaves that workstation process running.
 - `run._already_journaled` raises on a non-integer `bar_ts`, and it and `reconcile._tick_records` let UnicodeDecodeError through; either stops every tick of that venue.
 - `daily_loss._exit_coids` finds an exit by its record's bar, so a record with a damaged bar can never be priced again.
 - Reconciled journal records carry no `owned_qty_after` and name the intent's bar.

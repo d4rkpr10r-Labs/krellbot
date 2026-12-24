@@ -23,6 +23,7 @@ import { ALERTS_FILTER_STORAGE_KEY, AlertsFilter, unreadAlertCount } from "./Ale
 import { DeploymentHistory } from "./DeploymentHistory";
 import { DeploymentLastCheck, type PaperHealthReader } from "./DeploymentLastCheck";
 import { summarizeOperationMode } from "./operationModeLabel";
+import { OperationsHealth } from "./OperationsHealth";
 import { summarizeDeploymentRefused } from "./deploymentRefusedSummary";
 import { DeploymentsCsvExport } from "./DeploymentsCsvExport";
 import { AlertsCsvExport } from "./AlertsCsvExport";
@@ -1194,6 +1195,7 @@ export function OperationsView({
         </div>
 
         <RestoredHomePanel client={restoredHome} />
+        <OperationsHealth />
 
         <h2 className="kbot-ops__group-heading">Advanced</h2>
         <DisclosureSection

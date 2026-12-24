@@ -13,12 +13,24 @@ from krellbot.application.intrabar_detail import LEVEL, inspect_bar
 from krellbot.application.paper_replay_compare import REPLAY_VENUES, project_replay_compare
 from krellbot.application.spot_variants import bar_sensitivity, stop_variant
 from krellbot.backtest.engine import STOP_MODELS
+from krellbot.data import spot_books
 
 
 def register(app: FastAPI) -> None:
     from krellbot.api.app import _PAPER_FILLS_PAIR, _gate_get, _gate_state_change
 
     headers = {"Cache-Control": "no-store"}
+
+    @app.get("/api/v1/paper/spot-book")
+    def preview(request: Request):
+        denied = _gate_get(request, request.app.state.krellbot)
+        if denied is not None:
+            return denied
+        q = request.query_params
+        venue, pair = q.get("venue", ""), q.get("pair", "")
+        if len(q.multi_items()) != 2 or not spot_books.supported(venue, pair):
+            return JSONResponse({"code": "invalid_spot_book"}, status_code=400, headers=headers)
+        return JSONResponse(spot_books.observe(venue, pair), headers=headers)
 
     @app.post("/api/v1/paper/intrabar-detail")
     async def detail(request: Request):
