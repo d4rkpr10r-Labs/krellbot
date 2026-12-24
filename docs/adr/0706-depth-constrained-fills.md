@@ -17,9 +17,11 @@ slippage or invent more size. Hash the input book and the result.
 
 Compute in one fixed Decimal context of 72 digits, never the caller's.
 Every amount and fee is then exact, and a result that would need rounding
-is refused. Fees are not rounded. Say whether the limit price or the end
-of the recorded levels left size unfilled. Only a snapshot with a book can
-be used.
+is refused. Fees are not rounded. Say what left size unfilled. It is the
+limit price when the last recorded level is at or beyond the limit, since
+any deeper level is beyond it too. Otherwise it is the end of the recorded
+levels, past which liquidity is unknown. Only a snapshot with a book can be
+used.
 
 ## Consequences and reversal
 

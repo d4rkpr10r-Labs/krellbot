@@ -1,6 +1,8 @@
 """Order size never exceeds the observed executable levels, even with abundant cash."""
 
 import json
+import sqlite3
+from contextlib import closing
 from copy import deepcopy
 from decimal import ROUND_FLOOR, Context, localcontext
 from decimal import Decimal as D
@@ -60,12 +62,14 @@ def test_fees_and_cash_are_exact_for_the_longest_amounts():
 
 
 def test_unfilled_size_says_whether_the_limit_or_the_end_of_the_recorded_levels_stopped_it():
-    def why(quantity, limit):
-        return walk(BOOK, side="buy", quantity=D(quantity), limit=limit and D(limit), fee_bps=10)["unfilled_because"]
+    def why(quantity, limit, side="buy"):
+        return walk(BOOK, side=side, quantity=D(quantity), limit=limit and D(limit), fee_bps=10)["unfilled_because"]
 
     assert why(1, None) is None and why(2, "101") is None
-    assert why(5, None) == why(5, "101") == "end_of_recorded_depth"
-    assert why(5, "100") == why(5, "99") == "limit_price"
+    assert why(5, None) == why(5, "102") == why(5, "97", "sell") == "end_of_recorded_depth"
+    assert why(5, "100") == why(5, "99") == why(5, "99", "sell") == "limit_price"
+    # The last recorded level sits at the limit, so any deeper level would be past it: the limit stopped the rest.
+    assert why(5, "101") == why(5, "98", "sell") == "limit_price"
 
 
 @pytest.mark.parametrize(
@@ -76,6 +80,22 @@ def test_declines_unsorted_duplicate_negative_lossy_and_crossed_depth(bad):
         walk(dict(BOOK, asks=bad), side="buy", quantity=D(1), limit=None, fee_bps=10)
 
 
+def _record(home, provider, pair, rows):
+    """Append (observed_ms, sample, gap) rows the way the recorder does."""
+    store = ObservationStore(home)
+    for observed_ms, sample, gap in rows:
+        store.append(
+            provider,
+            pair,
+            sample=sample,
+            observed_ms=observed_ms,
+            next_due_ms=observed_ms + 15000,
+            expires_ms=None,
+            rules_digest=None,
+            gap=gap,
+        )
+
+
 @pytest.fixture
 def inspect(home, monkeypatch):
     app = _build_app(home)
@@ -84,24 +104,13 @@ def inspect(home, monkeypatch):
     monkeypatch.setattr(spot_books, "_fetch", lambda *_: json.dumps(wire).encode())
     sample = spot_books.observe("coinbase", "ETH-USD")
     at = sample["observed_ms"]
-    store = ObservationStore(home)
     rows = (
         (sample, None),
         (None, "invalid_book"),
         (dict(sample, asks=wire["asks"], observed_ms=at + 2), None),
         (dict(sample, observed_ms=at + 3), "missed_interval"),
     )
-    for i, (detail, gap) in enumerate(rows):
-        store.append(
-            "spot-coinbase",
-            "ETH-USD",
-            sample=detail,
-            observed_ms=at + i,
-            next_due_ms=at + 15000 + i,
-            expires_ms=None,
-            rules_digest=None,
-            gap=gap,
-        )
+    _record(home, "spot-coinbase", "ETH-USD", [(at + i, detail, gap) for i, (detail, gap) in enumerate(rows)])
 
     def post(token=csrf, **opts):
         payload = {"venue": "coinbase", "pair": "ETH-USD", "sequence": 1, "side": "buy", "quantity": "5", "limit": None}
@@ -131,4 +140,48 @@ def test_isolated_recorded_book_receipt_and_no_stale_fallback(home, inspect):
     for bad in [{"side": "live"}, {"quantity": 0.2}, {"limit": "1e3"}, {"sequence": True}, {"path": "secret"}]:
         assert inspect(**bad)[0] == 400
     assert inspect(token="")[0] == 403
+    assert _tree(home) == before
+
+
+@pytest.mark.parametrize("damaged", ["{", "[" * 100_000 + "]" * 100_000])
+def test_an_unreadable_recorded_row_refuses_only_itself(home, inspect, damaged):
+    with closing(sqlite3.connect(ObservationStore(home).path)) as db, db:
+        db.execute("UPDATE observation_v1 SET sample=? WHERE provider='spot-coinbase' AND sequence=3", (damaged,))
+    assert inspect(sequence=3)[0] == 409
+    status, row = inspect(sequence=1)
+    assert status == 200 and D(row["filled"]) == 2
+    assert inspect(sequence=4)[0] == 200
+
+
+def test_only_the_pairs_latest_64_observations_can_be_chosen(home, inspect):
+    (last,) = ObservationStore(home).history("spot-coinbase", "ETH-USD", limit=1)
+    at = last["observed_ms"]
+    rows = [(at + i, dict(last["sample"], observed_ms=at + i), None) for i in range(1, 62)]
+    _record(home, "spot-coinbase", "ETH-USD", rows[:60])
+    # Sixty-four observations: sequence 1 is the oldest that can still be chosen.
+    assert inspect(sequence=1)[0] == 200
+    _record(home, "spot-coinbase", "ETH-USD", rows[60:])
+    # Sixty-five: sequence 1 is now too old, while the books after it still answer.
+    assert inspect(sequence=1)[0] == 409
+    assert inspect(sequence=4)[0] == inspect(sequence=65)[0] == 200
+    assert inspect(sequence=66)[0] == 409
+
+
+def test_a_recorded_kraken_book_is_estimated_through_the_route_at_the_kraken_paper_rate(home, inspect, monkeypatch):
+    levels = {"asks": [["20.01", "2"], ["20.02", "1.5"]], "bids": [["20", "1"], ["19.5", "2"]]}
+    book = {side: [[*level, 1800000000] for level in rows] for side, rows in levels.items()}
+    wire = {"error": [], "result": {"XXBTZUSD": book}}
+    monkeypatch.setattr(spot_books, "_fetch", lambda *_: json.dumps(wire).encode())
+    sample = spot_books.observe("kraken", "XXBTZUSD")
+    assert sample["status"] == "observed" and sample["source_sequence"] is None
+    _record(home, "spot-kraken", "XXBTZUSD", [(sample["observed_ms"], sample, None)])
+    before = _tree(home)
+    status, row = inspect(venue="kraken", pair="XXBTZUSD", side="sell", quantity="2.5", limit="19.5")
+    assert status == 200 and (row["venue"], row["pair"], row["sequence"]) == ("kraken", "XXBTZUSD", 1)
+    assert row["fee_bps"] == 40 and row["status"] == "filled" and row["unfilled_because"] is None
+    legs = [(leg["price"], D(leg["quantity"]), D(leg["fee"])) for leg in row["legs"]]
+    assert legs == [("20", 1, D("0.08")), ("19.5", D("1.5"), D("0.117"))]
+    assert D(row["fee"]) == D("0.197") and D(row["cash_delta"]) == D("49.053")
+    assert D(row["quantity_delta"]) == D("-2.5")
+    assert row["remaining_depth"] == {"asks": levels["asks"], "bids": [["19.5", "0.5"]]}
     assert _tree(home) == before

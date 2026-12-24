@@ -91,9 +91,12 @@ def walk(book: dict, *, side: str, quantity: Decimal, limit: Decimal | None, fee
             if size:
                 residual[take].append([p, format(size, "f")])
         filled = quantity - left
-        # Size left over either met the limit price or ran past the last recorded level, beyond which
-        # liquidity is unknown. Neither is filled.
-        because = None if not left else "limit_price" if residual[take] else "end_of_recorded_depth"
+        # Size left over stopped at the limit when the last recorded level is at or beyond the limit, since
+        # any deeper level is beyond it too. Otherwise the recorded levels ran out first, and liquidity past
+        # them is unknown. Neither is filled.
+        last = Decimal(book[take][-1][0]) if book[take] else None
+        limited = limit is not None and last is not None and (last >= limit if buy else last <= limit)
+        because = None if not left else "limit_price" if limited else "end_of_recorded_depth"
         return {
             "side": side,
             "status": "unfilled" if not legs else "partial" if left else "filled",

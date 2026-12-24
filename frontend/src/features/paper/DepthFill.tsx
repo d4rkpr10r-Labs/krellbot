@@ -7,6 +7,14 @@ type Item = {
   pair: string;
   recent: { sequence: number; observed_ms: number; gap: string | null }[];
 };
+type Request = {
+  venue: string;
+  pair: string;
+  sequence: number;
+  side: string;
+  quantity: string;
+  limit: string | null;
+};
 type Result = {
   venue: string;
   pair: string;
@@ -30,9 +38,11 @@ type Result = {
 };
 
 const unfilled = {
-  limit_price: "at the limit price",
-  end_of_recorded_depth: "where the recorded levels ran out, and deeper liquidity is unknown",
+  limit_price: "because of the limit price",
+  end_of_recorded_depth: "because the recorded levels ran out, and deeper liquidity is unknown",
 };
+// Any answer that can't be read or checked gets this. Raw error text never reaches the page.
+const unavailable = "Estimate unavailable. Refresh the recording and try again.";
 
 function refusal(status: number, code: unknown) {
   if (status === 400) return "Check the quantity and limit. Use plain decimals above zero.";
@@ -42,7 +52,96 @@ function refusal(status: number, code: unknown) {
   if (code === "remote_read_only")
     return "This Tailscale session is read-only, so it can't run this estimate. Use a local session on this computer.";
   if (status === 403) return "This page's session has ended. Reload the page, then try again.";
-  return "Fill unavailable. Check the prices and quantity or refresh the recording.";
+  return unavailable;
+}
+
+const PLAIN = /^\d+(?:\.\d+)?$/;
+const plain = (value: unknown): value is string => typeof value === "string" && PLAIN.test(value);
+
+/** A plain decimal as a whole number of 10^-places, so sums and products stay exact. */
+function units(value: string, places: number): bigint {
+  const [whole, fraction = ""] = value.split(".");
+  return BigInt(whole + fraction.padEnd(places, "0"));
+}
+
+/**
+ * Whether an answer is the estimate that was asked for, with every shown field well formed and every
+ * amount adding up. Amounts are compared as exact decimals, never as floats.
+ */
+function verified(row: Result, sent: Request, observedMs: number | undefined): boolean {
+  if (
+    typeof row !== "object" ||
+    row === null ||
+    row.schema_version !== "1" ||
+    row.venue !== sent.venue ||
+    row.pair !== sent.pair ||
+    row.sequence !== sent.sequence ||
+    !Number.isSafeInteger(row.observed_ms) ||
+    row.observed_ms !== observedMs ||
+    row.side !== sent.side ||
+    row.requested !== sent.quantity ||
+    row.limit !== sent.limit ||
+    row.fill_model?.id !== "depth_constrained" ||
+    row.fill_model.version !== 1 ||
+    row.fill_model.size !== "observed_depth_only" ||
+    !Number.isSafeInteger(row.fee_bps) ||
+    row.fee_bps < 0 ||
+    row.fee_bps > 10000 ||
+    ![row.requested, row.filled, row.remaining, row.fee].every(plain) ||
+    (row.limit !== null && !plain(row.limit)) ||
+    typeof row.cash_delta !== "string" ||
+    !/^-?\d+(?:\.\d+)?$/.test(row.cash_delta) ||
+    !Array.isArray(row.legs) ||
+    !row.legs.every(
+      (leg) => typeof leg === "object" && leg !== null && [leg.price, leg.quantity, leg.fee].every(plain),
+    ) ||
+    ![row.receipt_sha256, row.book_sha256].every((h) => typeof h === "string" && /^[a-f0-9]{64}$/.test(h))
+  )
+    return false;
+  const { legs, limit } = row;
+  const texts = [row.requested, row.filled, row.remaining, row.fee, row.cash_delta];
+  if (limit !== null) texts.push(limit);
+  for (const leg of legs) texts.push(leg.price, leg.quantity, leg.fee);
+  const places = Math.max(...texts.map((text) => text.split(".")[1]?.length ?? 0));
+  const exact = (text: string) => units(text, places);
+  const scale = 10n ** BigInt(places);
+  const buy = row.side === "buy";
+  let size = 0n;
+  let fees = 0n;
+  let notional = 0n;
+  let previous: bigint | null = null;
+  for (const leg of legs) {
+    const [price, quantity, fee] = [exact(leg.price), exact(leg.quantity), exact(leg.fee)];
+    if (
+      price === 0n ||
+      quantity === 0n ||
+      // Best price first, each level once, and none past the limit.
+      (previous !== null && (buy ? price <= previous : price >= previous)) ||
+      (limit !== null && (buy ? price > exact(limit) : price < exact(limit))) ||
+      // Each level pays its own notional at the stated rate, with no rounding.
+      fee * scale * 10000n !== price * quantity * BigInt(row.fee_bps)
+    )
+      return false;
+    previous = price;
+    size += quantity;
+    fees += fee;
+    notional += price * quantity;
+  }
+  const filled = exact(row.filled);
+  const remaining = exact(row.remaining);
+  const reason = row.unfilled_because;
+  return (
+    filled + remaining === exact(row.requested) &&
+    size === filled &&
+    fees === exact(row.fee) &&
+    exact(row.cash_delta) * scale === (buy ? -notional : notional) - fees * scale &&
+    row.status === (filled === 0n ? "unfilled" : remaining === 0n ? "filled" : "partial") &&
+    (remaining === 0n
+      ? reason === null
+      : typeof reason === "string" &&
+        Object.hasOwn(unfilled, reason) &&
+        (reason !== "limit_price" || limit !== null))
+  );
 }
 
 export function DepthFill({ item }: { item: Item }) {
@@ -66,16 +165,22 @@ function Simulation({ item }: { item: Item }) {
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
 
+  // Any edit also stops a running estimate, so an answer for the old fields never shows beside new ones.
   function clear() {
+    active.current?.abort();
+    active.current = null;
+    setBusy(false);
     setResult(null);
     setError("");
   }
   async function simulate() {
+    // The button stays focusable while an estimate runs, so a repeated press must not send a second one.
+    if (active.current) return;
     clear();
-    setBusy(true);
     const controller = new AbortController();
     active.current = controller;
-    const payload = {
+    setBusy(true);
+    const sent: Request = {
       venue: item.venue,
       pair: item.pair,
       sequence: Number(sequence),
@@ -90,42 +195,26 @@ function Simulation({ item }: { item: Item }) {
         signal: controller.signal,
         redirect: "error",
         headers: { "Content-Type": "application/json", "X-Krellbot-CSRF": getCsrf() },
-        body: JSON.stringify(payload),
+        body: JSON.stringify(sent),
       });
+      if (controller.signal.aborted) return;
       if (!response.ok) {
         const code = response.status === 403 ? (await response.json().catch(() => null))?.code : null;
-        throw new Error(refusal(response.status, code));
+        if (!controller.signal.aborted) setError(refusal(response.status, code));
+        return;
       }
       const row = (await response.json()) as Result;
       if (controller.signal.aborted) return;
-      if (
-        row.schema_version !== "1" ||
-        row.venue !== item.venue ||
-        row.pair !== item.pair ||
-        row.sequence !== payload.sequence ||
-        row.observed_ms !== item.recent.find((r) => r.sequence === row.sequence)?.observed_ms ||
-        row.side !== side ||
-        row.requested !== quantity ||
-        row.limit !== payload.limit ||
-        row.fill_model?.id !== "depth_constrained" ||
-        row.fill_model.version !== 1 ||
-        row.fill_model.size !== "observed_depth_only" ||
-        !["filled", "partial", "unfilled"].includes(row.status) ||
-        !(row.unfilled_because === null || row.unfilled_because in unfilled) ||
-        (row.unfilled_because === null) !== (row.status === "filled") ||
-        !Array.isArray(row.legs) ||
-        ![row.filled, row.remaining, row.fee, row.cash_delta].every(
-          (v) => typeof v === "string" && /^-?\d+(?:\.\d+)?$/.test(v),
-        ) ||
-        ![row.receipt_sha256, row.book_sha256].every((h) => /^[a-f0-9]{64}$/.test(h))
-      )
-        throw new Error(refusal(200, null));
-      setResult(row);
-    } catch (failure) {
-      if (!controller.signal.aborted)
-        setError(failure instanceof Error && failure.message ? failure.message : refusal(0, null));
+      const observedMs = item.recent.find((r) => r.sequence === sent.sequence)?.observed_ms;
+      if (verified(row, sent, observedMs)) setResult(row);
+      else setError(unavailable);
+    } catch {
+      if (!controller.signal.aborted) setError(unavailable);
     } finally {
-      if (!controller.signal.aborted) setBusy(false);
+      if (!controller.signal.aborted) {
+        active.current = null;
+        setBusy(false);
+      }
     }
   }
   return (
@@ -133,11 +222,11 @@ function Simulation({ item }: { item: Item }) {
       <p>
         This is an estimate from one recorded book, not a fill. Depth-constrained v1 uses only the
         displayed quantities at that time. It assumes enough cash or inventory, with no latency or queue.
-        Each level is charged the venue's taker fee, exactly, with no rounding. Paper fills round fees down
-        to the pair's price decimals. Snapshots with a failed read have no book. Nothing here changes a
-        balance, a run or an order.
+        Each level is charged the paper venue's taker rate, exactly, with no rounding. Paper fills round
+        fees down to the pair's price decimals. Snapshots with a failed read have no book. Nothing here
+        changes a balance, a run or an order.
       </p>
-      <fieldset disabled={busy} onChange={clear}>
+      <fieldset className="kbot-paper-runs__intrabar" onChange={clear}>
         <legend>Historical order</legend>
         <label>
           Book sequence
@@ -173,20 +262,21 @@ function Simulation({ item }: { item: Item }) {
           type="button"
           className="kbot-paper-runs__action"
           disabled={!sequence || !quantity}
+          aria-disabled={busy}
           onClick={simulate}
         >
-          Simulate fill
+          {busy ? "Simulating…" : "Simulate fill"}
         </button>
       </fieldset>
       {error && <p role="alert">{error}</p>}
       {result && (
         <div role="status">
           <p>
-            Filled {result.filled} of {result.requested} · {result.remaining} unfilled
+            {result.filled} of {result.requested} would fill (estimate) · {result.remaining} unfilled
             {result.unfilled_because && ` ${unfilled[result.unfilled_because]}`}
           </p>
           <p>
-            Fee {result.fee} at {result.fee_bps} bps · Quote balance change {result.cash_delta}
+            Estimated fee {result.fee} at {result.fee_bps} bps · Estimated quote change {result.cash_delta}
           </p>
           <ol>
             {result.legs.map((leg) => (
