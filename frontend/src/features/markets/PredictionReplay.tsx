@@ -1,7 +1,9 @@
+import { RecordingCoverage } from "./PriceWindow";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getCsrf } from "../../session";
 import { PROVIDERS, readJson, type Provider } from "./client";
 
+import { EventDifference } from "./EventDifference";
 import { ReplayHashes, VariantFields, type ReplayEvidence } from "./ReplayEvidence";
 import { PackFacts, type PredictionPack } from "./PredictionPack";
 
@@ -20,6 +22,7 @@ type ReplayResult = {
   label: string; observation_count: number; first_ms: number; last_ms: number;
   sha256: string; strategy_sha256: string; fill_model: string; fee_model: string; gaps_over_60s: number; pending_at_end: boolean;
   account: { cash: string; fees: string; realized_pnl: string };
+  recorded_fee_model?: string | null; fee_input?: string;
   events: { at_ms: number; status: string; reason: string; order?: { filled: string } }[];
 };
 
@@ -134,8 +137,8 @@ export function PredictionReplay({ provider, market_id, saved }: {
   const count = recording?.observations.length ?? 0;
   const content = <>
     {saved && <>
-      <p className="market-note">Using the exact saved pack. The smallest capital or loss limit bounds this simulation.
-        The forecast must have been current at the first observation.</p>
+      <p className="market-note">{variant ? "Using a variant of the saved pack." : "Using the exact saved pack."} The smallest
+        capital or loss limit bounds this simulation. The forecast must have been current at the first observation.</p>
       <PackFacts pack={saved.pack} />
       <p>Saved pack SHA-256 <code>{saved.pack_revision}</code></p>
     </>}
@@ -150,6 +153,7 @@ export function PredictionReplay({ provider, market_id, saved }: {
     {busy && <p role="status">Processing observations…</p>}
     {error && <p role="alert">{error}</p>}
     {recording && <p role="status">{imported ? "Imported file · declared source " : "Captured source "}{recording.source} · {PROVIDERS[recording.provider]} · {recording.market_id} · {count} observation{count===1?"":"s"} · {timeLabel(recording.observations[0].captured_at_ms)} – {timeLabel(recording.observations[count-1].captured_at_ms)}</p>}
+    {recording && imported && <RecordingCoverage raw={imported} frames={recording.observations} />}
     {count === 1 && <p className="market-note">{imported ? "Import a recording with at least two observations to run a replay." : "Capture a newer observation to unlock the replay form."}</p>}
     {count >= 2 && <form className="market-arm" onChange={() => setResult(null)} onSubmit={run}>
       <label>Expected recording SHA-256 (optional)
@@ -184,10 +188,17 @@ export function PredictionReplay({ provider, market_id, saved }: {
         <div><dt>Estimated fees</dt><dd>{result.account.fees}</dd></div>
         <div><dt>Realized P&amp;L</dt><dd>{result.account.realized_pnl}</dd></div>
       </dl>
+      {result.fee_input === "legacy_no_waiver" && <p className="market-caution">
+        No fee version was recorded. Replay assumes no waiver using {result.fee_model}.</p>}
+      {result.fee_input === "recorded" && <p>Recorded fee model · {result.recorded_fee_model}</p>}
+      {result.fee_input === "missing" && <p>Fee model unknown. No schedule was recorded.</p>}
       {result.pending_at_end && <p>An entry was waiting for a newer book when the recording ended.</p>}
       <ol className="market-events">{result.events.map(e => <li key={e.at_ms}>{timeLabel(e.at_ms)} · {e.status.replaceAll("_", " ")} · {e.reason.replaceAll("_"," ")}{e.order && " · filled " + e.order.filled}</li>)}</ol>
       <p>{result.fill_model} · {result.fee_model}</p>
-      <ReplayHashes evidence={result.evidence} />
+      <ReplayHashes evidence={result.evidence} compare={evidence =>
+        saved && evidence.pack_sha256 === saved.pack_revision && recording &&
+          <EventDifference key={evidence.scenario_sha256} evidence={evidence} recording={imported ?? JSON.stringify(recording)}
+            strategy={variant ? {...saved, changes} : saved} />} />
     </section>}
   </>;
   return saved ? content : <details className="market-panel"><summary>Record and replay observations</summary>{content}</details>;

@@ -46,6 +46,7 @@ from __future__ import annotations
 
 import json
 import os
+import threading
 import time
 from collections.abc import Iterator, Mapping
 from contextlib import contextmanager
@@ -437,17 +438,86 @@ def entry_commit(home: Path, expected: int | None) -> Iterator[None]:
         yield
 
 
+_entry_holders = threading.local()
+
+
+@contextmanager
+def _entry_lock(home: Path) -> Iterator[bool]:
+    """Only nested commits in the same process, thread and home may reuse a lock.
+
+    Local venue callbacks can synchronously re-arm. The outer commit still owns
+    the kernel lock throughout. Freeze and release writers always take it anew.
+    """
+    key = (os.getpid(), Path(home).resolve())
+    held = getattr(_entry_holders, "homes", frozenset())
+    if key in held:
+        yield True
+        return
+    with home_file_lock(home, _ENTRY_LOCK) as acquired:
+        if not acquired:
+            yield False
+            return
+        _entry_holders.homes = held | {key}
+        try:
+            yield True
+        finally:
+            _entry_holders.homes = held
+
+
+# The lock alone, yielding whether it was taken: for a local pause or stop,
+# which needs no permission to buy, and for a buy telling a busy lock from a freeze.
+entry_lock = _entry_lock
+
+
 @contextmanager
 def entry_decision(home: Path, expected: int | None) -> Iterator[bool]:
     """Keep freeze writers out while a ledger commits a fill or releases its reservation."""
-    with home_file_lock(home, _ENTRY_LOCK) as acquired:
+    with _entry_lock(home) as acquired:
         if not acquired:
             # A timeout is a denial too. The caller can still cancel a
             # previous reservation without obtaining permission to buy.
             yield False
             return
         state = freeze_state(home)
-        yield not state.engaged and type(expected) is int and state.generation == expected
+        permitted = not state.engaged and type(expected) is int and state.generation == expected
+        yield permitted and not _paper_loss_hold(home)
+
+
+def _paper_loss_hold(home: Path) -> bool:
+    """Evaluate local paper limits under the entry lock. No provider reads here."""
+    from krellbot.application import global_loss
+
+    if not global_loss.enabled(home):
+        return False
+    try:
+        reason = global_loss.refusal(home)
+    except (OSError, ValueError, TypeError, ArithmeticError):
+        reason = "paper_loss_unknown"
+    if reason is None:
+        return False
+    try:
+        _engage_locked(home, reason, int(time.time()))
+    except (OSError, EntryFrozen):
+        # Admission must still refuse so a pending reservation can be cancelled.
+        pass
+    return True
+
+
+def check_paper_loss(home: Path, *, update: dict | None = None) -> None:
+    """Run after a paper observation or settlement, even if nobody tries to enter."""
+    from krellbot.application import global_loss
+
+    if update is None and not global_loss.enabled(home):
+        return
+    with _entry_lock(home) as acquired:
+        if not acquired:
+            if update is not None:
+                raise EntryFrozen("freeze_lock_busy")
+            return
+        if update is not None:
+            global_loss.save(home, update)
+        if not freeze_state(home).engaged:
+            _paper_loss_hold(home)
 
 
 def _advance(home: Path, *, engaged: bool) -> None:
@@ -499,8 +569,26 @@ def _validate_engage_now(now: object) -> int:
 
 def engage_kill(home: Path, *, reason: str, now: int) -> KillState:
     """Write the kill switch file and return the new state."""
+    return _engage(home, reason=reason, now=now, expected=None)
+
+
+def freeze_paper_entries(home: Path, *, generation: int, now: int) -> KillState:
+    """A remote request may freeze only the observed, still-released generation."""
+    if type(generation) is not int or generation < 0:
+        raise EntryFrozen("stale_generation")
+    return _engage(home, reason="Remote entry freeze", now=now, expected=generation)
+
+
+def _engage(home: Path, *, reason: str, now: int, expected: int | None) -> KillState:
     clean_reason = _validate_engage_reason(reason)
     clean_now = _validate_engage_now(now)
+    with _freeze_lock(home):
+        if expected is not None and freeze_state(home) != FreezeState(expected, False):
+            raise EntryFrozen("stale_generation")
+        return _engage_locked(home, clean_reason, clean_now)
+
+
+def _engage_locked(home: Path, clean_reason: str, clean_now: int) -> KillState:
     path = kill_path(home)
     path.parent.mkdir(parents=True, exist_ok=True)
     payload = json.dumps(
@@ -508,10 +596,9 @@ def engage_kill(home: Path, *, reason: str, now: int) -> KillState:
         sort_keys=True,
         separators=(",", ":"),
     )
-    with _freeze_lock(home):
-        # A crash between writes must leave at least one engaged record.
-        atomic_write(path, payload.encode("utf-8"), mode=0o600)
-        _advance(home, engaged=True)
+    # A crash between writes must leave at least one engaged record.
+    atomic_write(path, payload.encode("utf-8"), mode=0o600)
+    _advance(home, engaged=True)
     return KillState(True, clean_reason, clean_now)
 
 

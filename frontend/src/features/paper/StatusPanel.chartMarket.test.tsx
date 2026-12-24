@@ -157,6 +157,12 @@ describe("Paper status charts follow the strategy shown", () => {
     expect(screen.getByTestId("paper-chart-loading").textContent).toBe("Reading paper chart…");
     expect(screen.queryByTestId("paper-position-chart-svg")).toBeNull();
 
+    // The new chart sends its read from an effect that can run after the
+    // commit that names SOL. Release that read, not one not yet sent: an
+    // early release() is a no-op and the chart then never loads.
+    await waitFor(() =>
+      expect(client.getChart).toHaveBeenLastCalledWith({ venue: SOL.venue, pair: SOL.pair }),
+    );
     release(chartOf(SOL));
     await waitFor(() => expect(positionTop()).toBe("3.07"));
   }, 15_000);
