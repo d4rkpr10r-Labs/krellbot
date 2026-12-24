@@ -43,6 +43,7 @@ export type ResearchJobSummary = {
 };
 
 export type StoredResult = {
+  fill_model?: unknown;
   legacy_receipt: Record<string, unknown>;
   trace: Array<Record<string, unknown>>;
 };
@@ -751,6 +752,7 @@ export type ResearchBatchMember = {
 
 /** A research batch: the job's state now, and every member. */
 export type ResearchBatch = {
+  fill_models?: unknown[];
   state: string;
   basis: string;
   /** Honesty labels the engine sent, e.g. "simulated". */
@@ -941,6 +943,7 @@ export type ResearchSweepHoldout = {
 
 /** A research sweep: the job's state now, every trial, and what the sweep chose. */
 export type ResearchSweep = {
+  fill_models?: unknown[];
   state: string;
   basis: string;
   /** Honesty labels the engine sent, e.g. "simulated". */
@@ -1271,10 +1274,14 @@ function readSweep(raw: unknown, trialLimit: number): ResearchSweep | null {
 
 /** At most this many folds run in one walk-forward. */
 export const RESEARCH_WALK_FORWARD_MAX_FOLDS = 8;
+/** The opt-in expanded profile (ADR 0710): up to 16 folds and 256 trials a fold. Nothing else changes. */
+export const RESEARCH_WALK_FORWARD_EXPANDED_PROFILE = "expanded_v1";
+export const RESEARCH_WALK_FORWARD_EXPANDED_MAX_FOLDS = 16;
+export const RESEARCH_WALK_FORWARD_EXPANDED_MAX_TRIALS = 256;
 
 /** A research.walk_forward request: a sweep's setup, at the setup's costs, and the fold lengths in bars. */
 export type WalkForwardRunRequest = SweepRunRequest & {
-  profile?: "expanded_v1";
+  profile?: typeof RESEARCH_WALK_FORWARD_EXPANDED_PROFILE;
   inSampleBars: number;
   outOfSampleBars: number;
 };
@@ -1319,6 +1326,7 @@ export type ResearchWalkForwardAggregate = {
 
 /** A walk-forward: the job's state now, its plan, every fold, and the aggregate once every fold ran. */
 export type ResearchWalkForward = {
+  fill_models?: unknown[];
   state: string;
   basis: string;
   /** Honesty labels the engine sent, e.g. "simulated". */
@@ -1390,7 +1398,10 @@ function readWalkForwardFold(
   const chosen = readSweepRef(value.chosen);
   const result = value.out_of_sample_result;
   // The fold's in-sample sweep reads exactly as a sweep body does: a malformed trial makes it unavailable.
-  const sweep = readSweep({ state, sweep: value.sweep }, expanded ? 256 : RESEARCH_SWEEP_MAX_TRIALS);
+  const sweep = readSweep(
+    { state, sweep: value.sweep },
+    expanded ? RESEARCH_WALK_FORWARD_EXPANDED_MAX_TRIALS : RESEARCH_SWEEP_MAX_TRIALS,
+  );
   const gap = value.gap;
   if (
     inSample === null ||
@@ -1499,8 +1510,11 @@ export function readResearchWalkForward(raw: unknown): ResearchWalkForward | nul
       (!isRecord(stopped) || typeof stopped.code !== "string" || typeof stopped.message !== "string")) ||
     !Array.isArray(w.folds) ||
     w.folds.length === 0 ||
-    (w.profile !== undefined && w.profile !== "expanded_v1") ||
-    w.folds.length > (w.profile === "expanded_v1" ? 16 : RESEARCH_WALK_FORWARD_MAX_FOLDS) ||
+    (w.profile !== undefined && w.profile !== RESEARCH_WALK_FORWARD_EXPANDED_PROFILE) ||
+    w.folds.length >
+      (w.profile === RESEARCH_WALK_FORWARD_EXPANDED_PROFILE
+        ? RESEARCH_WALK_FORWARD_EXPANDED_MAX_FOLDS
+        : RESEARCH_WALK_FORWARD_MAX_FOLDS) ||
     w.folds.length !== plan.fold_count
   ) {
     return null;
@@ -1508,7 +1522,13 @@ export function readResearchWalkForward(raw: unknown): ResearchWalkForward | nul
   const metric = selection.metric;
   const folds: ResearchWalkForwardFold[] = [];
   for (const [position, entry] of w.folds.entries()) {
-    const fold = readWalkForwardFold(entry, position, raw.state, metric, w.profile === "expanded_v1");
+    const fold = readWalkForwardFold(
+      entry,
+      position,
+      raw.state,
+      metric,
+      w.profile === RESEARCH_WALK_FORWARD_EXPANDED_PROFILE,
+    );
     if (fold === null) {
       return null;
     }
@@ -1556,6 +1576,7 @@ export function readResearchWalkForward(raw: unknown): ResearchWalkForward | nul
 
 /** At most this many saved revisions share one ledger in one research.portfolio job. */
 export const RESEARCH_PORTFOLIO_MAX_PACKS = 8;
+/** At most this many saved revisions across every pool of one separately funded study (`profile: "pools_v1"`). */
 export const MAX_POOL_PACKS = 16;
 /** The largest starting capital a portfolio takes, as the server's plain decimal text. */
 export const RESEARCH_PORTFOLIO_MAX_CAPITAL = "1000000000";
@@ -1563,7 +1584,11 @@ export const RESEARCH_PORTFOLIO_MAX_CAPITAL = "1000000000";
 /** One pack of a portfolio: a saved revision and the dataset it runs over. */
 export type PortfolioPackRequest = { revisionId: string; datasetPath: string };
 
-/** A research.portfolio request: packs in declared order on one balance, over one window. */
+/**
+ * A research.portfolio request: packs in declared order on one balance, over one window. With `pools`
+ * it is a separately funded study instead: each pool its own balance in its own quote currency, over
+ * the shared window and costs, and `packs` and `startingCapital` are not sent.
+ */
 export type PortfolioRunRequest = {
   pools?: Array<{ packs: PortfolioPackRequest[]; startingCapital: string }>;
   packs: PortfolioPackRequest[];
@@ -1581,6 +1606,8 @@ export type PortfolioRunRequest = {
  * show in local time; `null` where that pack has no bar there.
  */
 export type PortfolioSeriesMismatch = {
+  /** In a separately funded study, the pool whose packs differ (from 1); `pack` counts within it. */
+  pool?: number;
   pack: number;
   bar: number;
   ts_ms: number | null;
@@ -1598,11 +1625,13 @@ export function readPortfolioSeries(value: unknown): PortfolioSeriesMismatch | n
     !isWhole(value.bars) ||
     !isWhole(value.expected_bars) ||
     (value.ts_ms !== null && !isWhole(value.ts_ms)) ||
-    (value.expected_ts_ms !== null && !isWhole(value.expected_ts_ms))
+    (value.expected_ts_ms !== null && !isWhole(value.expected_ts_ms)) ||
+    (value.pool !== undefined && (!isWhole(value.pool) || value.pool < 1))
   ) {
     return null;
   }
   return {
+    ...(value.pool !== undefined ? { pool: value.pool as number } : {}),
     pack: value.pack,
     bar: value.bar,
     ts_ms: value.ts_ms as number | null,
@@ -1709,6 +1738,13 @@ export type ResearchPortfolioPackCounts = {
 
 /** `GET /api/v1/jobs/{id}/portfolio`: the job's state and run label, and its side-car. */
 export type ResearchPortfolio = {
+  fill_models?: unknown[];
+  /**
+   * A separately funded study (`profile: "pools_v1"`): each pool's pack count, in declared order. The
+   * study's own capital, quote and figures are `null`: each pool has its own, and nothing is summed.
+   */
+  pool_sizes?: number[];
+  /** A scored separately funded study: each pool read as its own ledger, in order. */
   pools?: ResearchPortfolio[];
   state: string;
   label: string | null;
@@ -2020,31 +2056,40 @@ function readLedger(raw: unknown, child: boolean): ResearchPortfolio | null {
     order.push(read);
   }
   let pools: ResearchPortfolio[] | undefined;
+  let poolSizes: number[] | undefined;
   if (grouped) {
-    if (capital !== null || quote !== null || p.equity_summary !== null || !Array.isArray(p.pool_sizes) ||
-        p.pool_sizes.length < 1 || p.pool_sizes.length > MAX_POOL_PACKS ||
-        p.pool_sizes.some((size) => !isWhole(size) || size < 1) ||
-        p.pool_sizes.reduce((a, b) => a + b, 0) !== order.length) return null;
+    const sizes = p.pool_sizes;
+    if (
+      !Array.isArray(sizes) ||
+      sizes.length < 1 ||
+      sizes.length > MAX_POOL_PACKS ||
+      !sizes.every((size) => isWhole(size) && size >= 1) ||
+      sizes.reduce((total: number, size: number) => total + size, 0) !== order.length ||
+      // A study has no single ledger's capital, market or figures: each pool has its own.
+      capital !== null ||
+      quote !== null ||
+      p.venue !== null ||
+      p.timeframe !== null ||
+      p.refusal_count !== null ||
+      p.pack_counts !== null ||
+      p.equity_summary !== null ||
+      typeof p.job_id !== "string"
+    ) {
+      return null;
+    }
+    poolSizes = sizes as number[];
     if (p.status === "scored") {
-      if (raw.state !== "succeeded" || !runId || !isRecord(p.result) || !Array.isArray(p.result.pools) ||
-          p.result.pools.length !== p.pool_sizes.length) return null;
-      pools = [];
-      let offset = 0;
-      for (const [index, ledger] of p.result.pools.entries()) {
-        const read = readLedger({ ...raw, portfolio: ledger }, true);
-        if (!isRecord(ledger) || ledger.job_id !== p.job_id || !read?.result || !read.run_id ||
-            read.status !== "scored" || !read.quote || read.starting_capital !== read.result.starting_capital ||
-            read.from_ms !== p.from_ms || read.to_ms !== p.to_ms ||
-            read.declared_order.length !== p.pool_sizes[index]) return null;
-        for (const entry of read.declared_order) {
-          if (!entry.venue || entry.venue !== ledger.venue || entry.timeframe !== read.result.timeframe ||
-              !entry.market?.endsWith("/" + read.quote) ||
-              JSON.stringify({ ...entry, index: offset }) !== JSON.stringify(order[offset])) return null;
-          offset++;
-        }
-        pools.push(read);
+      const read = readPools(raw, p, poolSizes, order, runId);
+      if (read === null) {
+        return null;
       }
-    } else if (p.result !== null || raw.state === "succeeded") return null;
+      pools = read;
+    } else if (p.result !== null || raw.state === "succeeded") {
+      return null;
+    }
+  } else if (p.pool_sizes !== undefined || (isRecord(p.result) && "pools" in p.result)) {
+    // One ledger, or one pool of a study: never a group of its own.
+    return null;
   }
   const result = grouped ? null : readPortfolioResult(p.result);
   if (result === undefined || (result !== null && result.packs.length !== order.length)) {
@@ -2066,6 +2111,7 @@ function readLedger(raw: unknown, child: boolean): ResearchPortfolio | null {
     summary = { low, high };
   }
   return {
+    ...(poolSizes ? { pool_sizes: poolSizes } : {}),
     ...(pools ? { pools } : {}),
     state: raw.state,
     label,
@@ -2088,6 +2134,75 @@ function readLedger(raw: unknown, child: boolean): ResearchPortfolio | null {
     list_cap: listCap as number | null,
     equity_summary: summary,
   };
+}
+
+/**
+ * Every pool of a scored separately funded study, each read as its own ledger; `null` unless the
+ * result holds exactly one scored pool per `pool_sizes` entry, in order: this job's, over the study's
+ * window, under its own run id, each pack on the pool's venue, interval and quote currency, its
+ * declared order matching the study's at its place, and no two pools on one venue, quote and interval.
+ */
+function readPools(
+  raw: Record<string, unknown>,
+  study: Record<string, unknown>,
+  sizes: number[],
+  order: ResearchPortfolioOrderEntry[],
+  studyId: string | null,
+): ResearchPortfolio[] | null {
+  const result = study.result;
+  if (
+    raw.state !== "succeeded" ||
+    studyId === null ||
+    !isRecord(result) ||
+    Object.keys(result).length !== 1 ||
+    !Array.isArray(result.pools) ||
+    result.pools.length !== sizes.length
+  ) {
+    return null;
+  }
+  const pools: ResearchPortfolio[] = [];
+  const identities = new Set<string>();
+  let offset = 0;
+  for (const [index, ledger] of result.pools.entries()) {
+    const read = readLedger({ ...raw, portfolio: ledger }, true);
+    if (
+      read === null ||
+      !isRecord(ledger) ||
+      read.status !== "scored" ||
+      read.result === null ||
+      read.run_id === null ||
+      read.run_id === studyId ||
+      pools.some((pool) => pool.run_id === read.run_id) ||
+      ledger.job_id !== study.job_id ||
+      typeof ledger.venue !== "string" ||
+      ledger.timeframe !== read.result.timeframe ||
+      read.quote === null ||
+      read.starting_capital !== read.result.starting_capital ||
+      read.from_ms !== study.from_ms ||
+      read.to_ms !== study.to_ms ||
+      read.declared_order.length !== sizes[index]
+    ) {
+      return null;
+    }
+    const identity = JSON.stringify([ledger.venue, read.quote, read.result.timeframe]);
+    if (identities.has(identity)) {
+      return null;
+    }
+    identities.add(identity);
+    for (const entry of read.declared_order) {
+      if (
+        entry.venue !== ledger.venue ||
+        entry.timeframe !== read.result.timeframe ||
+        !entry.market?.endsWith(`/${read.quote}`) ||
+        JSON.stringify({ ...entry, index: offset }) !== JSON.stringify(order[offset])
+      ) {
+        return null;
+      }
+      offset += 1;
+    }
+    pools.push(read);
+  }
+  return pools;
 }
 
 /** The body a sweep or a walk-forward posts for the setup they share: strategy, data, market, window and holdout. */
@@ -2640,7 +2755,32 @@ async function readErrorCode(response: Response, deadline: Promise<never>): Prom
   return null;
 }
 
-async function getJson(url: string): Promise<unknown | null> {
+function scoredModels<T>(result: T | null, raw: unknown): T | null {
+  const rows = (raw as { fill_models?: unknown } | null)?.fill_models;
+  if (!result || !Array.isArray(rows)) return result;
+  return { ...result, fill_models: rows.map((row) => row?.model) };
+}
+
+/**
+ * A portfolio's fill models. A separately funded study's rows go on its pools, one each, in order, and
+ * only on the pool whose run id the row names; a pool without its row reads as unknown.
+ */
+function portfolioModels(portfolio: ResearchPortfolio | null, raw: unknown): ResearchPortfolio | null {
+  if (!portfolio?.pools) {
+    return scoredModels(portfolio, raw);
+  }
+  const rows = (raw as { fill_models?: unknown } | null)?.fill_models;
+  const bound = Array.isArray(rows) && rows.length === portfolio.pools.length ? rows : [];
+  return {
+    ...portfolio,
+    pools: portfolio.pools.map((pool, index) => {
+      const row: unknown = bound[index];
+      return isRecord(row) && row.run_id === pool.run_id ? { ...pool, fill_models: [row.model] } : pool;
+    }),
+  };
+}
+
+async function getJson(url: string, models = false): Promise<unknown | null> {
   const controller = new AbortController();
   let expired = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2658,6 +2798,7 @@ async function getJson(url: string): Promise<unknown | null> {
         credentials: "include",
         headers: {
           "X-Krellbot-CSRF": getCsrf(),
+          ...(models ? { "X-Krellbot-Fill-Models": "1" } : {}),
         },
         signal: controller.signal,
       }),
@@ -2736,7 +2877,7 @@ export function createHttpClient(): ResearchClient {
     },
     async getResult(jobId: string): Promise<StoredResult | null> {
       const raw = await getJson(
-        `/api/v1/jobs/${encodeURIComponent(jobId)}/result`,
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/result`, true,
       );
       if (raw === null) {
         return null;
@@ -2744,7 +2885,7 @@ export function createHttpClient(): ResearchClient {
       if (raw === null || typeof raw !== "object") {
         return null;
       }
-      const obj = raw as { legacy_receipt?: unknown; trace?: unknown };
+      const obj = raw as { legacy_receipt?: unknown; trace?: unknown; fill_models?: unknown };
       if (!obj.legacy_receipt || typeof obj.legacy_receipt !== "object") {
         return null;
       }
@@ -2752,6 +2893,9 @@ export function createHttpClient(): ResearchClient {
         ? (obj.trace as Array<Record<string, unknown>>)
         : [];
       return {
+        ...(Array.isArray(obj.fill_models) && obj.fill_models.length === 1
+          ? { fill_model: obj.fill_models[0]?.model }
+          : {}),
         legacy_receipt: obj.legacy_receipt as Record<string, unknown>,
         trace,
       };
@@ -2854,9 +2998,9 @@ export function createHttpClient(): ResearchClient {
     },
     async getBatch(jobId: string): Promise<ResearchBatch | null> {
       const raw = await getJson(
-        `/api/v1/jobs/${encodeURIComponent(jobId)}/batch`,
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/batch`, true,
       );
-      return readResearchBatch(raw);
+      return scoredModels(readResearchBatch(raw), raw);
     },
     async submitSweep(request: SweepRunRequest): Promise<ResearchJobSummary> {
       const body = gridJobBody("research.sweep", request);
@@ -2877,15 +3021,17 @@ export function createHttpClient(): ResearchClient {
     },
     async getSweep(jobId: string): Promise<ResearchSweep | null> {
       const raw = await getJson(
-        `/api/v1/jobs/${encodeURIComponent(jobId)}/sweep`,
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/sweep`, true,
       );
-      return readResearchSweep(raw);
+      return scoredModels(readResearchSweep(raw), raw);
     },
     async submitWalkForward(request: WalkForwardRunRequest): Promise<ResearchJobSummary> {
       const body = gridJobBody("research.walk_forward", request);
       body.in_sample_bars = request.inSampleBars;
       body.out_of_sample_bars = request.outOfSampleBars;
-      if (request.profile) body.profile = request.profile;
+      if (request.profile !== undefined) {
+        body.profile = request.profile;
+      }
       if (request.costScenarios !== undefined && request.costScenarios.length > 0) {
         body.cost_scenarios = request.costScenarios.map((scenario) => ({
           fee_bps: scenario.feeBps,
@@ -2903,9 +3049,9 @@ export function createHttpClient(): ResearchClient {
     },
     async getWalkForward(jobId: string): Promise<ResearchWalkForward | null> {
       const raw = await getJson(
-        `/api/v1/jobs/${encodeURIComponent(jobId)}/walk-forward`,
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/walk-forward`, true,
       );
-      return readResearchWalkForward(raw);
+      return scoredModels(readResearchWalkForward(raw), raw);
     },
     async submitPortfolio(request: PortfolioRunRequest): Promise<ResearchJobSummary> {
       const body: Record<string, unknown> = {
@@ -2934,9 +3080,9 @@ export function createHttpClient(): ResearchClient {
     },
     async getPortfolio(jobId: string): Promise<ResearchPortfolio | null> {
       const raw = await getJson(
-        `/api/v1/jobs/${encodeURIComponent(jobId)}/portfolio`,
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/portfolio`, true,
       );
-      return readResearchPortfolio(raw);
+      return portfolioModels(readResearchPortfolio(raw), raw);
     },
     async getResultDownload(jobId: string): Promise<Response> {
       const response = await fetch(

@@ -194,7 +194,7 @@ export function readTradeMarkers(
         continue;
       }
       const key = `${point.barTs}:${side}:receipt`;
-      if (seen.has(key) || seen.has(`${point.barTs}:${side}:trace`)) {
+      if (seen.has(key)) {
         continue;
       }
       seen.add(key);
@@ -235,10 +235,16 @@ export function PriceWithTradesChart({
     <section
       className="kbot-research__price-trades"
       data-testid="research-price-with-trades"
-      aria-label="Price with trades"
+      aria-label="Price and signals"
     >
       <div className="kbot-research__price-trades-head">
-        <h2 className="kbot-research__price-trades-title">Price with trades</h2>
+        <h2 className="kbot-research__price-trades-title">Price and signals</h2>
+        <p className="kbot-research__price-trades-source">
+          Triangles show entry and exit signals. A signal can occur without a fill.
+          {markers.some((marker) => marker.source === "receipt.trades")
+            ? " Diamonds show receipt rows at the bar close. A hollow diamond surrounds a signal at the same time. Fill prices are unknown here."
+            : null}
+        </p>
         <p className="kbot-research__price-trades-source">
           trace.input.close · markers from trace.target / receipt.trades
           {series && series.length > (CHART_WIDTH - PAD_LEFT - PAD_RIGHT) * 4 &&
@@ -260,13 +266,19 @@ export function PriceWithTradesChart({
 }
 
 // Keep sparse paths individually addressable. For a dense chart, batch by
-// side and provenance within four plot units. Each original triangle remains
-// a closed subpath at its own close and has a corresponding bar timestamp.
-function markerBatches(markers: TradeMarker[], xAt: (index: number) => number): TradeMarker[][] {
+// side, provenance and symbol within four plot units. A hollow diamond
+// around a signal stays apart from solid receipt diamonds. Each original
+// symbol remains a closed subpath at its own close and has a corresponding
+// bar timestamp.
+function markerBatches(
+  markers: TradeMarker[],
+  xAt: (index: number) => number,
+  shared: (marker: TradeMarker) => boolean,
+): TradeMarker[][] {
   if (markers.length <= CHART_WIDTH) return markers.map(marker => [marker]);
   const groups = new Map<string, TradeMarker[]>();
   for (const marker of markers) {
-    const key = `${Math.floor(xAt(marker.index) / 4)}:${marker.side}:${marker.source}`;
+    const key = `${Math.floor(xAt(marker.index) / 4)}:${marker.side}:${marker.source}:${shared(marker)}`;
     const batch = groups.get(key);
     if (batch) batch.push(marker);
     else groups.set(key, [marker]);
@@ -306,8 +318,16 @@ function PriceWithTradesSvg({
   const yTicks = [max, (max + min) / 2, min];
   // Labelled to the precision the step between ticks needs, no more (M39.41).
   const tickPlaces = axisDecimals(series.map((point) => point.close), yTicks);
-  const buys = markers.filter((marker) => marker.side === "buy").length;
-  const sells = markers.filter((marker) => marker.side === "sell").length;
+  const entries = markers.filter((marker) => marker.source === "trace.target" && marker.side === "buy").length;
+  const exits = markers.filter((marker) => marker.source === "trace.target" && marker.side === "sell").length;
+  const receipts = markers.length - entries - exits;
+  const signalBars = new Set(markers.filter(m => m.source === "trace.target").map(m => m.barTs));
+  const isShared = (m: TradeMarker) => m.source !== "trace.target" && signalBars.has(m.barTs);
+  const count = (n: number, label: string) => n + " " + label + (n === 1 ? "" : "s");
+  const description = [
+    "Price and signals", count(series.length, "bar"), count(entries, "entry signal"),
+    count(exits, "exit signal"), count(receipts, "receipt marker"),
+  ].join(", ");
 
   return (
     <svg
@@ -315,7 +335,7 @@ function PriceWithTradesSvg({
       data-testid="research-price-with-trades-svg"
       viewBox={`0 0 ${CHART_WIDTH} ${CHART_HEIGHT}`}
       role="img"
-      aria-label={`Price with trades, ${series.length} bars, ${buys} buy and ${sells} sell markers`}
+      aria-label={description}
     >
       <rect
         className="kbot-research__price-trades-plot"
@@ -352,15 +372,25 @@ function PriceWithTradesSvg({
         fill="none"
         points={points}
       />
-      {markerBatches(markers, xAt).map((batch) => {
+      {markerBatches(markers, xAt, isShared).map((batch) => {
         const marker = batch[0];
         const isBuy = marker.side === "buy";
+        const signal = marker.source === "trace.target";
+        const title = signal
+          ? (isBuy ? "Entry signal" : "Exit signal")
+          : (isBuy ? "Buy" : "Sell") + " receipt at bar close · fill price unknown";
+        // A hollow diamond surrounds the signal at their shared close.
+        const shared = isShared(marker);
         const path = batch.map((point) => {
           const x = xAt(point.index);
           const y = yAt(point.close);
           // Triangles: buy points up, sell points down — at the signal close.
           // Relative edges preserve the triangle at its original tip.
-          return isBuy
+          return shared
+            ? `M ${x} ${y - 11} l 10 11 -10 11 -10 -11 Z`
+            : !signal
+            ? `M ${x} ${y - 6} l 5 6 -5 6 -5 -6 Z`
+            : isBuy
             ? `M ${x.toFixed(2)} ${(y - 6).toFixed(2)} l5 10h-10Z`
             : `M ${x.toFixed(2)} ${(y + 6).toFixed(2)} l5 -10h-10Z`;
         }).join(" ");
@@ -377,8 +407,11 @@ function PriceWithTradesSvg({
             shapeRendering={markers.length > CHART_WIDTH ? "crispEdges" : "auto"}
             data-side={marker.side}
             data-bar-ts={batch.map(point => point.barTs).join(" ")}
+            data-shared={shared ? "true" : undefined}
             d={path}
-          />
+          >
+            <title>{title}</title>
+          </path>
         );
       })}
       <text
