@@ -20,18 +20,20 @@ from krellbot.pack.formats import pack_format
 from krellbot.research.holdout import HoldoutOverlap, assert_disjoint
 
 FORMAT = "krellbot.experiment.v1"
-# A research run has one step per bar: 40,000 is about 4.5 years of hourly bars.
-MAX_STEPS = 40_000
+# A research run has one step per bar: 100,000 is about 11 years of hourly bars.
+MAX_STEPS = 100_000
 # A prediction replay reads at most this many observations (`predictions.replay.MAX_FRAMES`).
 MAX_OBSERVATIONS = 100
-# A bar fills a signal and its stop at most; an event decision fills one order.
-MAX_FILLS = 4
+# A bar fills a signal and its stop at most.
+MAX_SPOT_FILLS = 4
+# An event order fills once per book level it takes (`predictions.replay.LEVELS`).
+MAX_EVENT_FILLS = 20
 MAX_PACK_BYTES = 256 * 1024
-# Room for the longest runs above, with exact amounts and a fill on every bar.
-# Parsing costs up to about 25 bytes of memory per byte, so this also bounds memory.
+# Room for long runs with exact amounts, since most bars have no fill. A run with fills
+# on nearly every bar can reach this before the step limit. It also bounds parse memory.
 MAX_BYTES = 24 * 1024 * 1024
 # Every object and array a valid document can hold, counted before parsing.
-_MAX_CONTAINERS = (2 + MAX_FILLS) * MAX_STEPS + MAX_PACK_BYTES + 64
+_MAX_CONTAINERS = max((2 + MAX_SPOT_FILLS) * MAX_STEPS, (2 + MAX_EVENT_FILLS) * MAX_OBSERVATIONS) + MAX_PACK_BYTES + 64
 # Python's default Decimal settings, fixed, so the caller's context cannot change a verdict.
 _CONTEXT = Context(
     prec=28,
@@ -126,7 +128,7 @@ _step = _object(
     limit=_optional(_amount),
     requested=_optional(_amount),
     stop=_optional(_amount),
-    fills={"type": "array", "items": _fill, "maxItems": MAX_FILLS},
+    fills={"type": "array", "items": _fill, "maxItems": MAX_EVENT_FILLS},
     cash=_amount,
     quantity=_amount,
     fees=_amount,
@@ -179,9 +181,10 @@ def _slippage_below_price(model):
 def _check_model(body):
     pack, window, model = body["pack"], body["input"], body["costs"]
     kind = window["kind"]
-    sides = {"buy", "sell"} if kind == "spot" else {"buy_yes", "buy_no"}
-    if any(fill["side"] not in sides for row in body["sequence"] for fill in row["fills"]):
-        raise ValueError("Invalid experiment fill side.")
+    sides, most = ({"buy", "sell"}, MAX_SPOT_FILLS) if kind == "spot" else ({"buy_yes", "buy_no"}, MAX_EVENT_FILLS)
+    for row in body["sequence"]:
+        if len(row["fills"]) > most or any(fill["side"] not in sides for fill in row["fills"]):
+            raise ValueError("Invalid experiment fills.")
     if (
         type(pack.get("schema_version")) is not int
         or pack_format(pack) != kind

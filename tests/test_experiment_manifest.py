@@ -315,10 +315,11 @@ def test_document_size_is_bounded_before_parsing(monkeypatch):
 
 
 def test_step_limits_follow_the_engines_and_admit_their_longest_runs():
-    from krellbot.predictions.replay import MAX_FRAMES
+    from krellbot.predictions.replay import LEVELS, MAX_FRAMES
 
     assert manifest.MAX_OBSERVATIONS == MAX_FRAMES
-    # Exact Decimal amounts and, on average, the densest fills a bar allows over a run: one.
+    assert manifest.MAX_EVENT_FILLS == LEVELS
+    # Eight years of hourly bars with exact Decimal amounts and a round trip every 50 bars.
     leg = {
         "side": "buy",
         "quantity": "0.0997008973080757726819541376",
@@ -326,19 +327,19 @@ def test_step_limits_follow_the_engines_and_admit_their_longest_runs():
         "fee": "40.00000000000000000000000004",
         "is_stop": False,
     }
-    trading = dict(
+    held = dict(
         row(1_700_000_000_000),
-        intent="entry",
-        limit="123456.123456789012345678",
-        requested="0.0997008973080757726819541376",
+        status="held",
+        reason="hold",
         stop="111110.5111111101111111102",
-        fills=[leg],
         quantity="0.0997008973080757726819541376",
         cash="9998.123456789012345678901234",
         fees="40.00000000000000000000000004",
     )
-    steps = [trading] * manifest.MAX_STEPS
-    assert len(manifest.canonical(steps)) + 2 * 256 * 1024 < manifest.MAX_BYTES
+    filled = dict(held, intent="entry", requested="0.0997008973080757726819541376", fills=[leg, dict(leg, side="sell")])
+    steps = [filled if i % 50 == 0 else held for i in range(70_080)]
+    assert len(steps) <= manifest.MAX_STEPS
+    assert len(manifest.canonical(steps)) + 2 * manifest.MAX_PACK_BYTES < manifest.MAX_BYTES
     body = sample(False)
     body["sequence"] = [row(1000 + i) for i in range(manifest.MAX_STEPS + 1)]
     body["input"].update(count=manifest.MAX_STEPS + 1, last_ms=1000 + manifest.MAX_STEPS)
@@ -347,6 +348,79 @@ def test_step_limits_follow_the_engines_and_admit_their_longest_runs():
     body = sample(True)
     body["sequence"] = [row(1000 + i) for i in range(MAX_FRAMES + 1)]
     body["input"].update(count=MAX_FRAMES + 1, last_ms=1000 + MAX_FRAMES)
+    with pytest.raises(ValueError):
+        manifest.decode(reseal(body))
+
+
+def _replayed_steps(levels):
+    """An exact replay whose order walks `levels` price levels, recorded step by step."""
+    from hashlib import sha256
+
+    from krellbot.predictions.replay import replay
+    from tests.test_prediction_record_replay import NOW, observation, recording
+
+    pack = exact()["pack"]
+    pack["risk"]["per_order_contracts"] = str(levels)
+    revision = sha256(json.dumps(pack, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    later = observation(NOW + 1000)
+    asks = [Decimal("0.46") + Decimal("0.01") * i for i in range(levels)]
+    later["book"]["yes_asks"] = [{"price": str(p), "quantity": "1"} for p in asks]
+    later["book"]["no_bids"] = [{"price": str(1 - p), "quantity": "1"} for p in reversed(asks)]
+    tape = recording(observation(NOW), later, observation(NOW + 2000, finalized=True))
+    report = replay(tape, {"pack": pack, "pack_revision": revision})
+    account = report["account"]
+    steps = []
+    for event in report["events"]:
+        order = event.get("order")
+        fills = []
+        if order:
+            fills = [
+                {
+                    "side": order["intent"],
+                    "quantity": manifest.amount(Decimal(fill["quantity"])),
+                    "price": manifest.amount(Decimal(fill["price"])),
+                    "fee": manifest.amount(Decimal(fill["fee"])),
+                    "is_stop": False,
+                }
+                for fill in account["orders"][0]["fills"]
+            ]
+        steps.append(
+            dict(
+                row(event["at_ms"]),
+                status=event["status"],
+                reason=event["reason"],
+                intent=order and order["intent"],
+                requested=order and manifest.amount(Decimal(order["requested"])),
+                fills=fills,
+                cash=manifest.amount(Decimal(account["cash"])),
+                fees=manifest.amount(Decimal(account["fees"])),
+            )
+        )
+    return pack, report, steps
+
+
+def test_event_fills_take_one_line_per_book_level():
+    pack, report, steps = _replayed_steps(5)
+    assert max(len(step["fills"]) for step in steps) == 5
+    document = manifest.build(
+        pack=pack,
+        provider=report["provider"],
+        market_id=report["market_id"],
+        input_sha256=report["sha256"],
+        starting_cash=manifest.amount(Decimal(report["account"]["funding"])),
+        costs={"fill_model": report["fill_model"], "fee_model": report["fee_model"], "execution": None},
+        sequence=steps,
+        ledger_sha256="b" * 64,
+    )
+    raw = manifest.encode(document)
+    assert manifest.decode(raw) == document and manifest.encode(manifest.decode(raw)) == raw
+    body = sample(True)
+    level = {"side": "buy_yes", "quantity": "1", "price": "0.5", "fee": "0", "is_stop": False}
+    body["sequence"][1]["fills"] = [level] * (manifest.MAX_EVENT_FILLS + 1)
+    with pytest.raises(ValueError):
+        manifest.decode(reseal(body))
+    body = sample(False)
+    body["sequence"][1]["fills"] = [dict(level, side="buy")] * (manifest.MAX_SPOT_FILLS + 1)
     with pytest.raises(ValueError):
         manifest.decode(reseal(body))
 
