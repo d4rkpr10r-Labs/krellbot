@@ -21,11 +21,11 @@ import hmac
 import json
 import time
 import urllib.parse
-from collections.abc import Callable, Collection
+from collections.abc import Callable, Collection, Iterator
 from dataclasses import dataclass, replace
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
-from typing import Any, Protocol
+from typing import Any, NamedTuple, Protocol
 
 from krellbot import journal, paths, release_policy, sanitize
 from krellbot.venues.base import (
@@ -69,10 +69,18 @@ US_PER_S = 1_000_000
 # `GetApiKeyInfo` permissions as documented at
 # https://docs.kraken.com/api-reference/account-data/get-api-key-info.
 # The endpoint requires no extra permission: it returns the calling key's
-# own permission set. The engine accepts the key only when all four trade
-# permissions are present and no withdrawal/address-management rights are
+# own permission set. The engine accepts the key only when every required
+# permission is present and no withdrawal/address-management rights are
 # granted.
-REQUIRED_PERMISSIONS = frozenset({"modify-trades", "close-trades", "query-funds", "query-open-trades"})
+#
+# The four trade permissions.
+TRADE_PERMISSIONS = frozenset({"modify-trades", "close-trades", "query-funds", "query-open-trades"})
+# Query Closed Orders & Trades. Every snapshot reads TradesHistory. The order
+# lookups (`_lookup`, `_lookup_client_order`) read ClosedOrders whenever the
+# order is not open, so the check each order send runs first reads it too:
+# without this permission no snapshot completes and no order is sent.
+CLOSED_TRADES_PERMISSION = "query-closed-trades"
+REQUIRED_PERMISSIONS = TRADE_PERMISSIONS | {CLOSED_TRADES_PERMISSION}
 FORBIDDEN_PERMISSIONS = frozenset(
     {
         "withdraw-funds",
@@ -103,7 +111,6 @@ FORBIDDEN_PERMISSIONS = frozenset(
 # the API reference or the guide above.
 DOCUMENTED_HARMLESS_EXTRAS = frozenset(
     {
-        "query-closed-trades",
         "query-ledger",
         "export-data",
         "create-ws-token",
@@ -296,7 +303,7 @@ def sign(secret_b64: str, path: str, nonce: str, postdata: str) -> str:
 
 
 def coid_userref(coid: str) -> int:
-    """Derive Kraken's `userref` integer from a coid.
+    """Reproduce a historical reference for fixtures, never for sends or ownership.
 
     First four bytes of SHA256(coid) as a big-endian unsigned 32-bit int,
     masked with `0x7FFFFFFF` so the wire value is non-negative and fits
@@ -330,7 +337,6 @@ def build_entry_with_stop_form(
         "type": "buy",
         "volume": format(lot, "f"),
         "cl_ord_id": coid,
-        "userref": str(coid_userref(coid)),
         "close[ordertype]": "stop-loss",
         "close[price]": format(price, "f"),
     }
@@ -416,6 +422,50 @@ class _PairNotListed(TypeError):
     """Kraken answered that it lists no pair by the name asked (``UNKNOWN_PAIR_ERROR``)."""
 
 
+# Balance uses these legacy names. Only expand known aliases: stripping
+# arbitrary X/Z prefixes would conflate unrelated assets such as XTZ.
+_BALANCE_CODES = {
+    code[1:]: code
+    for code in (
+        "XETC",
+        "XETH",
+        "XLTC",
+        "XMLN",
+        "XREP",
+        "XXBT",
+        "XXDG",
+        "XXLM",
+        "XXMR",
+        "XXRP",
+        "XZEC",
+        "ZAUD",
+        "ZCAD",
+        "ZEUR",
+        "ZGBP",
+        "ZJPY",
+        "ZUSD",
+    )
+}
+
+
+def balance_assets(pair: str, split: tuple[str, str], balances: Collection[str]) -> tuple[str, str]:
+    """Pick a single Balance key per side without another exchange read.
+
+    The ordinary split of XXBTZUSD is XXBTZ/USD. Recognize the complete
+    legacy key before considering aliases. A trailing Z alone (AI16Z/USD)
+    is part of the base. An explicit zero takes priority over any alias.
+    """
+    base, quote = split
+    if len(pair) == 8 and pair[:4] in _BALANCE_CODES.values() and pair[4:] in _BALANCE_CODES.values():
+        base, quote = pair[1:4], pair[5:]
+
+    def key(asset: str) -> str:
+        code = _BALANCE_CODES.get(asset)
+        return code if code is not None and code in balances else asset
+
+    return key(base), key(quote)
+
+
 class KrakenVenue:
     """Kraken spot adapter.
 
@@ -487,7 +537,7 @@ class KrakenVenue:
         release_policy.ensure_live_orders_allowed()
         if not pair:
             raise ValueError("kraken entry requires a pair")
-        existing = self._existing(coid)
+        existing = self._existing(coid, pair=pair, side="buy")
         if existing is not None:
             return existing
         rules = self.rules(pair)
@@ -533,7 +583,7 @@ class KrakenVenue:
         release_policy.ensure_live_orders_allowed()
         if not pair:
             raise ValueError("kraken exit requires a pair")
-        existing = self._existing(coid)
+        existing = self._existing(coid, pair=pair, side="sell")
         if existing is not None:
             return existing
         rules = self.rules(pair)
@@ -545,7 +595,6 @@ class KrakenVenue:
             "type": "sell",
             "volume": format(lot, "f"),
             "cl_ord_id": coid,
-            "userref": str(coid_userref(coid)),
         }
         return self._place(ADD_ORDER, form, coid=coid, side="sell", qty=lot, stop=None)
 
@@ -553,11 +602,14 @@ class KrakenVenue:
         """Rest a sell stop-loss for ``qty`` triggered at ``stop``, under ``cl_ord_id=coid``.
 
         See ``build_stop_form`` for the request. An order Kraken already lists
-        under the coid's ``cl_ord_id`` is returned and nothing is sent. Its
-        fills name the coid through ``_link_fills`` (the order carries
-        ``cl_ord_id``), and ``stop_outcome`` finds it again. Only ``ordermin``
-        is checked here: whether the stop's cost is acceptable is Kraken's to
-        say. The send goes through ``_place``, so a documented refusal raises
+        under the coid's ``cl_ord_id`` is returned and nothing is sent, even
+        one whose row ``_open_order`` cannot read (no readable ``vol``, or a
+        trigger price that is not a finite number): that one is returned with
+        a ``qty`` of 0 and no ``stop_price``. Its fills name the coid through
+        ``_link_fills`` (the order carries ``cl_ord_id``), and
+        ``stop_outcome`` finds it again. Only ``ordermin`` is checked here:
+        whether the stop's cost is acceptable is Kraken's to say. The send
+        goes through ``_place``, so a documented refusal raises
         ``VenueRejectedError`` and any other error ``RuntimeError``.
         """
         release_policy.ensure_live_orders_allowed()
@@ -566,7 +618,14 @@ class KrakenVenue:
         found = self._lookup_client_order(coid)
         if found is not None:
             _bucket, order_id, raw = found
-            order = _open_order(order_id, raw)
+            try:
+                order = _open_order(order_id, raw)
+            except RuntimeError:
+                # Its trigger price is not a finite number. It is still the
+                # coid's order: refusing would read as a stop that could not
+                # rest, and the tick then sells what the arm owns while this
+                # order may still rest.
+                order = None
             return OrderRef(
                 id=order_id,
                 coid=coid,
@@ -708,7 +767,8 @@ class KrakenVenue:
 
         An incomplete read is never an empty book. A reply without an
         ``open`` object, a row that is not an object, a row without a
-        readable ``vol`` or ``descr.pair``, and a stop on ``pair`` without a
+        readable ``vol`` or ``descr.pair``, a row whose trigger price is not a
+        finite number (``_trigger_price``), and a stop on ``pair`` without a
         readable trigger price could each hide the arm's stop, so each raises
         ``RuntimeError``. So does an order on ``pair`` that belongs to
         ``own`` but shows neither a readable ``descr.ordertype`` nor a
@@ -847,28 +907,26 @@ class KrakenVenue:
     def order_outcome(self, coid: str, *, pair: str) -> OrderOutcome:
         """Report what Kraken's own record of ``coid``'s order says executed.
 
-        Finds the order through the same userref lookup that stops ``place_*``
-        from resending a coid, and reads its executed volume (``vol_exec``),
-        never its requested ``vol``. Still on the book: ``open`` with nothing
-        executed, else ``partial``. Closed, cancelled or expired: ``filled``
-        at the executed volume, or ``absent`` when nothing executed. No match,
-        or an unreadable executed volume, is ``unknown``: the open and closed
-        lists are not a complete record, so a miss proves nothing and the
-        caller keeps its hold. Never sends an order.
+        Selects the order through ``_lookup``, the one selection that also
+        stops ``place_*`` from resending a coid, over the same bounded reads,
+        so a settlement credits the order a send would have returned, and
+        reads its executed volume (``vol_exec``), never its requested
+        ``vol``. Still on the book: ``open`` with nothing executed, else
+        ``partial``. Closed, cancelled or expired: ``filled`` at the executed
+        volume, or ``absent`` when nothing executed.
+
+        A miss does not prove the order never executed. Missing data and
+        ambiguous identity keep the intent unresolved.
         """
-        del pair  # the coid's own cl_ord_id / userref identify the order
-        return _outcome_of(self._lookup(coid, own_only=True))
+        try:
+            found = self._lookup(coid, pair=pair)
+        except _Unproven:
+            return UNKNOWN_OUTCOME
+        return _outcome_of(found)
 
     def stop_outcome(self, coid: str, *, pair: str) -> OrderOutcome:
-        """``order_outcome`` for a stop ``place_stop`` rested, found by its ``cl_ord_id``.
-
-        ``place_stop`` sends no ``userref``, so the userref lookup cannot find
-        it; this reads the same open and closed lists through their documented
-        ``cl_ord_id`` filter (``_lookup_client_order``). The answer is mapped as
-        in ``order_outcome``: resting with nothing executed is ``open``, and a
-        miss is ``unknown``. Never sends an order.
-        """
-        del pair  # the cl_ord_id identifies the order
+        """Look up a separately placed stop by its own client order ID."""
+        del pair
         return _outcome_of(self._lookup_client_order(coid))
 
     def check_key(self) -> KeyPerms:
@@ -877,15 +935,19 @@ class KrakenVenue:
         #
         # A key that cannot probe its own permissions (invalid key,
         # permission denied) cannot be verified — refuse. A key whose
-        # permission set is missing, malformed, lacks the four required
-        # trade permissions, or grants withdrawal/address-management
-        # rights is also refused. Only a documented trade-only permission
-        # set is accepted.
+        # permission set is missing, malformed, lacks a required
+        # permission, or grants withdrawal/address-management rights is
+        # also refused. Only a documented trade-only permission set is
+        # accepted.
         #
         # Unknown permission strings fail closed so a future Kraken-added
         # token (e.g. `transfer-funds`) cannot silently make a verified
         # key partially-trusted. Each refusal subclass is still
         # `isinstance(WithdrawCapableError)` so the engine never weakens.
+        #
+        # `CLOSED_TRADES_PERMISSION` is checked last, so a key refused for
+        # anything else is refused exactly as it was before that permission
+        # was required.
         try:
             data = self._private(GET_API_KEY_INFO, {})
         except _PermissionDenied:
@@ -900,12 +962,15 @@ class KrakenVenue:
         forbidden = FORBIDDEN_PERMISSIONS & perm_set
         if forbidden:
             raise WithdrawCapableError(f"kraken key grants forbidden permissions: {sorted(forbidden)}; refused")
-        missing = REQUIRED_PERMISSIONS - perm_set
+        missing = TRADE_PERMISSIONS - perm_set
         if missing:
-            raise KeyTradeOffError(f"kraken key missing required trade permissions: {sorted(missing)}; refused")
+            raise _missing_permissions(missing)
         unknown = sorted(perm_set - ALL_KNOWN_PERMISSIONS)
         if unknown:
             raise KrakenKeyUnknownPermissionError(f"kraken key grants unrecognized permissions: {unknown}; refused")
+        missing = REQUIRED_PERMISSIONS - perm_set
+        if missing:
+            raise _missing_permissions(missing)
         return KeyPerms(can_trade=True, can_withdraw=False)
 
     # ---- internals ------------------------------------------------------
@@ -945,39 +1010,161 @@ class KrakenVenue:
             stop_price=stop,
         )
 
-    def _existing(self, coid: str) -> OrderRef | None:
-        # Any order on the coid's userref suppresses a resend. Its executed
-        # volume, not its requested one, is what the caller may credit.
-        found = self._lookup(coid, own_only=False)
+    def _existing(self, coid: str, *, pair: str, side: str) -> OrderRef | None:
+        found = self._lookup(coid, pair=pair, side=side)
         if found is None:
             return None
-        _bucket, order_id, raw = found
-        order = _open_order(order_id, raw)
+        order = _open_order(found.order_id, found.row)
         if order is None:
-            return None
+            raise _Unproven(_UNREAD)
         return OrderRef(
             id=order.id,
             coid=coid,
             pair=order.pair,
             side=order.side,
             qty=order.qty,
-            filled_qty=_executed_qty(raw) or Decimal(0),
+            filled_qty=_executed_qty(found.row) or Decimal(0),
             stop_price=order.stop_price,
         )
 
-    def _lookup(self, coid: str, *, own_only: bool) -> tuple[str, str, dict] | None:
-        """Find ``coid``'s order in Kraken's open, then closed, orders.
+    def _lookup(self, coid: str, *, pair: str, side: str | None = None) -> _Listed | None:
+        """Only the requested market order's own client ID can settle it.
 
-        Returns ``(bucket, order_id, row)``. Queries by the coid's userref;
-        ``own_only`` is as in ``_match_userref``.
+        A conditional close is a separate order. Its referral ID, like a
+        numeric user reference, never identifies the parent's execution.
+        Read past incomplete rows for a later exact match. Without one,
+        only a complete read excluding this ID authorizes a new send.
         """
-        userref = coid_userref(coid)
-        for endpoint, bucket in (("OpenOrders", "open"), ("ClosedOrders", "closed")):
-            payload = self._private(endpoint, {"userref": str(userref)})
-            found = _match_userref(payload, bucket, coid, userref, own_only=own_only)
-            if found is not None:
-                return bucket, found[0], found[1]
+        if not _text(coid) or not _text(pair):
+            raise _Unproven(_UNTOLD)
+        seen: dict[str, object] = {}
+        torn = False
+        incomplete = False
+        match: _Listed | None = None
+        # Finish the bounded read before selecting an order. The final
+        # count check and a second copy can invalidate an earlier row.
+        books = list(self._client_books(coid))
+        for bucket, payload in books:
+            book = _result(payload).get(bucket)
+            if not isinstance(book, dict):
+                incomplete = True
+                continue
+            for txid, raw in book.items():
+                if not _text(txid):
+                    if isinstance(raw, dict) and raw.get("cl_ord_id") == coid:
+                        raise _Unproven(_UNREAD)
+                    incomplete = True
+                    continue
+                if (
+                    match is not None
+                    and match.order_id == txid
+                    and (not isinstance(raw, dict) or raw.get("cl_ord_id") != coid)
+                ):
+                    raise _Unproven(_TORN)
+                duplicate = txid in seen
+                previous = seen.get(txid)
+                seen[txid] = raw
+                if not isinstance(raw, dict):
+                    incomplete = True
+                    continue
+                client = raw.get("cl_ord_id")
+                refid = raw.get("refid")
+                if refid not in (None, "") and not _text(refid):
+                    if client == coid:
+                        raise _Unproven(_UNREAD)
+                    incomplete = True
+                    continue
+                if client != coid:
+                    # An unfiltered book can include manual orders or other
+                    # clients. Never use a numeric reference to identify one.
+                    # A malformed row cannot establish absence, either.
+                    try:
+                        order = _open_order(txid, raw)
+                    except RuntimeError:
+                        incomplete = True
+                        continue
+                    if (
+                        (client is not None and not _text(client))
+                        or order is None
+                        or not order.qty.is_finite()
+                        or order.qty <= 0
+                    ):
+                        incomplete = True
+                    if isinstance(previous, dict) and not _consistent_copies(previous, raw):
+                        # Continue looking for a separate authoritative order.
+                        torn = True
+                    continue
+                if duplicate and (match is None or match.order_id != txid):
+                    raise _Unproven(_TORN)
+                statuses = ("open", "pending") if bucket == "open" else ("closed", "canceled", "expired")
+                if "status" in raw and raw["status"] not in statuses:
+                    raise _Unproven(_UNTOLD)
+                self._check_market_order(txid, raw, pair, side)
+                if match is not None:
+                    if match.order_id != txid:
+                        raise _Unproven(_UNTOLD)
+                    # An open order can close between the two reads. The
+                    # later copy must describe the same order and cannot
+                    # unwind an earlier execution.
+                    if not _consistent_copies(match.row, raw):
+                        raise _Unproven(_TORN)
+                match = _Listed(bucket, txid, raw)
+        if match is not None:
+            return match
+        if torn:
+            raise _Unproven(_TORN)
+        if incomplete:
+            raise _Unproven(_UNREAD)
         return None
+
+    def _check_market_order(self, txid: str, raw: dict, pair: str, side: str | None) -> None:
+        try:
+            order = _open_order(txid, raw)
+        except RuntimeError as exc:
+            raise _Unproven(_UNREAD) from exc
+        if order is None or not order.qty.is_finite() or order.qty <= 0:
+            raise _Unproven(_UNREAD)
+        executed = _executed_qty(raw)
+        if (
+            raw.get("refid") not in (None, "")
+            or not isinstance(raw.get("descr"), dict)
+            or raw["descr"].get("ordertype") != "market"
+            or order.side not in ("buy", "sell")
+            or (side is not None and order.side != side)
+            or not _text(raw["descr"].get("pair"))
+            or self.same_pair(pair, order.pair) is not True
+            or (executed is not None and executed > order.qty)
+        ):
+            raise _Unproven(_UNTOLD)
+
+    def _client_books(self, coid: str) -> Iterator[tuple[str, dict]]:
+        """Filter both books by client ID and bound the closed history to five pages."""
+        query = {"cl_ord_id": coid}
+        yield "open", self._private("OpenOrders", query)
+
+        page_size = 50
+        max_pages = 5
+        seen: set[str] = set()
+        expected = None
+        for page in range(max_pages):
+            form = {**query, "ofs": str(page * page_size)} if page else query
+            payload = self._private("ClosedOrders", form)
+            yield "closed", payload
+            result = _result(payload)
+            rows = result.get("closed")
+            if not isinstance(rows, dict) or len(rows) > page_size or seen.intersection(rows):
+                break
+            seen.update(rows)
+            if "count" in result:
+                count = result["count"]
+                if type(count) is not int or count < len(seen) or (expected is not None and count != expected):
+                    break
+                expected = count
+            if len(rows) < page_size:
+                if expected is None or len(seen) == expected:
+                    return
+                break
+        raise _Unproven(_UNREAD)
 
     def _lookup_client_order(self, coid: str) -> tuple[str, str, dict] | None:
         """Find the order whose own ``cl_ord_id`` is ``coid`` in the open, then closed, orders.
@@ -1260,6 +1447,11 @@ class _PermissionDenied(RuntimeError):
     """Internal marker: the venue rejected a private call as not authorized."""
 
 
+def _missing_permissions(missing: Collection[str]) -> KeyTradeOffError:
+    """The ``check_key`` refusal that names the required permissions ``missing``, sorted."""
+    return KeyTradeOffError(f"kraken key missing required trade permissions: {sorted(missing)}; refused")
+
+
 def _result(payload: Any) -> dict:
     if not isinstance(payload, dict):
         return {}
@@ -1289,29 +1481,70 @@ def _reject_size(qty: Decimal, rules: PairRules, price: Decimal | None) -> None:
         raise ValueError("notional below costmin")
 
 
+def _finite_decimal(raw: Any) -> Decimal | None:
+    """``raw`` as a finite Decimal, or None when it cannot be read as one."""
+    value = _optional_decimal(raw)
+    return value if value is not None and value.is_finite() else None
+
+
+def _epoch_ms(raw: Any) -> int | None:
+    """``raw``, a time in seconds, in whole milliseconds, or None when it is no finite number that fits."""
+    stamp = _finite_decimal(raw)
+    if stamp is None:
+        return None
+    try:
+        return int(stamp * 1000)
+    except ArithmeticError:  # 1E+999999 is finite, but has no milliseconds in Decimal's range
+        return None
+
+
 def _parse_balances(payload: Any) -> list[Balance]:
+    """Each Balance asset as a ``Balance``, or ``RuntimeError`` when the reply is not a readable balance list.
+
+    The Balance ``result`` object is the list: a reply without one is an
+    unreadable snapshot, never an account that holds nothing, and so is an
+    amount that is not a finite number, since leaving it out would read the
+    asset as zero. An empty ``result`` is an account with no balances.
+    """
+    result = payload.get("result") if isinstance(payload, dict) else None
+    if not isinstance(result, dict):
+        raise RuntimeError("kraken did not return a readable balance list")  # noqa: TRY004 - a refusal the run maps
     out: list[Balance] = []
-    for asset, raw in _result(payload).items():
-        free = _optional_decimal(raw)
+    for asset, raw in result.items():
+        free = _finite_decimal(raw)
         if free is None:
-            continue
+            raise RuntimeError("kraken listed a balance it cannot read")
         out.append(Balance(asset=str(asset), free=free))
     return out
 
 
 def _parse_open_orders(payload: Any) -> list[OpenOrder]:
+    """Each OpenOrders row as an ``OpenOrder``, or ``RuntimeError`` when the reply is not a readable list.
+
+    A reply without an ``open`` object is an unreadable snapshot, never an
+    empty book, and so is a row that is not an object, has no finite
+    ``vol`` or gives a trigger price that is not a finite number
+    (``_trigger_price``): leaving it out could hide the arm's own stop.
+    """
     book = _result(payload).get("open")
     if not isinstance(book, dict):
-        return []
+        raise RuntimeError("kraken did not return a readable open-order list")  # noqa: TRY004 - a refusal the run maps
     out: list[OpenOrder] = []
     for order_id, raw in book.items():
         order = _open_order(str(order_id), raw)
-        if order is not None:
-            out.append(order)
+        if order is None or not order.qty.is_finite():
+            raise RuntimeError("kraken listed an open order it cannot read")
+        out.append(order)
     return out
 
 
 def _open_order(order_id: str, raw: Any) -> OpenOrder | None:
+    """``raw``, an order row Get Open Orders or Get Closed Orders lists, as an ``OpenOrder``.
+
+    None when the row is not an object or has no readable ``vol``. A row
+    whose trigger price is not a finite number raises ``RuntimeError``
+    (``_trigger_price``).
+    """
     if not isinstance(raw, dict):
         return None
     descr_raw = raw.get("descr")
@@ -1319,12 +1552,7 @@ def _open_order(order_id: str, raw: Any) -> OpenOrder | None:
     qty = _optional_decimal(raw.get("vol"))
     if qty is None:
         return None
-    ordertype = str(descr.get("ordertype", ""))
-    stop = _optional_decimal(raw.get("stopprice"))
-    if "stop" not in ordertype and (stop is None or stop <= 0):
-        stop = None
-    elif stop is None or stop <= 0:
-        stop = _optional_decimal(descr.get("price"))
+    stop = _trigger_price(raw, descr)
     return OpenOrder(
         id=order_id,
         coid=str(raw.get("cl_ord_id") or ""),
@@ -1336,6 +1564,29 @@ def _open_order(order_id: str, raw: Any) -> OpenOrder | None:
     )
 
 
+def _trigger_price(raw: dict, descr: dict) -> Decimal | None:
+    """The order's trigger price, or None when it has none; ``RuntimeError`` when it is not a finite number.
+
+    ``stopprice`` is the trigger. Absent, or not above zero, it says the
+    order has none of its own: a stop order then gives its trigger as
+    ``descr.price``, and any other order has none. A ``stopprice``, or a
+    ``descr.price`` read in its place, that is not a finite number is
+    refused before it is compared: kept, it is no price a stop triggers at,
+    and read as no trigger, it could hide a stop.
+    """
+    stop = _optional_decimal(raw.get("stopprice"))
+    if stop is not None and not stop.is_finite():
+        raise RuntimeError("kraken listed an open order it cannot read")
+    if stop is not None and stop > 0:
+        return stop
+    if "stop" not in str(descr.get("ordertype", "")):
+        return None
+    price = _optional_decimal(descr.get("price"))
+    if price is not None and not price.is_finite():
+        raise RuntimeError("kraken listed an open order it cannot read")
+    return price
+
+
 def _executed_volume(raw: dict) -> Decimal | None:
     """The order's executed volume (``vol_exec``), or None when it cannot be read."""
     qty = _optional_decimal(raw.get("vol_exec"))
@@ -1344,39 +1595,19 @@ def _executed_volume(raw: dict) -> Decimal | None:
     return qty
 
 
-def _match_userref(payload: Any, bucket: str, coid: str, userref: int, *, own_only: bool) -> tuple[str, dict] | None:
-    """Return ``(order_id, row)`` of the listed order for ``coid``, if any.
+_UNREAD = "kraken listed an open order it cannot read"
+_UNTOLD = "kraken cannot tell which listed order is the coid's"
+_TORN = "kraken listed one order twice, and the two copies disagree"
 
-    A row whose ``cl_ord_id`` is ``coid`` wins; otherwise the first row with
-    the coid's ``userref``. With ``own_only``, a userref row counts only when
-    nothing says it is another order: no other ``cl_ord_id`` and no ``refid``
-    (an order created by another one, such as an entry's conditional close).
-    Without it (the resend guard), a row ``_open_order`` cannot read is
-    skipped and the scan goes on, so a readable listed order still blocks a
-    second send.
-    """
-    book = _result(payload).get(bucket)
-    if not isinstance(book, dict):
-        return None
-    by_userref: tuple[str, dict] | None = None
-    for order_id, raw in book.items():
-        if not isinstance(raw, dict):
-            continue
-        if not own_only and _open_order(str(order_id), raw) is None:
-            continue
-        stored = str(raw.get("cl_ord_id") or "")
-        if stored == coid:
-            return str(order_id), raw
-        try:
-            stored_ref = int(raw.get("userref") or 0)
-        except (TypeError, ValueError):
-            stored_ref = 0
-        if by_userref is not None or stored_ref != userref:
-            continue
-        if own_only and (stored or raw.get("refid")):
-            continue
-        by_userref = (str(order_id), raw)
-    return by_userref
+
+class _Unproven(RuntimeError):
+    """Refuse a resend and leave settlement unknown."""
+
+
+class _Listed(NamedTuple):
+    bucket: str
+    order_id: str
+    row: dict
 
 
 def _text(raw: Any) -> str | None:
@@ -1405,6 +1636,31 @@ def _executed_qty(raw: dict) -> Decimal | None:
     return executed
 
 
+def _consistent_copies(opened: dict, closed: dict) -> bool:
+    """The same transaction may gain fills between reads, never change identity."""
+    if any(opened.get(key) != closed.get(key) for key in ("cl_ord_id", "refid")):
+        return False
+    first, last = opened.get("descr"), closed.get("descr")
+    if not isinstance(first, dict) or not isinstance(last, dict):
+        return False
+    for field in ("pair", "type", "ordertype"):
+        if not _text(first.get(field)) or first[field] != last.get(field):
+            return False
+    qty, final_qty = _optional_decimal(opened.get("vol")), _optional_decimal(closed.get("vol"))
+    before, after = _executed_qty(opened), _executed_qty(closed)
+    return (
+        qty is not None
+        and qty.is_finite()
+        and qty > 0
+        and final_qty is not None
+        and final_qty.is_finite()
+        and qty == final_qty
+        and before is not None
+        and after is not None
+        and before <= after <= qty
+    )
+
+
 def _outcome_of(found: tuple[str, str, dict] | None) -> OrderOutcome:
     """Map a looked-up ``(bucket, order_id, row)`` to its outcome; see ``KrakenVenue.order_outcome``."""
     if found is None:
@@ -1423,18 +1679,26 @@ def _outcome_of(found: tuple[str, str, dict] | None) -> OrderOutcome:
 
 
 def _parse_recent_trades(payload: Any) -> list[Fill]:
+    """Each TradesHistory trade as a ``Fill``, or ``RuntimeError`` when the reply is not a readable trade list.
+
+    A reply without a ``trades`` object is an unreadable snapshot, never a
+    window without trades, and so is a trade that is not an object, lacks a
+    finite ``vol`` or ``price``, or lacks a ``time`` that is a finite number
+    of seconds with a value in milliseconds (``_epoch_ms``): leaving it out
+    could hide a fill of the arm's stop.
+    """
     trades = _result(payload).get("trades")
     if not isinstance(trades, dict):
-        return []
+        raise RuntimeError("kraken did not return a readable trade list")  # noqa: TRY004 - a refusal the run maps
     out: list[Fill] = []
     for trade_id, raw in trades.items():
         if not isinstance(raw, dict):
-            continue
-        qty = _optional_decimal(raw.get("vol"))
-        price = _optional_decimal(raw.get("price"))
-        stamp = _optional_decimal(raw.get("time"))
-        if qty is None or price is None or stamp is None:
-            continue
+            raise RuntimeError("kraken listed a trade it cannot read")  # noqa: TRY004 - a refusal the run maps
+        qty = _finite_decimal(raw.get("vol"))
+        price = _finite_decimal(raw.get("price"))
+        ts_ms = _epoch_ms(raw.get("time"))
+        if qty is None or price is None or ts_ms is None:
+            raise RuntimeError("kraken listed a trade it cannot read")
         out.append(
             Fill(
                 id=str(trade_id),
@@ -1443,7 +1707,7 @@ def _parse_recent_trades(payload: Any) -> list[Fill]:
                 side=str(raw.get("type", "")),
                 qty=qty,
                 price=price,
-                ts_ms=int(stamp * 1000),
+                ts_ms=ts_ms,
             )
         )
     return out

@@ -3,6 +3,14 @@
 Run a DSL pack against a candle series and emit a receipt. No orders are
 sent. No network is touched.
 
+## Price and signals
+
+In Research, triangles mark entry and exit signals at the bar close. A
+signal can occur without a fill. If a receipt includes dated trade rows,
+diamonds mark their bars at the closing price. A hollow diamond surrounds
+a signal on the same bar. Both count in the chart summary. Check the fill details for
+simulated execution prices.
+
 ## CLI
 
 ```
@@ -66,25 +74,33 @@ Values are simulated. Each P&L change subtracts the first row’s result.
 
 A changed bar has different fills, stop execution, order funding or
 end-of-bar position direction. Price and quantity changes alone affect
-P&L without adding a changed bar. The first change counts from zero.
-Missing candles, including gaps in indicator history, block the sweep.
-The bar-close scenario uses completed bars, including the last bar.
-New protection starts after the fill, so an earlier low cannot stop
-an entry at that same close. Candle prices cannot establish tradable size.
+P&L without adding a changed bar. The first change shows that bar's
+number and time. Missing candles, including gaps in indicator history,
+block the sweep. The bar-close scenario fills each signal at its own
+close, through the last bar of the paper window. New protection starts
+after the fill, so an earlier low cannot stop an entry at that same
+close. When the data has a bar after the window, next open fills the
+window's last signal there. Every row checks stops on that bar, and may
+raise a ratcheted stop there, but no row trades on its signal. Candle
+prices cannot establish tradable size.
 
 ### Check a stop against a take-profit
 
 After running a stop replay, choose **Inspect a bar**. The first stop
 supplies the initial bar index and stop price when available. Set both
-hypothetical levels for a long held from the open. Paste shorter candles
-from the same market for exactly that bar, starting with the header
-`ts_ms,open,high,low,close,volume`. Use opening times in milliseconds
-and unquoted decimals. Include every interval, each a whole number
-of minutes. The candles must reproduce the complete bar, including volume.
+hypothetical levels for a long held from the open. Paste 2 to 1,440
+shorter candles from the same market for exactly that bar, starting
+with the header `ts_ms,open,high,low,close,volume`. Use opening times
+in milliseconds and unquoted decimals. Each price and volume can have
+up to 12 digits before the decimal point and 18 after. Include every
+interval. The intervals must be equal, each a whole number of minutes.
+The candles must reproduce the complete bar, including volume.
 
-**Check order** shows the earliest touch. An opening gap can settle the
-order immediately. If a shorter candle still spans both levels with its
-open between them, order stays unknown. The local check retains no CSV,
+**Check order** shows the earliest touch. A price equal to a level
+counts as a touch, as a low equal to the stop does in paper and
+backtests. An opening gap can settle the order immediately. If a
+shorter candle still spans both levels with its open between them,
+order stays unknown. The local check retains no CSV,
 changes no fills and treats your input as unverified. Keep the pasted
 text and inspection hash to repeat the check.
 
@@ -92,11 +108,16 @@ text and inspection hash to repeat the check.
 
 In **Paper runs**, open **Spot order books**, select Kraken or Coinbase,
 and enter the exchange pair such as `XXBTZUSD` or `ETH-USD`. **Read public
-book** contacts only that exchange's public service. The preview lists
+book** contacts only that exchange's public host, `api.kraken.com` or
+`api.exchange.coinbase.com`, and follows no redirect. The preview lists
 up to 50 bid and ask prices with their reported quantities. Its time is
 when the workstation observed the snapshot. Coinbase also supplies a
-sequence number. Kraken's sequence stays unknown. A failed or unusable
-response clears the preview. These sizes can change between snapshots.
+sequence number. Kraken's sequence stays unknown. Kraken may name the
+pair by its own key, such as `XXBTZUSD` for `XBTUSD`. If a short Kraken
+name such as `USDTUSD` fails the checks, enter Kraken's own pair name,
+here `USDTZUSD`. If the exchange sends no book, or a book that fails
+the checks, the preview says which and shows no depth. These sizes can
+change between snapshots.
 
 The `truncated` flag describes only levels discarded by the workstation.
 Kraken receives a request for at most 50 levels per side. If it returns
@@ -112,25 +133,58 @@ pass, reading up to two due pairs per venue, oldest due first. A pair
 becomes due 15 seconds after each attempt. Failed reads count too.
 
 **Refresh recordings** reads the latest five local sequence numbers per
-pair. A failed or invalid read and a backwards Coinbase sequence leave a
-gap with no usable depth. A missed interval can appear beside a new
-snapshot. The previous period stays unknown. **Stop watching** removes
-the pair from later passes and keeps its history. Watching the pair again
+pair. A failed or invalid read, a reply that is late or out of order, and
+a backwards Coinbase sequence leave a gap with no usable depth. When
+Coinbase restarts its numbering, one gap marks the first lower number and
+recording continues from it. A missed interval can appear beside a new
+snapshot. The previous period stays unknown. **Stop watching** removes the
+pair from later passes and keeps its history. Watching the pair again
 continues the sequence.
+
+If the workstation's clock ran ahead and is then corrected, watched pairs
+are read again at once. Their listed times go back once at that point. If
+this version can't read the watch list, nothing is recorded or changed
+until **Start a new watch list** sets the old file aside beside the new
+one. If the watch list can't be opened at all, as with a folder in its
+place, the page offers no new list. It says to refresh, and if that keeps
+failing, to make the file readable or move it out of the markets folder.
+A failed refresh keeps the last recordings on the page.
+
+Reads are public and keyless. Offline mode refuses every pass. One read
+ends after 10 seconds. A pass reads Kraken and Coinbase at the same time,
+so a slow exchange delays only its own pairs. Coinbase sends its whole
+book, and only the best 50 levels per side are kept. Kraken sends 50
+levels, so its deeper liquidity is unknown. Each snapshot takes about 5 KB
+in the local archive, and nothing is pruned. Paper runs, stops and orders
+never read these books.
 
 ### Continuous spot collection
 
 The [foreground observation worker](prediction-markets.md#run-continuous-observation)
-can also capture due spot pairs. It checks existing prediction paper runs
-and can simulate new purchases under their current permissions. Freeze
-new entries before starting if you want observation only.
+can also record due spot pairs. Add `--spot-budget 1` to its command. Use
+`--once` for a single pass. The budget is the most due books one pass reads
+per exchange, from 0 to 10. It defaults to 0, which reads none.
 
-Run `python -m krellbot.application.observation_scheduler --spot-budget 2`
-in the intended home. Use `--once` for a single pass. The spot budget
-allows 0 to 10 attempts per exchange per pass, independent of prediction
-request budgets. It defaults to zero. The same local sequence and due
-times apply after a restart. The worker skips public reads in prediction
-offline mode.
+Each exchange reads on its own thread, one pass a second, apart from the
+prediction checks and captures. A slow exchange delays only its own pairs.
+One read holds that thread for at most 10 seconds. With `--once`, spot
+reads come after the prediction work, and Ctrl-C starts no further read.
+Spot reads never use the prediction request limits and never pause them.
+Offline mode reads nothing.
+
+Reads on one exchange start at least a second apart, whatever the budget,
+so a pass with a budget of 10 can take 10 seconds. After a failed read,
+that exchange pauses for 1 second, then 2, 4 and so on up to 64. If the
+exchange asks for a longer wait in seconds, the worker waits that long, up
+to 64 seconds. A successful read ends the pause. Pauses last only while
+the worker runs. Each output line lists every spot pass since the line
+before.
+
+Exchanges limit public requests from one address. Paper ticks, the preview
+and **Record due books** share that limit. The worker sends each exchange
+at most one book request a second, enough for 15 watched pairs. The worker
+also checks existing prediction paper runs. Freeze new entries first if you
+only want to observe.
 
 ### Simulate against recorded depth
 
@@ -138,12 +192,20 @@ Under **Record watched pairs**, choose **Simulate against recorded depth**
 on a pair. Select a snapshot from its latest five observations. Enter a
 quantity in base units and optionally a limit price. **Simulate fill**
 walks asks for a buy and bids for a sell. If a buy requests five units
-and only two are available, two fill and three remain unfilled. Review
-the per-level fees, change in quote funds and the receipt hash.
+and only two are available, two fill and three remain unfilled. The
+result says what left size unfilled. If the last recorded level is at or
+beyond the limit price, the limit did, because any deeper level is beyond
+it too. Otherwise the recorded levels ran out, and liquidity past them is
+unknown.
 
-The check assumes enough starting cash or inventory. It cannot establish
-actual executions and never changes the paper wallet. The model charges
-the paper venue's taker rate without additional candle slippage.
+This is an estimate from one recorded book. It assumes enough cash or
+inventory and cannot show what would have filled. Each level is charged
+the paper venue's taker rate, exactly and with no rounding, and with no
+candle slippage. Paper fills round fees down to the pair's price decimals.
+A snapshot with a gap and no book is refused, and so is any snapshot older
+than the pair's latest 64 observations. Only the chosen snapshot is read,
+so an unreadable one elsewhere does not block it. The estimate never
+changes a paper wallet, run or order.
 
 ### Share depth in arrival order
 
@@ -158,6 +220,38 @@ competing fill. With two units displayed, two requests for 1.5 can fill
 1.5 and 0.5. Actual queue position stays unknown. This option starts off
 and every simulation starts from the selected snapshot.
 
+Each level lists the order it went to. Fees count only your fills.
+Together your orders take exactly what one order for their combined size
+would take after the competing order. When earlier orders took every
+recorded level, the reason for unfilled size still comes from the
+snapshot's last level. If that level is at or beyond your limit, the
+limit stopped the rest.
+
+### Compare depth and delay on a recorded spot order
+
+In **Simulate against recorded depth**, turn on **Compare depth and
+delay** and enter a delay of 1 to 300,000 milliseconds. Below the usual
+estimate, a table walks the same order with the best level only and with
+up to 50 levels, on the chosen snapshot and on the first book recorded at
+or after the delay. Each row starts from a fresh copy of its book, with
+the same side, quantity, limit, fee rate and depth sharing. Up to 50
+levels on the chosen snapshot is the estimate above the table.
+
+The actual delay can be longer than the one asked. A 20-second delay on a
+15-second cadence uses the book recorded 30 seconds later, and the table
+names that book and when it was recorded. Every book up to it must follow
+the one before within two recording intervals. A gap, a pause, an unusable
+book or no book that late leaves both delayed rows unknown, never zero
+filled. Nothing recorded after the book used can change a row, and every
+book used is among the pair's latest 64 observations. The rows are
+simulated on recorded books. They are not performance, and not a claim
+about real latency. No order is sent and balances stay unchanged.
+
+API clients may add `"sensitivity":{"model":"recorded_latency_v1","delay_ms":20000}`
+to a depth-fill request. The answer keeps the same receipt and digest and
+adds the study beside them. [ADR 0714](adr/0714-depth-delay-sensitivity.md)
+describes how the study digest binds the receipt and each variant.
+
 ### Workstation model receipts
 
 New research results show **Next open v1**, the timeframe, pricing rule
@@ -171,9 +265,18 @@ For an authenticated read, send `X-Krellbot-Fill-Models: 1` to
 `GET /api/v1/jobs/{job_id}/` followed by `result`, `batch`, `sweep`,
 `walk-forward` or `portfolio`. The response adds `fill_models` in scoring
 order, each with `run_id`, `receipt_canonical_sha256` and `model`.
-The shared portfolio uses its run ID alone and a null receipt digest.
+The shared portfolio uses its run ID alone and a null receipt digest. A
+study of separately funded pools lists one such row per pool, in order, at
+that pool's run ID and interval; the screen shows each with its pool.
 Missing or inconsistent local model evidence returns `fill_models: null`.
 Legacy receipt downloads retain their exact contents.
+
+### Entry locks under different costs
+
+Gross and stressed runs recalculate the pack's entry protections from their
+own fills and fees. A changed cost can move a lock even when every signal
+stays the same. The bar trace explains the nominal run. The cost comparison
+reports each alternate return separately.
 
 ## Cache
 
@@ -187,22 +290,3 @@ the CSV bytes; the backtest records that hash in the receipt.
 Series missing more than 1% of expected bars is refused unless
 `--allow-gaps` is passed. The error names the pair and the missing
 count.
-
-### Compare depth and delay on a recorded spot order
-
-In **Paper → Spot order books → Record watched pairs**, open a recorded
-pair, select **Simulate against recorded depth** and choose a snapshot.
-Set the side, quantity and optional limit. Select **Compare depth and
-delay**, enter 1 to 300,000 milliseconds and simulate. The first result is
-the original fill. The four comparison rows use one level or up to 50,
-immediately and at the first recorded book reaching your delay. Each row
-starts with fresh depth and the same order and optional FIFO settings.
-
-The actual delay can be longer. A 20-second delay on a 15-second cadence
-can use a book 30 seconds later. A missing, damaged or skipped recording
-leaves the affected comparison unknown. No order is sent and balances
-stay unchanged. The study uses at most 64 recent observations.
-
-API clients may add `"sensitivity":{"model":"recorded_latency_v1","delay_ms":20000}`
-to a depth-fill request. [ADR 0714](adr/0714-depth-delay-sensitivity.md)
-describes how the study digest binds the original receipt and each variant.

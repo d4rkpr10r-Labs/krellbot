@@ -28,6 +28,56 @@ hand: `tests/test_backtest_trade_excursions.py`,
 `tests/test_backtest_risk_metrics_reference.py` and
 `tests/test_research_trade_uncertainty_reference.py`.
 
+## Compare separately funded portfolios
+
+In Research, under **Shared-capital backtest**, tick **Separate capital
+pools**. Add the saved revisions and datasets of one venue, quote currency
+and interval, set **Pool starting capital** in that pool's quote currency,
+and select **Save pool**. Repeat for each pool. Packs you have not saved run
+as the last pool. One study holds at most 16 packs across its pools.
+
+Every pool shares the window and any fee or slippage you set; otherwise
+each pool's fee follows its venue's default. Inside a pool the packs share
+one balance exactly as an ordinary shared-capital backtest does: bars must
+align, markets must be distinct, and the first pack in order is funded first
+on a bar. No pool funds another. For example, nine hourly Kraken USD packs
+can compete for one USD balance while a four-hourly Coinbase USDC pack spends
+its own. Two pools on one venue, quote currency and interval are refused
+(`duplicate_pool`): their packs belong in one pool.
+
+Every pool is read and checked (revisions, markets, datasets, gaps, the
+window and holdout locks) before any pool is scored. A refusal names its
+pool, such as "Pool 2. Pack 1: its dataset has gaps.", and nothing is
+scored. A pool the engine refuses, a cancel, the 15-minute wall-time limit
+or a restart likewise ends the whole study with no pool's result kept. A
+pool over a locked holdout stops the study, and a portfolio never records a
+holdout reveal. Like every portfolio job, a study runs alone.
+
+**Inspect pool** names each pool by venue, quote currency and interval,
+with its starting and final equity in its own currency, and shows that
+pool's figures, fills, unfunded entries and fill model at its own interval.
+Nothing is converted, summed or moved between pools, and there is no
+combined return: compare pools side by side. Pools can cover different bar
+counts inside the window, so check each pool's bars before comparing
+percentages. Each pool keeps its own run ID; the study ID binds every pool's
+run inputs in order, so changing a pool, its packs or its capital, or the
+order of the pools, changes it. Related research on a pack lists a study
+once, by its study ID.
+
+API clients send `profile: "pools_v1"` on `research.portfolio`, with a
+`pools` list in place of the top-level `packs` and `starting_capital`. Each
+pool holds exactly `packs` and `starting_capital`, in the ordinary format;
+`from_ms`, `to_ms`, `fee_bps`, `slippage_bps` and `slippage_mult` stay at the
+top. Any other field, such as a fill model or a holdout, is refused before
+the job is saved. The stored study lists each pool's pack count in
+`pool_sizes` and each pool's own portfolio document under `result.pools`, in
+order; its own capital, quote and figures are null. Its fill-model receipt
+has one row per pool, at that pool's run ID. A study file that is not whole
+reads as unavailable, never as one of its pools. Without the profile a
+request is the single shared ledger it always was, with its eight-pack
+limit, result format and run IDs unchanged. See
+[ADR 0713](adr/0713-independent-portfolio-ledgers.md).
+
 ## Fee totals and fee impact
 
 Fee totals, the zero-cost rerun (gross return) and the rerun at twice the
@@ -212,6 +262,64 @@ trips: mean 0.50%, standard deviation 2.00%, standard error 0.25%; 95%
 interval for the mean 0.01% to 0.99% (normal approximation)". The sample
 line itself still says no statistical confidence is computed for the
 receipt's figures, which stays true: the interval is for this mean only.
+
+## Seeded backtest study
+
+Open **Seeded backtest study** under a completed research result, enter a
+seed from 0 to 4294967295 and choose **Run study**. Compare the same seed,
+receipt and study input hashes across workstations. The authenticated read
+`GET /api/v1/jobs/{job_id}/statistics/{seed}` requires a local backtest,
+its matching run record and trade sidecar, and a digest of its original
+trades and decision trace. It does not submit a job,
+reveal a holdout or promote an experiment.
+
+At completion the workstation records a SHA-256 digest under
+`research-statistics/` that binds the job, run and receipt to the ordered
+study inputs. A study checks those inputs before making any draws. A
+missing or inconsistent digest, changed trade or changed trace returns
+`404 statistics_unavailable`. This detects changed or damaged files. It
+does not prove where they came from. Someone able to replace all of the
+local files could also replace the digest.
+
+Jobs from earlier versions keep their receipts and analytics. They have
+no digest from the original run, so Krellbot cannot check a study from
+those files. Start a new development backtest instead. No study request
+rewrites the old run. See [ADR 1166](adr/1166-resampling-evidence.md).
+
+- **Trade order.** Take the largest drop from a prior peak in cumulative
+  net profit in quote units, starting at zero, after each closed trade.
+  Monte Carlo shuffles those amounts 1,024 times without replacement and
+  reports the 95th percentile of that decline. Fixed amounts ignore how
+  capital and sizing could change with the path.
+- **Mean return.** Draw the same number of completed trades with replacement
+  1,024 times. Report the 2.5th and 97.5th percentiles of their sample
+  mean net return percentages. Both studies use nearest ranks and need
+  two trades. Small samples and dependent trades can mislead.
+- **Entry rule.** Exclude warm-up and the last decision. A hit means a next
+  observed bar closed above its open after an entry target. Count targets
+  even when already invested. Compare those hits against every circular
+  alignment of the next-bar outcomes, up to 1,024 alignments. For longer
+  series include the original and 1,023 distinct random shifts. The one-sided
+  p-value counts alignments with at least as many hits, divided by alignments
+  tested. Circular shifts retain clustering and assume a stable null process.
+  No variation in targets or directions means unknown. Gaps can separate
+  adjacent observations. This tests direction only and ignores fills, costs
+  and how many rules the researcher tried.
+
+A missing completed-trade record is different from a known sample of
+zero or one trade. Both withhold drawdown and bootstrap estimates. The
+workspace can still show entry timing when the trace supports it.
+If a response contradicts itself, the workspace withholds the report.
+It checks that losses are nonnegative, interval endpoints are in order,
+and event counts fit the eligible observations. The p-value must equal
+the extreme count divided by the shift count, exactly or rounded to at
+least five decimal places. These checks use the recorded digits before
+display rounding.
+
+Study inputs bind the complete trade list and decision trace to a digest.
+This identifies local inputs without authenticating their origin. A changed
+seed can change the estimates without changing the backtest. No statistic
+is a forecast or approval to trade.
 
 ## Number format and determinism
 
@@ -412,23 +520,54 @@ simulated backtest, never market performance.
   before any job exists, with the arithmetic. The grid's size is checked
   before the pack is linted; a pack that then fails lint, or nests too deep
   to lint, is refused `invalid_pack` before any job exists.
-- **Expanded walk-forward.** Select the checkbox or submit
-  `profile: "expanded_v1"` to allow up to 16 folds and 256 trials each
-  in the same 15-minute window. The pack still declares at most 64
-  variants. A trial combines one variant and one cost scenario. For
-  example, 64 variants at four fee/slippage pairs in basis points
-  (`10/5, 10/10, 20/5, 20/10`) make 256 trials. The first scenario
-  selects the variant for the next unseen bars. Leave the list blank
-  to use the setup costs. Each completed trial updates a bounded
-  checkpoint. A full fold save absorbs those checkpoints. A restart
-  reads recorded trials and leaves an interrupted job stopped.
-- **Trial workers.** For an expanded walk-forward, configure two to four
-  workers as described below. They can score independent trials within
-  each fold. The parent records results in declaration order and scores
-  the chosen variant alone. Declaring holdout bounds requires serial
-  scoring. An existing lock still applies to every trial. After a cancel
-  or timeout, already dispatched work can finish but uncommitted results
-  beyond the stop point are discarded.
+- **Expanded walk-forward.** Tick **Expanded walk-forward** or send
+  `profile: "expanded_v1"` to allow up to 16 folds and 256 trials a fold,
+  in the same 15 minutes. Nothing else changes. Without it, every cap,
+  file and response stays as above. The pack still declares at most 64
+  variants. A trial is one variant at one cost scenario, so 64 variants at
+  four fee/slippage pairs in basis points (`10/5, 10/10, 20/5, 20/10`) make
+  256 trials. The first pair picks each fold's choice. Leave the pairs
+  blank to use the setup's costs. A 17th fold, or more than 256 trials a
+  fold, is refused before any job exists, with the arithmetic. It takes
+  much longer: one fold of 256 trials on 1,250 synthetic bars took 13.5
+  seconds in one run.
+  More trials raise the chance that the best one won by luck. Every
+  figure is still a simulated backtest, never market performance.
+- **Expanded progress files.** After each expanded trial Krellbot writes
+  one small progress file for that trial's block of 16, not the whole
+  ledger and folds. Each fold boundary writes both in full and deletes the
+  progress files. A read uses a progress file only whole, and only when it
+  is a regular file that matches its digest, its job, its place and the
+  trials planned there. It ignores any other file. The fold then reads as
+  the run had recorded it at its last good trial, with each trial counted
+  once. A read while the job runs reads the full save again after the
+  progress files, so it never shows fewer trials than an earlier read. A
+  restart never resumes the job and never scores anything.
+- **Trial workers.** With `KRELLBOT_RESEARCH_WORKERS` at 2 to 4 (below),
+  an expanded walk-forward scores each fold's in-sample trials in that
+  many separate processes, never more than the computer's processors.
+  Each process scores one trial at a time and writes nothing. The job
+  records the trials in the planned order, picks each fold's variant and
+  runs every out-of-sample run itself. So when the study completes, the
+  ledger, receipts, digests and trial ids are the same as with one worker.
+  A request that declares holdout bounds scores its trials one at a time
+  in the job itself. A process never records a lock or a reveal; a lock
+  already set still refuses any trial over it. If a process fails to
+  return a trial, the job scores that trial and every later one itself, as
+  it does when the processes cannot start at all. A process ends by itself
+  if the app is killed outright. A process cannot stop mid-trial, so after
+  a cancel the job still waits for the trial it asked for. It keeps that
+  trial as one worker keeps a trial the cancel reaches once it has scored:
+  cancelled, with its inputs and coverage, but no digest and no result.
+  One worker can meet the same cancel earlier, inside the trial, so a
+  cancelled study matches one worker whose cancel came just after that
+  trial scored. Later trials already sent finish, but they are recorded
+  like trials the job never reached, and the job ends once they finish.
+  After the time limit, the trial the job waits for is kept, as with one
+  worker. A crash loses at most the trials in flight, one per process.
+  Without the profile, with one worker or in a frozen build,
+  trials run one at a time as before. Each process holds its own copy of
+  the code and the bars it reads, so memory use grows with the workers.
 - **The locked holdout.** No fold may touch it. A request with a fold window
   over the strategy's locked holdout, or over the holdout bounds it
   declares, is refused before any job exists (`holdout_overlap`), and so are
@@ -450,17 +589,25 @@ simulated backtest, never market performance.
 ## Parallel research jobs
 
 The workstation runs one job and keeps up to four waiting by default.
-Set `KRELLBOT_RESEARCH_WORKERS=2` (or 3 or 4) before launch to overlap
-ordinary backtests. Each worker adds four waiting slots. Other values use
-the default. At capacity, a new submission receives HTTP 429 and creates
-no job. In **Research → Research workers**, choose **Check job capacity**
-for a snapshot of running and queued jobs. The authenticated
-`GET /api/v1/research/capacity` reports these counts and limits.
+Set `KRELLBOT_RESEARCH_WORKERS=2` (or 3 or 4), then restart the
+workstation, to let ordinary backtests overlap. Each worker adds four
+waiting places. Any other value, including a blank one, uses the default.
+When the queue is full, a new submission gets HTTP 429 and creates no job.
+In **Research**, open **How many jobs can run at once** and choose
+**Check job capacity** to see how many jobs run and wait. The
+session-gated `GET /api/v1/research/capacity` reports the same counts and
+limits.
 
-A window pin, holdout declaration or confirmation requires exclusive use
-of the pool. Multi-run jobs and public data downloads do too. Later jobs
-wait behind an exclusive job even if a worker looks free. This prevents
-one job from scoring while another publishes a new lock or dataset.
-An active cancellation releases its slot only when the worker stops.
-Workers are local threads. Overlap can increase memory use and offers
-no guaranteed CPU speedup.
+A run that declares a holdout, confirms one or names a window pin runs
+alone. So do batches, sweeps, walk-forwards, shared-capital backtests and
+public candle fetches. Jobs start in the order they arrive. A later job
+waits behind an exclusive job even when a worker is free, so one job never
+scores while another writes a new lock, pin or dataset. A cancelled job
+frees its worker only when its run stops. A job whose own record cannot be
+written still frees its worker. Workers are local threads that share one
+processor core. Overlapping backtests each run slower, the whole set ends
+later than on one worker, and they use more memory. An expanded
+walk-forward is the one exception: it runs alone and uses the workers as
+processes (see **Trial workers** above). More workers help when
+more jobs must wait, or when a short backtest should start beside a long
+one. Results are the same as a run on one worker.

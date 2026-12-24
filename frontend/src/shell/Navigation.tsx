@@ -304,48 +304,47 @@ export function Navigation({ active, onChange }: NavigationProps): JSX.Element {
     menu.style.setProperty("--kbot-nav-more-x", `${Math.round(x)}px`);
   }, [moreOpen]);
 
-  // Reveal the active tab on navigation and keep it in view through reflow
-  // until the user scrolls the strip independently.
-  useLayoutEffect(() => {
+  // The phone strip fades at an edge only while more tabs sit past it.
+  useEffect(() => {
     const strip = stripRef.current;
-    if (!strip) return;
-    const tab = activeInMore
-      ? toggleRef.current
-      : strip.querySelector<HTMLElement>(".kbot-nav__item--active");
-    let cancelled = false;
-    let followTab = true;
-    let left = strip.scrollLeft;
-    let room = strip.scrollWidth - strip.clientWidth;
-    const update = (layoutChanged: boolean): void => {
-      if (cancelled) return;
-      const nextRoom = strip.scrollWidth - strip.clientWidth;
-      const offset = strip.scrollLeft;
-      // A resize can clamp the offset, or precede the scroll event itself.
-      if (nextRoom <= 1) followTab = true;
-      else if (offset !== Math.min(left, nextRoom)) followTab = false;
-      if (followTab && tab && layoutChanged) {
-        revealInStrip(tab);
-      } else if (!followTab && room > 1 && nextRoom > room && Math.abs(offset - room) <= 1) {
-        // More was at the visible edge. Keep it there when the tabs grow.
-        strip.scrollLeft = nextRoom;
-      }
-      room = nextRoom;
-      left = strip.scrollLeft;
-      markStripEdges(strip);
+    if (!strip) {
+      return undefined;
+    }
+    const update = (): void => markStripEdges(strip);
+    update();
+    strip.addEventListener("scroll", update, { passive: true });
+    return () => {
+      strip.removeEventListener("scroll", update);
     };
-    const layout = (): void => update(true);
-    const scroll = (): void => update(false);
-    layout();
-    strip.addEventListener("scroll", scroll, { passive: true });
+  }, []);
+
+  // The current tab shows in full in a sideways-scrolling strip, however
+  // the view was reached (a click, a link, the palette), and again once the
+  // bundled fonts have set the tabs' final widths or the strip resizes.
+  useEffect(() => {
+    let cancelled = false;
+    const reveal = (): void => {
+      // A More view shows the More toggle, which stands for it in the strip.
+      const tab = activeInMore
+        ? toggleRef.current
+        : navRef.current?.querySelector<HTMLElement>(".kbot-nav__item--active");
+      if (!cancelled && tab) {
+        revealInStrip(tab);
+      }
+      if (!cancelled && stripRef.current) {
+        markStripEdges(stripRef.current);
+      }
+    };
+    reveal();
     const observer =
-      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(layout);
-    observer?.observe(strip);
-    // The strip can keep its width while a font changes the tabs' widths.
-    for (const child of strip.children) observer?.observe(child);
-    void document.fonts?.ready?.then(layout);
+      typeof ResizeObserver === "undefined" ? null : new ResizeObserver(reveal);
+    if (stripRef.current) observer?.observe(stripRef.current);
+    const fonts = typeof document === "undefined" ? undefined : document.fonts;
+    if (fonts && typeof fonts.ready?.then === "function") {
+      void fonts.ready.then(reveal);
+    }
     return () => {
       cancelled = true;
-      strip.removeEventListener("scroll", scroll);
       observer?.disconnect();
     };
   }, [active, activeInMore]);
