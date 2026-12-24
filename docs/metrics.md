@@ -219,8 +219,22 @@ Open **Seeded backtest study** under a completed research result, enter a
 seed from 0 to 4294967295 and choose **Run study**. Compare the same seed,
 receipt and study input hashes across workstations. The authenticated read
 `GET /api/v1/jobs/{job_id}/statistics/{seed}` requires a local backtest,
-its matching run record and trade sidecar. It does not submit a job,
+its matching run record and trade sidecar, and a digest of its original
+trades and decision trace. It does not submit a job,
 reveal a holdout or promote an experiment.
+
+At completion the workstation records a SHA-256 digest under
+`research-statistics/` that binds the job, run and receipt to the ordered
+study inputs. A study checks those inputs before making any draws. A
+missing or inconsistent digest, changed trade or changed trace returns
+`404 statistics_unavailable`. This detects changed or damaged files. It
+does not prove where they came from. Someone able to replace all of the
+local files could also replace the digest.
+
+Jobs from earlier versions keep their receipts and analytics. They have
+no digest from the original run, so Krellbot cannot check a study from
+those files. Start a new development backtest instead. No study request
+rewrites the old run. See [ADR 1166](adr/1166-resampling-evidence.md).
 
 - **Trade order.** Take the largest drop from a prior peak in cumulative
   net profit in quote units, starting at zero, after each closed trade.
@@ -241,6 +255,16 @@ reveal a holdout or promote an experiment.
   No variation in targets or directions means unknown. Gaps can separate
   adjacent observations. This tests direction only and ignores fills, costs
   and how many rules the researcher tried.
+
+A missing completed-trade record is different from a known sample of
+zero or one trade. Both withhold drawdown and bootstrap estimates. The
+workspace can still show entry timing when the trace supports it.
+If a response contradicts itself, the workspace withholds the report.
+It checks that losses are nonnegative, interval endpoints are in order,
+and event counts fit the eligible observations. The p-value must equal
+the extreme count divided by the shift count, exactly or rounded to at
+least five decimal places. These checks use the recorded digits before
+display rounding.
 
 Study inputs bind the complete trade list and decision trace to a digest.
 This identifies local inputs without authenticating their origin. A changed
