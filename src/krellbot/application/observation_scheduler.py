@@ -61,13 +61,18 @@ def _provider_failure(exc):
 class RequestWindow:
     """Persist the reservation before dispatch. A crash or failed request still spends it."""
 
-    def __init__(self, home, provider, transport, *, limit, clock_ms, sleep=time.sleep):
+    def __init__(self, home, provider, transport, *, limit, clock_ms, sleep=time.sleep, pause_key=None):
         if provider not in PROVIDERS:
             raise ValueError("Unknown provider.")
         if type(limit) is not int or not MIN_READS <= limit <= MAX_READS:
             raise ValueError(f"Use {MIN_READS} to {MAX_READS} public requests per second for each provider.")
+        if pause_key is not None and not re.fullmatch(r"[a-z]+(?:-[a-z]+)+", pause_key):
+            raise ValueError("Unknown provider pause record.")
         self.path = Path(home) / "run" / f"observation-requests-{provider}.json"
-        self.backoff = self.path.with_name(f"observation-backoff-{provider}.json")
+        # Failures pause the reads that share a record. The worker's reads of every host of a provider share
+        # the provider's record. A reader of another host passes its own key, so its successes and failures
+        # never shorten or extend the worker's pause (ADR 0613).
+        self.backoff = self.path.with_name(f"observation-backoff-{pause_key or provider}.json")
         self.home, self.provider, self.limit = home, provider, limit
         self.transport, self.clock, self.sleep = transport, clock_ms, sleep
 
@@ -155,7 +160,8 @@ class RequestWindow:
             data = method(url)
         except (PredictionReadError, OSError) as exc:
             if _provider_failure(exc):
-                # One worker per home sends these requests one at a time, so this update needs no lock.
+                # One worker per home sends these requests one at a time, and wallet refreshes run one at a time
+                # with a record of their own, so this update needs no lock.
                 now = self.clock()
                 count, _ = self._pause(now)
                 retry = exc.retry_after if isinstance(exc, PredictionReadError) else None
