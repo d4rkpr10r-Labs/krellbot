@@ -99,7 +99,7 @@ from krellbot.application.paper import (
 )
 from krellbot.application.research_batch import batch_request_refusal
 from krellbot.application.research_portfolio import portfolio_request_refusal
-from krellbot.application.research_sweep import sweep_request_refusal
+from krellbot.application.research_sweep import optimizer_refusal, sweep_request_refusal
 from krellbot.application.research_walk_forward import walk_forward_request_refusal
 from krellbot.application.strategy import (
     NOT_A_SAVED_REVISION,
@@ -2661,6 +2661,13 @@ def create_app(
                 },
                 status_code=400,
             )
+
+        # Bayesian search (``optimizer``) is a research.sweep option only. Any
+        # other kind that carries one, or a malformed one, is refused before a
+        # job exists, so no job runs without the search it asked for.
+        optimizer_refused = optimizer_refusal(payload)
+        if optimizer_refused is not None:
+            return JSONResponse({"schema_version": SCHEMA_VERSION, **optimizer_refused}, status_code=400)
 
         # A malformed batch (no strategy, no members or more than eight, a
         # missing field, a window that starts after it ends, a venue outside

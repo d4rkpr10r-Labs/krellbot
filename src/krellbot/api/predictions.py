@@ -34,6 +34,7 @@ _IMPORT_STORAGE = "Temporary storage for this recording is unavailable."
 _IMPORT_ENDED = "The replay stopped because its request ended."
 _IMPORT_CLOSING = "The workstation is stopping. Start it again to replay the recording."
 _IMPORT_INVALID = "Invalid recording or replay strategy."
+_PREVIEW_INVALID = "Invalid recording. Check its JSON, observation times and books."
 
 
 # Only these operator-facing strings may leave the application boundary. JSON,
@@ -52,11 +53,13 @@ _PUBLIC_MESSAGES = (
     "Paper history unavailable.",
     "Invalid execution scenario.",
     "Supply 2 to 10000 observations.",
+    "Supply 1 to 10000 observations.",
     _IMPORT_BUSY,
     _UPLOAD_STOPPED,
     _IMPORT_STORAGE,
     _IMPORT_ENDED,
     _IMPORT_CLOSING,
+    _PREVIEW_INVALID,
     "Order observations by strictly increasing capture time.",
     "Invalid recording or replay strategy.",
     "The strategy pack does not match its saved revision.",
@@ -422,7 +425,7 @@ def register(app: FastAPI) -> None:
             return _error(PredictionReadError(400, "invalid_replay", str(exc)))
         return JSONResponse(result, headers=_NO_STORE)
 
-    # One large import at a time per app, from its first byte until its replay thread ends.
+    # One large import or preview at a time per app, from its first byte until its thread ends.
     # Read and set only on the event loop.
     importing = {"busy": False}
 
@@ -433,6 +436,14 @@ def register(app: FastAPI) -> None:
 
     @app.post("/api/v1/prediction-replay/import")
     async def prediction_import(request: Request):
+        return await recording_upload(request, preview=False)
+
+    @app.post("/api/v1/prediction-replay/preview")
+    async def prediction_preview(request: Request):
+        # The recording file alone, checked as a replay checks it. It holds the import's place, but nothing runs.
+        return await recording_upload(request, preview=True)
+
+    async def recording_upload(request: Request, *, preview: bool):
         state = request.app.state.krellbot
         denied = _gate_state_change(request, state)
         if denied is not None:
@@ -456,9 +467,14 @@ def register(app: FastAPI) -> None:
             # From the replay thread: every check of the recording passed and its first observation is next.
             loop.call_soon_threadsafe(lambda: checked.done() or checked.set_result(None))
 
-        def run(upload):
+        def run(upload, size):
             # The thread owns the spool file from here and closes it, whatever happens to the request.
             try:
+                if preview:
+                    from krellbot.predictions.replay import recording_preview
+
+                    with read_import(upload, _unique_keys, stop, preview=True) as body:
+                        return JSONResponse({"bytes": size, **recording_preview(body["recording"])}, headers=_NO_STORE)
                 with read_import(upload, _unique_keys, stop, announce) as body:
                     return replay_response(state.home, body)
             except Cancelled:
@@ -466,6 +482,9 @@ def register(app: FastAPI) -> None:
                     return _error(PredictionReadError(503, "workstation_stopping", _IMPORT_CLOSING))
                 return _error(PredictionReadError(409, "replay_stopped", _IMPORT_ENDED))
             except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError) as exc:
+                if preview:
+                    text = str(exc) if str(exc) in _PUBLIC_MESSAGES else _PREVIEW_INVALID
+                    return _error(PredictionReadError(400, "invalid_recording", text))
                 text = str(exc) if str(exc) in _PUBLIC_MESSAGES else _IMPORT_INVALID
                 return _error(PredictionReadError(400, "invalid_replay", text))
             except OSError:
@@ -498,7 +517,7 @@ def register(app: FastAPI) -> None:
                     return _error(PredictionReadError(413, "payload_too_large", "The submitted data is too large."))
                 if data:
                     await asyncio.to_thread(upload.write, data)
-            job = asyncio.ensure_future(asyncio.to_thread(run, upload))
+            job = asyncio.ensure_future(asyncio.to_thread(run, upload, size))
         except ClientDisconnect:
             return _error(PredictionReadError(400, "upload_stopped", _UPLOAD_STOPPED))
         except OSError:
