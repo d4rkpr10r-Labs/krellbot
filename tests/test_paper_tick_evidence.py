@@ -127,6 +127,7 @@ def test_references_are_found_whether_or_not_the_fill_model_sidecar_is_readable(
     assert without_model["modeled_px"] is not None
 
 
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this platform has no FIFOs")
 def test_a_named_pipe_in_place_of_a_sidecar_is_unknown_and_never_waited_on(home: Path) -> None:
     _eth_engine_run(home)
     _store_dataset(home, J10_ROWS)
