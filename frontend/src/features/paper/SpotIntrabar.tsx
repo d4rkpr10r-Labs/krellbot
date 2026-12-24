@@ -35,6 +35,20 @@ type Detail = {
   inspection_sha256: string;
 };
 
+function refusal(status: number, code: unknown) {
+  if (status === 400)
+    return "Check the bar and prices. Use a whole bar number, plain decimals and a positive stop below the take-profit level.";
+  if (status === 413) return "Use a smaller CSV for a single bar.";
+  // Only Tailscale answers 401: it no longer knows this login, as after a restart. A reload opens its login page.
+  if (status === 401)
+    return "This page's session has ended. Reload the page and log in again, then check the order again.";
+  // A read-only Tailscale session refuses every POST before the route runs, even this read-only check.
+  if (code === "remote_read_only")
+    return "This Tailscale session is read-only, so it can't run this check. Check the order from a local session on this computer.";
+  if (status === 403) return "This page's session has ended. Reload the page, then check the order again.";
+  return "Refresh the replay and try again.";
+}
+
 export function SpotIntrabar({ replay }: { replay: Replay }) {
   const [index, setIndex] = useState(String(replay.first_stop?.index ?? 0));
   const [stop, setStop] = useState(replay.first_stop?.trigger ?? "");
@@ -51,6 +65,8 @@ export function SpotIntrabar({ replay }: { replay: Replay }) {
     setError("");
   }
   async function inspect() {
+    // The button stays focusable while busy, so a repeated press must not send a second check.
+    if (busy) return;
     clear();
     const controller = new AbortController();
     active.current = controller;
@@ -76,13 +92,8 @@ export function SpotIntrabar({ replay }: { replay: Replay }) {
       });
       if (controller.signal.aborted) return;
       if (!response.ok) {
-        setError(
-          response.status === 400
-            ? "Check the bar and prices. Use a positive stop below the take-profit level."
-            : response.status === 413
-              ? "Use a smaller CSV for a single bar."
-              : "Refresh the replay and try again.",
-        );
+        const code = response.status === 403 ? (await response.json().catch(() => null))?.code : null;
+        if (!controller.signal.aborted) setError(refusal(response.status, code));
         return;
       }
       const row = (await response.json()) as Detail;
@@ -125,8 +136,8 @@ export function SpotIntrabar({ replay }: { replay: Replay }) {
         Paste all shorter candles for one bar with the header <code>ts_ms,open,high,low,close,volume</code>.
         Use opening times in milliseconds, equal whole-minute intervals and no gaps.
       </p>
-      <fieldset onChange={clear} disabled={busy}>
-        <legend>Hypothetical levels</legend>
+      <fieldset className="kbot-paper-runs__intrabar" onChange={clear}>
+        <legend>Bar, hypothetical levels and candles</legend>
         <label>
           Bar index (0–{replay.bar_count - 1}){" "}
           <input
@@ -134,24 +145,32 @@ export function SpotIntrabar({ replay }: { replay: Replay }) {
             min="0"
             max={replay.bar_count - 1}
             value={index}
+            readOnly={busy}
             onChange={(e) => setIndex(e.target.value)}
           />
         </label>
         <label>
-          Stop price <input inputMode="decimal" value={stop} onChange={(e) => setStop(e.target.value)} />
+          Stop price{" "}
+          <input inputMode="decimal" value={stop} readOnly={busy} onChange={(e) => setStop(e.target.value)} />
         </label>
         <label>
           Take-profit price{" "}
-          <input inputMode="decimal" value={profit} onChange={(e) => setProfit(e.target.value)} />
+          <input
+            inputMode="decimal"
+            value={profit}
+            readOnly={busy}
+            onChange={(e) => setProfit(e.target.value)}
+          />
         </label>
         <label>
           Lower-timeframe CSV{" "}
-          <textarea rows={4} cols={20} value={csv} onChange={(e) => setCsv(e.target.value)} />
+          <textarea rows={4} cols={20} value={csv} readOnly={busy} onChange={(e) => setCsv(e.target.value)} />
         </label>
         <button
           type="button"
           className="kbot-paper-runs__action"
           disabled={!index || !stop || !profit || !csv}
+          aria-disabled={busy}
           onClick={inspect}
         >
           {busy ? "Checking…" : "Check order"}

@@ -15,6 +15,12 @@ order, each seeing the previous residual book. Only user fills incur
 costs in the simulated account. Bind the assumptions and ordered results
 to the receipt.
 
+Sum the orders in the same fixed Decimal context as each walk, never the
+caller's. Earlier orders can take every recorded level, so judge size
+left unfilled against the snapshot's own last level, as one order would
+be. The user orders together then match one order for their combined
+size after the competing order, level for level.
+
 ## Consequences and reversal
 
 There is no replenishment inside the scenario. A new scenario starts with

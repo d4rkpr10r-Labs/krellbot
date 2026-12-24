@@ -34,16 +34,20 @@ import datetime as _dt
 import hashlib
 import json
 import math
+import os
 import re
 import secrets
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from fastapi.responses import JSONResponse
 
 from krellbot.application.research_batch import (
     BATCH_PROGRESS_UNIT,
@@ -78,6 +82,7 @@ from krellbot.application.research_portfolio import (
     scored_document,
     time_limit_message,
 )
+from krellbot.application.research_resampling import completed_inputs, study_binding
 from krellbot.application.research_sweep import (
     CODE_BEST_TRIAL_SCORED_HOLDOUT,
     CODE_DATASET_CHANGED,
@@ -310,7 +315,7 @@ CODE_INVALID_STARTING_CASH = "invalid_starting_cash"
 # (``research_sweep.SWEEP_WALL_TIME_LIMIT_S``) on; read at each check.
 _sweep_clock = time.monotonic
 
-# Allowed concurrency per the brief: one running + up to four queued.
+# Default capacity per workstation. An explicit local setting can add workers.
 MAX_RUNNING_JOBS = 1
 MAX_QUEUED_JOBS = 4
 
@@ -1145,7 +1150,7 @@ class _InternalJob:
 
 
 class JobManager:
-    """Owns the bounded queue and the worker thread for one FastAPI app.
+    """Owns the bounded queue and workers for one FastAPI app.
 
     The default runner delegates to ``ResearchService(home=home).run(request)``
     and gets the job's ``JobControl``; tests inject their own one-argument
@@ -1165,12 +1170,15 @@ class JobManager:
         self._runner = runner
         self._jobs: dict[str, _InternalJob] = {}
         self._queue_order: list[str] = []
-        self._running_id: str | None = None
+        workers = os.environ.get("KRELLBOT_RESEARCH_WORKERS", "")
+        self._limit = int(workers) if workers in {"1", "2", "3", "4"} else MAX_RUNNING_JOBS
+        self._queue_limit = MAX_QUEUED_JOBS * self._limit
+        self._running: dict[str, None] = {}
+        self._ready: list[str] = []  # synchronously reserved, not yet acquired by a worker
         self._lock = threading.Lock()
         self._wake = threading.Event()
         self._stop = threading.Event()
-        self._worker: threading.Thread | None = None
-        self._worker_started = False
+        self._workers: list[threading.Thread] = []
         self._restore_jobs()
 
     def _persist_job(self, internal: _InternalJob) -> None:
@@ -1325,6 +1333,35 @@ class JobManager:
         if _SIDE_CAR_JOB_ID.fullmatch(job_id) is None:
             return None
         return self._home / ANALYTICS_DIRNAME / f"{job_id}.json"
+
+    def _study_path(self, job_id: str) -> Path | None:
+        if not isinstance(job_id, str) or _SIDE_CAR_JOB_ID.fullmatch(job_id) is None:
+            return None
+        return self._home / "research-statistics" / f"{job_id}.sha256"
+
+    def _persist_study_evidence(self, internal: _InternalJob, inputs: str) -> None:
+        path = self._study_path(internal.id)
+        run = internal.run
+        if path is None or not run or not run.get("run_id") or not run.get("receipt_canonical_sha256"):
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write(path, study_binding(internal.id, run["run_id"], run["receipt_canonical_sha256"], inputs))
+        except OSError:
+            # No commitment means no study. The receipt and analytics still stand.
+            return
+
+    def study_evidence_for(self, job_id: str) -> bytes | None:
+        """Read only the independent commitment written when the job succeeded."""
+        path = self._study_path(job_id)
+        if path is None:
+            return None
+        try:
+            with path.open("rb") as stream:
+                value = stream.read(65)
+            return value if len(value) == 64 else None
+        except OSError:
+            return None
 
     def _persist_analytics(self, internal: _InternalJob, analytics: dict) -> None:
         """Write the trade list and risk metrics side-car for a succeeded job.
@@ -1629,23 +1666,61 @@ class JobManager:
 
     # ---- public ----------------------------------------------------------
 
+    @property
+    def _running_id(self) -> str | None:
+        """First reservation for callers observing whether the manager is idle."""
+        return next(iter(self._running), None)
+
+    @property
+    def _worker(self) -> threading.Thread | None:
+        return self._workers[0] if self._workers else None
+
+    @staticmethod
+    def _exclusive(internal: _InternalJob) -> bool:
+        # Other kinds may declare/reveal a holdout, write data or mutate a
+        # shared ledger. Treat new kinds as exclusive until audited.
+        request = internal.request
+        return (
+            internal.kind != JOB_KIND_RESEARCH_BACKTEST
+            or request.get("confirmation") is True
+            or any(request.get(field) is not None for field in ("holdout_from_ms", "holdout_to_ms", "pin_id"))
+        )
+
+    def _can_run(self, internal: _InternalJob) -> bool:
+        return not self._running or (
+            len(self._running) < self._limit
+            and not self._exclusive(internal)
+            and not any(self._exclusive(self._jobs[j]) for j in self._running)
+        )
+
+    def capacity(self) -> dict:
+        with self._lock:
+            return {
+                "schema_version": SCHEMA_VERSION,
+                "workers": self._limit,
+                "queue_limit": self._queue_limit,
+                "running": len(self._running),
+                "queued": len(self._queue_order),
+                "exclusive": any(self._exclusive(self._jobs[j]) for j in self._running),
+            }
+
     def event_buffer(self) -> EventBuffer:
         return self._events
 
     def submit(self, *, kind: str, correlation_id: str, request: dict | None = None) -> JobV1:
         """Create a new job, enqueue it, and return its JobV1.
 
-        Raises :class:`QueueFull` if one job is already running and four
-        are queued. The exception path creates no job and emits no event.
+        Raises :class:`QueueFull` when the waiting queue is full. The
+        exception path creates no job and emits no event.
 
-        When no other job is running, the freshly submitted job is
-        transitioned to ``running`` synchronously inside this call so the
-        returned snapshot reflects the post-submit state immediately.
-        The worker thread picks up the runner afterwards.
+        When nothing waits and the job may start now (``_can_run``), the
+        freshly submitted job is transitioned to ``running`` synchronously
+        inside this call so the returned snapshot reflects the post-submit
+        state immediately. A worker thread picks up the runner afterwards.
         """
 
         with self._lock:
-            if self._running_id is not None and len(self._queue_order) >= MAX_QUEUED_JOBS:
+            if len(self._queue_order) >= self._queue_limit:
                 raise QueueFull()
             job_id = _new_job_id()
             created_at = _now_iso()
@@ -1665,11 +1740,12 @@ class JobManager:
             )
             self._jobs[job_id] = internal
 
-            if self._running_id is None:
+            if not self._queue_order and self._can_run(internal):
                 # Claim the running slot synchronously so the response
                 # already reflects ``running`` instead of a transient
                 # ``queued``. The worker thread will invoke the runner.
-                self._running_id = job_id
+                self._running[job_id] = None
+                self._ready.append(job_id)
                 internal.job.state = JOB_STATE_RUNNING
                 internal.job.started_at = _now_iso()
                 self._events.append(
@@ -1682,13 +1758,11 @@ class JobManager:
                     subject_id=job_id,
                     payload={"state": JOB_STATE_RUNNING, "kind": kind},
                 )
-                if self._worker is None:
-                    self._worker = threading.Thread(
-                        target=self._worker_loop,
-                        name="krellbot-jobs",
-                        daemon=True,
-                    )
-                    self._worker.start()
+                if not self._workers:
+                    for slot in range(self._limit):
+                        worker = threading.Thread(target=self._worker_loop, name=f"krellbot-jobs-{slot}", daemon=True)
+                        self._workers.append(worker)
+                        worker.start()
             else:
                 self._queue_order.append(job_id)
                 self._events.append(
@@ -1740,6 +1814,30 @@ class JobManager:
             if internal is None:
                 return None
             return internal.result_snapshot()
+
+    def result_renderer_for(self, job_id: str) -> Callable[[dict, dict[str, str]], JSONResponse] | None:
+        """Return a renderer for the stored result, or ``None`` exactly when result_for() would.
+
+        Completion publishes a new result object under the queue lock. It is never
+        mutated in place. Keep a reference while rendering outside the lock.
+        The renderer writes a new top-level object, the result's keys followed by
+        ``extra``, directly into response bytes, without copying all trace
+        dictionaries. It never hands out the reference, so the route can read
+        what it negotiates after it knows a result exists, as it did before.
+        Python consumers still use result_for() to get their own mutable copies.
+        """
+        from fastapi.responses import JSONResponse
+
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            result = internal.result if internal else None
+        if result is None:
+            return None
+
+        def render(extra: dict, headers: dict[str, str]) -> JSONResponse:
+            return JSONResponse({**result, **extra}, status_code=200, headers=headers)
+
+        return render
 
     def fills_for(self, job_id: str) -> dict | None:
         """Return a succeeded job's per-bar fills keyed by ``bar_ts``, or ``None``.
@@ -1845,6 +1943,74 @@ class JobManager:
                 variants = len(packs)
         return {"run": record, "variants_tried": variants}
 
+    def linked_research(self, *, strategy_id: str, pack_sha256: str) -> dict:
+        """Link search and shared-capital jobs separately from individual receipts.
+
+        A sweep can name different variants of the same strategy. A portfolio
+        has a single joint result and must name the exact local pack in its
+        hashed inputs. No outcome is credited to an individual pack. Count
+        missing or inconsistent side-cars across the home because their pack
+        membership cannot be determined reliably.
+        """
+        with self._lock:
+            jobs = sorted(
+                (item.id, item.kind, item.job.state)
+                for item in self._jobs.values()
+                if item.kind in MULTI_RUN_JOB_KINDS
+                and item.kind != JOB_KIND_RESEARCH_BATCH
+                and item.job.state in JOB_STATES_TERMINAL
+            )
+        links = []
+        unknown = 0
+        for job_id, kind, state in jobs:
+            if not _SIDE_CAR_JOB_ID.fullmatch(job_id):
+                unknown += 1
+                continue
+            if kind == JOB_KIND_RESEARCH_PORTFOLIO:
+                doc = self._read_portfolio(job_id) or {}
+                inputs = doc.get("run_inputs")
+                packs = inputs.get("packs") if isinstance(inputs, dict) else None
+                if (
+                    not isinstance(packs, list)
+                    or not packs
+                    or not all(isinstance(p, dict) for p in packs)
+                    or doc.get("run_id") != compute_portfolio_run_id(inputs)
+                ):
+                    unknown += 1
+                    continue
+                if not any(p.get("pack_sha256") == pack_sha256 for p in packs):
+                    continue
+                members = [{"run_id": doc["run_id"], "matches_pack": True, "state": state}]
+            else:
+                records = (
+                    self._sweep_runs(job_id) if kind == JOB_KIND_RESEARCH_SWEEP else self._walk_forward_runs(job_id)
+                )
+                if not records:
+                    unknown += 1
+                    continue
+                members = []
+                incomplete = False
+                for run in records:
+                    try:
+                        run_id = compute_run_id(**run["inputs"])
+                    except (KeyError, TypeError, ValueError, OverflowError):
+                        incomplete = True
+                        continue
+                    if (
+                        run_id != run.get("run_id")
+                        or not isinstance(run.get("state"), str)
+                        or run["state"] not in JOB_STATES_TERMINAL
+                    ):
+                        incomplete = True
+                        continue
+                    same = run["inputs"]["pack_sha256"] == pack_sha256
+                    if same or _record_text(run, "request", "strategy_id") == strategy_id:
+                        members.append({"run_id": run_id, "matches_pack": same, "state": run["state"]})
+                unknown += int(incomplete)
+            if members:
+                links.append({"kind": kind, "job_id": job_id, "state": state, "runs": members})
+        return {"linked_jobs": links, "unverifiable_jobs": unknown}
+
     def run_evidence(self, *, strategy_id: str | None = None, pack_sha256: str | None = None) -> list[dict]:
         """Ended runs' stored evidence, as read-only copies, oldest job first.
 
@@ -1863,6 +2029,7 @@ class JobManager:
         job's stored id, never from a caller's text. The pack evidence
         record (``krellbot.application.pack_evidence``) reads these; nothing
         here is recomputed or written, and no job id or path is handed out.
+        See linked_research for separate multi-run links.
         A research.sweep job is not listed: its own record names no strategy
         or pack bytes, and its trials are not listed here yet. Nor is a
         research.walk_forward job, for the same reasons: its fold runs are
@@ -2454,29 +2621,63 @@ class JobManager:
 
     def _worker_loop(self) -> None:
         while not self._stop.is_set():
-            job_id = self._pick_or_claim()
+            try:
+                job_id = self._pick_or_claim()
+            except Exception:  # noqa: BLE001 — a failed write while ending a cancelled waiting job
+                job_id = None
             if job_id is None:
                 self._wake.wait(timeout=0.1)
                 self._wake.clear()
                 continue
-            self._run_job(job_id)
+            try:
+                self._run_job(job_id)
+            except Exception:  # noqa: BLE001 — the job's own bookkeeping raised, not its runner
+                self._end_crashed(job_id)
+
+    def _end_crashed(self, job_id: str) -> None:
+        """Free the slot of a job whose bookkeeping raised, so one job cannot stall the pool.
+
+        The worker keeps serving. A job left unfinished reads ``failed``
+        (``job_failed``) and keeps no result. A job that had already ended
+        keeps its state: only its record may be missing from disk, and a
+        restart then reads it as ``interrupted``.
+        """
+
+        with self._lock:
+            self._running.pop(job_id, None)
+            internal = self._jobs.get(job_id)
+            if internal is not None and internal.job.state not in JOB_STATES_TERMINAL:
+                internal.result = None
+                internal.job.state = JOB_STATE_FAILED
+                internal.job.finished_at = _now_iso()
+                internal.job.result_ref = None
+                internal.job.error = {"code": JOB_ERROR_JOB_FAILED, "message": "job failed"}
+                self._events.append(
+                    kind=EVENT_KIND_JOB_CHANGED,
+                    subject_id=job_id,
+                    payload={"state": JOB_STATE_FAILED, "kind": internal.job.kind},
+                )
+                # Best effort: the snapshot already reads failed, and a restart reads an unsaved job as interrupted.
+                with suppress(Exception):
+                    self._record_run(internal)
+                    self._persist_job(internal)
+        self._wake.set()
 
     def _pick_or_claim(self) -> str | None:
-        """Return the running job id, or claim the next queued job.
+        """Return a job reserved at submit, or claim the next queued job.
 
-        Honors cancel-by-queue: a queued job whose cancel flag was set
-        while it sat in the queue is finalized as ``cancelled`` and never
-        runs. The next queued job is then claimed if any remain.
+        Only the head of the queue is ever claimed, and only when it may
+        start (``_can_run``): no later job passes a head that waits for a
+        free worker or for the pool to empty. Honors cancel-by-queue: a
+        queued job whose cancel flag was set while it sat in the queue is
+        finalized as ``cancelled`` and never runs.
         """
 
         with self._lock:
             if self._stop.is_set():
                 return None
-            if self._running_id is None and not self._queue_order:
-                return None
-
-            if self._running_id is not None:
-                return self._running_id
+            if self._ready:
+                return self._ready.pop(0)
 
             # Skip already-cancelled queued entries; finalize them and
             # return None so the loop waits for the next live job.
@@ -2498,6 +2699,9 @@ class JobManager:
                         payload={"state": JOB_STATE_CANCELLED, "kind": internal.job.kind},
                     )
                     continue
+                # Never jump over an exclusive job, even with a free slot.
+                if not self._can_run(internal):
+                    return None
                 break
 
             if not self._queue_order:
@@ -2507,10 +2711,14 @@ class JobManager:
             internal = self._jobs.get(next_id)
             if internal is None:
                 return None
-            self._running_id = next_id
+            self._running[next_id] = None
             internal.job.state = JOB_STATE_RUNNING
             internal.job.started_at = _now_iso()
-            self._persist_job(internal)
+            try:
+                self._persist_job(internal)
+            except OSError:
+                # The snapshot reads running; the job file catches up at its next write.
+                pass
             self._events.append(
                 kind=EVENT_KIND_JOB_CHANGED,
                 subject_id=internal.id,
@@ -2522,7 +2730,7 @@ class JobManager:
         with self._lock:
             internal = self._jobs.get(job_id)
             if internal is None:
-                self._running_id = None
+                self._running.pop(job_id, None)
                 self._wake.set()
                 return
             cancel_event = internal.cancel_event
@@ -2531,6 +2739,7 @@ class JobManager:
             request_payload["kind"] = internal.job.kind
             request_payload["correlation_id"] = internal.job.correlation_id
 
+        study_inputs = None
         outcome: Any = None
         runner_error: Exception | None = None
         # What the default runner resolved so far; kept even when it raises.
@@ -2542,6 +2751,8 @@ class JobManager:
                 outcome = self._runner(request_payload)
             else:
                 outcome = self._default_runner(request_payload, resolved, control=JobControl(self, job_id))
+            # Hash the original outcome outside the manager lock, before writing any sidecar.
+            study_inputs = completed_inputs(outcome)
         except Exception:  # noqa: BLE001 — coerced to a closed JobV1 error code
             runner_error = RuntimeError("runner raised")
         finally:
@@ -2613,6 +2824,8 @@ class JobManager:
                         # Progress reads finished only in the write that stores the result.
                         self._complete_progress(internal)
                         self._finalize_state(internal, JOB_STATE_SUCCEEDED, outcome=outcome, identity=identity)
+                        if study_inputs is not None:
+                            self._persist_study_evidence(internal, study_inputs)
                         # The analytics side-car names the run id, which the
                         # run record only has once the job has finalized. The
                         # lock is still held, so no route reads the job as
@@ -2647,8 +2860,7 @@ class JobManager:
                 if self._runner is None:
                     self._model_receipt(internal, record=True)
 
-                if self._running_id == internal.id:
-                    self._running_id = None
+                self._running.pop(internal.id, None)
 
         # Outside the lock: wake any waiters so the next queued job gets
         # its turn on the worker thread.
