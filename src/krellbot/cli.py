@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from decimal import Decimal
 from pathlib import Path
@@ -87,10 +88,26 @@ def save_state(state):
     os.chmod(STATE, 0o600)
 
 
+def _api_override(raw: str) -> str | None:
+    """KRELLBOT_API is an HTTPS origin. Accept the old CLI /api suffix once."""
+    if not raw.startswith("https://") or any(c.isspace() or c in "\\?#" for c in raw):
+        return None
+    try:
+        url = urllib.parse.urlsplit(raw.rstrip("/"))
+        if not url.hostname or url.username is not None or url.port == 0:
+            return None
+    except ValueError:
+        return None
+    if url.path not in ("", "/api"):
+        return None
+    return f"https://{url.netloc}/api"
+
+
 def api_bases():
     bases = []
-    if os.environ.get("KRELLBOT_API"):
-        bases.append(os.environ["KRELLBOT_API"].rstrip("/"))
+    override = _api_override(os.environ.get("KRELLBOT_API", ""))
+    if override:
+        bases.append(override)
     if API_FILE.exists():
         bases.append(API_FILE.read_text().strip().rstrip("/"))
     bases.extend(["https://krellbot.dev/api", "https://krellbot.pages.dev/api"])

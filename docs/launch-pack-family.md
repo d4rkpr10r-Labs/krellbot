@@ -1,38 +1,32 @@
-# Launch pack family (Paid 1.0)
+# The DCA launch fixture and the catalogue subscription
 
-Paid 1.0 (M21) launches **one** pack family. Default: the **DCA mode pack
-family** (SKU `paid-launch-dca`), the paid catalogue SKU that mirrors the
-built-in DCA mode shape (`mode-dca` / `docs/trading-modes.md`).
+Krellbot’s maintained catalogue costs **$39 a month**. Enter a subscription
+key in **Settings → Trust & billing → Redeem activation key** and select
+**Redeem**. Free starters, community packs and packs you write stay free.
 
-Owner may pick another family later; agents do not invent a second launch
-SKU here. See `docs/milestones/M21.md`.
+The initial subscription purchase has a 14-day refund window. Stripe
+processes refunds. A full refund revokes the entitlement. Cancellation
+through Stripe’s billing portal keeps access through the paid period.
+Statutory consumer rights still apply. See [paid disclosures](paid-disclosures.md).
 
-## Honesty contract
+## What the DCA example demonstrates
 
-Enforced by `krellbot.packs.launch_family` and pinned by
-`tests/test_launch_pack_family_honesty.py`:
+The earlier single-pack checkout design used `paid-launch-dca` as its
+example. Only tests supply that fixture. It is neither shipped nor offered
+for individual purchase. The built-in `mode-dca` remains available.
 
-1. **No returns promises.** Copy must not guarantee returns, profit, or
-   “risk-free” outcomes.
-2. **Fixture / backtest labeled.** Research and fixture results stay labeled
-   as backtest or pinned fixture — never live market performance.
-3. **Not personalized advice.** Packs are tools. Catalogue description and
-   pack `origin` must say so.
-4. **Signed catalogue entry matches installed bytes.** The family catalogue
-   entry declares `pack_sha256` over the canonical pack JSON; installing the
-   family writes those exact bytes under `$KRELLBOT_HOME/packs/paid-launch-dca.json`.
+The example uses the same long-only teaching strategy as the built-in
+mode. It buys once while flat, sizes that position using `risk.max_account_pct`
+of equity and holds it until its stop. The passage of another bar alone
+does not add to an open position. See [trading modes](trading-modes.md).
 
-## Shipped pack
+## What the tests verify
 
-Package resource: `krellbot.packs.launch/paid-launch-dca.json`
-
-- Ordinary schema_version 1 DSL with the same DCA teaching shape as
-  `mode-dca`: one buy while flat, sized at `risk.max_account_pct` of equity
-  and held until its stop, with no new buy each `timeframe` bar; wave
-  `XXBTZUSD`
-- Does **not** claim the reserved built-in id / `mode` object (`mode-dca`
-  stays the built-in mode pack); the launch SKU is `paid-launch-dca`
-- Pack `origin` stays within schema maxLength and carries honesty phrases
+`krellbot.packs.launch_family` and `tests/test_launch_pack_family_honesty.py`
+check that the fixture makes no returns promises, labels backtest and
+fixture results, and describes packs as tools, not personalized
+advice. The signed catalogue entry’s `pack_sha256` must match the bytes
+installed by the test. These checks use no payment processor or live orders.
 
 ## Catalogue metadata
 
@@ -50,17 +44,3 @@ cache):
 | `disclosures.fixture_backtest_labeled` | must be `true` |
 
 Fixture used by tests: `tests/fixtures/catalogue/launch_pack_family.json`.
-
-## Packs UI
-
-The signed-catalogue Packs surface shows launch-family honesty copy when the
-SKU is present (see `frontend/src/features/packs/launchPackFamily.ts`). This
-is not a second product line and not personalized advice. Broader paid
-checkout disclosures (fee share / referral, refund window pointer, telemetry
-opt-in) live in [paid-disclosures.md](paid-disclosures.md).
-
-## Out of scope
-
-- Multiple launch families / paid ads / personalized advice
-- Flipping `PAPER_ONLY_RELEASE`
-- Real payment processors in CI (fake transport only; M21.1)

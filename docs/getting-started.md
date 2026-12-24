@@ -460,13 +460,15 @@ until you add a key and the scheduler runs a tick. See
 
 A pack is a JSON file. The format is open. You can write your own and put it in `~/.krellbot/packs/`. The client reads the file. It does not run code inside it.
 
-The packs we maintain are a separate download. Those names stay off the public page. $39 a month downloads them.
+The maintained pack catalogue costs **$39 a month**. To activate it, open
+**Settings → Trust & billing → Redeem activation key**, enter the key from
+your subscription, and choose **Redeem**. You can use your own packs,
+free starters and community packs without a subscription.
 
-```
-krellbot setup <license-key>
-```
-
-A pack you write does not need that key.
+Use Stripe’s billing portal to manage payments or cancel. Cancellation keeps
+access through the paid period. The initial subscription purchase has a
+14-day refund window. Stripe processes refunds, and a full refund revokes
+the associated entitlement. Your statutory consumer rights still apply.
 
 To share an unpaid community pack (separate from paid catalogue SKUs), see
 the authoring checklist in
