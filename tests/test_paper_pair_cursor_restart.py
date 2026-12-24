@@ -36,7 +36,7 @@ home = Path(os.environ['KRELLBOT_HOME'])
 stage, mode = sys.argv[1:]
 # Windows can reuse a PID as soon as a child exits. Identify this interpreter
 # independently, and have the parent check the PID against its actual launch.
-identity = {'pid': os.getpid(), 'interpreter': uuid.uuid4().hex, 'stage': stage}
+identity = {'pid': os.getpid(), 'parent_pid': os.getppid(), 'interpreter': uuid.uuid4().hex, 'stage': stage}
 if stage == 'legacy':
     markers = {'last_applied_ts': 100} if mode == 'scalar' else {}
     if mode == 'mixed':
@@ -97,7 +97,14 @@ def run_process(home: Path, stage: str, mode: str, sequence: int) -> dict:
     (home / f"process-{sequence}-{stage}.json").write_text(json.dumps(record, indent=2))
     assert process.returncode == 0, stdout + stderr
     body = json.loads(stdout)
-    assert body["pid"] == process.pid
+    # A Windows venv redirector can be the process launched by Popen and
+    # start the interpreter as its own child. Verify the full direct path
+    # or that single launcher hop while allowing PID reuse between stages.
+    assert body["pid"] != os.getpid()
+    if body["pid"] == process.pid:
+        assert body["parent_pid"] == os.getpid()
+    else:
+        assert body["parent_pid"] == process.pid
     assert body["stage"] == stage
     print(json.dumps({"mode": mode, **body}))
     return body
