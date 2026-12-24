@@ -1,10 +1,14 @@
-import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
+import { act, cleanup, configure, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { MarketsView } from "./MarketsView";
 import { WalletResearch } from "./WalletResearch";
 
 vi.mock("../../session", () => ({ getCsrf: () => "wallet-csrf" }));
 afterEach(() => { cleanup(); vi.unstubAllGlobals(); window.history.replaceState({}, "", "/"); localStorage.clear(); });
+// Waits poll the page and no test reads a clock, but a role query over a whole panel can take over a second on a
+// loaded machine, and a table of cases mounts the panel many times. Longer limits keep load from failing a test.
+configure({ asyncUtilTimeout: 4000 });
+vi.setConfig({ testTimeout: 30_000 });
 
 // Shapes copied from the workstation's own replies: the e2e seed (tests/test_wallet_copy.py's read_book and two saved
 // trades) run through wallet_research.change and wallet_copy.experiment on main.
@@ -112,7 +116,7 @@ it("reads nothing until asked, then tracks, refreshes and removes an address it 
   expect((panel.getByLabelText("Public proxy address") as HTMLInputElement).value).toBe("");
 
   fireEvent.click(panel.getByRole("button", { name: "Refresh public trades" }));
-  await panel.findByText("Refresh finished: 2 trades received, 2 trades kept.");
+  await panel.findByText("Refresh finished: 2 trades received, 2 trades kept for this address in total.");
   expect(panel.getByText("2 of at most 100")).toBeDefined();
   expect(panel.getByText("2 of at most 500")).toBeDefined();
 
@@ -370,7 +374,7 @@ it("states each coverage limit of a saved history and pages through its trades",
   workstation([{ ...refreshed(many), received: 100 }]);
   const { panel } = await open();
   expect(panel.getByText(/returned 100 trades, the most one refresh reads/)).toBeDefined();
-  expect(panel.getByText(/keeps the newest 500 trades of an address, so older ones were dropped/)).toBeDefined();
+  expect(panel.getByText(/keeps the newest 500 trades of an address, so older ones may have been dropped/)).toBeDefined();
   fireEvent.click(panel.getByText("Observed trades (500)"));
   const range = panel.getByText("Trades 1–10 of 500");
   fireEvent.click(panel.getByRole("button", { name: "Next trades" }));
@@ -392,4 +396,233 @@ it("mounts in Markets without a read and fills in only a valid open Polymarket c
     expect(((await panel.findByLabelText("Polymarket market ID")) as HTMLInputElement).value).toBe(filled);
     cleanup();
   }
+});
+
+it("returns focus to Remove address when the removal is cancelled", async () => {
+  workstation([refreshed()]);
+  const { panel } = await open();
+  const remove = panel.getByRole("button", { name: "Remove address" });
+  fireEvent.click(remove);
+  const cancel = panel.getByRole("button", { name: "Cancel" });
+  cancel.focus();
+  fireEvent.click(cancel);
+  expect(panel.queryByRole("button", { name: "Confirm removal" })).toBeNull();
+  expect(document.activeElement).toBe(remove);
+});
+
+it("keeps typed experiment settings across a new saved history and another open contract, and drops only the result", async () => {
+  const NEW = "22".repeat(32);
+  let held: ReturnType<typeof defer> | undefined;
+  const { signals, requests } = workstation([refreshed()], r => {
+    // A refresh that saves more trades answers with a new history digest.
+    if (r.body?.action === "refresh") return Response.json({ version: 1, wallets: [refreshed(undefined, { history_sha256: NEW })] });
+    return r.path.endsWith("/copy") ? held?.held : undefined;
+  });
+  const copies = () => requests.flatMap((r, i) => r.path.endsWith("/copy") ? [{ body: r.body as Body, signal: signals[i] }] : []);
+  const { panel, view } = await open();
+  const typed = [["Polymarket market ID", "777"], ["Trade visibility", "historical"], ["Paper capital (pUSD)", "50"],
+    ["Share of each trade (%)", "40"], ["Added delay (seconds)", "3"], ["Worse price allowed (cents)", "2"]];
+  const field = (label: string) => panel.getByLabelText(label) as HTMLInputElement;
+  const values = () => typed.map(([label]) => field(label).value);
+  for (const [label, value] of typed) fireEvent.change(field(label), { target: { value } });
+  fireEvent.click(panel.getByRole("button", { name: "Replay paper copy" }));
+  await panel.findByRole("region", { name: "Simulated copy · market 777" });
+
+  held = defer();
+  fireEvent.click(panel.getByRole("button", { name: "Replay paper copy" }));
+  fireEvent.click(panel.getByRole("button", { name: "Refresh public trades" }));
+  await panel.findByText(/Refresh finished/);
+  expect(copies().at(-1)?.signal.aborted).toBe(true);
+  expect(panel.queryByRole("region", { name: /Simulated copy/ })).toBeNull();
+  expect(values()).toEqual(typed.map(([, value]) => value));
+  await act(async () => held?.release(Response.json(experiment(copies().at(-1)?.body as Body))));
+  expect(panel.queryByRole("region", { name: /Simulated copy/ })).toBeNull();
+
+  // Opening another contract leaves an ID the person typed, and the result for it.
+  held = undefined;
+  view.rerender(<WalletResearch market="124" />);
+  expect(values()).toEqual(typed.map(([, value]) => value));
+  fireEvent.click(panel.getByRole("button", { name: "Replay paper copy" }));
+  await panel.findByRole("region", { name: "Simulated copy · market 777" });
+  expect(copies().at(-1)?.body).toEqual({ address: ADDRESS, history_sha256: NEW, market_id: "777", timing: "historical",
+    capital: 50, fraction_percent: 40, delay_seconds: 3, limit_cents: 2 });
+  view.rerender(<WalletResearch market="125" />);
+  expect(panel.getByRole("region", { name: "Simulated copy · market 777" })).toBeDefined();
+
+  // An emptied field takes the next contract opened. Leaving Polymarket fills in nothing.
+  fireEvent.change(field("Polymarket market ID"), { target: { value: "" } });
+  view.rerender(<WalletResearch market="126" />);
+  expect(field("Polymarket market ID").value).toBe("126");
+  view.rerender(<WalletResearch market="" />);
+  expect(field("Polymarket market ID").value).toBe("126");
+});
+
+it("refuses a saved list that breaks what the routes keep", async () => {
+  const cases: [string, object[]][] = [
+    ["a trade first seen after the last refresh", [refreshed([{ ...OTHER, first_seen_ms: SEEN + 1 }, TRADED])]],
+    ["trades saved for an address never refreshed", [{ ...tracked, trades: [OTHER] }]],
+    ["trades received by an address never refreshed", [{ ...tracked, received: 1 }]],
+    ["one trade saved twice", [refreshed([OTHER, { ...TRADED, sha256: OTHER.sha256 }])]],
+    ["one address saved twice", [refreshed(), refreshed()]],
+  ];
+  for (const [name, wallets] of cases) {
+    workstation(wallets);
+    render(<WalletResearch market="123" />);
+    const panel = within(screen.getByRole("region", { name: "Wallet research" }));
+    fireEvent.click(panel.getByRole("button", { name: "Open wallet research" }));
+    expect((await panel.findByRole("alert")).textContent, name)
+      .toBe("The workstation's answer could not be used, so nothing from it is shown. Try again.");
+    expect(panel.queryByRole("heading", { name: ADDRESS }), name).toBeNull();
+    cleanup();
+  }
+});
+
+it("refuses a receipt that does not echo its saved trade, and a result of the wrong shape", async () => {
+  const changes: [string, (result: ReturnType<typeof experiment>) => void][] = [
+    ["side", r => { r.receipts[0].side = "SELL"; }],
+    ["price", r => { r.receipts[0].source_price = "0.63"; }],
+    ["size", r => { r.receipts[0].source_quantity = "6"; }],
+    ["first seen", r => { r.receipts[0].first_seen_ms += 1; }],
+    ["a full fill with a partial fill's reason", r => { r.receipts[0].reason = "insufficient_depth"; }],
+    ["a partial fill without its reason", r => { r.receipts[0].status = "partial"; }],
+    ["a fill without fills", r => { Object.assign(r.receipts[0], { fills: [] }); }],
+    ["a skip with fills", r => { Object.assign(r.receipts[1], { fills: [{ fee: "0", price: "0.55", quantity: "1" }] }); }],
+    ["a position on neither outcome", r => { r.position.leg = "maybe"; }],
+    ["a position quantity that is not a decimal string", r => { Object.assign(r.position, { quantity: 5 }); }],
+    ["cash that is not a decimal", r => { r.cash = "-96.8411"; }],
+    ["fees that are not a decimal", r => { r.fees = "5.89e-2"; }],
+  ];
+  let change = changes[0][1];
+  workstation([refreshed()], r => {
+    if (!r.path.endsWith("/copy")) return undefined;
+    const result = experiment(r.body as Body);
+    change(result);
+    return Response.json(result);
+  });
+  const { panel } = await open();
+  for (const [name, next] of changes) {
+    change = next;
+    fireEvent.click(panel.getByRole("button", { name: "Replay paper copy" }));
+    expect((await panel.findByRole("alert")).textContent, name)
+      .toBe("The workstation's answer could not be used, so no result is shown. Replay again.");
+    expect(panel.queryByRole("region", { name: /Simulated copy/ }), name).toBeNull();
+  }
+});
+
+it("explains the skips whose limits are easy to misread", async () => {
+  const skips = [
+    ["no_history", "None of the newest 500 captures of this contract that the experiment read was taken by the time the trade became eligible."],
+    ["stale_book", "The book was not newer than the trade's eligible time, or the book or market data was over 60 seconds old when captured."],
+    ["market_unavailable", "At that capture the market was closed, disputed or resolved, not open to trading, or did not pay 1 pUSD a contract."],
+    ["ambiguous_sequence", "Another saved trade on the same contract as this one has the same second, so their order is unknown."],
+  ];
+  let reason = "";
+  workstation([refreshed()], r => {
+    if (!r.path.endsWith("/copy")) return undefined;
+    const result = experiment(r.body as Body);
+    result.receipts[1].reason = reason;
+    return Response.json(result);
+  });
+  const { panel } = await open();
+  for (const [code, text] of skips) {
+    reason = code;
+    expect(within(await replay(panel)).getByText(text)).toBeDefined();
+  }
+});
+
+it("shows no open contracts for a position sold to zero or none at all", async () => {
+  let position: object | null = null;
+  workstation([refreshed()], r => r.path.endsWith("/copy") ? Response.json({ ...experiment(r.body as Body), position }) : undefined);
+  const { panel } = await open();
+  for (const next of [{ ...experiment({}).position, quantity: "0" }, null]) {
+    position = next;
+    const result = within(await replay(panel));
+    expect(result.getByText("Simulated open contracts").nextElementSibling?.textContent).toBe("None");
+  }
+});
+
+it("moves focus to a new result only while focus is still in the experiment or lost", async () => {
+  let held = defer();
+  const { requests } = workstation([refreshed()], r => r.path.endsWith("/copy") ? held.held : undefined);
+  render(<><button type="button">Elsewhere</button><WalletResearch market="123" /></>);
+  const panel = within(screen.getByRole("region", { name: "Wallet research" }));
+  fireEvent.click(panel.getByRole("button", { name: "Open wallet research" }));
+  await panel.findByRole("button", { name: "Reload saved wallets" });
+  const answer = () => Response.json(experiment(requests.at(-1)?.body as Body));
+
+  fireEvent.click(panel.getByRole("button", { name: "Replay paper copy" }));
+  const elsewhere = screen.getByRole("button", { name: "Elsewhere" });
+  elsewhere.focus();
+  await act(async () => held.release(answer()));
+  await panel.findByRole("region", { name: "Simulated copy · market 123" });
+  expect(document.activeElement).toBe(elsewhere);
+
+  held = defer();
+  fireEvent.click(panel.getByRole("button", { name: "Replay paper copy" }));
+  elsewhere.blur();
+  await act(async () => held.release(answer()));
+  expect(document.activeElement).toBe(await panel.findByRole("heading", { name: "Simulated copy · market 123" }));
+});
+
+it("makes the same refusal a second time a new alert that takes focus", async () => {
+  workstation([refreshed()], r => r.body?.action === "refresh"
+    ? refusal(409, "wallet_refresh_too_soon", "Wait 15 seconds between refreshes of one address.") : undefined);
+  const { panel } = await open();
+  const refresh = panel.getByRole("button", { name: "Refresh public trades" });
+  fireEvent.click(refresh);
+  const first = await panel.findByRole("alert");
+  refresh.focus();
+  fireEvent.click(refresh);
+  // The press clears the first alert before any answer can arrive, so the next problem mounts a new one.
+  expect(panel.queryByRole("alert")).toBeNull();
+  const second = await panel.findByRole("alert");
+  expect(second.textContent).toBe("Wait 15 seconds between refreshes of one address.");
+  expect(second).not.toBe(first);
+  expect(document.activeElement).toBe(second);
+});
+
+it("drops the panel's answer in flight when Markets closes", async () => {
+  const held = defer();
+  const { signals } = workstation([refreshed()], r => r.body?.action === "refresh" ? held.held : undefined);
+  const { panel, view } = await open();
+  fireEvent.click(panel.getByRole("button", { name: "Refresh public trades" }));
+  view.unmount();
+  expect(signals.at(-1)?.aborted).toBe(true);
+  await act(async () => held.release(Response.json({ version: 1, wallets: [refreshed()] })));
+});
+
+it("sends nothing to track a ninth address or an address that is not 0x and 40 hexadecimal characters", async () => {
+  const eight = Array.from({ length: 8 }, (_, i) => ({ ...tracked, address: "0x" + String(i + 1).repeat(40) }));
+  const cases: [object[], string][] = [[eight, ADDRESS], [[refreshed()], "0x" + "a".repeat(39)], [[refreshed()], "0x" + "g".repeat(40)]];
+  for (const [wallets, address] of cases) {
+    const { requests } = workstation(wallets);
+    const { panel } = await open();
+    fireEvent.change(panel.getByLabelText("Public proxy address"), { target: { value: address } });
+    const track = panel.getByRole("button", { name: "Track locally" });
+    fireEvent.click(track);
+    // A submit that skips the browser's own checks of the field sends nothing either.
+    fireEvent.submit(track.closest("form") as HTMLFormElement);
+    expect(requests.map(r => r.method), address).toEqual(["GET"]);
+    if (wallets === eight) {
+      expect(track.getAttribute("aria-disabled")).toBe("true");
+      expect(panel.getByText(/Eight addresses are tracked, the most Krellbot keeps/)).toBeDefined();
+    }
+    cleanup();
+  }
+});
+
+it("sends no replay for a setting that is empty or not a whole number in range, even past the browser's own checks", async () => {
+  const { requests } = workstation([refreshed()]);
+  const { panel } = await open();
+  const cases = [["Added delay (seconds)", ""], ["Paper capital (pUSD)", "1.5"], ["Worse price allowed (cents)", "26"],
+    ["Polymarket market ID", "0123"]];
+  for (const [label, value] of cases) {
+    const input = panel.getByLabelText(label) as HTMLInputElement;
+    const before = input.value;
+    fireEvent.change(input, { target: { value } });
+    fireEvent.submit(input.form as HTMLFormElement);
+    expect(requests.filter(r => r.path.endsWith("/copy")), label).toEqual([]);
+    fireEvent.change(input, { target: { value: before } });
+  }
+  await replay(panel);
 });

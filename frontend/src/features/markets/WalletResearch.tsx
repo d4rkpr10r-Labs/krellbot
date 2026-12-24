@@ -1,4 +1,4 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ChangeEvent, type ReactNode, type RefObject } from "react";
 import { getCsrf } from "../../session";
 import "./WalletResearch.css";
 
@@ -19,17 +19,17 @@ const BOUNDS = { capital: [1, 1_000_000], fraction_percent: [1, 100], delay_seco
 const VISIBILITY = { observed: "first_local_read", historical: "assumed_end_of_source_second" } as const;
 /** Why the experiment skipped a saved trade. */
 const SKIPS = {
-  no_history: "No capture of this contract before the trade became eligible.",
+  no_history: "None of the newest 500 captures of this contract that the experiment read was taken by the time the trade became eligible.",
   no_later_book: "No capture of this contract after the trade became eligible yet. Record the next book, then replay again.",
   gap: "The captures around this trade have a gap, or are 30 seconds or more apart.",
   rule_change: "The contract's rules or data source changed between the captures.",
   different_condition: "This trade was on a different contract.",
   unknown_token: "The traded token is neither recorded outcome of this contract.",
-  ambiguous_sequence: "Other trades on this contract share its second, so their order is unknown.",
-  market_unavailable: "At that capture the market was closed, disputed or resolved, or not open to trading.",
+  ambiguous_sequence: "Another saved trade on the same contract as this one has the same second, so their order is unknown.",
+  market_unavailable: "At that capture the market was closed, disputed or resolved, not open to trading, or did not pay 1 pUSD a contract.",
   fees_unknown: "The capture did not record the fee schedule.",
   missing_depth: "No recorded depth on the side this trade needs.",
-  stale_book: "The book was not newer than the trade's eligible time, or was over 60 seconds old when captured.",
+  stale_book: "The book was not newer than the trade's eligible time, or the book or market data was over 60 seconds old when captured.",
   invalid_book: "The recorded book could not be verified.",
   below_minimum: "The copied size is below the contract's minimum.",
   limit_exceeded: "The best recorded price was past the price limit.",
@@ -304,20 +304,25 @@ function Outcome({ result: r, heading }: { result: Result; heading: RefObject<HT
   </section>;
 }
 
+/** The settings as typed. */
+type Fields = { market: string; capital: string; fraction: string; delay: string; limit: string };
+
 /** Each setting as a whole number in its range, or null when the form's own checks would refuse it. */
-function settingsFrom(form: HTMLFormElement, timing: Timing, history: string): Settings | null {
-  const values = new FormData(form);
+function settingsFrom(fields: Fields, timing: Timing, history: string): Settings | null {
+  const whole = (text: string) => /^\d{1,7}$/.test(text.trim()) ? Number(text) : NaN;
   const settings: Settings = {
-    market_id: String(values.get("market") ?? "").trim(), timing, history_sha256: history,
-    capital: Number(values.get("capital")), fraction_percent: Number(values.get("fraction")),
-    delay_seconds: Number(values.get("delay")), limit_cents: Number(values.get("limit")),
+    market_id: fields.market.trim(), timing, history_sha256: history,
+    capital: whole(fields.capital), fraction_percent: whole(fields.fraction),
+    delay_seconds: whole(fields.delay), limit_cents: whole(fields.limit),
   };
-  const whole = (Object.keys(BOUNDS) as (keyof typeof BOUNDS)[]).every(key =>
-    Number.isSafeInteger(settings[key]) && settings[key] >= BOUNDS[key][0] && settings[key] <= BOUNDS[key][1]);
-  return whole && MARKET.test(settings.market_id) ? settings : null;
+  const inRange = (Object.keys(BOUNDS) as (keyof typeof BOUNDS)[]).every(key =>
+    settings[key] >= BOUNDS[key][0] && settings[key] <= BOUNDS[key][1]);
+  return inRange && MARKET.test(settings.market_id) ? settings : null;
 }
 
 function Experiment({ wallet, market }: { wallet: Wallet; market: string }) {
+  const opened = MARKET.test(market) ? market : "";
+  const [fields, setFields] = useState<Fields>({ market: opened, capital: "100", fraction: "100", delay: "1", limit: "1" });
   const [timing, setTiming] = useState<Timing>("observed");
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState<Result>();
@@ -328,10 +333,28 @@ function Experiment({ wallet, market }: { wallet: Wallet; market: string }) {
   const controller = useRef<AbortController | null>(null);
   const problems = useRef(0);
   const focusNext = useFocusNext(box);
-  const fields = useId();
+  const note = useId();
+  /** The history and open contract this last saw, and the ID it last filled in. */
+  const seen = useRef({ history: wallet.history_sha256, opened, filled: opened });
 
-  // A new wallet history, another market or leaving Markets remounts or unmounts this, which drops the answer in flight.
+  // Leaving Markets unmounts this, which drops the answer in flight.
   useEffect(() => () => { controller.current?.abort(); controller.current = null; }, []);
+
+  // Before paint, so a stale result is never shown. A new saved history drops the result and the answer in flight but
+  // keeps the settings typed. Opening another Polymarket contract fills in its ID only if the field is empty or still
+  // holds the ID filled in last, so it never overwrites one the person typed. Leaving Polymarket fills in nothing.
+  useLayoutEffect(() => {
+    const last = seen.current;
+    let stale = last.history !== wallet.history_sha256;
+    seen.current = { ...last, history: wallet.history_sha256, opened };
+    if (opened && opened !== last.opened && opened !== fields.market
+      && (fields.market === last.filled || fields.market.trim() === "")) {
+      seen.current.filled = opened;
+      setFields({ ...fields, market: opened });
+      stale = true;
+    }
+    if (stale) drop();
+  });
 
   /** Changed settings make any answer in flight or shown stale. */
   function drop() {
@@ -342,9 +365,9 @@ function Experiment({ wallet, market }: { wallet: Wallet; market: string }) {
     setProblem(undefined);
   }
 
-  async function run(form: HTMLFormElement) {
+  async function run() {
     if (controller.current) return;
-    const settings = settingsFrom(form, timing, wallet.history_sha256);
+    const settings = settingsFrom(fields, timing, wallet.history_sha256);
     if (!settings) return;
     const ctl = new AbortController();
     controller.current = ctl;
@@ -370,27 +393,38 @@ function Experiment({ wallet, market }: { wallet: Wallet; market: string }) {
     }
   }
 
+  /** A typed setting. The form's own change handler then drops the result. */
+  const field = (name: keyof Fields) => ({
+    name, value: fields[name],
+    onChange: (event: ChangeEvent<HTMLInputElement>) => {
+      const value = event.target.value;
+      setFields(typed => ({ ...typed, [name]: value }));
+    },
+  });
+
   return <div className="wallet-experiment" ref={box}>
     <h4>Paper copy experiment</h4>
     <p className="market-note">Replays this address's saved trades against the captures of one Polymarket contract, in a new
-      paper account of its own. It reads the newest 500 captures recorded on this computer, at or before the moment you
-      start, and nothing from the network. Each trade needs a capture before it became eligible and the next capture after.</p>
+      paper account of its own. It reads the newest 500 captures of that contract recorded on this computer, at or before
+      the moment you start, and nothing from the network. Each trade needs a capture before it became eligible and the
+      next capture after.</p>
     <form className="market-arm" onChange={drop}
-      onSubmit={event => { event.preventDefault(); if (!busy) void run(event.currentTarget); }}>
-      <fieldset aria-describedby={fields}>
+      onSubmit={event => { event.preventDefault(); if (!busy) void run(); }}>
+      <fieldset aria-describedby={note}>
         <legend>Experiment settings</legend>
-        <p className="market-note" id={fields}>Opening a Polymarket contract fills in its ID. Use one that Krellbot captures,
-          from the watchlist or the discovery feed. Changing a setting clears the result.</p>
-        <label>Polymarket market ID<input name="market" required inputMode="numeric" pattern="[1-9][0-9]{0,19}"
-          maxLength={20} autoComplete="off" defaultValue={MARKET.test(market) ? market : ""} /></label>
+        <p className="market-note" id={note}>Opening a Polymarket contract fills in its ID, unless you typed another. Use one
+          that Krellbot captures, from the watchlist or the discovery feed. Changing a setting, or a refresh that saves new
+          trades, clears the result. The settings stay.</p>
+        <label>Polymarket market ID<input {...field("market")} required inputMode="numeric" pattern="[1-9][0-9]{0,19}"
+          maxLength={20} autoComplete="off" /></label>
         <label>Trade visibility<select value={timing} onChange={event => setTiming(event.target.value as Timing)}>
           <option value="observed">When this computer first saw it</option>
           <option value="historical">Assume known at the end of its second</option>
         </select></label>
-        <label>Paper capital (pUSD)<input name="capital" type="number" required min={1} max={1_000_000} step={1} defaultValue={100} /></label>
-        <label>Share of each trade (%)<input name="fraction" type="number" required min={1} max={100} step={1} defaultValue={100} /></label>
-        <label>Added delay (seconds)<input name="delay" type="number" required min={0} max={3600} step={1} defaultValue={1} /></label>
-        <label>Worse price allowed (cents)<input name="limit" type="number" required min={0} max={25} step={1} defaultValue={1} /></label>
+        <label>Paper capital (pUSD)<input {...field("capital")} type="number" required min={1} max={1_000_000} step={1} /></label>
+        <label>Share of each trade (%)<input {...field("fraction")} type="number" required min={1} max={100} step={1} /></label>
+        <label>Added delay (seconds)<input {...field("delay")} type="number" required min={0} max={3600} step={1} /></label>
+        <label>Worse price allowed (cents)<input {...field("limit")} type="number" required min={0} max={25} step={1} /></label>
       </fieldset>
       {timing === "historical" && <p className="market-caution">Assumes each trade was known when its second ended, even
         before this computer saw it. No local read supports this, and the real publication delay is unknown.</p>}
@@ -410,6 +444,7 @@ function WalletItem({ wallet: w, market, busy, confirming, setConfirming, change
   setConfirming: (open: boolean) => void; change: (change: Change) => void;
 }) {
   const id = useId();
+  const remove = useRef<HTMLButtonElement>(null);
   return <article className="wallet-item" aria-labelledby={id + "-address"}>
     <h3 id={id + "-address"} tabIndex={-1} data-wallet={w.address}><code>{w.address}</code></h3>
     <dl className="market-facts">
@@ -420,18 +455,19 @@ function WalletItem({ wallet: w, market, busy, confirming, setConfirming, change
     {w.received === MAX_RECEIVED && <p className="market-caution">The last refresh returned {MAX_RECEIVED} trades, the most
       one refresh reads, so older trades it did not reach may be missing.</p>}
     {w.trades.length === MAX_TRADES && <p className="market-caution">Krellbot keeps the newest {MAX_TRADES} trades of an
-      address, so older ones were dropped.</p>}
+      address, so older ones may have been dropped.</p>}
     <div className="market-controls">
       <button type="button" aria-describedby={id + "-refresh"} aria-disabled={busy || undefined}
         onClick={() => { if (!busy) change({ action: "refresh", address: w.address }); }}>Refresh public trades</button>
-      <button type="button" className="wallet-remove--danger" aria-expanded={confirming}
+      <button type="button" className="wallet-remove--danger" aria-expanded={confirming} ref={remove}
         onClick={() => setConfirming(!confirming)}>Remove address</button>
     </div>
     <p className="market-note" id={id + "-refresh"}>Refresh sends this address to Polymarket's public trade history and reads
       up to {MAX_RECEIVED} trades. Wait 15 seconds between refreshes of one address.</p>
     {confirming && <div className="market-controls">
       <p className="market-caution">This removes the address and every trade saved for it from this computer.</p>
-      <button type="button" onClick={() => setConfirming(false)}>Cancel</button>
+      {/* Cancel leaves with its area, so focus goes back to the button that opened it. */}
+      <button type="button" onClick={() => { remove.current?.focus(); setConfirming(false); }}>Cancel</button>
       <button type="button" className="wallet-remove--danger" aria-disabled={busy || undefined}
         onClick={() => { if (!busy) change({ action: "remove", address: w.address }); }}>Confirm removal</button>
     </div>}
@@ -450,7 +486,7 @@ function WalletItem({ wallet: w, market, busy, confirming, setConfirming, change
           <small>Trade fingerprint <code>{t.sha256}</code></small>
         </li>} />
       </details>
-      <Experiment key={w.history_sha256 + ":" + market} wallet={w} market={market} />
+      <Experiment wallet={w} market={market} />
     </> : <p className="market-note">{w.last_read_ms === null
       ? "Refresh public trades to read this address's history before an experiment."
       : "The last refresh returned no trades for this address."}</p>}
@@ -505,7 +541,7 @@ export function WalletResearch({ market }: { market: string }) {
         focusNext(() => heading.current);
       } else if (change?.action === "refresh") {
         const saved = answer.find(w => w.address === change.address.toLowerCase());
-        setDone(`Refresh finished: ${plural(saved?.received ?? 0, "trade")} received, ${plural(saved?.trades.length ?? 0, "trade")} kept.`);
+        setDone(`Refresh finished: ${plural(saved?.received ?? 0, "trade")} received, ${plural(saved?.trades.length ?? 0, "trade")} kept for this address in total.`);
       } else {
         setDone(answer.length ? `Read ${plural(answer.length, "saved address", "saved addresses")} from this computer.` : "");
       }
