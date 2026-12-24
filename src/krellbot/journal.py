@@ -129,6 +129,10 @@ def summarize_record(record: dict, *, mode: str | None = None) -> str:
 
     if kind == "tick":
         slot = detail.get("installment")
+        if isinstance(slot, dict) and slot.get("reason") == "take_profit":
+            # A sale reconciled from the wallet's receipt has no remaining quantity on record.
+            rest = f", remaining {qty('owned_qty_after')}" if "owned_qty_after" in detail else ""
+            return f"{head} take-profit sale {qty('exit_qty')}{rest}"
         if isinstance(slot, dict) and slot.get("outcome") == "filled":
             return f"{head} recurring buy {qty('entry_qty')}, spent {slot.get('debit', '?')}, allocated {slot.get('allocated', '?')} of {slot.get('cap', '?')}"
         if (
