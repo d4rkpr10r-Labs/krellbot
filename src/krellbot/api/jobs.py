@@ -4049,7 +4049,10 @@ class JobManager:
                 progress_files.clear()
 
         def record_trial(sweep: SweepRun, number: int) -> None:
-            """After each in-sample trial: a full save, or for the expanded profile one small progress file."""
+            """After each in-sample trial: a full save, or for the expanded profile one small progress file.
+
+            The expanded profile also saves in full while the last full save failed.
+            """
 
             if control is None:
                 return
@@ -4063,6 +4066,12 @@ class JobManager:
                 progress_files.add(fold_progress.checkpoint(directory, job_id, number, ledger, sweep.results))
             except (OSError, TypeError, ValueError, KeyError, IndexError):
                 # A progress file that cannot be written whole falls back to a full save.
+                record()
+                return
+            if not saved["last"]:
+                # A read uses only the progress files of the fold the last good full save left in flight, and that
+                # may be an earlier fold. So while full saves fail, each trial also tries one. One that works
+                # deletes every progress file it now holds; while they fail, this trial's progress file stays.
                 record()
                 return
             entry = sweep.results["trials"][ledger["records"][-1]["trial_id"]]

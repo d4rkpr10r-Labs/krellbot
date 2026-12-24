@@ -505,6 +505,82 @@ def test_a_full_disk_mid_fold_fails_the_walk_forward_and_keeps_every_trial_saved
     _assert_each_trial_counted_once(*stored)
 
 
+def test_after_a_failed_fold_boundary_save_the_next_trial_saves_in_full_so_a_crash_keeps_both_folds(
+    home: Path, tmp_path_factory, monkeypatch
+) -> None:
+    csv, pack, stamps = _wf_inputs(home, GRID_40)
+    recorder = _Recorder(home, monkeypatch)
+    recording_persist = JobManager._persist_walk_forward
+    failed: list[str] = []
+
+    def persist(self, job_id, ledger, document):
+        # Fold 1's boundary save fails once, as when a read holds walk-forward.json open on Windows.
+        if not failed and document["folds"][0]["out_of_sample_result"]["status"] != "not_run":
+            failed.append(job_id)
+            return False
+        return recording_persist(self, job_id, ledger, document)
+
+    monkeypatch.setattr(JobManager, "_persist_walk_forward", persist)
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    key = _run(app, *auth, _two_folds(pack, csv, stamps, profile=EXPANDED))
+    assert failed == [key] and _progress_files(home, key) == []
+    # A crash right after fold 2's 20th trial.
+    files = recorder.after_trial[(2, 19)]
+    reader, reader_home = _reader(tmp_path_factory.mktemp("crash"))
+    try:
+        stored = _recovered(reader, reader_home, key, files)
+    finally:
+        _stop(reader)
+    assert _counts(stored) == (60, 60)
+    assert stored[1]["folds"][0]["out_of_sample_result"]["status"] != "not_run"
+    assert _text(wf.walk_forward_view(*stored)) == recorder.states[recorder.trial_state[(2, 19)]]
+    _assert_each_trial_counted_once(*stored)
+    # Fold 2's first trial saved in full, and that save deleted fold 1's progress files.
+    assert sorted(name for name in files if "progress" in name) == [
+        f"{key}/progress-2-0.json",
+        f"{key}/progress-2-16.json",
+    ]
+
+
+def test_while_full_saves_keep_failing_each_trial_still_writes_its_progress_file(
+    home: Path, tmp_path_factory, monkeypatch
+) -> None:
+    csv, pack, stamps = _wf_inputs(home, GRID_40)
+    recorder = _Recorder(home, monkeypatch)
+    recording_persist, recording_checkpoint = JobManager._persist_walk_forward, fold_progress.checkpoint
+    saves: list[bool] = []
+
+    def persist(self, job_id, ledger, document):
+        # Every full save after the job's first one fails.
+        saves.append(recording_persist(self, job_id, ledger, document) if not saves else False)
+        return saves[-1]
+
+    def checkpoint(directory, job_id, fold, ledger, results):
+        # Fold 1's 6th trial cannot write its progress file, and the full save it falls back to fails too.
+        if (fold, results["trials"][ledger["records"][-1]["trial_id"]]["index"]) == (1, 5):
+            raise OSError(errno.EIO, "Input/output error")
+        return recording_checkpoint(directory, job_id, fold, ledger, results)
+
+    monkeypatch.setattr(JobManager, "_persist_walk_forward", persist)
+    monkeypatch.setattr(fold_progress, "checkpoint", checkpoint)
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    key = _run(app, *auth, _two_folds(pack, csv, stamps, profile=EXPANDED), expect="failed")
+    assert _get_job(app, *auth, key)[1]["error"]["code"] == "walk_forward_not_saved"
+    assert saves[0] is True and not any(saves[1:])
+    # A crash right after fold 1's 20th trial still reads its 20 trials from the progress files.
+    assert (1, 19) in recorder.after_trial
+    reader, reader_home = _reader(tmp_path_factory.mktemp("crash"))
+    try:
+        stored = _recovered(reader, reader_home, key, recorder.after_trial[(1, 19)])
+    finally:
+        _stop(reader)
+    assert _counts(stored) == (20, 20)
+    assert _text(wf.walk_forward_view(*stored)) == recorder.states[recorder.trial_state[(1, 19)]]
+    _assert_each_trial_counted_once(*stored)
+
+
 def test_a_restart_mid_fold_reads_each_saved_trial_once_and_never_resumes(home: Path, monkeypatch) -> None:
     csv, pack, stamps = _wf_inputs(home, GRID_40)
     recorder = _Recorder(home, monkeypatch)
