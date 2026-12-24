@@ -6,14 +6,17 @@ its paper execution is that alternative's: main's exact prediction replay in its
 temporary ledger, filled only from fresh depth strictly after the decision. Every clock,
 skip, block and refusal is the study's, so withheld forecasts and holdout locks hold here
 too. Nothing is written to the home: it is read once for the forecast registry's masked
-list and once for the holdout locks. A receipt is simulated research evidence about
+list and once for the holdout locks. The receipt carries the study's label for a
+decision the study does not judge, such as `too_late` with `outcome_known`, whose paper
+execution can still show a fill and a payout. It never says whether the blend helped or
+failed: one decision is not a score. A receipt is simulated research evidence about
 recorded data, never market performance, and a receipt from elsewhere grants no trust:
 compare it only with a local rerun (`verify`).
 """
 
 from __future__ import annotations
 
-from krellbot.application.cross_market_study import study
+from krellbot.application.cross_market_study import _JUDGED, study
 from krellbot.pack.joint import check_joint
 from krellbot.research import experiment_manifest as manifest
 
@@ -43,6 +46,7 @@ def replay(home, pack, inputs):
     report = study(home, [case])
     (row,) = report["decisions"]
     contract = row["contract"]
+    # The study records a contract for every decision it evaluates, and so for every paper run.
     if contract is not None and contract["rules_digest"] != pack["rules_digest"]:
         raise ValueError("The recorded contract terms are not the ones this pack names.")
     body = {
@@ -53,6 +57,8 @@ def replay(home, pack, inputs):
         "spot_sha256": manifest.digest(inputs["spot"]),
         "contract_sha256": None if contract is None else contract["contract_sha256"],
         "study_sha256": report["study_sha256"],
+        # Blocked, too late, skipped or unknown, with the study's reason. A judged decision has no label.
+        "label": None if row["effect"] in _JUDGED else {"effect": row["effect"], "reason": row["reason"]},
         "probe": row["probe"],
         "probability_yes": row["probabilities"]["spot"],
         "paper": row["executions"]["spot"],

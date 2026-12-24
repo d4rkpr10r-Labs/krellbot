@@ -79,7 +79,9 @@ def test_no_engine_evaluates_arms_or_backtests_a_joint_pack(tmp_path, capsys):
         with pytest.raises(ValueError) as caught:
             engine(pack, CANDLES)
         assert str(caught.value) == REFUSAL
-    assert evaluate.stop_price(pack, CANDLES) is None
+    # Not even a joint document that carries a spot stop rule gets a stop price.
+    for document in (pack, {**pack, "risk": {"stop": {"type": "pct", "pct": 5}}}):
+        assert pack_format(document) == "joint" and evaluate.stop_price(document, CANDLES) is None
     for mode in ("paper", "live"):
         assert kb_run.arm_terms_from_pack(pack, venue="kraken", mode=mode) == 2
         assert capsys.readouterr().out == f"asset_class: {REFUSAL}\n"
@@ -134,6 +136,7 @@ def test_a_joint_draft_needs_a_safe_strategy_id_before_anything_is_written(tmp_p
         ("rules_digest", "A" * 64, "<root>", INVALID),
         ("rules_digest", MARK, "<root>", INVALID),
         ("event_contract.id", "other", "id", INVALID),
+        ("event_contract.schema_version", 2.0, "event_contract.schema_version", INVALID),
         (
             "event_contract.risk.max_open_markets",
             2,
@@ -195,7 +198,7 @@ def test_an_invalid_joint_pack_gets_a_fixed_message_and_stays_a_draft(tmp_path, 
         {"timezone": "utc"},
     ],
 )
-def test_lint_accepts_exactly_the_mappings_that_bind_reads(change):
+def test_lint_checks_a_mapping_by_the_rules_bind_uses(change):
     pack, inputs = example()
     pack["spot_input"].update(change)
     try:

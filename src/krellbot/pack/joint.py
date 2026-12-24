@@ -2,12 +2,15 @@
 
 Lint only. Nothing here runs a strategy, and no engine can arm, schedule or
 backtest this format: `krellbot.application.joint_paper` replays a valid pack
-in isolated paper through the frozen BTC study. The spot input is checked by
-the BTC family's own mapping rules (`btc_events`), so lint accepts exactly the
-mappings `bind` accepts. A placeholder reference is well formed, as it is for
-`bind`: the replay reports it as the named skip `unknown_reference`. The clocks
-must keep the order that `bind` and the study refuse to break. Cutoffs, closes,
-freshness and depth stay the replay's named skips and blocks.
+in isolated paper through the frozen BTC study. The event pack must carry the
+integer schema version 2 that the replay runs. The spot input is checked by the
+BTC family's own mapping rules (`btc_events`), so every mapping lint accepts is
+well formed for `bind`. Lint is stricter in one way: the reference, like the
+forecast's free text, must be public text. A placeholder reference is well
+formed, as it is for `bind`: the replay reports it as the named skip
+`unknown_reference`. The clocks must keep the order that `bind` and the study
+refuse to break. Cutoffs, closes, freshness and depth stay the replay's named
+skips and blocks.
 """
 
 from __future__ import annotations
@@ -81,6 +84,9 @@ def _lint(pack: object) -> list[dict]:
             {**error, "field": "event_contract" + ("" if error["field"] == "<root>" else "." + error["field"])}
             for error in errors
         ]
+    if type(event["schema_version"]) is not int:
+        # The event pack's own lint accepts 2.0 as 2, but the replay runs only the integer version.
+        return _invalid("event_contract.schema_version")
     # Imported here: the BTC family imports this package, so a module-level import would be circular.
     from krellbot.application import btc_events
 
