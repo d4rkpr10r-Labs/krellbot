@@ -5,6 +5,7 @@ import os
 import sys
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from decimal import Decimal
 from pathlib import Path
@@ -87,10 +88,26 @@ def save_state(state):
     os.chmod(STATE, 0o600)
 
 
+def _api_override(raw: str) -> str | None:
+    """KRELLBOT_API is an HTTPS origin. Accept the old CLI /api suffix once."""
+    if not raw.startswith("https://") or any(c.isspace() or c in "\\?#" for c in raw):
+        return None
+    try:
+        url = urllib.parse.urlsplit(raw.rstrip("/"))
+        if not url.hostname or url.username is not None or url.port == 0:
+            return None
+    except ValueError:
+        return None
+    if url.path not in ("", "/api"):
+        return None
+    return f"https://{url.netloc}/api"
+
+
 def api_bases():
     bases = []
-    if os.environ.get("KRELLBOT_API"):
-        bases.append(os.environ["KRELLBOT_API"].rstrip("/"))
+    override = _api_override(os.environ.get("KRELLBOT_API", ""))
+    if override:
+        bases.append(override)
     if API_FILE.exists():
         bases.append(API_FILE.read_text().strip().rstrip("/"))
     bases.extend(["https://krellbot.dev/api", "https://krellbot.pages.dev/api"])
@@ -197,9 +214,7 @@ def _print_dsl_pack(pack):
     if pack.get("schema_version") == 1.1:
         from krellbot.pack.spot_plan import recurring_plan
 
-        if "grid" in pack.get("execution", {}):
-            print("  Spot grid replay only. Use krellbot grid with a local recording. No orders are armed.")
-        elif recurring_plan(pack):
+        if recurring_plan(pack):
             print("  Spot execution plan 1.1. Recurring paper buys. See Operations for installment receipts.")
         else:
             print("  Spot execution plan 1.1. Inspection only. Cannot arm or backtest.")
@@ -827,7 +842,7 @@ def cmd_backtest(args):
 
 def usage():
     print(
-        "Usage: krellbot list | show <plan> | search <text> | setup <license-key> | setup-kraken <key-file> | keys add <venue> --file <path> | run <plan> | lint <pack.json> | grid <pack.json> <recording.json> | backtest <pack.json> [--venue kraken|coinbase] [--data csv] [--json] | data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF | arm <pack.json> --venue kraken|coinbase --mode paper|live [--paper-balance USD] | disarm --venue NAME --pair PAIR | stop --venue NAME --pair PAIR --price N | tick [--venue NAME] [--offline-candles csv] | status [--venue NAME] | journal --tail N | service install|uninstall|status [--dry-run] [--root PATH] | backup create --out PATH | backup restore --from PATH | doctor [--json] | workstation|ui [--port N] [--dist PATH] [--open] | community list | community install <id> | telemetry enable | telemetry disable | telemetry show | mcp",
+        "Usage: krellbot list | show <plan> | search <text> | setup <license-key> | setup-kraken <key-file> | keys add <venue> --file <path> | run <plan> | lint <pack.json> | backtest <pack.json> [--venue kraken|coinbase] [--data csv] [--json] | data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF | arm <pack.json> --venue kraken|coinbase --mode paper|live [--paper-balance USD] | disarm --venue NAME --pair PAIR | stop --venue NAME --pair PAIR --price N | tick [--venue NAME] [--offline-candles csv] | status [--venue NAME] | journal --tail N | service install|uninstall|status [--dry-run] [--root PATH] | backup create --out PATH | backup restore --from PATH | doctor [--json] | workstation|ui [--port N] [--dist PATH] [--open] | community list | community install <id> | telemetry enable | telemetry disable | telemetry show | mcp",
         file=sys.stderr,
     )
     return 2
@@ -1658,11 +1673,10 @@ def _deliver_alerts_after_tick(home) -> None:
 
 def _tick_venues(home, *, venue, offline, fetch, transport) -> int:
     """Tick ``venue``, or every armed venue when it is None."""
-    from krellbot.config import load_config
+    from krellbot.config import tick_records
 
     if venue is None:
-        config = load_config(home)
-        venues = sorted({a.venue for a in config.armed if a.venue})
+        venues = sorted({a.venue for a in tick_records(home) if a.venue})
         if not venues:
             print("no armed packs", flush=True)
             return 0
@@ -1704,7 +1718,7 @@ def _tick_one_venue(
     The tick itself is unchanged: it evaluates only the latest closed bar
     and outbox coids prevent a duplicate send for a bar that was already sent.
     """
-    from krellbot.config import load_config
+    from krellbot.config import tick_records
     from krellbot.service import supervise
     from krellbot.venues.paper import PaperVenue
 
@@ -1713,8 +1727,7 @@ def _tick_one_venue(
 
         supervise.record_wake_gap(home, venue, now=int(_run_now_seconds()))
 
-    config = load_config(home)
-    armed_list = [a for a in config.armed if a.venue == venue]
+    armed_list = [a for a in tick_records(home) if a.venue == venue]
     if not armed_list:
         print(f"no armed packs for {venue}", flush=True)
         return 0
@@ -1815,6 +1828,8 @@ def _tick_summary_line(rec: dict, mode: str) -> str | None:
         return f"{head} sold {qty('exit_qty')}"
     if qty("stop_qty") not in ("0", "0.0"):
         return f"{head} stop filled, sold {qty('stop_qty')}"
+    if mode == "paper" and reason == "entry" and d.get("metadata_refusal"):
+        return f"{head} entry signal, no simulated buy: instrument rules unavailable or invalid"
     owned = qty("owned_qty_after")
     if reason == "no_candles":
         return f"{head} no closed candle yet, nothing to do"
@@ -2542,25 +2557,16 @@ def main(argv):
         return 0
     if len(argv) < 2 or argv[1] in {"-h", "--help", "help"}:
         return usage()
-    if argv[1] == "grid":
-        from krellbot.execution.grid import replay_grid
-
-        if len(argv) != 4:
-            print("Usage: krellbot grid <pack.json> <recording.json>", file=sys.stderr)
-            return 2
-        try:
-            result = replay_grid(*(json.loads(Path(name).read_bytes()) for name in argv[2:]))
-        except (OSError, ValueError, ArithmeticError, RecursionError) as exc:
-            print(f"Grid replay refused ({type(exc).__name__}). Check the plan and recording.", file=sys.stderr)
-            return 1
-        print(json.dumps(result, separators=(",", ":")))
-        return 0
     if argv[1] == "uninstall":
         # Thin honesty pointer only — before migrate, and never a product
         # uninstall that deletes install paths or $KRELLBOT_HOME.
         return cmd_uninstall_help()
     if argv[1] == "backup" and len(argv) >= 2:
         return cmd_backup(argv[2:])
+    if argv[1] == "operations-webhook":
+        from krellbot.api.operations_webhook import serve
+
+        return serve(_resolve_backup_home(), argv[2:])
     if argv[1:3] == ["service", "heartbeat"]:
         # The scheduler's heartbeat check reads no keys, so it runs before
         # the legacy key migration below.

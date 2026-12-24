@@ -8,8 +8,8 @@ license-files = ["LICENSE"]
 requires-python = ">=3.10"
 authors = [{ name = "d4rk-pri0r" }]
 dependencies = [
-    "cryptography==50.0.1",
-    "fastapi==0.141.1",
+    "cryptography==51.0.1",
+    "fastapi==0.162.5",
     "jsonschema==4.26.0",
     "keyring==25.7.0",
     "mcp==2.3.0",
@@ -27,7 +27,8 @@ krellbot = "krellbot.cli:entry"
 [dependency-groups]
 dev = [
     "pytest>=8",
-    "pyinstaller==6.16.0",
+    "pytest-xdist==3.9.0",
+    "pyinstaller==6.22.3",
 ]
 
 [build-system]
@@ -36,6 +37,9 @@ build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
 packages = ["src/krellbot"]
+
+[tool.hatch.build.targets.wheel.force-include]
+"uv.lock" = "krellbot/research/uv.lock"
 
 [tool.pytest.ini_options]
 testpaths = ["tests"]
