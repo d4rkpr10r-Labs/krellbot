@@ -8,6 +8,17 @@ pinned data.
 
 See also: [Pack format](pack-format.md).
 
+## Names in Studio
+
+Studio names each example for the rule it runs. The original labels remain in the
+pack files so previously saved revisions and receipts keep their identities.
+
+| Studio example | Stored label | What happens |
+| --- | --- | --- |
+| Buy and hold with a stop | DCA | Buys while flat and holds until stopped. No recurring adds. |
+| Range entry and exit | Grid | Buys at the low band and exits at the high band or stop. No order ladder. |
+| Moving average switch | Rebalance | Trades a single pair above and below its moving average. No basket allocation. |
+
 ## Reserved mode ids
 
 | Mode       | Pack `id`         | `mode.kind`  | Default label   |
@@ -50,7 +61,100 @@ after the exit or the stop leaves it flat. The built-in pack's exit
 "mode": { "kind": "dca" }
 ```
 
+### Recurring paper buys in 1.1
+
+To buy more than once while holding, edit a spot pack in **Technical JSON**.
+Set numeric `schema_version` to `1.1` and add the following top-level field.
+
+```json
+"execution": {
+  "entries": [{"order_type": "market", "time_in_force": "ioc", "weight_bps": 10000}],
+  "budget_schedule": {"every_bars": 2, "installment_quote": "25", "cap_quote": "60"}
+}
+```
+
+Save and validate, then open in Run. A closed bar sets the schedule when
+first observed. With an eligible entry every two bars, this example allocates
+25, 25 and 10 quote units. The original account cap can reduce this total.
+The wallet charges the actual fill plus fees, keeping rounding dust in cash.
+Each buy adds to one protected position. A lower price cannot lower its stop.
+
+See **Operations → Journal** for each installment or skip. Missed intervals,
+paused or frozen entries, insufficient cash, minimums and false signals
+never queue delayed buys. The next tick records how many scheduled slots
+were missed. A restart keeps the budget.
+
+Applying a revision, or stopping and starting the run, makes a new arm with
+a new schedule and budget. A new arm starts its budget only from a flat
+position. While the run still holds anything bought before the new arm, by
+earlier installments or by a v1 run of the same strategy, the plan buys
+nothing, as a v1 run does, and the journal shows each due bar as skipped
+(holding). Its exits and stop still work. Once the exit or the stop sells
+that position, the next due bar buys from the new budget. Close position
+sells it too, but then holds new buys until you resume them.
+
+#### Weighted entries and profit sales
+
+For a scaled position, use this execution plan with your existing entry,
+exit and risk rules.
+
+```json
+"execution": {
+  "entries": [
+    {"order_type": "market", "time_in_force": "ioc", "weight_bps": 4000},
+    {"order_type": "market", "time_in_force": "fok", "weight_bps": 6000}
+  ],
+  "budget_schedule": {"every_bars": 2, "installment_quote": "100", "cap_quote": "100"},
+  "take_profits": [
+    {"gain_bps": 500, "weight_bps": 3000},
+    {"gain_bps": 1000, "weight_bps": 7000}
+  ],
+  "trailing_stop_bps": 200
+}
+```
+
+An eligible buy uses 40 quote units. Two bars later the next eligible buy
+uses 60. A skip leaves the same weight for the next scheduled slot. A higher
+cap lets the cycle repeat. An exit does not replenish the cap.
+
+Profit sales are checked every observed closed bar. A modeled price at least
+5% above the average buy fill sells 30% of the position. At 10%, the engine
+sells the rest. Fees still apply. A jump over both targets sells once. Small
+sales wait if they would leave less than the venue minimum. No buys follow
+a partial sale until flat. One stop covers all remaining units. It rises to
+the pack's stop or the trail, whichever is higher, on the bar of a sale too,
+and never moves down. The 2% trail starts at the entry close and follows later
+observed highs, also while indicators warm up. It takes effect after that bar.
+A bar whose exit is held raises no stop, but the trail still counts its high.
+A due buy waits while the trail is at or above the close. A pack exit or a
+triggered stop can sell sooner. A sale is decided at the price the paper
+wallet would fill at. The wallet checks its price again as it sells. If the
+price has fallen below the target by then, it refuses the sale: nothing is
+sold, the journal shows `refused: profit_price_not_met` with an Operations
+alert, and the next bar decides again.
+
+**Operations → Journal** shows the amount sold and the remaining quantity.
+The installment receipt records the skipped buy and the target numbers sold.
+A mismatched stop identifier, side or quantity holds scheduled changes until
+protection can be verified. Each such bar is journaled as
+`refused: protection_mismatch` and raises an Operations alert. The pack's exit
+and the stop still sell. The trail keeps following the highs, and the stop
+rises to it once protection is verified.
+A run started again over its position has no recorded buy price. Until that
+position is sold it makes no profit sale, but its trail follows the highs from
+its first bar.
+Krellbot never rewrites a running plan's file. If the file changes anyway and
+the run's progress no longer fits it, such as fewer entries or targets than the
+run has used, or a new timeframe whose bars do not line up with the run's start,
+the run holds its buys and profit sales and journals
+`installment skipped (plan changed)`. Its exit, stop and trail keep working.
+Once the position is sold, it buys from the first entry again. After a new
+timeframe, start the run again.
+
 ### Grid (`kind: "grid"`)
+
+A 1.1 plan can describe a multi-order ladder with P&L per level. See
+[Grid replay](grid-replay.md). No page or route runs it yet.
 
 Requires `mode.levels` (integer 2–50): how many long-only grid steps the pack
 describes. Band edges and triggers stay in `indicators` + `entry` / `exit`
@@ -76,8 +180,7 @@ Requires:
 - `mode.targets`: 1–8 `{ "symbol": "...", "weight_pct": N }` rows
 - `mode.threshold_pct`: drift band (exclusive of 0, ≤ 100)
 
-Target weights must sum to 100 (±0.01). Thresholds and targets are pack fields
-the engine can evaluate; strategy-owned versus external inventory separation is
+Target weights must sum to 100 (±0.01). The pack validator checks thresholds and targets. The built-in execution rule uses the moving average; strategy-owned versus external inventory separation is
 unchanged. Entry/exit still express when a rebalance decision is eligible.
 
 ```json
