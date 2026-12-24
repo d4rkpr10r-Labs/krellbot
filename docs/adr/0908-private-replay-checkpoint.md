@@ -38,9 +38,12 @@ checks in primary-key order, the order the workstation's lookup gives.
 
 ## Consequences and reversal
 
-The paper ledger only appends its rows, and nothing else writes the
-temporary store, so the private copy equals a full projection at the same
-row. Decisions,
+The paper ledger only appends its rows. One writer gives them increasing
+ids, and nothing updates or deletes a paper row, so the private copy equals
+a full projection at the same row. The outbox and the run engine write
+other rows of their own to the same temporary store, which the projection
+never reads. A change that rewrites or removes paper rows would have to
+drop the private copy first. Decisions,
 cash and every hash stay those of the ordinary engine. A replay that holds
 a position applies each ledger row about once. A replay that places many
 orders still copies every order at each read, and the outbox still reads
