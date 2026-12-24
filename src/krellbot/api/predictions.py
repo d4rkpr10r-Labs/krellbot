@@ -217,6 +217,10 @@ def register(app: FastAPI) -> None:
             return _error(exc)
         return JSONResponse(result, headers=_NO_STORE)
 
+    from krellbot.api import history_windows
+
+    history_windows.register(app, _BASE)
+
     @app.get(_BASE + "/{market_id}/observation")
     def observation(request: Request, market_id: str):
         state = request.app.state.krellbot

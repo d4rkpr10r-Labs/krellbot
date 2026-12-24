@@ -15,6 +15,7 @@
   min-width: 0;
   gap: var(--space-4);
 }
+.market-result > a[download] { justify-self: start; }
 
 .market-view {
   width: 100%;
@@ -284,6 +285,7 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
   .market-panel .market-pagination { gap: var(--space-2); }
   .market-pagination span { order: -1; width: 100%; text-align: center; }
   .market-view .market-quotes :is(td, th) { padding-inline: var(--space-1); }
+  .market-result > a[download] { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
