@@ -213,6 +213,64 @@ interval for the mean 0.01% to 0.99% (normal approximation)". The sample
 line itself still says no statistical confidence is computed for the
 receipt's figures, which stays true: the interval is for this mean only.
 
+## Seeded backtest study
+
+Open **Seeded backtest study** under a completed research result, enter a
+seed from 0 to 4294967295 and choose **Run study**. Compare the same seed,
+receipt and study input hashes across workstations. The authenticated read
+`GET /api/v1/jobs/{job_id}/statistics/{seed}` requires a local backtest,
+its matching run record and trade sidecar, and a digest of its original
+trades and decision trace. It does not submit a job,
+reveal a holdout or promote an experiment.
+
+At completion the workstation records a SHA-256 digest under
+`research-statistics/` that binds the job, run and receipt to the ordered
+study inputs. A study checks those inputs before making any draws. A
+missing or inconsistent digest, changed trade or changed trace returns
+`404 statistics_unavailable`. This detects changed or damaged files. It
+does not prove where they came from. Someone able to replace all of the
+local files could also replace the digest.
+
+Jobs from earlier versions keep their receipts and analytics. They have
+no digest from the original run, so Krellbot cannot check a study from
+those files. Start a new development backtest instead. No study request
+rewrites the old run. See [ADR 1166](adr/1166-resampling-evidence.md).
+
+- **Trade order.** Take the largest drop from a prior peak in cumulative
+  net profit in quote units, starting at zero, after each closed trade.
+  Monte Carlo shuffles those amounts 1,024 times without replacement and
+  reports the 95th percentile of that decline. Fixed amounts ignore how
+  capital and sizing could change with the path.
+- **Mean return.** Draw the same number of completed trades with replacement
+  1,024 times. Report the 2.5th and 97.5th percentiles of their sample
+  mean net return percentages. Both studies use nearest ranks and need
+  two trades. Small samples and dependent trades can mislead.
+- **Entry rule.** Exclude warm-up and the last decision. A hit means a next
+  observed bar closed above its open after an entry target. Count targets
+  even when already invested. Compare those hits against every circular
+  alignment of the next-bar outcomes, up to 1,024 alignments. For longer
+  series include the original and 1,023 distinct random shifts. The one-sided
+  p-value counts alignments with at least as many hits, divided by alignments
+  tested. Circular shifts retain clustering and assume a stable null process.
+  No variation in targets or directions means unknown. Gaps can separate
+  adjacent observations. This tests direction only and ignores fills, costs
+  and how many rules the researcher tried.
+
+A missing completed-trade record is different from a known sample of
+zero or one trade. Both withhold drawdown and bootstrap estimates. The
+workspace can still show entry timing when the trace supports it.
+If a response contradicts itself, the workspace withholds the report.
+It checks that losses are nonnegative, interval endpoints are in order,
+and event counts fit the eligible observations. The p-value must equal
+the extreme count divided by the shift count, exactly or rounded to at
+least five decimal places. These checks use the recorded digits before
+display rounding.
+
+Study inputs bind the complete trade list and decision trace to a digest.
+This identifies local inputs without authenticating their origin. A changed
+seed can change the estimates without changing the backtest. No statistic
+is a forecast or approval to trade.
+
 ## Number format and determinism
 
 Prices, money, returns and ratios are exact Decimal text on the wire (plain

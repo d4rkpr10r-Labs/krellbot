@@ -1,3 +1,4 @@
+import { SpotStartContract } from "../paper/PaperContract";
 /**
  * Guided run (M39.12, owner decision 9): a paper run set up one decision at
  * a time. Contract: KRELL-SIGNAL-20261010.
@@ -35,6 +36,11 @@
  *   through a link, "See every detail in Advanced". Resuming and stopping
  *   stay in Advanced. What the step shows is reported to the shell
  *   (`onPhaseChange`), so the Run page's subtitle follows it.
+ * - M41, "What your bot did and why": with a client that reads the forward
+ *   paper ledger, one run's watch step lists that run's market checks
+ *   (`WhatYourBotDid.tsx`), in the right column on a desktop and under the
+ *   run on a phone. It reads again when the run's health read reports a new
+ *   check, and writes nothing.
  */
 import {
   useEffect,
@@ -50,6 +56,7 @@ import {
   PaperCommandRefusalError,
   type FleetArmedClient,
   type FleetArmedDeployment,
+  type ForwardPaperLedgerClient,
   type PaperArmDraftSummary,
   type PaperClient,
   type PaperDailyLossLimitClient,
@@ -61,6 +68,7 @@ import { paperMarketAvailability } from "../paper/marketAvailability";
 import { summarizePaperCommandRefusal } from "../paper/paperCommandRefusalSummary";
 import { isValidLossLimitPct } from "../paper/StatusPanel";
 import type { PackLibraryClient, PackRow } from "../packs/client";
+import { SpotSummary } from "../paper/RunSummary";
 import type { LibraryClient } from "../strategies/libraryClient";
 import { loadUserPolicy, type PolicyRead } from "../settings/userPolicyClient";
 import {
@@ -98,6 +106,8 @@ import {
 } from "./guidedSteps";
 import { paperRunsGoing } from "./watchFacts";
 import { RunsList, WatchRunFacts, plainClick, useGuidedPauses, type LossLimitOutcome } from "./GuidedWatch";
+import { WhatYourBotDid } from "./WhatYourBotDid";
+import type { RunRead } from "./botActivity";
 import type { GuidedPhase } from "./guidedPhase";
 import "./RunGuided.signal.css";
 
@@ -115,9 +125,13 @@ export type GuidedRunProps = {
    * With `getDailyLossLimit` (the shell's client has it), the watch step
    * reads the run's loss limit and any hold from the engine; without it, it
    * shows what this screen armed, as before. With `pauseEntries`, one run's
-   * watch step offers Pause new buys.
+   * watch step offers Pause new buys. With `listForwardLedger`, one run's
+   * watch step lists what the bot did and why.
    */
-  paperClient: GuidedPaperClient & Partial<PaperDailyLossLimitClient> & Partial<Pick<PaperClient, "pauseEntries">>;
+  paperClient: GuidedPaperClient &
+    Partial<PaperDailyLossLimitClient> &
+    Partial<Pick<PaperClient, "pauseEntries">> &
+    Partial<ForwardPaperLedgerClient>;
   packsClient: Pick<PackLibraryClient, "listInstalled">;
   libraryClient: Pick<LibraryClient, "getJson">;
   /** Defaults to the Settings → Agents & limits client. */
@@ -247,6 +261,11 @@ function errorText(reason: unknown): string {
 
 function trimEnd(message: string): string {
   return message.replace(/[.\s]+$/, "");
+}
+
+/** The run and its actions: their own column when what the bot did sits beside them, as before otherwise. */
+function WatchRunColumn({ beside, children }: { beside: boolean; children: ReactNode }): JSX.Element {
+  return beside ? <div className="kbot-guided-run__watch-run">{children}</div> : <>{children}</>;
 }
 
 /** A run's address in Advanced, written the way the engine writes a runs row's `detail_href`. */
@@ -400,6 +419,7 @@ export function GuidedRun({
   const [draftsEpoch, setDraftsEpoch] = useState(0);
   const [installed, setInstalled] = useState<Load<PackRow[]>>({ status: "loading" });
   const [policy, setPolicy] = useState<Load<PolicyRead>>({ status: "loading" });
+  const [packBytes, setPackBytes] = useState<Record<string, string>>({});
   const [riskCaps, setRiskCaps] = useState<Record<string, Load<number | null>>>({});
   /** Load price data for one market and timeframe (`priceDataKey`); a newer load or a new market supersedes it. */
   const [priceData, setPriceData] = useState<PriceDataLoad | null>(null);
@@ -409,6 +429,8 @@ export function GuidedRun({
   const titleRef = useRef<HTMLHeadingElement>(null);
   const sectionRef = useRef<HTMLElement>(null);
   const moved = useRef(false);
+  /** One run's strategy and last market check, as its watch facts read them, by market. */
+  const [runRead, setRunRead] = useState<{ key: string; read: RunRead } | null>(null);
 
   // Which paper runs are going: read on open, after an arm, and whenever the
   // shell's operations read (polled by the shell) counts a different number.
@@ -512,6 +534,9 @@ export function GuidedRun({
     setRiskCaps((caps) => ({ ...caps, [revisionId]: { status: "loading" } }));
     libraryClient.getJson(revisionId).then(
       (revision) => {
+        if (revision.revision_id === revisionId && (revision.state === "validated" || revision.state === "deployed")) {
+          setPackBytes(current => ({ ...current, [revisionId]: revision.bytes }));
+        }
         setRiskCaps((caps) => ({
           ...caps,
           [revisionId]: { status: "ready", value: riskCapFromPack(revision.bytes) },
@@ -1240,6 +1265,7 @@ export function GuidedRun({
             </dd>
           </div>
         </dl>
+        {choices.market && <SpotStartContract venue={choices.market.venue} pair={choices.market.pair} timeframe={timeframe} />}
         {paperBlock !== null ? (
           <div className="kbot-guided-run__policy">
             <PaperBlockLine block={paperBlock} />
@@ -1251,9 +1277,12 @@ export function GuidedRun({
             Reading your limits…
           </p>
         ) : null}
+        <SpotSummary bytes={revisionId ? packBytes[revisionId] : undefined} market={choices.market ?? undefined} />
         <p className="kbot-guided-run__hint" data-testid="run-guided-arm-note">
           {canArm
-            ? "Arming saves your setup. Check the run here to see whether automatic checks are on."
+            ? availability.includes("offline candle replay")
+              ? "Arming saves your setup. Only a file replay can check this market."
+              : "Arming saves your setup. Check the run here to see whether automatic checks are on."
             : "Starting a paper run isn't available on this screen. Switch to Advanced to see why."}
         </p>
         {armState.kind === "refused" ? (
@@ -1357,11 +1386,14 @@ export function GuidedRun({
   if (showWatch || showChecking) {
     const watchText = watch !== null ? watchCopy(watch) : null;
     let watchBody: ReactNode = null;
+    /** One run's "What your bot did and why", beside the run on a desktop and under it on a phone. */
+    let activity: ReactNode = null;
     if (watch?.kind === "one") {
       const here = armedHere(watch.market);
+      const watchKey = `${watch.market.venue}|${watch.market.pair}`;
       watchBody = (
         <WatchRunFacts
-          key={`${watch.market.venue}|${watch.market.pair}`}
+          key={watchKey}
           client={paperClient}
           market={watch.market}
           row={watch.row}
@@ -1372,8 +1404,21 @@ export function GuidedRun({
           onGone={onRunGone}
           onStatusMutated={onStatusMutated}
           pauses={pauses}
+          onRunRead={(read) => setRunRead({ key: watchKey, read })}
         />
       );
+      if (typeof paperClient.listForwardLedger === "function") {
+        const read = runRead?.key === watchKey ? runRead.read : null;
+        activity = (
+          <WhatYourBotDid
+            key={watchKey}
+            client={paperClient as ForwardPaperLedgerClient}
+            market={watch.market}
+            packId={read?.packId ?? null}
+            lastCheck={read?.lastCheck}
+          />
+        );
+      }
     } else if (watch?.kind === "many") {
       watchBody = (
         <RunsList
@@ -1419,33 +1464,41 @@ export function GuidedRun({
           </p>
         )}
         {watch !== null ? (
-          <div className="kbot-guided-run__body kbot-guided-run__watch" data-testid="run-guided-running">
-            {watchBody}
-            {watch.kind !== "many" || canArm ? (
-              <div className="kbot-guided-run__nav">
-                {watch.kind !== "many" ? <p className="kbot-guided-run__hint">{advancedHint}</p> : null}
-                {canArm ? (
-                  <button
-                    type="button"
-                    className="kbot-guided-run__back"
-                    data-testid="run-guided-start-another"
-                    onClick={startAnother}
-                  >
-                    Start another paper run
-                  </button>
-                ) : null}
-                {watch.kind !== "many" ? (
-                  <a
-                    className="kbot-guided-run__link"
-                    href={advancedHref}
-                    data-testid="run-guided-advanced-link"
-                    onClick={watchInAdvanced}
-                  >
-                    See every detail in Advanced
-                  </a>
-                ) : null}
-              </div>
-            ) : null}
+          <div
+            className={`kbot-guided-run__body kbot-guided-run__watch${
+              activity !== null ? " kbot-guided-run__watch--with-activity" : ""
+            }`}
+            data-testid="run-guided-running"
+          >
+            <WatchRunColumn beside={activity !== null}>
+              {watchBody}
+              {watch.kind !== "many" || canArm ? (
+                <div className="kbot-guided-run__nav">
+                  {watch.kind !== "many" ? <p className="kbot-guided-run__hint">{advancedHint}</p> : null}
+                  {canArm ? (
+                    <button
+                      type="button"
+                      className="kbot-guided-run__back"
+                      data-testid="run-guided-start-another"
+                      onClick={startAnother}
+                    >
+                      Start another paper run
+                    </button>
+                  ) : null}
+                  {watch.kind !== "many" ? (
+                    <a
+                      className="kbot-guided-run__link"
+                      href={advancedHref}
+                      data-testid="run-guided-advanced-link"
+                      onClick={watchInAdvanced}
+                    >
+                      See every detail in Advanced
+                    </a>
+                  ) : null}
+                </div>
+              ) : null}
+            </WatchRunColumn>
+            {activity}
           </div>
         ) : null}
       </section>
