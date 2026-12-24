@@ -22,7 +22,11 @@ MAX_WALLETS = 8
 MAX_LEGS = 500
 PAGE = 100
 REFRESH_MS = 15_000
+_FIRST_S = 1_577_836_800  # 2020-01-01 UTC. Polymarket opened in 2020, so no trade or working clock reads earlier.
+_FIRST_MS = _FIRST_S * 1000
 _LAST_MS = 253402300799999  # The last millisecond of the year 9999.
+_SKEW_S = 60  # Normal skew: a trade time up to this far after this computer's clock is saved as read.
+_DAY_S = 86_400  # A trade time further ahead than this is a bad reply, not a clock that is behind.
 _ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
 _ID = re.compile(r"0x[0-9a-fA-F]{64}")
 _MAX_FILE = 4 * 1024 * 1024
@@ -30,7 +34,7 @@ _FIELDS = ("asset", "side", "conditionId", "transactionHash", "size", "price", "
 
 
 class _AfterClock(ValueError):
-    """A trade dated after the moment it was first seen."""
+    """A trade dated more than normal skew, but at most a day, after the moment it was first seen."""
 
 
 def _bytes(data):
@@ -71,15 +75,21 @@ def _request(body):
 
 
 def _read(home, key, clock_ms, transport):
-    """One public GET through the shared transport, paced and paused with the worker's Polymarket reads.
+    """One public GET through the shared transport, paced with the worker's Polymarket reads.
 
-    The transport turns network failures into PredictionReadError. An OSError here is local, such as an
-    unwritable request budget, and the route names it as a storage failure.
+    Failures of this host pause later refreshes only, through a record of its own. The transport turns
+    network failures into PredictionReadError. An OSError here is local, such as an unwritable request
+    budget, and the route names it as a storage failure.
     """
     from krellbot.application.observation_scheduler import DEFAULT_READS, RequestWindow
 
     window = RequestWindow(
-        home, "polymarket", transport or PublicPredictionTransport(SOURCE), limit=DEFAULT_READS, clock_ms=clock_ms
+        home,
+        "polymarket",
+        transport or PublicPredictionTransport(SOURCE),
+        limit=DEFAULT_READS,
+        clock_ms=clock_ms,
+        pause_key=SOURCE,
     )
     try:
         return window.get_json(f"{TRADES}?user={key}&limit={PAGE}&takerOnly=false")
@@ -107,18 +117,24 @@ def _amount(raw, upper):
 
 
 def _trade(key, row, seen):
-    """One leg bound to its wallet. A malformed leg raises ValueError; one dated after `seen`, _AfterClock."""
+    """One leg bound to its wallet, first seen at `seen` by this computer's clock.
+
+    Each time is kept as its own clock read it, so the trade time can be up to _SKEW_S after `seen`. A leg
+    dated later than that, but at most a day after `seen`, raises _AfterClock. Any other malformed leg,
+    including one dated before 2020 or further ahead, raises ValueError.
+    """
     if not isinstance(row, dict) or address(row["proxyWallet"]) != key:
         raise ValueError
     asset = row["asset"]
     if (
         type(seen) is not int
+        or not _FIRST_MS <= seen <= _LAST_MS
         or not isinstance(asset, str)
         or not re.fullmatch(r"[1-9][0-9]{0,77}", asset)
         or int(asset) >= 2**256
         or row["side"] not in ("BUY", "SELL")
         or type(row["timestamp"]) is not int
-        or row["timestamp"] <= 0
+        or not _FIRST_S <= row["timestamp"] <= seen // 1000 + _DAY_S
     ):
         raise ValueError
     item = {k: row[k] for k in _FIELDS}
@@ -127,7 +143,7 @@ def _trade(key, row, seen):
             raise ValueError
         item[field] = item[field].lower()
     item.update(size=_amount(item["size"], 10**15), price=_amount(item["price"], 1))
-    if item["timestamp"] > seen // 1000:
+    if item["timestamp"] > seen // 1000 + _SKEW_S:
         raise _AfterClock
     return {**item, "first_seen_ms": seen, "sha256": digest([key, item])}
 
@@ -152,7 +168,7 @@ def _restore(item):
         or not isinstance(rows, list)
         or len(rows) > MAX_LEGS
         or (stamp is None and (rows or count))
-        or (stamp is not None and (type(stamp) is not int or not 0 < stamp <= _LAST_MS))
+        or (stamp is not None and (type(stamp) is not int or not _FIRST_MS <= stamp <= _LAST_MS))
     ):
         raise ValueError
     unique = {}
@@ -203,8 +219,11 @@ def snapshot(home):
 def _refresh(home, wallet, clock_ms, transport):
     """Add the latest public page to one wallet. Any refusal leaves the saved history as it was."""
     key, previous = wallet["address"], wallet["last_read_ms"]
+    now = clock_ms()
+    if not _FIRST_MS <= now <= _LAST_MS:
+        raise _clock_error()  # A clock from before Polymarket existed reads nothing.
     if previous is not None:
-        waited = clock_ms() - previous
+        waited = now - previous
         if waited < 0:
             raise _clock_error()
         if waited < REFRESH_MS:
@@ -216,7 +235,7 @@ def _refresh(home, wallet, clock_ms, transport):
             )
     rows = _read(home, key, clock_ms, transport)
     seen = clock_ms()
-    if not 0 < seen <= _LAST_MS or (previous is not None and seen <= previous):
+    if not _FIRST_MS <= seen <= _LAST_MS or (previous is not None and seen <= previous):
         raise _clock_error()
     legs = {leg["sha256"]: leg for leg in wallet["trades"]}
     try:

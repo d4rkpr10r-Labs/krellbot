@@ -596,3 +596,4 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - The public transport drops the raw HTTP status, so a provider 400 or 403 on one request pauses the whole provider.
 - The paper capabilities payload has no observation-worker status, so the estimated next check on a prediction run cannot account for a running worker.
 - The public prediction transport (`predictions/public_http.py`) bounds each socket wait at 5 s but not the whole read, so a reply that drips slowly can hold the capture lock or the wallet history lock for longer.
+- Retrying a wallet remove after a lost reply answers 409 `wallet_not_tracked`, although the first request removed the address.
