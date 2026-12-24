@@ -1,0 +1,61 @@
+name: Pack submission
+description: Tell us about a strategy pack you submitted to the community packs repository.
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Community packs do not live in this repository. The pack itself goes in as a pull request to the community packs repository, as [docs/community.md](../blob/main/docs/community.md) describes: add `packs/<id>.json`, regenerate the index, and open the pull request. That repository's checks run `krellbot lint` on your pack. Use this form to link that pull request and describe the pack.
+
+        The format is in [docs/pack-format.md](../blob/main/docs/pack-format.md). Run `krellbot lint path/to/your-pack.json` before you submit.
+
+        A community pack is listed as unverified, with no guarantee. The maintainers do not review every pack and do not run it. Anyone who installs your pack can run it on paper, and, in a build that allows live trading, arm it live with their own money.
+
+        A problem with someone else's community pack goes to the community packs repository, not here.
+
+  - type: input
+    id: pull-request
+    attributes:
+      label: Pull request
+      description: The link to your pull request in the community packs repository.
+    validations:
+      required: true
+
+  - type: input
+    id: pack-id
+    attributes:
+      label: Pack id and version
+      description: The `id` and `version` in your pack file.
+      placeholder: "trend-follow 1.0.0"
+    validations:
+      required: true
+
+  - type: textarea
+    id: what-it-does
+    attributes:
+      label: What the pack does
+      description: In plain words, when it buys, when it sells, and what limits its risk. Name the markets and the timeframe it trades.
+    validations:
+      required: true
+
+  - type: textarea
+    id: lint-output
+    attributes:
+      label: Lint output
+      description: Paste what `krellbot lint` printed for your pack.
+      render: text
+    validations:
+      required: true
+
+  - type: checkboxes
+    id: confirm
+    attributes:
+      label: Before you submit
+      options:
+        - label: The pack is JSON only, with no executable code.
+          required: true
+        - label: Its `author` and `origin` fields are filled in, and `origin` says it is a community pack and unverified.
+          required: true
+        - label: Nothing in the pack or this issue presents a backtest or paper result as market performance, or promises returns.
+          required: true
+        - label: I wrote the pack, or I have the right to share it.
+          required: true
