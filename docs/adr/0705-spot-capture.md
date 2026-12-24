@@ -51,8 +51,16 @@ list** moves the file aside in the same folder and starts an empty list.
 Recordings stay.
 
 The observation worker records spot books only with `--spot-budget`. Each
-exchange then reads on its own thread, outside the prediction passes, and
-never uses or pauses a prediction request window (ADR 0404).
+exchange then reads on its own thread and never uses or pauses a prediction
+request window (ADR 0404). The threads start after a pass that held the
+worker lock and run beside the prediction passes. With `--once`, they run
+after the prediction work, and an interrupt starts no further read.
+
+Reads on one exchange start at least a second apart, whatever the budget.
+Failed reads pause that exchange the way failures pause a prediction
+provider: 1 second, doubling up to 64, or a longer Retry-After given in
+seconds, up to 64. A successful read ends the pause. The worker keeps it
+in memory only.
 
 ## Consequences and reversal
 

@@ -417,6 +417,17 @@ def test_an_unreadable_watch_list_says_so_and_a_new_list_keeps_the_old_file(home
         assert _post(app, csrf, session, watch.replace("watch", "unwatch")) == (409, {"code": "spot_watchlist_busy"})
 
 
+def test_a_watch_list_nested_too_deep_to_parse_is_unreadable_and_can_be_set_aside(home, monkeypatch):
+    monkeypatch.setattr(spot_books, "_fetch", lambda *_: pytest.fail("Attempted public read"))
+    (home / "markets").mkdir(parents=True, exist_ok=True)
+    (home / "markets" / "spot-watch-v1.json").write_bytes(b"[" * 100_000)
+    app = _build_app(home)
+    csrf, session = _bootstrap_session(app)
+    assert _get(app, PATH, session=session) == (409, {"code": "spot_watchlist_unreadable"})
+    status, view = _post(app, csrf, session, "action=reset")
+    assert status == 200 and view["items"] == []
+
+
 _INTERRUPTED_WRITE = r"""
 import os, sqlite3, sys
 conn = sqlite3.connect(sys.argv[1], isolation_level=None)

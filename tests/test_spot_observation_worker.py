@@ -1,8 +1,15 @@
 """The foreground worker reads spot books only with an explicit budget, apart from prediction work."""
 
+import _thread
+import io
+import itertools
 import json
 import threading
 import time
+import urllib.error
+import urllib.request
+from email.message import Message
+from types import SimpleNamespace
 
 import pytest
 
@@ -23,7 +30,7 @@ def _watch(home):
 
 
 def _captured(report):
-    return sum(row["captured"] for row in report["spot"].values())
+    return sum(row["captured"] for rows in report["spot"].values() for row in rows)
 
 
 def test_once_and_restart_preserve_budgeted_spot_cadence(home, monkeypatch, capsys):
@@ -44,7 +51,7 @@ def test_once_and_restart_preserve_budgeted_spot_cadence(home, monkeypatch, caps
         assert scheduler.main(["--once", "--spot-budget", "1"]) == 0
         report = json.loads(capsys.readouterr().out)
         assert _captured(report) == count
-        assert all(row["attempts"][provider] <= 1 for provider, row in report["spot"].items())
+        assert all(row["attempts"][provider] <= 1 for provider, rows in report["spot"].items() for row in rows)
     assert len(calls) == len(set(calls)) == 3
 
 
@@ -56,7 +63,7 @@ def test_offline_suppresses_public_spot_and_invalid_budgets_never_start(home, mo
     assert scheduler.main(["--once", "--spot-budget", "1"]) == 0
     assert json.loads(capsys.readouterr().out) == {"runs": [], "offline": True}
     reports = []
-    ObservationScheduler(home, spot=SpotCaptureService(home)).serve(
+    ObservationScheduler(home).serve(
         wait=lambda seconds: len(reports) == 3, emit=reports.append, spot_budgets={"spot-kraken": 1}
     )
     assert reports == [{"runs": [], "offline": True}] * 3
@@ -86,11 +93,11 @@ def test_a_stalled_exchange_delays_neither_prediction_passes_nor_the_other_excha
         recorded = any("spot-kraken" in r.get("spot", {}) for r in reports)
         return len(reports) >= 3 and recorded
 
-    worker = ObservationScheduler(home, spot=SpotCaptureService(home))
+    worker = ObservationScheduler(home)
     try:
         worker.serve(wait=wait, emit=reports.append, spot_budgets={"spot-kraken": 1, "spot-coinbase": 1})
         assert not release.is_set() and set(waits) == {1}
-        kraken = [r["spot"]["spot-kraken"] for r in reports if "spot" in r]
+        kraken = [row for r in reports if "spot" in r for row in r["spot"].get("spot-kraken", [])]
         assert kraken[0]["captured"] == 1 and kraken[0]["busy"] == []
         assert all("spot-coinbase" not in r.get("spot", {}) for r in reports)
         assert all("capture" in r and "runs" in r for r in reports)
@@ -111,9 +118,9 @@ def test_a_failing_exchange_leaves_a_gap_and_never_pauses_prediction_providers(h
         raise ConnectionResetError("private")
 
     monkeypatch.setattr(spot_books, "_fetch", fetch)
-    worker = ObservationScheduler(home, spot=SpotCaptureService(home))
+    worker = ObservationScheduler(home)
     report = worker.step(spot_budgets={"spot-kraken": 1, "spot-coinbase": 1})
-    assert {p: r["gaps"] for p, r in report["spot"].items()} == {"spot-kraken": 1, "spot-coinbase": 1}
+    assert {p: rows[0]["gaps"] for p, rows in report["spot"].items()} == {"spot-kraken": 1, "spot-coinbase": 1}
     assert report["paused"] == [] and not any(window.paused() for window in worker.windows.values())
     assert not list((home / "run").glob("observation-backoff-*"))
     assert ObservationStore(home).history("spot-kraken", "XBTUSD")[0]["gap"] == "provider_unavailable"
@@ -126,9 +133,144 @@ def test_a_second_worker_starts_no_spot_reads(home, monkeypatch, capsys):
     with TickLock(home, "observation-worker") as held:
         assert held
         with pytest.raises(WorkerBusy):
-            ObservationScheduler(home, spot=SpotCaptureService(home)).serve(
+            ObservationScheduler(home).serve(
                 wait=lambda seconds: pytest.fail("A busy worker kept looping."), spot_budgets={"spot-kraken": 1}
             )
         assert scheduler.main(["--spot-budget", "1"]) == 1
     assert json.loads(capsys.readouterr().out)["error"] == "observation_worker_active"
     assert not any(t.name.startswith("observation-spot-") for t in threading.enumerate())
+
+
+def test_an_interrupt_during_once_starts_no_further_spot_read(home, monkeypatch):
+    _watch(home)
+    started, release = [], threading.Event()
+
+    def fetch(host, path):
+        started.append(path)
+        if len(started) == 1:
+            _thread.interrupt_main()  # Ctrl-C while the first read is under way.
+        release.wait(2)
+        return json.dumps(COINBASE).encode()
+
+    monkeypatch.setattr(spot_books, "_fetch", fetch)
+    worker = ObservationScheduler(home)
+    try:
+        with pytest.raises(KeyboardInterrupt):
+            worker.step(spot_budgets={"spot-coinbase": 2})
+        spot = [t for t in threading.enumerate() if t.name.startswith("observation-spot-")]
+        # The read under way may finish, and the process need not wait for it.
+        assert spot and all(t.daemon for t in spot)
+    finally:
+        release.set()
+        for thread in threading.enumerate():
+            if thread.name.startswith(("observation-spot-", "spot-book-")):
+                thread.join(5)
+    assert started == ["/products/BTC-USD/book?level=2"]
+
+
+def test_spot_reads_on_one_exchange_start_at_least_a_second_apart_whatever_the_budget(home, monkeypatch, capsys):
+    assert scheduler.SPOT_GAP_S == 1
+    monkeypatch.setattr(scheduler, "SPOT_GAP_S", 0.3)
+    service = SpotCaptureService(home)
+    for pair in ("BTC-USD", "ETH-USD", "SOL-USD"):
+        service.watch("coinbase", pair, True)
+    starts = []
+
+    def fetch(host, path):
+        starts.append(time.monotonic())
+        return json.dumps(COINBASE).encode()
+
+    monkeypatch.setattr(spot_books, "_fetch", fetch)
+    report = ObservationScheduler(home).step(spot_budgets={"spot-coinbase": 3})
+    assert [row["captured"] for row in report["spot"]["spot-coinbase"]] == [3]
+    assert len(starts) == 3 and all(later - earlier >= 0.3 for earlier, later in itertools.pairwise(starts))
+    with pytest.raises(SystemExit):
+        scheduler.main(["--help"])
+    assert "at least a second apart" in " ".join(capsys.readouterr().out.split())
+
+
+def test_failures_and_a_rate_limit_pause_only_that_exchange_in_the_prediction_window_shape(home, monkeypatch):
+    _watch(home)
+    clock = [1_800_000_000_000]
+    monkeypatch.setattr(spot_books, "time", SimpleNamespace(time_ns=lambda: clock[0] * 1_000_000))
+    monkeypatch.setattr(scheduler, "SPOT_GAP_S", 0)
+    refusals = {"coinbase": [spot_books.RateLimited(30)], "kraken": [ConnectionResetError(), ConnectionResetError()]}
+    calls = []
+
+    def fetch(host, path):
+        venue = "coinbase" if "coinbase" in host else "kraken"
+        calls.append(venue)
+        if refusals[venue]:
+            raise refusals[venue].pop(0)
+        return json.dumps(COINBASE if venue == "coinbase" else KRAKEN).encode()
+
+    monkeypatch.setattr(spot_books, "_fetch", fetch)
+    worker = ObservationScheduler(home, clock_ms=lambda: clock[0])
+    passes = []
+    for later in (0, 15_000, 1_000, 15_000):
+        clock[0] += later
+        report = worker.step(spot_budgets={"spot-kraken": 1, "spot-coinbase": 2})
+        assert report["paused"] == []
+        passes.append({p[5:]: rows[0] for p, rows in report["spot"].items()})
+    # A first failure pauses one second and the next two. Coinbase's Retry-After of 30 seconds is longer.
+    assert passes[0]["kraken"]["gaps"] == 1
+    assert {k: passes[0]["coinbase"][k] for k in ("attempts", "backlog", "gaps")} == {
+        "attempts": {"spot-kraken": 0, "spot-coinbase": 1},
+        "backlog": {"spot-kraken": 0, "spot-coinbase": 1},
+        "gaps": 1,
+    }
+    assert passes[1]["kraken"]["gaps"] == 1 and passes[1]["coinbase"] == {"paused_ms": 15_000}
+    assert passes[2] == {"kraken": {"paused_ms": 1_000}, "coinbase": {"paused_ms": 14_000}}
+    assert passes[3]["kraken"]["captured"] == 1 and passes[3]["coinbase"]["captured"] == 2
+    assert sorted(calls) == ["coinbase"] * 3 + ["kraken"] * 3
+    assert not any(window.paused() for window in worker.windows.values())
+
+
+def test_a_rate_limit_reply_carries_its_retry_after_and_stays_a_gap(monkeypatch):
+    replies = []
+
+    def refuse(request, timeout):
+        headers = Message()
+        headers["Retry-After"] = replies.pop(0)
+        raise urllib.error.HTTPError(request.full_url, 429, "Too Many Requests", headers, io.BytesIO(b"/private"))
+
+    monkeypatch.setattr(urllib.request, "build_opener", lambda *_: SimpleNamespace(open=refuse))
+    for header, seconds in (("30", 30), ("Wed, 21 Oct 2015 07:28:00 GMT", None)):
+        replies.append(header)
+        with pytest.raises(spot_books.RateLimited) as limited:
+            spot_books._fetch("api.kraken.com", "/0/public/Depth?pair=XBTUSD&count=50")
+        assert limited.value.retry_after == seconds and "private" not in str(limited.value)
+    replies.append("5")
+    seen = []
+    row = spot_books.observe("coinbase", "ETH-USD", refused=seen.append)
+    assert row["gap"] == "provider_unavailable" and [e.retry_after for e in seen] == [5]
+
+
+def test_serve_starts_spot_reads_after_owning_the_home_and_reports_each_pass_since_the_last_line(home, monkeypatch):
+    SpotCaptureService(home).watch("kraken", "XBTUSD", True)
+    monkeypatch.setattr(spot_books, "_fetch", lambda *_: json.dumps(KRAKEN).encode())
+    worker = ObservationScheduler(home)
+    real_step, steps = worker.step, []
+
+    def step(**options):
+        steps.append(options)
+        if len(steps) == 1:
+            raise OSError("The worker lock could not be opened.")
+        return real_step(**options)
+
+    monkeypatch.setattr(worker, "step", step)
+    reports, spot_threads = [], []
+
+    def wait(seconds):
+        spot_threads.append(sum(t.name.startswith("observation-spot-") for t in threading.enumerate()))
+        time.sleep(3 if len(reports) == 2 else 0.01)
+        return len(reports) == 3
+
+    try:
+        worker.serve(wait=wait, emit=reports.append, spot_budgets={"spot-kraken": 1})
+    finally:
+        for thread in threading.enumerate():
+            if thread.name.startswith(("observation-spot-", "spot-book-")):
+                thread.join(5)
+    assert reports[0]["error"] == "observation_pass_unavailable" and spot_threads[:2] == [0, 1]
+    assert len(reports[2]["spot"]["spot-kraken"]) >= 2

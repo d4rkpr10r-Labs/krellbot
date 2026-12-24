@@ -165,14 +165,23 @@ per exchange, from 0 to 10. It defaults to 0, which reads none.
 Each exchange reads on its own thread, one pass a second, apart from the
 prediction checks and captures. A slow exchange delays only its own pairs.
 One read holds that thread for at most 10 seconds. With `--once`, spot
-reads come after the prediction work. Spot reads never use the prediction
-request limits and never pause them. Offline mode reads nothing.
+reads come after the prediction work, and Ctrl-C starts no further read.
+Spot reads never use the prediction request limits and never pause them.
+Offline mode reads nothing.
 
-Exchanges limit public requests from one address. Paper ticks and the
-preview share that limit, so keep the budget low. At 1, an exchange gets at
-most one request a second, enough for 15 watched pairs. The worker also
-checks existing prediction paper runs. Freeze new entries first if you only
-want to observe.
+Reads on one exchange start at least a second apart, whatever the budget,
+so a pass with a budget of 10 can take 10 seconds. After a failed read,
+that exchange pauses for 1 second, then 2, 4 and so on up to 64. If the
+exchange asks for a longer wait in seconds, the worker waits that long, up
+to 64 seconds. A successful read ends the pause. Pauses last only while
+the worker runs. Each output line lists every spot pass since the line
+before.
+
+Exchanges limit public requests from one address. Paper ticks, the preview
+and **Record due books** share that limit. The worker sends each exchange
+at most one book request a second, enough for 15 watched pairs. The worker
+also checks existing prediction paper runs. Freeze new entries first if you
+only want to observe.
 
 ### Workstation model receipts
 

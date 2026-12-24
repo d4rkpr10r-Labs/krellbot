@@ -157,7 +157,12 @@ class SpotCaptureService:
             except WatchlistUnreadable:
                 os.replace(self.path, self.path.with_name(f"spot-watch-v1.unreadable-{self.clock()}.json"))
 
-    def run_once(self, budgets: dict[str, int]) -> dict:
+    def run_once(self, budgets: dict[str, int], *, ready=None) -> dict:
+        """Read each exchange's due pairs, oldest due first, up to its budget.
+
+        With ``ready``, each read first asks ``ready(provider)``. False ends that exchange's pass,
+        and the pairs it did not read stay due.
+        """
         if set(budgets) - set(PROVIDERS) or any(type(n) is not int or n < 0 for n in budgets.values()):
             raise ValueError
         if prediction_offline():
@@ -173,7 +178,7 @@ class SpotCaptureService:
 
         def run(provider):
             try:
-                passes[provider] = self._pass(store, provider, budgets[provider], keys)
+                passes[provider] = self._pass(store, provider, budgets[provider], keys, ready)
             except BaseException as exc:  # noqa: BLE001 - raised again on the calling thread
                 passes[provider] = exc
 
@@ -194,7 +199,7 @@ class SpotCaptureService:
                 raise passes[provider]
         return {**_report(passes), "busy": [p[5:] for p in providers if passes[p] is None]}
 
-    def _pass(self, store, provider, budget, keys):
+    def _pass(self, store, provider, budget, keys, ready=None):
         """One exchange's due pairs, oldest due first. None when another pass holds the exchange."""
         venue = provider[5:]
         done = {"attempts": 0, "backlog": 0, "captured": 0, "gaps": 0}
@@ -210,12 +215,17 @@ class SpotCaptureService:
                 # A due time more than one interval away comes from a clock that has since stepped back.
                 return at if at <= now + INTERVAL_MS else now
 
+            stopped = False
             for key in sorted(keys, key=lambda k: (due(k), k)):
                 pair = key[1]
                 previous = heads.get(key, {})
                 if due(key) > now:
                     continue
-                if done["attempts"] >= budget:
+                if stopped or done["attempts"] >= budget:
+                    done["backlog"] += 1
+                    continue
+                if ready is not None and not ready(provider):
+                    stopped = True  # This pair and the rest stay due.
                     done["backlog"] += 1
                     continue
                 done["attempts"] += 1
