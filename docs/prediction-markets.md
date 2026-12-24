@@ -383,7 +383,17 @@ paper balance changes.
 
 A waiting run card names the provider whose newer book it needs. It shows
 the estimated next check, or says the time is unknown. The estimate depends
-on the scheduler, busy providers and the run rotation. A later book can
-still have worse prices or too little depth. The waiting decision can
-expire before the next check. While new entries are frozen, no check can
-fill the entry.
+on the scheduler, busy providers and the run rotation.
+
+A waiting decision is kept for up to 60 seconds. A check in that time can
+fill it only from a book observed after the decision. On the hourly
+schedule it lapses before the next check, so that check makes a new
+decision from fresh quotes. An observation worker can check sooner. A
+later book can still have worse prices or too little depth.
+
+An entry freeze drops a waiting decision for good. The decision cannot
+fill, even after a release. While the freeze lasts, checks make no entry.
+If the freeze was engaged and released since the decision, the next check
+makes no entry, and a check after that can decide again. If the card
+cannot read the freeze status, it says it cannot tell whether the entry
+can fill.

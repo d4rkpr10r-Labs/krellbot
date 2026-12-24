@@ -1,6 +1,7 @@
 """The exact two-stage recordings shipped in the UI run offline against the real paper engine."""
 
 import json
+import re
 from decimal import Decimal
 from pathlib import Path
 
@@ -45,6 +46,8 @@ def test_shipped_examples_retain_then_fill_only_on_a_later_provider_book(provide
             order = report["events"][-1]["order"]
             assert report["events"][-1]["status"] == "filled"
             assert (order["filled"], order["intent"], order["fee"]) == ("5", "buy_yes", account["fees"])
+            # The guide accepts plain decimal strings only, with at most 18 places.
+            assert all(re.fullmatch(r"[0-9]+(\.[0-9]{1,18})?", account[k]) for k in ("cash", "fees"))
             assert Decimal(account["fees"]) > 0
             assert Decimal(account["cash"]) + Decimal(account["fees"]) == Decimal("97.5")
             assert account["realized_pnl"] == "0"

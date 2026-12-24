@@ -1,6 +1,7 @@
 import { useState } from "react";
 import { getCsrf } from "../../session";
 import { PROVIDERS, type Provider } from "./client";
+import type { EntryGate } from "./predictionFreshness";
 import examples from "./waitExamples.json";
 
 type Phase = "ready" | "waiting" | "filled";
@@ -20,18 +21,38 @@ function exact(value: unknown): bigint | null {
 // 100 of paper cash less 5 contracts at 0.50. The fee is the only other cost.
 const AFTER_FILL = exact("97.5");
 
-export function WaitingCondition({provider, state, status, reason, expired, frozen}: {
-  provider: Provider; state: string; status?: string; reason?: string; expired: boolean; frozen: boolean;
+/**
+ * What a waiting run needs next. The run engine keeps a decision for max_age_ms (60 s), so on the
+ * hourly schedule the next check usually decides again. An observation worker can check sooner.
+ */
+export function WaitingCondition({provider, state, status, reason, expired, gate, created, now, maxAge}: {
+  provider: Provider; state: string; status?: string; reason?: string; expired: boolean; gate: EntryGate;
+  created?: number; now: number; maxAge: number;
 }) {
   if (status && status !== "waiting") return null;
   if (state !== "armed") return <p>New entries are {state}. No entry check is scheduled.</p>;
-  if (frozen) return <p>New entries are frozen. No check can fill an entry until the freeze is released.</p>;
   if (expired) return <p>The forecast is past its deadline. Another check cannot fill this entry.</p>;
+  if (gate === "unknown") return <p>The entry freeze status is unknown. Whether a check can fill an entry is unknown.</p>;
+  if (gate === "frozen") return <p>{status
+    ? "New entries are frozen. The next check drops this waiting decision. It cannot fill, even after a release. "
+      + "After a release, a later check can make a new decision from fresh quotes."
+    : "New entries are frozen. Checks make no entry while the freeze lasts."}</p>;
   if (!status) return <p>The first check needs an open market, current fees and fresh quotes for this forecast.</p>;
+  if (gate === "dropped") return <p>{"An entry freeze since this decision dropped it. The next check makes no entry. "
+    + "A check after that can make a new decision from fresh quotes."}</p>;
   if (reason !== "awaiting_post_intent_book")
     return <p>The missing condition is unknown. Refresh the run to check the latest decision.</p>;
-  return <p>A fill needs a {provider === "kalshi" ? "Kalshi YES" : "Polymarket token"} book observed after the decision.
-    It still needs enough size at the limit or better to fill in full. A book with the original timestamp cannot confirm a fill.</p>;
+  const book = provider === "kalshi" ? "Kalshi YES" : "Polymarket token";
+  const seconds = maxAge / 1000;
+  const lapsed = created !== undefined && Number.isSafeInteger(created) && created > 0 && created <= now
+    && now - created > maxAge;
+  return <p>{lapsed
+    ? `This decision is more than ${seconds} seconds old, so it has lapsed. The next check makes a new decision `
+      + `from fresh quotes. A fill then needs a ${book} book observed after that decision, with enough size at the `
+      + "limit or better."
+    : `A decision is kept for up to ${seconds} seconds. A check in that time can fill it only from a ${book} book `
+      + "observed after the decision, with enough size at the limit or better. A book with the original timestamp "
+      + `cannot confirm a fill. After ${seconds} seconds, the next check makes a new decision from fresh quotes.`}</p>;
 }
 
 export function EventWaitGuide() {
@@ -100,12 +121,13 @@ export function EventWaitGuide() {
     <p>Start with 100 {unit}. The example estimates a 90% chance of YES and asks for 5 contracts at 0.50 each.</p>
     {phase === "ready" && <p>First, see what happens when the second check returns the original book.</p>}
     <div role="status">
+      {/* The region is read as a whole, so a running replay hides the previous step. */}
       {busy && <p>Replaying the example…</p>}
-      {phase === "waiting" && <p>Both books have the same timestamp. The decision is waiting. No cash was spent.
+      {!busy && phase === "waiting" && <p>Both books have the same timestamp. The decision is waiting. No cash was spent.
         Next, check a book recorded two seconds after the decision.</p>}
-      {phase === "filled" && <p>5 YES contracts filled on the later book. It still offered enough size at the limit.
+      {!busy && phase === "filled" && <p>5 YES contracts filled on the later book. It still offered enough size at the limit.
         The position is open. Its settlement is unknown.</p>}
-      {balance && <p>Made-up example · Remaining cash {balance.cash} {unit} · Fees {balance.fees} {unit}</p>}
+      {!busy && balance && <p>Made-up example · Remaining cash {balance.cash} {unit} · Fees {balance.fees} {unit}</p>}
     </div>
     {/* aria-disabled, not disabled: a disabled button would drop keyboard focus mid-replay. */}
     <button type="button" aria-disabled={busy} onClick={() => {

@@ -331,3 +331,9 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
 .market-wait-guide { max-width: 68ch; }
 .market-wait-guide .market-field { max-width: 24rem; }
 .market-wait-guide button[aria-disabled="true"] { opacity: 0.45; cursor: not-allowed; }
+/* It stays focusable while busy, so cancel the shell's hover and press effects. */
+.kbot-shell .market-wait-guide button[aria-disabled="true"]:is(:hover, :active) {
+  border-color: var(--line);
+  transform: none;
+  filter: none;
+}
