@@ -2,7 +2,10 @@
 
 import copy
 import json
+import random
+import re
 from decimal import Decimal
+from types import SimpleNamespace
 
 import pytest
 
@@ -314,6 +317,71 @@ def test_a_no_break_space_in_a_title_reads_as_a_space(tmp_path, workstation, spa
     query["polymarket"][0]["title"] += "\u202e"
     with pytest.raises(ValueError):
         scan(tmp_path, **query)
+
+
+@pytest.mark.parametrize(
+    "negation",
+    ["won't", "won\u2019t", "can't", "don\u2019t", "doesn't", "isn\u2019t", "didn\u02bct"],
+    ids=["wont", "wont_curly", "cant", "dont_curly", "doesnt", "isnt_curly", "didnt_modifier"],
+)
+def test_a_word_ending_in_nt_counts_as_a_negation_not_as_extra_words(tmp_path, workstation, negation):
+    _, _, venues = workstation
+    query, _ = sample(tmp_path, venues)
+    query["kalshi"][0]["title"] = "Will the Fed cut in 2026?"
+    query["polymarket"][0]["title"] = f"The Fed {negation} cut interest rates in 2026?"
+    # Like "not", the negation does not count, so the question and its opposite still pair up for review.
+    [item] = scan(tmp_path, **query)["candidates"]
+    assert item["shared_words"] == ["cut", "fed"]
+    assert item["orientation"] == "unknown" and not item["equivalent"]
+    assert item["declared_orientation"] == {"kalshi": "yes", "polymarket": "yes"}
+
+
+def test_an_overlong_title_is_refused_before_its_characters_are_read(tmp_path, workstation, monkeypatch):
+    _, _, venues = workstation
+    query, _ = sample(tmp_path, venues)
+    query["kalshi"][0]["title"] = "Will BTC exceed $90,000 by Friday?" + "\u00a0" * 100_000
+    seen = []
+    real = cross_venue.unicodedata
+    monkeypatch.setattr(
+        cross_venue, "unicodedata", SimpleNamespace(category=lambda c: seen.append(c) or real.category(c))
+    )
+    with pytest.raises(ValueError):
+        scan(tmp_path, **query)
+    # The 512-character limit holds before any space is rewritten, so a long title costs nothing.
+    assert len(seen) <= 512
+
+
+# The negation rule as it read when a search could start inside a word.
+_UNANCHORED_NEGATION = re.compile(r"[^\W\d_]+n['\u2019\u02bc]t(?![^\W\d_])")
+
+
+def _titles():
+    fixed = [
+        "won't", "isn\u2019t", "didn\u02bct", "can't stop", "The Fed won't cut", "don'tn't", "a'bn't", "n't",
+        "xn't", "abcn'tdef", "doesn't-stop", "won't2", "won't_", "_won't", "2won't", "\ufb03n't", "\ufb03" * 512,
+        "it's", "nt", "n'", "rock'n'roll isn't", "o'neill won't", "\u00f1n't", "\u00c9MN'T", "isn''t", "isn't't",
+    ]  # fmt: skip
+    rng = random.Random(1307)
+    alphabet = ["a", "n", "t", "N", "T", "'", "\u2019", "\u02bc", " ", "_", "1", "-", "\u00e9", "\ufb03"]
+    return fixed + ["".join(rng.choice(alphabet) for _ in range(rng.randrange(1, 40))) for _ in range(2000)]
+
+
+def test_looking_for_negations_only_at_word_starts_finds_the_same_words(monkeypatch):
+    titles = _titles()
+    tokens = [cross_venue._tokens(t) for t in titles]
+    spans = [[m.span() for m in cross_venue._NEGATION.finditer(t.casefold())] for t in titles]
+    assert any(spans) and not all(spans)
+    monkeypatch.setattr(cross_venue, "_NEGATION", _UNANCHORED_NEGATION)
+    assert [cross_venue._tokens(t) for t in titles] == tokens
+    assert [[m.span() for m in _UNANCHORED_NEGATION.finditer(t.casefold())] for t in titles] == spans
+
+
+def test_a_negation_is_looked_for_only_from_the_start_of_a_word():
+    # A search that may start inside a word reads the rest of that word again from each of its letters, so a long
+    # title costs the square of its length. Started only where a word starts, each word is read once.
+    word = "\ufb03".casefold() * 512 + "n't"
+    assert cross_venue._NEGATION.match(word, 0)
+    assert all(cross_venue._NEGATION.match(word, start) is None for start in range(1, len(word)))
 
 
 def test_a_non_finite_term_refuses_the_scan_even_when_no_pair_is_nominated(tmp_path, workstation):
