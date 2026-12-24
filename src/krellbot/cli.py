@@ -1,5 +1,6 @@
 """Krellbot local app. History is local. Orders go only to the Kraken demo host."""
 
+import contextlib
 import json
 import os
 import sys
@@ -1308,7 +1309,18 @@ def _ensure_paper_instrument_rules(home, armed_list, *, transport) -> None:
     by_venue: dict[str, list[str]] = {}
     for armed in paper:
         by_venue.setdefault(armed.venue, []).append(armed.pair)
+    from krellbot.data.expanded_spot import MARKETS, load, refresh
+
     for venue, pairs in by_venue.items():
+        if venue in MARKETS:
+            for pair in pairs:
+                try:
+                    load(home, venue, pair)
+                except ValueError:
+                    # No refresh failure ever fails the tick: the rules provider emits the typed refusal.
+                    with contextlib.suppress(Exception):
+                        refresh(home, venue, pair)
+            continue
         ensure_instrument_rules(home, venue=venue, pairs=pairs, transport=transport)
 
 
@@ -1554,13 +1566,17 @@ def _record_fetch_error(
     exc_type_name: str,
     reason: str = "fetch_error",
     failure_code: str | None = None,
+    metadata_refusal: str | None = None,
 ) -> None:
     """Append a `reason: fetch_error` tick record before exit 1.
 
     Only the market whose fetch failed carries the closed ``failure_code``;
-    markets left unchecked by the abort (``check_incomplete``) do not.
+    markets left unchecked by the abort (``check_incomplete``) do not. A
+    closed instrument metadata code (``metadata_refusal``) raises its
+    Operations alert, as a refused entry's does.
     """
     from krellbot import journal as kb_journal
+    from krellbot.data.instruments import REFUSAL_CODES
 
     detail = {
         "reason": reason,
@@ -1570,6 +1586,8 @@ def _record_fetch_error(
     }
     if reason == "fetch_error" and failure_code in FEED_FAILURE_CODES:
         detail["failure_code"] = failure_code
+    if metadata_refusal in REFUSAL_CODES:
+        detail["metadata_refusal"] = metadata_refusal
     try:
         kb_journal.append(
             {
@@ -1672,8 +1690,13 @@ def _deliver_alerts_after_tick(home) -> None:
 
 
 def _tick_venues(home, *, venue, offline, fetch, transport) -> int:
-    """Tick ``venue``, or every armed venue when it is None."""
+    """Tick ``venue``, or every armed venue when it is None.
+
+    A registered public paper market is ticked apart (``_tick_public_market``),
+    so its failure never stops another venue's tick.
+    """
     from krellbot.config import tick_records
+    from krellbot.pack.venue_registry import PUBLIC_MARKETS
 
     if venue is None:
         venues = sorted({a.venue for a in tick_records(home) if a.venue})
@@ -1683,7 +1706,7 @@ def _tick_venues(home, *, venue, offline, fetch, transport) -> int:
         rc = 0
         for v in venues:
             print(f"== tick {v} ==", flush=True)
-            v_rc = _tick_one_venue(
+            v_rc = (_tick_public_market if v in PUBLIC_MARKETS else _tick_one_venue)(
                 home=home,
                 venue=v,
                 offline=None,
@@ -1694,13 +1717,49 @@ def _tick_venues(home, *, venue, offline, fetch, transport) -> int:
                 rc = 1
         return rc
 
-    return _tick_one_venue(
+    return (_tick_public_market if venue in PUBLIC_MARKETS else _tick_one_venue)(
         home=home,
         venue=venue,
         offline=offline,
         fetch=fetch,
         transport=transport,
     )
+
+
+def _tick_public_market(home, venue: str, *, offline: Path | None, fetch, transport) -> int:
+    """Tick one registered public paper market (Hyperliquid, HollaEx): an error ends only its tick, with exit 1.
+
+    Its runs need the market's public terms even to sell: past their day of
+    use and with no refresh, a stop that fired cannot settle, so the tick
+    stops. That is printed in fixed words, never the error's text or a path.
+    Each of the venue's packs that did not finish journals ``check_incomplete``,
+    as a failed candle read leaves the markets it did not check, so the run's
+    health shows it; a metadata refusal also raises its Operations alert.
+    """
+    from krellbot.config import tick_records
+    from krellbot.data.instruments import InstrumentMetadataError
+
+    completed: set[tuple[str, str]] = set()
+    try:
+        return _tick_one_venue(
+            home=home, venue=venue, offline=offline, fetch=fetch, transport=transport, completed=completed
+        )
+    except Exception as exc:  # one market's failure must not stop the others
+        print(f"tick failed: {venue} paper check did not complete", flush=True)
+        code = exc.code if isinstance(exc, InstrumentMetadataError) else None
+        try:
+            affected = [a for a in tick_records(home) if a.venue == venue and (a.pack_id, a.pair) not in completed]
+        except Exception:  # the exit code still reports the failure
+            affected = []
+        for armed in affected:
+            _record_fetch_error(
+                venue=venue,
+                armed=armed,
+                exc_type_name=type(exc).__name__,
+                reason="check_incomplete",
+                metadata_refusal=code,
+            )
+        return 1
 
 
 def _tick_one_venue(
@@ -1710,6 +1769,7 @@ def _tick_one_venue(
     offline: Path | None,
     fetch,
     transport,
+    completed: set[tuple[str, str]] | None = None,
 ) -> int:
     """Tick one venue. The single-venue and multi-venue paths share this body.
 
@@ -1717,6 +1777,8 @@ def _tick_one_venue(
     since the last tick for ``venue`` is at least ``TICK_STALE_SECONDS``.
     The tick itself is unchanged: it evaluates only the latest closed bar
     and outbox coids prevent a duplicate send for a bar that was already sent.
+    ``completed`` gathers the ``(pack_id, pair)`` of each pack whose scheduled
+    tick finished, for a caller that reports the rest after a failure.
     """
     from krellbot.config import tick_records
     from krellbot.service import supervise
@@ -1780,7 +1842,7 @@ def _tick_one_venue(
             print(result, flush=True)
             return 1
         venue_obj, reader = result
-        completed: set[tuple[str, str]] = set()
+        completed = set() if completed is None else completed
         try:
             return _tick_and_summarize(
                 home,

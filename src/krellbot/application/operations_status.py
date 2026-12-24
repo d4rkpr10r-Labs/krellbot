@@ -8,6 +8,7 @@ from decimal import Decimal
 from krellbot.application import alerts, markets, paper, prediction_runs, venue_capabilities
 from krellbot.data.scheduled_venues import PUBLIC_CANDLE_HOSTS
 from krellbot.domain.event_contract import strategy_owner
+from krellbot.pack.venue_registry import PUBLIC_MARKETS
 from krellbot.service.container import TICK_PERIOD_SECONDS
 from krellbot.storage.database import OperationalStore, StoreError
 from krellbot.storage.read_only import read_sqlite_snapshot
@@ -47,7 +48,9 @@ def _spots(runs, now, first):
         )
         # A check dated after now means the clock moved. Nothing about the run can be trusted.
         future = bool(ticks) and ticks[-1]["ts"] > now
-        scheduled = arm.venue in PUBLIC_CANDLE_HOSTS
+        # The scheduler fetches every public candle venue, and each registered
+        # public paper market (registry v2) by its one pair, as the capabilities say.
+        scheduled = arm.venue in PUBLIC_CANDLE_HOSTS or PUBLIC_MARKETS.get(arm.venue) == arm.pair
         rows.append(
             {
                 "venue": arm.venue,

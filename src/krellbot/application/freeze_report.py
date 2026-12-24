@@ -6,9 +6,9 @@ import json
 from collections import Counter
 from pathlib import Path
 
-from krellbot import secrets
 from krellbot.config import load_config
 from krellbot.domain.event_prices import intent_is_buy
+from krellbot.pack.venue_registry import paper_venues
 
 from . import live_gate, paper
 from .exposure import event_allocations
@@ -39,7 +39,7 @@ def committed(home: Path) -> dict:
     # cannot be read fails the report: it never counts as no activity. It is
     # read as the tick reads it: a regular file within the tick's size limit,
     # never waiting on a pipe or a device.
-    for venue in sorted(secrets.VENUES):
+    for venue in sorted(paper_venues(2)):
         path = home / "run" / f"paper-{venue}.json"
         if not path.exists():
             continue
