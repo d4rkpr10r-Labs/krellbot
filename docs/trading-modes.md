@@ -124,17 +124,28 @@ sales wait if they would leave less than the venue minimum. No buys follow
 a partial sale until flat. One stop covers all remaining units. It rises to
 the pack's stop or the trail, whichever is higher, on the bar of a sale too,
 and never moves down. The 2% trail starts at the entry close and follows later
-observed highs. It takes effect after that bar. A due buy waits while the
-trail is at or above the close. A pack exit or a triggered stop can sell sooner.
+observed highs, also while indicators warm up. It takes effect after that bar.
+A due buy waits while the trail is at or above the close. A pack exit or a
+triggered stop can sell sooner. A sale is decided at the price the paper
+wallet would fill at, so a sale it would refuse is never placed.
 
 **Operations → Journal** shows the amount sold and the remaining quantity.
 The installment receipt records the skipped buy and the target numbers sold.
 A mismatched stop identifier, side or quantity holds scheduled changes until
 protection can be verified. Each such bar is journaled as
 `refused: protection_mismatch` and raises an Operations alert. The pack's exit
-and the stop still sell.
-A newly armed position with no recorded average cost waits for an ordinary
-exit or manual close before using profit targets.
+and the stop still sell. The trail keeps following the highs, and the stop
+rises to it once protection is verified.
+A run started again over its position has no recorded buy price. Until that
+position is sold it makes no profit sale, but its trail follows the highs from
+its first bar.
+Krellbot never rewrites a running plan's file. If the file changes anyway and
+the run's progress no longer fits it, such as fewer entries or targets than the
+run has used, or a new timeframe whose bars do not line up with the run's start,
+the run holds its buys and profit sales and journals
+`installment skipped (plan changed)`. Its exit, stop and trail keep working.
+Once the position is sold, it buys from the first entry again. After a new
+timeframe, start the run again.
 
 ### Grid (`kind: "grid"`)
 

@@ -2,10 +2,14 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from decimal import ROUND_DOWN, Decimal
 
 from krellbot.pack.model import Target
+
+# The reason of a due installment that gives way to this bar's profit sale.
+PROFIT_PENDING = "profit_pending"
 
 
 @dataclass
@@ -43,10 +47,25 @@ class Ladder:
         self.completed += len(self.targets)
         self.filled = self.targets
 
-    def evaluate(self, order, plan, latest, target: Target, rules, exit_price: Decimal | None) -> Target:
-        """Signal exits precede profit targets. Continuing protection precedes new buys."""
+    def fits(self, plan: dict) -> bool:
+        """The saved next entry and completed targets still exist in ``plan``."""
+        return 0 <= self.level < len(plan["entries"]) and (
+            not self.completed or self.completed < len(plan.get("take_profits", []))
+        )
+
+    def observe(self, latest, owned: Decimal) -> None:
+        """The trail's peak: the close of the bar that buys, then the high of each bar that holds."""
+        self.peak = max(self.peak, Decimal(str(latest.high if owned else latest.close)))
+
+    def evaluate(self, order, plan, latest, target: Target, rules, sale_price: Callable[[], Decimal | None]) -> Target:
+        """Signal exits precede profit targets. Continuing protection precedes new buys.
+
+        ``sale_price`` is what the wallet would sell at now. It is read only
+        once the close crosses a target.
+        """
         if target.reason == "exit" or order.reason == "already_processed":
             return target
+        due = order.ready
 
         def hold(reason: str) -> None:
             # Says why a due installment buys nothing. Any other bar keeps its reason.
@@ -54,17 +73,20 @@ class Ladder:
                 order.reason = reason
 
         owned = order.owned
-        if owned and self.average <= 0 and plan.get("take_profits"):
+        rows = plan.get("take_profits", [])
+        # Profit sales need the average buy price and saved progress that fits
+        # the plan (``Installment.changed``). The trail needs neither.
+        sells = bool(owned) and not order.changed
+        if owned and self.average <= 0 and rows:
             # A re-arm with an existing position may lack its original basis.
             hold("basis_unknown")
-            return target
-        rows = plan.get("take_profits", [])
+            sells = False
         remaining = rows[self.completed :]
         if owned and self.completed and remaining:
             hold("scaling_out")
         trailing = plan.get("trailing_stop_bps")
         if trailing:
-            self.peak = max(self.peak, Decimal(str(latest.high if owned else latest.close)))
+            self.observe(latest, owned)
             stop = self.peak * (10000 - trailing) / 10000
             self.trailing_price = max(target.stop_price or Decimal(0), stop)
             if target.long:
@@ -74,14 +96,16 @@ class Ladder:
         if target.long and target.stop_price >= Decimal(str(latest.close)):
             # Units bought now would rest under a stop the next bar can reach at once.
             hold("stop_at_or_above_close")
-        if not owned or not remaining or rules is None:
+        if not sells or not remaining or rules is None:
             return target
         crossed = []
+        price = None
         for row in remaining:
             threshold = self.average * (10000 + row["gain_bps"]) / 10000
             if Decimal(str(latest.close)) < threshold:
                 break
-            if exit_price is None or exit_price < threshold:
+            price = sale_price() if price is None else price
+            if price is None or price < threshold:
                 hold("profit_price_not_met")
                 break
             crossed.append(row)
@@ -104,7 +128,9 @@ class Ladder:
             return target
         self.sell = quantity
         self.targets = list(range(self.completed + 1, self.completed + len(crossed) + 1))
-        order.reason = "profit_pending"
+        if due:
+            # The due installment gives way to the sale. Any other bar keeps its reason.
+            order.reason = PROFIT_PENDING
         return Target(False, None, "exit")
 
 

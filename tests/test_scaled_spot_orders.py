@@ -2,13 +2,14 @@
 
 import json
 from decimal import Decimal
+from pathlib import Path
 
 import pytest
 
 from krellbot import config, journal
 from krellbot.application import alerts, live_gate
 from krellbot.application.paper import PaperService
-from tests.test_recurring_spot_orders import IDENTITY, arm, check, fixture, plan, step
+from tests.test_recurring_spot_orders import IDENTITY, arm, check, close_position_on, fixture, plan, step, tick_on
 
 pytestmark = pytest.mark.usefixtures("fresh_keyring")
 
@@ -387,7 +388,8 @@ def test_a_sale_waits_while_the_wallet_would_fill_below_the_target_on_a_forming_
     candles = fixture._cache(home, "kraken", "SUIUSD", "10", "10", "10.6", forming="10.2")
     fixture._real_tick(home, "kraken", candles, monkeypatch, now=fixture.NOW_S + 3600)
     held = fixture._tick_records(home)[-1]["detail"]
-    assert (held["installment"]["reason"], Decimal(held["exit_qty"])) == ("profit_price_not_met", 0)
+    # No buy is due on this bar, so its installment names no reason for one.
+    assert (held["installment"]["reason"], Decimal(held["exit_qty"])) == ("not_due", 0)
     wallet = fixture._wallet(home, "kraken")
     (stop,) = wallet["open_orders"]
     assert [fill["side"] for fill in wallet["recent_fills"]] == ["buy"]
@@ -624,7 +626,7 @@ def test_a_target_slice_that_rounds_to_no_units_waits_instead_of_selling():
     signal = Target(True, Decimal("10.07"), "entry")
     bar = Candle(fixture.T0_MS, *(Decimal("10.6"),) * 4, Decimal(100))
     rules = PairRules(ordermin=Decimal(0), costmin=Decimal(0), lot_decimals=3, price_decimals=2)
-    assert scale.evaluate(order, plan_, bar, signal, rules, Decimal("10.59")) == signal
+    assert scale.evaluate(order, plan_, bar, signal, rules, lambda: Decimal("10.59")) == signal
     assert (scale.sell, scale.targets, order.reason) == (Decimal(0), [], "profit_below_minimum")
 
 
@@ -738,3 +740,259 @@ def test_a_damaged_peak_in_the_journal_neither_stops_the_tick_nor_moves_the_stop
     assert Decimal(receipt["ladder"]["peak"]) == Decimal("10.1")
     (stop,) = fixture._wallet(home, "kraken")["open_orders"]
     assert stop == before
+
+
+@pytest.mark.parametrize("targets", [True, False])
+def test_a_run_started_again_over_its_position_trails_with_no_recorded_buy_price(home, monkeypatch, targets):
+    pack = ladder(every=5) if targets else trailing(every=5)
+    pack["execution"]["trailing_stop_bps"] = 200
+    arm(home, pack)
+    rows = [("10", "10", "10", "10")]  # The buy at 10. Its 2% trail is 9.80.
+    bars(home, monkeypatch, *rows)
+    assert PaperService(home=home).disarm(venue="kraken", pair="SUIUSD").ok
+    arm(home, pack)  # A new arm owns the position, with no buy price of its own.
+    rows.append(("10", "10.4", "10", "10.2"))
+    assert bars(home, monkeypatch, *rows)["reason"] == "holding"
+    (stop,) = fixture._wallet(home, "kraken")["open_orders"]
+    assert Decimal(stop["stop_price"]) == Decimal("10.19")  # 2% under the high of 10.4.
+    rows.append(("10.3", "10.35", "10.25", "10.3"))
+    assert Decimal(bars(home, monkeypatch, *rows)["ladder"]["peak"]) == Decimal("10.4")  # Kept with no fill.
+    rows.append(("10.3", "10.6", "10.3", "10.5"))  # At the first target of the earlier run's buy price.
+    bars(home, monkeypatch, *rows)
+    wallet = fixture._wallet(home, "kraken")
+    (stop,) = wallet["open_orders"]
+    assert (Decimal(stop["stop_price"]), Decimal(stop["qty"])) == (Decimal("10.38"), Decimal(wallet["balances"]["SUI"]))
+    assert [fill["side"] for fill in wallet["recent_fills"]] == ["buy"]  # No profit sale without a buy price.
+
+
+def edit_plan_file(home, change):
+    """Rewrite the armed plan file in place, as Krellbot itself never does."""
+    (armed,) = [a for a in config.load_config(home).armed if a.pack_id == "scheduled-sui"]
+    path = Path(armed.pack_path)
+    pack = json.loads(path.read_text(encoding="utf-8"))
+    if change == "fewer_entries":
+        pack["execution"]["entries"] = [{"weight_bps": 10000, "order_type": "market", "time_in_force": "ioc"}]
+    elif change == "fewer_targets":
+        pack["execution"]["take_profits"] = [{"gain_bps": 500, "weight_bps": 10000}]
+    else:
+        pack["timeframe"] = "4h"
+    path.write_text(json.dumps(pack), encoding="utf-8")
+
+
+def tick_4h(home, monkeypatch, *closes):
+    """One offline tick over closed four-hour bars from ``T0_MS``. Returns every tick record."""
+    from krellbot.data.cache import cache_path, write_cache
+    from krellbot.pack.model import Candle
+
+    step_ms = 4 * fixture.HOUR_MS
+    candles = [Candle(fixture.T0_MS + i * step_ms, *(Decimal(c),) * 4, Decimal(100)) for i, c in enumerate(closes)]
+    write_cache(home, "kraken", "SUIUSD", "4h", candles)
+    now = (fixture.T0_MS + len(closes) * step_ms) // 1000 + 60
+    fixture._real_tick(home, "kraken", cache_path(home, "kraken", "SUIUSD", "4h"), monkeypatch, now=now)
+    return fixture._tick_records(home)
+
+
+@pytest.mark.parametrize("change", ["fewer_entries", "fewer_targets", "another_timeframe"])
+def test_a_plan_changed_under_its_position_holds_buys_and_profit_sales_and_keeps_its_stop_and_exit(
+    home, monkeypatch, change
+):
+    arm(home, {**ladder(every=1), "exit": ["close", "<", "sma2"]})
+    fixture._sol_like_rules(home, "kraken", "SOLUSD")
+    fixture._arm(home, "kraken", "SOLUSD", balance="1000", cap="10", pack_id="later-run")
+    closes = ["10", "10"]
+    tick_on(home, monkeypatch, *closes)  # The first weighted buy.
+    if change == "fewer_targets":
+        closes.append("10.6")
+        tick_on(home, monkeypatch, *closes)  # The first target sells 30%.
+    edit_plan_file(home, change)
+    held = Decimal(fixture._wallet(home, "kraken")["balances"]["SUI"])
+
+    def sui(rows):
+        return [row for row in rows if row["pair"] == "SUIUSD"]
+
+    fills = sui(fixture._wallet(home, "kraken")["recent_fills"])
+
+    def run_check(*more):
+        records = (
+            tick_4h(home, monkeypatch, "10", *more)
+            if change == "another_timeframe"
+            else tick_on(home, monkeypatch, *closes, *more)
+        )
+        bar = records[-1]["bar_ts"]
+        (mine,) = [r for r in records if r["pack"] == "scheduled-sui" and r["bar_ts"] == bar]
+        assert any(r["pack"] == "later-run" and r["bar_ts"] == bar for r in records)  # Later runs still tick.
+        return mine
+
+    first = run_check("10.6")  # A buy would be due.
+    assert (first["detail"]["installment"]["outcome"], first["detail"]["installment"]["reason"]) == (
+        "skipped",
+        "plan_changed",
+    )
+    assert journal.summarize_record(first).endswith("installment skipped (plan changed)")
+    # Above every profit target: the run sells at none of them, and its stop rises 5% under the close.
+    higher = run_check("10.6", "12")["detail"]
+    assert (higher["installment"]["reason"], Decimal(higher["exit_qty"])) == ("plan_changed", 0)
+    wallet = fixture._wallet(home, "kraken")
+    (stop,) = sui(wallet["open_orders"])
+    assert (Decimal(stop["stop_price"]), Decimal(stop["qty"])) == (Decimal("11.4"), held)
+    assert sui(wallet["recent_fills"]) == fills
+    exit_tick = run_check("10.6", "12", "11.5")["detail"]  # Below its two-bar average: the exit sells it all.
+    assert (exit_tick["reason"], Decimal(exit_tick["exit_qty"])) == ("exit", held)
+    wallet = fixture._wallet(home, "kraken")
+    assert Decimal(wallet["balances"]["SUI"]) == 0 and not sui(wallet["open_orders"])
+    # Once flat, the plan buys again from its first entry. A first bar off the plan's bars never comes due.
+    after = run_check("10.6", "12", "11.5", "12.5")["detail"]["installment"]
+    expected = ("skipped", "plan_changed") if change == "another_timeframe" else ("filled", "filled")
+    assert (after["outcome"], after["reason"]) == expected
+
+
+@pytest.mark.parametrize(("every", "receipt"), [(5, ("waiting", "not_due")), (1, ("skipped", "reconciliation"))])
+def test_a_held_profit_sale_leaves_the_installment_with_its_own_reason(home, monkeypatch, every, receipt):
+    from krellbot import run as kb_run
+
+    arm(home, ladder(every=every))
+    step(home, monkeypatch, "10")
+    monkeypatch.setattr(kb_run, "_unsettled_exits", lambda _view, _identity: ["an-earlier-exit"])
+    held = step(home, monkeypatch, "10", "10.6")  # Above the first target while an earlier exit is unsettled.
+    assert (held["outcome"], held["reason"]) == receipt
+    assert "profit" not in journal.summarize_record(fixture._tick_records(home)[-1])
+    assert [fill["side"] for fill in fixture._wallet(home, "kraken")["recent_fills"]] == ["buy"]
+
+
+@pytest.mark.parametrize("before", ["not_due", "profit_pending"])
+@pytest.mark.parametrize("refusal", ["profit_price_not_met", "protection_mismatch"])
+def test_a_sale_the_wallet_refuses_names_its_reason_only_in_place_of_a_due_buy(home, before, refusal):
+    from krellbot.execution.ladder import Ladder
+    from krellbot.execution.recurring import Installment
+    from krellbot.pack.model import Candle
+    from krellbot.venues.base import PairRules
+    from krellbot.venues.paper import PaperVenue
+
+    bar = Candle(fixture.T0_MS, *(Decimal(10),) * 4, Decimal(100))
+    rules = PairRules(ordermin=Decimal("0.001"), costmin=Decimal(1), lot_decimals=3, price_decimals=2)
+    wallet = PaperVenue(
+        "kraken",
+        rules_provider=lambda pair: rules,
+        candle_reader=lambda venue, pair: [bar],
+        home=home,
+        starting_cash=Decimal(1000),
+    )
+    wallet.place_entry_with_stop("buy-1", Decimal(5), Decimal("9.5"), pair="SUIUSD")
+    before_wallet = fixture._wallet(home, "kraken")
+    # The wallet sells at 9.99. A 10.50 minimum is out of reach; a stop under another id is not the run's.
+    minimum, stop_coid = (Decimal("10.5"), "buy-1") if refusal == "profit_price_not_met" else (Decimal(9), "other")
+    scale = Ladder(level=0, count=2, average=Decimal(9), completed=0, peak=Decimal(10), sell=Decimal(1))
+    scale.minimum, scale.targets = minimum, [1]
+    order = Installment(
+        "1", "SUIUSD", Decimal(5), 0, 1, 1, 0, Decimal(100), Decimal(50), Decimal(0), before, scale, stop_coid, "sell-1"
+    )
+    with pytest.raises(ValueError):
+        wallet.place_exit("sell-1", Decimal(1), pair="SUIUSD", order=order)
+    assert order.reason == (refusal if before == "profit_pending" else "not_due")
+    assert fixture._wallet(home, "kraken") == before_wallet
+
+
+def test_a_profit_sale_the_wallet_would_fill_below_its_target_is_never_committed(home, monkeypatch):
+    from krellbot.execution import obligations
+
+    arm(home, ladder(every=5))
+    step(home, monkeypatch, "10")
+    # The closed bar is above the first target. The wallet would sell at the forming bar's lower price.
+    candles = fixture._cache(home, "kraken", "SUIUSD", "10", "10", "10.6", forming="10.2")
+    fixture._real_tick(home, "kraken", candles, monkeypatch, now=fixture.NOW_S + 3600)
+    assert not [body for body in outbox_bodies(home) if body["kind"] == "exit"]
+    assert not obligations.read_obligations(home).blocks_entries(venue="kraken", mode="paper")
+    held = Decimal(fixture._wallet(home, "kraken")["balances"]["SUI"])
+    result = close_position_on(home, "10", "10.6")  # Close position does not wait for the next run.
+    assert (result.ok, result.code, result.sold_qty) == (True, "position_closed", held)
+
+
+def test_a_warmup_bar_still_raises_the_trailing_stop(home, monkeypatch):
+    from krellbot.data.cache import cache_path, write_cache
+    from krellbot.pack.model import Candle
+
+    arm(home, trailing(every=5))
+    bars(home, monkeypatch, ("10", "10", "10", "10"))  # The buy at 10. Its 2% trail is 9.80.
+    # The feed has only this bar, so the exit's two-bar average has no value: the signal is warming up.
+    later = Candle(fixture.T0_MS + 2 * fixture.HOUR_MS, Decimal(10), Decimal(11), Decimal(10), Decimal("10.9"), 100)
+    write_cache(home, "kraken", "SUIUSD", "1h", [later])
+    path = cache_path(home, "kraken", "SUIUSD", "1h")
+    fixture._real_tick(home, "kraken", path, monkeypatch, now=fixture.NOW_S + 3600)
+    assert fixture._tick_records(home)[-1]["detail"]["reason"] == "warmup"
+    (stop,) = fixture._wallet(home, "kraken")["open_orders"]
+    assert Decimal(stop["stop_price"]) == Decimal("10.78")  # 2% under the high of 11.
+
+
+def test_the_trails_peak_follows_bars_whose_stop_cannot_be_verified(home, monkeypatch):
+    arm(home, trailing(every=5))
+    rows = [("10", "10", "10", "10")]
+    bars(home, monkeypatch, *rows)
+    path = home / "run" / "paper-kraken.json"
+
+    def name_stop(coid):
+        wallet = json.loads(path.read_text(encoding="utf-8"))
+        previous, wallet["open_orders"][0]["coid"] = wallet["open_orders"][0]["coid"], coid
+        path.write_text(json.dumps(wallet), encoding="utf-8")
+        return previous
+
+    own = name_stop("foreign-stop")
+    rows.append(("10", "11", "10", "10.5"))
+    seen = bars(home, monkeypatch, *rows)
+    assert fixture._tick_records(home)[-1]["detail"]["intent_refused"] == "protection_mismatch"
+    assert Decimal(seen["ladder"]["peak"]) == 11
+    name_stop(own)
+    rows.append(("10.5", "10.6", "10.4", "10.5"))
+    bars(home, monkeypatch, *rows)
+    (stop,) = fixture._wallet(home, "kraken")["open_orders"]
+    assert Decimal(stop["stop_price"]) == Decimal("10.78")  # 2% under the high of 11, seen while unverified.
+
+
+@pytest.mark.parametrize("trail", [None, 200])
+def test_a_position_with_no_recorded_buy_price_sells_at_no_target_even_with_no_venue_minimum(trail):
+    from krellbot.execution.ladder import Ladder
+    from krellbot.execution.recurring import Installment
+    from krellbot.pack.model import Candle, Target
+    from krellbot.venues.base import PairRules
+
+    plan_ = ladder()["execution"]
+    if trail:
+        plan_["trailing_stop_bps"] = trail
+    scale = Ladder(level=0, count=2, average=Decimal(0), completed=0, peak=Decimal(0))
+    order = Installment("1", "SUIUSD", Decimal(5), 0, 1, 1, 0, Decimal(100), Decimal(40), Decimal(60), "due", scale)
+    signal = Target(True, Decimal("9.5"), "entry")
+    bar = Candle(fixture.T0_MS, Decimal(10), Decimal("10.4"), Decimal(10), Decimal(10), Decimal(100))
+    rules = PairRules(ordermin=Decimal(0), costmin=Decimal(0), lot_decimals=3, price_decimals=2)
+    target = scale.evaluate(order, plan_, bar, signal, rules, lambda: Decimal("9.99"))
+    assert (scale.sell, scale.targets, order.reason) == (Decimal(0), [], "basis_unknown")
+    # The trail needs no buy price: 2% under the high of 10.4.
+    assert target == (Target(True, Decimal("10.192"), "entry") if trail else signal)
+
+
+@pytest.mark.parametrize(
+    ("level", "completed", "fits"),
+    [(0, 0, True), (1, 0, True), (2, 0, False), (-1, 0, False), (0, 1, True), (0, 2, False)],
+)
+def test_saved_progress_fits_a_plan_only_while_its_next_entry_and_completed_targets_exist(level, completed, fits):
+    from krellbot.execution.ladder import Ladder
+
+    plan_ = ladder()["execution"]  # Two entries and two profit targets.
+    assert Ladder(level, 2, Decimal(10), completed, Decimal(10)).fits(plan_) is fits
+
+
+def test_a_wallet_that_cannot_price_a_profit_sale_holds_it_and_the_run_goes_on(home, monkeypatch):
+    from krellbot.venues.paper import PaperVenue
+
+    arm(home, ladder(every=5))
+    step(home, monkeypatch, "10")
+
+    def feed_down(self, pair):
+        raise RuntimeError("the candle feed could not be read")
+
+    monkeypatch.setattr(PaperVenue, "modeled_exit_price", feed_down)
+    detail = check(home, monkeypatch, "10", "10.6")  # Above the first target.
+    assert (detail["installment"]["reason"], Decimal(detail["exit_qty"])) == ("not_due", 0)
+    assert not [body for body in outbox_bodies(home) if body["kind"] == "exit"]
+    wallet = fixture._wallet(home, "kraken")
+    (stop,) = wallet["open_orders"]
+    assert [fill["side"] for fill in wallet["recent_fills"]] == ["buy"]
+    assert Decimal(stop["stop_price"]) == Decimal("10.07")  # The strategy's 5% stop still rises.

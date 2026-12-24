@@ -435,14 +435,14 @@ class PaperVenue:
                 or (coid, pair, qty) != (order.coid, order.pair, order.ladder.sell)
                 or sell_price < order.ladder.minimum
             ):
-                order.reason = "profit_price_not_met"
+                order.refuse_sale("profit_price_not_met")
                 raise ValueError("paper: profit target not reached at execution")
             old = [o for o in self._state["open_orders"] if o["pair"] == pair and o.get("stop_price") is not None]
             if (
                 not order.protected_by([(o.get("coid"), o.get("side"), Decimal(str(o["qty"]))) for o in old])
                 or qty > order.owned
             ):
-                order.reason = "protection_mismatch"
+                order.refuse_sale("protection_mismatch")
                 raise ValueError("paper: scaled sale has no matching protection")
             if qty < order.owned:
                 remainder = {**old[0], "qty": order.owned - qty}

@@ -74,6 +74,7 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -1531,6 +1532,9 @@ def tick(
                         order.reason = PROTECTION_MISMATCH
                     pack_intent_refused.setdefault(armed.pack_id, PROTECTION_MISMATCH)
                     print("scheduled orders held: the arm's protection cannot be verified", flush=True)
+                    if order.ladder is not None and schedule["execution"].get("trailing_stop_bps"):
+                        # The trail's peak still follows what this bar traded at.
+                        order.ladder.observe(latest, order.owned)
                 elif order.ladder is not None:
                     target = order.ladder.evaluate(
                         order,
@@ -1538,17 +1542,17 @@ def tick(
                         latest,
                         target,
                         rules,
-                        (Decimal(str(latest.close)) * (10000 - SLIPPAGE_BPS) / 10000).quantize(
-                            Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
-                        )
-                        if rules is not None and owned
-                        else None,
+                        partial(_sale_price, venue_obj, armed.pair, latest, rules),
                     )
             stop_to_raise = target.stop_price
-            if order is not None and order.ladder is not None and (order.ladder.targets or target.reason == "flat"):
-                # A flat bar raises a plan's trail. A bar that decides a profit
-                # sale still raises the signal's stop, or the trail where it is
-                # higher, whether the sale fills, is refused or is held.
+            if (
+                order is not None
+                and order.ladder is not None
+                and (order.ladder.targets or target.reason in ("flat", "warmup"))
+            ):
+                # A flat or warmup bar raises a plan's trail. A bar that decides
+                # a profit sale still raises the signal's stop, or the trail
+                # where it is higher, whether the sale fills, is refused or is held.
                 stop_to_raise = order.ladder.stop
             if mismatch:
                 stop_to_raise = None
@@ -2992,6 +2996,24 @@ def _cancel_stops_for_close(
     ):
         return STOP_CANCEL_FAILED
     return (*_sellable_after(after, base=base, owned=owned, external=external), {})
+
+
+def _sale_price(venue_obj: Any, pair: str, latest: Candle, rules: PairRules) -> Decimal | None:
+    """What a plan's profit sale would fill at now, or None when the wallet cannot say.
+
+    The sale is decided at the paper wallet's own price, the forming bar's
+    when there is one. A sale the wallet would refuse is then never committed,
+    so it never leaves an open obligation for the next run to settle.
+    """
+    modeled = getattr(venue_obj, "modeled_exit_price", None)
+    if not callable(modeled):
+        return (Decimal(str(latest.close)) * (10000 - SLIPPAGE_BPS) / 10000).quantize(
+            Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
+        )
+    try:
+        return modeled(pair)
+    except (RuntimeError, ValueError, OSError):
+        return None
 
 
 def _tells_own_stops(venue_obj: Any) -> bool:
