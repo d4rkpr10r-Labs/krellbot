@@ -230,6 +230,18 @@ def note_market(store, market, now):
                 db.execute("ROLLBACK")
 
 
+class _Unreadable(ValueError):
+    """A stored record that does not parse: bad JSON, bytes that are not UTF-8 or a number too long to read."""
+
+
+def _stored(text):
+    """One stored record. A parse failure is damage to the store, never a bad request."""
+    try:
+        return json.loads(text)
+    except ValueError as exc:
+        raise _Unreadable("Unreadable forecast record.") from exc
+
+
 def _declared(db, provider, market):
     """A forecast is stored for this contract, whatever the holdout may withhold."""
     if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='forecast_v1'").fetchone():
@@ -292,7 +304,7 @@ class ForecastRegistry:
             ) from exc
         try:
             self.observe(current)
-        except (json.JSONDecodeError, TypeError, KeyError, AttributeError, RecursionError) as exc:
+        except (_Unreadable, TypeError, KeyError, AttributeError, RecursionError) as exc:
             # A stored record is damaged, so no horizon recorded this reading.
             raise PredictionReadError(
                 503, "forecasts_unavailable", "The local forecast records could not be read."
@@ -324,8 +336,8 @@ class ForecastRegistry:
             if not rows:
                 raise ValueError("No declared event.")
             for horizon, declaration, prior in rows:
-                declared = json.loads(declaration)["declared_ms"]
-                old = json.loads(prior)
+                declared = _stored(declaration)["declared_ms"]
+                old = _stored(prior)
                 # Every reading keeps its event, even after the outcome is recorded.
                 kept = {**old, "events": _events(old, market)}
                 if status == "pending" or market.observed_at_ms < declared:
