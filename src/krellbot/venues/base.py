@@ -261,8 +261,12 @@ class ProtectiveStopRejectedError(RuntimeError):
 
 
 # Codes from the adapters' ``classify_documented_response`` that mean the
-# venue refused an order outright, so nothing executed.
-VENUE_REFUSAL_CODES = frozenset({"insufficient_funds", "order_minimum_not_met", "invalid_nonce"})
+# venue refused an order outright, so nothing executed. The paper wallet
+# refuses a plan's profit sale with the last two, before it changes anything
+# (``PaperVenue.place_exit``). No live adapter sends them.
+VENUE_REFUSAL_CODES = frozenset(
+    {"insufficient_funds", "order_minimum_not_met", "invalid_nonce", "profit_price_not_met", "protection_mismatch"}
+)
 
 
 class VenueRejectedError(RuntimeError):
