@@ -62,6 +62,9 @@ _PUBLIC_MESSAGES = (
     "Capture requires public provider data.",
     "Another capture pass is still running.",
     "The local capture archive could not be read or written.",
+    "The local forecast records could not be read.",
+    "The local store is busy. Try again shortly.",
+    "The saved event family limits could not be read. Restore them before freezing a split.",
     "Review both legs and check the paired observations.",
 )
 _FALLBACK_MESSAGES = {
@@ -435,13 +438,21 @@ def register(app: FastAPI) -> None:
 
     @app.get("/api/v1/prediction-forecasts")
     def forecast_registry(request: Request):
+        import sqlite3
+
         from krellbot.application.forecasts import ForecastRegistry
 
         state = request.app.state.krellbot
         denied = _gate_get(request, state)
         if denied is not None:
             return denied
-        return JSONResponse({"forecasts": ForecastRegistry(state.home).rows()}, headers=_NO_STORE)
+        try:
+            return JSONResponse({"forecasts": ForecastRegistry(state.home).rows()}, headers=_NO_STORE)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError, sqlite3.Error, OSError):
+            # A damaged registry or holdout record shows no records at all, never unmasked ones.
+            return _error(
+                PredictionReadError(503, "forecasts_unavailable", "The local forecast records could not be read.")
+            )
 
     @app.post("/api/v1/prediction-forecasts")
     async def declare_forecast(request: Request):
@@ -479,3 +490,52 @@ def register(app: FastAPI) -> None:
             return _error(exc)
         except ValueError:
             return _error(PredictionReadError(400, "invalid_observation", "Invalid observation."))
+
+    @app.post("/api/v1/prediction-forecasts/split")
+    async def forecast_split(request: Request):
+        from krellbot.application.forecast_split import FrozenSplit
+        from krellbot.execution.family_risk import FamilyRefused
+        from krellbot.storage.database import StoreBusy, StoreError
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 1024)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            holdout = FrozenSplit(state.home)
+            if set(body) == {"reveal"}:
+                data = await run_in_threadpool(holdout.reveal, body["reveal"])
+            elif set(body) == {"cutoff_ms", "embargo_ms"}:
+                data = await run_in_threadpool(holdout.lock, **body)
+            else:
+                return _error(PredictionReadError(400, "invalid_split", "Invalid holdout request."))
+            return JSONResponse(data, headers=_NO_STORE)
+        except StoreBusy:
+            # Another writer holds the store. Nothing was locked or revealed, so it can be retried.
+            return _error(
+                PredictionReadError(409, "holdout_busy", "The local store is busy. Try again shortly.", retry_after=1)
+            )
+        except FamilyRefused:
+            # Read before any forecast record, so it says nothing about outcomes. A missing link could leak.
+            return _error(
+                PredictionReadError(
+                    503,
+                    "family_risk_unknown",
+                    "The saved event family limits could not be read. Restore them before freezing a split.",
+                )
+            )
+        except (ValueError, StoreError):
+            # One answer for every other refusal, a damaged store included.
+            return JSONResponse(
+                {
+                    "error": {
+                        "code": "holdout_unavailable",
+                        "message": "Check the frozen split or eligible event coverage.",
+                    }
+                },
+                status_code=409,
+                headers=_NO_STORE,
+            )
