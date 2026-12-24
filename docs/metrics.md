@@ -28,6 +28,56 @@ hand: `tests/test_backtest_trade_excursions.py`,
 `tests/test_backtest_risk_metrics_reference.py` and
 `tests/test_research_trade_uncertainty_reference.py`.
 
+## Compare separately funded portfolios
+
+In Research, under **Shared-capital backtest**, tick **Separate capital
+pools**. Add the saved revisions and datasets of one venue, quote currency
+and interval, set **Pool starting capital** in that pool's quote currency,
+and select **Save pool**. Repeat for each pool. Packs you have not saved run
+as the last pool. One study holds at most 16 packs across its pools.
+
+Every pool shares the window and any fee or slippage you set; otherwise
+each pool's fee follows its venue's default. Inside a pool the packs share
+one balance exactly as an ordinary shared-capital backtest does: bars must
+align, markets must be distinct, and the first pack in order is funded first
+on a bar. No pool funds another. For example, nine hourly Kraken USD packs
+can compete for one USD balance while a four-hourly Coinbase USDC pack spends
+its own. Two pools on one venue, quote currency and interval are refused
+(`duplicate_pool`): their packs belong in one pool.
+
+Every pool is read and checked (revisions, markets, datasets, gaps, the
+window and holdout locks) before any pool is scored. A refusal names its
+pool, such as "Pool 2. Pack 1: its dataset has gaps.", and nothing is
+scored. A pool the engine refuses, a cancel, the 15-minute wall-time limit
+or a restart likewise ends the whole study with no pool's result kept. A
+pool over a locked holdout stops the study, and a portfolio never records a
+holdout reveal. Like every portfolio job, a study runs alone.
+
+**Inspect pool** names each pool by venue, quote currency and interval,
+with its starting and final equity in its own currency, and shows that
+pool's figures, fills, unfunded entries and fill model at its own interval.
+Nothing is converted, summed or moved between pools, and there is no
+combined return: compare pools side by side. Pools can cover different bar
+counts inside the window, so check each pool's bars before comparing
+percentages. Each pool keeps its own run ID; the study ID binds every pool's
+run inputs in order, so changing a pool, its packs or its capital, or the
+order of the pools, changes it. Related research on a pack lists a study
+once, by its study ID.
+
+API clients send `profile: "pools_v1"` on `research.portfolio`, with a
+`pools` list in place of the top-level `packs` and `starting_capital`. Each
+pool holds exactly `packs` and `starting_capital`, in the ordinary format;
+`from_ms`, `to_ms`, `fee_bps`, `slippage_bps` and `slippage_mult` stay at the
+top. Any other field, such as a fill model or a holdout, is refused before
+the job is saved. The stored study lists each pool's pack count in
+`pool_sizes` and each pool's own portfolio document under `result.pools`, in
+order; its own capital, quote and figures are null. Its fill-model receipt
+has one row per pool, at that pool's run ID. A study file that is not whole
+reads as unavailable, never as one of its pools. Without the profile a
+request is the single shared ledger it always was, with its eight-pack
+limit, result format and run IDs unchanged. See
+[ADR 0713](adr/0713-independent-portfolio-ledgers.md).
+
 ## Fee totals and fee impact
 
 Fee totals, the zero-cost rerun (gross return) and the rerun at twice the
