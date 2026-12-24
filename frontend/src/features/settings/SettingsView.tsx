@@ -625,6 +625,11 @@ export function SettingsView({
               <p className="kbot-settings__panel-note">
                 Telemetry is opt-in and off by default. Usage reports exclude
                 exchange keys, order journals and balances.
+                Exchange keys go only to their exchange.
+                Krellbot uses the OS keychain by default.
+                Developer environment variables take precedence.
+                A configured plaintext key file is used only if the keychain
+                has no entry.
               </p>
             </header>
             <div className="kbot-settings__card">
