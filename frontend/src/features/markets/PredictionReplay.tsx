@@ -1,7 +1,9 @@
+import { RecordingCoverage } from "./PriceWindow";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { getCsrf } from "../../session";
 import { PROVIDERS, readJson, type Provider } from "./client";
 
+import { EventDifference } from "./EventDifference";
 import { ReplayHashes, VariantFields, type ReplayEvidence } from "./ReplayEvidence";
 import { PackFacts, type PredictionPack } from "./PredictionPack";
 
@@ -45,6 +47,7 @@ export function PredictionReplay({ provider, market_id, saved }: {
   provider: Provider; market_id: string; saved?: SavedPack;
 }) {
   const [changes, setChanges] = useState<Record<string, string> | null>(null);
+  const [execution, setExecution] = useState<{ahead:string; latency:string} | null>(null);
   const variant = !!changes && Object.keys(changes).length > 0;
   const [recording, setRecording] = useState<Recording | null>(null);
   const [imported, setImported] = useState<string | null>(null);
@@ -118,6 +121,7 @@ export function PredictionReplay({ provider, market_id, saved }: {
       const payload = JSON.stringify({
         strategy: saved ? (variant ? {...saved, changes} : saved) : strategy,
         ...(expected && {recording_sha256: expected}),
+        ...(execution && {execution: {queue_ahead:execution.ahead, latency_ms:Number(execution.latency)}}),
       });
       const response = await fetch("/api/v1/prediction-replay", {
         method: "POST", signal, credentials: "same-origin", redirect: "error",
@@ -135,8 +139,8 @@ export function PredictionReplay({ provider, market_id, saved }: {
   const count = recording?.observations.length ?? 0;
   const content = <>
     {saved && <>
-      <p className="market-note">Using the exact saved pack. The smallest capital or loss limit bounds this simulation.
-        The forecast must have been current at the first observation.</p>
+      <p className="market-note">{variant ? "Using a variant of the saved pack." : "Using the exact saved pack."} The smallest
+        capital or loss limit bounds this simulation. The forecast must have been current at the first observation.</p>
       <PackFacts pack={saved.pack} />
       <p>Saved pack SHA-256 <code>{saved.pack_revision}</code></p>
     </>}
@@ -151,6 +155,7 @@ export function PredictionReplay({ provider, market_id, saved }: {
     {busy && <p role="status">Processing observations…</p>}
     {error && <p role="alert">{error}</p>}
     {recording && <p role="status">{imported ? "Imported file · declared source " : "Captured source "}{recording.source} · {PROVIDERS[recording.provider]} · {recording.market_id} · {count} observation{count===1?"":"s"} · {timeLabel(recording.observations[0].captured_at_ms)} – {timeLabel(recording.observations[count-1].captured_at_ms)}</p>}
+    {recording && imported && <RecordingCoverage raw={imported} frames={recording.observations} />}
     {count === 1 && <p className="market-note">{imported ? "Import a recording with at least two observations to run a replay." : "Capture a newer observation to unlock the replay form."}</p>}
     {count >= 2 && <form className="market-arm" onChange={() => setResult(null)} onSubmit={run}>
       <label>Expected recording SHA-256 (optional)
@@ -176,6 +181,21 @@ export function PredictionReplay({ provider, market_id, saved }: {
         <label>Minimum edge per contract <input name="minimum_edge" defaultValue="0.02" type="number" min="0" max="0.999999" step="0.000001" required /></label>
       </fieldset>
       </>}
+      <fieldset disabled={busy}><legend>Execution assumptions</legend>
+        <label className="market-replay-variant"><input type="checkbox" checked={!!execution}
+          onChange={e => setExecution(e.target.checked ? {ahead:"0", latency:"0"} : null)} /> Simulate queue and latency</label>
+        {execution && <>
+          <p className="market-note">Competing orders take the selected number of contracts from the best
+            prices. A delayed order can take only depth shown by both the first later book and the book it
+            arrives at. This holds for each decision, not the whole run, because a missed entry can lead to a
+            cheaper later fill. The real queue position and latency are unknown.</p>
+          <label>Contracts ahead<input inputMode="decimal" required maxLength={10}
+            pattern="(0|[1-9][0-9]{0,5})([.][0-9]{1,2})?|1000000([.]0{1,2})?" value={execution.ahead}
+            onChange={e => setExecution({...execution, ahead:e.target.value})} /></label>
+          <label>Order latency (ms)<input type="number" required min="0" max="60000" step="1" value={execution.latency}
+            onChange={e => setExecution({...execution, latency:e.target.value})} /></label>
+        </>}
+      </fieldset>
       <button disabled={busy} type="submit">{variant ? "Replay variant" : "Replay recording"}</button>
     </form>}
     {result && <section className="market-result" aria-label="Replay result"><h3>{result.label}</h3>
@@ -192,7 +212,10 @@ export function PredictionReplay({ provider, market_id, saved }: {
       {result.pending_at_end && <p>An entry was waiting for a newer book when the recording ended.</p>}
       <ol className="market-events">{result.events.map(e => <li key={e.at_ms}>{timeLabel(e.at_ms)} · {e.status.replaceAll("_", " ")} · {e.reason.replaceAll("_"," ")}{e.order && " · filled " + e.order.filled}</li>)}</ol>
       <p>{result.fill_model} · {result.fee_model}</p>
-      <ReplayHashes evidence={result.evidence} />
+      <ReplayHashes evidence={result.evidence} compare={evidence =>
+        saved && evidence.pack_sha256 === saved.pack_revision && recording &&
+          <EventDifference key={evidence.scenario_sha256} evidence={evidence} recording={imported ?? JSON.stringify(recording)}
+            strategy={variant ? {...saved, changes} : saved} />} />
     </section>}
   </>;
   return saved ? content : <details className="market-panel"><summary>Record and replay observations</summary>{content}</details>;

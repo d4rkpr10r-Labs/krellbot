@@ -1,4 +1,7 @@
+import { FillModel, ScoredModels } from "./FillModel";
+import { WorkerCapacity } from "./WorkerCapacity";
 import {
+  memo,
   useEffect,
   useLayoutEffect,
   useMemo,
@@ -26,6 +29,9 @@ import {
   RESEARCH_SWEEP_MAX_SCENARIO_BPS,
   RESEARCH_SWEEP_MAX_TRIALS,
   RESEARCH_SWEEP_SELECTION_METRICS,
+  RESEARCH_WALK_FORWARD_EXPANDED_MAX_FOLDS,
+  RESEARCH_WALK_FORWARD_EXPANDED_MAX_TRIALS,
+  RESEARCH_WALK_FORWARD_EXPANDED_PROFILE,
   RESEARCH_WALK_FORWARD_MAX_FOLDS,
   SweepRefused,
   WalkForwardRefused,
@@ -63,6 +69,7 @@ import {
   type StoredResult,
 } from "./client";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { PageHeader } from "../../components/page/PageHeader";
 import { getCsrf } from "../../session";
 import { plainTime } from "../../components/format/timeFormat";
 import {
@@ -93,6 +100,7 @@ import "./ResearchView.batch.signal.css";
 import "./ResearchView.resultLabel.signal.css";
 import "./ResearchView.sweep.signal.css";
 import "./ResearchView.walkForward.signal.css";
+import { SeededStudy } from "./SeededStudy";
 import "./ResearchView.portfolio.signal.css";
 
 export type { ResearchClient, StoredResult } from "./client";
@@ -126,6 +134,7 @@ type TraceTarget = {
 };
 
 type TraceBar = {
+  protections?: { version?: unknown; status?: unknown; reason?: unknown };
   bar_ts?: unknown;
   input?: { close?: unknown };
   conditions?: TraceCondition[];
@@ -570,6 +579,53 @@ function readConfigHash(receipt: Record<string, unknown>): string {
   return typeof sha === "string" && sha !== "" ? sha : "unavailable";
 }
 
+// Position after all fills at a timestamp, including an entry and stop
+// on the same candle. Numeric order matters even when provider keys do not.
+type Position = { at: number; long: boolean; lastBuyAt: string | null };
+
+function fillHistory(fills: FillsState): Position[] {
+  if (fills.status !== "ready") return [];
+  let long = false;
+  let lastBuyAt: string | null = null;
+  return Object.keys(fills.byBar).map(Number).filter(Number.isFinite).sort((a, b) => a - b)
+    .map(at => {
+      for (const leg of fills.byBar[String(at)] ?? []) {
+        if (leg.side === "buy" && Number(leg.qty) > 0) {
+          long = true;
+          lastBuyAt = String(at);
+        } else if (leg.side === "sell") {
+          long = false;
+        }
+      }
+      return { at, long, lastBuyAt };
+    });
+}
+
+function asOf(count: number, timeAt: (i: number) => number, time: number): number {
+  let start = 0;
+  let end = count;
+  while (start < end) {
+    const mid = Math.floor((start + end) / 2);
+    if (timeAt(mid) <= time) start = mid + 1;
+    else end = mid;
+  }
+  return start - 1;
+}
+
+// Binary search is safe only for strictly ordered, numeric timestamps.
+// Keep the original first-match behavior for other stored results.
+function barLookup(trace: TraceBar[]) {
+  const ordered = trace.every((bar, i) =>
+    typeof bar.bar_ts === "number" && Number.isFinite(bar.bar_ts) &&
+    (!i || bar.bar_ts > Number(trace[i - 1].bar_ts)));
+  return (label: string, requireTimestamp = false): number => {
+    if (!ordered) return trace.findIndex((row, i) =>
+      (requireTimestamp ? String(row.bar_ts) : readBarTs(row, i)) === label);
+    const index = asOf(trace.length, i => Number(trace[i].bar_ts), Number(label));
+    return index >= 0 && String(trace[index].bar_ts) === label ? index : -1;
+  };
+}
+
 type BarDecision = {
   decision: "enter" | "exit" | "hold" | "stay flat" | "unavailable" | "loading…";
   note: string;
@@ -596,7 +652,8 @@ function describeBarDecision(
   trace: TraceBar[],
   index: number,
   fills: FillsState,
-  fillBars: number[],
+  positions: Position[],
+  findBar: ReturnType<typeof barLookup>,
   firstEntryIndex: number,
   exact = false,
 ): BarDecision {
@@ -636,23 +693,15 @@ function describeBarDecision(
       };
     }
     const barTs = bar.bar_ts;
-    for (const filledAt of fillBars) {
-      if (filledAt > barTs) break;
-      for (const leg of fills.byBar[String(filledAt)] ?? []) {
-        if (leg.side === "buy" && Number(leg.qty) > 0) {
-          long = true;
-          lastBuyAt = String(filledAt);
-        } else if (leg.side === "sell") {
-          long = false;
-        }
-      }
-    }
+    const position = positions[asOf(positions.length, i => positions[i].at, barTs)];
+    long = position?.long ?? false;
+    lastBuyAt = position?.lastBuyAt ?? null;
     legs = fills.byBar[String(barTs)] ?? [];
   }
   // The engine sets the stop from the bar before the buy filled.
   const stopOfBuy = (): string => {
     if (lastBuyAt === null) return "unavailable";
-    const buyIndex = trace.findIndex((row) => String(row.bar_ts) === lastBuyAt);
+    const buyIndex = findBar(lastBuyAt, true);
     return (buyIndex > 0 ? readStopPrice(trace[buyIndex - 1], exact) : null) ?? "unavailable";
   };
   const hasNextBar = index + 1 < trace.length;
@@ -668,6 +717,23 @@ function describeBarDecision(
   }
   if (!long) {
     if (reason === "entry" && bar.target?.long === true && hasNextBar) {
+      const guard = bar.protections;
+      if (guard !== undefined && (guard?.version !== 1 || guard.status !== "clear")) {
+        const label = new Map([
+          ["cooldown", "cooldown"],
+          ["stoploss_guard", "stop-loss guard"],
+          ["drawdown_lock", "drawdown lock"],
+          ["low_profit_lock", "low-profit lock"],
+        ]).get(typeof guard?.reason === "string" ? guard.reason : "");
+        return {
+          decision: "stay flat",
+          note: guard?.version === 1 && guard.status === "locked" && label
+            ? `The entry rule fired, but the ${label} blocked the buy.`
+            : "Entry protection evidence is unavailable. The buy is held.",
+          stop: "Stop price: none (no open position)",
+          legs,
+        };
+      }
       return {
         decision: "enter",
         note: "The entry rule fired while flat. The buy fills at the next bar's open.",
@@ -1516,13 +1582,14 @@ export function ResearchView({
     }
   };
 
+  // The raw disclosure must always match the immutable loaded result.
+  // A bar selection or fills response must not serialize its entire trace.
+  const rawReceipt = useMemo(() => storedResult ? JSON.stringify(storedResult) : "", [storedResult]);
   const trace: TraceBar[] = storedResult
     ? (storedResult.trace as TraceBar[])
     : [];
-  const selectedIndex =
-    selectedBarTs === null
-      ? -1
-      : trace.findIndex((bar, index) => readBarTs(bar, index) === selectedBarTs);
+  const findBar = useMemo(() => barLookup(trace), [trace]);
+  const selectedIndex = selectedBarTs === null ? -1 : findBar(selectedBarTs);
   const selectedBar: TraceBar | null = selectedIndex >= 0 ? trace[selectedIndex] : null;
   const fills: FillsState =
     storedResult === null || jobId === null || client.getFills === undefined
@@ -1635,17 +1702,11 @@ export function ResearchView({
       role="region"
       aria-label="Research"
     >
-      <header className="kbot-shell__pagehead">
-        <div className="kbot-shell__pagehead-copy">
-          <div className="kbot-shell__heading-row">
-            <h1 className="kbot-shell__heading">Research</h1>
-            <PreviewChip view="research" />
-          </div>
-          <p className="kbot-shell__pagesub">
-            Backtest a crypto strategy on historical candles. Simulations and
-            fixtures are not market performance or live trading results.
-          </p>
-        </div>
+      <PageHeader
+        title="Research"
+        titleAside={<PreviewChip view="research" />}
+        subtitle="Backtest a crypto strategy on historical candles. Simulations and fixtures are not market performance or live trading results."
+        actions={storedResult || onOpenMarkets ? (
         <div className="kbot-research__runbar">
           {storedResult ? (
             <button type="button" onClick={() => resultsHeading.current?.focus()}>
@@ -1662,7 +1723,8 @@ export function ResearchView({
             </button>
           ) : null}
         </div>
-      </header>
+        ) : null}
+      />
 
       <div className="kbot-research__setup">
         <section
@@ -2028,6 +2090,7 @@ export function ResearchView({
           </div>
         </div>
       </details>
+      <WorkerCapacity />
       <div className="kbot-research__runbar" data-testid="research-runbar">
         <button
           type="button"
@@ -2156,6 +2219,11 @@ export function ResearchView({
         </h2>
       ) : null}
       {storedResult ? (
+        <p className="kbot-research__panel-note">
+          <FillModel value={storedResult.fill_model} />
+        </p>
+      ) : null}
+      {storedResult ? (
         <ResultPanel
           receipt={storedResult.legacy_receipt}
           trace={trace}
@@ -2164,6 +2232,7 @@ export function ResearchView({
           onSelectBar={setSelectedBarTs}
           selectedBar={selectedBar}
           selectedIndex={selectedIndex}
+          findBar={findBar}
           fills={fills}
           runLoad={runLoad?.load ?? null}
           canLoadRun={client.getRun !== undefined}
@@ -2197,6 +2266,7 @@ export function ResearchView({
         />
       ) : null}
 
+      {storedResult && jobId ? <SeededStudy key={jobId} jobId={jobId} /> : null}
       {storedResult ? (
         <button
           type="button"
@@ -2262,7 +2332,7 @@ export function ResearchView({
             className="kbot-research__export"
             data-testid="research-export"
           >
-            {JSON.stringify(storedResult)}
+            {rawReceipt}
           </pre>
         </details>
       ) : null}
@@ -2341,6 +2411,7 @@ type ResultPanelProps = {
   onSelectBar: (barTs: string) => void;
   selectedBar: TraceBar | null;
   selectedIndex: number;
+  findBar: ReturnType<typeof barLookup>;
   fills: FillsState;
   runLoad: RunIdentityLoad | null;
   canLoadRun: boolean;
@@ -2358,6 +2429,27 @@ type ResultPanelProps = {
   onLoadAnalytics: () => void;
 };
 
+// The stored result is immutable. Selecting a row, loading fills or
+// expanding provenance must not rebuild the full series and every marker.
+const ResultCharts = memo(function ResultCharts({
+  receipt,
+  trace,
+}: Pick<ResultPanelProps, "receipt" | "trace">): JSX.Element {
+  const equitySeries = readEquityCurve(receipt);
+  const priceSeries = readPriceSeries(trace as Array<Record<string, unknown>>);
+  const tradeMarkers = readTradeMarkers(
+    receipt,
+    trace as Array<Record<string, unknown>>,
+    priceSeries,
+  );
+  return (
+    <>
+      <EquityCurveChart series={equitySeries} />
+      <PriceWithTradesChart series={priceSeries} markers={tradeMarkers} />
+    </>
+  );
+});
+
 function ResultPanel({
   receipt,
   trace,
@@ -2366,6 +2458,7 @@ function ResultPanel({
   onSelectBar,
   selectedBar,
   selectedIndex,
+  findBar,
   fills,
   runLoad,
   canLoadRun,
@@ -2382,16 +2475,7 @@ function ResultPanel({
   canLoadAnalytics,
   onLoadAnalytics,
 }: ResultPanelProps): JSX.Element {
-  const fillBars = useMemo(
-    () =>
-      fills.status === "ready"
-        ? Object.keys(fills.byBar)
-            .map(Number)
-            .filter(Number.isFinite)
-            .sort((a, b) => a - b)
-        : [],
-    [fills],
-  );
+  const positions = useMemo(() => fillHistory(fills), [fills]);
   // The first bar whose target could have opened a position: an entry
   // signal, or a reason the view cannot read.
   const firstEntryIndex = useMemo(
@@ -2403,12 +2487,6 @@ function ResultPanel({
     [trace],
   );
   const metrics = buildMetricCells(receipt);
-  const equitySeries = readEquityCurve(receipt);
-  const priceSeries = readPriceSeries(trace as Array<Record<string, unknown>>);
-  const tradeMarkers = readTradeMarkers(
-    receipt,
-    trace as Array<Record<string, unknown>>,
-  );
   // Result provenance: only what the stored receipt itself carries plus the
   // job identity it was loaded under and that job's run record — never the
   // (editable) setup fields.
@@ -2696,8 +2774,7 @@ function ResultPanel({
         canLoad={canLoadAnalytics}
         onLoad={onLoadAnalytics}
       />
-      <EquityCurveChart series={equitySeries} />
-      <PriceWithTradesChart series={priceSeries} markers={tradeMarkers} />
+      <ResultCharts receipt={receipt} trace={trace} />
       <div className="kbot-research__trace" data-testid="research-trace">
         <div className="kbot-research__trace-head">
           <h2 className="kbot-research__trace-title">Trace</h2>
@@ -2718,11 +2795,12 @@ function ResultPanel({
               trace,
               selectedIndex,
               fills,
-              fillBars,
+              positions,
+              findBar,
               firstEntryIndex,
             )}
             exactStop={
-              describeBarDecision(trace, selectedIndex, fills, fillBars, firstEntryIndex, true).stop
+              describeBarDecision(trace, selectedIndex, fills, positions, findBar, firstEntryIndex, true).stop
             }
             configHash={readConfigHash(receipt)}
             fills={fills}
@@ -3570,7 +3648,7 @@ function TraceList({
     startIndex + visibleCount + TRACE_OVERSCAN_ROWS * 2,
   );
   const slice = useMemo(
-    () => trace.slice(startIndex, endIndex),
+    () => trace.slice(startIndex, endIndex).map((bar, offset) => readBarTs(bar, startIndex + offset)),
     [trace, startIndex, endIndex],
   );
 
@@ -3667,9 +3745,8 @@ function TraceList({
             right: 0,
           }}
         >
-          {slice.map((bar, offset) => {
+          {slice.map((label, offset) => {
             const index = startIndex + offset;
-            const label = readBarTs(bar, index);
             const active = label === selectedBarTs;
             return (
               <button
@@ -3939,6 +4016,7 @@ function BatchTable({
       <p className="kbot-research__result-honesty" data-testid="research-batch-honesty">
         {RESULT_HONESTY_COPY}
       </p>
+      <ScoredModels values={batch.fill_models} />
       <p className="kbot-research__status" data-testid="research-batch-summary">
         {describeBatch(batch)}
       </p>
@@ -4603,6 +4681,7 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
       <p className="kbot-research__result-honesty" data-testid="research-sweep-honesty">
         {RESULT_HONESTY_COPY}
       </p>
+      <ScoredModels values={sweep.fill_models} />
       <p className="kbot-research__status" data-testid="research-sweep-summary">
         {`${state}: ${ran} of ${sweep.trial_count} trials on record.`}
       </p>
@@ -5252,12 +5331,30 @@ function SweepPanel({
 
 const WALK_FORWARD_TITLE = "Walk-forward";
 const WALK_FORWARD_SUMMARY = "Backtest · simulated · folds roll forward";
-const WALK_FORWARD_NOTE =
+// The panel's note names only the limits that apply: the default ones, or the expanded profile's once it is ticked.
+const walkForwardNote = (folds: number, trials: number): string =>
   "Splits the setup's window into folds. Each fold runs every value the pack declares on its in-sample bars, " +
   "picks the best, then scores that pick once on the out-of-sample bars right after them. " +
-  `At most ${RESEARCH_WALK_FORWARD_MAX_FOLDS} folds, ${RESEARCH_SWEEP_MAX_TRIALS} trials a fold and 15 minutes in all. ` +
+  `At most ${folds} folds, ${trials} trials a fold and 15 minutes in all. ` +
   "The dataset, window, market, costs and holdout come from the setup. No fold may touch a locked holdout.";
+const WALK_FORWARD_NOTE = walkForwardNote(RESEARCH_WALK_FORWARD_MAX_FOLDS, RESEARCH_SWEEP_MAX_TRIALS);
+const WALK_FORWARD_EXPANDED_LIMITS_NOTE = walkForwardNote(
+  RESEARCH_WALK_FORWARD_EXPANDED_MAX_FOLDS,
+  RESEARCH_WALK_FORWARD_EXPANDED_MAX_TRIALS,
+);
 const WALK_FORWARD_BASIS = "Backtest, simulated: never market performance, and never a holdout confirmation.";
+const WALK_FORWARD_EXPANDED_NOTE =
+  `Allows up to ${RESEARCH_WALK_FORWARD_EXPANDED_MAX_FOLDS} folds and ${RESEARCH_WALK_FORWARD_EXPANDED_MAX_TRIALS} ` +
+  "trials a fold. It takes much longer, and it still stops at 15 minutes. " +
+  "More trials raise the chance that the best one won by luck.";
+const WALK_FORWARD_PAIRS_NOTE =
+  "Leave blank to use the setup's costs. Each pair runs every variant, so 64 variants and 4 pairs make 256 trials. " +
+  "The first pair picks each fold's choice.";
+const WALK_FORWARD_PAIRS_ERROR =
+  `Enter up to ${RESEARCH_SWEEP_MAX_COST_SCENARIOS} different fee/slippage pairs from 0 to ` +
+  `${RESEARCH_SWEEP_MAX_SCENARIO_BPS}, separated by commas, such as 10/5, 20/10.`;
+// A fee/slippage pair in whole basis points, 0 to RESEARCH_SWEEP_MAX_SCENARIO_BPS (1000) each, no leading zero.
+const WALK_FORWARD_PAIR = /^(0|[1-9][0-9]{0,2}|1000)\/(0|[1-9][0-9]{0,2}|1000)$/;
 const WALK_FORWARD_NO_STRATEGY_ERROR = "Enter a pack path above, or open a saved revision, to run a walk-forward.";
 const WALK_FORWARD_NO_DATASET_ERROR = "Enter a dataset path above to run a walk-forward.";
 const WALK_FORWARD_BARS_ERROR = "Fold lengths must be whole numbers of bars, 1 or more.";
@@ -5437,6 +5534,7 @@ function WalkForwardResult({ walkForward }: { walkForward: ResearchWalkForward }
       <p className="kbot-research__result-honesty" data-testid="research-walk-forward-honesty">
         {RESULT_HONESTY_COPY}
       </p>
+      <ScoredModels values={walkForward.fill_models} />
       <p className="kbot-research__panel-note" data-testid="research-walk-forward-note">
         {walkForward.out_of_sample_note}
       </p>
@@ -5592,6 +5690,8 @@ function WalkForwardPanel({
   market,
 }: SweepPanelProps): JSX.Element {
   const [metric, setMetric] = useState(RESEARCH_SWEEP_SELECTION_METRICS[0].key);
+  const [expanded, setExpanded] = useState(false);
+  const [pairs, setPairs] = useState("");
   const [inSampleBars, setInSampleBars] = useState("");
   const [outOfSampleBars, setOutOfSampleBars] = useState("");
   const [formError, setFormError] = useState<string | null>(null);
@@ -5669,6 +5769,24 @@ function WalkForwardPanel({
       inSampleBars: inBars.value,
       outOfSampleBars: outBars.value,
     };
+    if (expanded) {
+      request.profile = RESEARCH_WALK_FORWARD_EXPANDED_PROFILE;
+      if (pairs.trim() !== "") {
+        const scenarios = pairs.split(",").map((pair) => pair.trim());
+        if (
+          scenarios.length > RESEARCH_SWEEP_MAX_COST_SCENARIOS ||
+          new Set(scenarios).size !== scenarios.length ||
+          scenarios.some((pair) => !WALK_FORWARD_PAIR.test(pair))
+        ) {
+          setFormError(WALK_FORWARD_PAIRS_ERROR);
+          return;
+        }
+        request.costScenarios = scenarios.map((pair) => {
+          const [feeBps, slippageBps] = pair.split("/").map(Number);
+          return { feeBps, slippageBps };
+        });
+      }
+    }
     const holdoutFromText = holdoutFrom.trim();
     const holdoutToText = holdoutTo.trim();
     if ((holdoutFromText === "") !== (holdoutToText === "")) {
@@ -5763,7 +5881,49 @@ function WalkForwardPanel({
         forceOpen={load !== null || jobError !== null || formError !== null}
         data-testid="research-walk-forward-disclosure"
       >
-        <p className="kbot-research__panel-note">{WALK_FORWARD_NOTE}</p>
+        <p className="kbot-research__panel-note" data-testid="research-walk-forward-limits-note">
+          {expanded ? WALK_FORWARD_EXPANDED_LIMITS_NOTE : WALK_FORWARD_NOTE}
+        </p>
+        <label className="kbot-research__confirm" htmlFor="kbot-research-walk-forward-expanded">
+          <input
+            id="kbot-research-walk-forward-expanded"
+            type="checkbox"
+            data-testid="research-walk-forward-expanded"
+            aria-describedby="kbot-research-walk-forward-expanded-note"
+            checked={expanded}
+            onChange={(event: ChangeEvent<HTMLInputElement>) => setExpanded(event.target.checked)}
+          />
+          <span className="kbot-research__confirm-copy">
+            <span className="kbot-research__confirm-title">Expanded walk-forward</span>
+            <span
+              className="kbot-research__hint"
+              id="kbot-research-walk-forward-expanded-note"
+              data-testid="research-walk-forward-expanded-note"
+            >
+              {WALK_FORWARD_EXPANDED_NOTE}
+            </span>
+          </span>
+        </label>
+        {expanded ? (
+          <>
+            <label className="kbot-research__field" htmlFor="kbot-research-walk-forward-pairs">
+              <span className="kbot-research__field-label">Fee and slippage pairs in basis points</span>
+              <input
+                id="kbot-research-walk-forward-pairs"
+                className="kbot-research__input"
+                type="text"
+                aria-describedby="kbot-research-walk-forward-pairs-note"
+                value={pairs}
+                onChange={(event: ChangeEvent<HTMLInputElement>) => setPairs(event.target.value)}
+                placeholder="10/5, 10/10, 20/5, 20/10"
+                autoComplete="off"
+              />
+            </label>
+            <p className="kbot-research__hint" id="kbot-research-walk-forward-pairs-note">
+              {WALK_FORWARD_PAIRS_NOTE}
+            </p>
+          </>
+        ) : null}
         <p className="kbot-research__panel-note" data-testid="research-walk-forward-basis-note">
           {WALK_FORWARD_BASIS}
         </p>
@@ -6358,6 +6518,7 @@ function PortfolioResultView({ portfolio }: { portfolio: ResearchPortfolio }): J
       <p className="kbot-research__result-honesty" data-testid="research-portfolio-honesty">
         {RESULT_HONESTY_COPY}
       </p>
+      <ScoredModels values={portfolio.fill_models} />
       <p className="kbot-research__status" data-testid="research-portfolio-summary">
         {portfolioStateWords(portfolio)}
       </p>

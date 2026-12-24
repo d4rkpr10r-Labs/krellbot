@@ -65,7 +65,9 @@ KILLED_AT = 1_700_000_000
 
 KRAKEN_KEY = "FAKE_KEY_FOR_KRAKEN_TESTS"
 KRAKEN_SECRET = "kQH5HW/8p1uGOVjbgWA7FunAmGO8lsSUXNsu3eow76sz84Q18fWxnyRzBHCd3pd5nE9qa99HAZtuZuj6F1huXg=="
-TRADE_ONLY = {"permissions": ["query-funds", "query-open-trades", "modify-trades", "close-trades"]}
+TRADE_ONLY = {
+    "permissions": ["query-funds", "query-open-trades", "modify-trades", "close-trades", "query-closed-trades"]
+}
 
 # The pack enters when close crosses above sma2 and exits when it crosses below.
 ENTRY = ("10", "10", "12")  # entry signal on bar 2 (stop 6)
@@ -173,6 +175,8 @@ class _Venue:
     on the pair at that price. ``outcomes`` answers ``order_outcome`` by coid.
     """
 
+    mode = "live"
+
     def __init__(
         self,
         *,
@@ -248,6 +252,7 @@ def test_killed_tick_sends_no_entry(home, monkeypatch, mode):
     _kill(home)
     _arm(home, mode=mode)
     venue = _Venue()
+    venue.mode = mode
 
     assert _tick(home, venue, ENTRY) == 0
 
@@ -266,6 +271,7 @@ def test_killed_tick_sends_a_signal_exit(home, monkeypatch, mode):
     _arm(home, mode=mode)
     _seed_owned(home, mode=mode)
     venue = _Venue(base=OWNED, resting_stop=ENTRY_STOP)
+    venue.mode = mode
 
     assert _tick(home, venue, EXIT) == 0
 
@@ -281,6 +287,7 @@ def test_killed_tick_replaces_a_missing_stop(home, monkeypatch, mode):
     _arm(home, mode=mode)
     _seed_owned(home, mode=mode)
     venue = _Venue(base=OWNED)  # owned, and no stop rests for it
+    venue.mode = mode
 
     assert _tick(home, venue, HOLD) == 0
 
@@ -296,6 +303,7 @@ def test_killed_tick_raises_the_stop(home, monkeypatch, mode):
     _arm(home, mode=mode)
     _seed_owned(home, mode=mode)
     venue = _Venue(base=OWNED, resting_stop=ENTRY_STOP)
+    venue.mode = mode
 
     assert _tick(home, venue, REENTRY) == 0
 
@@ -325,6 +333,7 @@ def test_killed_tick_reconciles_an_unresolved_order(home, monkeypatch, mode):
         Outbox(store).dispatch(lost, body, reply_lost, mode=mode, venue=VENUE)
     assert [o.coid for o in read_obligations(home).unresolved] == [lost]
     venue = _Venue(outcomes={lost: OrderOutcome(status="absent", authoritative=True)})
+    venue.mode = mode
 
     assert _tick(home, venue, HOLD) == 0
 
