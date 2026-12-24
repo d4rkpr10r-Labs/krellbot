@@ -1,9 +1,10 @@
 """Score forecasts made after the fact from one document, in memory (ADR 1205).
 
 Nothing in the home is read or written: not the forecast registry, the frozen
-split or the capture archive. A midpoint comes from one recorded reading by the
-frozen split's rule, and the frozen scorer computes every score (ADR 1203).
-Times, probabilities, events and outcomes are as the document declares them.
+split or the capture archive. A reading gives a midpoint only if it passes the
+checks the lock makes on one reading, and the frozen scorer computes every score
+(ADR 1203). The document chooses its readings and declares what they hold, as it
+declares times, probabilities, events and outcomes.
 """
 
 from __future__ import annotations
@@ -23,11 +24,15 @@ from krellbot.predictions.replay import FORMAT, _check_tokens, _digest, _frame
 HISTORY = "forecast-history/v1"
 MAX_BYTES = 2 * 1024 * 1024
 MAX_ROWS = 2000
-# What each part of the answer rests on. A digest names the exact bytes scored.
-# It cannot show when a forecast was made or that a reading came from a provider.
+# What each part of the answer rests on. A digest only identifies the bytes that
+# were read: the document's and each reading's observation. Everything a reading
+# holds (prices, capture times, source label) is declared like the rest, and so
+# are the midpoints worked out from it. A typed-in book pairs like a captured one.
 BASIS = {
-    "document": "sha256",
-    "readings": "sha256",
+    "document_bytes": "sha256",
+    "reading_bytes": "sha256",
+    "reading_contents": "declared",
+    "midpoints": "declared",
     "times": "declared",
     "probabilities": "declared",
     "outcomes": "declared",

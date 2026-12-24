@@ -319,14 +319,16 @@ Its Brier score is 0.04. It has no reading, so it has no midpoint and counts as 
 Each row has the fields of a forecast declaration: provider, market_id, horizon, probability_yes, source, input_version, as_of_ms and expires_at_ms. They follow the same rules, so the expiry is within 30 days of `as_of_ms`. For a skip, send a null probability and a short lowercase `skip_reason`. Each row also has these fields, with times in UTC milliseconds:
 
 - `declared_ms`: when the forecast was made. It must be at or after `as_of_ms` and before `expires_at_ms`.
-- `close_ms`: when the market closed. It must be in the past, and at least the horizon after `declared_ms`.
+- `close_ms`: when the market closed. It must be in the past, and at least the horizon after `declared_ms`. For `resolution` it must still be later than `declared_ms`.
 - `event_ticker`: the provider's event. `family`: your own code, up to 80 letters, digits, `_` or `-`, for events that belong together.
 - `result`: `yes`, `no`, `void` or `pending`. `outcome_ms` is when it was known: at or after the close and in the past, or null when pending.
 - `reading`: null, or one recorded observation of the same contract, in the recording format an exported recording or the capture archive uses.
 
 Each forecast can appear once. Every horizon of one contract must give the same event, family, close, result and outcome time.
 
-A reading gives a midpoint by the same rule as a frozen split. Only public provider data counts. The reading must come at or before `as_of_ms`, and before `declared_ms` and the close. Its market and book must be no more than a minute old at `declared_ms`. The market must be open and tradable, the event must match, and the book must have both sides, no crossing and prices on the market's grid. A Polymarket reading must keep valid outcome tokens. A reading that does not qualify leaves the forecast unmatched. A reading that cannot be read refuses the whole document.
+A reading gives a midpoint only if it passes the checks a frozen split makes on its reading. It must come at or before `as_of_ms`, and before `declared_ms` and the close. Its market and book must be no more than a minute old at `declared_ms`. The market must be open and tradable, the event must match, and the book must have both sides, no crossing and prices on the market's grid. Its `source` must be the provider's public data label, such as `Kalshi public data`. A reading that does not qualify leaves the forecast unmatched. A reading that cannot be read refuses the whole document, and so does a Polymarket reading whose outcome tokens are not valid.
+
+This is weaker than a frozen split. The lock takes the latest reading in the capture archive, and if that one fails, the forecast stays unmatched. Here you choose the reading, so any reading from the minute before `declared_ms` that passes gives a midpoint. Nothing checks where a reading came from. Its prices, capture times and source label are as the document gives them. A Fixture reading relabelled as public data, or a book typed in by hand, gives a midpoint and a `difference` that look real.
 
 Skipped, pending and void rows are counted in `excluded` and never scored. The other rows are scored as frozen scores are, with the same fields in `scores`. Rows that share a provider event or a family form one event group for `interval`.
 
@@ -334,12 +336,12 @@ The answer says what it rests on:
 
 - `made` is `after_the_fact`. These forecasts were not registered on this workstation before their outcome.
 - `registry` is `untouched`. Nothing is saved. The forecast registry, frozen split and capture archive are not read or changed, and these scores never mix with registered forecasts.
-- `basis` names what a SHA-256 identifies, the document and each reading, and what you only declared: times, probabilities, outcomes and events.
-- `input_sha256` is the digest of the parsed document. `readings` lists the `frame_sha256` of each reading that gave a midpoint, so you can compare it with your own captures. `result_sha256` is the digest of the rest of the answer. The same document always gives the same answer.
+- `basis` says what each part rests on. `document_bytes` and `reading_bytes` are `sha256`: a digest identifies those bytes and nothing more. Every other part is `declared`: it comes from the document, and nothing confirms it is true. These are `times`, `probabilities`, `outcomes`, `events`, `reading_contents` and `midpoints`. Reading contents are everything a reading holds, such as its prices, capture times and source label. The midpoints are worked out from those prices.
+- `input_sha256` is the digest of the parsed document. `readings` lists the `frame_sha256` of each reading that gave a midpoint. It is the digest of the reading's one observation, so you can compare it with your own captures. `result_sha256` is the digest of the rest of the answer. Each digest is the SHA-256 of UTF-8 JSON with sorted keys, ASCII escapes and no optional whitespace, written as 64 lowercase hex characters. The same document always gives the same answer.
 
 A digest shows which bytes were scored. It cannot show when a forecast was made, that a reading came from a provider or that an outcome is right. The lead time is checked only against the close you declare, and a result can be public before the close. These scores are not a track record and do not qualify a strategy. No fill, order, balance or profit enters them, and they do not show an edge or market performance.
 
-A document that breaks any rule answers 400 `invalid_history` with one fixed message. This includes extra or missing fields, NaN, infinite numbers, booleans or decimals where a time belongs, and text that is not valid Unicode. A body that is not JSON or repeats a key answers 400 `invalid_request`. A larger body answers 413 `payload_too_large`.
+A document that breaks any rule answers 400 `invalid_history` with one fixed message. This includes extra or missing fields in the document, a row, a reading or its observation, NaN, infinite numbers, booleans or decimals where a time belongs, and a lone surrogate such as `\ud800` in any text. Send the body as UTF-8. Bytes that cannot be decoded answer 400 `invalid_request`, as does a body that is not a JSON object or repeats a key. A larger body answers 413 `payload_too_large`.
 
 ## Compare and export replay evidence
 

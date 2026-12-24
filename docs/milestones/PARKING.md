@@ -601,3 +601,4 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - Forecast scores keep the outcomes sealed at the lock and do not say which sealed outcomes the registry later disputed.
 - `_payload` in `api/predictions.py` refuses bad JSON with "Expected a JSON object with unique properties.", which is not in `_PUBLIC_MESSAGES`, so every prediction POST answers the generic 400 fallback message instead.
 - A Research run refused because the job queue is full shows `request failed: 429`; it does not say the queue is full.
+- `EventContractMarket.from_dict` accepts extra keys and market timestamps with no upper bound, and `Payoff.currency` is not validated, so a recording or a forecast-history reading can carry them.

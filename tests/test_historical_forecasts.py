@@ -27,8 +27,10 @@ LATER = NOW + 60 * DAY
 MESSAGE = "Check the forecast history: every field, time, outcome and reading."
 REFUSED = {"error": {"code": "invalid_history", "message": MESSAGE}}
 BASIS = {
-    "document": "sha256",
-    "readings": "sha256",
+    "document_bytes": "sha256",
+    "reading_bytes": "sha256",
+    "reading_contents": "declared",
+    "midpoints": "declared",
     "times": "declared",
     "probabilities": "declared",
     "outcomes": "declared",
@@ -223,6 +225,26 @@ def test_no_reading_from_the_decision_or_after_it_supplies_a_midpoint(readings):
     assert historical_scores(history(forecast(kalshi)), clock_ms=clock)["scores"]["paired"] == 1
 
 
+def test_a_book_typed_into_the_document_pairs_so_reading_contents_count_as_declared(readings):
+    typed = copy.deepcopy(readings["kalshi"])
+    raw = typed["observations"][0]
+    raw["book"].update(
+        yes_bids=[{"price": "0.9000", "quantity": "20.00"}],
+        yes_asks=[{"price": "0.9200", "quantity": "20.00"}],
+        no_bids=[{"price": "0.0800", "quantity": "20.00"}],
+        no_asks=[{"price": "0.1000", "quantity": "20.00"}],
+    )
+    captured = historical_scores(history(forecast(readings["kalshi"])), clock_ms=clock)
+    output = historical_scores(history(forecast(typed)), clock_ms=clock)
+    # YES at 0.8 beside the captured midpoint of 0.45, then beside a typed-in one of 0.91.
+    assert captured["scores"]["difference"] == "0.2625"
+    assert output["scores"]["paired"] == 1 and output["scores"]["difference"] == "-0.0319"
+    # The digest only identifies the bytes that were read. Prices, times, the source label and midpoints are declared.
+    assert output["readings"][0]["frame_sha256"] == _digest(raw)
+    assert output["basis"]["reading_bytes"] == "sha256"
+    assert output["basis"]["reading_contents"] == output["basis"]["midpoints"] == "declared"
+
+
 def refusals(readings):
     kalshi, polymarket = readings["kalshi"], readings["polymarket"]
     good = forecast(kalshi)
@@ -261,6 +283,8 @@ def refusals(readings):
         "an unknown result": history({**good, "result": "unresolved"}),
         "a boolean as a time": history({**good, "declared_ms": True}),
         "a float as a time": history({**good, "declared_ms": float(good["declared_ms"])}),
+        "a float as a close time": history({**good, "close_ms": float(good["close_ms"])}),
+        "a float as an outcome time": history({**good, "outcome_ms": float(good["outcome_ms"])}),
         "an infinite time": history({**good, "outcome_ms": float("inf")}),
         "a time past year 9999": history({**good, "outcome_ms": 10**20}),
         "a probability as a number": history({**good, "probability_yes": 0.8}),
