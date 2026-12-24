@@ -55,8 +55,9 @@ list** moves the file aside in the same folder and starts an empty list.
 Recordings stay. A path that cannot be opened at all, such as a folder in
 the file's place or a file Krellbot may not read, also stops recording and
 edits. The same fault can stop Krellbot moving it, so the page offers no
-new list. It names the file and says to make it readable or move it out of
-the folder.
+new list. A passing fault, such as too many open files, looks the same. So
+the page names the file and says to refresh, and only if that keeps
+failing, to make the file readable or move it out of the folder.
 
 The observation worker records spot books only with `--spot-budget`. Each
 exchange then reads on its own thread and never uses or pauses a prediction

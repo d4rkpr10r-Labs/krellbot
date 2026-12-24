@@ -201,10 +201,11 @@ it("names the watch list file and offers no new list when the file can't be open
   await waitFor(() => expect(screen.queryByRole("button", { name: "Start a new watch list" })).toBeNull());
   // Focus moves in an effect after the button goes, so the test waits for it too.
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("button", { name: "Watch pair" })));
+  // The fault may pass, as when too many files are open, so moving the file comes last.
   const said =
     "Krellbot can't open the watch list, markets/spot-watch-v1.json in your Krellbot folder, so it records " +
-    "and changes nothing. Make it a file Krellbot can read, or move it out of the markets folder to start " +
-    "an empty list. Then refresh.";
+    "and changes nothing. Refresh to try again. If it keeps happening, make it a file Krellbot can read, or " +
+    "move it out of the markets folder to start an empty list.";
   expect(screen.getByRole("alert").textContent).toBe(said);
   for (const name of ["Record due books", "Watch pair", "Refresh recordings"]) {
     fireEvent.click(screen.getByRole("button", { name }));

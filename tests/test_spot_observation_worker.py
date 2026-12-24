@@ -168,30 +168,40 @@ def test_a_second_worker_starts_no_spot_reads(home, monkeypatch, capsys):
 def test_an_interrupt_during_once_starts_no_further_spot_read(home, monkeypatch):
     _watch(home)
     monkeypatch.setattr(spot_books, "READ_S", 60)  # The first read ends only when the test lets it.
-    started, release = [], threading.Event()
+    started, passes, release, read_ended, pass_ended = [], [], threading.Event(), threading.Event(), threading.Event()
 
     def fetch(host, path):
         started.append(path)
         if len(started) == 1:
             _thread.interrupt_main()  # Ctrl-C while the first read is under way.
         release.wait(60)
+        read_ended.set()
         return json.dumps(COINBASE).encode()
 
     monkeypatch.setattr(spot_books, "_fetch", fetch)
     worker = ObservationScheduler(home)
-    spot = []
+    real_pass = worker._spot_pass
+
+    def spot_pass(provider, budget, stop):
+        passes.append(threading.current_thread())
+        try:
+            return real_pass(provider, budget, stop)
+        finally:
+            pass_ended.set()
+
+    monkeypatch.setattr(worker, "_spot_pass", spot_pass)
     try:
         with pytest.raises(KeyboardInterrupt):
             worker.step(spot_budgets={"spot-coinbase": 2})
-        spot = [t for t in threading.enumerate() if t.name == "observation-spot-coinbase"]
-        # The read under way may finish, and the process need not wait for it.
-        assert spot and all(t.is_alive() and t.daemon for t in spot)
+        # The read under way may finish, and the process need not wait for it. The test's own events say
+        # so: on Python 3.10, Ctrl-C inside join() marks a running thread as stopped.
+        assert not read_ended.is_set() and not pass_ended.is_set()
+        assert [thread.daemon for thread in passes] == [True]
     finally:
         release.set()
-    for thread in spot:
-        thread.join(30)
-    assert not any(t.is_alive() for t in spot)
+    _until(pass_ended.is_set)
     assert started == ["/products/BTC-USD/book?level=2"]
+    _until(lambda: passes[0] not in threading.enumerate())
 
 
 def test_spot_reads_on_one_exchange_start_at_least_a_second_apart_whatever_the_budget(home, monkeypatch, capsys):
