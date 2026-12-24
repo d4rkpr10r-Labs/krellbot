@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import random
 import re
 import sqlite3
@@ -18,7 +19,7 @@ from pathlib import Path
 from krellbot.application.forecast_split import _identity, _read, past_inputs
 from krellbot.application.forecasts import PROBABILITY
 from krellbot.application.markets import PROVIDERS
-from krellbot.application.observation_store import ObservationStore
+from krellbot.application.observation_store import _ARCHIVE, ObservationStore
 from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
 from krellbot.predictions.edge import MAX_AGE_MS
 from krellbot.predictions.replay import FORMAT, _check_tokens, _digest, _frame
@@ -33,8 +34,8 @@ _SPREAD_EDGES = (Decimal("0.02"), Decimal("0.05"))
 _USABLE_GAPS = (None, "missed_interval")
 _SAVED = {"midpoint", "spread", "captured_at_ms", "frame_sha256"}
 _SHA256 = re.compile("[0-9a-f]{64}")
-# SQLITE_READONLY_ROLLBACK: a journal a crash left behind, which only a writable connection can roll back.
-_READONLY_ROLLBACK = 776
+# SQLite's message for any SQLITE_READONLY code. Python 3.10 gives no extended code, so the message is what every version has.
+_READ_ONLY = "attempt to write a readonly database"
 
 # Every field is set, so neither the caller's context nor decimal.DefaultContext
 # can change a result. Probabilities have at most 18 places and midpoints at most
@@ -72,6 +73,22 @@ def _readings(store):
     db = store._connect()
     db.text_factory = bytes.decode
     return db
+
+
+def _interrupted(home, exc):
+    """A crash left a journal that a read-only connection cannot roll back, and the next capture pass can.
+
+    A connection that only reads gets the read-only error when a journal needs rolling back. A capture
+    pass can roll it back only where it can write the archive and remove the journal beside it.
+    """
+    if str(exc) != _READ_ONLY:
+        return False
+    archive = Path(home) / _ARCHIVE
+    try:
+        journal = os.stat(f"{archive}-journal").st_size
+        return journal > 0 and all(os.access(p, os.W_OK) for p in (archive, archive.parent))
+    except OSError:
+        return False
 
 
 def baseline(store, row):
@@ -151,7 +168,7 @@ def bind_benchmarks(home, split):
             for row in rows:
                 row["baseline"] = _baseline(db, row)
     except sqlite3.OperationalError as exc:
-        if getattr(exc, "sqlite_errorcode", None) == _READONLY_ROLLBACK:
+        if _interrupted(home, exc):
             raise ObservationsInterrupted("A crash left a capture archive write unfinished.") from exc
         if isinstance(_classify_operational_error(exc), StoreBusy):
             raise ObservationsBusy("Another connection holds the capture archive.") from exc
