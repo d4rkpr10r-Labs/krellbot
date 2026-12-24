@@ -85,6 +85,7 @@ _PUBLIC_MESSAGES = (
     "The wallet history changed. Read it again.",
     "This address has no saved trades. Refresh it first.",
     "The paper copy experiment could not run.",
+    "Another copy experiment is still running.",
     "Check both sets of contracts and exclusions.",
 )
 _FALLBACK_MESSAGES = {

@@ -76,5 +76,6 @@ A refusal names a code and a short message:
 
 - 400 `invalid_request`, `invalid_copy_request` or `invalid_wallet_address`: the body or a setting is malformed.
 - 409 `wallet_not_tracked`, `wallet_history_changed`, `wallet_history_empty` or `wallet_clock_error`.
+- 409 `wallet_copy_busy`: another copy experiment is still running. Only one runs at a time.
 - 413 `payload_too_large`: the body is over 1,024 bytes.
 - 503 `wallet_history_unreadable`, `capture_unavailable` or `wallet_copy_unavailable`: a local file or the temporary ledger failed.

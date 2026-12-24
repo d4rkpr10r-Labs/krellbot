@@ -10,7 +10,7 @@ import sqlite3
 from bisect import bisect_right
 from collections import Counter
 from contextlib import closing
-from decimal import ROUND_DOWN, Decimal, localcontext
+from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_FLOOR, Decimal, localcontext
 from pathlib import Path
 from tempfile import TemporaryDirectory
 
@@ -250,8 +250,14 @@ def _attempt(trade, query, records, times, known, account, revision, ambiguous, 
         buy = trade["side"] == "BUY"
         price = Decimal(trade["price"])
         tolerance = Decimal(query["limit_cents"]) / 100
+        # A saved price can have more decimals than the grid takes, and no grid price has more than MAX_PLACES.
+        # Rounding a buy's bound down and a sale's up first leaves the grid limit exactly as the rule gives it.
+        if buy:
+            bound = (price + tolerance).quantize(_PLACE, rounding=ROUND_FLOOR)
+        else:
+            bound = (price - tolerance).quantize(_PLACE, rounding=ROUND_CEILING)
         grid = market.price_grid
-        limit = grid.floor(price + tolerance) if buy else grid.ceil(price - tolerance)
+        limit = grid.floor(bound) if buy else grid.ceil(bound)
         intent = trade["side"].lower() + "_" + leg
         levels = books.executable(intent)
         if not levels:

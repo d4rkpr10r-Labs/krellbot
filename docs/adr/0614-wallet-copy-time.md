@@ -10,7 +10,7 @@ Use source prices, replay the first subsequent book or maintain a persistent mir
 
 ## Decision
 
-Version 1 defaults to the later of the end of the source second and first local observation. Also support a historical scenario which assumes immediate visibility after that second. Each result labels that assumption as `assumed_end_of_source_second`. Both add an operator delay, then attempt only the first later capture. Require bracketing, contiguous evidence and a later native quote. Never scan forward for a better fill. Skip same-condition trades with ambiguous order within the same second.
+Each request must name its timing. Version 1 has no default. Observed timing uses the later of the end of the source second and first local observation. Historical timing assumes immediate visibility after that second. Each result labels that assumption as `assumed_end_of_source_second`. Both add an operator delay, then attempt only the first later capture. Require bracketing, contiguous evidence and a later native quote. Never scan forward for a better fill. Skip same-condition trades with ambiguous order within the same second.
 
 Run each experiment in a temporary paper ledger, with a fixed amount of simulated pUSD. Use native YES or NO identity, floor the proportional size to the contract step and round limits toward the source price. Never short or combine inventories. Retain one receipt per source leg including skips, partial fills and full charges.
 
