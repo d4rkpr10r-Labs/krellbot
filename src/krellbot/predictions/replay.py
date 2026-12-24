@@ -22,6 +22,7 @@ from krellbot.domain.event_contract import (
     PRODUCTION,
     EventContractId,
     EventContractMarket,
+    trading_eligibility,
 )
 from krellbot.domain.event_prices import MAX_PLACES, EventContractBook, parse_fixed_point
 from krellbot.predictions import queue
@@ -33,7 +34,9 @@ from krellbot.predictions.public_http import FixtureTransport, PredictionReadErr
 from krellbot.predictions.recording_stream import MAX_FRAMES, FrameStore
 
 FORMAT = "krellbot.prediction-recording.v1"
-LEVELS = 50
+# Capture keeps 20 levels on each side. Replay accepts up to 50, for example from an imported file.
+LEVELS = 20
+MAX_LEVELS = 50
 MAX_BYTES = 2 * 1024 * 1024
 SIDES = ("yes_bids", "yes_asks", "no_bids", "no_asks")
 
@@ -116,7 +119,7 @@ def _book(raw, provider):
         rows = raw[side]
         if (
             not isinstance(rows, list)
-            or len(rows) > LEVELS
+            or len(rows) > MAX_LEVELS
             or any(not isinstance(row, dict) or set(row) != {"price", "quantity"} for row in rows)
         ):
             raise ValueError("Invalid recorded depth.")
@@ -380,7 +383,7 @@ def replay(
     if not isinstance(rows, (list, FrameStore)) or not 2 <= len(rows) <= MAX_FRAMES:
         raise ValueError(f"Supply 2 to {MAX_FRAMES} observations.")
     recorded_digest = rows.digest(recording) if isinstance(rows, FrameStore) else _digest(recording)
-    if recording_sha256 is not None and recording_sha256 != recorded_digest:
+    if recording_sha256 is not None and recording_sha256.lower() != recorded_digest:
         raise ValueError("Recording SHA-256 does not match. Check the selected file.")
     if provider == "polymarket":
         _check_tokens(rows, identity.market_ticker)
@@ -440,6 +443,9 @@ def replay(
         events = []
         decisions = []
         for index, current in enumerate(frames):
+            if current.archived:
+                # A streamed import stops at the next observation once its request has ended.
+                current.archived[0].check()
             providers[provider] = current
             result = service.command("tick", {"run_id": armed["run_id"], "request_id": f"observation-{index}"})
             decision = result["last_decision"]
@@ -474,7 +480,7 @@ def replay(
         "last_ms": stamps[-1],
         "gaps_over_60s": sum(b - a > MAX_AGE_MS for a, b in itertools.pairwise(stamps)),
         "pending_at_end": bool(result.get("signal"))
-        and current.market.lifecycle == "open"
+        and trading_eligibility(current.market, now_ms=current.at_ms).eligible
         and current.at_ms < result["expires_at_ms"]
         and current.at_ms - result["signal"]["created_ms"] <= MAX_AGE_MS,
         "events": events,

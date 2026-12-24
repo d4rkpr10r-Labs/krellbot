@@ -25,6 +25,7 @@ const KNOWN_LABELS: Record<string, string> = {
   restore_fence: "Restore fence",
   kill_switch: "Kill switch",
   feed_stale: "Feed stale",
+  watchlist_unusual_activity: "Watchlist unusual activity",
 };
 
 function fallbackLabel(value: string): string {

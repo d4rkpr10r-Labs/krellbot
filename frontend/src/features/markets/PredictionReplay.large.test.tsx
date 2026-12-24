@@ -20,6 +20,7 @@ it("sends a large file in slices without loading it as text, pages the result an
     calls.push([path,init]);
     if (calls.length > 1) return Response.json({error:{message:"Comparison unavailable."}},{status:400});
     return Response.json({
+      source:"recorded", provider:"kalshi", market_id:"KX",
       label:"Replay of recorded data", observation_count:10000, gaps_over_60s:0, account:{cash:"2",fees:"0",realized_pnl:"0"},
       events:Array.from({length:10000},(_,i)=>({at_ms:i,status:"waiting",reason:"reason_"+i})),
       evidence:{
@@ -31,11 +32,29 @@ it("sends a large file in slices without loading it as text, pages the result an
   }));
   render(<PredictionReplay {...pack.market} saved={saved} />);
   fireEvent.change(screen.getByLabelText("Import recording"),{target:{files:[file]}});
+  expect(screen.getByText(/about half an hour\. Keep this page open/)).toBeDefined();
   fireEvent.click(await screen.findByRole("button",{name:"Replay recording"}));
   await screen.findByText("Exact saved pack");
-  expect(screen.getAllByRole("listitem")).toHaveLength(100);
-  fireEvent.click(screen.getByRole("button",{name:"Next decisions"}));
-  expect(screen.getByText(/reason 100$/)).toBeDefined();
+  expect(screen.getByText(/observations\.json · 2\.00 MiB · recorded · Kalshi · KX/)).toBeDefined();
+  const list = () => screen.getAllByRole("listitem");
+  expect(list()).toHaveLength(100);
+  // Numbers match the 1-based decision numbers that a rerun uses.
+  expect(list()[0].closest("ol")?.start).toBe(1);
+  expect(screen.getByText("Decisions 1–100 of 10,000")).toBeDefined();
+  const previous = screen.getByRole("button",{name:"Previous decisions"}) as HTMLButtonElement;
+  const next = screen.getByRole("button",{name:"Next decisions"}) as HTMLButtonElement;
+  expect(previous.disabled).toBe(true);
+  fireEvent.click(next);
+  expect(list()[0].textContent).toMatch(/reason 100$/);
+  expect(list()[0].closest("ol")?.start).toBe(101);
+  expect(document.activeElement?.textContent).toBe("Decisions 101–200 of 10,000");
+  fireEvent.click(previous);
+  expect(list()[0].textContent).toMatch(/reason 0$/);
+  for (let page = 1; page < 100; page++) fireEvent.click(next);
+  expect(next.disabled).toBe(true);
+  expect(document.activeElement?.textContent).toBe("Decisions 9,901–10,000 of 10,000");
+  expect(list()).toHaveLength(100);
+  expect(list()[99].textContent).toMatch(/reason 9999$/);
   fireEvent.click(screen.getByRole("button",{name:"Why different?"}));
   await screen.findByText("Comparison unavailable.");
   expect(slices.mock.calls.length).toBeGreaterThan(2);
