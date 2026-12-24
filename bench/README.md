@@ -293,10 +293,12 @@ one worker every trial must run in the job's own process, and with two
 none may, so a trial the processes failed to return cannot count as
 parallel work. The comparison orders those hashes by fold, trial and
 selected run, and includes all 16 out-of-sample scores. The study hash
-leaves out only the experiment ID, after checking that each record names
-its own job. The harness rejects incomplete studies, evidence for a run
-the study does not hold, fewer than two scoring processes on the parallel
-side, a changed machine fingerprint or any hash mismatch.
+covers the walk-forward answer the job serves, without the experiment ID
+in its trial records, after checking that each record names its own job.
+The job's own record, with its times and progress, is not part of it. The
+harness rejects incomplete studies, evidence for a run the study does not
+hold, fewer than two scoring processes on the parallel side, a changed
+machine fingerprint or any hash mismatch.
 
 Elapsed time starts at production job submission and ends when the
 terminal state is visible. It includes process launch, persistence,
