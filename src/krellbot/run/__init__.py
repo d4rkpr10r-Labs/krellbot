@@ -1460,7 +1460,7 @@ def tick(
             if pack.get("risk", {}).get("protections"):
                 from krellbot.domain.protections import unknown
 
-                from .protections import paper_status
+                from .protections import paper_status, protection_ref
 
                 if armed.mode == "paper":
                     protections = paper_status(
@@ -1482,6 +1482,10 @@ def tick(
                         fills=snap.recent_fills or [],
                         fee_bps=_fee_bps_for_venue(venue),
                     )
+                    # Evidence only: binds this receipt to this run and the rules it checked. Nothing reads it to decide.
+                    receipt_ref = protection_ref(armed, pack["risk"]["protections"])
+                    if receipt_ref is not None:
+                        trace_extra["protection_ref"] = receipt_ref
                 else:
                     # Only paper rebuilds the closed trades these rules read. A
                     # live arm holds new entries rather than buy past them.
