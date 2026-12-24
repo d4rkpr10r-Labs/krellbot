@@ -875,7 +875,6 @@ export type SweepCostScenario = { feeBps: number; slippageBps: number };
 
 /** A research.sweep request: the setup's strategy, data, window and holdout, and the sweep's own fields. */
 export type SweepRunRequest = {
-  optimizer?: { model: "gp_ucb_v1"; budget: number };
   selectionMetric: string;
   datasetPath: string;
   /** Without scenarios the sweep runs at these costs (the engine's default slippage when unset). */
@@ -945,12 +944,6 @@ export type ResearchSweepHoldout = {
 /** A research sweep: the job's state now, every trial, and what the sweep chose. */
 export type ResearchSweep = {
   fill_models?: unknown[];
-  optimizer?: {
-    model: "gp_ucb_v1";
-    budget: number;
-    candidates: number;
-    proposals: Array<{ trial_id: string; prior_scores: number; mean: string; spread: string; upper_bound: string }>;
-  };
   state: string;
   basis: string;
   /** Honesty labels the engine sent, e.g. "simulated". */
@@ -1149,178 +1142,6 @@ function readSweepHoldout(value: unknown, metric: string): ResearchSweepHoldout 
   };
 }
 
-const OPTIMIZER_MODEL = "gp_ucb_v1";
-// A search's own holdout entries, in the server's fixed words (bayesian_sweep.py): no lock for its market
-// when it ended (the full sweep's no-lock status and code), or a lock that covered no bars a succeeded
-// trial scored.
-const OPTIMIZER_HOLDOUT_ENTRIES: ReadonlyArray<{ status: string; code: string; message: string }> = [
-  {
-    status: "no_lock",
-    code: "holdout_not_locked",
-    message:
-      "No holdout is locked for this strategy on this market. Bayesian search never scores a holdout and " +
-      "records no reveal. Every trial here is in-sample.",
-  },
-  {
-    status: "not_scored",
-    code: "optimizer_development_only",
-    message:
-      "A holdout is locked for this strategy on this market. Bayesian search chose its variants from " +
-      "development results, so it never scores the holdout and records no reveal. When the search ended, " +
-      "the lock covered no bars scored by a trial that succeeded.",
-  },
-];
-// The full sweep's refusals, in its words: a lock file that can't be read when the search ended; and, once
-// a trial has succeeded, a lock over bars a trial scored, or over bars that can't be known.
-const OPTIMIZER_UNREADABLE_CODE = "holdout_locks_unreadable";
-const OPTIMIZER_SCORED_CODE = "best_trial_scored_holdout";
-// What the server writes: fixed scale, 12 places for the estimate and spread, 13 for the bound.
-const OPTIMIZER_ESTIMATE = /^-?\d+\.\d{12}$/;
-const OPTIMIZER_SPREAD = /^\d+\.\d{12}$/;
-const OPTIMIZER_BOUND = /^-?\d+\.\d{13}$/;
-const OPTIMIZER_NEGATIVE_ZERO = /^-0\.0+$/;
-const OPTIMIZER_PRIOR_SPREAD = 10n ** 12n;
-
-function readOptimizerCount(value: unknown): number | null {
-  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= RESEARCH_SWEEP_MAX_TRIALS
-    ? value
-    : null;
-}
-
-function readOptimizerFigure(value: unknown, pattern: RegExp): bigint | null {
-  if (typeof value !== "string" || !pattern.test(value) || OPTIMIZER_NEGATIVE_ZERO.test(value)) {
-    return null;
-  }
-  return BigInt(value.replace(".", ""));
-}
-
-/**
- * Validate a Bayesian search's record against the sweep it steered
- * (ADR 0712). Each proposal is one variant of the declared grid, never
- * proposed twice, with its trials at every cost scenario in run order; its
- * prior-score count is the earlier proposals that scored; its figures are at
- * the server's fixed scale and its bound is exactly mean + 1.5 x spread,
- * and a proposal no earlier score informed is the flat prior. The best, its
- * neighbours and the best per cost scenario are trials the search ran. The
- * search never scores the holdout. Its entry is written in the save that
- * ends the search, so a finished search has one; it is a search's no-lock or
- * development entry in the server's words, the full sweep's refusal of a
- * lock file it cannot read or, once a trial has succeeded, its refusal of a
- * lock over bars a trial scored. It names no trial, run or reveal, and no
- * trial reads as a confirmation. Anything else contradicts how the search
- * runs and makes the whole sweep unavailable.
- */
-function readSweepOptimizer(
-  value: unknown,
-  state: string,
-  complete: boolean,
-  parameters: ResearchSweepParameter[],
-  scenarios: ResearchSweepScenario[],
-  trials: ResearchSweepTrial[],
-  best: ResearchSweepRef | null,
-  neighbours: ResearchSweepNeighbour[],
-  bestByScenario: Array<{ best: ResearchSweepRef | null }>,
-  holdout: unknown,
-): NonNullable<ResearchSweep["optimizer"]> | null {
-  if (!isRecord(value) || value.model !== OPTIMIZER_MODEL || !Array.isArray(value.proposals)) {
-    return null;
-  }
-  const budget = readOptimizerCount(value.budget);
-  const candidates = readOptimizerCount(value.candidates);
-  const declared = parameters.reduce((size, entry) => size * entry.values.length, 1);
-  const width = scenarios.length;
-  if (budget === null || candidates === null || candidates !== declared) {
-    return null;
-  }
-  const steps = Math.min(budget, candidates);
-  const made = value.proposals.length;
-  if (made > steps || (complete && made !== steps) || trials.length !== made * width) {
-    return null;
-  }
-  if (!trials.every((trial) => trial.label === null || trial.label === "development")) {
-    return null;
-  }
-  const seen = new Set<string>();
-  const proposals: NonNullable<ResearchSweep["optimizer"]>["proposals"] = [];
-  let scored = 0;
-  for (const [index, step] of value.proposals.entries()) {
-    const group = trials.slice(index * width, index * width + width);
-    const variant = JSON.stringify(Object.entries(group[0].parameters).sort(([a], [b]) => (a < b ? -1 : 1)));
-    const settled = complete || index < made - 1;
-    if (
-      seen.has(variant) ||
-      !group.every(
-        (trial, scenario) =>
-          trial.cost_scenario === scenario &&
-          JSON.stringify(Object.entries(trial.parameters).sort(([a], [b]) => (a < b ? -1 : 1))) === variant &&
-          (!settled || trial.state === "succeeded" || trial.state === "failed"),
-      )
-    ) {
-      return null;
-    }
-    seen.add(variant);
-    if (!isRecord(step) || step.trial_id !== group[0].trial_id || step.prior_scores !== scored) {
-      return null;
-    }
-    const mean = readOptimizerFigure(step.mean, OPTIMIZER_ESTIMATE);
-    const spread = readOptimizerFigure(step.spread, OPTIMIZER_SPREAD);
-    const bound = readOptimizerFigure(step.upper_bound, OPTIMIZER_BOUND);
-    if (
-      mean === null ||
-      spread === null ||
-      bound === null ||
-      spread > OPTIMIZER_PRIOR_SPREAD ||
-      bound !== 10n * mean + 15n * spread ||
-      (scored === 0 && (mean !== 0n || spread !== OPTIMIZER_PRIOR_SPREAD))
-    ) {
-      return null;
-    }
-    proposals.push({
-      trial_id: group[0].trial_id,
-      prior_scores: scored,
-      mean: step.mean as string,
-      spread: step.spread as string,
-      upper_bound: step.upper_bound as string,
-    });
-    // Only the first cost scenario's score informs the next proposal.
-    if (group[0].state === "succeeded" && group[0].metric_value !== null) {
-      scored += 1;
-    }
-  }
-  // The best, its neighbours and the best per cost scenario can only be trials the search ran.
-  const ran = (ref: ResearchSweepRef | null) =>
-    ref === null || trials.some((t) => t.trial_id === ref.trial_id && t.cost_scenario === ref.cost_scenario);
-  if (
-    !ran(best) ||
-    !neighbours.every((entry) => ran(entry.lower) && ran(entry.higher)) ||
-    !bestByScenario.every((entry) => ran(entry.best))
-  ) {
-    return null;
-  }
-  if (holdout === null) {
-    // Still running, interrupted, or stopped with its last save not written: no entry yet.
-    return complete || state === "succeeded" ? null : { model: OPTIMIZER_MODEL, budget, candidates, proposals };
-  }
-  if (
-    !isRecord(holdout) ||
-    !["trial_id", "window", "run_id", "run", "metrics", "reveal", "label"].every((key) => holdout[key] === null)
-  ) {
-    return null;
-  }
-  const own = OPTIMIZER_HOLDOUT_ENTRIES.some(
-    (entry) => holdout.status === entry.status && holdout.code === entry.code && holdout.message === entry.message,
-  );
-  const refused =
-    holdout.status === "refused" &&
-    typeof holdout.message === "string" &&
-    (holdout.code === OPTIMIZER_UNREADABLE_CODE ||
-      (holdout.code === OPTIMIZER_SCORED_CODE && trials.some((trial) => trial.state === "succeeded")));
-  if (!own && !refused) {
-    return null;
-  }
-  return { model: OPTIMIZER_MODEL, budget, candidates, proposals };
-}
-
 /**
  * Validate a sweep body (`GET /api/v1/jobs/{id}/sweep`). A malformed trial,
  * scenario or view makes the whole sweep unavailable rather than a table
@@ -1353,8 +1174,7 @@ function readSweep(raw: unknown, trialLimit: number): ResearchSweep | null {
     typeof s.trial_count !== "number" ||
     !Array.isArray(s.trials) ||
     s.trials.length !== s.trial_count ||
-    // A Bayesian search lists only the trials it has proposed: none until its first proposal is saved.
-    (s.trials.length === 0 && s.optimizer === undefined) ||
+    s.trials.length === 0 ||
     s.trials.length > trialLimit ||
     !Array.isArray(s.neighbours) ||
     !Array.isArray(s.best_by_cost_scenario)
@@ -1420,24 +1240,6 @@ function readSweep(raw: unknown, trialLimit: number): ResearchSweep | null {
   if (holdout === undefined) {
     return null;
   }
-  const optimizer =
-    s.optimizer === undefined
-      ? undefined
-      : readSweepOptimizer(
-          s.optimizer,
-          raw.state,
-          s.complete,
-          parameters,
-          scenarios,
-          trials,
-          best,
-          neighbours,
-          bestByScenario,
-          s.holdout,
-        );
-  if (optimizer === null) {
-    return null;
-  }
   // A server from before notes existed sends none: that reads as no note.
   const note = s.note === undefined || s.note === null ? null : s.note;
   if (note !== null && typeof note !== "string") {
@@ -1446,7 +1248,6 @@ function readSweep(raw: unknown, trialLimit: number): ResearchSweep | null {
   return {
     state: raw.state,
     basis: s.basis,
-    ...(optimizer ? { optimizer } : {}),
     labels: s.labels as string[],
     selection: {
       metric,
@@ -1479,7 +1280,7 @@ export const RESEARCH_WALK_FORWARD_EXPANDED_MAX_FOLDS = 16;
 export const RESEARCH_WALK_FORWARD_EXPANDED_MAX_TRIALS = 256;
 
 /** A research.walk_forward request: a sweep's setup, at the setup's costs, and the fold lengths in bars. */
-export type WalkForwardRunRequest = Omit<SweepRunRequest, "optimizer"> & {
+export type WalkForwardRunRequest = SweepRunRequest & {
   profile?: typeof RESEARCH_WALK_FORWARD_EXPANDED_PROFILE;
   inSampleBars: number;
   outOfSampleBars: number;
@@ -3203,7 +3004,6 @@ export function createHttpClient(): ResearchClient {
     },
     async submitSweep(request: SweepRunRequest): Promise<ResearchJobSummary> {
       const body = gridJobBody("research.sweep", request);
-      if (request.optimizer) body.optimizer = request.optimizer;
       if (request.costScenarios !== undefined && request.costScenarios.length > 0) {
         body.cost_scenarios = request.costScenarios.map((scenario) => ({
           fee_bps: scenario.feeBps,
