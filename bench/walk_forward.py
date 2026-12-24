@@ -247,7 +247,8 @@ def validate(report):
 
 # What the recorded pair (walk-forward.json) produced for this workload with one and with two workers. It lives here, so
 # replacing that file cannot redefine it. Machine, revision and elapsed times belong to each measurement. Receipts name
-# the engine version, so the receipt and study hashes are those of Krellbot 0.9.7 (ADR 1122).
+# the engine version, so the receipt and study hashes are those of Krellbot 0.9.7. The study hash also covers the
+# answer's wording (ADR 1122).
 _REFERENCE = {
     "fills": 41024,
     "workload_sha256": "f746f9c928c78e8097ca7c210778d9c47bc17bedc1aec664277841b4bc1d8237",
@@ -265,7 +266,9 @@ def validate_for_publication(report):
     for row in report["runs"]:
         for field, expected in _REFERENCE.items():
             if row[field] != expected:
-                raise ValueError(f"Expanded walk-forward reference drift in {field}")
+                raise ValueError(
+                    f"Expanded walk-forward reference drift in {field}: got {row[field]}, expected {expected}"
+                )
 
 
 def main():

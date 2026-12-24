@@ -23,17 +23,20 @@ checks on a saved report.
 
 ## Consequences and reversal
 
-A shared change stops publication and names the first field that differs.
+A shared change stops publication and names the first field that differs,
+with the value it got and the one expected.
 Investigate before comparing times. Passing cannot establish which computer
 ran the study or authenticate a file: anyone can write matching values by
 hand.
 
 Each receipt names the engine version, so the receipt and study hashes are
 those of Krellbot 0.9.7. A release that changes the version changes both
-without any model change, and the runner refuses to publish until a new
-reference is recorded and reviewed. An intentional model change likewise
-needs its own decision, workload version and reference. Keep this v1
-reference and the recorded pair so earlier measurements can still be
-checked.
+without any model change. The study hash covers everything the study
+returns, including its labels, notes and rule text, so rewording those
+changes that hash alone. In both cases the runner refuses to publish until a
+reviewed change updates the values here and replaces the recorded pair. An
+intentional model change also needs its own decision and workload version.
+One reference is held at a time: check an earlier measurement at the commit
+that held its reference.
 
 To reverse, publish after the pair check alone, as before.

@@ -40,10 +40,11 @@ def publish(monkeypatch, output, pair):
 )
 def test_both_workers_drifting_together_cannot_publish(tmp_path, monkeypatch, pair, field):
     output = tmp_path / "result.json"
+    expected, drifted = pair["runs"][0][field], 41023 if field == "fills" else "0" * 64
     for row in pair["runs"]:
-        row[field] = 41023 if field == "fills" else "0" * 64
+        row[field] = drifted
     walk_forward.validate(pair)  # The two workers still agree, so the pair check alone passes.
-    with pytest.raises(ValueError, match=f"reference drift in {field}$"):
+    with pytest.raises(ValueError, match=f"reference drift in {field}: got {drifted}, expected {expected}$"):
         publish(monkeypatch, output, pair)
     assert not output.exists()
 

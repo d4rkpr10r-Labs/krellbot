@@ -304,13 +304,15 @@ Before it writes a report, the runner also checks both runs against
 [the recorded pair](walk-forward.json): its 41,024 fill legs and its
 workload, ordered event, final ledger, fills, receipt and study hashes. A
 change that both workers share fails, even though they agree with each
-other. Another computer, source revision or elapsed time still passes. The
+other. The computer, source revision and elapsed time are not compared. The
 expected values live in `bench/walk_forward.py`, so replacing the recorded
 file cannot change them. CI checks that the recorded pair passes. Each
 receipt names the engine version, so the receipt and study hashes are those
 of Krellbot 0.9.7. A release that changes the version changes both without
-any model change, and the runner then refuses until a new reference is
-recorded. See [ADR 1122](../docs/adr/1122-walk-forward-reference.md).
+any model change. The study hash also covers the labels, notes and rule text
+the study returns, so rewording those changes it alone. The runner then
+refuses, printing the value it got and the one it expected, until a reviewed
+change updates the values in `bench/walk_forward.py`. See [ADR 1122](../docs/adr/1122-walk-forward-reference.md).
 
 Check a saved report again from the repository root. A refusal for shared
 drift names the first field that differs from the reference.
