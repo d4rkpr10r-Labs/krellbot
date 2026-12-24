@@ -572,6 +572,8 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - An event market already determined against a held position keeps its pre-close bid as the mark until that bid expires.
 - AssetExposurePanel and PaperPnlLedger still value holdings at the last paper fill, labelled as history.
 - journal.append does not repair a torn last line, so the next record is joined to the half line and lost with it.
+- `OperationalStore` transactions report any sqlite3 error raised inside the block as an ops store fault, even one from another database file such as the capture archive.
+- Forecast scores keep the outcomes sealed at the lock and do not say which sealed outcomes the registry later disputed.
 - The journey harness starts the workstation before it launches the browser and outside its try/finally, so a browser that fails to launch leaves that workstation process running.
 - `run._already_journaled` raises on a non-integer `bar_ts`, and it and `reconcile._tick_records` let UnicodeDecodeError through; either stops every tick of that venue.
 - `daily_loss._exit_coids` finds an exit by its record's bar, so a record with a damaged bar can never be priced again.
@@ -601,4 +603,9 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - The observation worker never checks a stopped run whose position has settled, so a later amended result is not paid.
 - The public transport drops the raw HTTP status, so a provider 400 or 403 on one request pauses the whole provider.
 - The paper capabilities payload has no observation-worker status, so the estimated next check on a prediction run cannot account for a running worker.
+- Event pack validation checks the order size in the caller's Decimal context, so a low-precision context raises `InvalidOperation` instead of a field error.
 - A Research run refused because the job queue is full shows `request failed: 429`; it does not say the queue is full.
+- The cross-venue shortlist splits other apostrophe words, such as "Biden's", into extra words like "s", which can stop a related question from pairing up.
+- The rule-review route answers 400 for a review that is busy behind its lock, so a client cannot tell it from a bad request.
+- No test pins that `ArmDiffConfirm` (`ArmedRecordsList.tsx`) moves focus to its heading before the first paint: `ArmedRecordsList.diffBeforeArm.test.tsx` checks focus only after its awaits finish, so a passive `useEffect` would pass too.
+- A pair rejected in **Markets → Compare two venues** cannot be un-rejected from the panel: later scans leave it out, and the panel offers no way to show or reopen it.
