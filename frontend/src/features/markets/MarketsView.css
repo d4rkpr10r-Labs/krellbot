@@ -337,3 +337,43 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
   transform: none;
   filter: none;
 }
+
+/* Forecast evaluation. It opens on demand, as Prediction paper runs does. */
+.market-panel.market-forecast { padding-block: var(--space-2); }
+.market-forecast h2 { flex: 1 1 auto; }
+.market-forecast h2 > button { width: 100%; justify-content: flex-start; }
+.market-forecast-body:not([hidden]) { padding-bottom: var(--space-3); }
+.market-forecast-content,
+.forecast-step,
+.forecast-report,
+.forecast-confirm {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: start;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.market-forecast-content { gap: var(--space-4); }
+.forecast-step, .forecast-report { border-top: 1px solid var(--line); padding-top: var(--space-4); }
+.forecast-grids {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: var(--space-4);
+  align-items: start;
+  min-width: 0;
+}
+.forecast-lock {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  align-items: end;
+  gap: var(--space-3);
+}
+.forecast-lock > p { grid-column: 1 / -1; }
+.forecast-lock > button, .forecast-step > button { justify-self: start; }
+.market-forecast code { font-family: var(--font-mono); overflow-wrap: anywhere; }
+
+@media (prefers-reduced-motion: no-preference) {
+  .market-forecast-body:not([hidden]) {
+    animation: kbot-shell-view-fade var(--motion-duration-view) var(--motion-ease-site) backwards;
+  }
+}

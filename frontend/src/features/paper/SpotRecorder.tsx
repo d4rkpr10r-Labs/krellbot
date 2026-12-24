@@ -1,5 +1,5 @@
 import { DepthFill } from "./DepthFill";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getCsrf } from "../../session";
 import { plainTime } from "../../components/format/timeFormat";
 
@@ -183,7 +183,8 @@ function Recording({ venue, pair }: Market) {
     void request();
     return () => active.current?.abort();
   }, []);
-  useEffect(() => {
+  // A layout effect, so focus has moved before the browser can paint the page without the button.
+  useLayoutEffect(() => {
     if (!refocus.current) return;
     refocus.current = false;
     (watchButton.current?.disabled ? refreshButton.current : watchButton.current)?.focus();
