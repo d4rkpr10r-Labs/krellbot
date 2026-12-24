@@ -65,6 +65,9 @@ def report():
 
 
 def write(output):
+    # Windows creates a file through a broken link even in exclusive mode, so look before measuring.
+    if output.exists() or output.is_symlink():
+        raise FileExistsError(output)
     publish(output, report())
 
 

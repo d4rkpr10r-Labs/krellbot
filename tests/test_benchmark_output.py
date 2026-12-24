@@ -114,14 +114,19 @@ def test_direct_and_combined_spot_output_name_the_same_domains(wrapped, monkeypa
         assert stdout.splitlines()[-1].startswith("30 verified simulations")
 
 
-def test_dangling_symlink_is_never_followed(monkeypatch, tmp_path):
+@pytest.mark.parametrize("wrapped", [False, True])
+def test_a_broken_link_is_refused_before_measuring(wrapped, monkeypatch, tmp_path):
     target, path = tmp_path / "elsewhere.json", tmp_path / "spot.json"
     try:
         path.symlink_to(target)
     except OSError:
         pytest.skip("symlinks unavailable")
-    monkeypatch.setattr(spot_report, "revision", lambda: "a" * 40)
-    with pytest.raises(FileExistsError):
-        spot_report.write(path)
+    measured = []
+    monkeypatch.setattr(tape, "report", lambda *args: measured.append(args))
+    monkeypatch.setattr(spot_report, "report", lambda: measured.append(()))
+    monkeypatch.setattr(sys, "argv", ["bench.tape", str(path)])
+    with pytest.raises(FileExistsError if wrapped else SystemExit):
+        spot_report.write(path) if wrapped else tape.main()
+    assert not measured
     assert path.is_symlink() and not target.exists()
     assert sorted(p.name for p in tmp_path.iterdir()) == ["spot.json"]
