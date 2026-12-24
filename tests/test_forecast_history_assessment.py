@@ -186,8 +186,18 @@ def test_the_route_refuses_in_the_shared_shape_without_echoing_input(workstation
 
 @pytest.mark.parametrize("path", [ROUTE, histories.PATH], ids=["assessment", "raw"])
 def test_the_gate_refuses_a_caller_before_any_body_is_read(workstation, path):
-    """A refused caller gets the gate's 403 whatever it sends, never the answer of a body check."""
-    app, headers, _ = workstation
+    """A refused caller gets the gate's 403 whatever it sends, and none of its body is taken from the connection."""
+    served, headers, _ = workstation
+    taken = []
+
+    async def app(scope, receive, send):
+        async def counted():
+            message = await receive()
+            taken.append(message["type"])
+            return message
+
+        await served(scope, counted, send)
+
     host, origin, cookie, csrf = headers
     callers = {
         "no CSRF token": [host, origin, cookie],
@@ -205,8 +215,10 @@ def test_the_gate_refuses_a_caller_before_any_body_is_read(workstation, path):
         for kind, raw in bodies.items():
             status, _, body = post(app, sent, raw, path)
             assert (status, set(body)) == (403, {"detail"}), (caller, kind)
+            assert "http.request" not in taken, (caller, kind)
     # Let in, the same bodies meet their own checks.
     assert [post(app, headers, raw, path)[0] for raw in bodies.values()] == [413, 400, 400]
+    assert "http.request" in taken
 
 
 HOSTILE = (None, True, -1, 0, 10**30, 1.5, "", "CANARY" * 1000, [], {}, ["CANARY"], {"CANARY": 1}, "NaN", "\x00")

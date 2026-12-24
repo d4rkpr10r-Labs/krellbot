@@ -165,6 +165,8 @@ async function send(file: File, signal: AbortSignal): Promise<unknown> {
   } catch {
     throw new Unreadable();
   }
+  // Another file was chosen or the panel closed during the read, so nothing is sent.
+  signal.throwIfAborted();
   let response: Response;
   try {
     // The file's own bytes, so the workstation refuses a repeated key or another JSON trick itself.

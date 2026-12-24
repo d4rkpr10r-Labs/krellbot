@@ -63,8 +63,10 @@ it("sends nothing until a chosen file is scored, sends the file itself, and forg
   fireEvent.click(toggle());
   expect(toggle().getAttribute("aria-expanded")).toBe("true");
   expect(scoreButton().disabled).toBe(true);
+  // A byte-order mark, a repeated key and a byte that is not UTF-8. Decoding the file on the way would change them.
   const text = '{"format": "forecast-history/v1", "format": "", "rows": []}';
-  choose(new File([text], "history.json", { type: "application/json" }));
+  const bytes = new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode(text), 0xff]);
+  choose(new File([bytes], "history.json", { type: "application/json" }));
   expect(scoreButton().disabled).toBe(false);
   expect(calls).toEqual([]);
   fireEvent.click(scoreButton());
@@ -73,7 +75,7 @@ it("sends nothing until a chosen file is scored, sends the file itself, and forg
   const [{ url, init }] = calls;
   expect(url).toBe(ROUTE);
   // The original bytes, so the workstation refuses a repeated key or another JSON trick itself.
-  expect(sent(init)).toBe(text);
+  expect([...new Uint8Array(init.body as ArrayBuffer)]).toEqual([...bytes]);
   expect(init).toMatchObject({ method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error" });
   const headers = new Headers(init.headers);
   expect(headers.get("X-Krellbot-CSRF")).toBe("csrf");
@@ -270,6 +272,36 @@ it("drops an answer that arrives after another file is chosen or the panel close
   expect(calls).toHaveLength(2);
 });
 
+it("sends nothing when another file is chosen or the panel closes while the file is read", async () => {
+  const calls = workstation();
+  const reads: { resolve: (bytes: ArrayBuffer) => void; reject: (cause: Error) => void }[] = [];
+  const slow = (name: string) => {
+    const file = history(name);
+    vi.spyOn(file, "arrayBuffer").mockImplementation(() =>
+      new Promise<ArrayBuffer>((resolve, reject) => { reads.push({ resolve, reject }); }));
+    return file;
+  };
+  render(<HistoricalForecastPanel />);
+  fireEvent.click(toggle());
+  // A read that ends, and one that fails, after another file was chosen. Neither touches the new choice.
+  for (const [i, end] of [() => reads[0].resolve(new ArrayBuffer(8)), () => reads[1].reject(new Error("gone"))].entries()) {
+    choose(slow("first.json"));
+    fireEvent.click(scoreButton());
+    choose(slow("second.json"));
+    end();
+    await flush();
+    expect(reads).toHaveLength(i + 1);
+    expect(screen.getByText("Chosen file: second.json")).toBeTruthy();
+    expect(scoreButton().disabled).toBe(false);
+    expect(screen.queryByRole("alert")).toBeNull();
+  }
+  fireEvent.click(scoreButton());
+  fireEvent.click(toggle());
+  reads[2].resolve(new ArrayBuffer(8));
+  await flush();
+  expect(calls).toEqual([]);
+});
+
 it("moves focus in the same commit that shows a result or a problem", async () => {
   workstation(() => json(examples.sparse), () => replay(examples.invalid_history));
   // Each commit's DOM and focus, read before any passive effect can run.
@@ -320,7 +352,11 @@ function picker() {
     configurable: true,
     get: () => native.get!.call(field),
     set: (value: string) => {
-      if (value === "") held = undefined;
+      if (value === "") {
+        held = undefined;
+        // A cleared field holds no files, so clearing before taking the file would choose nothing.
+        Object.defineProperty(field, "files", { configurable: true, writable: true, value: [] });
+      }
       native.set!.call(field, value);
     },
   });
