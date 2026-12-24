@@ -9,9 +9,7 @@
  *   second amount in any currency form;
  * - no "fake processor in CI", "ed25519", "SKU" or "packs/catalog" in the
  *   text, an `aria-label`, a `placeholder` or an `alt`;
- * - the catalogue says paid packs come with the subscription and, beside
- *   the paid rows, that a row's Checkout is a separate checkout for that one
- *   pack, not the subscription;
+ * - the catalogue shows a single subscription price and no checkout by pack;
  * - the refund copy says it covers packs bought with Checkout, not the
  *   subscription, and names no refund window.
  *
@@ -19,9 +17,8 @@
  * - Packs, loading: the catalogue, the community index and the pack library
  *   still reading, with their refresh buttons busy.
  * - Packs, catalogue: loaded (free, paid and the launch family), empty, and
- *   failed with and without an HTTP response; each checkout outcome (paid,
- *   failed, unreachable, refused, HTTP error, no response) and its busy
- *   label; each free-pack install outcome (pending download, installed,
+ *   failed with and without an HTTP response; no checkout regardless of processor
+ *   outcome; each free-pack install outcome (pending download, installed,
  *   activation refusal, a refusal with no message, HTTP error, no response)
  *   and its busy label.
  * - Packs, community index: loaded, empty, failed with and without an HTTP
@@ -386,32 +383,23 @@ describe("Packs in plain words", () => {
     );
   });
 
-  it("tells the subscription, at the one price, apart from a paid row's Checkout for that one pack", async () => {
+  it("offers only the subscription at one price", async () => {
     const view = await renderPacks();
     const catalogue = screen.getByRole("region", { name: LANES.krellbot });
 
     expect(within(catalogue).getByTestId("pack-catalogue-subscription").textContent).toBe(
       "Free packs cost nothing. Paid packs come with the Krellbot packs subscription: $39 a month.",
     );
-    const note = within(catalogue).getByTestId("pack-catalogue-checkout-note");
-    expect(note.textContent).toBe(
-      "Checkout on a paid row is not the subscription. It is a separate checkout for that one pack, and it shows on every paid row, subscribers included. A pack bought this way still needs the subscription to open new positions.",
-    );
-
-    // The paid row below the note shows the Checkout button the note explains.
+    expect(within(catalogue).queryByTestId("pack-catalogue-checkout-note")).toBeNull();
     const paidRow = within(catalogue).getByTestId("pack-catalogue-row-paid-triple-stack");
-    const checkout = within(paidRow).getByRole("button", { name: "Checkout" });
-    expect(checkout.getAttribute("data-testid")).toBe("pack-catalogue-checkout-paid-triple-stack");
-    expect(note.compareDocumentPosition(paidRow) & Node.DOCUMENT_POSITION_FOLLOWING).not.toBe(0);
-
-    // Both sentences are on screen, and the subscription's is the only price.
+    expect(within(paidRow).getByText("Included with the subscription")).toBeDefined();
+    expect(within(paidRow).queryByRole("button")).toBeNull();
     const shown = visibleText(view);
-    expect(shown).toContain(note.textContent ?? "");
     expect(shown).toContain(SUBSCRIPTION_PRICE);
     expect(amountsIn(shown)).toEqual(["$39"]);
   });
 
-  it("explains a row's Checkout only when the catalogue lists a paid row", async () => {
+  it("also leaves checkout out of free-only and empty catalogues", async () => {
     await renderPacks({ listCatalogue: vi.fn(async () => catalogue([FREE_PACK])) });
     expect(screen.queryByTestId("pack-catalogue-checkout-note")).toBeNull();
     cleanup();
@@ -448,12 +436,7 @@ describe("Packs in plain words", () => {
   it("keeps the developer terms out of what a buyer sees, and in Details or a title", async () => {
     const view = await renderPacks();
 
-    // A refused checkout is part of what a buyer can see on this screen.
-    fireEvent.click(screen.getByTestId("pack-catalogue-checkout-paid-triple-stack"));
-    const refused = await screen.findByTestId(
-      "pack-catalogue-checkout-status-paid-triple-stack",
-    );
-    expect(refused.textContent).toBe("Checkout is only for paid Krellbot packs.");
+    expect(screen.queryByTestId("pack-catalogue-checkout-paid-triple-stack")).toBeNull();
 
     expectPlainWords(view);
     for (const term of exactTerms("fake processor in CI", "ed25519", "SKU")) {
@@ -531,11 +514,14 @@ describe("Packs in plain words", () => {
     ],
   ];
 
-  it.each(CHECKOUT_OUTCOMES)("keeps a %s checkout's feedback in plain words", async (_name, outcome) => {
-    const view = await renderPacks({ startCheckout: vi.fn(outcome) });
-    fireEvent.click(screen.getByTestId("pack-catalogue-checkout-paid-triple-stack"));
-    const status = await screen.findByTestId("pack-catalogue-checkout-status-paid-triple-stack");
-    expect(status.textContent).not.toBe("");
+  it.each(CHECKOUT_OUTCOMES)("exposes no checkout even with a %s processor", async (_name, outcome) => {
+    const startCheckout = vi.fn(outcome);
+    const view = await renderPacks({ startCheckout });
+    const row = screen.getByTestId("pack-catalogue-row-paid-triple-stack");
+    expect(within(row).queryByRole("button")).toBeNull();
+    expect(within(row).queryByRole("link")).toBeNull();
+    expect(screen.queryByTestId("pack-catalogue-checkout-status-paid-triple-stack")).toBeNull();
+    expect(startCheckout).not.toHaveBeenCalled();
     expectPlainWords(view);
   });
 
@@ -682,17 +668,14 @@ describe("Packs in plain words", () => {
     expectPlainWords(screen.getByTestId("packs-view"));
   });
 
-  it("keeps checkout and install busy labels in plain words", async () => {
+  it("keeps install busy labels in plain words without starting checkout", async () => {
     const view = await renderPacks({
       startCheckout: vi.fn(() => pending<CheckoutResult>()),
       install: vi.fn(() => pending<PackInstallResult>()),
       installCommunity: vi.fn(() => pending<CommunityInstallResult>()),
     });
 
-    fireEvent.click(screen.getByTestId("pack-catalogue-checkout-paid-triple-stack"));
-    expect(screen.getByTestId("pack-catalogue-checkout-paid-triple-stack").textContent).toBe(
-      "Checking out…",
-    );
+    expect(screen.queryByTestId("pack-catalogue-checkout-paid-triple-stack")).toBeNull();
     expectPlainWords(view);
 
     fireEvent.click(screen.getByTestId("pack-catalogue-install-free-dual-ma"));
@@ -814,7 +797,7 @@ const SERVED_RULES: EntitlementDisclosure["rules"] = [
   {
     key: "paid_install_needs_sku_entitlement",
     group: "records",
-    text: "Installing a paid catalogue entry from Packs needs its purchase recorded on this computer as a SKU entitlement. Checkout records it; a refund removes it.",
+    text: "Paid packs are not sold individually. A paid catalogue install requires a SKU entitlement on this computer.",
   },
   {
     key: "records_can_disagree",
@@ -828,7 +811,7 @@ const PLAIN_RULES: Readonly<Record<string, string>> = {
   paid_catalogue_entries_need_license:
     "In the tick, the license decides one thing: whether packs installed from the paid catalogue may open new positions.",
   paid_install_needs_sku_entitlement:
-    "Installing a paid catalogue entry from Packs needs its purchase recorded on this computer as a pack entitlement. Checkout records it; a refund removes it.",
+    "Paid packs are not sold individually. A paid catalogue install requires a pack entitlement on this computer.",
   records_can_disagree:
     "The license status decides new entries. The pack entitlements decide paid installs. They are separate records on this computer and can disagree. A refund removes the pack entitlement but does not change the license status, so a refunded pack that is already running keeps opening new positions until the license lapses.",
 };
