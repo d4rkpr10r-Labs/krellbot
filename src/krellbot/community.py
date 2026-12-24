@@ -4,8 +4,7 @@ A community pack is a DSL pack file under `<home>/packs/community/`. The
 install command fetches the upstream index, locates the requested id, and
 downloads the entry's URL. The URL is rejected unless the host is exactly
 `raw.githubusercontent.com` and the path begins with
-`/d4rk-pri0r/krellbot-community-packs/` so an entry cannot point at an
-attacker-controlled host.
+the pinned organization or legacy repository prefix.
 
 The downloaded body is staged in a separate temp directory and only
 renamed into the install directory after the atomic install helper
@@ -19,6 +18,7 @@ written verbatim so the pack's `author` field is preserved unchanged.
 from __future__ import annotations
 
 import json
+import urllib.error
 import urllib.request
 from pathlib import Path
 from typing import Protocol
@@ -26,9 +26,12 @@ from urllib.parse import urlparse
 
 from krellbot import paths as kb_paths
 
-INDEX_URL = "https://raw.githubusercontent.com/d4rk-pri0r/krellbot-community-packs/main/index.json"
 ALLOWED_HOST = "raw.githubusercontent.com"
-ALLOWED_PATH_PREFIX = "/d4rk-pri0r/krellbot-community-packs/"
+ALLOWED_PATH_PREFIX = "/d4rkpr10r-Labs/krellbot-community-packs/"
+INDEX_URL = f"https://{ALLOWED_HOST}{ALLOWED_PATH_PREFIX}main/index.json"
+# D13 migration window: retain the original source for one release.
+_LEGACY_PREFIX = "/d4rk-pri0r/krellbot-community-packs/"
+_LEGACY_INDEX = f"https://{ALLOWED_HOST}{_LEGACY_PREFIX}main/index.json"
 
 # Closed keys returned by the loopback community list/install API.
 _INSTALLED_ROW_KEYS = ("id", "version", "label", "author", "origin")
@@ -134,7 +137,12 @@ def _validate_url(url: str) -> None:
     parsed = urlparse(url)
     if parsed.scheme != "https" or parsed.netloc != ALLOWED_HOST:
         raise ForeignUrlError(f"refusing foreign url host: {parsed.netloc!r}")
-    if not parsed.path.startswith(ALLOWED_PATH_PREFIX):
+    if (
+        not parsed.path.startswith((ALLOWED_PATH_PREFIX, _LEGACY_PREFIX))
+        or any(part in {".", ".."} for part in parsed.path.split("/"))
+        or "%" in parsed.path
+        or "\\" in parsed.path
+    ):
         raise ForeignUrlError(f"refusing foreign url path: {parsed.path!r}")
 
 
@@ -158,6 +166,23 @@ def _parse_index_body(index_body: bytes) -> list[dict]:
     return [p for p in packs if isinstance(p, dict)]
 
 
+def _read_index(transport: Transport) -> list[dict]:
+    """Fall back once on unavailability, never on a published index's contents."""
+    try:
+        body = transport.get(INDEX_URL)
+    except urllib.error.HTTPError as exc:
+        if exc.code not in (404, 410, 502, 503, 504):
+            raise
+    except (TimeoutError, ConnectionError):
+        pass
+    except urllib.error.URLError as exc:
+        if not isinstance(exc.reason, (TimeoutError, ConnectionError)):
+            raise
+    else:
+        return _parse_index_body(body)
+    return _parse_index_body(transport.get(_LEGACY_INDEX))
+
+
 def fetch_index(*, transport: Transport) -> list[dict]:
     """Fetch and close the upstream community index for browse/install.
 
@@ -167,7 +192,7 @@ def fetch_index(*, transport: Transport) -> list[dict]:
     them with ``ForeignUrlError`` (browse does not pre-filter by allow-list).
     """
 
-    packs = _parse_index_body(transport.get(INDEX_URL))
+    packs = _read_index(transport)
     rows: list[dict] = []
     for entry in packs:
         pack_id = entry.get("id")
@@ -195,7 +220,7 @@ def install(
 
     Fetches `INDEX_URL`, locates the entry whose `id` matches, then downloads
     that entry's `url`. The URL must be on `raw.githubusercontent.com` and
-    under `/d4rk-pri0r/krellbot-community-packs/`. Bytes are written verbatim
+    under a pinned community repository prefix. Bytes are written verbatim
     so the pack's `author` field is preserved unchanged.
 
     Lookup uses the request id for equality only. After the body is fetched,
@@ -208,7 +233,7 @@ def install(
     import os.path
 
     home = Path(home) if home is not None else kb_paths.home()
-    packs = _parse_index_body(transport.get(INDEX_URL))
+    packs = _read_index(transport)
     entry = next(
         (p for p in packs if isinstance(p, dict) and p.get("id") == pack_id),
         None,

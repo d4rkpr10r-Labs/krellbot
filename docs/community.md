@@ -2,10 +2,15 @@
 
 Community pack. Unverified. No guarantee.
 
-The community library lives at
-`https://github.com/d4rk-pri0r/krellbot-community-packs`. Anyone can
-submit a pack. The maintainers of this repository do not review every
-pack and do not run it. Install it only after you have read the pack.
+Dark Prior Labs maintains the community index at
+[d4rkpr10r-Labs/krellbot-community-packs](https://github.com/d4rkpr10r-Labs/krellbot-community-packs).
+During the move, the [original repository](https://github.com/d4rk-pri0r/krellbot-community-packs)
+remains a discovery source for one release.
+
+Anyone can submit a pack. **Not reviewed** means you should assume nobody
+has checked the strategy, its market choices or its risk settings. Passing
+lint checks the file format and rules. It cannot establish profitability
+or protect you from losses. Read the file and try it in paper mode first.
 
 ```
 krellbot community install <id>
@@ -15,12 +20,11 @@ krellbot community install <id>
 writes it under `$KRELLBOT_HOME/packs/community/`. It runs no code from the pack
 and asks no exchange for data.
 
-The library is unpaid and unverified. There is no paid community tier.
-A community pack does not require a license key. A community pack
-places no order that paper mode would not place; live arm on a
-community pack still requires the typed `LIVE` confirmation from
-`docs/live.md`. Community packs are **not** the signed free/paid catalogue
-(M5); they never claim an ed25519-signed paid SKU.
+Community packs are free and separate from the signed catalogue. In a
+live-capable build you can arm a community pack for live trading after
+the [live checks and confirmation](live.md). Its rules can then place
+real orders with your funds. You can lose money even if a paper run
+performed well. Paper-only builds cannot place live orders.
 
 If a pack misbehaves, open an issue on the community repository. Do
 not open one here for a pack we did not write.
@@ -69,7 +73,7 @@ embedded pack `id` in a JSON body must equal the index `id`.
 
 ### 3. Place the file in the community repository
 
-In `d4rk-pri0r/krellbot-community-packs`:
+Fork `d4rkpr10r-Labs/krellbot-community-packs` and create a branch in your fork.
 
 1. Add `packs/<id>.json` (filename should match the pack `id`).
 2. Regenerate the catalogue (do not hand-edit `index.json`):
@@ -78,16 +82,22 @@ In `d4rk-pri0r/krellbot-community-packs`:
    python3 scripts/build_index.py
    ```
 
-3. Open a pull request. Community CI runs `krellbot lint` on changed
+3. Push your branch and open a pull request against the upstream repository. Community CI runs `krellbot lint` on changed
    packs and checks that `index.json` matches the generated catalogue.
 
 ### 4. Index entry shape
 
-The published index is fetched from:
+Krellbot first requests the organization index at
 
+`https://raw.githubusercontent.com/d4rkpr10r-Labs/krellbot-community-packs/main/index.json`
+
+For one release, if that request times out, the connection fails or the
+server returns 404, 410, 502, 503 or 504, Krellbot requests the previous
 `https://raw.githubusercontent.com/d4rk-pri0r/krellbot-community-packs/main/index.json`
+once. A valid empty index, a missing pack or a malformed response never
+causes a switch back. A failed pack download also stops there.
 
-Labs accepts either a top-level JSON **array** of entries or an object
+Krellbot accepts either a top-level JSON **array** of entries or an object
 with a `packs` array. Each entry must include:
 
 | Field | Meaning |
@@ -104,7 +114,7 @@ Example entry:
   "id": "trend-follow",
   "author": "community-example",
   "label": "Trend follow",
-  "url": "https://raw.githubusercontent.com/d4rk-pri0r/krellbot-community-packs/main/packs/trend-follow.json"
+  "url": "https://raw.githubusercontent.com/d4rkpr10r-Labs/krellbot-community-packs/main/packs/trend-follow.json"
 }
 ```
 
@@ -114,7 +124,9 @@ Install refuses any pack URL that is not:
 
 - scheme `https`
 - host exactly `raw.githubusercontent.com`
-- path beginning with `/d4rk-pri0r/krellbot-community-packs/`
+- path beginning with `/d4rkpr10r-Labs/krellbot-community-packs/` or, for
+  the migration release, `/d4rk-pri0r/krellbot-community-packs/`
+- plain path segments without dot traversal, backslashes or percent escapes
 
 Foreign hosts, other GitHub orgs/repos, and non-HTTPS URLs are refused
 before any body is written under `packs/community/`.
