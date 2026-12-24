@@ -26,6 +26,15 @@ first difference, then the first unknown if there are no known differences,
 then the latest bars. Without either parameter the original API returns
 the newest 1,000 bars. Counts always describe the entire interval.
 
+A paged response also carries the evidence the Run panel shows.
+`comparison.rules` holds the verified pack's timeframe, entry, exit,
+stop and indicators, and nothing else from the pack. Each listed bar
+adds `input`, the replay's candle for that bar, and `paper.journal_ms`,
+the time the paper tick was journaled. `input` is null when the dataset
+has no candle at that time. `journal_ms` is null when more than one
+paper tick names the bar. The newest-1,000 view without paging
+parameters is unchanged.
+
 If the status is unavailable, read the reason in `unavailable`. There
 is no comparison window in that case.
 
@@ -37,7 +46,9 @@ For example, in the 24-bar ETH fixture both buy at index 4. Paper buys
 first different decision remains at index 10.
 
 The window includes per-bar `attribution` plus full-interval counts and
-first difference indexes under `comparison.attribution`.
+first difference indexes under `comparison.attribution`. Unobserved state
+is never different, so its index marks the first unknown row instead. It
+is null only when `coverage.unobserved_rows` is 0.
 
 | Category | What it measures |
 | --- | --- |
@@ -49,10 +60,13 @@ first difference indexes under `comparison.attribution`.
 | Unobserved state | Whether missing or ambiguous evidence prevents a comparison. |
 
 No fills on either side makes price and size inapplicable. A missing
-counterpart or an absent price stays unknown. Coverage also counts
-intervals with no bar on either side, outside the list of observed rows.
-Coverage describes the recorded comparisons. It cannot establish equal
-market inputs, execution quality or performance.
+counterpart or an absent price stays unknown. Coverage also counts, in
+`missing_both`, due bars with no row because neither side has them. It
+counts from `window.from_bar_ms`, which can be the bar forming at the
+arm, before the first tick, up to the last paper tick.
+`first_missing_both_ms` names the earliest. Coverage describes the
+recorded comparisons. It cannot establish equal market inputs,
+execution quality or performance.
 
 ## Paper order references and reconciliation
 
@@ -78,10 +92,13 @@ and the journal remain independent of these optional files.
 
 ## Open a decision in Run
 
-In **Run → Advanced**, select the active paper market and choose **Why
-different?**. The first differing bar opens automatically, even when it
-predates the latest 1,000 bars. Bar indexes start at zero. Choose a bar
-or page through the interval to investigate another decision.
+In **Run → Advanced**, open the paper run and choose **Why different?**.
+The first differing bar opens automatically, even when it predates the
+latest 1,000 bars. Indexes count from zero. When an unknown bar, or a
+due bar neither side has, comes before it, the panel calls it the first
+observed difference and says an earlier difference cannot be ruled out.
+Choose a bar or page through the interval to investigate another
+decision. After a page change, focus moves to the bar it opens.
 
 - **Journal** shows the paper tick time, decision and recorded hold.
 - **Rule** reads the entry, exit and stop from the verified pack.

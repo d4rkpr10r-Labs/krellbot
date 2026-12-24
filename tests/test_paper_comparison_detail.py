@@ -4,13 +4,17 @@ from pathlib import Path
 
 import pytest
 
+from krellbot.application.paper_replay_compare import project_replay_compare
 from tests.test_comparison_attribution import _read
 from tests.test_paper_vs_replay_attribution import (
     ETH_BREAKOUT,
     J10_BARS,
     J10_ROWS,
+    _arm_eth,
     _eth_engine_run,
+    _journal,
     _store_dataset,
+    _tick,
     _tree,
 )
 
@@ -39,3 +43,20 @@ def test_missing_paper_tick_does_not_get_a_journal_link_time(home: Path) -> None
     _store_dataset(home, J10_ROWS)
     row = _read(home, 7, 1)["bars"][0]
     assert row["paper"] is None and row["input"]["open"] == J10_ROWS[7].split(",")[1]
+
+
+def test_two_ticks_for_one_bar_get_no_journal_time(home: Path) -> None:
+    arm = _arm_eth(home)
+    _journal(home, _tick(arm, 0, "warmup"), _tick(arm, 0, "warmup"), _tick(arm, 1, "warmup"))
+    _store_dataset(home, J10_ROWS)
+    first, second = _read(home, 0, 2)["bars"]
+    assert first["class"] == "unknown" and first["paper"]["journal_ms"] is None
+    assert second["paper"]["journal_ms"] == (arm.armed_at_ts + 2) * 1000
+
+
+def test_the_newest_bars_view_keeps_its_shape_without_detail_fields(home: Path) -> None:
+    _eth_engine_run(home)
+    _store_dataset(home, J10_ROWS)
+    body = project_replay_compare(home, venue="coinbase", pair="ETH-USD")
+    assert "comparison" not in body
+    assert all("input" not in row and "journal_ms" not in (row["paper"] or {}) for row in body["bars"])

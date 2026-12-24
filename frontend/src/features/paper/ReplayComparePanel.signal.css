@@ -22,3 +22,11 @@
 .kbot-replay-compare select { display: block; width: 100%; min-width: 0; }
 .kbot-replay-compare :is(section, label) { min-width: 0; }
 .kbot-replay-compare section:target { border-color: var(--focus-ring); }
+@media (max-width: 640px) {
+  /* The evidence links are whole 44px targets, as the run-health links are. */
+  .kbot-replay-compare nav a[href] {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}
