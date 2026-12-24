@@ -4,8 +4,65 @@ A pack is a JSON file. One file, one pack. Put it in `~/.krellbot/packs/`.
 
 The client reads the file. It does not execute code from it. A pack is not an order.
 
-There are two formats. Legacy packs (`id` + `public_label` only) still list but
-do not run. New packs include `schema_version: 1` and follow the DSL below.
+Legacy packs (`id` + `public_label` only) still list but do not run.
+Spot packs use numeric schema version 1 or 1.1. Event contracts use their
+[own format](prediction-markets.md).
+
+## Spot execution plans (1.1)
+
+In **Strategies → Technical JSON**, start with a v1 document, change
+`schema_version` to `1.1` and add this top-level `execution` object.
+
+```json
+{
+  "entries": [
+    {"order_type": "market", "time_in_force": "ioc", "weight_bps": 6000},
+    {"order_type": "limit", "time_in_force": "gtd", "timeout_bars": 4, "limit_price": "35.1", "weight_bps": 4000}
+  ],
+  "take_profits": [
+    {"gain_bps": 500, "weight_bps": 3000},
+    {"gain_bps": 1000, "weight_bps": 7000}
+  ],
+  "trailing_stop_bps": 120,
+  "budget_schedule": {"every_bars": 6, "installment_quote": "12.50", "cap_quote": "100"}
+}
+```
+
+This example splits 12.50 quote units across successive six-bar slots up to 100 total.
+The entry rule gates the installment. The plan allocates 60% to an immediate
+market order and 40% to a limit order expiring after four bars. Its targets
+sell 30% at a 5% gain and 70% at a 10% gain. The trailing stop distance is
+1.2% from the high since entry. The existing risk limits still apply. The
+total is per arm. A new arm, such as after an applied revision or a stop and
+a start, begins its budget only from a flat position: it buys nothing while
+the run holds a position bought before it.
+
+- `entries` is required. Each list contains 1–50 rows whose integer
+  `weight_bps` total exactly 10,000. Rows keep their order.
+- For [grid replay](grid-replay.md), pair two or more GTC limit entries with
+  `grid.sell_limits` and choose `grid_cross` or `depth_constrained`. A grid
+  cannot combine with a schedule or independent profit and trailing rules.
+  No page or route runs it yet, so it stays inspection-only.
+- Only limit orders specify a `limit_price`. Both order types can use
+  immediate-or-cancel (`ioc`) or fill-or-kill (`fok`). Limit orders also
+  accept good-till-cancelled (`gtc`) and good-till-date (`gtd`). Only
+  `gtd` requires and permits `timeout_bars`.
+- Optional take-profit gains must be strictly increasing from 1 to 1,000,000
+  basis points. The optional trailing distance is 1–9,999 basis points.
+- A schedule is optional. Bar counts are integers from 1 to 1,000,000.
+  Prices and amounts are positive fixed-point strings with at most 12 digits
+  on each side of the decimal point. One installment must fit within the cap.
+- Weights, gains, the trailing distance and bar counts are written without a
+  decimal point: `4000.0` is refused.
+
+**Validate** checks the signals and order instructions. The paper engine
+accepts [recurring market buys](trading-modes.md#recurring-paper-buys-in-11),
+including [weighted entries, profit sales and trailing protection](trading-modes.md#weighted-entries-and-profit-sales).
+A plan with any unsupported instruction, including the combined illustration
+above, stays inspection-only. The v1 backtester refuses execution plans.
+Saving or importing a bundle creates drafts only. A changed instruction changes the pack digest and
+invalidates the previous evidence binding. The original v1 document and its
+digest stay unchanged. See the [execution schema](../src/krellbot/pack/schema-execution-v1.1.json).
 
 ## DSL packs
 
@@ -182,17 +239,100 @@ entry that needs an event waits for a new crossing.
   decides, and the tick then decides the latest closed bar with nothing
   owned, so the same tick can buy again. On paper the stop bar's own entry
   signal counts, and a stop on the bar still forming can be followed by a
-  buy during that bar. Here the backtest and paper differ, and no test pins
-  the paper side or the difference yet (see `docs/milestones/PARKING.md`).
+  buy during that bar.
 
-**No cooldown today.** No pack field makes a strategy wait after an exit or
-a stop: the schema has none, and neither the backtest nor the paper tick
-counts bars since the last exit. A strategy whose entry still holds can buy
-again on the first bar the rules above allow. On paper, controls outside the
-pack can still hold that buy, the same-tick buy after a stop included: Pause
-new buys, a daily loss limit, Close position (which pauses new buys until
-you resume them), the kill switch, and a lapsed license for a pack that
-needs one.
+For a pack without `risk.protections`, the backtest and paper differ here:
+paper can buy on the stop bar's own entry signal, and the backtest only
+from the next bar's (`docs/milestones/PARKING.md` records the difference).
+A protected pack waits through the stop bar in both (below).
+
+**Without protections, no cooldown.** When the pack omits
+`risk.protections`, nothing makes a strategy wait after an exit or a stop:
+neither the backtest nor the paper tick counts bars since the last exit. A
+strategy whose entry still holds can buy again on the first bar the rules
+above allow. On paper, controls outside the pack can still hold that buy,
+the same-tick buy after a stop included: Pause new buys, a daily loss
+limit, Close position (which pauses new buys until you resume them), the
+kill switch, and a lapsed license for a pack that needs one. They hold a
+protected pack's buys too.
+
+**Entry protections.** Add one or more rules in Technical JSON, save and
+validate the pack. A block inside `risk` can look like this.
+
+```json
+"protections": {
+  "version": 1,
+  "cooldown": {"lock_bars": 2},
+  "stoploss_guard": {"trades": 5, "stops": 2, "lock_bars": 6},
+  "drawdown_lock": {"trades": 10, "max_drawdown_bps": 500, "lock_bars": 24},
+  "low_profit_lock": {"trades": 4, "min_profit_bps": 0, "lock_bars": 8}
+}
+```
+
+Krell and MCP describe these four objects in the draft tool. The draft
+service checks the complete pack schema, including all integer bounds
+and the relationship between `stops` and `trades`, before a pack can run.
+
+A protected pack always waits through a stop bar, even below a threshold.
+A triggered rule holds purchases on the closing fill's bar and for the next
+`lock_bars` closed candle intervals (1 to 1,000). With a two-bar cooldown,
+a close on bar 3 allows the next entry signal on bar 6. Pausing a run does
+not reset this clock. A skipped crossing must happen again. Exits and
+protective stops continue.
+
+- Cooldown applies after each closed trade.
+- The stop-loss guard counts stopped trades among the last `trades` closures.
+  It engages as soon as the count reaches `stops`.
+- Drawdown measures the drop from the peak of realized results in the window
+  to its latest close. The lock engages at or above the limit.
+- Low profit requires the full window. The lock engages if the combined net
+  result is below the threshold.
+
+Windows hold 1 to 100 trades. Both money thresholds are in basis points of
+starting capital after accounting for fees. A drawdown of 500 means 5%.
+
+Paper uses the attributed history of this pack ID, venue, pair and mode. A
+trade closes at the journal record after which the tick recorded the run
+owning none of the pair, an amount the tick bounds by what the paper wallet
+holds. So a journal record that was lost, cut off or written twice cannot
+hide a close or invent one. A close counts as a clean trade only when the
+trade sold what it bought, and every journal record of it can be read, is
+priced from its fills and is in date order. Any other close is unverified:
+each configured rule holds new entries for its own `lock_bars` from that
+close, with the reason `closed_trade_unverified`, and then lets go. An
+unverified close never joins a rule's window of trades, so later clean
+trades count as usual. A close that no journal record dates, because the
+record of the tick that sold was lost or cut off, is dated by the first
+later tick whose own record survives. Until that record exists, the tick
+being decided dates it.
+
+When the run cannot read this evidence at all, new entries wait, with an
+unknown status and the reason `protection_state_unreadable`, until it can:
+the daily-loss ledger `run/daily-loss-<venue>.json` in the Krellbot home,
+or a file under `journal/`. Krellbot never rewrites or deletes either. To
+recover from a damaged ledger, rename it, for example to
+`daily-loss-<venue>.json.damaged`. The next tick prices the journal again
+from the paper wallet's fills and writes a new ledger. The daily loss limit
+then measures the day from the equity at that tick, so a loss earlier that
+day no longer counts toward it. A journal file that cannot be read holds
+new entries until it can be read again, for example once its permissions
+are restored. Exits and protective stops never wait for any of this.
+
+A recurring 1.1 plan skips each installment that falls due while
+protections hold new entries, and never buys it later. Its stop and exits
+keep working.
+Only paper rebuilds this history, so a live run of a protected pack holds
+every new entry.
+
+Research starts with its own simulated history, and its fill model decides
+when a trade closes. With the default next-open fills, an exit fills at the
+open of the bar after its signal, so its lock starts one bar later than on
+paper, where the tick sells on the signal's own bar. With bar-close fills,
+Research and paper lock the same bars. A stop locks from its stop bar in
+both. Different fill prices can also change whether a money threshold is
+met. The paper journal and Research trace record each active lock and its
+earliest eligible bar in milliseconds. Select a Research bar to see why a
+signal stayed flat.
 
 **Exit precedence.** On one closed bar the evaluator decides in this order:
 
@@ -436,3 +576,19 @@ contract. Risk caps and order size must be positive and at most 1,000,000.
 
 Use `krellbot lint <file>` to validate this format. `krellbot list` labels
 these packs as prediction strategies. Start prediction paper runs in Markets.
+
+### Public paper market registry v2
+
+The original 24-venue registry remains the default. Two additional exact
+rows require a v1 spot pack with integer `"venue_registry_version": 2`
+and **one** market. Use `{"venue":"hyperliquid","pair":"UBTC-USDC"}`
+or `{"venue":"hollaex","pair":"BTC-USDT"}`. All other v1 fields and
+semantic checks still apply. Use the original document without this
+selector for existing venues. Execution plans in v1.1 are incompatible
+with these two additions. No key setup or live mode applies.
+
+Inspect the complete selected JSON Schema by calling
+`krellbot.pack.venue_registry.extension_schema(original)` with
+`original` read from `krellbot.pack/schema.json`. This preserves the
+previous schema and its generated tool contract. This stage adds syntax
+and accounting. See the capability registry for scheduled availability.

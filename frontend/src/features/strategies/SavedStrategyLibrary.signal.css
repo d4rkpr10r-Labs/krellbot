@@ -276,26 +276,25 @@
   justify-content: flex-end;
 }
 
-/* --- states --- */
+/* --- states ---
+ *
+ * The library is the panel (docs/design-system.md, Surfaces): loading and
+ * empty lines are muted text in it, and an error is a callout with a coral
+ * rule on its left, never a box inside the panel. */
 
 .kbot-strategy-library__loading,
 .kbot-strategy-library__empty {
-  padding: 18px;
+  padding: var(--space-1) 0;
   font-size: var(--font-size-md);
   line-height: 1.65;
   color: var(--muted, #abc4d8);
-  background: var(--surface, #14222e);
-  border: 1px dashed var(--line, #22465d);
-  border-radius: 9px;
 }
 
 .kbot-strategy-library__error {
-  padding: 12px 14px;
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
   font-size: var(--font-size-md);
   line-height: 1.6;
-  border-radius: 9px;
-  background: color-mix(in srgb, var(--coral, #cc9689) 12%, var(--surface, #14222e));
-  border: 1px solid color-mix(in srgb, var(--coral, #cc9689) 55%, var(--line, #22465d));
+  border-left: 3px solid color-mix(in srgb, var(--coral, #cc9689) 70%, var(--line, #22465d));
   color: var(--text, #e9f0f5);
 }
 
