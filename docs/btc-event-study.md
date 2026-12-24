@@ -1,10 +1,14 @@
 # BTC threshold research
 
-Use the research-only BTC family to ask whether a spot observation was available when an event decision was made. A spot proxy cannot determine venue settlement. Check the settlement rules before assigning a reference index, strike, direction and UTC cutoff. An exact rule digest records which terms were used. It does not certify an operator's interpretation.
+Use the research-only BTC family to ask whether a spot observation was available when an event decision was made. This is a library step only. No route, page or run uses it yet.
+
+A spot proxy can inform a forecast. It never decides venue settlement. Check the settlement rules before you assign a reference index, strike, direction and UTC cutoff. A digest records which terms were used. It does not certify your reading of them.
 
 ## Point-in-time input
 
-The Python module `krellbot.application.btc_events` provides `bind(recording, mapping, decision_ms=..., as_of_ms=...)` and `forecast(contract, stream, decision_ms=..., as_of_ms=...)`. Use the same decision and source clocks for both. The recording contains a Kalshi or Polymarket market observation captured no later than source time and strictly before the decision. Its event identity, close time, payout currency and written rules become part of the binding.
+The Python module `krellbot.application.btc_events` provides `bind(recording, mapping, decision_ms=..., as_of_ms=...)` and `forecast(contract, stream, decision_ms=..., as_of_ms=...)`. Use the same decision and source clocks for both.
+
+The recording is a Kalshi or Polymarket recording, for example one the capture archive returns for a watched contract. `bind` uses the latest reading captured no later than the source time and strictly before the decision. Later readings never change it. The binding holds your mapping and the reading's market, source, event, close time and payout currency. It also holds the reading's rule digest, which is the same digest the capture archive stores for that reading, and the reading's own digest. One digest covers all of these, so a changed term is a different contract.
 
 A synthetic mapping and matching spot stream look like this.
 
@@ -23,58 +27,115 @@ A synthetic mapping and matching spot stream look like this.
 }
 ```
 
-Use integer UTC milliseconds. Each row records bar start, actual receipt time and a decimal USD close. Multiple revisions keep their separate receipt times. Only closed bars received by source time and strictly before the decision qualify. A provisional row never becomes a final close by waiting. Equal receipt timestamps for the same bar are ambiguous. Supported proxies are Kraken BTCUSD or XBTUSD and Coinbase BTC-USD at 1h, 4h or 1d.
+Use integer UTC milliseconds and decimal strings. True, false, NaN, Infinity and exponents are refused. Each row records the bar start, the time the reply arrived and the USD close. A bar starts on its interval: a whole UTC hour, four hours or day. Record bars as the engine loads them: only bars that had closed when the request began. Each revision keeps its own receipt time.
 
-For a decision at 1796256000101 and an as-of time of 1796256000100, the example close was available. A later revision has no effect on that decision. The v1 probe assigns 60% YES for the favorable side of the strike, 40% on the other side and 50% on equality. These are fixed research assumptions with no claim of forecast skill. Stale or missing closes and decisions at or beyond contract close or reference cutoff have no probability.
+A bar counts only once it has closed and was received by the source time and strictly before the decision. A row received before its bar closed stays provisional. Waiting never makes it a close. The newest bar is used, at its latest revision known then. A later revision has no effect.
+
+Supported proxies are Kraken BTCUSD or XBTUSD and Coinbase BTC-USD at 1h, 4h or 1d.
+
+For a decision at 1796256000101 and a source time of 1796256000100, the example close was available.
+
+## Rows after the limit
+
+The limit is the source time or one millisecond before the decision, whichever is earlier. A reading's limit time is its capture time. A spot row's is its receipt time.
+
+- A row dated after the limit is ignored, whatever else it holds. It does not count toward any limit.
+- A row whose own time cannot be read cannot be placed before or after the limit, so the whole input is refused.
+- Every row at or before the limit is fully checked, including earlier readings and provisional bars.
+- At most 10,000 readings and 100,000 spot rows may be at or before the limit.
+
+Refusing a row that cannot be placed is the one way later data can affect a call. If that row was in fact written after the decision, it still stops the call. It can only stop it: no value from that row ever reaches a probability or a skip.
+
+## The probe
+
+The v1 probe gives 60% YES on the favorable side of the strike, 40% on the other side and 50% on equality. The threshold is strict: `above` means a close greater than the strike and `below` means a close less than it. A contract that pays on "$X or above" cannot be expressed. It is an uncalibrated probe with fixed numbers. It makes no claim of forecast skill, and its output says nothing about market performance or returns.
+
+## Named skips
+
+Nothing is guessed. Malformed input always raises `ValueError`, and it is checked before any skip. When `bind` cannot bind a reading, it then raises `Skip`, a kind of `ValueError`, with one of these reasons: `unknown_reference`, `no_contract_observation`, `ambiguous_contract_observation` (two readings at the same capture time), `outcome_token_mismatch` (well-formed Polymarket tokens that differ between readings or from the book; a reading or book with no well-formed token identity is malformed), `outcome_known`, `not_open`, `before_open_time`, `past_close_time`, `unsupported_payoff`, `combination_market`, `settlement_bounds_unsupported`, `stale_contract_observation` (a market reading more than 60 seconds older than the decision) or `missing_rules`.
+
+`forecast` never raises `Skip`. It returns no probability and one of these `skip_reason` values: `unknown_reference` (only for a binding that `bind` would refuse), `past_cutoff`, `ambiguous_publication` (different rows for the bar and receipt time it would use; identical copies are one row), `no_available_close` or `stale_close` (a close more than one interval older than the decision). It refuses a binding whose reading was captured after the source time, or at or after the decision.
 
 ## Frozen comparison
 
-Call `krellbot.application.cross_market_study.study(home, cases)` with one to 128 distinct contracts. Each case contains `recording`, `mapping`, `spot`, `pack`, `decision_ms` and `as_of_ms`. The prediction pack supplies a time-valid prior forecast, cash, size, risk and minimum edge. The receiving home's spot holdout and withheld event forecasts remain protected.
+`krellbot.application.cross_market_study.study(home, cases)` compares three forecasts for the same decisions. It is a library entry point only: no screen, route, run or command calls it yet. Its results are research evidence about these recordings. They are not market performance and say nothing about returns.
 
-Each decision has three alternatives.
+Each case is an object with exactly `recording`, `mapping`, `spot`, `pack`, `decision_ms` and `as_of_ms`. The recording, mapping and spot stream are the ones `bind` and `forecast` take. The pack is an event-contract pack for the same provider and market. Its forecast is the declared prior: known by the source time and not expired at the decision. Supply 1 to 128 cases and each contract once.
 
-| Alternative | YES probability |
-|---|---|
-| Market | The latest eligible two-sided pre-decision YES midpoint |
-| Spot | The mean of the prior and the BTC threshold probe |
-| Removed | The original prior, with spot input removed |
+### Three alternatives
 
-The event pack supports six decimal places, so simulated execution rounds probabilities to that precision. Midpoint scoring retains the original decimal estimate. Each alternative starts in its own isolated ledger. The initial observation retains its true book time while the simulation clock advances to the declared decision. Only the first later observation is considered for a fill. Missing depth, a repeated timestamp or a missed deadline cannot produce an execution. A final result must come from a matching recorded contract. The spot signal can never settle it.
+- `market`: the YES midpoint of the reading `bind` chose. It follows the forecast scorer's rule, so only Kalshi or Polymarket public data stands for the market. A fixture recording has no midpoint, and this alternative is skipped as `no_midpoint`.
+- `spot`: the prior and the probe averaged with equal weight, kept exact.
+- `removed`: the prior unchanged, which is the same model with the spot input removed.
 
-**Helped** means the blend had lower squared probability error than the unchanged prior. **Failed** means higher error. **Unchanged** means equal error. **Too late** identifies missed deadlines or a relevant completed bar published after the allowed boundary. Publication timing can explain a skip after the fact, but the late price never enters that prediction. Missing inputs are unavailable. A missing or unverifiable binary outcome is unknown.
+### Execution
 
-Read `common_scores` first. It compares all three alternatives on the same resolved cases. The broader `scores` also shows coverage by alternative. Simultaneous BTC cutoffs form one uncertainty group. Check ordered fills, fees, payouts and explicit skips separately. Favorable calibration alone cannot imply trading profit. The study hash binds the engine, ordered inputs, decisions and scores.
+Each alternative that has a probability runs main's exact prediction replay in its own temporary ledger. All three get the same frames: the reading `bind` chose, moved to the decision clock with its native book and market times unchanged; the first reading after the decision; and the first final after that. The pack, fees and limits are the same. The probability is rounded half-even to the pack's six places. The forecast expires at the earliest of the close, the cutoff and the prior's expiry.
 
-## Joint v3 paper pack
+The decision is always before that expiry here: a decision at or after the close or cutoff is too late, and a prior that has expired by the decision refuses the case. Before any replay, these block every alternative, checked in this order: `expired_fee_schedule`, `missing_decision_depth` (no asks on either side), `stale_decision_depth` (a book more than 60 seconds older than the decision), `missing_later_depth` (no later reading, or one that is not open, shows an outcome or has no asks on either side), `gapped_depth` (the later reading comes more than 60 seconds after the decision), `repeated_depth` (its book was observed at or before the decision), `missed_deadline` (it comes at or after the expiry) and `mixed_fee_models`. So a fill can only come from fresh depth strictly after the decision.
 
-Run this synthetic example from a checkout with the CLI installed.
+### Outcome and effect
 
-```shell
-krellbot lint docs/examples/joint/pack.json
-krellbot joint docs/examples/joint/pack.json docs/examples/joint/inputs.json
+The outcome reads every finalized reading captured after the source time. It is `no_final` when there is none. It is `disputed_clock` when any of them was observed before the later of the close and the cutoff, or settled before that time or after it was observed, so a final captured by the decision always disputes it. A later clean final cannot restore the label. It is `contradictory_final` when finals disagree on the result or the payout. Otherwise it is `settled` (yes or no with a payout), `void` (`void`, `cancelled` or `canceled`, as the forecast registry reads them) or `unresolved`. A replay settles only on the first final after the decision, and only when the finals after the decision alone would leave the outcome `settled`, `void` or `unresolved`.
+
+Each decision has one effect and, except for the first three, a reason:
+
+- `helped`, `failed` or `unchanged`: the spot blend's squared error against the prior's on a settled outcome.
+- `blocked`: `forecast_withheld` (the frozen forecast split withholds this contract) or `holdout_overlap` (the spot window shares a millisecond with a holdout this pack's id has locked on the proxy; the window runs from the earliest bar start among all spot rows, or the decision if that is earlier, to the decision). Blocks come first. The probe, midpoint and outcome are never computed.
+- `too_late`: the decision came at or after the cutoff or the close of the newest reading captured by the source time (`past_cutoff`, `past_close_time`; any of the newest, if two share a capture time), or a reading captured by the source time already showed an outcome (`outcome_known`). This is read from the decision clock and those readings only, never from a later reading, and before any skip `bind` would give, so a market that reads closed or paused is still `too_late`, not `not_open`. Nothing else is computed for it. A reading captured after the source time and by the decision that shows an outcome also makes the decision `too_late` (`outcome_known`), but only its label: the forecasts and replays stay the ones the decision would have had, and it is never scored. A decision is also `too_late` when a fresh enough bar had closed by the source time but arrived after it (`late_publication`). Its price never enters the forecast.
+- `skipped`: a named skip from `bind` or `forecast`, such as `ambiguous_contract_observation`, `outcome_token_mismatch` or `no_available_close`.
+- `unknown`: the outcome reason, so an unknown outcome never counts as a failure.
+
+`coverage` counts, per alternative, the decisions, forecasts, resolved forecasts, missing forecasts by reason, replays that ran and replays that did not, by reason. A decision that is `too_late` only by its label can still count as resolved there. `common` scores the three alternatives with the forecast scorer, only on decisions judged `helped`, `failed` or `unchanged` on which all three forecast. Each decision's group is its cutoff, so simultaneous cutoffs move together in the seeded interval, and its paired baseline is the midpoint.
+
+### Inputs and errors
+
+The study reads the home only for the forecast registry's masked list and the holdout locks, each once per study, so one report uses one state of each. It writes nothing there. Unlike `bind`, it checks every reading and every spot row, including those after the decision, each as `bind` checks one (so at most 20 book levels a side), because it reads later readings for the outcome and the next book and spot receipt times for the late label. A reading captured by the source time is checked exactly as `bind` checks it, so two readings at one capture time or Polymarket tokens that differ there stay that decision's named skip. Later readings come in strictly increasing capture order, and later Polymarket readings name one token identity. For a decision that is not blocked, too late by its own clock or skipped, they must also name the bound reading's tokens. A malformed later row, later Polymarket readings that break either rule, a contract term that changes after the decision, two later readings at one capture time or readings out of capture order refuse the whole study. No value from after the source time reaches a probability, and only readings after the decision reach a replay.
+
+Malformed input raises `ValueError` and never returns a partial report. An unreadable forecast registry (`forecasts_unavailable`) or holdout store raises `ExperimentRefused`, a kind of `ValueError`. Every Decimal step runs in the scorer's fixed context. The result holds no path, and its engine identity leaves out the Python version, so `study_sha256` is the same in any home and under any caller's Decimal context.
+
+## Joint pack 3
+
+A joint pack names one paper decision on one event contract. It is a closed JSON document with the integer schema version 3 and the asset class `joint`:
+
+- `event_contract`: an event-contract pack (schema version 2). Its forecast is the prior, and its market, limits and size are what the paper replay uses. Its `id` is the joint pack's `id`.
+- `spot_input`: the mapping `bind` reads. Lint checks it with the rules `bind` uses, so it accepts exactly the mappings `bind` accepts. A placeholder reference such as `unknown` is well formed: the replay reports it as the skip `unknown_reference`.
+- `decision_ms` and `as_of_ms`: the decision clock and the source time. The prior must be known by the source time, the source time must be at or before the decision, and the prior must not have expired by the decision.
+- `model`: `btc_threshold_blend_v1`, the study's `spot` alternative, which averages the prior and the probe with equal weight.
+- `rules_digest`: the rule digest of the contract terms the pack was written for, as `bind` returns it and the capture archive stores it.
+
+The reference, the forecast source and the input version must be public text: lint refuses paths, credentials and webhook addresses, as it does in a spot plan 1.1. Lint messages are fixed and never repeat a value, and lint gives the same verdict under any caller's Decimal context.
+
+No engine can arm, schedule or backtest a joint pack. Execution lint, the spot evaluator, the arm and deploy steps of a draft and the arm gate, in paper and in live, refuse it with one fixed message: "Joint pack 3 supports isolated paper replay only. No engine can arm, schedule or backtest it." Everything that runs a pack through execution lint, such as a backtest, research or a schedule, refuses it too, and the experiment verifier and prediction runs refuse it as a pack they do not support. A joint draft can be validated, but it never becomes runnable. A strategy bundle never brings a joint revision into a home: import leaves it out as `unsupported_format`, and a strategy without a spot revision cannot be exported. Pack discovery lists no joint pack.
+
+### Paper replay
+
+`krellbot.application.joint_paper.replay(home, pack, inputs)` replays one joint pack. It is a library entry point only: no route, page, run or command calls it yet. `inputs` holds exactly the event `recording` and the `spot` history, in the forms above.
+
+The replay is one decision of the frozen study, so every clock, skip, block and refusal above applies unchanged, including withheld forecasts and holdout locks. The pack's forecast is the `spot` alternative, and its paper execution is that alternative's: the exact prediction replay in its own temporary ledger, filled only from fresh depth strictly after the decision. A missing close or missing later depth never falls back to the prior. The home is read as the study reads it, and nothing is written there. When the study binds a contract and evaluates the decision, a recorded rule digest other than the pack's `rules_digest` refuses the replay with `ValueError`. A blocked, too late or skipped decision binds no contract. A pack that does not pass lint and inputs with other keys raise `ValueError` with a fixed message.
+
+The receipt holds:
+
+- `format` (`krellbot.joint-paper.v1`) and `engine`, without the Python version.
+- `pack_sha256`, `recording_sha256` and `spot_sha256`: digests of the canonical JSON, so key order and line endings in the files do not change them.
+- `contract_sha256` of the bound contract (null when none is bound) and `study_sha256` of the one-decision study.
+- `probe`, `probability_yes` (the blend, or null) and `paper`: the `spot` execution as the study records it, with its status and reason, the digest of the derived event pack it ran, costs, the ordered waits, fills, fees and payout, and the sequence and ledger digests.
+- `receipt_sha256` over all of the above.
+
+`joint_paper.verify(home, pack, inputs, receipt)` reruns the replay in `home` and compares the whole receipt. A receipt from elsewhere grants nothing: rerun it locally, where your own forecast split and holdout locks apply.
+
+The [example pack](examples/joint/pack.json) and its [inputs](examples/joint/inputs.json) are synthetic: a fixture recording, one spot bar and an invented prior. Its blend of 0.50 and 0.60 is 0.55. Under `paper.sequence` it waits at the decision, buys two YES contracts at 0.5 with a 0.035 fee on the next book, and records a payout of 2. The probe is intentionally uncalibrated. A receipt is simulated research evidence about one recording, never market performance.
+
+```python
+import json
+from pathlib import Path
+
+from krellbot import paths
+from krellbot.application import joint_paper
+
+pack = json.loads(Path("docs/examples/joint/pack.json").read_bytes())
+inputs = json.loads(Path("docs/examples/joint/inputs.json").read_bytes())
+receipt = joint_paper.replay(paths.home(), pack, inputs)
 ```
 
-The [pack](examples/joint/pack.json) names the BTC threshold blend, one
-published prior in a v2 event strategy, an explicit BTC/USD proxy and two
-UTC clocks. The [recorded inputs](examples/joint/inputs.json) travel
-separately. Use only recordings you have permission to distribute.
-The fixture blends 0.50 and 0.60 to 0.55. Look under `paper.sequence`
-for the wait, two-contract fill with a 0.035 fee and recorded payout of 2.
-The prior, probability model and data are synthetic. The blend is uncalibrated.
-
-For your own study, check the event's written settlement source, comparison,
-strike, cutoff and contract ID yourself. Set `rules_sha256` to the SHA-256
-of the JSON array of primary and secondary rules, encoded with Python's
-`json.dumps([primary, secondary], separators=(",", ":")).encode()`.
-The reference is a public label. Keep paths, account details and credentials
-out of the pack. Use a matching spot feed and include publication times for
-closed bars. A receipt with `paper.skip` records a refusal.
-Missing spot data never selects the prior-only alternative.
-
-The outer hash binds the joint document. The inner paper pack hash
-identifies the derived v2 decision. Event recording, spot history, recorded
-contract, ordered decision sequence, final paper ledger and whole receipt
-each have their own digest. Reattach inputs locally and call
-`joint_paper.verify(home, pack, inputs, receipt)` to rerun with local
-holdouts and compare the complete output. Imports arrive as drafts. This
-format has no arm, account or live-order action.
+Before you write a joint pack for a real contract, check its written settlement source, comparison, strike, cutoff and contract id yourself. Share only recordings you have permission to distribute.

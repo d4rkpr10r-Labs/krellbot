@@ -143,8 +143,7 @@ _REFUSALS: dict[str, tuple[int, str]] = {
         "A strategy id is 1 to 32 lowercase letters, digits or hyphens, and starts with a letter or digit.",
     ),
     "strategy_not_found": (404, "No saved strategy has this id."),
-    "not_a_spot_strategy": (409, "Export requires a spot or joint revision."),
-    "unsafe_joint": (409, "Correct invalid or nonportable joint packs before exporting."),
+    "not_a_spot_strategy": (409, "Only spot strategies can be exported, and this one has no spot revision."),
     "unsafe_spot_plan": (409, "Correct invalid or nonportable spot plans before exporting."),
     "strategy_too_large": (
         409,
@@ -195,7 +194,7 @@ _REVISION_REASONS: dict[str, str] = {
         "drafts folder in the Krellbot home lets an import save it."
     ),
     "holds_a_secret": "It holds what looks like a private key or license token, so it is not saved.",
-    "unsupported_format": "Import requires a spot or joint revision.",
+    "unsupported_format": "Only spot strategies can be imported, and this revision is in another format.",
     "lint_failed": "It does not pass the strategy checks.",
     "parent_not_in_bundle": "Its parent revision is not in the file.",
     "parent_left_out": "Its parent revision is left out.",
@@ -542,7 +541,7 @@ def _assess(entry: _Revision, strategy_id: str, store: StrategyDraftService) -> 
             return
         entry.action = ACTION_EXISTS
         return
-    if pack_format(pack) not in ("spot", "spot_plan", "joint"):
+    if pack_format(pack) not in ("spot", "spot_plan"):
         entry.leave_out("unsupported_format")
         return
     try:
@@ -932,7 +931,7 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
     rows = [row for row in store.list_owned_summaries() if row.get("strategy_id") == safe_id]
     if not rows:
         raise BundleRefused("strategy_not_found")
-    if not any(row.get("pack_format") in ("spot", "spot_plan", "joint") for row in rows):
+    if not any(row.get("pack_format") in ("spot", "spot_plan") for row in rows):
         raise BundleRefused("not_a_spot_strategy")
 
     revisions: list[dict] = []
@@ -966,10 +965,6 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
         except (ValueError, RecursionError):
             continue
         if isinstance(pack, dict):
-            if (pack.get("schema_version") == 3 or pack.get("asset_class") == "joint") and (
-                pack_format(pack) != "joint" or pack_lint.check_document(pack)
-            ):
-                raise BundleRefused("unsafe_joint")
             if pack_format(pack) == "spot_plan" and pack_lint.check_document(pack):
                 raise BundleRefused("unsafe_spot_plan")
             identities.add(receipt_pack_sha256(strip_editor(pack)))

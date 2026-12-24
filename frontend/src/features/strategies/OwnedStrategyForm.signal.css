@@ -208,12 +208,10 @@
 
 .kbot-feature__owned-strategy-form-root .kbot-owned-strategy-form__problems {
   margin: 0;
-  padding: 10px 12px 10px 28px;
-  border-radius: 8px;
+  padding: var(--space-1) 0 var(--space-1) calc(var(--space-3) + var(--space-4));
   font-size: var(--font-size-md);
   line-height: 1.6;
-  background: color-mix(in srgb, var(--coral, #cc9689) 10%, var(--navy, #0e1c29));
-  border: 1px solid color-mix(in srgb, var(--coral, #cc9689) 45%, var(--line, #22465d));
+  border-left: 3px solid color-mix(in srgb, var(--coral, #cc9689) 70%, var(--line, #22465d));
   color: var(--danger-text, #e0a296);
   overflow-wrap: anywhere;
 }

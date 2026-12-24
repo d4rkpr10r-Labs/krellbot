@@ -1,6 +1,8 @@
+import { SpotStartContract } from "./PaperContract";
 import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type JSX } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { formatMarket, formatVenueName } from "../../components/format/marketName";
+import { SavedRunSummary } from "./RunSummary";
 import { formatStrategyName } from "../../components/format/strategyName";
 import {
   exactTitle,
@@ -925,7 +927,10 @@ async function leftInPlaceNote(
         row.venue === venue && row.pair === pair && (pack_id === undefined || row.pack_id === pack_id),
     );
     return run !== undefined
-      ? { text: leftInPlaceSentence(run.left_in_place), exact: leftInPlaceTitle(run.left_in_place) }
+      ? {
+          text: leftInPlaceSentence(run.left_in_place, false, "confirmed-stop"),
+          exact: leftInPlaceTitle(run.left_in_place, "confirmed-stop"),
+        }
       : null;
   } catch {
     return null;
@@ -1110,6 +1115,8 @@ export function sizePreviewSentence(preview: PaperSizePreview, exact = false, ar
       }
       return `${SIZE_PREVIEW_LABEL}: ${size} at the last saved close.`;
     }
+    case "scheduled":
+      return "Scheduled paper buys can add to an open position. Check Operations for each installment, skip and remaining budget.";
     case "holding":
       return armForm
         ? "This strategy's stopped run left a position on this market. Armed again, it holds that and buys nothing until it sells."
@@ -1520,6 +1527,18 @@ function formatRevisionOptionLabel(row: PaperArmDraftSummary): string {
   return `${shortId}${pairSuffix}`;
 }
 
+type InitialDrafts = {
+  request: Promise<PaperArmDraftSummary[]>;
+  status: PaperStatus;
+  rows?: PaperArmDraftSummary[];
+};
+
+function firstChoice(rows: PaperArmDraftSummary[], preferred: string | null) {
+  const draft = rows.find(row => row.revision_id === preferred) ?? rows[0];
+  const venue = draft?.markets?.[0]?.venue;
+  return { revisionId: draft?.revision_id ?? "", venue: venue && ARM_VENUES.includes(venue) ? venue : undefined };
+}
+
 /**
  * The paper arm form: pick an existing owned, runnable revision, enter a
  * paper balance and arm it through the authenticated ``paper.arm``
@@ -1528,6 +1547,7 @@ function formatRevisionOptionLabel(row: PaperArmDraftSummary): string {
  */
 function ArmForm({
   client,
+  initialDrafts,
   onOpenStrategies,
   onArmConfirmed,
   onPendingChange,
@@ -1537,6 +1557,7 @@ function ArmForm({
   onReplaceNotStarted,
 }: {
   client: PaperClient;
+  initialDrafts?: InitialDrafts;
   onOpenStrategies?: () => void;
   /**
    * Fired exactly once per backend-confirmed arm (never on a refusal or an
@@ -1565,11 +1586,12 @@ function ArmForm({
     typeof client.arm === "function" &&
     typeof client.listOwnedDrafts === "function";
 
-  const [drafts, setDrafts] = useState<PaperArmDraftSummary[] | null>(null);
+  const initial = useRef(initialDrafts && { ...initialDrafts, preferredRevisionId });
+  const [drafts, setDrafts] = useState<PaperArmDraftSummary[] | null>(() => initialDrafts?.rows ?? null);
   const [draftRetry, setDraftRetry] = useState(0);
   const [loadError, setLoadError] = useState<string | null>(null);
-  const [revisionId, setRevisionId] = useState("");
-  const [venue, setVenue] = useState(ARM_VENUES[0]);
+  const [revisionId, setRevisionId] = useState(() => firstChoice(initialDrafts?.rows ?? [], preferredRevisionId).revisionId);
+  const [venue, setVenue] = useState(() => firstChoice(initialDrafts?.rows ?? [], preferredRevisionId).venue ?? ARM_VENUES[0]);
   const [balance, setBalance] = useState(initialArmBalance);
   const [pending, setPending] = useState(false);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
@@ -1596,8 +1618,11 @@ function ArmForm({
     if (list === undefined) {
       return;
     }
-    list
-      .call(client)
+    if (initial.current?.preferredRevisionId !== preferredRevisionId || draftRetry) {
+      initial.current = undefined;
+    }
+    if (initial.current?.rows) return;
+    (initial.current?.request ?? list.call(client))
       .then((rows) => {
         if (cancelled) {
           return;
@@ -1607,11 +1632,8 @@ function ArmForm({
         const armable = rows.filter((row) => row.runnable === true);
         setDrafts(armable);
         setLoadError(null);
-        const initialDraft = armable.find((row) => row.revision_id === preferredRevisionId) ?? armable[0];
-        const firstVenue = initialDraft?.markets?.[0]?.venue;
-        if (firstVenue && ARM_VENUES.includes(firstVenue)) {
-          setVenue(firstVenue);
-        }
+        const first = firstChoice(armable, preferredRevisionId);
+        if (first.venue) setVenue(first.venue);
         setRevisionId((current) => {
           if (
             preferredRevisionId &&
@@ -1963,6 +1985,9 @@ function ArmForm({
               ) : null}
             </p>
           ) : null}
+          {selectedDraft && selectedPair && (
+            <SpotStartContract venue={venue} pair={selectedPair} timeframe={selectedDraft.timeframe ?? ""} />
+          )}
           <SizePreviewNote read={sizePreview} testId="paper-arm-size-preview" armForm />
           {!balanceValid ? (
             <p
@@ -1973,6 +1998,10 @@ function ArmForm({
               Enter the paper balance as a plain decimal, e.g. 1000 or 250.50
             </p>
           ) : null}
+          {revisionId && client.readRunSummary && (
+            <SavedRunSummary revisionId={revisionId} read={client.readRunSummary}
+              market={{ venue, pair: selectedPair ?? "" }} />
+          )}
           <button
             ref={submitRef}
             type="button"
@@ -2020,7 +2049,17 @@ function ArmForm({
   );
 }
 
-export function StatusPanel({
+export function StatusPanel(props: StatusPanelProps): JSX.Element {
+  // Client replacement starts a new session. Drop the old status, selection
+  // and outstanding reads together, even when a refresh accompanies the switch.
+  const [session, setSession] = useState({ client: props.client, visit: 0 });
+  if (session.client !== props.client) {
+    setSession({ client: props.client, visit: session.visit + 1 });
+  }
+  return <ClientStatusPanel key={session.visit} {...props} />;
+}
+
+function ClientStatusPanel({
   client,
   openRehearsal = false,
   onOpenStrategies,
@@ -2037,6 +2076,7 @@ export function StatusPanel({
   armCapitalReader,
 }: StatusPanelProps): JSX.Element {
   const [state, dispatch] = useReducer(reducer, INITIAL_STATE);
+  const [initialDrafts, setInitialDrafts] = useState<InitialDrafts>();
   // A direct handoff only affects this visit. The saved disclosure choice
   // for ordinary Advanced visits stays intact, even when it was closed.
   const [rehearsalFirst] = useState(openRehearsal);
@@ -2118,6 +2158,21 @@ export function StatusPanel({
       .then((next) => {
         if (epoch !== epochRef.current) {
           return;
+        }
+        // Start the initial revision read as soon as status confirms no run.
+        // A ready list can join the same paint. A slower one stays visible as
+        // pending and the form adopts that request instead of issuing another.
+        if (state.status === null && next.armed === false && client.arm && client.listOwnedDrafts) {
+          const list = client.listOwnedDrafts;
+          const request = Promise.resolve().then(() => list.call(client));
+          const first = { status: next, request };
+          setInitialDrafts(first);
+          void request.then((rows) => {
+            if (epoch === epochRef.current) {
+              const ready = rows.filter(row => row.runnable === true);
+              setInitialDrafts(prior => prior === first ? { ...first, rows: ready } : prior);
+            }
+          }).catch(() => { /* The form reports a failed listing and offers retry. */ });
         }
         dispatch({ type: "status", status: next });
       })
@@ -2661,9 +2716,18 @@ export function StatusPanel({
   // Close position: the operator types the pair back before the control
   // enables; the backend checks it again and refuses a mismatch.
   const [closeConfirmValue, setCloseConfirmValue] = useState("");
+  const [closeFirst, setCloseFirst] = useState(false);
+  const stopChoiceId = useId();
+  const closeInput = useRef<HTMLInputElement>(null);
+  // Clear old confirmations before controls for another strategy can be used.
+  useLayoutEffect(() => {
+    setCloseFirst(false);
+    setCloseConfirmValue("");
+  }, [state.status?.venue, state.status?.pair, state.status?.pack_id, state.status?.armed]);
   const closeConfirmId = useId();
   const closeDisclosureId = useId();
   const closeConfirmed =
+    closeFirst &&
     typeof state.status?.pair === "string" &&
     state.status.pair !== "" &&
     closeConfirmValue === state.status.pair;
@@ -2676,6 +2740,7 @@ export function StatusPanel({
       () => postClosePosition(current?.venue ?? "", current?.pair ?? "", confirmation),
       () => {
         setCloseConfirmValue("");
+        setCloseFirst(false);
         // A close holds new buys; the follow-up status read reconciles it.
         return { status: current, sentence: "Entries paused" as EntriesSentence };
       },
@@ -2881,8 +2946,7 @@ export function StatusPanel({
             {/* M41: the run's controls are one "Control the run" group, Stop
                 in the destructive style, with what Pause and Stop do inside
                 it. The panel's own tools (Export, Refresh status) sit apart,
-                under a hairline. Labels, requests and disclosures are as
-                before; only their placement changes. */}
+                under a hairline. A sale always requires the typed pair. */}
             <div className="kbot-paper-status__actions kbot-paper-status__run-actions">
               <div
                 className="kbot-paper-status__control"
@@ -2920,10 +2984,41 @@ export function StatusPanel({
                   >
                     {state.pending === "resume" ? "Resuming…" : "Resume new buys"}
                   </button>
+                </div>
+                <fieldset className="kbot-paper-status__stop-choice" disabled={busy}>
+                  <legend>When stopping this run</legend>
+                  <label>
+                    <input
+                      type="radio"
+                      name={stopChoiceId}
+                      checked={!closeFirst}
+                      onChange={() => {
+                        setCloseFirst(false);
+                        setCloseConfirmValue("");
+                      }}
+                    />
+                    Keep managed exits (default)
+                  </label>
+                  <label>
+                    <input
+                      type="radio"
+                      name={stopChoiceId}
+                      checked={closeFirst}
+                      aria-controls={closeConfirmId}
+                      onChange={() => {
+                        setCloseFirst(true);
+                        setCloseConfirmValue("");
+                        closeInput.current?.focus();
+                      }}
+                    />
+                    Close position now
+                  </label>
+                </fieldset>
+                <div className="kbot-paper-status__control-buttons">
                   <button
                     type="button"
                     className="kbot-paper-status__action kbot-paper-status__action--danger"
-                    disabled={busy}
+                    disabled={busy || closeFirst}
                     aria-describedby={runControlsDisclosureId}
                     onClick={() => {
                       void handleDisarm();
@@ -2940,6 +3035,59 @@ export function StatusPanel({
                   {PAUSE_NEW_BUYS_DISCLOSURE} {STOP_RUN_DISCLOSURE}
                 </p>
               </div>
+              {/* Close position: sells only this strategy's own quantity after
+                  the operator types the pair back. The input is never
+                  prefilled; the backend's own check is the validator. */}
+              <div
+                className="kbot-paper-status__close"
+                data-testid="paper-close-position"
+              >
+                <label
+                  className="kbot-paper-status__field"
+                  htmlFor={closeConfirmId}
+                >
+                  Type {state.status?.pair} to close the position
+                  <input
+                    id={closeConfirmId}
+                    ref={closeInput}
+                    className="kbot-paper-status__input"
+                    data-testid="paper-close-position-confirm"
+                    type="text"
+                    autoComplete="off"
+                    spellCheck={false}
+                    value={closeConfirmValue}
+                    onChange={(event) => {
+                      if (event.target.value !== "") setCloseFirst(true);
+                      setCloseConfirmValue(event.target.value);
+                    }}
+                    disabled={busy}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="kbot-paper-status__action kbot-paper-status__action--caution"
+                  data-testid="paper-close-position-apply"
+                  aria-describedby={closeDisclosureId}
+                  disabled={busy || !closeConfirmed}
+                  onClick={() => {
+                    void handleClose();
+                  }}
+                >
+                  {state.pending === "close" ? "Closing…" : "Close position"}
+                </button>
+                <p
+                  className="kbot-paper-status__empty"
+                  id={closeDisclosureId}
+                  data-testid="paper-close-position-disclosure"
+                >
+                  {CLOSE_POSITION_DISCLOSURE}
+                </p>
+              </div>
+              {state.closeEcho !== null ? (
+                <p role="status" data-testid="paper-close-position-ok">
+                  {state.closeEcho}
+                </p>
+              ) : null}
               <div
                 className="kbot-paper-status__tools"
                 data-testid="paper-status-tools"
@@ -3044,57 +3192,6 @@ export function StatusPanel({
               client={client}
               onChanged={handleLossLimitChanged}
             />
-            {/* Close position: sells only this strategy's own quantity after
-                the operator types the pair back. The input is never
-                prefilled; the backend's own check is the validator. */}
-            <div
-              className="kbot-paper-status__close"
-              data-testid="paper-close-position"
-            >
-              <label
-                className="kbot-paper-status__field"
-                htmlFor={closeConfirmId}
-              >
-                Type {state.status?.pair} to close the position
-                <input
-                  id={closeConfirmId}
-                  className="kbot-paper-status__input"
-                  data-testid="paper-close-position-confirm"
-                  type="text"
-                  autoComplete="off"
-                  spellCheck={false}
-                  value={closeConfirmValue}
-                  onChange={(event) => {
-                    setCloseConfirmValue(event.target.value);
-                  }}
-                  disabled={busy}
-                />
-              </label>
-              <button
-                type="button"
-                className="kbot-paper-status__action kbot-paper-status__action--caution"
-                data-testid="paper-close-position-apply"
-                aria-describedby={closeDisclosureId}
-                disabled={busy || !closeConfirmed}
-                onClick={() => {
-                  void handleClose();
-                }}
-              >
-                {state.pending === "close" ? "Closing…" : "Close position"}
-              </button>
-              <p
-                className="kbot-paper-status__empty"
-                id={closeDisclosureId}
-                data-testid="paper-close-position-disclosure"
-              >
-                {CLOSE_POSITION_DISCLOSURE}
-              </p>
-            </div>
-            {state.closeEcho !== null ? (
-              <p role="status" data-testid="paper-close-position-ok">
-                {state.closeEcho}
-              </p>
-            ) : null}
             {unknownAlert}
             {state.errorMessage !== null ? (
               <div>
@@ -3182,6 +3279,7 @@ export function StatusPanel({
             </p>
             <ArmForm
               client={client}
+              initialDrafts={initialDrafts?.status === state.status ? initialDrafts : undefined}
               onOpenStrategies={onOpenStrategies}
               onArmConfirmed={handleArmConfirmed}
               onPendingChange={handleArmPending}
@@ -3218,7 +3316,7 @@ export function StatusPanel({
         <DisclosureSection
           bare
           title="TradingView alert"
-          summary="Validate an alert without placing an order"
+          summary="Preview only · No orders"
           badge="Advanced"
           badgeTone="advanced"
           defaultOpen={false}

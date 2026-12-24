@@ -55,6 +55,7 @@ from krellbot.domain.event_contract import strategy_owner
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack import pack_format
 from krellbot.pack.formats import EVENT_ARM_REFUSAL, JOINT_ARM_REFUSAL, PLAN_ARM_REFUSAL, UNKNOWN_REFUSAL
+from krellbot.pack.spot_plan import recurring_plan
 
 SCHEMA_VERSION = "1"
 
@@ -467,7 +468,7 @@ class StrategyDraftService:
         state = (
             STATE_VALIDATED if not errors and kind in ("spot", "spot_plan", "event_contract", "joint") else STATE_DRAFT
         )
-        runnable = kind == "spot" and state == STATE_VALIDATED
+        runnable = (kind == "spot" or recurring_plan(pack)) and state == STATE_VALIDATED
 
         meta = self._read_meta(strategy_id, revision_id)
         meta["pack_format"] = kind
@@ -492,12 +493,13 @@ class StrategyDraftService:
         strategy_id = self._strategy_for_revision(revision_id)
         assert strategy_id is not None
         meta = self._read_meta(strategy_id, revision_id)
-        kind = pack_format(self._read_pack(strategy_id, revision_id))
+        pack = self._read_pack(strategy_id, revision_id)
+        kind = pack_format(pack)
         if kind == "joint":
             raise DraftNotRunnable(revision_id, reason=JOINT_ARM_REFUSAL)
-        if kind == "spot_plan":
+        if kind == "spot_plan" and not recurring_plan(pack):
             raise DraftNotRunnable(revision_id, reason=PLAN_ARM_REFUSAL)
-        if kind != "spot":
+        if kind not in {"spot", "spot_plan"}:
             raise DraftNotRunnable(
                 revision_id, reason=EVENT_ARM_REFUSAL if kind == "event_contract" else UNKNOWN_REFUSAL
             )
@@ -674,7 +676,7 @@ class StrategyDraftService:
                         "parent_revision_id": meta.get("parent_revision_id"),
                         "state": str(meta.get("state", STATE_DRAFT)),
                         "pack_format": kind,
-                        "runnable": kind == "spot" and _as_runnable(meta.get("runnable")),
+                        "runnable": (kind == "spot" or recurring_plan(pack)) and _as_runnable(meta.get("runnable")),
                         "created_at": str(meta.get("created_at", "")),
                         "origin": _meta_origin(meta),
                         "id": pack.get("id") if isinstance(pack.get("id"), str) else "",
@@ -713,7 +715,7 @@ class StrategyDraftService:
             raise RevisionNotFound(revision_id)
         if snap["pack_format"] == "joint":
             raise DraftNotRunnable(revision_id, reason=JOINT_ARM_REFUSAL)
-        if snap["pack_format"] == "spot_plan":
+        if snap["pack_format"] == "spot_plan" and not recurring_plan(snap["pack"]):
             raise DraftNotRunnable(revision_id, reason=PLAN_ARM_REFUSAL)
         if snap["pack_format"] == "event_contract":
             raise DraftNotRunnable(revision_id, reason=EVENT_ARM_REFUSAL)
@@ -752,7 +754,7 @@ class StrategyDraftService:
             "revision_id": revision_id,
             "parent_revision_id": meta.get("parent_revision_id"),
             "state": str(meta.get("state", STATE_DRAFT)),
-            "runnable": kind == "spot" and _as_runnable(meta.get("runnable")),
+            "runnable": (kind == "spot" or recurring_plan(pack)) and _as_runnable(meta.get("runnable")),
             "created_at": str(meta.get("created_at", "")),
             "errors": list(meta.get("errors") or []),
             "origin": _meta_origin(meta),

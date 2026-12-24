@@ -29,6 +29,19 @@ def test_engine_identity_canonicalizes_only_checkout_newlines_and_tracks_depende
     assert manifest.dependency_digest(module) == hashlib.sha256(updated).hexdigest() != digest
 
 
+def test_source_checkout_uses_its_own_lock_over_a_stray_copy(tmp_path):
+    module = tmp_path / "src/krellbot/research/experiment_manifest.py"
+    module.parent.mkdir(parents=True)
+    module.touch()
+    module.with_name("uv.lock").write_bytes(b"stale = true\n")
+    checkout = tmp_path / "uv.lock"
+    checkout.write_bytes(b"version = 1\n")
+    assert manifest.dependency_digest(module) == hashlib.sha256(b"version = 1\n").hexdigest()
+    checkout.unlink()
+    with pytest.raises(ValueError):
+        manifest.dependency_digest(module)
+
+
 def test_packaged_experiments_bundle_actual_release_lock_and_git_keeps_lf():
     root = Path(__file__).parents[1]
     assert "uv.lock text eol=lf" in (root / ".gitattributes").read_text().splitlines()

@@ -1,99 +1,115 @@
-"""Closed v3 joint packs. Validate event, mapping, publication clock and public text together."""
+"""Joint pack 3: one BTC/USD spot input bound to one event-contract pack (ADR 1305).
+
+Lint only. Nothing here runs a strategy, and no engine can arm, schedule or
+backtest this format: `krellbot.application.joint_paper` replays a valid pack
+in isolated paper through the frozen BTC study. The spot input is checked by
+the BTC family's own mapping rules (`btc_events`), so lint accepts exactly the
+mappings `bind` accepts. A placeholder reference is well formed, as it is for
+`bind`: the replay reports it as the named skip `unknown_reference`. The clocks
+must keep the order that `bind` and the study refuse to break. Cutoffs, closes,
+freshness and depth stay the replay's named skips and blocks.
+"""
 
 from __future__ import annotations
 
 import re
-from decimal import Decimal
+from decimal import ROUND_HALF_EVEN, Context, DivisionByZero, InvalidOperation, Overflow, localcontext
 
 from .event_contract import check_event
 from .spot_plan import _PRIVATE
 
-_MAPPING = {"reference", "timezone", "cutoff_ms", "strike_usd", "comparison", "venue", "pair", "timeframe"}
-_FEEDS = {"kraken": {"BTCUSD", "XBTUSD"}, "coinbase": {"BTC-USD"}}
-_PRICE = re.compile(r"(?:0|[1-9][0-9]{0,14})(?:\.[0-9]{1,12})?")
+MODEL = "btc_threshold_blend_v1"
+FIELDS = frozenset(
+    {
+        "schema_version",
+        "asset_class",
+        "id",
+        "model",
+        "decision_ms",
+        "as_of_ms",
+        "spot_input",
+        "event_contract",
+        "rules_digest",
+    }
+)
+_DIGEST = re.compile(r"[0-9a-f]{64}")
+_INVALID = "invalid joint pack field"
+_CLOCKS = "order the prior, the source time and the decision before the prior expires"
+_PUBLIC = "use public text without paths or credentials"
 
 
-def _price(value):
-    if not isinstance(value, str) or not _PRICE.fullmatch(value) or Decimal(value) <= 0:
-        raise ValueError("Specify a positive BTC/USD price.")
-    return Decimal(value)
+def _context() -> Context:
+    """Fixed Decimal settings, so the caller's context cannot change a verdict. A new object per call."""
+    return Context(
+        prec=28,
+        rounding=ROUND_HALF_EVEN,
+        Emin=-999999,
+        Emax=999999,
+        capitals=1,
+        clamp=0,
+        flags=[],
+        traps=[InvalidOperation, DivisionByZero, Overflow],
+    )
 
 
-def _ms(n):
-    if type(n) is not int or not 0 <= n < 253402300800000:
-        raise ValueError("Expected UTC milliseconds.")
-    return n
+def check_joint(pack: object) -> list[dict]:
+    """Validate a joint pack for inspection and distribution. Messages are fixed and never repeat a value."""
+    with localcontext(_context()):
+        return _lint(pack)
 
 
-def _settings(terms):
-    reference = terms["reference"]
-    if (
-        not isinstance(reference, str)
-        or not 1 <= len(reference) <= 160
-        or not reference.isprintable()
-        or reference.strip().casefold() in ("", "unknown", "none", "unverified", "?", "n/a")
-        or terms["timezone"] != "UTC"
-        or not _ms(terms["cutoff_ms"])
-        or terms["comparison"] not in ("above", "below")
-        or terms["timeframe"] not in ("1h", "4h", "1d")
-        or terms["pair"] not in _FEEDS.get(terms["venue"], set())
-    ):
-        raise ValueError("Choose an explicit BTC/USD reference, UTC cutoff and supported spot proxy.")
-    _price(terms["strike_usd"])
+def _invalid(field: str) -> list[dict]:
+    return [{"field": field, "message": _INVALID}]
 
 
-_FIELDS = {
-    "schema_version",
-    "asset_class",
-    "id",
-    "model",
-    "decision_ms",
-    "as_of_ms",
-    "spot_input",
-    "event_contract",
-    "rules_sha256",
-}
-
-
-def check_joint(pack):
-    def bad(path):
-        return [{"field": path, "message": "invalid or nonportable joint paper strategy field"}]
-
+def _lint(pack: object) -> list[dict]:
     if (
         not isinstance(pack, dict)
-        or set(pack) != _FIELDS
+        or set(pack) != FIELDS
         or type(pack["schema_version"]) is not int
         or pack["schema_version"] != 3
         or pack["asset_class"] != "joint"
-        or pack["model"] != "btc_threshold_blend_v1"
-        or not isinstance(pack["rules_sha256"], str)
-        or not re.fullmatch("[0-9a-f]{64}", pack["rules_sha256"])
+        or pack["model"] != MODEL
+        or not isinstance(pack["rules_digest"], str)
+        or not _DIGEST.fullmatch(pack["rules_digest"])
     ):
-        return bad("<root>")
-    terms, event = pack["spot_input"], pack["event_contract"]
-    try:
-        if not isinstance(terms, dict) or set(terms) != _MAPPING:
-            return bad("spot_input")
-        _settings(terms)
-    except (TypeError, ValueError):
-        return bad("spot_input")
+        return _invalid("<root>")
+    event = pack["event_contract"]
     errors = check_event(event)
     if errors:
-        return [{**e, "field": "event_contract." + e["field"]} for e in errors]
-    if event["id"] != pack["id"]:
-        return bad("id")
-    prior = event["forecast"]
-    for text in (prior["source"], prior["input_version"], terms["reference"]):
-        if _PRIVATE.search(text) or "/" in text.upper().replace("BTC/USD", "") or "\\" in text:
-            return bad("metadata")
+        return [
+            {**error, "field": "event_contract" + ("" if error["field"] == "<root>" else "." + error["field"])}
+            for error in errors
+        ]
+    # Imported here: the BTC family imports this package, so a module-level import would be circular.
+    from krellbot.application import btc_events
+
+    terms = pack["spot_input"]
+    if not isinstance(terms, dict) or set(terms) != btc_events._MAPPING:
+        return _invalid("spot_input")
     try:
-        if (
-            not prior["as_of_ms"]
-            <= _ms(pack["as_of_ms"])
-            <= _ms(pack["decision_ms"])
-            < min(terms["cutoff_ms"], prior["expires_at_ms"])
-        ):
-            return bad("decision_ms")
-    except ValueError:
-        return bad("decision_ms")
+        btc_events._check(terms)
+    except (TypeError, ValueError):
+        return _invalid("spot_input")
+    forecast = event["forecast"]
+    for field, text in (
+        ("spot_input.reference", terms["reference"]),
+        ("event_contract.forecast.source", forecast["source"]),
+        ("event_contract.forecast.input_version", forecast["input_version"]),
+    ):
+        if _PRIVATE.search(text):
+            errors.append({"field": field, "message": _PUBLIC})
+    if errors:
+        return errors
+    if pack["id"] != event["id"]:
+        return _invalid("id")
+    for field in ("decision_ms", "as_of_ms"):
+        try:
+            btc_events._integer(pack[field])
+        except ValueError:
+            return _invalid(field)
+    # The source time is at or before the decision, as `bind` requires, and the prior is known by the
+    # source time and current at the decision, as the frozen study requires.
+    if not forecast["as_of_ms"] <= pack["as_of_ms"] <= pack["decision_ms"] < forecast["expires_at_ms"]:
+        return [{"field": "decision_ms", "message": _CLOCKS}]
     return []
