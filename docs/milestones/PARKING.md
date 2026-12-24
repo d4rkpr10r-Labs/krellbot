@@ -330,6 +330,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - Venue names are still kept in five other maps (`krell/toolPhrases.ts`, which says "Gate.io" where every other map says "Gate"; `CapitalCommitmentsPanel.tsx`; `AssetExposurePanel.tsx`; `SettingsView.tsx`; `OwnedStrategyForm.tsx`) instead of `formatVenueName` (found in M41.15).
 - Krell's done lines quote the market as the tool sent it ("kraken SUIUSD"), because `toolPhrases.ts` never rephrases a tool result's identifiers; they don't use `formatMarket` (found in M41.15).
 - The wizard writes money in whole units ("1,000 USD paper balance") while Run's watch step and Advanced write it in cents ("1,000.00 USD"), so the same starting balance reads two ways (found in M41.15).
+- The event paper ledger (`execution/event_contracts.py`) rereads its whole history on each order, so a wallet copy experiment with 500 fills takes about 14 s on a shared CPU.
 - Prices are not grouped (`formatPrice`: "Raised the stop … to 60000.00 USD", "Last saved close 151.77 USD"); M41.15 groups money only, so a 60,000 USD price and a 1,000.00 USD balance read differently on one screen (found in M41.15).
 - Home (`AppHome.tsx`) and Operations (`OperationsView.tsx`) read saved labels only on mount and when the set of armed strategy ids changes (`savedStrategyNames.ts`): a read that fails is never retried while the view stays mounted, a run re-armed on a new market with the same id keeps its id-only name until the view remounts, and a starter the person renamed reads as the starter's title until the drafts read answers (and for good if it fails). The first paint then switches to the saved label inside Home's `role="status"` line, so a screen reader announces it twice (found in M41.15's review).
 - The saved-label spans on Home and Guided Run have no bidi isolation, so a saved label holding U+202E reorders the "(+N more)" text after it; a `<bdi>` or `unicode-bidi: isolate` would fix both (found in M41.15's review).
@@ -538,6 +539,8 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - Text matching a private key or `kb_live_` pattern in a forecast or prediction run `source` blocks home backup with no way to delete it.
 - `e2e/shell-header-fit.spec.ts:303` failed once in CI on #956, which changes no frontend file: after scrolling to the end the strip still read `data-fade="both"`; it sets `scrollLeft` once, so a strip that widens afterwards never reaches the end.
 - capture.py:94 records `read_failed` without logging or storing the cause, so a local bug looks like a provider outage.
+- The public prediction transport (`predictions/public_http.py`) bounds each socket wait at 5 s but not the whole read, so a reply that drips slowly can hold the capture lock or the wallet history lock for longer.
+- Retrying a wallet remove after a lost reply answers 409 `wallet_not_tracked`, although the first request removed the address.
 - A `file:` URI for a Krellbot home on a Windows UNC path fails with "invalid uri authority" (observation_store.py and storage/database.py).
 - `CaptureService.recording()` has no caller outside tests.
 - application/global_loss.py traps `Inexact` while it totals loss, so an amount past 128 digits reads as unknown and stops buys.
@@ -597,7 +600,4 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - The observation worker never checks a stopped run whose position has settled, so a later amended result is not paid.
 - The public transport drops the raw HTTP status, so a provider 400 or 403 on one request pauses the whole provider.
 - The paper capabilities payload has no observation-worker status, so the estimated next check on a prediction run cannot account for a running worker.
-- The public prediction transport (`predictions/public_http.py`) bounds each socket wait at 5 s but not the whole read, so a reply that drips slowly can hold the capture lock or the wallet history lock for longer.
-- Retrying a wallet remove after a lost reply answers 409 `wallet_not_tracked`, although the first request removed the address.
 - A Research run refused because the job queue is full shows `request failed: 429`; it does not say the queue is full.
-- The event paper ledger (`execution/event_contracts.py`) rereads its whole history on each order, so a wallet copy experiment with 500 fills takes about 14 s on a shared CPU.
