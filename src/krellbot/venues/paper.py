@@ -45,6 +45,7 @@ from krellbot.venues.base import (
     OrderRef,
     PairRules,
     Truth,
+    VenueRejectedError,
 )
 
 STATE_FILENAME_TEMPLATE = "paper-{venue}.json"
@@ -466,20 +467,24 @@ class PaperVenue:
         remainder = None
         if order is not None and order.ladder is not None:
             # Only the sale the ladder decided, and never a sale of no units.
+            # The price is read again here, from new candles on an online
+            # run, so it can be below the target the tick saw. Each refusal
+            # comes before anything in the wallet changes, and is typed: the
+            # tick journals its code and settles the sale as never executed.
             if (
                 not qty > 0
                 or (coid, pair, qty) != (order.coid, order.pair, order.ladder.sell)
                 or sell_price < order.ladder.minimum
             ):
                 order.refuse_sale("profit_price_not_met")
-                raise ValueError("paper: profit target not reached at execution")
+                raise VenueRejectedError("paper", "profit_price_not_met")
             old = [o for o in self._state["open_orders"] if o["pair"] == pair and o.get("stop_price") is not None]
             if (
                 not order.protected_by([(o.get("coid"), o.get("side"), Decimal(str(o["qty"]))) for o in old])
                 or qty > order.owned
             ):
                 order.refuse_sale("protection_mismatch")
-                raise ValueError("paper: scaled sale has no matching protection")
+                raise VenueRejectedError("paper", "protection_mismatch")
             if qty < order.owned:
                 remainder = {**old[0], "qty": order.owned - qty}
                 if order.ladder.stop is not None:

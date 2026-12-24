@@ -63,7 +63,13 @@ class Ladder:
         ``sale_price`` is what the wallet would sell at now. It is read only
         once the close crosses a target.
         """
-        if target.reason == "exit" or order.reason == "already_processed":
+        if order.reason == "already_processed":
+            return target
+        if target.reason == "exit":
+            if plan.get("trailing_stop_bps") and order.owned:
+                # The exit can be held, for example while an earlier one is
+                # unsettled. Then this bar holds, and its high counts.
+                self.observe(latest, order.owned)
             return target
         due = order.ready
 

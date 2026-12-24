@@ -125,9 +125,13 @@ a partial sale until flat. One stop covers all remaining units. It rises to
 the pack's stop or the trail, whichever is higher, on the bar of a sale too,
 and never moves down. The 2% trail starts at the entry close and follows later
 observed highs, also while indicators warm up. It takes effect after that bar.
+A bar whose exit is held raises no stop, but the trail still counts its high.
 A due buy waits while the trail is at or above the close. A pack exit or a
 triggered stop can sell sooner. A sale is decided at the price the paper
-wallet would fill at, so a sale it would refuse is never placed.
+wallet would fill at. The wallet checks its price again as it sells. If the
+price has fallen below the target by then, it refuses the sale: nothing is
+sold, the journal shows `refused: profit_price_not_met` with an Operations
+alert, and the next bar decides again.
 
 **Operations → Journal** shows the amount sold and the remaining quantity.
 The installment receipt records the skipped buy and the target numbers sold.

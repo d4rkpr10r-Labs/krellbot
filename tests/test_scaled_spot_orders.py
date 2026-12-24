@@ -680,7 +680,7 @@ def test_the_paper_wallet_refuses_a_profit_sale_of_no_units_and_keeps_the_stop(h
     from krellbot.execution.ladder import Ladder
     from krellbot.execution.recurring import Installment
     from krellbot.pack.model import Candle
-    from krellbot.venues.base import PairRules
+    from krellbot.venues.base import PairRules, VenueRejectedError
     from krellbot.venues.paper import PaperVenue
 
     bar = Candle(fixture.T0_MS, *(Decimal(10),) * 4, Decimal(100))
@@ -712,10 +712,12 @@ def test_the_paper_wallet_refuses_a_profit_sale_of_no_units_and_keeps_the_stop(h
         "buy-1",
         "sell-1",
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(VenueRejectedError) as nothing:
         wallet.place_exit("sell-1", Decimal(0), pair="SUIUSD", order=order)
-    with pytest.raises(ValueError):
+    with pytest.raises(VenueRejectedError) as whole:
         wallet.place_exit("sell-1", owned, pair="SUIUSD", order=order)  # Never the whole position instead.
+    # A typed refusal: the tick journals its code and settles the sale as never executed.
+    assert nothing.value.code == whole.value.code == "profit_price_not_met"
     assert fixture._wallet(home, "kraken") == before
 
 
@@ -865,7 +867,7 @@ def test_a_sale_the_wallet_refuses_names_its_reason_only_in_place_of_a_due_buy(h
     from krellbot.execution.ladder import Ladder
     from krellbot.execution.recurring import Installment
     from krellbot.pack.model import Candle
-    from krellbot.venues.base import PairRules
+    from krellbot.venues.base import PairRules, VenueRejectedError
     from krellbot.venues.paper import PaperVenue
 
     bar = Candle(fixture.T0_MS, *(Decimal(10),) * 4, Decimal(100))
@@ -886,8 +888,9 @@ def test_a_sale_the_wallet_refuses_names_its_reason_only_in_place_of_a_due_buy(h
     order = Installment(
         "1", "SUIUSD", Decimal(5), 0, 1, 1, 0, Decimal(100), Decimal(50), Decimal(0), before, scale, stop_coid, "sell-1"
     )
-    with pytest.raises(ValueError):
+    with pytest.raises(VenueRejectedError) as refused:
         wallet.place_exit("sell-1", Decimal(1), pair="SUIUSD", order=order)
+    assert refused.value.code == refusal  # Typed: the tick journals it and settles the sale as never executed.
     assert order.reason == (refusal if before == "profit_pending" else "not_due")
     assert fixture._wallet(home, "kraken") == before_wallet
 
@@ -905,6 +908,74 @@ def test_a_profit_sale_the_wallet_would_fill_below_its_target_is_never_committed
     held = Decimal(fixture._wallet(home, "kraken")["balances"]["SUI"])
     result = close_position_on(home, "10", "10.6")  # Close position does not wait for the next run.
     assert (result.ok, result.code, result.sold_qty) == (True, "position_closed", held)
+
+
+def exit_intents(home):
+    """Each exit committed to the Outbox, oldest first: its coid and whether it was marked sent."""
+    from krellbot.storage.database import OperationalStore
+
+    rows = OperationalStore(home / "ops.sqlite").read_ledger()
+    records = [json.loads(payload) for _id, kind, payload in rows if kind == "outbox"]
+    return [(row["coid"], row["sent"]) for row in records if json.loads(row["body"])["kind"] == "exit"]
+
+
+@pytest.mark.parametrize("after", ["close", "next_run"])
+@pytest.mark.parametrize(("every", "receipt"), [(5, ("waiting", "not_due")), (1, ("skipped", "profit_price_not_met"))])
+def test_a_profit_sale_the_wallet_refuses_as_it_sells_is_journaled_and_settled_as_never_executed(
+    home, monkeypatch, every, receipt, after
+):
+    from krellbot.execution import obligations
+    from krellbot.venues.paper import PaperVenue
+
+    arm(home, ladder(every=every))
+    step(home, monkeypatch, "10")
+    bought = Decimal(fixture._wallet(home, "kraken")["balances"]["SUI"])
+    modeled = PaperVenue.modeled_exit_price
+    reads = []
+
+    def falls_before_the_sale(self, pair):
+        # An online run reads candles again for each price. The tick decides the
+        # sale at its own read. By the wallet's read as it sells, the price fell.
+        reads.append(pair)
+        return modeled(self, pair) - (Decimal("0.5") if len(reads) > 1 else 0)
+
+    monkeypatch.setattr(PaperVenue, "modeled_exit_price", falls_before_the_sale)
+    check(home, monkeypatch, "10", "10.6")  # Above the first target when the tick decides.
+    record = fixture._tick_records(home)[-1]
+    detail = record["detail"]
+    assert len(reads) == 2  # Decided, then refused by the wallet.
+    assert (detail["reason"], Decimal(detail["exit_qty"])) == ("entry", 0)
+    assert (detail["installment"]["outcome"], detail["installment"]["reason"]) == receipt
+    assert detail["intent_refused"] == "profit_price_not_met"
+    assert journal.summarize_record(record) == "refused: profit_price_not_met (SUIUSD)"
+    (alert,) = [a for a in alerts.collect(home, now=fixture.NOW_S + 3600) if a.code == "profit_price_not_met"]
+    assert (alert.kind, alert.pair) == ("intent_refused", "SUIUSD")
+    # Committed once, never sent, and settled as never executed: nothing stays open.
+    ((refused, sent),) = exit_intents(home)
+    assert sent is False
+    assert not obligations.read_obligations(home).unresolved
+    settled = obligations.read_resolution(home, refused)
+    assert (settled["outcome"], settled["filled_qty"], settled["code"]) == ("absent", "0", "profit_price_not_met")
+    wallet = fixture._wallet(home, "kraken")
+    assert [fill["side"] for fill in wallet["recent_fills"]] == ["buy"]
+    (stop,) = wallet["open_orders"]
+    # The stop still covers all that is owned, and rises to the pack's 5% under the 10.6 close.
+    assert (Decimal(stop["qty"]), Decimal(stop["stop_price"])) == (bought, Decimal("10.07"))
+    monkeypatch.setattr(PaperVenue, "modeled_exit_price", modeled)
+    if after == "close":
+        result = close_position_on(home, "10", "10.6")  # Close position does not wait for the next run.
+        assert (result.ok, result.code, result.sold_qty) == (True, "position_closed", bought)
+        return
+    # The next run decides afresh, under its own bar's id. The refused id is never sent.
+    sale = step(home, monkeypatch, "10", "10.6", "10.62")
+    assert (sale["reason"], sale["ladder"]["targets_filled"]) == ("take_profit", [1])
+    ((first, first_sent), (later, later_sent)) = exit_intents(home)
+    assert (first, first_sent, later_sent) == (refused, False, True) and later != refused
+    wallet = fixture._wallet(home, "kraken")
+    assert [(fill["side"], fill["coid"]) for fill in wallet["recent_fills"][1:]] == [("sell", later)]
+    (stop,) = wallet["open_orders"]
+    assert Decimal(stop["qty"]) == Decimal(wallet["balances"]["SUI"]) < bought
+    assert not obligations.read_obligations(home).unresolved
 
 
 def test_a_warmup_bar_still_raises_the_trailing_stop(home, monkeypatch):
@@ -945,6 +1016,30 @@ def test_the_trails_peak_follows_bars_whose_stop_cannot_be_verified(home, monkey
     bars(home, monkeypatch, *rows)
     (stop,) = fixture._wallet(home, "kraken")["open_orders"]
     assert Decimal(stop["stop_price"]) == Decimal("10.78")  # 2% under the high of 11, seen while unverified.
+
+
+def test_the_trails_peak_follows_the_high_of_an_exit_bar_whose_sale_is_held(home, monkeypatch):
+    from krellbot import run as kb_run
+
+    arm(home, {**trailing(every=5), "exit": ["close", "<", "sma2"]})
+    rows = [("10", "10", "10", "10")]  # The buy at 10. Its 2% trail is 9.80.
+    bars(home, monkeypatch, *rows)
+    unsettled = kb_run._unsettled_exits
+    monkeypatch.setattr(kb_run, "_unsettled_exits", lambda _view, _identity: ["an-earlier-exit"])
+    rows.append(("10", "10.6", "9.9", "9.9"))  # Below its two-bar average: an exit, held. Its high is 10.6.
+    held = bars(home, monkeypatch, *rows)
+    detail = fixture._tick_records(home)[-1]["detail"]
+    assert (detail["reason"], Decimal(detail["exit_qty"])) == ("exit", 0)
+    assert Decimal(held["ladder"]["peak"]) == Decimal("10.6")
+    (stop,) = fixture._wallet(home, "kraken")["open_orders"]
+    assert Decimal(stop["stop_price"]) == Decimal("9.80")  # An exit bar raises no stop.
+    monkeypatch.setattr(kb_run, "_unsettled_exits", unsettled)
+    rows.append(("9.9", "10.5", "9.9", "10.45"))
+    bars(home, monkeypatch, *rows)
+    wallet = fixture._wallet(home, "kraken")
+    (stop,) = wallet["open_orders"]
+    # 2% under the held exit bar's high of 10.6, not this bar's 10.5.
+    assert (Decimal(stop["stop_price"]), Decimal(stop["qty"])) == (Decimal("10.38"), Decimal(wallet["balances"]["SUI"]))
 
 
 @pytest.mark.parametrize("trail", [None, 200])

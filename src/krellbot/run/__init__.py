@@ -3057,8 +3057,13 @@ def _sale_price(venue_obj: Any, pair: str, latest: Candle, rules: PairRules) -> 
     """What a plan's profit sale would fill at now, or None when the wallet cannot say.
 
     The sale is decided at the paper wallet's own price, the forming bar's
-    when there is one. A sale the wallet would refuse is then never committed,
-    so it never leaves an open obligation for the next run to settle.
+    when there is one, so a sale the wallet would refuse at this price is not
+    committed. The wallet reads its price again as it sells, from new candles
+    on an online run. Below the target, it refuses the sale before anything
+    changes (``VenueRejectedError``): the tick journals the code and settles
+    the sale as never executed, and the next bar decides again. If the wallet
+    cannot read a price as it sells, the sale stays open until the next run
+    settles it, as any exit does.
     """
     modeled = getattr(venue_obj, "modeled_exit_price", None)
     if not callable(modeled):
