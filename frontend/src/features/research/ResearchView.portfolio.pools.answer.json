@@ -1,0 +1,799 @@
+{
+  "schema_version": "1",
+  "job_id": "7P_t65OqLd11ZqPa",
+  "state": "succeeded",
+  "label": "development",
+  "portfolio": {
+    "profile": "pools_v1",
+    "pool_sizes": [
+      1,
+      1,
+      1,
+      1
+    ],
+    "schema_version": "1",
+    "job_id": "7P_t65OqLd11ZqPa",
+    "basis": "backtest",
+    "labels": [
+      "simulated"
+    ],
+    "status": "scored",
+    "code": null,
+    "message": null,
+    "run_id": "a0d5c5818e65ba6ed2cd3310de02833f21a56b4482e5cf87aebd0936cc649f55",
+    "run_inputs": {
+      "kind": "research.portfolio",
+      "profile": "pools_v1",
+      "pools": [
+        {
+          "kind": "research.portfolio",
+          "engine_version": "0.9.7",
+          "packs": [
+            {
+              "pack_sha256": "aaa35689b85d2fc39f79d6e9e878fa5a5c730600de74c6124504d1ebf384ffd8",
+              "data_manifest_sha256": "b59150b1ae8a041dafe37ef0280548dfacc51c6f78ca2fceb8924dfb5d9fd8af",
+              "venue": "kraken",
+              "pair": "AAAUSD",
+              "tf": "1h"
+            }
+          ],
+          "starting_capital": "10010.0000015",
+          "fee_bps": 10,
+          "slippage_bps": 0,
+          "slippage_mult": 1.0,
+          "from_ms": 1699999200000,
+          "to_ms": 1700071200000
+        },
+        {
+          "kind": "research.portfolio",
+          "engine_version": "0.9.7",
+          "packs": [
+            {
+              "pack_sha256": "9fbc2976c95b0cccdbd93ef21d35566b8eb156a056b244fc8480a56be87085c6",
+              "data_manifest_sha256": "70d36976e026b2e15d3ff46c08232f3c2f235bd92f2c053434d58bdc8cfd15a3",
+              "venue": "kraken",
+              "pair": "BBBUSD",
+              "tf": "4h"
+            }
+          ],
+          "starting_capital": "500",
+          "fee_bps": 10,
+          "slippage_bps": 0,
+          "slippage_mult": 1.0,
+          "from_ms": 1699999200000,
+          "to_ms": 1700071200000
+        },
+        {
+          "kind": "research.portfolio",
+          "engine_version": "0.9.7",
+          "packs": [
+            {
+              "pack_sha256": "801a17f51d2723b93ad9b5d613cc11bc85c6a11f5908c72ac141f33da5a5ea37",
+              "data_manifest_sha256": "b59150b1ae8a041dafe37ef0280548dfacc51c6f78ca2fceb8924dfb5d9fd8af",
+              "venue": "kraken",
+              "pair": "CCC-USDT",
+              "tf": "1h"
+            }
+          ],
+          "starting_capital": "300",
+          "fee_bps": 10,
+          "slippage_bps": 0,
+          "slippage_mult": 1.0,
+          "from_ms": 1699999200000,
+          "to_ms": 1700071200000
+        },
+        {
+          "kind": "research.portfolio",
+          "engine_version": "0.9.7",
+          "packs": [
+            {
+              "pack_sha256": "3941247f3d6237ca6360274ed6a3fd62be725b1c494d37b33d72b4dab631a0cb",
+              "data_manifest_sha256": "b59150b1ae8a041dafe37ef0280548dfacc51c6f78ca2fceb8924dfb5d9fd8af",
+              "venue": "coinbase",
+              "pair": "DDD-USD",
+              "tf": "1h"
+            }
+          ],
+          "starting_capital": "200.2",
+          "fee_bps": 10,
+          "slippage_bps": 0,
+          "slippage_mult": 1.0,
+          "from_ms": 1699999200000,
+          "to_ms": 1700071200000
+        }
+      ],
+      "packs": [
+        {
+          "pack_sha256": "aaa35689b85d2fc39f79d6e9e878fa5a5c730600de74c6124504d1ebf384ffd8",
+          "data_manifest_sha256": "b59150b1ae8a041dafe37ef0280548dfacc51c6f78ca2fceb8924dfb5d9fd8af",
+          "venue": "kraken",
+          "pair": "AAAUSD",
+          "tf": "1h"
+        },
+        {
+          "pack_sha256": "9fbc2976c95b0cccdbd93ef21d35566b8eb156a056b244fc8480a56be87085c6",
+          "data_manifest_sha256": "70d36976e026b2e15d3ff46c08232f3c2f235bd92f2c053434d58bdc8cfd15a3",
+          "venue": "kraken",
+          "pair": "BBBUSD",
+          "tf": "4h"
+        },
+        {
+          "pack_sha256": "801a17f51d2723b93ad9b5d613cc11bc85c6a11f5908c72ac141f33da5a5ea37",
+          "data_manifest_sha256": "b59150b1ae8a041dafe37ef0280548dfacc51c6f78ca2fceb8924dfb5d9fd8af",
+          "venue": "kraken",
+          "pair": "CCC-USDT",
+          "tf": "1h"
+        },
+        {
+          "pack_sha256": "3941247f3d6237ca6360274ed6a3fd62be725b1c494d37b33d72b4dab631a0cb",
+          "data_manifest_sha256": "b59150b1ae8a041dafe37ef0280548dfacc51c6f78ca2fceb8924dfb5d9fd8af",
+          "venue": "coinbase",
+          "pair": "DDD-USD",
+          "tf": "1h"
+        }
+      ]
+    },
+    "starting_capital": null,
+    "from_ms": 1699999200000,
+    "to_ms": 1700071200000,
+    "fee_bps": 10,
+    "slippage_bps": 0,
+    "slippage_mult": null,
+    "venue": null,
+    "quote": null,
+    "timeframe": null,
+    "declared_order": [
+      {
+        "index": 0,
+        "revision_id": "aaa35689b85d2fc39f79d6e9e878fa5a5c730600de74c6124504d1ebf384ffd8",
+        "dataset_id": null,
+        "pack_id": "pack-a",
+        "pack_version": "1.0.0",
+        "pack_sha256": "aaa35689b85d2fc39f79d6e9e878fa5a5c730600de74c6124504d1ebf384ffd8",
+        "venue": "kraken",
+        "pair": "AAAUSD",
+        "market": "AAA/USD",
+        "timeframe": "1h",
+        "data_manifest_sha256": "b59150b1ae8a041dafe37ef0280548dfacc51c6f78ca2fceb8924dfb5d9fd8af",
+        "bar_count": 6
+      },
+      {
+        "index": 1,
+        "revision_id": "9fbc2976c95b0cccdbd93ef21d35566b8eb156a056b244fc8480a56be87085c6",
+        "dataset_id": null,
+        "pack_id": "pack-b",
+        "pack_version": "1.0.0",
+        "pack_sha256": "9fbc2976c95b0cccdbd93ef21d35566b8eb156a056b244fc8480a56be87085c6",
+        "venue": "kraken",
+        "pair": "BBBUSD",
+        "market": "BBB/USD",
+        "timeframe": "4h",
+        "data_manifest_sha256": "70d36976e026b2e15d3ff46c08232f3c2f235bd92f2c053434d58bdc8cfd15a3",
+        "bar_count": 6
+      },
+      {
+        "index": 2,
+        "revision_id": "801a17f51d2723b93ad9b5d613cc11bc85c6a11f5908c72ac141f33da5a5ea37",
+        "dataset_id": null,
+        "pack_id": "pack-c",
+        "pack_version": "1.0.0",
+        "pack_sha256": "801a17f51d2723b93ad9b5d613cc11bc85c6a11f5908c72ac141f33da5a5ea37",
+        "venue": "kraken",
+        "pair": "CCC-USDT",
+        "market": "CCC/USDT",
+        "timeframe": "1h",
+        "data_manifest_sha256": "b59150b1ae8a041dafe37ef0280548dfacc51c6f78ca2fceb8924dfb5d9fd8af",
+        "bar_count": 6
+      },
+      {
+        "index": 3,
+        "revision_id": "3941247f3d6237ca6360274ed6a3fd62be725b1c494d37b33d72b4dab631a0cb",
+        "dataset_id": null,
+        "pack_id": "pack-d",
+        "pack_version": "1.0.0",
+        "pack_sha256": "3941247f3d6237ca6360274ed6a3fd62be725b1c494d37b33d72b4dab631a0cb",
+        "venue": "coinbase",
+        "pair": "DDD-USD",
+        "market": "DDD/USD",
+        "timeframe": "1h",
+        "data_manifest_sha256": "b59150b1ae8a041dafe37ef0280548dfacc51c6f78ca2fceb8924dfb5d9fd8af",
+        "bar_count": 6
+      }
+    ],
+    "series": null,
+    "result": {
+      "pools": [
+        {
+          "schema_version": "1",
+          "job_id": "7P_t65OqLd11ZqPa",
+          "basis": "backtest",
+          "labels": [
+            "simulated"
+          ],
+          "status": "scored",
+          "code": null,
+          "message": null,
+          "run_id": "a9bb3216c3bd2a8d8437edf69a2d66c61fd8216e9880940babc2da10a3a720fa",
+          "run_inputs": {
+            "kind": "research.portfolio",
+            "engine_version": "0.9.7",
+            "packs": [
+              {
+                "pack_sha256": "aaa35689b85d2fc39f79d6e9e878fa5a5c730600de74c6124504d1ebf384ffd8",
+                "data_manifest_sha256": "b59150b1ae8a041dafe37ef0280548dfacc51c6f78ca2fceb8924dfb5d9fd8af",
+                "venue": "kraken",
+                "pair": "AAAUSD",
+                "tf": "1h"
+              }
+            ],
+            "starting_capital": "10010.0000015",
+            "fee_bps": 10,
+            "slippage_bps": 0,
+            "slippage_mult": 1.0,
+            "from_ms": 1699999200000,
+            "to_ms": 1700071200000
+          },
+          "starting_capital": "10010.0000015",
+          "from_ms": 1699999200000,
+          "to_ms": 1700071200000,
+          "fee_bps": 10,
+          "slippage_bps": 0,
+          "slippage_mult": 1.0,
+          "venue": "kraken",
+          "quote": "USD",
+          "timeframe": "1h",
+          "declared_order": [
+            {
+              "index": 0,
+              "revision_id": "aaa35689b85d2fc39f79d6e9e878fa5a5c730600de74c6124504d1ebf384ffd8",
+              "dataset_id": null,
+              "pack_id": "pack-a",
+              "pack_version": "1.0.0",
+              "pack_sha256": "aaa35689b85d2fc39f79d6e9e878fa5a5c730600de74c6124504d1ebf384ffd8",
+              "venue": "kraken",
+              "pair": "AAAUSD",
+              "market": "AAA/USD",
+              "timeframe": "1h",
+              "data_manifest_sha256": "b59150b1ae8a041dafe37ef0280548dfacc51c6f78ca2fceb8924dfb5d9fd8af",
+              "bar_count": 6
+            }
+          ],
+          "series": null,
+          "result": {
+            "kind": "portfolio_backtest",
+            "schema_version": 1,
+            "timeframe": "1h",
+            "starting_capital": "10010.0000015",
+            "fee_bps": 10,
+            "slippage_bps": 0,
+            "slippage_mult": "1.0",
+            "bar_count": 6,
+            "declared_order": [
+              {
+                "index": 0,
+                "pack_id": "pack-a",
+                "pair": "AAAUSD"
+              }
+            ],
+            "packs": [
+              {
+                "index": 0,
+                "pack_id": "pack-a",
+                "pack_version": "1.0.0",
+                "pack_sha256": "aaa35689b85d2fc39f79d6e9e878fa5a5c730600de74c6124504d1ebf384ffd8",
+                "pair": "AAAUSD",
+                "max_account_pct": 100,
+                "attempts": [
+                  {
+                    "bar": 3,
+                    "ts_ms": 1700010000000,
+                    "intent": "entry",
+                    "outcome": "filled"
+                  }
+                ],
+                "fills": [
+                  {
+                    "bar": 3,
+                    "ts_ms": 1700010000000,
+                    "side": "buy",
+                    "price": "100.0",
+                    "qty": "100.00000001",
+                    "fee": "10.000000001",
+                    "is_stop": false
+                  }
+                ],
+                "refusals": [],
+                "trade_count": 0,
+                "final_qty": "100.00000001"
+              }
+            ],
+            "final_cash": "0.000000499",
+            "final_equity": "11200.000001619",
+            "total_return_pct": "11.88811188751926395291919120"
+          },
+          "refusal_count": 0,
+          "pack_counts": [
+            {
+              "index": 0,
+              "attempts": 1,
+              "entries_filled": 1,
+              "entries_not_funded": 0,
+              "exits": 0,
+              "stops": 0,
+              "fills": 1
+            }
+          ],
+          "equity_summary": {
+            "low": {
+              "bar": 0,
+              "ts_ms": 1699999200000,
+              "equity": "10010.0000015"
+            },
+            "high": {
+              "bar": 3,
+              "ts_ms": 1700010000000,
+              "equity": "11200.000001619"
+            }
+          },
+          "list_cap": 500
+        },
+        {
+          "schema_version": "1",
+          "job_id": "7P_t65OqLd11ZqPa",
+          "basis": "backtest",
+          "labels": [
+            "simulated"
+          ],
+          "status": "scored",
+          "code": null,
+          "message": null,
+          "run_id": "23a6609878929b9a60c788f3871483c59bb55eb70f614ffff8f374488b867ade",
+          "run_inputs": {
+            "kind": "research.portfolio",
+            "engine_version": "0.9.7",
+            "packs": [
+              {
+                "pack_sha256": "9fbc2976c95b0cccdbd93ef21d35566b8eb156a056b244fc8480a56be87085c6",
+                "data_manifest_sha256": "70d36976e026b2e15d3ff46c08232f3c2f235bd92f2c053434d58bdc8cfd15a3",
+                "venue": "kraken",
+                "pair": "BBBUSD",
+                "tf": "4h"
+              }
+            ],
+            "starting_capital": "500",
+            "fee_bps": 10,
+            "slippage_bps": 0,
+            "slippage_mult": 1.0,
+            "from_ms": 1699999200000,
+            "to_ms": 1700071200000
+          },
+          "starting_capital": "500",
+          "from_ms": 1699999200000,
+          "to_ms": 1700071200000,
+          "fee_bps": 10,
+          "slippage_bps": 0,
+          "slippage_mult": 1.0,
+          "venue": "kraken",
+          "quote": "USD",
+          "timeframe": "4h",
+          "declared_order": [
+            {
+              "index": 0,
+              "revision_id": "9fbc2976c95b0cccdbd93ef21d35566b8eb156a056b244fc8480a56be87085c6",
+              "dataset_id": null,
+              "pack_id": "pack-b",
+              "pack_version": "1.0.0",
+              "pack_sha256": "9fbc2976c95b0cccdbd93ef21d35566b8eb156a056b244fc8480a56be87085c6",
+              "venue": "kraken",
+              "pair": "BBBUSD",
+              "market": "BBB/USD",
+              "timeframe": "4h",
+              "data_manifest_sha256": "70d36976e026b2e15d3ff46c08232f3c2f235bd92f2c053434d58bdc8cfd15a3",
+              "bar_count": 6
+            }
+          ],
+          "series": null,
+          "result": {
+            "kind": "portfolio_backtest",
+            "schema_version": 1,
+            "timeframe": "4h",
+            "starting_capital": "500",
+            "fee_bps": 10,
+            "slippage_bps": 0,
+            "slippage_mult": "1.0",
+            "bar_count": 6,
+            "declared_order": [
+              {
+                "index": 0,
+                "pack_id": "pack-b",
+                "pair": "BBBUSD"
+              }
+            ],
+            "packs": [
+              {
+                "index": 0,
+                "pack_id": "pack-b",
+                "pack_version": "1.0.0",
+                "pack_sha256": "9fbc2976c95b0cccdbd93ef21d35566b8eb156a056b244fc8480a56be87085c6",
+                "pair": "BBBUSD",
+                "max_account_pct": 100,
+                "attempts": [
+                  {
+                    "bar": 3,
+                    "ts_ms": 1700042400000,
+                    "intent": "entry",
+                    "outcome": "filled"
+                  }
+                ],
+                "fills": [
+                  {
+                    "bar": 3,
+                    "ts_ms": 1700042400000,
+                    "side": "buy",
+                    "price": "100.0",
+                    "qty": "4.99500499",
+                    "fee": "0.499500499",
+                    "is_stop": false
+                  }
+                ],
+                "refusals": [],
+                "trade_count": 0,
+                "final_qty": "4.99500499"
+              }
+            ],
+            "final_cash": "0.000000501",
+            "final_equity": "559.440559381",
+            "total_return_pct": "11.888111876200"
+          },
+          "refusal_count": 0,
+          "pack_counts": [
+            {
+              "index": 0,
+              "attempts": 1,
+              "entries_filled": 1,
+              "entries_not_funded": 0,
+              "exits": 0,
+              "stops": 0,
+              "fills": 1
+            }
+          ],
+          "equity_summary": {
+            "low": {
+              "bar": 0,
+              "ts_ms": 1699999200000,
+              "equity": "500"
+            },
+            "high": {
+              "bar": 3,
+              "ts_ms": 1700042400000,
+              "equity": "559.440559381"
+            }
+          },
+          "list_cap": 500
+        },
+        {
+          "schema_version": "1",
+          "job_id": "7P_t65OqLd11ZqPa",
+          "basis": "backtest",
+          "labels": [
+            "simulated"
+          ],
+          "status": "scored",
+          "code": null,
+          "message": null,
+          "run_id": "9346aa1076855f7bf382f736fddeb6c81f6c7f4e2755fc03176e993b5d1caf76",
+          "run_inputs": {
+            "kind": "research.portfolio",
+            "engine_version": "0.9.7",
+            "packs": [
+              {
+                "pack_sha256": "801a17f51d2723b93ad9b5d613cc11bc85c6a11f5908c72ac141f33da5a5ea37",
+                "data_manifest_sha256": "b59150b1ae8a041dafe37ef0280548dfacc51c6f78ca2fceb8924dfb5d9fd8af",
+                "venue": "kraken",
+                "pair": "CCC-USDT",
+                "tf": "1h"
+              }
+            ],
+            "starting_capital": "300",
+            "fee_bps": 10,
+            "slippage_bps": 0,
+            "slippage_mult": 1.0,
+            "from_ms": 1699999200000,
+            "to_ms": 1700071200000
+          },
+          "starting_capital": "300",
+          "from_ms": 1699999200000,
+          "to_ms": 1700071200000,
+          "fee_bps": 10,
+          "slippage_bps": 0,
+          "slippage_mult": 1.0,
+          "venue": "kraken",
+          "quote": "USDT",
+          "timeframe": "1h",
+          "declared_order": [
+            {
+              "index": 0,
+              "revision_id": "801a17f51d2723b93ad9b5d613cc11bc85c6a11f5908c72ac141f33da5a5ea37",
+              "dataset_id": null,
+              "pack_id": "pack-c",
+              "pack_version": "1.0.0",
+              "pack_sha256": "801a17f51d2723b93ad9b5d613cc11bc85c6a11f5908c72ac141f33da5a5ea37",
+              "venue": "kraken",
+              "pair": "CCC-USDT",
+              "market": "CCC/USDT",
+              "timeframe": "1h",
+              "data_manifest_sha256": "b59150b1ae8a041dafe37ef0280548dfacc51c6f78ca2fceb8924dfb5d9fd8af",
+              "bar_count": 6
+            }
+          ],
+          "series": null,
+          "result": {
+            "kind": "portfolio_backtest",
+            "schema_version": 1,
+            "timeframe": "1h",
+            "starting_capital": "300",
+            "fee_bps": 10,
+            "slippage_bps": 0,
+            "slippage_mult": "1.0",
+            "bar_count": 6,
+            "declared_order": [
+              {
+                "index": 0,
+                "pack_id": "pack-c",
+                "pair": "CCC-USDT"
+              }
+            ],
+            "packs": [
+              {
+                "index": 0,
+                "pack_id": "pack-c",
+                "pack_version": "1.0.0",
+                "pack_sha256": "801a17f51d2723b93ad9b5d613cc11bc85c6a11f5908c72ac141f33da5a5ea37",
+                "pair": "CCC-USDT",
+                "max_account_pct": 100,
+                "attempts": [
+                  {
+                    "bar": 3,
+                    "ts_ms": 1700010000000,
+                    "intent": "entry",
+                    "outcome": "filled"
+                  }
+                ],
+                "fills": [
+                  {
+                    "bar": 3,
+                    "ts_ms": 1700010000000,
+                    "side": "buy",
+                    "price": "100.0",
+                    "qty": "2.99700299",
+                    "fee": "0.299700299",
+                    "is_stop": false
+                  }
+                ],
+                "refusals": [],
+                "trade_count": 0,
+                "final_qty": "2.99700299"
+              }
+            ],
+            "final_cash": "0.000000701",
+            "final_equity": "335.664335581",
+            "total_return_pct": "11.88811186033333333333333330"
+          },
+          "refusal_count": 0,
+          "pack_counts": [
+            {
+              "index": 0,
+              "attempts": 1,
+              "entries_filled": 1,
+              "entries_not_funded": 0,
+              "exits": 0,
+              "stops": 0,
+              "fills": 1
+            }
+          ],
+          "equity_summary": {
+            "low": {
+              "bar": 0,
+              "ts_ms": 1699999200000,
+              "equity": "300"
+            },
+            "high": {
+              "bar": 3,
+              "ts_ms": 1700010000000,
+              "equity": "335.664335581"
+            }
+          },
+          "list_cap": 500
+        },
+        {
+          "schema_version": "1",
+          "job_id": "7P_t65OqLd11ZqPa",
+          "basis": "backtest",
+          "labels": [
+            "simulated"
+          ],
+          "status": "scored",
+          "code": null,
+          "message": null,
+          "run_id": "013ba561874202369bb3f470893dfb9f9c2030b663ecffcc236b98d7969f06f3",
+          "run_inputs": {
+            "kind": "research.portfolio",
+            "engine_version": "0.9.7",
+            "packs": [
+              {
+                "pack_sha256": "3941247f3d6237ca6360274ed6a3fd62be725b1c494d37b33d72b4dab631a0cb",
+                "data_manifest_sha256": "b59150b1ae8a041dafe37ef0280548dfacc51c6f78ca2fceb8924dfb5d9fd8af",
+                "venue": "coinbase",
+                "pair": "DDD-USD",
+                "tf": "1h"
+              }
+            ],
+            "starting_capital": "200.2",
+            "fee_bps": 10,
+            "slippage_bps": 0,
+            "slippage_mult": 1.0,
+            "from_ms": 1699999200000,
+            "to_ms": 1700071200000
+          },
+          "starting_capital": "200.2",
+          "from_ms": 1699999200000,
+          "to_ms": 1700071200000,
+          "fee_bps": 10,
+          "slippage_bps": 0,
+          "slippage_mult": 1.0,
+          "venue": "coinbase",
+          "quote": "USD",
+          "timeframe": "1h",
+          "declared_order": [
+            {
+              "index": 0,
+              "revision_id": "3941247f3d6237ca6360274ed6a3fd62be725b1c494d37b33d72b4dab631a0cb",
+              "dataset_id": null,
+              "pack_id": "pack-d",
+              "pack_version": "1.0.0",
+              "pack_sha256": "3941247f3d6237ca6360274ed6a3fd62be725b1c494d37b33d72b4dab631a0cb",
+              "venue": "coinbase",
+              "pair": "DDD-USD",
+              "market": "DDD/USD",
+              "timeframe": "1h",
+              "data_manifest_sha256": "b59150b1ae8a041dafe37ef0280548dfacc51c6f78ca2fceb8924dfb5d9fd8af",
+              "bar_count": 6
+            }
+          ],
+          "series": null,
+          "result": {
+            "kind": "portfolio_backtest",
+            "schema_version": 1,
+            "timeframe": "1h",
+            "starting_capital": "200.2",
+            "fee_bps": 10,
+            "slippage_bps": 0,
+            "slippage_mult": "1.0",
+            "bar_count": 6,
+            "declared_order": [
+              {
+                "index": 0,
+                "pack_id": "pack-d",
+                "pair": "DDD-USD"
+              }
+            ],
+            "packs": [
+              {
+                "index": 0,
+                "pack_id": "pack-d",
+                "pack_version": "1.0.0",
+                "pack_sha256": "3941247f3d6237ca6360274ed6a3fd62be725b1c494d37b33d72b4dab631a0cb",
+                "pair": "DDD-USD",
+                "max_account_pct": 100,
+                "attempts": [
+                  {
+                    "bar": 3,
+                    "ts_ms": 1700010000000,
+                    "intent": "entry",
+                    "outcome": "filled"
+                  }
+                ],
+                "fills": [
+                  {
+                    "bar": 3,
+                    "ts_ms": 1700010000000,
+                    "side": "buy",
+                    "price": "100.0",
+                    "qty": "2.00000000",
+                    "fee": "0.200000000",
+                    "is_stop": false
+                  }
+                ],
+                "refusals": [],
+                "trade_count": 0,
+                "final_qty": "2.00000000"
+              }
+            ],
+            "final_cash": "0.000000000",
+            "final_equity": "224.000000000",
+            "total_return_pct": "11.88811188811188811188811190"
+          },
+          "refusal_count": 0,
+          "pack_counts": [
+            {
+              "index": 0,
+              "attempts": 1,
+              "entries_filled": 1,
+              "entries_not_funded": 0,
+              "exits": 0,
+              "stops": 0,
+              "fills": 1
+            }
+          ],
+          "equity_summary": {
+            "low": {
+              "bar": 0,
+              "ts_ms": 1699999200000,
+              "equity": "200.2"
+            },
+            "high": {
+              "bar": 3,
+              "ts_ms": 1700010000000,
+              "equity": "224.000000000"
+            }
+          },
+          "list_cap": 500
+        }
+      ]
+    },
+    "refusal_count": null,
+    "pack_counts": null,
+    "equity_summary": null,
+    "list_cap": 500
+  },
+  "fill_models": [
+    {
+      "run_id": "a9bb3216c3bd2a8d8437edf69a2d66c61fd8216e9880940babc2da10a3a720fa",
+      "receipt_canonical_sha256": null,
+      "model": {
+        "id": "next_open",
+        "version": 1,
+        "resolution": "bar",
+        "timeframe": "1h",
+        "size": "unknown",
+        "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
+      }
+    },
+    {
+      "run_id": "23a6609878929b9a60c788f3871483c59bb55eb70f614ffff8f374488b867ade",
+      "receipt_canonical_sha256": null,
+      "model": {
+        "id": "next_open",
+        "version": 1,
+        "resolution": "bar",
+        "timeframe": "4h",
+        "size": "unknown",
+        "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
+      }
+    },
+    {
+      "run_id": "9346aa1076855f7bf382f736fddeb6c81f6c7f4e2755fc03176e993b5d1caf76",
+      "receipt_canonical_sha256": null,
+      "model": {
+        "id": "next_open",
+        "version": 1,
+        "resolution": "bar",
+        "timeframe": "1h",
+        "size": "unknown",
+        "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
+      }
+    },
+    {
+      "run_id": "013ba561874202369bb3f470893dfb9f9c2030b663ecffcc236b98d7969f06f3",
+      "receipt_canonical_sha256": null,
+      "model": {
+        "id": "next_open",
+        "version": 1,
+        "resolution": "bar",
+        "timeframe": "1h",
+        "size": "unknown",
+        "assumptions": "Signals fill at the next open. Resting stops take priority at the lower of the stop and the open. Protection starts on the entry bar. Costs follow the run settings."
+      }
+    }
+  ]
+}
