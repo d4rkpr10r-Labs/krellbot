@@ -47,6 +47,7 @@ export function PredictionReplay({ provider, market_id, saved }: {
   provider: Provider; market_id: string; saved?: SavedPack;
 }) {
   const [changes, setChanges] = useState<Record<string, string> | null>(null);
+  const [execution, setExecution] = useState<{ahead:string; latency:string} | null>(null);
   const variant = !!changes && Object.keys(changes).length > 0;
   const [recording, setRecording] = useState<Recording | null>(null);
   const [imported, setImported] = useState<string | null>(null);
@@ -120,6 +121,7 @@ export function PredictionReplay({ provider, market_id, saved }: {
       const payload = JSON.stringify({
         strategy: saved ? (variant ? {...saved, changes} : saved) : strategy,
         ...(expected && {recording_sha256: expected}),
+        ...(execution && {execution: {queue_ahead:execution.ahead, latency_ms:Number(execution.latency)}}),
       });
       const response = await fetch("/api/v1/prediction-replay", {
         method: "POST", signal, credentials: "same-origin", redirect: "error",
@@ -179,6 +181,21 @@ export function PredictionReplay({ provider, market_id, saved }: {
         <label>Minimum edge per contract <input name="minimum_edge" defaultValue="0.02" type="number" min="0" max="0.999999" step="0.000001" required /></label>
       </fieldset>
       </>}
+      <fieldset disabled={busy}><legend>Execution assumptions</legend>
+        <label className="market-replay-variant"><input type="checkbox" checked={!!execution}
+          onChange={e => setExecution(e.target.checked ? {ahead:"0", latency:"0"} : null)} /> Simulate queue and latency</label>
+        {execution && <>
+          <p className="market-note">Competing orders take the selected number of contracts from the best
+            prices. A delayed order can take only depth shown by both the first later book and the book it
+            arrives at. This holds for each decision, not the whole run, because a missed entry can lead to a
+            cheaper later fill. The real queue position and latency are unknown.</p>
+          <label>Contracts ahead<input inputMode="decimal" required maxLength={10}
+            pattern="(0|[1-9][0-9]{0,5})([.][0-9]{1,2})?|1000000([.]0{1,2})?" value={execution.ahead}
+            onChange={e => setExecution({...execution, ahead:e.target.value})} /></label>
+          <label>Order latency (ms)<input type="number" required min="0" max="60000" step="1" value={execution.latency}
+            onChange={e => setExecution({...execution, latency:e.target.value})} /></label>
+        </>}
+      </fieldset>
       <button disabled={busy} type="submit">{variant ? "Replay variant" : "Replay recording"}</button>
     </form>}
     {result && <section className="market-result" aria-label="Replay result"><h3>{result.label}</h3>
