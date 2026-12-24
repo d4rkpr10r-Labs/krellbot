@@ -15,6 +15,12 @@ expose the cash and inventory changes, ordered legs, remainder and residual
 depth. Market impact here is the observed price ladder. Do not add bar
 slippage or invent more size. Hash the input book and the result.
 
+Compute in one fixed Decimal context of 72 digits, never the caller's.
+Every amount and fee is then exact, and a result that would need rounding
+is refused. Fees are not rounded. Say whether the limit price or the end
+of the recorded levels left size unfilled. Only a snapshot with a book can
+be used.
+
 ## Consequences and reversal
 
 No substitution for missing depth. Queue position and latency are unknown.

@@ -1946,12 +1946,3 @@ def test_plan_trials_crosses_the_declared_grid_with_the_cost_scenarios_in_order(
     assert own.pack == pack
     assert len({t.pack_sha256 for t in trials}) == 9 and len({t.config_sha256 for t in trials}) == 27
     assert pack == json.loads(pack_path.read_text(encoding="utf-8"))
-
-
-@pytest.fixture(autouse=True)
-def _sweep_http_requests():
-    """Bound loopback socket churn across the polling requests in each sweep."""
-    from tests.asgi_loop import request_scope
-
-    with request_scope():
-        yield

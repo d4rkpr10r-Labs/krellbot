@@ -50,6 +50,41 @@ it("never turns unreadable evidence into an empty watchlist", async () => {
   expect(screen.queryByText(/No observations/)).toBeNull();
 });
 
+it("explains offline and read-only refusals instead of a generic failure", async () => {
+  const replies = [
+    Response.json({ schema_version: "1", items: [watch] }),
+    Response.json({ code: "prediction_offline" }, { status: 403 }),
+    Response.json({ schema_version: "1", items: [watch] }),
+    Response.json({ code: "remote_read_only" }, { status: 403 }),
+  ];
+  vi.stubGlobal("fetch", vi.fn(async () => replies.shift()));
+  render(<SpotBooks />);
+  fireEvent.click(screen.getByText("Spot order books"));
+  fireEvent.click(await screen.findByText("Record watched pairs"));
+  fireEvent.click(await screen.findByRole("button", { name: "Record due books" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/Offline mode is on/);
+  fireEvent.click(screen.getByRole("button", { name: "Refresh recordings" }));
+  fireEvent.click(await screen.findByRole("button", { name: "Record due books" }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/Tailscale session is read-only/);
+});
+
+it("keeps an unreadable recording listed, labels failed reads and names skipped exchanges", async () => {
+  const failed = { sequence: 3, source_sequence: null, observed_ms: 1790000030000, gap: "read_failed" };
+  const coinbase = { venue: "coinbase", pair: "ETH-USD", recent: [failed] };
+  const views = [
+    { schema_version: "1", items: [{ ...watch, recent: null }, coinbase] },
+    { schema_version: "1", items: [coinbase], pass: { captured: 0, gaps: 0, backlog: {}, busy: ["coinbase"] } },
+  ];
+  vi.stubGlobal("fetch", vi.fn(async () => Response.json(views.shift())));
+  render(<SpotBooks />);
+  fireEvent.click(screen.getByText("Spot order books"));
+  fireEvent.click(await screen.findByText("Record watched pairs"));
+  expect(await screen.findByText(/can't be read by this version/)).toBeTruthy();
+  expect(screen.getByText(/#3/).textContent).toContain("Read failed or arrived out of order");
+  fireEvent.click(screen.getByRole("button", { name: "Record due books" }));
+  expect((await screen.findByRole("status")).textContent).toMatch(/Skipped coinbase/);
+});
+
 it("warns that continuous observation can run prediction strategies", async () => {
   vi.stubGlobal("fetch", vi.fn().mockResolvedValue(Response.json({ schema_version: "1", items: [] })));
   render(<SpotBooks />);

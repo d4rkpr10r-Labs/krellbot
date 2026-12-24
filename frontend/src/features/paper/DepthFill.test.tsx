@@ -29,6 +29,7 @@ const receipt = {
   requested: "5",
   filled: "2",
   remaining: "3",
+  unfilled_because: "end_of_recorded_depth",
   legs: [{ price: "100.25", quantity: "2", fee: "0.802" }],
   receipt_sha256: sha,
   book_sha256: sha,
@@ -55,6 +56,8 @@ async function open(response: Response) {
 it("reports the observed partial fill and remaining size and drops stale results", async () => {
   const fetch = await open(Response.json(receipt));
   expect((await screen.findByText(/Filled 2/)).textContent).toMatch(/3 unfilled/);
+  expect(screen.getByText(/Filled 2/).textContent).toMatch(/recorded levels ran out/);
+  expect(screen.getByText(/estimate from one recorded book/)).toBeTruthy();
   expect(screen.getByText(/-201.302/).textContent).toContain("0.802");
   const [url, req] = fetch.mock.calls[1];
   expect(url).toBe("/api/v1/paper/depth-fill");
@@ -67,4 +70,17 @@ it("never presents a mismatched snapshot as a fill", async () => {
   await open(Response.json({ ...receipt, sequence: 99 }));
   expect((await screen.findByRole("alert")).textContent).toMatch(/unavailable/);
   expect(screen.queryByText(/Filled 2/)).toBeNull();
+});
+
+it("names the limit price when it left size unfilled", async () => {
+  await open(Response.json({ ...receipt, unfilled_because: "limit_price" }));
+  expect((await screen.findByText(/Filled 2/)).textContent).toMatch(/at the limit price/);
+});
+
+it("explains a refused snapshot and a read-only session", async () => {
+  await open(Response.json({ code: "recorded_depth_unavailable" }, { status: 409 }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/can't be used/);
+  cleanup();
+  await open(Response.json({ code: "remote_read_only" }, { status: 403 }));
+  expect((await screen.findByRole("alert")).textContent).toMatch(/read-only/);
 });

@@ -44,6 +44,30 @@ Check the timestamp alongside the source. A stale snapshot or an empty side offe
 
 The normal unfiltered scheduler tick checks up to two prediction runs per invocation, starting with the least recently checked. You can also check a run from the workstation. An expired forecast must be replaced by a new run before opening new exposure.
 
+## Read the timing estimate
+
+A quote’s age starts at its book observation. A run’s last check is when
+the workstation finished checking, even if that check failed. When a
+decision has no book timestamp, its age stays unknown.
+
+**Prediction paper runs** estimates each run’s next turn from the hourly
+schedule and queue. It does not know about the optional observation worker,
+which checks runs more often while it is running. See
+[Run continuous observation](#run-continuous-observation). For example, six eligible runs across both providers
+share two checks per hour. The first two get the next slot, the next two
+get the following hour, and a full rotation takes three hours. Paused or
+stopped runs with any position, even a settled one, or a reservation still
+use slots. The order can change after a manual check, a new run or a run
+that is busy with another check. Refresh the runs
+after a slot passes to see what actually happened.
+
+One check can request two books. An entry requires a fresh observation
+later than the decision and before the forecast expires. If a retained
+signal ages past its limit, the simulator requires a new decision. Even
+when time remains, the contract may close first or lack executable depth.
+An open setup with a known close rechecks the local schedule when the
+earliest slot passes. It places no order and fetches no quotes.
+
 ## Reuse a paper strategy
 
 The workstation preserves each run's [version 2 strategy pack](pack-format.md#prediction-market-paper-packs).
@@ -118,9 +142,13 @@ The workstation reads the current archive cutoffs before each request. For trade
 
 A completed response means the available pages were exhausted. A period with no returned prints or bars does not establish provider coverage or inactivity. The export contains neither historical book depth nor queue position. Simulated prediction fills require recorded book observations.
 
-### Save contracts across pages
+### Review two contracts for research
 
-Choose **Watch** beside a Kalshi or Polymarket search result. **Open watchlist** brings back both providers after a restart. The two counts describe the saved contracts in this workstation home. A title and save time are bookmarks only. Select the contract to check its current rules, quote time and available depth. A missing book remains unknown. **Remove** forgets the bookmark without stopping or changing a paper run.
+Read the full resolution rules on both venues. Record the exact wording and settlement source, the source time zone, the UTC millisecond cutoff, the side representing the proposition, the void policy and how settlement pays out. Include ID values from the two contracts. An unknown term blocks equivalence. Identical titles cannot establish it.
+
+For the authenticated, CSRF-protected local POST to `/api/v1/research/rule-review`, provide a `contracts` object containing `kalshi` and `polymarket`. Each contains `market_id`, `rules`, `source`, `timezone`, `cutoff_ms`, `orientation` (yes or no), `void` and `settlement`. Send null for unavailable terms. A preview returns the text and hashes, blocked fields, decision and pair digest without saving.
+
+After reviewing both sides, submit the same object with top-level `sha256` and `decision` of `approve` or `reject`. Even exact terms need approval. A rejection revokes a prior approval. The decision applies to the submitted snapshot only and never enables orders or verifies future rule changes.
 
 ### Entry freeze
 
@@ -130,12 +158,45 @@ resume attempt. Checks can still read resolutions and settle existing positions.
 A signal saved before a freeze is invalid even after release and restart. A check
 that loses the race after reserving cash cancels the order and releases the
 reservation without filling it. Fills committed earlier stand.
+### Save contracts across pages
+
+Choose **Watch** beside a Kalshi or Polymarket search result. **Open watchlist** brings back both providers after a restart. The two counts describe the saved contracts in this workstation home. A title and save time are bookmarks only. Select the contract to check its current rules, quote time and available depth. A missing book remains unknown. **Remove** forgets the bookmark without stopping or changing a paper run.
 
 ### Capture watched observations
 
-From an authenticated workstation session, POST a JSON object such as `{"kalshi":5,"polymarket":5}` to `/api/v1/prediction-watchlist/capture` with the session CSRF header. This makes a single pass over due contracts, even during an entry freeze. Omit a provider or set its budget to zero to leave it untouched. Each provider accepts up to ten **capture attempts** per pass. An attempt can require several public requests for terms, fees and depth. A failed read spends an attempt.
+From an authenticated workstation session, POST a JSON object such as `{"kalshi":5,"polymarket":5}` to `/api/v1/prediction-watchlist/capture` with the session CSRF header. This makes a single pass over due contracts, even during an entry freeze. Omit a provider or set its budget to zero to leave it untouched. Each provider accepts up to ten **capture attempts** per pass. On an open contract, an attempt makes up to 5 public requests to Polymarket, or up to 14 to Kalshi, which can read up to eight pages of fee changes. A closed contract takes one or two. A pass with both budgets at ten can therefore make up to 190 requests. A failed read spends an attempt. Offline fixture mode refuses capture, so fixture data never enters the archive.
 
-GET the same route to see each contract’s latest sequence, capture time, gap, rule digest, close and next due time. An empty history is unknown. A pass prioritizes the oldest due time and breaks ties by earlier close. The next observation is due after 15 seconds. The remaining count is due work beyond the budget. A gap is a missing observation. Never treat it as evidence of a fill or an unchanged book. The home-local archive is separate from paper orders. Reopening the workstation resumes the same sequence.
+GET the same route to see each contract’s latest sequence, capture time, gap, rule digest, close and next due time. An empty history is unknown. Among contracts due when a pass starts, it first takes those never attempted or at least a minute past due, oldest due time first. Next come those whose known close is still ahead, earliest close first, then the rest, oldest due time first. A contract is due again 15 seconds after its last observation or failed read. A capture that lands 15 seconds or more after its due time records a missed interval. The remaining count is due work beyond the budget. A damaged or empty archive is refused, never replaced by an empty history. After an interrupted capture, status reads can fail until the next capture pass recovers the archive. To start a new history, move `markets/observations-v1.sqlite3` and every file beside it whose name begins with that name out of the Krellbot home together. Capture is refused while its `-journal` or `-wal` file stays behind. A gap is a missing observation. Never treat it as evidence of a fill or an unchanged book. The home-local archive is separate from paper orders. Reopening the workstation resumes the same sequence.
+
+### Run continuous observation
+
+Start `python -m krellbot.application.observation_scheduler --kalshi-reads 10 --polymarket-reads 10` in the intended workstation home. The worker uses the home named by `KRELLBOT_HOME`, or `~/.krellbot` when that is not set. Use `--once` for one pass or press Ctrl+C to stop the foreground worker. No automatic installation occurs. Only one worker runs in a home. A second one prints `observation_worker_active` and exits. Running the worker checks existing armed paper runs, including simulated entries if permitted. Freeze new entries to keep observing without new purchases. It also checks paused or stopped positions awaiting settlement. Offline mode makes no public reads.
+
+Each pass tries two eligible runs and one due watch per provider, then waits one second. A run that can still buy is checked every minute. A run that holds a position, has an unresolved settlement or still reserves cash is checked every four minutes. So is an armed run that cannot buy now because entries are frozen or its market was not open at the last check. An armed run that can never buy again and holds nothing is checked once an hour, as the platform scheduler does, so that a later correction is still seen. That is an armed run with nothing held, unresolved or reserved, whose position has settled or whose forecast has expired. With a paper loss limit, a run on the four-minute pace is checked one minute before its price would be too old, but never more often than once a minute. If a check could not refresh a held price, the next minute tries again while the price is still fresh. A check adds a row to the run's paper ledger when the run has a position, settled or not, or when its market is not open. A run with no position on an open market adds none. While the worker checks a run, a request to pause or stop that run can be refused as busy. At one request per second a check can take about 15 seconds. Try again when it ends.
+
+Each limit is the number of public requests that may start in any rolling second for that provider, from 1 to 100. A request that finds the second full waits for a free slot instead of failing. It is refused as `local_read_budget` only after two seconds without one. Failures spend a slot. The worker records each slot before the request starts. An unreadable record counts as full for one second and is then replaced. If the clock steps back, spent slots free within a second. At one request per second the slowest Kalshi check still ends about 15 seconds after its first read, well inside the 60 second price limit. Slow replies add to that time.
+
+Repeated checks within a minute reuse the same trading key. The output lists checked runs, captures, gaps and due work still waiting. A run that fails is listed under `failed` with the class of its error, and the other runs and captures go on. A zero count does not certify a current book. Manual reads and other processes can also consume provider capacity.
+
+### Check observation age and provider delays
+
+Each pass reports an `age` section. A market's age is the time since the older of its last market observation and its last book. A watch misses the target once its age reaches 30 seconds. The section counts watched markets, closed or settled markets, unknown ages and the shortfall. A closed or settled market has no book to age, so it is left out of the p95. An open market without a book counts as unknown. So does a market not yet read, a failed latest read, a capture stamped ahead of the local clock and a book more than 60 seconds older than its capture. Unknown markets count toward the shortfall. The p95 is the nearest-rank value. It is null while any market is unknown, and when no watched market is still trading.
+
+The worker pauses a provider only after a rate limit, another error reply from the provider, or a transport failure such as a timeout or a failed connection. A missing market, an unreadable reply or the worker's own wait never pauses a provider. The first failure pauses the provider for one second. Each further failure in a row doubles the pause, up to 64 seconds. After a rate limit the pause also lasts at least the provider's Retry-After. The worker reads at most 60 seconds from that header, and no pause lasts more than 64 seconds. A successful read ends the run of failures. The pause survives restart. An unreadable pause record pauses the provider for one second and is then replaced. If the record cannot be replaced, the provider is not paused. If the clock steps back, a pause still ends within 64 seconds.
+
+While a provider is paused, the worker starts no checks or captures for it. The other provider carries on. The output lists paused providers under `paused`. A request already under way waits for a pause that ends within two seconds. A longer pause refuses it at once as `provider_backoff`. If the pause record cannot be written or removed, for example while a scanner holds it, the worker keeps the reply and skips that pause. A failed later book cannot justify a fill.
+
+### Record a forecast before testing it
+
+A new paper run registers its first prediction for that contract at the resolution horizon, even if it never buys. A new strategy name, update or retry cannot replace it. The workstation also accepts research declarations without arming. Use the authenticated session and CSRF header to POST to `/api/v1/prediction-forecasts`. Include provider, market_id, horizon, source, input_version, probability_yes as a decimal string, as_of_ms and expires_at_ms. For an explicit skip send a null probability and a short lowercase skip_reason such as `insufficient_history`. A reply of `registered: false` keeps the earlier record for that horizon. You also get it once any horizon of the contract has a recorded outcome, because a later forecast could not get a binary target.
+
+Horizons are `resolution`, `1h`, `24h` and `7d`. GET the same path to inspect pending, skipped and resolved records. POST only provider and market_id to `/api/v1/prediction-forecasts/observe` to check the public outcome. Missing results, conflicting outcomes, late declarations and voids have no binary target. The registry does not report trading returns.
+
+A settled forecast gets a binary target only if the workstation saw the market still open, with no result, after you registered it. For `1h`, `24h` and `7d` that reading must come at least that long after registration. For `resolution` any later reading counts. The record shows the latest such reading as `undecided_ms`. A paused, closed or determined market proves nothing. The record shows the first such reading after registration as `not_open_ms`, and later open readings no longer count. The provider's close and settlement times never count, because a result can be public before them. Without that proof the forecast is marked `late`, even if it was registered before the provider's settlement time. Each check of a paper run records a reading. For a research declaration with no paper run on the contract, check the outcome while the market is still open.
+
+Once a registered forecast has recorded a reading that shows an outcome, no forecast on that contract declared at or after that reading can get a binary target, on any horizon. A reading taken while no forecast on the contract was registered does not count, nor does one the workstation could not save to the forecast record. An outcome is a result, a settlement value or time, or a determined, disputed, amended or finalized status. Such a forecast is still registered and is marked `late` when the market settles. This also applies to paper runs, to repeated readings, after a restart, and when a reading stamped before your declaration arrives after it. The record shows the earliest such reading as `decided_ms`. A forecast registered after it carries the same time, or its own registration time if the clock has stepped back. Any other reading stamped before registration is ignored, so a pause or close without an outcome does not count against a later forecast.
+
+An open reading is still only the provider's claim. A result can be public while Polymarket still accepts orders, or shortly before Kalshi closes a market early. Polymarket readings are stamped when the reply arrives, so a proof can reflect a state older than its stamp.
 
 ## Compare and export replay evidence
 
@@ -154,8 +215,8 @@ values cover canonical JSON, using the same encoding as pack revisions.
 | Effective pack | Full v2 pack used by the simulator after edits |
 | Recording | Entire recording, including observation order |
 | Scenario | Both pack digests, recording digest, input mode, model versions and validated changes |
-| Ordered decisions | Replay response's events array in recorded order |
-| Cash ledger | Final isolated account, including positions, orders, fees and funding |
+| Ordered decisions | Replay response's events array in recorded order, including the effective pack revision on every event |
+| Cash ledger | Final isolated account, including positions, fees, funding and orders, each with the pack revision that placed it |
 | Metadata | Provider, contract, declared data source, first and last timestamps, count and gap count |
 
 The replay API returns this manifest under `evidence`. For a variant, include
@@ -169,6 +230,15 @@ It identifies inputs for a separate reproduction. Compare the saved pack,
 effective pack, recording and scenario first. Compare decisions and cash
 only after matching those inputs. A matching final balance alone says
 nothing about the order of decisions.
+
+Every event records the effective pack revision, and so does every order. A
+variant's decision digest therefore never matches a replay of the exact saved
+pack, and its cash digest differs whenever the variant placed an order, even
+when no decision or amount changed. An account without orders records no
+revision. Matching decision digests mean the same effective pack made the
+same decisions. Matching cash digests mean the same final account. To see
+whether a variant changed a decision or an amount, compare the listed events
+and the ending cash, fees and P&L.
 
 ## Check a recording before relying on a replay
 
@@ -191,8 +261,43 @@ pending decision cannot fill. A repeated, absent or empty later book cannot
 supply fills. Check the decision list for the reason. Local replay under an
 entry freeze remains available in its own temporary ledger.
 
-### Run continuous observation
+## Compare paper checks with replay
 
-Start `python -m krellbot.application.observation_scheduler --kalshi-reads 10 --polymarket-reads 10` in the intended workstation home. Use `--once` for one pass or press Ctrl+C to stop the foreground worker. No automatic installation occurs. Running the worker checks existing armed paper runs, including simulated entries if permitted. Freeze new entries to keep observing without new purchases. It also checks paused or stopped positions awaiting settlement. Offline mode makes no public reads.
+Send the saved pack and recording to the authenticated replay endpoint again
+with the replay's `recording_sha256` and
+`"comparison":{"scenario_sha256":"<scenario digest>"}`. The workstation
+reads local paper checks for this pack ID in insertion order. It compares
+each with the replay check at the same zero-based index. Checks pair by
+order, not by time, so a recording captured separately from the paper
+checks differs in timing at every index. Timestamps are compared exactly,
+including the end of each check and every book the strategy read. A paper
+check can consume two books while a replay checks one recorded
+observation. A book read only to value a held position, for its current
+value or a paper loss limit, is not evidence, because the strategy does
+not use it. Differences describe evidence and cannot establish cause.
 
-Each pass tries two eligible runs and one due watch per provider, then waits one second. Limits apply independently to each provider’s public requests in a rolling second. Failures spend a slot. Repeated checks within a minute reuse the same trading key. The output lists checked runs, captures, gaps and due work still waiting. A zero count does not certify a current book. Manual reads and other processes can also consume provider capacity.
+Data compares the market and each book both checks read, in order. A book
+only one check read, for example while entries are paused, counts as a
+timing difference. Recordings keep 20 levels on each side of a book, so a
+deeper paper book counts as a data difference. Settlement covers the
+market's provider status, lifecycle, result, settled time and settlement
+value. It also covers the position's status, settled quantity, payout and
+realized P&L. A lifecycle change counts there rather than under data. A
+holding check paired with a filled one also counts there.
+
+The first difference includes both sides where available, and it can be
+an early timing difference. `first_divergence` gives the first index of
+each category and `first_unknown` the first unmatched index, each null
+when there is none. Divide each category count by `total`, the longer
+sequence length.
+Data, timing, gate or decision, fill, cost and settlement can overlap.
+Unmatched includes a different pack revision, provider, event, market or
+native token mapping, a decision stored under a different request ID,
+extra checks and incomplete evidence, such as older paper checks or input
+a check could not hash. An unchanged ending balance cannot hide a
+reordered decision.
+
+Add `"rerun_index":1` inside `comparison` to rebuild the first two checks
+in an isolated temporary account and return only index 1 and its balance.
+The entire recording and scenario are validated before simulation. The
+engine sees only one observation at a time and stops at that index.

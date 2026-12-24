@@ -19,6 +19,7 @@ type Result = {
   requested: string;
   filled: string;
   remaining: string;
+  unfilled_because: "limit_price" | "end_of_recorded_depth" | null;
   fee: string;
   fee_bps: number;
   cash_delta: string;
@@ -27,6 +28,22 @@ type Result = {
   receipt_sha256: string;
   book_sha256: string;
 };
+
+const unfilled = {
+  limit_price: "at the limit price",
+  end_of_recorded_depth: "where the recorded levels ran out, and deeper liquidity is unknown",
+};
+
+function refusal(status: number, code: unknown) {
+  if (status === 400) return "Check the quantity and limit. Use plain decimals above zero.";
+  if (status === 409) return "That snapshot can't be used. Choose one with a book, or refresh the recording.";
+  // Only Tailscale answers 401: it no longer knows this login, as after a restart.
+  if (status === 401) return "This page's session has ended. Reload the page and log in again.";
+  if (code === "remote_read_only")
+    return "This Tailscale session is read-only, so it can't run this estimate. Use a local session on this computer.";
+  if (status === 403) return "This page's session has ended. Reload the page, then try again.";
+  return "Fill unavailable. Check the prices and quantity or refresh the recording.";
+}
 
 export function DepthFill({ item }: { item: Item }) {
   const [open, setOpen] = useState(false);
@@ -45,13 +62,13 @@ function Simulation({ item }: { item: Item }) {
   const [limit, setLimit] = useState("");
   const [result, setResult] = useState<Result | null>(null);
   const [busy, setBusy] = useState(false);
-  const [error, setError] = useState(false);
+  const [error, setError] = useState("");
   const active = useRef<AbortController | null>(null);
   useEffect(() => () => active.current?.abort(), []);
 
   function clear() {
     setResult(null);
-    setError(false);
+    setError("");
   }
   async function simulate() {
     clear();
@@ -75,7 +92,10 @@ function Simulation({ item }: { item: Item }) {
         headers: { "Content-Type": "application/json", "X-Krellbot-CSRF": getCsrf() },
         body: JSON.stringify(payload),
       });
-      if (!response.ok) throw new Error();
+      if (!response.ok) {
+        const code = response.status === 403 ? (await response.json().catch(() => null))?.code : null;
+        throw new Error(refusal(response.status, code));
+      }
       const row = (await response.json()) as Result;
       if (controller.signal.aborted) return;
       if (
@@ -91,16 +111,19 @@ function Simulation({ item }: { item: Item }) {
         row.fill_model.version !== 1 ||
         row.fill_model.size !== "observed_depth_only" ||
         !["filled", "partial", "unfilled"].includes(row.status) ||
+        !(row.unfilled_because === null || row.unfilled_because in unfilled) ||
+        (row.unfilled_because === null) !== (row.status === "filled") ||
         !Array.isArray(row.legs) ||
         ![row.filled, row.remaining, row.fee, row.cash_delta].every(
           (v) => typeof v === "string" && /^-?\d+(?:\.\d+)?$/.test(v),
         ) ||
         ![row.receipt_sha256, row.book_sha256].every((h) => /^[a-f0-9]{64}$/.test(h))
       )
-        throw new Error();
+        throw new Error(refusal(200, null));
       setResult(row);
-    } catch {
-      if (!controller.signal.aborted) setError(true);
+    } catch (failure) {
+      if (!controller.signal.aborted)
+        setError(failure instanceof Error && failure.message ? failure.message : refusal(0, null));
     } finally {
       if (!controller.signal.aborted) setBusy(false);
     }
@@ -108,8 +131,11 @@ function Simulation({ item }: { item: Item }) {
   return (
     <div>
       <p>
-        Depth-constrained v1 uses only displayed quantities at the selected time. Assume enough cash or
-        inventory. No latency or queue. This isolated simulation changes no balances.
+        This is an estimate from one recorded book, not a fill. Depth-constrained v1 uses only the
+        displayed quantities at that time. It assumes enough cash or inventory, with no latency or queue.
+        Each level is charged the venue's taker fee, exactly, with no rounding. Paper fills round fees down
+        to the pair's price decimals. Snapshots with a failed read have no book. Nothing here changes a
+        balance, a run or an order.
       </p>
       <fieldset disabled={busy} onChange={clear}>
         <legend>Historical order</legend>
@@ -152,11 +178,12 @@ function Simulation({ item }: { item: Item }) {
           Simulate fill
         </button>
       </fieldset>
-      {error && <p role="alert">Fill unavailable. Check the prices and quantity or refresh the recording.</p>}
+      {error && <p role="alert">{error}</p>}
       {result && (
         <div role="status">
           <p>
             Filled {result.filled} of {result.requested} · {result.remaining} unfilled
+            {result.unfilled_because && ` ${unfilled[result.unfilled_because]}`}
           </p>
           <p>
             Fee {result.fee} at {result.fee_bps} bps · Quote balance change {result.cash_delta}
