@@ -69,6 +69,14 @@ it("accepts only the queue sizes the replay API accepts and says the real queue 
   for (const value of ["1000000.5", "1000000.01", "1000001", "-1", "01", "1.234", "1e3"]) expect(refused(value)).toBe(true);
 });
 
+it("says the assumptions bound each decision, not the whole run", async () => {
+  render(<PredictionReplay {...pack.market} saved={saved} />);
+  fireEvent.change(screen.getByLabelText("Import recording"),{target:{files:[{size:200,text:async () => JSON.stringify(recording)}]}});
+  await screen.findByRole("button", {name:"Replay recording"});
+  fireEvent.click(screen.getByLabelText("Simulate queue and latency"));
+  expect(screen.getByText(/each decision, not the whole run/)).toBeDefined();
+});
+
 it("suppresses incomplete queue evidence and its export", async () => {
   const {ReplayHashes} = await import("./ReplayEvidence");
   render(<ReplayHashes evidence={{

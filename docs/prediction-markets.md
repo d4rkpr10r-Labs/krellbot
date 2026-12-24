@@ -380,7 +380,8 @@ still be open and the forecast current when the order arrives. With 10
 contracts at the limit, nine ahead and two requested, at most one fills
 there. The assumptions never give a decision more contracts or better prices
 than the default replay, and never let it pass a check that the default
-replay fails.
+replay fails. This holds for each decision, not the whole run, because a
+missed entry can lead to a cheaper later fill.
 
 This is a sensitivity check. Public snapshots cannot establish actual queue
 position, cancellation priority or arrival time. The evidence manifest

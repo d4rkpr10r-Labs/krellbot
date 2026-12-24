@@ -259,9 +259,10 @@ def register(app: FastAPI) -> None:
             set(body) - {"recording_sha256", "comparison", "execution"} != {"recording", "strategy"}
             or not isinstance(body.get("recording_sha256", ""), str)
             or not isinstance(body.get("comparison", {}), dict)
-            or not isinstance(body.get("execution", {}), dict)
         ):
             return _error(PredictionReadError(400, "invalid_replay", "Supply a recording and strategy."))
+        if not isinstance(body.get("execution", {}), dict):
+            return _error(PredictionReadError(400, "invalid_replay", "Invalid execution scenario."))
         try:
             result = await run_in_threadpool(replay, home=request.app.state.krellbot.home, **body)
         except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError) as exc:

@@ -187,7 +187,8 @@ export function PredictionReplay({ provider, market_id, saved }: {
         {execution && <>
           <p className="market-note">Competing orders take the selected number of contracts from the best
             prices. A delayed order can take only depth shown by both the first later book and the book it
-            arrives at. The real queue position and latency are unknown.</p>
+            arrives at. This holds for each decision, not the whole run, because a missed entry can lead to a
+            cheaper later fill. The real queue position and latency are unknown.</p>
           <label>Contracts ahead<input inputMode="decimal" required maxLength={10}
             pattern="(0|[1-9][0-9]{0,5})([.][0-9]{1,2})?|1000000([.]0{1,2})?" value={execution.ahead}
             onChange={e => setExecution({...execution, ahead:e.target.value})} /></label>

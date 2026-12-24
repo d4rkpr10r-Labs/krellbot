@@ -52,7 +52,8 @@ def _with(book, intent, levels):
 def _remaining(levels, arrival, ahead, reach, grid):
     """The first book's depth that the arrival book still shows at a price, less `ahead` from the best prices.
 
-    The default match can reach the first `reach` levels. Depth removed from them must be on the price grid.
+    The default match can reach the first `reach` levels. An off-grid one keeps all its depth. The ledger never
+    fills there: its match refuses the order at that level, and it reaches the level whenever the default match does.
     """
     shown = {level.price: level.qty for level in arrival}
     kept = []
@@ -60,11 +61,20 @@ def _remaining(levels, arrival, ahead, reach, grid):
         qty = min(level.qty, shown.get(level.price, Decimal(0)))
         used = min(ahead, qty)
         ahead -= used
-        if used < qty:
+        if index < reach and not grid.check(level.price).ok:
+            kept.append(level)
+        elif used < qty:
             kept.append(replace(level, qty=qty - used))
-        if index < reach and qty - used < level.qty and not grid.check(level.price).ok:
-            raise ValueError("off_grid_depth")
     return tuple(kept)
+
+
+def _affordable(fees, limit, quantity, reach, available):
+    """Whether the cash reserve of the default match, over the first book's `reach` levels, is available."""
+    try:
+        return estimate_buy_reserve(fees, limit, quantity, reach) <= available
+    except (ArithmeticError, TypeError, ValueError):
+        # The ledger's own estimate fails the same way, so it refuses that book unchanged.
+        return False
 
 
 class QueueReplay(PredictionRuns):
@@ -89,16 +99,17 @@ class QueueReplay(PredictionRuns):
         intent = choice["intent"]
         if intent not in (BUY_YES, BUY_NO):
             raise ValueError("unsupported_scenario_intent")
-        (earlier, side), (arrival, _) = _side(first, intent), _side(book, intent)
-        # A crossed book stays invalid. Removing one of its levels must never make it tradable.
-        if earlier.crossed or arrival.crossed:
-            return checked, first if earlier.crossed else book, observed, at, charges
         limit, quantity = Decimal(choice["limit_price"]), Decimal(choice["quantity"])
         reach = sum(level.price <= limit for level in first.executable(intent))
+        (earlier, side), (arrival, _) = _side(first, intent), _side(book, intent)
+        # The default replay refuses a crossed first book, and an order whose cash reserve for it is unavailable.
+        # The ledger then checks that book unchanged, so its own checks refuse first, for the same reason.
+        # The reserve grows with each level the order can reach, so removing a level never relaxes this check.
+        if earlier.crossed or not _affordable(charges, limit, quantity, reach, available):
+            return checked, first, observed, at, charges
+        # A crossed arrival book stays invalid. Removing one of its levels must never make it tradable.
+        if arrival.crossed:
+            return checked, book, observed, at, charges
+        # Removing depth never changes what the ledger checks before matching, so those checks refuse first.
         levels = _remaining(getattr(earlier, side), getattr(arrival, side), self.ahead, reach, checked.price_grid)
-        adjusted = _with(first, intent, levels)
-        # The cash reserve grows with each level the order can reach. Removing a level never lowers it.
-        left = sum(level.price <= limit for level in adjusted.executable(intent))
-        if left < reach and estimate_buy_reserve(charges, limit, quantity, reach) > available:
-            raise ValueError("insufficient_available_cash")
-        return checked, adjusted, observed, at, charges
+        return checked, _with(first, intent, levels), observed, at, charges

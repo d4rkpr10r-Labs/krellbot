@@ -128,6 +128,59 @@ def test_a_delay_never_passes_a_ledger_check_the_default_replay_fails(change, re
     assert delayed["account"]["orders"] == []
 
 
+def off_grid_ask_within_the_limit(frames):
+    ladder(frames[1], asks=(("0.495", "1"), ("0.50", "10")))
+
+
+def two_asks_within_the_limit(frames):
+    ladder(frames[1], asks=(("0.49", "1"), ("0.50", "10")))
+
+
+@pytest.mark.parametrize(("change", "reason"), [(coarser_grid, "off_grid_limit"), (larger_minimum, "invalid_quantity")])
+@pytest.mark.parametrize(
+    ("book", "config", "options"),
+    [
+        (None, strategy(), assumptions("1")),
+        (None, strategy(), assumptions("1", 1500)),
+        (off_grid_ask_within_the_limit, strategy(), assumptions("0", 1500)),
+        # This balance affords one level at 0.50, so the default replay's reserve for two levels fails too.
+        (two_asks_within_the_limit, strategy(capital="1.180099", quantity="100"), assumptions("1")),
+    ],
+)
+def test_a_decision_both_replays_refuse_keeps_the_default_replays_reason(change, reason, book, config, options):
+    # The first later book's market refuses the order. Removed depth and the cash reserve must not answer first.
+    frames = [observation(NOW), observation(NOW + 1000), observation(NOW + 2000)]
+    change(frames)
+    if book:
+        book(frames)
+    data = recording(*frames)
+    plain = [event for event in outcomes(replay(data, config)) if event[0] == "refused"]
+    assert plain == [("refused", reason, None)]
+    queued = replay(data, config, execution=options)
+    assert [event for event in outcomes(queued) if event[0] == "refused"] == plain
+    assert queued["account"]["orders"] == []
+
+
+def test_an_off_grid_level_refuses_a_delayed_order_only_where_the_default_match_reaches_it():
+    # The default replay fills both contracts at 0.48 and never reaches the off-grid 0.495 level.
+    first = ladder(observation(NOW + 1000), asks=(("0.48", "10"), ("0.495", "1")))
+    arrival = ladder(observation(NOW + 2000), asks=(("0.48", "10"),))
+    data = recording(observation(NOW), first, arrival)
+    event = replay(data, exact())["events"][1]
+    plain = event["order"]
+    assert (event["status"], plain["filled"]) == ("filled", "2")
+    delayed = replay(data, exact(), execution=assumptions(latency=1500))
+    assert [event["status"] for event in delayed["events"]] == ["waiting", "waiting", "filled"]
+    assert delayed["events"][2]["order"] == plain
+    # With nine contracts ahead, the order reaches that level, and the ledger refuses it there.
+    queued = replay(data, exact(), execution=assumptions("9", 1500))
+    assert outcomes(queued)[1:] == [
+        ("waiting", "awaiting_simulated_latency", None),
+        ("refused", "off_grid_depth", None),
+    ]
+    assert queued["account"]["orders"] == []
+
+
 def test_a_queue_refusal_drops_the_decision_like_the_default_replay():
     spoiled = ladder(observation(NOW + 1000), asks=(("0.495", "1"), ("0.50", "10")))
     data = recording(observation(NOW), spoiled, observation(NOW + 2000))
@@ -141,6 +194,17 @@ def test_competition_never_relaxes_the_cash_reserve_of_the_default_replay():
     # This balance buys 2.28 contracts at 0.50 in one fill. A second level at or below 0.50 needs a larger reserve.
     config = strategy(capital="1.180099", quantity="100")
     data = recording(observation(NOW), ladder(observation(NOW + 1000), asks=(("0.49", "1"), ("0.50", "10"))))
+    assert outcomes(replay(data, config))[1] == ("refused", "insufficient_available_cash", None)
+    queued = replay(data, config, execution=assumptions("1"))
+    assert outcomes(queued)[1] == ("refused", "insufficient_available_cash", None)
+    assert queued["account"]["orders"] == []
+
+
+def test_a_cash_refusal_keeps_its_reason_when_competition_sends_the_order_to_an_off_grid_level():
+    # The default replay fills at 0.48 alone, but its reserve for both levels within the limit fails.
+    # One contract ahead would send the rest on to the off-grid 0.495 level. The reserve check answers first.
+    config = strategy(capital="1.180099", quantity="100")
+    data = recording(observation(NOW), ladder(observation(NOW + 1000), asks=(("0.48", "3"), ("0.495", "5"))))
     assert outcomes(replay(data, config))[1] == ("refused", "insufficient_available_cash", None)
     queued = replay(data, config, execution=assumptions("1"))
     assert outcomes(queued)[1] == ("refused", "insufficient_available_cash", None)
@@ -227,6 +291,20 @@ def test_authenticated_comparison_rebinds_queue_scenario_and_refuses_unknown_fie
     )
     assert post(assumptions("9"))[2]["event"] == result["events"][1]
     assert post(assumptions("8"))[0] == 400
+
+
+def test_a_present_but_malformed_execution_scenario_is_named_in_the_refusal(tmp_path):
+    app = _build_app(tmp_path)
+    headers = session(app)
+
+    def post(body):
+        return call(app, PATH, headers, "POST", json.dumps(body).encode())
+
+    for value in (None, [], [assumptions()], "9", 9, True):
+        status, _, reply = post({"recording": tape(), "strategy": exact(), "execution": value})
+        assert (status, reply["error"]["message"]) == (400, "Invalid execution scenario.")
+    status, _, reply = post({"recording": tape(), "execution": assumptions()})
+    assert (status, reply["error"]["message"]) == (400, "Supply a recording and strategy.")
 
 
 def test_competition_cannot_hide_invalid_prices_on_the_execution_book():
