@@ -64,6 +64,7 @@ import {
   type StoredResult,
 } from "./client";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { PageHeader } from "../../components/page/PageHeader";
 import { getCsrf } from "../../session";
 import { plainTime } from "../../components/format/timeFormat";
 import {
@@ -94,6 +95,7 @@ import "./ResearchView.batch.signal.css";
 import "./ResearchView.resultLabel.signal.css";
 import "./ResearchView.sweep.signal.css";
 import "./ResearchView.walkForward.signal.css";
+import { SeededStudy } from "./SeededStudy";
 import "./ResearchView.portfolio.signal.css";
 
 export type { ResearchClient, StoredResult } from "./client";
@@ -127,6 +129,7 @@ type TraceTarget = {
 };
 
 type TraceBar = {
+  protections?: { version?: unknown; status?: unknown; reason?: unknown };
   bar_ts?: unknown;
   input?: { close?: unknown };
   conditions?: TraceCondition[];
@@ -669,6 +672,23 @@ function describeBarDecision(
   }
   if (!long) {
     if (reason === "entry" && bar.target?.long === true && hasNextBar) {
+      const guard = bar.protections;
+      if (guard !== undefined && (guard?.version !== 1 || guard.status !== "clear")) {
+        const label = new Map([
+          ["cooldown", "cooldown"],
+          ["stoploss_guard", "stop-loss guard"],
+          ["drawdown_lock", "drawdown lock"],
+          ["low_profit_lock", "low-profit lock"],
+        ]).get(typeof guard?.reason === "string" ? guard.reason : "");
+        return {
+          decision: "stay flat",
+          note: guard?.version === 1 && guard.status === "locked" && label
+            ? `The entry rule fired, but the ${label} blocked the buy.`
+            : "Entry protection evidence is unavailable. The buy is held.",
+          stop: "Stop price: none (no open position)",
+          legs,
+        };
+      }
       return {
         decision: "enter",
         note: "The entry rule fired while flat. The buy fills at the next bar's open.",
@@ -1636,17 +1656,11 @@ export function ResearchView({
       role="region"
       aria-label="Research"
     >
-      <header className="kbot-shell__pagehead">
-        <div className="kbot-shell__pagehead-copy">
-          <div className="kbot-shell__heading-row">
-            <h1 className="kbot-shell__heading">Research</h1>
-            <PreviewChip view="research" />
-          </div>
-          <p className="kbot-shell__pagesub">
-            Backtest a crypto strategy on historical candles. Simulations and
-            fixtures are not market performance or live trading results.
-          </p>
-        </div>
+      <PageHeader
+        title="Research"
+        titleAside={<PreviewChip view="research" />}
+        subtitle="Backtest a crypto strategy on historical candles. Simulations and fixtures are not market performance or live trading results."
+        actions={storedResult || onOpenMarkets ? (
         <div className="kbot-research__runbar">
           {storedResult ? (
             <button type="button" onClick={() => resultsHeading.current?.focus()}>
@@ -1663,7 +1677,8 @@ export function ResearchView({
             </button>
           ) : null}
         </div>
-      </header>
+        ) : null}
+      />
 
       <div className="kbot-research__setup">
         <section
@@ -2203,6 +2218,7 @@ export function ResearchView({
         />
       ) : null}
 
+      {storedResult && jobId ? <SeededStudy key={jobId} jobId={jobId} /> : null}
       {storedResult ? (
         <button
           type="button"
