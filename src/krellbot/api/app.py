@@ -877,34 +877,9 @@ _SIZE_PREVIEW_SHAPE_DETAIL = (
 )
 
 
-def _read_journal_records(home: Path) -> list[dict]:
-    """Return every valid tick record under ``<home>/journal/*.jsonl``.
-
-    Malformed lines and unreadable files are skipped, never fatal: the
-    history view is read-only evidence over an append-only journal, so a
-    torn last line must not take the panel down.
-    """
-
-    journal_dir = Path(home) / "journal"
-    if not journal_dir.is_dir():
-        return []
-    records: list[dict] = []
-    for path in sorted(journal_dir.glob("*.jsonl")):
-        try:
-            text = path.read_text(encoding="utf-8")
-        except (OSError, UnicodeError):
-            continue
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                record = json.loads(line)
-            except (json.JSONDecodeError, ValueError):
-                continue
-            if isinstance(record, dict):
-                records.append(record)
-    return records
+# Paper health's journal reader lives in ``alerts``, so the Operations status
+# reads the same records.
+_read_journal_records = alerts_app.read_journal_records
 
 
 # Closed feed failure codes the tick journals (cli.FEED_FAILURE_CODES).

@@ -855,6 +855,37 @@ def current_arm_ticks(records: Iterable[object], armed: ArmedFeed) -> list[dict]
     return out
 
 
+def read_journal_records(home: Path) -> list[dict]:
+    """Return every valid tick record under ``<home>/journal/*.jsonl``.
+
+    Malformed lines and unreadable files are skipped, never fatal: the
+    history view is read-only evidence over an append-only journal, so a
+    torn last line must not take the panel down. Paper health and the
+    Operations status both read through this, so a run never reads two ways.
+    """
+
+    journal_dir = Path(home) / "journal"
+    if not journal_dir.is_dir():
+        return []
+    records: list[dict] = []
+    for path in sorted(journal_dir.glob("*.jsonl")):
+        try:
+            text = path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError):
+            continue
+        for line in text.splitlines():
+            line = line.strip()
+            if not line:
+                continue
+            try:
+                record = json.loads(line)
+            except (json.JSONDecodeError, ValueError):
+                continue
+            if isinstance(record, dict):
+                records.append(record)
+    return records
+
+
 # Tick refusal codes that are a deliberate hold the person chose, not a fault:
 # the daily loss limit holding new buys. Paper health reports them as
 # ``held`` (with the code as ``held_reason``), and such a check still counts

@@ -14,7 +14,9 @@ _BASE = "/api/v1/operations/status"
 _HEADERS = {"Cache-Control": "no-store"}
 # The headers of the workstation's other event streams.
 _STREAM_HEADERS = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
-MAX_STREAMS = 4  # Open streams per workstation. Each holds at most one worker thread at a time.
+# Open streams per workstation. A stream that ends during a read gives its slot
+# back at once, and that read still finishes in its worker thread.
+MAX_STREAMS = 4
 FRAMES = 300  # A stream ends after this many pushes and the browser opens a new one.
 INTERVAL_S = 2.0  # Between pushes.
 SHARED_S = 10  # Run data is shared by every stream for up to this long.
@@ -33,15 +35,17 @@ class SharedStatus:
     def __call__(self, state, *, refresh=False):
         from krellbot.api.app import _app_now, _scheduler_supervisor, _scheduler_write_root
 
+        def clock_ms():
+            return int((state.clock or time.time)() * 1000)
+
         with self._lock:
-            now_ms = int((state.clock or time.time)() * 1000)
             data = self._data
             next_tick = data["schedule"]["next_tick_ms"] if data else None
             if (
                 refresh
                 or data is None
                 or time.monotonic() - self._read_at >= SHARED_S
-                or (next_tick is not None and now_ms >= next_tick)
+                or (next_tick is not None and clock_ms() >= next_tick)
             ):
                 try:
                     scheduler = supervise.effective_scheduler_status(
@@ -52,7 +56,8 @@ class SharedStatus:
                     )
                 except (ValueError, RuntimeError, OSError):
                     scheduler = None
-                data = operations_status.snapshot(state.home, now_ms=now_ms, scheduler=scheduler)
+                # The snapshot reads the clock after the scheduler and the runs.
+                data = operations_status.snapshot(state.home, clock_ms=clock_ms, scheduler=scheduler)
                 self._data, self._read_at = data, time.monotonic()
         return {**data, "frozen": live_gate.freeze_state(state.home).engaged}
 

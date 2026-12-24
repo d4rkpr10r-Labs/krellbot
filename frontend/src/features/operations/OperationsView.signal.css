@@ -874,6 +874,12 @@
   clip-path: inset(50%);
 }
 
+/* Read once keeps focus while it reads, so it is marked, not disabled. */
+.kbot-ops .kbot-ops__health button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 .kbot-ops .kbot-ops__health caption {
   padding: 0 0 var(--space-2);
   text-align: left;

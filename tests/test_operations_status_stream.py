@@ -63,7 +63,6 @@ def test_last_checks_and_two_slot_rotation_match_scheduler_without_remote_reads(
 def test_spot_health_and_faults_do_not_expose_provider_or_local_details(tmp_path, monkeypatch):
     import json
 
-    from krellbot import journal
     from krellbot.service import supervise
     from tests import test_live_kill_switch_keeps_exits_and_stops as spot
 
@@ -84,7 +83,7 @@ def test_spot_health_and_faults_do_not_expose_provider_or_local_details(tmp_path
         "ts": 3605,
         "detail": {"pair": spot.PAIR, "mode": "paper", "reason": "fetch_error", "raw": "private provider data"},
     }
-    monkeypatch.setattr(journal, "read_records_lenient", lambda _: [tick])
+    _journal(tmp_path, json.dumps(tick).encode())
     result = call(app, BASE, headers)[2]
     assert result["schedule"]["enabled"] is None
     assert result["spot"][0]["health"] == "feed_error"
@@ -99,7 +98,8 @@ def test_spot_health_and_faults_do_not_expose_provider_or_local_details(tmp_path
     assert "private" not in json.dumps(result)
     (tmp_path / "run").mkdir(exist_ok=True)
     (tmp_path / "run" / "prediction-runs.enabled").touch()
-    assert call(app, BASE, headers)[2]["events"] is None
+    # No database yet: no event runs, as the scheduler reads them.
+    assert call(app, BASE, headers)[2]["events"] == []
 
 
 def test_spot_health_reads_the_same_state_as_paper_health_for_the_run(tmp_path, monkeypatch):
@@ -237,6 +237,13 @@ def _scheduled(monkeypatch):
     )
 
 
+def _journal(home, *lines):
+    """Write these raw lines, each ended by a newline, as the January 1970 journal."""
+    path = home / "journal" / "1970-01.jsonl"
+    path.parent.mkdir(exist_ok=True)
+    path.write_bytes(b"".join(line + b"\n" for line in lines))
+
+
 def test_a_stream_past_the_open_limit_is_refused_until_one_closes(tmp_path, monkeypatch):
     import asyncio
 
@@ -359,3 +366,232 @@ def test_a_paused_event_run_holding_a_position_keeps_its_place_in_the_rotation(w
         "last_ms": None,
         "next_ms": None,
     }
+
+
+def _arm_events(home, *numbers):
+    """Arm event runs ``run-N`` on markets ``EVENT-N``, none checked yet."""
+    from krellbot.application import prediction_runs
+
+    client = prediction_runs.PredictionRuns(home, {}, clock_ms=lambda: events.NOW)
+    for n in numbers:
+        client.command("arm", events.config("kalshi", run_id=f"run-{n}", market_id=f"EVENT-{n}"))
+    return client
+
+
+def _save_check(home, run_id, last_check_ms, decision=None):
+    """Store a check of the run, as the scheduler saves one."""
+    import json
+    import sqlite3
+    from contextlib import closing
+
+    with closing(sqlite3.connect(home / "ops.sqlite")) as db:
+        db.execute(
+            "UPDATE prediction_runs SET payload=json_set(payload, '$.last_check_ms', ?, '$.last_decision', json(?))"
+            " WHERE id=?",
+            (last_check_ms, json.dumps(decision), run_id),
+        )
+        db.commit()
+
+
+def test_a_check_saved_while_the_status_is_read_is_not_a_clock_error(tmp_path, monkeypatch):
+    import json
+
+    from krellbot.application import alerts
+    from krellbot.service import supervise
+    from tests import test_live_kill_switch_keeps_exits_and_stops as spot
+
+    monkeypatch.delenv("KRELLBOT_PREDICTIONS_OFFLINE", raising=False)
+    app = _build_app(tmp_path)
+    clock = [3_700.0]
+    app.state.krellbot.clock = lambda: clock[0]
+    headers = session(app)
+    spot._arm(tmp_path, mode="paper")
+    _arm_events(tmp_path, 0)
+    read_journal = alerts.read_journal_records
+
+    def event_check_saved_during_the_scheduler_read(*args, **kwargs):
+        clock[0] = 3_701.5
+        _save_check(tmp_path, "run-0", 3_701_400)
+        return {"enabled": True, "installed": True, "last_error": None, "kind": "container"}
+
+    def spot_check_saved_during_the_journal_read(home):
+        clock[0] = 3_702.5
+        detail = {"pair": spot.PAIR, "mode": "paper", "reason": "hold"}
+        tick = {"kind": "tick", "venue": spot.VENUE, "pack": spot.PACK, "bar_ts": 3_600_000, "ts": 3_702}
+        _journal(tmp_path, json.dumps({**tick, "detail": detail}).encode())
+        return read_journal(home)
+
+    monkeypatch.setattr(supervise, "effective_scheduler_status", event_check_saved_during_the_scheduler_read)
+    monkeypatch.setattr(alerts, "read_journal_records", spot_check_saved_during_the_journal_read)
+    data = call(app, BASE, headers)[2]
+    assert [(r["health"], r["last_ms"], r["next_ms"]) for r in data["events"]] == [("checked", 3_701_400, 7_260_000)]
+    assert [(r["health"], r["next_ms"]) for r in data["spot"]] == [("checked", 7_260_000)]
+    assert data["as_of_ms"] == 3_702_500
+
+
+def test_spot_health_reads_the_journal_lines_paper_health_reads(tmp_path, monkeypatch):
+    import json
+
+    from tests import test_live_kill_switch_keeps_exits_and_stops as spot
+
+    _scheduled(monkeypatch)
+    app = _build_app(tmp_path)
+    app.state.krellbot.clock = lambda: 3_700
+    headers = session(app)
+    spot._arm(tmp_path, mode="paper")
+    detail = {"pair": spot.PAIR, "mode": "paper", "reason": "hold"}
+    tick = {"kind": "tick", "venue": spot.VENUE, "pack": spot.PACK, "bar_ts": 3_600_000, "ts": 3_601, "detail": detail}
+    failed = {**tick, "ts": 3_605, "detail": {**detail, "reason": "fetch_error", "error": "upstream\u2028timeout"}}
+    for lines in (
+        (b"\xff not UTF-8", json.dumps(tick).encode()),
+        # As journal.append writes it: the line separator is not escaped.
+        (json.dumps(tick).encode(), json.dumps(failed, ensure_ascii=False).encode()),
+    ):
+        _journal(tmp_path, *lines)
+        state = call(app, "/api/v1/paper/health", headers)[2]["state"]
+        assert call(app, BASE, headers)[2]["spot"][0]["health"] == state, lines
+
+
+def test_a_journal_paper_health_cannot_read_leaves_spot_health_unknown_in_every_push(tmp_path, monkeypatch):
+    import asyncio
+    import json
+
+    from krellbot.api import operations_status
+    from tests import test_live_kill_switch_keeps_exits_and_stops as spot
+
+    _scheduled(monkeypatch)
+    monkeypatch.setattr(operations_status, "INTERVAL_S", 0.01)
+    app = _build_app(tmp_path)
+    app.state.krellbot.clock = lambda: 3_700
+    headers = session(app)
+    spot._arm(tmp_path, mode="paper")
+    detail = {"pair": spot.PAIR, "mode": "paper", "reason": "hold"}
+    tick = {"kind": "tick", "venue": spot.VENUE, "pack": spot.PACK, "bar_ts": 3_600_000, "ts": 3_605, "detail": detail}
+    # Nested past the recursion limit: paper health's reader raises on this line.
+    _journal(tmp_path, b"[" * 100_000, json.dumps(tick).encode())
+    assert call(app, BASE, headers)[2]["spot"] is None
+
+    async def scenario():
+        stream = _Stream(app, headers)
+        assert await stream.status() == 200
+        for _ in range(2):
+            assert b'"spot":null' in await stream.frame()
+        await stream.hang_up()
+
+    asyncio.run(asyncio.wait_for(scenario(), 30))
+
+
+def test_an_event_run_saved_before_it_was_funded_holds_nothing_and_hides_no_run(tmp_path, monkeypatch):
+    from krellbot.execution import event_contracts
+
+    _scheduled(monkeypatch)
+    monkeypatch.delenv("KRELLBOT_PREDICTIONS_OFFLINE", raising=False)
+    app = _build_app(tmp_path)
+    app.state.krellbot.clock = lambda: 3610
+    headers = session(app)
+    _arm_events(tmp_path, 0)
+    # The workstation stops after saving the next run and before funding it.
+    monkeypatch.setattr(event_contracts.PredictionPaperLedger, "fund", lambda self, owner, amount: None)
+    client = _arm_events(tmp_path, 1)
+    rows = call(app, BASE, headers)[2]["events"]
+    assert [(r["market"], r["eligible"], r["health"], r["next_ms"]) for r in rows] == [
+        ("EVENT-0", True, "waiting", 3_660_000),
+        ("EVENT-1", True, "waiting", 3_660_000),
+    ]
+    client.command("pause", {"run_id": "run-1"})
+    rows = call(app, BASE, headers)[2]["events"]
+    assert [(r["eligible"], r["health"], r["next_ms"]) for r in rows] == [
+        (True, "waiting", 3_660_000),
+        (False, "paused", None),
+    ]
+
+
+def test_enabled_event_runs_with_no_run_stored_read_as_no_runs(tmp_path, monkeypatch):
+    import sqlite3
+    from contextlib import closing
+
+    _scheduled(monkeypatch)
+    app = _build_app(tmp_path)
+    headers = session(app)
+    (tmp_path / "run").mkdir(exist_ok=True)
+    (tmp_path / "run" / "prediction-runs.enabled").touch()
+    for table in ("unrelated (id INTEGER)", "prediction_runs (id TEXT PRIMARY KEY, payload TEXT NOT NULL)"):
+        with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db:
+            db.execute("CREATE TABLE " + table)
+            db.commit()
+        assert call(app, BASE, headers)[2]["events"] == [], table
+
+
+def test_offline_event_feeds_leave_every_event_run_without_a_next_check(tmp_path, monkeypatch):
+    _scheduled(monkeypatch)
+    monkeypatch.delenv("KRELLBOT_PREDICTIONS_OFFLINE", raising=False)
+    app = _build_app(tmp_path)
+    app.state.krellbot.clock = lambda: 3610
+    headers = session(app)
+    _arm_events(tmp_path, 0, 1)
+    monkeypatch.setenv("KRELLBOT_PREDICTIONS_OFFLINE", "1")
+    data = call(app, BASE, headers)[2]
+    assert data["schedule"]["offline"] is True and data["schedule"]["next_tick_ms"] == 3_660_000
+    assert [(r["health"], r["next_ms"]) for r in data["events"]] == [("waiting", None), ("waiting", None)]
+
+
+def test_an_event_check_dated_after_the_clock_hides_every_event_estimate(tmp_path, monkeypatch):
+    _scheduled(monkeypatch)
+    monkeypatch.delenv("KRELLBOT_PREDICTIONS_OFFLINE", raising=False)
+    app = _build_app(tmp_path)
+    app.state.krellbot.clock = lambda: 3610
+    headers = session(app)
+    _arm_events(tmp_path, 0, 1)
+    _save_check(tmp_path, "run-0", 3_610_001)
+    rows = call(app, BASE, headers)[2]["events"]
+    assert [(r["health"], r["last_ms"], r["next_ms"]) for r in rows] == [
+        ("clock_error", None, None),
+        ("waiting", None, None),
+    ]
+
+
+def test_an_event_run_overdue_in_the_rotation_or_refused_reads_so(tmp_path, monkeypatch):
+    _scheduled(monkeypatch)
+    monkeypatch.delenv("KRELLBOT_PREDICTIONS_OFFLINE", raising=False)
+    app = _build_app(tmp_path)
+    app.state.krellbot.clock = lambda: 10_000
+    headers = session(app)
+    _arm_events(tmp_path, 0, 1)
+    # Two runs and two checks a tick: a check more than two ticks old is overdue.
+    _save_check(tmp_path, "run-0", 10_000_000 - 7_200_001)
+    _save_check(tmp_path, "run-1", 9_000_000, {"status": "refused", "reason": "stale_book"})
+    assert [r["health"] for r in call(app, BASE, headers)[2]["events"]] == ["stale", "refused"]
+
+
+def test_a_session_revoked_during_the_read_gets_no_push():
+    import asyncio
+
+    from krellbot.api.operations_status import stream
+
+    allowed = [True]
+
+    def snapshot():
+        allowed[0] = False  # The session ends while the runs are read.
+        return {"schema_version": 1, "frozen": False}
+
+    async def consume():
+        iterator = stream(snapshot, lambda: allowed[0], interval=0)
+        assert (await anext(iterator)).startswith(b"retry: ")
+        assert await anext(iterator, None) is None
+
+    asyncio.run(consume())
+
+
+def test_each_push_reads_the_freeze_while_run_data_is_shared(tmp_path, monkeypatch):
+    from krellbot.api.operations_status import SharedStatus
+    from krellbot.application import live_gate
+
+    _scheduled(monkeypatch)
+    state = _build_app(tmp_path).state.krellbot
+    shared = SharedStatus()
+    state.clock = lambda: 3610
+    assert shared(state)["frozen"] is False
+    live_gate.engage_kill(tmp_path, reason="synthetic freeze", now=3610)
+    state.clock = lambda: 3611
+    again = shared(state)
+    assert again["frozen"] is True and again["as_of_ms"] == 3_610_000  # the run data is shared

@@ -8,10 +8,10 @@ reads local records only. It never starts a check or calls a market.
 
 ## Spot runs
 
-**Health** is the word **Run** shows for the run's paper health, read by the
-same rule. **Next check** is the scheduler's next tick. A market read from
-local files has no scheduled check. **Deployments** shows each spot run's
-last check.
+**Health** names the run's paper health in a word. **Run** describes the
+same state in a sentence, read from the same records by the same rule.
+**Next check** is the scheduler's next tick. A market read from local files
+has no scheduled check. **Deployments** shows each spot run's last check.
 
 ## Event runs
 

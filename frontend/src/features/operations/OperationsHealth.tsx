@@ -187,6 +187,7 @@ export function OperationsHealth(): JSX.Element {
   const [reading, setReading] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
   const request = useRef<AbortController | null>(null);
+  const heading = useRef<HTMLHeadingElement>(null);
 
   useEffect(() => {
     setStatus(null);
@@ -286,6 +287,8 @@ export function OperationsHealth(): JSX.Element {
   }
 
   function retry(): void {
+    // The buttons go while the stream reconnects: keep keyboard focus in the panel.
+    heading.current?.focus();
     request.current?.abort();
     request.current = null;
     setReading(false);
@@ -294,6 +297,10 @@ export function OperationsHealth(): JSX.Element {
   }
 
   const stopped = mode === "stopped";
+  // A read announces only its own failure. It never repeats that live updates stopped.
+  const notice = !stopped ? ""
+    : readFailed ? "Health could not be read."
+    : reading || once ? "" : "Live updates stopped.";
   return (
     <section
       className="kbot-ops__panel kbot-ops__health"
@@ -301,17 +308,16 @@ export function OperationsHealth(): JSX.Element {
       data-testid="ops-paper-health"
     >
       <div className="kbot-ops__panel-head">
-        <h2 className="kbot-ops__panel-title" id="ops-health-title">Paper run health</h2>
+        <h2 className="kbot-ops__panel-title" id="ops-health-title" ref={heading} tabIndex={-1}>Paper run health</h2>
         <span className="kbot-ops__health-connection" data-testid="ops-health-connection">
           {CONNECTION[mode]}
         </span>
       </div>
-      <p className="kbot-ops__health-alert" role="status">
-        {stopped ? (readFailed ? "Health could not be read." : "Live updates stopped.") : ""}
-      </p>
+      <p className="kbot-ops__health-alert" role="status">{notice}</p>
       {stopped && (
         <div className="kbot-ops__row-actions">
-          <button type="button" disabled={reading} onClick={() => void readOnce()}>
+          {/* Not disabled while reading: a disabled button would drop keyboard focus to the page. */}
+          <button type="button" aria-disabled={reading} onClick={() => { if (!reading) void readOnce(); }}>
             {reading ? "Reading…" : "Read once"}
           </button>
           <button type="button" onClick={retry}>Retry updates</button>

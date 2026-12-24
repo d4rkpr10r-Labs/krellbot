@@ -102,8 +102,9 @@ it("shows each push as a table and announces nothing while live", async () => {
   expect(panel().textContent).toContain("Up to 2 event runs per check.");
   // The freeze panel shows the freeze; this panel does not repeat it.
   expect(panel().textContent).not.toMatch(/frozen|freeze/i);
-  await act(async () => source().push(reading({ spot: [] })));
+  await act(async () => source().push(reading({ spot: [], events: [] })));
   expect(panel().textContent).toContain("No paper spot runs.");
+  expect(panel().textContent).toContain("No paper event runs.");
   expect(announced()).toBe("");
 });
 
@@ -149,7 +150,7 @@ it("reads once on request and drops an answer that comes after the panel is gone
   const view = render(<OperationsHealth />);
   expect(announced()).toBe("Live updates stopped.");
   fireEvent.click(screen.getByRole("button", { name: "Read once" }));
-  expect(screen.getByRole("button", { name: "Reading…" })).toHaveProperty("disabled", true);
+  expect(screen.getByRole("button", { name: "Reading…" }).getAttribute("aria-disabled")).toBe("true");
   await act(async () => answer(Response.json(reading())));
   expect(panel().textContent).toContain("Read once at");
   expect(screen.queryByTestId("ops-health-spot")).not.toBeNull();
@@ -168,6 +169,48 @@ it("says so when a read once fails, and shows no reading", async () => {
   await settle();
   expect(announced()).toBe("Health could not be read.");
   expect(panel().textContent).toContain("Health unknown.");
+});
+
+it("keeps keyboard focus on Read once while it reads", async () => {
+  vi.stubGlobal("EventSource", undefined);
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>(() => undefined)));
+  render(<OperationsHealth />);
+  const read = screen.getByRole("button", { name: "Read once" });
+  read.focus();
+  fireEvent.click(read);
+  // Marked, not disabled: a disabled button drops keyboard focus to the page.
+  expect(read.textContent).toBe("Reading…");
+  expect(read.getAttribute("aria-disabled")).toBe("true");
+  expect(read).toHaveProperty("disabled", false);
+  expect(document.activeElement).toBe(read);
+  fireEvent.click(read);
+  expect(fetch).toHaveBeenCalledTimes(1);
+});
+
+it("moves keyboard focus to the panel heading when Retry removes the buttons", async () => {
+  render(<OperationsHealth />);
+  await act(async () => source().fail(FakeEventSource.CLOSED));
+  const retry = screen.getByRole("button", { name: "Retry updates" });
+  retry.focus();
+  fireEvent.click(retry);
+  expect(screen.queryByRole("button", { name: "Retry updates" })).toBeNull();
+  expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Paper run health" }));
+});
+
+it("never announces again that live updates stopped when a read starts or succeeds", async () => {
+  vi.stubGlobal("EventSource", undefined);
+  let answer: (response: Response) => void = () => undefined;
+  vi.stubGlobal("fetch", vi.fn(() => new Promise<Response>((resolve) => { answer = resolve; })));
+  render(<OperationsHealth />);
+  expect(announced()).toBe("Live updates stopped.");
+  fireEvent.click(screen.getByRole("button", { name: "Read once" }));
+  await act(async () => answer(Response.json({ code: "session_required" }, { status: 401 })));
+  expect(announced()).toBe("Health could not be read.");
+  fireEvent.click(screen.getByRole("button", { name: "Read once" }));
+  expect(announced()).toBe("");
+  await act(async () => answer(Response.json(reading())));
+  expect(panel().textContent).toContain("Read once at");
+  expect(announced()).toBe("");
 });
 
 it("never shows a next check when automatic checks are off or unknown", async () => {
