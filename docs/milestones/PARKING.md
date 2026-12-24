@@ -598,3 +598,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - The public transport drops the raw HTTP status, so a provider 400 or 403 on one request pauses the whole provider.
 - The paper capabilities payload has no observation-worker status, so the estimated next check on a prediction run cannot account for a running worker.
 - A Research run refused because the job queue is full shows `request failed: 429`; it does not say the queue is full.
+- The cross-venue shortlist splits other apostrophe words, such as "Biden's", into extra words like "s", which can stop a related question from pairing up.
+- The rule-review route answers 400 for a review that is busy behind its lock, so a client cannot tell it from a bad request.
+- No test pins that `ArmDiffConfirm` (`ArmedRecordsList.tsx`) moves focus to its heading before the first paint: `ArmedRecordsList.diffBeforeArm.test.tsx` checks focus only after its awaits finish, so a passive `useEffect` would pass too.
+- A pair rejected in **Markets → Compare two venues** cannot be un-rejected from the panel: later scans leave it out, and the panel offers no way to show or reopen it.
