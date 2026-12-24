@@ -8,12 +8,12 @@ from contextlib import closing
 from pathlib import Path
 
 from krellbot.application.forecasts import EVIDENCE, HORIZONS, _decided_ms, _records
-from krellbot.execution.family_risk import _KIND, FamilyRefused, _validate
+from krellbot.execution.family_risk import saved_links
 from krellbot.storage.database import OperationalStore
 
 # Everything a market reading added to a record. While the holdout is sealed, a
 # record outside training shows none of it, and all such records look alike.
-_OBSERVED = frozenset({"outcome", "outcome_ms", "target_yes", "close_ms", "event_ticker", *EVIDENCE})
+_OBSERVED = frozenset({"outcome", "outcome_ms", "target_yes", "close_ms", "event_ticker", "events", *EVIDENCE})
 _WITHHELD = {"outcome": "withheld", "outcome_ms": None, "target_yes": None, **EVIDENCE}
 _PARTS = ("train", "test", "purged")
 
@@ -41,24 +41,6 @@ def _groups(links):
     return root
 
 
-def _family_links(db):
-    """The newest family-limits revision and the events every stored revision links.
-
-    A link removed later must not let related events straddle the split, and
-    linking too much only purges more records. Any damaged revision refuses.
-    """
-    revision, links = 0, []
-    for row_id, payload in db.execute("SELECT id,payload FROM ledger WHERE kind=? ORDER BY id", (_KIND,)):
-        try:
-            limits = json.loads(payload)
-            _validate(limits)
-        except (ValueError, TypeError, RecursionError) as exc:
-            raise FamilyRefused("family_risk_unknown") from exc
-        revision = row_id
-        links.extend(group["events"] for group in limits)
-    return revision, links
-
-
 def _scorable(row):
     """A settled forecast whose stored proof still meets the registry's lead-time rule.
 
@@ -81,20 +63,29 @@ def _scorable(row):
 def grouped_split(rows, *, cutoff_ms, embargo_ms, links=()):
     if type(cutoff_ms) is not int or type(embargo_ms) is not int or not 0 <= embargo_ms < cutoff_ms:
         raise ValueError("Invalid split boundary.")
-    resolve = _groups(links)
-    grouped = {}
-    seen = set()
+    rows = list(rows)
+    events = {}
     for row in rows:
         key = row.get("provider"), row.get("market_id"), row.get("horizon")
         if not all(isinstance(part, str) for part in key) or any(
             type(row.get(k)) is not int for k in ("declared_ms", "as_of_ms")
         ):
             raise ValueError("Invalid forecast record.")
-        if key in seen:
+        if key in events:
             raise ValueError("Duplicate forecast in split.")
-        seen.add(key)
-        ticker = row.get("event_ticker")
-        group = resolve(row["provider"] + ":" + ticker) if isinstance(ticker, str) and ticker else ""
+        # A record with an outcome joins every event its readings named. A record
+        # saved before readings kept them has only its outcome's event.
+        ticker, named = row.get("event_ticker"), row.get("events", [])
+        events[key] = []
+        if isinstance(ticker, str) and ticker:
+            if not isinstance(named, list) or not all(isinstance(name, str) and name for name in named):
+                raise ValueError("Invalid forecast record.")
+            events[key] = [row["provider"] + ":" + name for name in (ticker, *named)]
+    resolve = _groups([*links, *events.values()])
+    grouped = {}
+    for row in rows:
+        names = events[_identity(row)]
+        group = resolve(names[0]) if names else ""
         grouped.setdefault(group, []).append({**row, "group": group or None})
     result = {part: [] for part in _PARTS}
     for group, members in sorted(grouped.items()):
@@ -201,7 +192,8 @@ class FrozenSplit:
                 if revealed or (data["cutoff_ms"], data["embargo_ms"]) != (cutoff_ms, embargo_ms):
                     raise ValueError("Forecast holdout already locked.")
             else:
-                revision, links = _family_links(db)
+                # Links from every saved revision, so removing one later never splits a group.
+                revision, links = saved_links(db)
                 try:
                     split = grouped_split(_records(db), cutoff_ms=cutoff_ms, embargo_ms=embargo_ms, links=links)
                 except (KeyError, TypeError, AttributeError, RecursionError) as exc:

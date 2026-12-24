@@ -159,6 +159,15 @@ def _evidence(old, declared, market):
     return {"undecided_ms": proof, "not_open_ms": stop, "decided_ms": decided}
 
 
+def _events(old, market):
+    """Every event a reading has named for this market. A provider can move a market to another event."""
+    named = old.get("events", [])
+    if not isinstance(named, list):
+        raise TypeError("Unreadable forecast events.")
+    outcome = [old["event_ticker"]] if "event_ticker" in old else []
+    return sorted({*named, *outcome, market.event_ticker})
+
+
 def _proven(declared, horizon, evidence, market):
     """The whole lead time after registration must be covered by an undecided reading.
 
@@ -180,9 +189,9 @@ def _pending_updates(db, pair, market):
     for horizon, declaration, prior in rows.fetchall():
         declared = json.loads(declaration)["declared_ms"]
         old = json.loads(prior)
-        if old["outcome"] != "pending":
-            continue
-        new = {**old, **_evidence(old, declared, market)}
+        new = {**old, "events": _events(old, market)}
+        if old["outcome"] == "pending":
+            new.update(_evidence(old, declared, market))
         if new != old:
             updates.append((json.dumps(new, sort_keys=True), *pair, horizon))
     return updates
@@ -190,6 +199,8 @@ def _pending_updates(db, pair, market):
 
 def note_market(store, market, now):
     """Record a paper tick's own fresh market reading as evidence for pending forecasts.
+
+    It also keeps the reading's event for every forecast of the market, settled or not.
 
     Best effort: it never changes the tick. A reading that is not recorded only
     leaves a forecast unproven, so it can never create a binary target. The
@@ -311,14 +322,12 @@ class ForecastRegistry:
             for horizon, declaration, prior in rows:
                 declared = json.loads(declaration)["declared_ms"]
                 old = json.loads(prior)
+                # Every reading keeps its event, even after the outcome is recorded.
+                kept = {**old, "events": _events(old, market)}
                 if status == "pending" or market.observed_at_ms < declared:
                     # Evidence stops accumulating once an outcome is recorded. A
                     # reading stamped before registration never sets the outcome.
-                    if old["outcome"] != "pending":
-                        continue
-                    new = {**old, **_evidence(old, declared, market)}
-                    if new == old:
-                        continue
+                    new = {**kept, **_evidence(old, declared, market)} if old["outcome"] == "pending" else kept
                 else:
                     new = {
                         "outcome": status,
@@ -326,14 +335,18 @@ class ForecastRegistry:
                         "target_yes": target,
                         "close_ms": market.close_ts_ms,
                         "event_ticker": market.event_ticker,
+                        "events": kept["events"],
                         **_evidence(old, declared, market),
                     }
                     if target is not None and not _proven(declared, horizon, new, market):
                         new.update(outcome="late", target_yes=None)
                     if old["outcome"] != "pending":
                         if (old["outcome"], old["target_yes"]) == (new["outcome"], new["target_yes"]):
-                            continue
-                        new.update(outcome="disputed", target_yes=None)
+                            new = kept
+                        else:
+                            new.update(outcome="disputed", target_yes=None)
+                if new == old:
+                    continue
                 db.execute(
                     "UPDATE forecast_v1 SET outcome=? WHERE provider=? AND market=? AND horizon=?",
                     (json.dumps(new, sort_keys=True), *pair, horizon),

@@ -63,6 +63,7 @@ _PUBLIC_MESSAGES = (
     "The local capture archive could not be read or written.",
     "The local forecast records could not be read.",
     "The local store is busy. Try again shortly.",
+    "The saved event family limits could not be read. Restore them before freezing a split.",
 )
 _FALLBACK_MESSAGES = {
     400: "Check the market, strategy and request fields.",
@@ -462,6 +463,7 @@ def register(app: FastAPI) -> None:
     @app.post("/api/v1/prediction-forecasts/split")
     async def forecast_split(request: Request):
         from krellbot.application.forecast_split import FrozenSplit
+        from krellbot.execution.family_risk import FamilyRefused
         from krellbot.storage.database import StoreBusy, StoreError
 
         state = request.app.state.krellbot
@@ -484,6 +486,15 @@ def register(app: FastAPI) -> None:
             # Another writer holds the store. Nothing was locked or revealed, so it can be retried.
             return _error(
                 PredictionReadError(409, "holdout_busy", "The local store is busy. Try again shortly.", retry_after=1)
+            )
+        except FamilyRefused:
+            # Read before any forecast record, so it says nothing about outcomes. A missing link could leak.
+            return _error(
+                PredictionReadError(
+                    503,
+                    "family_risk_unknown",
+                    "The saved event family limits could not be read. Restore them before freezing a split.",
+                )
             )
         except (ValueError, StoreError):
             # One answer for every other refusal, a damaged store included.

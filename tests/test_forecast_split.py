@@ -28,11 +28,17 @@ VOID = {"result": "void", "settlement_value": None}
 # A record outside training while sealed, and everything a market reading adds.
 WITHHELD = dict.fromkeys(("outcome_ms", "target_yes", "undecided_ms", "not_open_ms", "decided_ms"), None)
 WITHHELD["outcome"] = "withheld"
-OBSERVED = {*WITHHELD, "close_ms", "event_ticker"}
+OBSERVED = {*WITHHELD, "close_ms", "event_ticker", "events"}
 LINK = {"events": ["kalshi:EARLY", "kalshi:LATER"], "max_loss": {"USD": "1"}, "max_markets": 1}
 UNREADABLE = {"error": {"code": "forecasts_unavailable", "message": "The local forecast records could not be read."}}
 BUSY = {"error": {"code": "holdout_busy", "message": "The local store is busy. Try again shortly."}}
 REFUSED = {"error": {"code": "holdout_unavailable", "message": "Check the frozen split or eligible event coverage."}}
+NO_LINKS = {
+    "error": {
+        "code": "family_risk_unknown",
+        "message": "The saved event family limits could not be read. Restore them before freezing a split.",
+    }
+}
 # Damage to a sealed home that leaves the holdout record unreadable.
 DAMAGED_HOLDOUT = {
     "digest": "UPDATE forecast_holdout_v1 SET digest='0'",
@@ -73,15 +79,19 @@ def event(key, start, end, group=None, provider="kalshi"):
     }
 
 
-def resolve(registry, client, clock, key, *, proven=True, **final):
-    """Declare a forecast, see its market open afterwards if proven, then record its final reading."""
+def resolve(registry, client, clock, key, *, proven=True, event=None, **final):
+    """Declare a forecast, see its market open afterwards if proven, then record its final reading.
+
+    Both readings name ``event``, or the market's own key, unless ``final`` names another.
+    """
+    event = event or key
     registry.declare(declared(market_id=key, as_of_ms=clock.ms))
     if proven:
         clock.ms += 1
-        registry.observe(replace(client.get_paper_market(key), event_ticker=key))
+        registry.observe(replace(client.get_paper_market(key), event_ticker=event))
     clock.ms += 100
     registry.observe(
-        replace(client.get_paper_market(key), event_ticker=key, close_ts_ms=clock.ms, **{**FINAL, **final})
+        replace(client.get_paper_market(key), **{"event_ticker": event, "close_ts_ms": clock.ms, **FINAL, **final})
     )
     clock.ms += 100
 
@@ -561,3 +571,95 @@ def test_holdout_edited_after_the_lock_is_refused_everywhere(tmp_path, fixture):
         FrozenSplit(tmp_path).reveal(sealed["sha256"])
     with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db:
         assert db.execute("SELECT revealed FROM forecast_holdout_v1").fetchone() == (0,)
+
+
+@pytest.mark.parametrize("moved", ["before its outcome", "after its outcome"])
+def test_market_moved_to_another_event_stays_with_its_siblings_in_each(tmp_path, fixture, moved):
+    _, clock, client, _ = fixture
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    resolve(registry, client, clock, "ALONE")
+    resolve(registry, client, clock, "EARLY", event="OLD")
+    cutoff = clock.ms
+    if moved == "before its outcome":
+        # LATER is read in OLD after registration, and its final reading names NEW.
+        resolve(registry, client, clock, "LATER", event="OLD", event_ticker="NEW")
+    else:
+        # EARLY's settled market is read again once the provider has moved it to NEW.
+        registry.observe(
+            replace(client.get_paper_market("EARLY"), event_ticker="NEW", close_ts_ms=cutoff - 100, **FINAL)
+        )
+        resolve(registry, client, clock, "LATER", event="NEW")
+    sealed = FrozenSplit(tmp_path).lock(cutoff, embargo_ms=0)
+    assert [row["market_id"] for row in sealed["train"]] == ["ALONE"]
+    revealed = FrozenSplit(tmp_path).reveal(sealed["sha256"])
+    assert [row["market_id"] for row in revealed["test"]] == ["LATER"]
+    assert [row["market_id"] for row in revealed["purged"]] == ["EARLY"]
+
+
+@pytest.mark.parametrize("events", ["OLD", None, [None], [""]])
+def test_settled_record_whose_events_cannot_be_read_refuses_the_split(events):
+    with pytest.raises(ValueError):
+        grouped_split([{**event("A", 10, 20), "events": events}], cutoff_ms=50, embargo_ms=0)
+
+
+def test_a_link_between_two_linked_pairs_keeps_all_four_events_together():
+    # The last link joins B's group to D's, whose leader is C, not D.
+    links = [["kalshi:A", "kalshi:B"], ["kalshi:C", "kalshi:D"], ["kalshi:D", "kalshi:B"]]
+    split = grouped_split([event("A", 60, 80), event("C", 10, 20)], cutoff_ms=50, embargo_ms=0, links=links)
+    assert not split["train"]
+    assert [r["market_id"] for r in split["test"]] == ["A"]
+    assert [r["market_id"] for r in split["purged"]] == ["C"]
+
+
+@pytest.mark.parametrize("revealed", [2, -1])
+def test_reveal_flag_other_than_0_or_1_is_refused_and_unmasks_nothing(tmp_path, fixture, revealed):
+    _, clock, client, _ = fixture
+    app = _build_app(tmp_path)
+    host, origin, cookie, _ = session(app)
+    registry, cutoff, sealed = locked_registry(tmp_path, client, clock)
+    damage(tmp_path, f"UPDATE forecast_holdout_v1 SET revealed={revealed}")
+    with pytest.raises(ValueError):
+        registry.rows()
+    status, _, body = call(app, LIST, [host, origin, cookie])
+    assert (status, body) == (503, UNREADABLE)
+    with pytest.raises(ValueError):
+        FrozenSplit(tmp_path).lock(cutoff, embargo_ms=0)
+    with pytest.raises(ValueError):
+        FrozenSplit(tmp_path).reveal(sealed["sha256"])
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db:
+        assert db.execute("SELECT revealed FROM forecast_holdout_v1").fetchone() == (revealed,)
+
+
+@pytest.mark.parametrize(
+    "group",
+    [{"events": LINK["events"]}, {**LINK, "max_loss": "1", "max_markets": -1}],
+    ids=["events only", "unreadable limits"],
+)
+def test_family_revision_with_old_or_damaged_limits_still_links_its_events(tmp_path, fixture, group):
+    _, clock, client, _ = fixture
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    resolve(registry, client, clock, "ALONE")
+    resolve(registry, client, clock, "EARLY")
+    cutoff = clock.ms
+    resolve(registry, client, clock, "LATER")
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db, db:
+        rows = [(json.dumps([group]),), ("[]",)]
+        db.executemany("INSERT INTO ledger(kind,payload) VALUES ('event_family_policy_v1',?)", rows)
+    sealed = FrozenSplit(tmp_path).lock(cutoff, embargo_ms=0)
+    assert [row["market_id"] for row in sealed["train"]] == ["ALONE"]
+
+
+def test_split_route_names_a_family_revision_whose_links_cannot_be_read(tmp_path, fixture):
+    _, clock, client, _ = fixture
+    app = _build_app(tmp_path)
+    headers = session(app)
+    registry = ForecastRegistry(tmp_path, clock_ms=clock)
+    resolve(registry, client, clock, "TRAIN")
+    plan = {"cutoff_ms": clock.ms, "embargo_ms": 0}
+    resolve(registry, client, clock, "TEST")
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db, db:
+        rows = [('[{"events":["kalshi:TRAIN","TEST"]}]',), ("[]",)]
+        db.executemany("INSERT INTO ledger(kind,payload) VALUES ('event_family_policy_v1',?)", rows)
+    status, extra, body = post(app, headers, plan)
+    assert (status, extra["cache-control"], body) == (503, "no-store", NO_LINKS)
+    assert not has_holdout(tmp_path)
