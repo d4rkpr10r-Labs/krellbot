@@ -2,14 +2,15 @@
 
 import asyncio
 import json
+import sqlite3
 from decimal import Decimal as D
 
 import pytest
 
+from krellbot.api import risk as risk_api
 from krellbot.application.observation_scheduler import ObservationScheduler
 from krellbot.domain import event_prices as ep
 from krellbot.execution import family_risk
-from krellbot.execution.event_contracts import workstation_states
 from krellbot.predictions.fees import FeeSchedule
 from krellbot.storage.database import OperationalStore, StoreBusy
 from krellbot.storage.outbox import Outbox
@@ -264,94 +265,85 @@ def test_unreadable_policy_refuses_new_buys_but_cannot_prevent_manual_close(work
     assert execute(wallet, "close", intent=ep.SELL_YES, limit_price=D("0.30"), quantity=D("1.75"))["status"] == "filled"
 
 
-def risk(store):
-    with store.transaction() as conn:
-        return family_risk.report(conn, workstation_states(store, conn))
-
-
-def strip_identities(store):
-    """Ledgers written before event identities hold the same rows without them."""
-    with store.transaction() as conn:
-        conn.execute("UPDATE ledger SET payload=json_remove(payload, '$.family') WHERE kind='prediction_paper_v1'")
-
-
 @pytest.mark.parametrize("provider", ["kalshi", "polymarket"])
-def test_a_runs_recorded_checks_supply_the_event_a_fresh_observation_records(workstation, tmp_path, provider):
+def test_a_position_without_an_event_is_named_until_its_run_checks_the_market(workstation, tmp_path, provider):
     app, headers, venues = workstation
     pack = runs.config(provider)
     runs.command(app, headers, "arm", **pack)
     assert runs.command(app, headers, "tick", run_id=pack["run_id"], request_id="buy")["last_decision"]["status"] == (
         "filled"
     )
+    runs.command(app, headers, "stop", run_id=pack["run_id"])
     event = "kalshi:KXTEST-26DEC" if provider == "kalshi" else "polymarket:" + str(venues.poly.row["events"][0]["id"])
     before = call(app, PATH, headers)[2]["families"]
     assert [row["event"] for row in before] == [event]
-    store = OperationalStore(tmp_path / "ops.sqlite")
-    strip_identities(store)
+    # Ledgers written before event identities hold the same rows without them.
+    with OperationalStore(tmp_path / "ops.sqlite").transaction() as conn:
+        conn.execute("UPDATE ledger SET payload=json_remove(payload, '$.family') WHERE kind='prediction_paper_v1'")
+    named = {"provider": provider, "market": pack["market_id"], "run": pack["run_id"], "reason": "no_event_identity"}
+    after = call(app, PATH, headers)[2]
+    assert (after["unknown_units"], after["unknown_markets"], after["families"]) == (
+        [family_risk.UNITS[provider]],
+        [named],
+        [],
+    )
+    # Check market now records the event its market has now, also for a stopped run.
+    runs.command(app, headers, "tick", run_id=pack["run_id"], request_id="check")
     after = call(app, PATH, headers)[2]
     assert (after["unknown_units"], after["unknown_markets"], after["families"]) == ([], [], before)
-    runs.command(app, headers, "tick", run_id=pack["run_id"], request_id="observe")
-    with store.transaction() as conn:
-        recorded = conn.execute(
-            """SELECT json_extract(payload, '$.family.key') FROM ledger
-               WHERE kind='prediction_paper_v1' AND json_extract(payload, '$.family') IS NOT NULL"""
-        )
-        assert [row[0] for row in recorded] == [event]
 
 
-def test_only_agreeing_recorded_checks_recover_an_event_and_the_report_names_what_stays_unknown(tmp_path, fixture):
-    svc, clock, client, config = fixture
-    svc.command("arm", config)
-    assert svc.command("tick", {"run_id": "forecast", "request_id": "buy"})["last_decision"]["status"] == "filled"
-    client.final = True
-    clock.ms += 61000
-    assert svc.command("tick", {"run_id": "forecast", "request_id": "settle"})["last_decision"]["status"] == "settled"
-    svc.command("stop", {"run_id": "forecast"})
-    store = OperationalStore(tmp_path / "ops.sqlite")
-    strip_identities(store)
-    with store.transaction() as conn:
-        family_risk.change(conn, {"revision": 0, "limits": [limit(usd="100")]})
-        ticks = conn.execute("SELECT decision, request_id FROM prediction_ticks WHERE run_id='forecast'").fetchall()
-    # The observation worker never checks this stopped run again, since it holds nothing.
-    assert risk(store)["unknown_units"] == []
-    client.final = False
-    svc.command("arm", {**config, "run_id": "second", "market_id": "BINARY-B"})
-    assert svc.command("tick", {"run_id": "second", "request_id": "buy"})["last_decision"]["status"] == "filled"
-    client.final = True
-    named = [{"provider": "kalshi", "market": "BINARY", "run": "forecast", "reason": "no_event_identity"}]
-    for damage in (
-        "json_set(decision, '$.comparison.event', 'ELSEWHERE') WHERE request_id='settle' AND",
-        "json_remove(decision, '$.comparison') WHERE",
-        "'{broken' WHERE request_id='buy' AND",
-        "json_set(decision, '$.comparison.version', 2) WHERE request_id='buy' AND",
-    ):
-        with store.transaction() as conn:
-            conn.execute(f"UPDATE prediction_ticks SET decision={damage} run_id='forecast'")
-        result = risk(store)
-        assert (result["unknown_units"], result["unknown_markets"]) == (["USD"], named), damage
-        assert result["usage"] == [{"loss": None, "markets": None, "breach": "family_risk_unknown"}]
-        with store.transaction() as conn:
-            conn.executemany("UPDATE prediction_ticks SET decision=? WHERE run_id='forecast' AND request_id=?", ticks)
-    # A check of another market says nothing about this one.
-    with store.transaction() as conn:
-        conn.execute(
-            """UPDATE prediction_ticks SET decision=json_set(decision, '$.comparison.market_id', 'OTHER',
-               '$.comparison.event', 'ELSEWHERE') WHERE run_id='forecast' AND request_id='settle'"""
-        )
-    assert risk(store)["unknown_markets"] == []
-    # Nor does another run's check of the same market. A position takes the event its own run read.
-    with store.transaction() as conn:
-        conn.execute(
-            """UPDATE prediction_ticks SET decision=json_set(decision, '$.comparison.market_id', 'BINARY',
-               '$.comparison.event', 'ELSEWHERE') WHERE run_id='second' AND request_id='buy'"""
-        )
-    assert risk(store)["unknown_markets"] == []
-    with store.transaction() as conn:
-        conn.execute("UPDATE prediction_ticks SET decision=json_remove(decision, '$.comparison')")
-    assert risk(store)["unknown_markets"] == named
-    # A fresh check of the stopped run records the event its market has now.
-    svc.command("tick", {"run_id": "forecast", "request_id": "check"})
-    assert (risk(store)["unknown_units"], risk(store)["unknown_markets"]) == ([], [])
+def test_realized_profit_on_one_contract_is_not_credited_against_other_costs(workstation, tmp_path):
+    app, headers, _ = workstation
+    wallet = account(tmp_path)
+    execute(wallet)
+    final = market(
+        lifecycle="finalized", provider_status="finalized", result="yes", settlement_value=D(1), observed_at_ms=NOW + 1
+    )
+    assert wallet.observe(final, owner=OWNER)["realized_pnl"] == "0.9125"
+    execute(wallet, "second", OTHER, market=market("BINARY-B"))
+    # Only the second contract's 0.8375 counts. The first one's profit offsets none of it.
+    assert save(app, headers, limit(usd="5"))["usage"][0]["loss"] == {"USD": "0.8375"}
+
+
+def test_a_runs_realized_loss_still_counts_after_another_run_enters_its_market(workstation, tmp_path):
+    app, headers, _ = workstation
+    wallet = account(tmp_path)
+    execute(wallet)
+    execute(wallet, "close", intent=ep.SELL_YES, limit_price=D("0.30"), quantity=D("1.75"))
+    later = {"limit_price": D("0.55"), "quantity": D(1), "book_observed_ms": NOW + 2, "now_ms": NOW + 2}
+    assert execute(wallet, "second", OTHER, **later)["filled"] == "1"
+    # The first run's realized loss of 0.3125 and the second run's cost of 0.55 both count.
+    assert save(app, headers, limit(usd="5"))["usage"][0]["loss"] == {"USD": "0.8625"}
+
+
+@pytest.mark.parametrize("stage", ["admission", "fill"])
+def test_a_damaged_amount_leaves_family_risk_unknown_at_admission_and_fill(workstation, tmp_path, monkeypatch, stage):
+    app, headers, _ = workstation
+    wallet = account(tmp_path)
+    execute(wallet, "first", OTHER, market=market("BINARY-B"))
+    save(app, headers, limit(usd="5"))
+
+    def damage():
+        # A NaN passes addition and fails only in the comparison with a limit.
+        with wallet.store.transaction() as conn:
+            conn.execute("""UPDATE ledger SET payload=json_set(payload, '$.position.cost_basis', 'NaN')
+                            WHERE kind='prediction_paper_v1' AND json_extract(payload, '$.position') IS NOT NULL""")
+
+    if stage == "admission":
+        damage()
+        with pytest.raises(ValueError, match="family_risk_unknown"):
+            execute(wallet)
+        return
+    original = Outbox.dispatch
+
+    def dispatch(self, *args, **kwargs):
+        damage()
+        return original(self, *args, **kwargs)
+
+    monkeypatch.setattr(Outbox, "dispatch", dispatch)
+    order = execute(wallet)
+    assert (order["status"], order["cancel_reason"]) == ("cancelled", "family_risk_unknown")
 
 
 def test_without_a_covering_limit_a_moved_market_is_entered_and_counts_once_toward_each_event(workstation, tmp_path):
@@ -470,6 +462,28 @@ def test_a_busy_store_refuses_a_policy_change_with_its_own_code(workstation, tmp
     with store.transaction():
         assert save(app, headers, limit(), expected=503) == {"code": "store_busy"}
     assert family_risk.policy(store.connect()) == (0, [])
+
+
+@pytest.mark.parametrize("fault", [StoreBusy, sqlite3.OperationalError])
+def test_a_saved_policy_whose_usage_cannot_be_read_names_its_revision(workstation, monkeypatch, fault):
+    app, headers, _ = workstation
+    real = risk_api._report
+    reads = []
+
+    def read(store):
+        reads.append(store)
+        if len(reads) == 2:
+            # The read before the change and later reads succeed. Only the one after its commit fails.
+            raise fault("unreadable")
+        return real(store)
+
+    monkeypatch.setattr(risk_api, "_report", read)
+    body = json.dumps({"revision": 0, "limits": [limit()]}).encode()
+    code, sent, result = call(app, PATH, headers, method="PUT", body=body)
+    saved = call(app, PATH, headers)[2]
+    assert saved["revision"] > 0 and saved["limits"] == [limit()]
+    expected = {"code": "family_policy_saved_usage_unknown", "revision": saved["revision"]}
+    assert (code, result, sent["cache-control"]) == (503, expected, "no-store")
 
 
 def test_a_policy_change_reports_after_its_commit_and_off_the_event_loop(workstation, tmp_path, monkeypatch):

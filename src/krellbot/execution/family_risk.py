@@ -7,7 +7,7 @@ import re
 from dataclasses import dataclass, field
 from decimal import Decimal
 
-from krellbot.domain.event_contract import EXTERNAL_OWNER, PRODUCTION, EventContractId
+from krellbot.domain.event_contract import EXTERNAL_OWNER
 from krellbot.domain.event_prices import exact, intent_is_buy, parse_fixed_point
 
 UNITS = {"kalshi": "USD", "polymarket": "pUSD"}
@@ -104,7 +104,8 @@ def change(conn, body):
     validate_change(body)
     if body["revision"] != policy(conn)[0]:
         raise ValueError("family_policy_changed")
-    conn.execute("INSERT INTO ledger(kind,payload) VALUES (?,?)", (_KIND, json.dumps(body["limits"], sort_keys=True)))
+    payload = json.dumps(body["limits"], sort_keys=True)
+    return conn.execute("INSERT INTO ledger(kind,payload) VALUES (?,?)", (_KIND, payload)).lastrowid
 
 
 @dataclass
@@ -123,86 +124,13 @@ def _valid_key(provider, key):
     return isinstance(key, str) and key.partition(":")[0] == provider and _KEY.fullmatch(key)
 
 
-def _holdings(state):
-    """Run owners and markets of positions, open or closed, and of pending buys. External inventory never counts."""
-    for owner, market in state.positions:
-        if owner != EXTERNAL_OWNER:
-            yield owner, market
-    for order in state.orders.values():
-        if order["status"] == "reserved" and intent_is_buy(order["intent"]):
-            yield order["owner"], order["market"]
-
-
-# Each distinct reading of one run's recorded checks: the JSON type of the decision and of its comparison, and
-# the fields that name the market and its event. Unreadable JSON reads as NULL. SQLite reads each check once.
-_CHECKS = """SELECT DISTINCT
-  CASE WHEN json_valid(decision) THEN json_type(decision) END,
-  CASE WHEN json_valid(decision) THEN json_type(decision, '$.comparison') END,
-  CASE WHEN json_valid(decision) THEN json_extract(decision, '$.comparison.version', '$.comparison.provider',
-    '$.comparison.market_id', '$.comparison.event') END
-FROM prediction_ticks WHERE run_id = ? AND decision IS NOT NULL"""
-
-
-def _checked_event(root, comparison, fields, provider, market):
-    """The event a recorded check names for this market, nothing for no comparison or another market. Damage raises."""
-    if root != "object" or comparison not in (None, "null", "object"):
-        raise ValueError("unreadable_check")
-    if comparison != "object":
-        return ()
-    version, source, ticker, event = json.loads(fields)
-    if type(version) is not int or version != 1 or any(not isinstance(v, str) for v in (source, ticker, event)):
-        raise ValueError("unreadable_check")
-    if source != provider or EventContractId(provider, PRODUCTION, ticker).instrument_id != market:
-        return ()
-    key = f"{provider}:{event}"
-    if not _valid_key(provider, key):
-        raise ValueError("unreadable_check")
-    return (key,)
-
-
-def _recover(conn, states):
-    """The event of each market without a recorded identity, when every check its own runs recorded names it.
-
-    A prediction run checks one market. Each check keeps the event it read in
-    ``comparison.event`` from the same reading that observe() records. A check
-    that cannot be read, conflicting events or none at all leave the market unknown.
-    """
-    wanted = {}
-    for provider, state in states:
-        for owner, market in _holdings(state):
-            if not state.families.get(market):
-                wanted.setdefault((provider, market), set()).add(owner)
-    if (
-        not wanted
-        or conn is None
-        or not conn.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='prediction_ticks'").fetchone()
-    ):
-        return {}
-    found = {}
-    for (provider, market), owners in wanted.items():
-        events = set()
-        for owner in owners:
-            if not isinstance(owner, str) or not owner.startswith("strategy:"):
-                events.add(None)
-                continue
-            for reading in conn.execute(_CHECKS, (owner.removeprefix("strategy:"),)):
-                try:
-                    events.update(_checked_event(*reading, provider, market))
-                except _DAMAGED:
-                    events.add(None)
-        if len(events) == 1 and None not in events:
-            found[provider, market] = list(events)
-    return found
-
-
-def _exposure(states, conn=None):
+def _exposure(states):
     """Exposure by event, the units a holding without a usable identity leaves unknown, and those holdings."""
-    states = list(states)
-    recovered = _recover(conn, states)
     families, unknown, unidentified = {}, set(), set()
 
     def events(provider, state, owner, market):
-        keys = state.families.get(market) or recovered.get((provider, market))
+        # A holding recorded before event identities has none until a check of its market records one.
+        keys = state.families.get(market)
         reason = MISSING if not keys else None if all(_valid_key(provider, key) for key in keys) else INVALID
         if reason:
             unknown.add(UNITS[provider])
@@ -261,7 +189,7 @@ def _usage(group, families, unknown):
 @exact
 def report(conn, states):
     revision, limits = policy(conn) if conn is not None else (0, [])
-    families, unknown, unidentified = _exposure(states, conn)
+    families, unknown, unidentified = _exposure(states)
     rows = []
     for key, item in sorted(families.items()):
         unit = UNITS[key.partition(":")[0]]
@@ -304,10 +232,10 @@ def check(conn, states, key):
     if not groups:
         return
     try:
-        families, unknown, _ = _exposure(states, conn)
+        families, unknown, _ = _exposure(states)
+        # A damaged amount such as NaN can pass addition and fail only in the comparison with a limit.
+        reason = next(filter(None, (_usage(group, families, unknown)["breach"] for group in groups)), None)
     except _DAMAGED as exc:
         raise FamilyRefused("family_risk_unknown") from exc
-    for group in groups:
-        reason = _usage(group, families, unknown)["breach"]
-        if reason:
-            raise FamilyRefused(reason)
+    if reason:
+        raise FamilyRefused(reason)
