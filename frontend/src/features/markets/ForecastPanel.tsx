@@ -1,4 +1,4 @@
-import { useEffect, useId, useRef, useState, type FormEvent, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type FormEvent, type RefObject } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
 import { PROVIDERS, type Provider } from "./client";
@@ -150,6 +150,28 @@ class Refusal extends Error {
 class Mismatch extends Error {}
 /** No answer arrived, so whether a change was made is unknown. */
 class NoAnswer extends Error {}
+/** A change was accepted, but the forecasts read after it do not agree with its answer. */
+class Disagrees extends Error {}
+
+/**
+ * The refusals each route sends before it changes anything, so the shown state still holds. Any other refusal of a
+ * change, such as a server failure, leaves the outcome unknown. Unreadable records show nothing at any step.
+ */
+const UNCHANGED: Record<Step, string[]> = {
+  read: [],
+  check: ["prediction_offline", "prediction_not_found", "prediction_rate_limited", "prediction_unavailable",
+    "prediction_upstream_error", "prediction_bad_response", "invalid_observation"],
+  lock: ["holdout_busy", "capture_busy", "capture_interrupted", "capture_unavailable", "family_risk_unknown",
+    "holdout_unavailable"],
+  reveal: ["holdout_busy", "holdout_unavailable"],
+};
+
+/** The loopback session checks run before every route, so their refusal changed nothing. They send no code. */
+const session = (error: Refusal) => error.status === 401 || (error.status === 403 && !error.code);
+
+function unchanged(error: unknown, step: Step) {
+  return error instanceof Refusal && (session(error) || UNCHANGED[step].includes(error.code));
+}
 
 async function request(path: string, signal: AbortSignal, body?: object): Promise<unknown> {
   let response: Response;
@@ -177,8 +199,9 @@ function failure(error: unknown, step: Step): string {
   const nothing = { read: "", check: " Nothing was recorded.", lock: " Nothing was locked.", reveal: " Nothing was revealed." }[step];
   if (error instanceof Refusal) {
     const wait = error.retry ? ` Try again in ${plural(error.retry, "second")}.` : " Try again shortly.";
-    if (error.status === 401 || (error.status === 403 && !error.code)) return "Reconnect to the workstation and try again.";
-    switch (error.code) {
+    if (session(error)) return "Reconnect to the workstation and try again.";
+    const placed = unchanged(error, step) || (error.code === "forecasts_unavailable" && step !== "lock" && step !== "reveal");
+    switch (placed && error.code) {
       case "forecasts_unavailable":
         return "The local forecast records could not be read, so no forecasts or scores are shown." + nothing
           + " They stay unreadable until they are repaired or restored from a backup.";
@@ -197,12 +220,16 @@ function failure(error: unknown, step: Step): string {
           ? "Nothing was locked. A split may already be locked with another cutoff or embargo, or there is not yet"
             + " a scorable forecast on both sides of the cutoff. Refresh to check."
           : "Nothing was revealed. The frozen sample did not match or could not be read. Refresh to check.";
+      case "prediction_offline":
+        return "Outcome checks need public provider data. Offline sample mode is on, so nothing was read or recorded.";
+      case "prediction_not_found": return "The provider did not find this market." + nothing;
+      case "prediction_rate_limited": return "The provider is busy." + nothing + wait;
+      case "prediction_unavailable": return "The provider could not be reached." + nothing + " Try again later.";
+      case "prediction_upstream_error": return "The provider could not answer." + nothing + " Try again later.";
       case "prediction_bad_response": return "The provider's answer could not be used." + nothing + " Try again later.";
       case "invalid_observation":
-        return "This forecast could not be checked." + nothing + " Refresh the list. Offline sample data never sets an outcome.";
+        return "The workstation refused this reading, so nothing was recorded. Refresh the list, then check again.";
     }
-    if (error.status === 429) return "The provider is busy." + nothing + wait;
-    if (step === "check" && error.status >= 500) return "Public market data is unavailable." + nothing + " Try again later.";
   }
   if (step === "read") {
     if (error instanceof NoAnswer) return "The workstation did not answer. Refresh to try again.";
@@ -211,7 +238,14 @@ function failure(error: unknown, step: Step): string {
   }
   if (error instanceof NoAnswer) return "The workstation did not answer, so it is unknown whether anything changed. Refresh to check.";
   if (error instanceof Mismatch) return "The answer did not match this request. Refresh to check what changed.";
-  return "The workstation could not complete this. Refresh to check what changed.";
+  return "The workstation could not complete this, so it is unknown whether anything changed. Refresh to check.";
+}
+
+/** Why the forecasts could not be shown after a change the workstation accepted. */
+function afterwards(error: unknown) {
+  if (error instanceof Disagrees || error instanceof Mismatch)
+    return "The forecasts read afterwards did not match this request, so nothing is shown. Refresh to check.";
+  return "Reading the forecasts again failed. " + failure(error, "read");
 }
 
 async function readEvidence(signal: AbortSignal): Promise<Evidence> {
@@ -232,8 +266,20 @@ function signed(x: Value) {
 function utc(ms: number) {
   return new Date(ms).toISOString().replace(".000Z", "Z");
 }
-function minutes(ms: number) {
-  return plural(ms / 60_000, "minute");
+/** An exact duration: an embargo the workstation answers need not be whole minutes. */
+function duration(ms: number) {
+  if (ms % 60_000 === 0) return plural(ms / 60_000, "minute");
+  return ms % 1000 === 0 ? plural(ms / 1000, "second") : plural(ms, "millisecond");
+}
+
+/**
+ * What a cutoff means here, so a local time typed as UTC shows before the lock. Shown only before the lock, when the
+ * list already shows every record, so the counts reveal nothing new.
+ */
+function zoneCheck(cutoff: number, rows: Row[]) {
+  const before = rows.filter(row => row.declared_ms < cutoff).length;
+  return `That cutoff is ${plainTime(cutoff).text} in this browser's time zone. Of the ${plural(rows.length, "declared forecast")}`
+    + ` listed, ${before} ${before === 1 ? "was" : "were"} declared before it and ${rows.length - before} at or after it.`;
 }
 
 function Report({ title, scores: s, sample }: { title: string; scores: Scores; sample: string }) {
@@ -311,7 +357,8 @@ function Declarations({ rows, split, busy, check }: {
       <div>
         <div>{PROVIDERS[first.provider]} · {first.market_id}</div>
         {group.map(row => <div className="market-note" key={row.horizon}>
-          {HORIZONS[row.horizon]} · {probability(row)} · declared {plainTime(row.declared_ms).text} · {status(row, split.state === "locked")}
+          {HORIZONS[row.horizon]} · {probability(row)} · declared <time dateTime={new Date(row.declared_ms).toISOString()}>
+            {utc(row.declared_ms)}</time> · {status(row, split.state === "locked")}
         </div>)}
       </div>
       {split.state === "unlocked" && group.some(row => row.outcome === "pending") &&
@@ -338,42 +385,57 @@ function Evaluation() {
   const generation = useRef(0);
   const id = useId();
 
-  useEffect(() => {
+  // Focus moves in the commit that shows its target, so no one sees the result while focus is still elsewhere.
+  useLayoutEffect(() => {
     const target = focusNext.current?.current;
     focusNext.current = null;
     const active = document.activeElement;
     if (target && (!active || active === document.body || body.current?.contains(active))) target.focus();
   });
 
-  async function act(step: Step, work: (signal: AbortSignal) => Promise<string>) {
+  /**
+   * Runs one read or change at a time. A change calls `accepted` once its own answer shows it happened. Any failure
+   * after that is a failure to read the forecasts again, never a refusal of the change.
+   */
+  async function act(step: Step, work: (signal: AbortSignal, accepted: (done: string) => void) => Promise<string>) {
     if (controller.current) return;
     const ctl = new AbortController();
     controller.current = ctl;
     const current = ++generation.current;
     const live = () => !ctl.signal.aborted && current === generation.current;
+    let changed = "";
     setRunning(step);
     setNotice("");
     setProblem("");
     setReview(null);
     try {
-      const done = await work(ctl.signal);
+      const done = await work(ctl.signal, text => { changed = text; });
       if (live()) { setNotice(done); focusNext.current = done && step !== "read" ? noticeRef : null; }
     } catch (error) {
       if (!live()) return;
-      // Only a refusal says that nothing changed. Otherwise the shown state may be out of date, so show none.
-      if (step === "read" || !(error instanceof Refusal)) setEvidence(undefined);
-      setProblem(failure(error, step));
-      focusNext.current = problemRef;
+      if (changed) {
+        // The change happened. What was shown before it is stale, so show none of it and offer no step from it.
+        setEvidence(undefined);
+        setNotice(changed);
+        setProblem(afterwards(error));
+        focusNext.current = noticeRef;
+      } else {
+        // Only a refusal sent before any change keeps what was shown. Otherwise the outcome is unknown, so show none.
+        if (!unchanged(error, step)) setEvidence(undefined);
+        setProblem(failure(error, step));
+        focusNext.current = problemRef;
+      }
     } finally {
       if (controller.current === ctl) controller.current = null;
       if (live()) setRunning(null);
     }
   }
 
-  async function reload(signal: AbortSignal) {
+  /** Reads the forecasts again. Nothing is shown until `agrees` accepts them, so a disagreeing read never appears. */
+  async function reload(signal: AbortSignal, agrees: (next: Evidence) => boolean = () => true) {
     const next = await readEvidence(signal);
+    if (!agrees(next)) throw new Disagrees();
     if (!signal.aborted) setEvidence(next);
-    return next;
   }
 
   useEffect(() => {
@@ -384,11 +446,11 @@ function Evaluation() {
 
   function check(row: Row) {
     const target = { provider: row.provider, market_id: row.market_id };
-    void act("check", async signal => {
+    void act("check", async (signal, accepted) => {
       const answer = await request("/observe", signal, target);
       if (!isObject(answer) || !exactly(answer, ["checked"]) || answer.checked !== true) throw new Mismatch();
-      const next = await reload(signal);
-      if (!next.rows.some(r => r.provider === target.provider && r.market_id === target.market_id)) throw new Mismatch();
+      accepted(`Checked ${row.market_id}. The workstation recorded what the provider reports now.`);
+      await reload(signal, next => next.rows.some(r => r.provider === target.provider && r.market_id === target.market_id));
       return `Checked ${row.market_id}. The list shows what the provider reports now.`;
     });
   }
@@ -413,26 +475,26 @@ function Evaluation() {
   }
 
   function lock(plan: Plan) {
-    void act("lock", async signal => {
+    void act("lock", async (signal, accepted) => {
       const answer = await request("/split", signal, plan);
       if (!validLock(answer)) throw new Mismatch();
-      const { split } = await reload(signal);
-      if (split.state !== "locked" || split.sha256 !== answer.sha256 || split.cutoff_ms !== plan.cutoff_ms
-        || split.embargo_ms !== plan.embargo_ms || split.counts.train !== answer.counts.train
-        || split.counts.held !== answer.counts.held) throw new Mismatch();
+      accepted("Split locked. The test set stays hidden until you reveal it.");
+      await reload(signal, ({ split }) => split.state === "locked" && split.sha256 === answer.sha256
+        && split.cutoff_ms === plan.cutoff_ms && split.embargo_ms === plan.embargo_ms
+        && split.counts.train === answer.counts.train && split.counts.held === answer.counts.held);
       return "Split locked. Training scores are below. The test set stays hidden until you reveal it.";
     });
   }
 
   function reveal(sha256: string, before: Locked) {
-    void act("reveal", async signal => {
+    void act("reveal", async (signal, accepted) => {
       const answer = await request("/split", signal, { reveal: sha256 });
       if (!validReveal(answer, sha256, before)) throw new Mismatch();
-      const { split } = await reload(signal);
-      if (split.state !== "revealed" || split.sha256 !== sha256 || split.cutoff_ms !== before.cutoff_ms
-        || split.embargo_ms !== before.embargo_ms || split.counts.train !== before.counts.train
-        || split.counts.held !== before.counts.held || JSON.stringify(split.train) !== JSON.stringify(before.train))
-        throw new Mismatch();
+      accepted("Test set revealed. It is final for this home.");
+      await reload(signal, ({ split }) => split.state === "revealed" && split.sha256 === sha256
+        && split.cutoff_ms === before.cutoff_ms && split.embargo_ms === before.embargo_ms
+        && split.counts.train === before.counts.train && split.counts.held === before.counts.held
+        && JSON.stringify(split.train) === JSON.stringify(before.train));
       return "Test set revealed. Test scores are below.";
     });
   }
@@ -467,7 +529,8 @@ function Evaluation() {
           Arming a paper run declares its forecast. The first forecast for each contract and horizon is kept and cannot
           be revised.</p>
         <details open={split.state === "unlocked" || undefined}>
-          <summary>Declared forecasts ({rows.length})</summary>
+          {/* In UTC, like the cutoff, so a declaration can be compared with the boundary as it is sent. */}
+          <summary>Declared forecasts ({rows.length}) · times in UTC</summary>
           <Declarations rows={rows} split={split} busy={busy} check={check} />
         </details>
       </section>
@@ -484,7 +547,7 @@ function Evaluation() {
         <h3 id={id + "-lock"}>3 · Lock the split</h3>
         {split.state === "unlocked" ? <>
           <form className="forecast-lock" onSubmit={reviewLock} onChange={() => setReview(null)}>
-            <label className="market-field">Cutoff, in UTC
+            <label className="market-field">Cutoff (UTC)
               <input name="cutoff" type="datetime-local" required disabled={busy} aria-describedby={id + "-hint"} /></label>
             <label className="market-field">Embargo before the cutoff, in minutes
               <input name="embargo" type="number" inputMode="numeric" min="0" step="1" defaultValue="0" required disabled={busy} /></label>
@@ -496,16 +559,16 @@ function Evaluation() {
           </form>
           {review?.kind === "lock" && <div className="forecast-confirm" role="group" aria-labelledby={id + "-confirm"}>
             <p className="market-caution" id={id + "-confirm"} tabIndex={-1} ref={confirmRef}>Lock the split at
-              {" "}{utc(review.plan.cutoff_ms)} with an embargo of {minutes(review.plan.embargo_ms)}? This is permanent for
-              this home. Outcomes checked later cannot join it.</p>
+              {" "}{utc(review.plan.cutoff_ms)} with an embargo of {duration(review.plan.embargo_ms)}? {zoneCheck(review.plan.cutoff_ms, rows)}
+              {" "}This is permanent for this home. Outcomes checked later cannot join it.</p>
             <div className="market-controls">
               <button type="button" disabled={busy} onClick={() => cancel(lockButton)}>Cancel</button>
               <button type="button" disabled={busy} onClick={() => lock(review.plan)}>Lock split permanently</button>
             </div>
           </div>}
         </> : <dl className="market-facts">
-          <div><dt>Cutoff</dt><dd>{utc(split.cutoff_ms)}</dd></div>
-          <div><dt>Embargo</dt><dd>{minutes(split.embargo_ms)}</dd></div>
+          <div><dt>Cutoff (UTC)</dt><dd>{utc(split.cutoff_ms)}</dd></div>
+          <div><dt>Embargo</dt><dd>{duration(split.embargo_ms)}</dd></div>
           <div><dt>Training forecasts</dt><dd>{split.counts.train}</dd></div>
           {split.state === "locked"
             ? <div><dt>Held back · test and excluded together</dt><dd>{split.counts.held}</dd></div>

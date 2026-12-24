@@ -601,3 +601,6 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - Forecast scores keep the outcomes sealed at the lock and do not say which sealed outcomes the registry later disputed.
 - `note_market` parses a record with plain `json.loads`, so a paper tick can rewrite a record holding NaN; a paper arm beside a damaged forecast record answers a generic 400, or 500 when the file is not an object.
 - A Research run refused because the job queue is full shows `request failed: 429`; it does not say the queue is full.
+- `POST /api/v1/prediction-forecasts/observe` catches only `PredictionReadError` and `ValueError`, so a `StoreBusy` (a `RuntimeError`) from the registry read or the outcome write escapes as a 500, not a retryable answer.
+- The lock's 409 `capture_interrupted` sends Retry-After 1 even when no capture pass can run soon (offline sample mode refuses capture, and no pass runs without the observation worker or a manual capture); on Windows its `os.access` write check ignores ACLs, so a journal no capture pass can clear there still answers retry instead of 503.
+- Steward question: before the lock, Forecast evaluation lists each forecast's settled YES or NO outcome directly above the lock form's advice to choose the boundary before looking at results.

@@ -29,6 +29,56 @@
     "retry_after": null,
     "status": 503
   },
+  "check_not_found": {
+    "body": {
+      "error": {
+        "code": "prediction_not_found",
+        "message": "The requested market or run could not be found."
+      }
+    },
+    "retry_after": null,
+    "status": 404
+  },
+  "check_offline": {
+    "body": {
+      "error": {
+        "code": "prediction_offline",
+        "message": "This prediction operation is unavailable."
+      }
+    },
+    "retry_after": null,
+    "status": 403
+  },
+  "check_rate_limited": {
+    "body": {
+      "error": {
+        "code": "prediction_rate_limited",
+        "message": "The provider is busy. Try again shortly."
+      }
+    },
+    "retry_after": "7",
+    "status": 429
+  },
+  "check_unavailable": {
+    "body": {
+      "error": {
+        "code": "prediction_unavailable",
+        "message": "Public market data is unavailable."
+      }
+    },
+    "retry_after": null,
+    "status": 503
+  },
+  "check_unknown": {
+    "body": {
+      "error": {
+        "code": "invalid_observation",
+        "message": "Check the market, strategy and request fields."
+      }
+    },
+    "retry_after": null,
+    "status": 400
+  },
   "checked": {
     "checked": true
   },

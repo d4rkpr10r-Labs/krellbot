@@ -1,5 +1,7 @@
+import { Profiler } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
+import { plainTime } from "../../components/format/timeFormat";
 import { ForecastPanel } from "./ForecastPanel";
 // The workstation's own answers, pinned by tests/test_forecast_panel_examples.py.
 import examples from "./forecastExamples.json";
@@ -88,7 +90,7 @@ it("locks only after a reviewed, explicit UTC boundary, and shows training score
   const server = workstation("unlocked");
   render(<ForecastPanel />);
   await open();
-  fireEvent.change(screen.getByLabelText("Cutoff, in UTC"), { target: { value: "1970-01-01T00:17" } });
+  fireEvent.change(screen.getByLabelText("Cutoff (UTC)"), { target: { value: "1970-01-01T00:17" } });
   fireEvent.change(screen.getByLabelText(/Embargo before the cutoff/), { target: { value: "0" } });
   const review = screen.getByRole("button", { name: "Review lock" });
   fireEvent.click(review);
@@ -231,7 +233,7 @@ it("words each refusal itself and keeps what was shown when nothing changed", as
     const server = workstation("unlocked", { lock: () => refuse(answer) });
     render(<ForecastPanel />);
     await open();
-    fireEvent.change(screen.getByLabelText("Cutoff, in UTC"), { target: { value: "1970-01-01T00:17" } });
+    fireEvent.change(screen.getByLabelText("Cutoff (UTC)"), { target: { value: "1970-01-01T00:17" } });
     fireEvent.click(screen.getByRole("button", { name: "Review lock" }));
     fireEvent.click(screen.getByRole("button", { name: "Lock split permanently" }));
     const alert = await screen.findByRole("alert");
@@ -270,7 +272,7 @@ it("treats a lock it cannot confirm as unknown and shows nothing until a refresh
     });
     render(<ForecastPanel />);
     await open();
-    fireEvent.change(screen.getByLabelText("Cutoff, in UTC"), { target: { value: "1970-01-01T00:17" } });
+    fireEvent.change(screen.getByLabelText("Cutoff (UTC)"), { target: { value: "1970-01-01T00:17" } });
     fireEvent.click(screen.getByRole("button", { name: "Review lock" }));
     fireEvent.click(screen.getByRole("button", { name: "Lock split permanently" }));
     const alert = await screen.findByRole("alert");
@@ -289,4 +291,151 @@ it("refuses a reveal answer for another digest", async () => {
   fireEvent.click(screen.getByRole("button", { name: "Reveal test scores permanently" }));
   expect((await screen.findByRole("alert")).textContent).toContain("did not match this request");
   expect(screen.queryByRole("region", { name: "Test scores" })).toBeNull();
+});
+
+type Change = "check" | "lock" | "reveal";
+const CHANGES: Record<Change, { start: State; done: RegExp; again: RegExp }> = {
+  check: { start: "unlocked", done: /^Checked PENDING/, again: /^Check outcome for/ },
+  lock: { start: "unlocked", done: /^Split locked/, again: /lock/i },
+  reveal: { start: "locked", done: /^Test set revealed/, again: /reveal/i },
+};
+
+async function change(kind: Change) {
+  if (kind === "check") fireEvent.click(screen.getByRole("button", { name: "Check outcome for PENDING" }));
+  if (kind === "lock") {
+    fireEvent.change(screen.getByLabelText("Cutoff (UTC)"), { target: { value: "1970-01-01T00:17" } });
+    fireEvent.click(screen.getByRole("button", { name: "Review lock" }));
+    fireEvent.click(screen.getByRole("button", { name: "Lock split permanently" }));
+  }
+  if (kind === "reveal") {
+    fireEvent.click(screen.getByRole("button", { name: "Review reveal" }));
+    fireEvent.click(screen.getByRole("button", { name: "Reveal test scores permanently" }));
+  }
+}
+
+it.each([
+  ...(["check", "lock", "reveal"] as const).flatMap(kind => [[kind, "unreadable"], [kind, "unanswered"]] as const),
+])("says an accepted %s happened when the forecasts are %s afterwards, and never offers it again from stale state",
+  async (kind, reread) => {
+    let changed = false;
+    const after = () => reread === "unreadable" ? refuse(examples.scores_unavailable) : Promise.reject(new TypeError("Failed to fetch"));
+    const accepted = { check: json(examples.checked), lock: json(examples.lock), reveal: json(examples.reveal) }[kind];
+    const server = workstation(CHANGES[kind].start, {
+      [kind === "check" ? "observe" : kind]: () => { changed = true; return accepted; },
+      scores: () => changed ? after() : json(examples[`scores_${CHANGES[kind].start}`]),
+      list: () => changed ? after() : json(examples[`list_${CHANGES[kind].start}`]),
+    });
+    render(<ForecastPanel />);
+    await open();
+    await change(kind);
+    const done = await screen.findByText(CHANGES[kind].done);
+    expect(done.getAttribute("role")).toBe("status");
+    const alert = screen.getByRole("alert");
+    expect(alert.textContent).toMatch(reread === "unreadable"
+      ? /^Reading the forecasts again failed\. The local forecast records could not be read, so no forecasts or scores are shown\./
+      : /^Reading the forecasts again failed\. The workstation did not answer\./);
+    expect(alert.textContent).not.toMatch(/Nothing was|unknown whether anything changed/);
+    expect(screen.queryAllByRole("button", { name: CHANGES[kind].again })).toEqual([]);
+    expect(screen.queryByRole("heading", { name: /Declare forecasts/ })).toBeNull();
+    expect(screen.getByRole("button", { name: "Refresh forecasts" })).toBeTruthy();
+    expect(server.posts()).toHaveLength(1);
+  });
+
+it("words every refusal an outcome check can get, and keeps the list when nothing was recorded", async () => {
+  const cases: [Refusal, RegExp][] = [
+    [examples.check_offline, /^Outcome checks need public provider data\. Offline sample mode is on, so nothing was read or recorded\.$/],
+    [examples.check_not_found, /^The provider did not find this market\. Nothing was recorded\.$/],
+    [examples.check_rate_limited, /^The provider is busy\. Nothing was recorded\. Try again in 7 seconds\.$/],
+    [examples.check_unavailable, /^The provider could not be reached\. Nothing was recorded\. Try again later\.$/],
+    [examples.check_unknown, /^The workstation refused this reading, so nothing was recorded\. Refresh the list, then check again\.$/],
+  ];
+  for (const [answer, words] of cases) {
+    const server = workstation("unlocked", { observe: () => refuse(answer) });
+    render(<ForecastPanel />);
+    await open();
+    fireEvent.click(screen.getByRole("button", { name: "Check outcome for PENDING" }));
+    const alert = await screen.findByRole("alert");
+    expect(alert.textContent).toMatch(words);
+    expect(alert.textContent).not.toContain((answer.body as { error: { message: string } }).error.message);
+    expect(document.activeElement).toBe(alert);
+    expect(screen.getByRole("button", { name: "Check outcome for PENDING" })).toBeTruthy();
+    expect(server.posts()).toHaveLength(1);
+    cleanup();
+  }
+});
+
+it("treats a refusal it cannot place as an unknown outcome and shows nothing until a refresh", async () => {
+  workstation("unlocked", { lock: () => new Response("Internal Server Error", { status: 500 }) });
+  render(<ForecastPanel />);
+  await open();
+  await change("lock");
+  expect((await screen.findByRole("alert")).textContent).toMatch(/so it is unknown whether anything changed\. Refresh to check\.$/);
+  expect(screen.queryByRole("button", { name: /lock/i })).toBeNull();
+  expect(screen.queryByRole("heading", { name: /Declare forecasts/ })).toBeNull();
+});
+
+it("shows the times that set the boundary in UTC and makes a zone mix-up visible before the lock", async () => {
+  workstation("unlocked");
+  render(<ForecastPanel />);
+  await open();
+  const rows = examples.list_unlocked.forecasts;
+  const iso = (ms: number) => new Date(ms).toISOString().replace(".000Z", "Z");
+  expect(screen.getByText(/^Declared forecasts/).textContent).toBe(`Declared forecasts (${rows.length}) · times in UTC`);
+  const list = screen.getByRole("list").textContent ?? "";
+  for (const row of rows) {
+    expect(list).toContain(`declared ${iso(row.declared_ms)}`);
+    expect(list).not.toContain(plainTime(row.declared_ms).text);
+  }
+  fireEvent.change(screen.getByLabelText("Cutoff (UTC)"), { target: { value: "1970-01-01T00:17" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review lock" }));
+  const cutoff = examples.scores_locked.cutoff_ms;
+  const before = rows.filter(row => row.declared_ms < cutoff).length;
+  expect(before).toBeGreaterThan(0);
+  expect(before).toBeLessThan(rows.length);
+  const confirm = screen.getByText(/^Lock the split at/).textContent;
+  expect(confirm).toContain(`That cutoff is ${plainTime(cutoff).text} in this browser's time zone.`);
+  expect(confirm).toContain(`Of the ${rows.length} declared forecasts listed, ${before} were declared before it`
+    + ` and ${rows.length - before} at or after it.`);
+});
+
+it("shows a locked boundary in UTC and an embargo in exact units", async () => {
+  for (const [embargo, words] of [[7, "7 milliseconds"], [90_000, "90 seconds"], [120_000, "2 minutes"]] as const) {
+    workstation("locked", { scores: () => json({ ...examples.scores_locked, embargo_ms: embargo }) });
+    render(<ForecastPanel />);
+    await open();
+    expect(screen.getByText("Embargo").parentElement?.textContent).toBe("Embargo" + words);
+    expect(screen.getByText("Cutoff (UTC)").parentElement?.textContent)
+      .toBe("Cutoff (UTC)" + new Date(examples.scores_locked.cutoff_ms).toISOString().replace(".000Z", "Z"));
+    cleanup();
+  }
+});
+
+it("moves focus in the same commit that shows a result, a confirmation or a refusal", async () => {
+  workstation("unlocked", { lock: () => refuse(examples.capture_busy) });
+  // Each commit's DOM and focus, read before any passive effect can run.
+  const commits: { shown: string[]; active: string }[] = [];
+  const watched = [/^Checked PENDING/, /^Lock the split at/, /^Another connection is using/];
+  render(<Profiler id="forecast" onRender={() => {
+    const texts = [...document.querySelectorAll("p")].map(p => p.textContent ?? "");
+    commits.push({
+      shown: watched.filter(match => texts.some(text => match.test(text))).map(String),
+      active: document.activeElement?.textContent ?? "",
+    });
+  }}><ForecastPanel /></Profiler>);
+  await open();
+  fireEvent.click(screen.getByRole("button", { name: "Check outcome for PENDING" }));
+  await screen.findByText(/^Checked PENDING/);
+  fireEvent.change(screen.getByLabelText("Cutoff (UTC)"), { target: { value: "1970-01-01T00:17" } });
+  fireEvent.click(screen.getByRole("button", { name: "Review lock" }));
+  fireEvent.click(screen.getByRole("button", { name: "Cancel" }));
+  fireEvent.click(screen.getByRole("button", { name: "Review lock" }));
+  fireEvent.click(screen.getByRole("button", { name: "Lock split permanently" }));
+  await screen.findByRole("alert");
+  for (const match of watched) {
+    const first = commits.find(commit => commit.shown.includes(String(match)));
+    expect(first?.active).toMatch(match);
+  }
+  const confirmed = commits.findIndex(commit => commit.shown.includes(String(watched[1])));
+  const cancelled = commits.slice(confirmed).find(commit => !commit.shown.includes(String(watched[1])));
+  expect(cancelled?.active).toBe("Review lock");
 });
