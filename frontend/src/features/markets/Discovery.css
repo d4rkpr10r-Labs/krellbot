@@ -31,6 +31,19 @@
 
 .discovery-item code { white-space: normal; }
 
+/* The feed's status region stays mounted so a change of its text is announced. Empty, it leaves the grid and adds no gap. */
+.discovery-live:empty { position: absolute; }
+.discovery-status {
+  display: grid;
+  gap: var(--space-4);
+}
+
+/* A busy trial keeps focus, so it looks turned off without the disabled attribute. */
+.discovery-item button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
 @media (max-width: 640px) {
   .discovery-item > a {
     display: inline-flex;
