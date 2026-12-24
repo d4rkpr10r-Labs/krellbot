@@ -269,3 +269,71 @@ describe("PackCatalogue browse and one-click install", () => {
     expect(screen.queryByTestId("pack-catalogue-telemetry-opt-in")).toBeNull();
   });
 });
+
+describe("hosted subscription", () => {
+  const session_id = "cs_test_abc123";
+  const url = "https://checkout.stripe.com/c/pay/" + session_id + "#fragment";
+  const pending = { status: "pending", session_id, url };
+
+  it("opens one test session, leaving the same link if popups are blocked", async () => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const client = makeClient({
+      subscriptionAvailable: async () => true,
+      startSubscription: vi.fn(async () => pending),
+    });
+    render(<PackCatalogue client={client} />);
+    const buy = await screen.findByRole("button", { name: /buy subscription/i });
+    fireEvent.click(buy);
+    fireEvent.click(buy);
+    const link = await screen.findByRole("link", { name: "Open test checkout" });
+    expect(link.getAttribute("href")).toBe(url);
+    expect(link.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(open).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
+    expect(client.startSubscription).toHaveBeenCalledTimes(1);
+    expect(client.startCheckout).not.toHaveBeenCalled();
+    expect(client.install).not.toHaveBeenCalled();
+    expect(screen.getByText(/Finish paying in your browser/)).toBeTruthy();
+  });
+
+  it.each([
+    { ...pending, status: "paid" },
+    { ...pending, url: "javascript:alert(1)" },
+    { ...pending, session_id: "cs_test_other" },
+    { ...pending, url: url.replace(".com/", ".com.evil.invalid/") },
+    { ...pending, session_id: "cs_live_abc123", url: url.replace("test_", "live_") },
+  ])("refuses unsafe or mismatched checkout replies %j", async (reply) => {
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    const client = makeClient({
+      subscriptionAvailable: async () => true,
+      startSubscription: async () => reply,
+    });
+    render(<PackCatalogue client={client} />);
+    fireEvent.click(await screen.findByRole("button", { name: /buy subscription/i }));
+    expect(await screen.findByText(/Could not open checkout/)).toBeTruthy();
+    expect(open).not.toHaveBeenCalled();
+    expect(screen.queryByText("Open test checkout")).toBeNull();
+    expect(client.install).not.toHaveBeenCalled();
+  });
+});
+
+it("requests only a subscription with the workstation session and CSRF header", async () => {
+  const { createHttpClient } = await import("./client");
+  const client = createHttpClient();
+  const request = vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({ subscription: true }),
+  });
+  vi.stubGlobal("fetch", request);
+  try {
+    expect(await client.subscriptionAvailable?.()).toBe(true);
+    await client.startSubscription?.();
+    expect(request).toHaveBeenLastCalledWith("/api/v1/checkout/start", {
+      method: "POST",
+      credentials: "include",
+      headers: { "Content-Type": "application/json", "X-Krellbot-CSRF": expect.any(String) },
+      body: JSON.stringify({ subscription: true }),
+    });
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});

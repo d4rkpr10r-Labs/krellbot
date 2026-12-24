@@ -186,6 +186,27 @@ at most one book request a second, enough for 15 watched pairs. The worker
 also checks existing prediction paper runs. Freeze new entries first if you
 only want to observe.
 
+### Simulate against recorded depth
+
+Under **Record watched pairs**, choose **Simulate against recorded depth**
+on a pair. Select a snapshot from its latest five observations. Enter a
+quantity in base units and optionally a limit price. **Simulate fill**
+walks asks for a buy and bids for a sell. If a buy requests five units
+and only two are available, two fill and three remain unfilled. The
+result says what left size unfilled. If the last recorded level is at or
+beyond the limit price, the limit did, because any deeper level is beyond
+it too. Otherwise the recorded levels ran out, and liquidity past them is
+unknown.
+
+This is an estimate from one recorded book. It assumes enough cash or
+inventory and cannot show what would have filled. Each level is charged
+the paper venue's taker rate, exactly and with no rounding, and with no
+candle slippage. Paper fills round fees down to the pair's price decimals.
+A snapshot with a gap and no book is refused, and so is any snapshot older
+than the pair's latest 64 observations. Only the chosen snapshot is read,
+so an unreadable one elsewhere does not block it. The estimate never
+changes a paper wallet, run or order.
+
 ### Workstation model receipts
 
 New research results show **Next open v1**, the timeframe, pricing rule
@@ -199,7 +220,9 @@ For an authenticated read, send `X-Krellbot-Fill-Models: 1` to
 `GET /api/v1/jobs/{job_id}/` followed by `result`, `batch`, `sweep`,
 `walk-forward` or `portfolio`. The response adds `fill_models` in scoring
 order, each with `run_id`, `receipt_canonical_sha256` and `model`.
-The shared portfolio uses its run ID alone and a null receipt digest.
+The shared portfolio uses its run ID alone and a null receipt digest. A
+study of separately funded pools lists one such row per pool, in order, at
+that pool's run ID and interval; the screen shows each with its pool.
 Missing or inconsistent local model evidence returns `fill_models: null`.
 Legacy receipt downloads retain their exact contents.
 
