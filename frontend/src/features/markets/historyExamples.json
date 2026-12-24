@@ -1,0 +1,1057 @@
+{
+  "edges": {
+    "n100_p80": {
+      "brier": "0.04",
+      "clusters": 30,
+      "coverage_only": false,
+      "deciles": [
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": "0.8",
+          "n": 100,
+          "observed": "1"
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        }
+      ],
+      "difference": "0.2625",
+      "interval": [
+        "0.2625",
+        "0.2625"
+      ],
+      "midpoint_brier": "0.3025",
+      "n": 100,
+      "paired": 80,
+      "paired_brier": "0.04",
+      "seed": 4703,
+      "spreads": [
+        {
+          "brier": null,
+          "midpoint_brier": null,
+          "n": 0
+        },
+        {
+          "brier": null,
+          "midpoint_brier": null,
+          "n": 0
+        },
+        {
+          "brier": "0.04",
+          "midpoint_brier": "0.3025",
+          "n": 80
+        }
+      ],
+      "unmatched": 20
+    },
+    "n103_p82": {
+      "clusters": 30,
+      "coverage_only": true,
+      "missed": [
+        {
+          "floor": "paired_midpoints",
+          "required": 83,
+          "short": 1
+        }
+      ],
+      "n": 103,
+      "paired": 82,
+      "unmatched": 21
+    },
+    "n108_p86": {
+      "clusters": 30,
+      "coverage_only": true,
+      "missed": [
+        {
+          "floor": "paired_midpoints",
+          "required": 87,
+          "short": 1
+        }
+      ],
+      "n": 108,
+      "paired": 86,
+      "unmatched": 22
+    },
+    "n3_p2": {
+      "clusters": 2,
+      "coverage_only": true,
+      "missed": [
+        {
+          "floor": "scored_forecasts",
+          "required": 100,
+          "short": 97
+        },
+        {
+          "floor": "paired_midpoints",
+          "required": 3,
+          "short": 1
+        },
+        {
+          "floor": "event_groups",
+          "required": 30,
+          "short": 28
+        }
+      ],
+      "n": 3,
+      "paired": 2,
+      "unmatched": 1
+    },
+    "n8_p6": {
+      "clusters": 6,
+      "coverage_only": true,
+      "missed": [
+        {
+          "floor": "scored_forecasts",
+          "required": 100,
+          "short": 92
+        },
+        {
+          "floor": "paired_midpoints",
+          "required": 7,
+          "short": 1
+        },
+        {
+          "floor": "event_groups",
+          "required": 30,
+          "short": 24
+        }
+      ],
+      "n": 8,
+      "paired": 6,
+      "unmatched": 2
+    },
+    "polymarket_4": {
+      "clusters": 0,
+      "coverage_only": true,
+      "missed": [
+        {
+          "floor": "scored_forecasts",
+          "required": 100,
+          "short": 96
+        },
+        {
+          "floor": "paired_midpoints",
+          "required": 4,
+          "short": 4
+        },
+        {
+          "floor": "event_groups",
+          "required": 30,
+          "short": 30
+        }
+      ],
+      "n": 4,
+      "paired": 0,
+      "unmatched": 4
+    }
+  },
+  "full": {
+    "basis": {
+      "document_bytes": "sha256",
+      "events": "declared",
+      "midpoints": "declared",
+      "outcomes": "declared",
+      "probabilities": "declared",
+      "reading_bytes": "sha256",
+      "reading_contents": "declared",
+      "times": "declared"
+    },
+    "excluded": {
+      "pending": 1,
+      "skipped": 1,
+      "void": 1
+    },
+    "format": "forecast-history-assessment/v1",
+    "input_sha256": "24a4da440bd52205dfc2216d74dc2482e8a07c80e5b430565673e9d58896255e",
+    "made": "after_the_fact",
+    "readings": [
+      {
+        "frame_sha256": "30106a6b98f4ac9f9fde493fda4a8caf628ec058c448fde12492f72170c486e0",
+        "horizon": "resolution",
+        "market_id": "KX-P0",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "15d3ec86b6af1ac7e7f2e5e7e12469c57ff253b9affe438c7ba70958acacc4bf",
+        "horizon": "resolution",
+        "market_id": "KX-P1",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "df503849b1ecf7314a0f08506e82fee1b1486633d7930861f3a19e593a3ddb26",
+        "horizon": "resolution",
+        "market_id": "KX-P10",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "95b439fe434ee9177b3f99a6e1e9477722f9e89eb1cfe672bd701343148899e9",
+        "horizon": "resolution",
+        "market_id": "KX-P11",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "4b677ba03bc9e9103cbc10c38e12f622781649b2f8c511aac1921f577f0935f6",
+        "horizon": "resolution",
+        "market_id": "KX-P12",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "5f38c9fe15bd07668a51967a96e059357f6c4bd99bb2917b00533c0cb20301f2",
+        "horizon": "resolution",
+        "market_id": "KX-P13",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "f0f5c2810b6fe5f701ef071a1828972e3e1a8da73ec62c7db5b4b047363c0028",
+        "horizon": "resolution",
+        "market_id": "KX-P14",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "2213b1e53f59805b83deaa3d51ed2a3c21ad2c98aeb7dc9bf393540765030a9b",
+        "horizon": "resolution",
+        "market_id": "KX-P15",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "d1b967696bcc6d8398ca879cd572ecaab50c6c936a76a98fd5b307ad2d193452",
+        "horizon": "resolution",
+        "market_id": "KX-P16",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "bf43768a4d23b7ee8a07a664866b8c229641b2bed11503c68230412fcafcca1a",
+        "horizon": "resolution",
+        "market_id": "KX-P17",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "4c67ba17081a3162985277bcff9787477506f6c9a28168aabf55f5fd77a79335",
+        "horizon": "resolution",
+        "market_id": "KX-P18",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "5624273fb4671b923334c3c3b0882d94c66dd2f24c1291260cf41eea585ed9a5",
+        "horizon": "resolution",
+        "market_id": "KX-P19",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "9300f190fc04eda86760cc77cbe5f795fed9f8ad5e797d31b77c69738529cb68",
+        "horizon": "resolution",
+        "market_id": "KX-P2",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "c45e334d81464b903050890b0a350f8fc23ba104a4ab7675d4881778ae15c79c",
+        "horizon": "resolution",
+        "market_id": "KX-P20",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "c5b82e6c3193e63bea450e8abdfbdb6f9043b83e8cee92315be24607b9269e72",
+        "horizon": "resolution",
+        "market_id": "KX-P21",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "21aab6b013d1fc6f294de786adf75525ac9a8a67e03056061dfb00cf12223d7f",
+        "horizon": "resolution",
+        "market_id": "KX-P22",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "ddac711ad74d021c8b7b3e82c712317c6a1519719ac1649910d413f2426590b4",
+        "horizon": "resolution",
+        "market_id": "KX-P23",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "1cb015ed529de1455c8d5372d60d9b9e63311a79d06cb150ef84f0639cde0318",
+        "horizon": "resolution",
+        "market_id": "KX-P24",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "3c03b884248eea54b87cbc3559dd1a664676c4f55e614b99cc07b8e64ee0f4d5",
+        "horizon": "resolution",
+        "market_id": "KX-P25",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "ae86841577987e5165aeda8b2d92871a534c8dbc0dd3d83e1e339f1276c86bca",
+        "horizon": "resolution",
+        "market_id": "KX-P26",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "1aacd131a12153a0e939138dec75def9f2cfa5d8c20cf8c1c00a4ab7b0486a65",
+        "horizon": "resolution",
+        "market_id": "KX-P27",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "a3e5d3fd5b9b25a5fb4427e37044e471749b9de634d15e1c787c3c84767e3e41",
+        "horizon": "resolution",
+        "market_id": "KX-P28",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "5b484707796645bc5a074080d8466f8ed882ecc87fe80a5978caece226331e2b",
+        "horizon": "resolution",
+        "market_id": "KX-P29",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "739448815deb13a7320acd0e18e40a302adb31a1fd410f78c83df3792d440cf0",
+        "horizon": "resolution",
+        "market_id": "KX-P3",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "7d2b9f316007b6b33b2c24a9b6da61b9b0a1787b6612fcb231a890980c850975",
+        "horizon": "resolution",
+        "market_id": "KX-P30",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "17d6119597e6ba5b9b76f4ab3ab6ff21bb6c7ce77b9e3d2729a936c6aaffe44d",
+        "horizon": "resolution",
+        "market_id": "KX-P31",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "e96ae3ed62e7436db71a8134795837b1aa81dbac28e7dc33bc1ac11b44951c37",
+        "horizon": "resolution",
+        "market_id": "KX-P32",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "6b8c4130925241110e6f5b19eea9842e0afc458a790f5395275fa3bfede1469d",
+        "horizon": "resolution",
+        "market_id": "KX-P33",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "86347ee04530afe0decc035015f50815796a06fc08c4fef740bd55419f2b6732",
+        "horizon": "resolution",
+        "market_id": "KX-P34",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "46953063acab9c4cb19f1e6e03643315f0a9c398a94f36479698999095ab75e5",
+        "horizon": "resolution",
+        "market_id": "KX-P35",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "9094899e5929c001f9a2387ef85eef80ca89321c8e8fa8ccf63c6459b71cfd2e",
+        "horizon": "resolution",
+        "market_id": "KX-P36",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "5f4f4b418c6c45fd52bba09c9e80a26ef9c2e1c476cffb944983d0fe86895edb",
+        "horizon": "resolution",
+        "market_id": "KX-P37",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "bfa9d50431cbe90da88c8eabc9ed6ea1cacc37520e813fdde5db39abb3dea909",
+        "horizon": "resolution",
+        "market_id": "KX-P38",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "7c079fcdbde992f525e255ab3394ad82176ebf34f2e4f602db6aea7e990e70cd",
+        "horizon": "resolution",
+        "market_id": "KX-P39",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "2e77ae73425e0c196d43c580c3c6cfc1506108b0979af2d8d2e5fbf234ec76eb",
+        "horizon": "resolution",
+        "market_id": "KX-P4",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "ea27dd5fa3b86df8c7cdcfe1a1e75f60fa7d30037681d4d2865c56229e2b5760",
+        "horizon": "resolution",
+        "market_id": "KX-P40",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "6a82e715ea74eefd6384f27fed265e2f8a192dae9e0991ad0d344a99c8dab930",
+        "horizon": "resolution",
+        "market_id": "KX-P41",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "38c6c889bf3c4a5472842f3d793fc52eda5e95b8938ddea882aad15943dd1ba6",
+        "horizon": "resolution",
+        "market_id": "KX-P42",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "545162daa86613b05e4eb31306ff054b3cf3a9b1d13cae82df5e31fe0a39ffb9",
+        "horizon": "resolution",
+        "market_id": "KX-P43",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "e65bce1f5f9cf2b032942c5e893a47ad72409683ad40dbd8b1bd4ef7eb9fc9ed",
+        "horizon": "resolution",
+        "market_id": "KX-P44",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "e888e569c13468dd5ad1517a6a9e953e483ee6eb9796c5ce0d62c3516e15f4df",
+        "horizon": "resolution",
+        "market_id": "KX-P45",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "5e56fa17ddfbb711795dc476ab1296705d4779c66f5c51889163e23f89b9d712",
+        "horizon": "resolution",
+        "market_id": "KX-P46",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "4cc746c9883d51d3485207e23a991ae06c1591123c3e109dd01dd6a7958f53f5",
+        "horizon": "resolution",
+        "market_id": "KX-P47",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "2ad20ffb3b31aca291e9cebfa31382d09fdd47ea32c3aaf7058f5a23f2c0c6c9",
+        "horizon": "resolution",
+        "market_id": "KX-P48",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "be2002c32441f2c373f0ae0eb7849abe0138ffba6cd49790fc539df14415bbf5",
+        "horizon": "resolution",
+        "market_id": "KX-P49",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "653de2170a04c69702cf5258bdc97e607f3415c3e008286d9e852cc3e6c491e2",
+        "horizon": "resolution",
+        "market_id": "KX-P5",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "bda632dbb66db848adce5f86ab3eedf1b753b0cb7bf80f8f26dd28e26e334d0a",
+        "horizon": "resolution",
+        "market_id": "KX-P50",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "2b42a1b20337b11825f7c5b2a4a3916a18b1e04a3f729c9ce0549fb9462a25b7",
+        "horizon": "resolution",
+        "market_id": "KX-P51",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "dc370f3aa551a0deb0cc3d1f4bcb6bc64b885f356c8e7cfd32e4797438f07ce2",
+        "horizon": "resolution",
+        "market_id": "KX-P52",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "61a0b7b9f4908fb7b78b6ad92f36f7092d75597a8cd39b7257e38f5f49c8d7c1",
+        "horizon": "resolution",
+        "market_id": "KX-P53",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "9bd5e7955a3aad228fa712cb603bbd452382e76c3a02d08be183d584dcf31b59",
+        "horizon": "resolution",
+        "market_id": "KX-P54",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "baa65052362ec47cb5ded5ca0427b74133a12a79786d52166d259cca535c4625",
+        "horizon": "resolution",
+        "market_id": "KX-P55",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "c969827f0c736ad1d18af56fd6cc143bf3fd7422d1bb38bf977f93678ba8cc7a",
+        "horizon": "resolution",
+        "market_id": "KX-P56",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "2331f3df5b6b2a432e7550b6cb517e1e6770e07fa8d94b787dc1c1243525ec95",
+        "horizon": "resolution",
+        "market_id": "KX-P57",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "9ae0daf2d887e8877442f2957074a4c4fff7349ce06cfa7f58b27f8ee42d7825",
+        "horizon": "resolution",
+        "market_id": "KX-P58",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "0511101315c1bb194bf1321e8f98d87f2a4bc0e2d0ca5281bcd710115fd26c25",
+        "horizon": "resolution",
+        "market_id": "KX-P59",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "1cd93ec49c792d6f00361c2c3dc9a59e463976c8010e12de7533c3c41905bde0",
+        "horizon": "resolution",
+        "market_id": "KX-P6",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "53357d2af4cf6af016b83ffa503de5fb8fec598b3194592183352ae977ea60a0",
+        "horizon": "resolution",
+        "market_id": "KX-P60",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "16810d071f11807be3828063f82cc58aae08d84b1576f39a5fec75245977af34",
+        "horizon": "resolution",
+        "market_id": "KX-P61",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "7943ada7494f274e61fc6f3324f2b8aa403b4282877a8338ea7dd543361dacbe",
+        "horizon": "resolution",
+        "market_id": "KX-P62",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "e84c2508b98f6dd73b448b4ca0c0022338f6f042396e93fd3d824fc7129c63e3",
+        "horizon": "resolution",
+        "market_id": "KX-P63",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "7450313dd62b4f1f2df414132ea06a0519403ef320d05413cc9f3b3f74089e18",
+        "horizon": "resolution",
+        "market_id": "KX-P64",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "ff49d7b7040606c4cad9fb8e6601f1e4a2d9f786d115c83e0407eeeb11699356",
+        "horizon": "resolution",
+        "market_id": "KX-P65",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "c5ffb20b0264f4b4131bfcf088a8be490ba487be394cdf6bdaf1d4a37ae67a2f",
+        "horizon": "resolution",
+        "market_id": "KX-P66",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "012b0df56e77059fb1a61500ab08581affe597802c7d4108f771b7272846fd7d",
+        "horizon": "resolution",
+        "market_id": "KX-P67",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "83fb040f8833dd373289e72fb6f97b66af96047a2e01abf3b30f62633769bc9d",
+        "horizon": "resolution",
+        "market_id": "KX-P68",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "3c2f6ed9f81026f95355a1e39e1b4ee2c9331f065ed68e4eeb7d94ff3f0423f9",
+        "horizon": "resolution",
+        "market_id": "KX-P69",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "373bfefd465ac03acc54f4b6ee78d07901376f39d0cca9d0605fc001dbf39b6e",
+        "horizon": "resolution",
+        "market_id": "KX-P7",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "04ce813d05a955fe1e311d0acae2712e09e3450f1c79948401bafeea7e02efa5",
+        "horizon": "resolution",
+        "market_id": "KX-P70",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "6ae0a7dd272607fdddecedc7f9f56b324720de2e9c3e112c65fad5ed12eac974",
+        "horizon": "resolution",
+        "market_id": "KX-P71",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "f89433d347de10b7f9dfe34143c5d6da57ab7997a615ac625b51fa3d1a442f32",
+        "horizon": "resolution",
+        "market_id": "KX-P72",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "81ea10a033324a88e7b69a533f4b1a52af3dd3f0e333de656b719ecd0a7f0c74",
+        "horizon": "resolution",
+        "market_id": "KX-P73",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "e9ff6ca72bf7308d49610ea12616c7ab41d1300f54ecf6f2ee22462a3e921a3d",
+        "horizon": "resolution",
+        "market_id": "KX-P74",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "fb58898053ef898944c8ab82001a863bf6c75c7a4dbd88a6c7fcf4e1d88130e7",
+        "horizon": "resolution",
+        "market_id": "KX-P75",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "2395966cdb9683c9cbcb64f61ca5958fdce27df413c2d48b88d26e52bac7d0a5",
+        "horizon": "resolution",
+        "market_id": "KX-P76",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "aa4a1d4c34baeaf77c458754643931222b745eeeb439497a75b230151cbd4124",
+        "horizon": "resolution",
+        "market_id": "KX-P77",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "5a19aaff82160ce7ef7da43c168fc33d15ed4eaf64c74f024129e97f4156855c",
+        "horizon": "resolution",
+        "market_id": "KX-P78",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "5f56ac9c5b8eced25e6f09ec3dcce2c17ee7fa7a4d821358b661c600a861a453",
+        "horizon": "resolution",
+        "market_id": "KX-P79",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "da5b8a137aafb4c9f8a13e24afc8fd46a3b36c094c2042a841c6ab0c80f20e17",
+        "horizon": "resolution",
+        "market_id": "KX-P8",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "1eee97324d872d644148973303548de62a0c6ee59d89c4cb0c56803de209396a",
+        "horizon": "resolution",
+        "market_id": "KX-P80",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "dcfe5f3b8acb62613f0e6a84e6ed011e44a305e2fa81cb2dc7b9fd4fcb13b904",
+        "horizon": "resolution",
+        "market_id": "KX-P81",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "dc45f529138131f210225d342f326c63afe2b231e1b9f8eff91be23fad0d2273",
+        "horizon": "resolution",
+        "market_id": "KX-P82",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "cc22b7d003feeafec859dfad4b47b176496586fc721ce6f6169e169eca6cb4d2",
+        "horizon": "resolution",
+        "market_id": "KX-P83",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "637503ae3fe7d325e83e1ba02a97dd124b6e609df8531fb16bcddd0668b024d5",
+        "horizon": "resolution",
+        "market_id": "KX-P9",
+        "provider": "kalshi"
+      }
+    ],
+    "registry": "untouched",
+    "scores": {
+      "brier": "0.180356730769230769230769230769230769230769230769",
+      "clusters": 32,
+      "coverage_only": false,
+      "deciles": [
+        {
+          "forecast": "0.05",
+          "n": 14,
+          "observed": "0.0714285714285714285714285714285714285714285714286"
+        },
+        {
+          "forecast": "0.15",
+          "n": 14,
+          "observed": "0.142857142857142857142857142857142857142857142857"
+        },
+        {
+          "forecast": "0.25",
+          "n": 3,
+          "observed": "0.333333333333333333333333333333333333333333333333"
+        },
+        {
+          "forecast": "0.35",
+          "n": 14,
+          "observed": "0.428571428571428571428571428571428571428571428571"
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": "0.5",
+          "n": 15,
+          "observed": "0.6"
+        },
+        {
+          "forecast": "0.62",
+          "n": 15,
+          "observed": "0.666666666666666666666666666666666666666666666667"
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": "0.8",
+          "n": 15,
+          "observed": "0.733333333333333333333333333333333333333333333333"
+        },
+        {
+          "forecast": "0.93",
+          "n": 14,
+          "observed": "0.857142857142857142857142857142857142857142857143"
+        }
+      ],
+      "difference": "0.0701",
+      "interval": [
+        "0.014724691358024691358024691358024691358024691358",
+        "0.113653488372093023255813953488372093023255813953"
+      ],
+      "midpoint_brier": "0.2525",
+      "n": 104,
+      "paired": 84,
+      "paired_brier": "0.1824",
+      "seed": 4703,
+      "spreads": [
+        {
+          "brier": null,
+          "midpoint_brier": null,
+          "n": 0
+        },
+        {
+          "brier": null,
+          "midpoint_brier": null,
+          "n": 0
+        },
+        {
+          "brier": "0.1824",
+          "midpoint_brier": "0.2525",
+          "n": 84
+        }
+      ],
+      "unmatched": 20
+    }
+  },
+  "invalid_history": {
+    "body": {
+      "error": {
+        "code": "invalid_history",
+        "message": "Check the forecast history: every field, time, outcome and reading."
+      }
+    },
+    "status": 400
+  },
+  "invalid_request": {
+    "body": {
+      "error": {
+        "code": "invalid_request",
+        "message": "Check the market, strategy and request fields."
+      }
+    },
+    "status": 400
+  },
+  "market_ids": {
+    "basis": {
+      "document_bytes": "sha256",
+      "events": "declared",
+      "midpoints": "declared",
+      "outcomes": "declared",
+      "probabilities": "declared",
+      "reading_bytes": "sha256",
+      "reading_contents": "declared",
+      "times": "declared"
+    },
+    "excluded": {
+      "pending": 0,
+      "skipped": 0,
+      "void": 0
+    },
+    "format": "forecast-history-assessment/v1",
+    "input_sha256": "11d5d99d583e1186c402b5d598202442e82ae560f2a20f98e0e266efbfecbf3b",
+    "made": "after_the_fact",
+    "readings": [
+      {
+        "frame_sha256": "2491f4c9193dd090d2998f1db53b8a3906caf763f54e880088b558efb5695734",
+        "horizon": "resolution",
+        "market_id": "K0._:-ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "cfa656467c5e0083c21c5b9b0f672ce121cec3ac216a141d0fc4b0367fe9262a",
+        "horizon": "resolution",
+        "market_id": "K1._:-ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "7da500657065c0bb111b0236b7323dda8f950ca9825cf1143f20a17cdeeaef1e",
+        "horizon": "resolution",
+        "market_id": "K2._:-ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "0d90d2503c9c7456a7e9e69467f31ed94bed19e8d0e05a97eb278517db1571bf",
+        "horizon": "resolution",
+        "market_id": "123",
+        "provider": "polymarket"
+      }
+    ],
+    "registry": "untouched",
+    "scores": {
+      "clusters": 4,
+      "coverage_only": true,
+      "missed": [
+        {
+          "floor": "scored_forecasts",
+          "required": 100,
+          "short": 96
+        },
+        {
+          "floor": "event_groups",
+          "required": 30,
+          "short": 26
+        }
+      ],
+      "n": 4,
+      "paired": 4,
+      "unmatched": 0
+    }
+  },
+  "none_scored": {
+    "basis": {
+      "document_bytes": "sha256",
+      "events": "declared",
+      "midpoints": "declared",
+      "outcomes": "declared",
+      "probabilities": "declared",
+      "reading_bytes": "sha256",
+      "reading_contents": "declared",
+      "times": "declared"
+    },
+    "excluded": {
+      "pending": 0,
+      "skipped": 0,
+      "void": 1
+    },
+    "format": "forecast-history-assessment/v1",
+    "input_sha256": "3f8b33ae12c36a75510e65d424ced7c22f9f75f573928f9c9afd4c248f30442f",
+    "made": "after_the_fact",
+    "readings": [],
+    "registry": "untouched",
+    "scores": {
+      "clusters": 0,
+      "coverage_only": true,
+      "missed": [
+        {
+          "floor": "scored_forecasts",
+          "required": 100,
+          "short": 100
+        },
+        {
+          "floor": "event_groups",
+          "required": 30,
+          "short": 30
+        }
+      ],
+      "n": 0,
+      "paired": 0,
+      "unmatched": 0
+    }
+  },
+  "remote_read_only": {
+    "body": {
+      "code": "remote_read_only",
+      "detail": "Tailscale sessions are read-only. Change this in Settings from a local session on this computer.",
+      "effect": "refused",
+      "message": "Tailscale sessions are read-only. Change this in Settings from a local session on this computer.",
+      "ok": false
+    },
+    "status": 403
+  },
+  "session": {
+    "body": {
+      "detail": "csrf required"
+    },
+    "status": 403
+  },
+  "signed_out": {
+    "body": {
+      "detail": "session required"
+    },
+    "status": 401
+  },
+  "sparse": {
+    "basis": {
+      "document_bytes": "sha256",
+      "events": "declared",
+      "midpoints": "declared",
+      "outcomes": "declared",
+      "probabilities": "declared",
+      "reading_bytes": "sha256",
+      "reading_contents": "declared",
+      "times": "declared"
+    },
+    "excluded": {
+      "pending": 1,
+      "skipped": 1,
+      "void": 1
+    },
+    "format": "forecast-history-assessment/v1",
+    "input_sha256": "1e2aff03ddb6ce9f058ccc655899ce1bd12c76c5bf7a519aa661cb578f02055b",
+    "made": "after_the_fact",
+    "readings": [
+      {
+        "frame_sha256": "e992c5ba6e378badb27aedf3a49b741f491b89266b21abc442f7a9050ba37202",
+        "horizon": "resolution",
+        "market_id": "KXTEST-26DEC-T42",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "0d90d2503c9c7456a7e9e69467f31ed94bed19e8d0e05a97eb278517db1571bf",
+        "horizon": "resolution",
+        "market_id": "123",
+        "provider": "polymarket"
+      }
+    ],
+    "registry": "untouched",
+    "scores": {
+      "clusters": 1,
+      "coverage_only": true,
+      "missed": [
+        {
+          "floor": "scored_forecasts",
+          "required": 100,
+          "short": 98
+        },
+        {
+          "floor": "event_groups",
+          "required": 30,
+          "short": 29
+        }
+      ],
+      "n": 2,
+      "paired": 2,
+      "unmatched": 0
+    }
+  },
+  "too_large": {
+    "body": {
+      "error": {
+        "code": "payload_too_large",
+        "message": "The submitted data is too large."
+      }
+    },
+    "status": 413
+  },
+  "unread": {
+    "basis": {
+      "document_bytes": "sha256",
+      "events": "declared",
+      "midpoints": "declared",
+      "outcomes": "declared",
+      "probabilities": "declared",
+      "reading_bytes": "sha256",
+      "reading_contents": "declared",
+      "times": "declared"
+    },
+    "excluded": {
+      "pending": 0,
+      "skipped": 0,
+      "void": 0
+    },
+    "format": "forecast-history-assessment/v1",
+    "input_sha256": "2730924f5f9fc849a19f45b330acb588f3ee3c5008ece00b3309fcf7a752923c",
+    "made": "after_the_fact",
+    "readings": [],
+    "registry": "untouched",
+    "scores": {
+      "clusters": 0,
+      "coverage_only": true,
+      "missed": [
+        {
+          "floor": "scored_forecasts",
+          "required": 100,
+          "short": 99
+        },
+        {
+          "floor": "paired_midpoints",
+          "required": 1,
+          "short": 1
+        },
+        {
+          "floor": "event_groups",
+          "required": 30,
+          "short": 30
+        }
+      ],
+      "n": 1,
+      "paired": 0,
+      "unmatched": 1
+    }
+  }
+}

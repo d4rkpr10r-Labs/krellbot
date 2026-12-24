@@ -1,11 +1,19 @@
-"""Public snapshot decoding and measured fallback policy with no network."""
+"""Stream snapshot frames and their REST fallback, through fake transports only. Nothing connects."""
 
+import copy
+import http.client
 import json
+import threading
+from decimal import Decimal
 
 import pytest
 
+from krellbot.data import spot_books
 from krellbot.data.stream_snapshots import StreamBooks, choose_mode
-from krellbot.predictions.polymarket import _identity
+from krellbot.predictions.kalshi import KalshiPublic
+from krellbot.predictions.polymarket import PolymarketPublic, _identity
+from krellbot.predictions.public_http import MAX_BODY
+from tests.fakes.fake_kalshi import FakeKalshi
 from tests.test_polymarket_public_binary_markets import MARKET, NOW, Transport
 
 
@@ -54,6 +62,10 @@ def frames():
     ]
 
 
+def _stream(blob, received=NOW):
+    return StreamBooks(lambda *args: (blob, received), clock_ms=lambda: NOW, mode="stream")
+
+
 @pytest.mark.parametrize("provider,key,instrument,raw", frames())
 def test_full_streams_and_fallback_are_exclusive(provider, key, instrument, raw):
     events = []
@@ -66,38 +78,73 @@ def test_full_streams_and_fallback_are_exclusive(provider, key, instrument, raw)
         events.append("rest")
         return {"rest": True}
 
-    service = StreamBooks(receive, clock_ms=lambda: NOW, mode="rest")
-    assert service.read(provider, key, rest, instrument) == {"rest": True} and events == ["rest"]
+    # REST is the default. Neither REST service reads the stream.
+    for service in (
+        StreamBooks(receive, clock_ms=lambda: NOW),
+        StreamBooks(receive, clock_ms=lambda: NOW, mode="rest"),
+    ):
+        assert service.read(provider, key, rest, instrument) == {"rest": True}
+    assert events == ["rest", "rest"]
     service = StreamBooks(receive, clock_ms=lambda: NOW, mode="stream")
     book = service.read(provider, key, rest, instrument)
-    assert events == ["rest", (provider, key, instrument)]
+    assert events == ["rest", "rest", (provider, key, instrument)]
+    assert book["transport"] == "stream"
     if provider == "kalshi":
-        assert book["yes_asks"] == [{"price": "0.51", "quantity": "1"}]
-        assert book["observed_at_ms"] == NOW - 5
+        assert book["yes_asks"] == [{"price": "0.5100", "quantity": "1.00"}]
+        # Kalshi's snapshot carries no book time, so its age starts at local receipt.
+        assert book["observed_at_ms"] == book["received_at_ms"] == NOW - 5 and book["clock"] == "local_receipt"
     elif provider == "polymarket":
         assert book["yes_bids"][0] == {"price": "0.55", "quantity": "2.25"}
-        assert book["observed_at_ms"] == NOW - 300
+        # The older of the two native book times, never later than the receipt.
+        assert (book["observed_at_ms"], book["received_at_ms"], book["clock"]) == (NOW - 300, NOW - 5, "provider")
     else:
-        assert book["pair"] == key and book["observed_ms"] == NOW - 5
+        assert book["pair"] == key and book["observed_ms"] == NOW - 5 and book["clock"] == "local_receipt"
         assert book["bids"] == [["90000", "2"]]
     assert service.counts == {"stream": 1, "rest": 0, "fallback": 0}
 
 
+FAULTS = [
+    "future",
+    "stale",
+    "disconnect",
+    "transport",
+    "duplicate",
+    "partial",
+    "oversized",
+    "delta",
+    "identity",
+    "nan",
+    "huge",
+]
+
+
 @pytest.mark.parametrize("provider,key,instrument,raw", frames())
-@pytest.mark.parametrize("fault", ["future", "stale", "disconnect", "duplicate", "delta", "identity"])
+@pytest.mark.parametrize("fault", FAULTS)
 def test_unusable_streams_retry_once_under_the_rest_policy(provider, key, instrument, raw, fault):
     def receive(*args):
         if fault == "disconnect":
             raise OSError
-        blob = json.dumps(raw).encode()
+        if fault == "transport":
+            # Not an OSError. A stream library's own errors fall back the same way.
+            raise http.client.HTTPException("closed")
+        message = copy.deepcopy(raw)
+        if fault in ("nan", "huge"):
+            # A field the decoder never reads still refuses the frame.
+            (message[0] if isinstance(message, list) else message)["extra"] = "TOKEN"
+        blob = json.dumps(message).encode()
+        blob = blob.replace(b'"TOKEN"', b"NaN" if fault == "nan" else b"1" + b"0" * 40)
         if fault == "duplicate":
             blob = b'{"type":"snapshot","type":"snapshot"}'
+        if fault == "partial":
+            blob = blob[: len(blob) // 2]
+        if fault == "oversized":
+            blob += b" " * (MAX_BODY + 1 - len(blob))
         if fault == "identity":
             for token in ("KXBTC", "789", "BTC-USD", "BTC/USD"):
                 blob = blob.replace(token.encode(), b"WRONG")
         if fault == "delta":
             blob = blob.replace(b"snapshot", b"update").replace(b'"book"', b'"price_change"')
-        return blob, NOW + {"future": 1, "stale": -16000}.get(fault, 0)
+        return blob, NOW + {"future": 1, "stale": -15_001}.get(fault, 0)
 
     reads = []
     service = StreamBooks(receive, clock_ms=lambda: NOW, mode="stream")
@@ -106,13 +153,86 @@ def test_unusable_streams_retry_once_under_the_rest_policy(provider, key, instru
     assert service.counts == {"stream": 0, "rest": 1, "fallback": 1}
 
 
+@pytest.mark.parametrize(
+    "field,value", [("seq", 0), ("sid", -1), ("seq", "1"), ("sid", True), ("seq", 1.5), ("seq", None), ("seq", 10**40)]
+)
+def test_a_kalshi_snapshot_needs_a_positive_subscription_and_sequence_number(field, value):
+    _, key, _, raw = frames()[0]
+    raw[field] = value
+    service = _stream(json.dumps(raw).encode())
+    assert service.read("kalshi", key, lambda: "rest") == "rest"
+    del raw[field]
+    assert _stream(json.dumps(raw).encode()).read("kalshi", key, lambda: "rest") == "rest"
+
+
+def test_stream_levels_read_as_each_rest_reader_writes_them():
+    _, key, _, raw = frames()[0]
+    levels = raw["msg"]
+    rest = KalshiPublic(
+        FakeKalshi({"orderbook_fp": {"yes_dollars": levels["yes_dollars_fp"], "no_dollars": levels["no_dollars_fp"]}})
+    ).get_book(key)
+    stream = _stream(json.dumps(raw).encode()).read("kalshi", key, lambda: "rest")
+    sides = ("yes_bids", "yes_asks", "no_bids", "no_asks")
+    assert [stream[side] for side in sides] == [rest[side] for side in sides]
+
+    _, key, instrument, raw = frames()[1]
+    rest = PolymarketPublic(Transport(), now_ms=lambda: NOW).get_book(key)
+    stream = _stream(json.dumps(raw).encode()).read("polymarket", key, lambda: "rest", instrument)
+    assert [stream[side] for side in sides] == [rest[side] for side in sides]
+    assert stream["observed_at_ms"] == rest["observed_at_ms"]
+
+    replies = {
+        "coinbase": {"sequence": 1, "bids": [["90000", "2", 1]], "asks": [["90100", "1", 1]]},
+        "kraken": {"error": [], "result": {"XXBTZUSD": {"bids": [["90000", "2", 1]], "asks": [["90100", "1", 1]]}}},
+    }
+    fields = ("bids", "asks", "truncated")
+    for venue, key, _, raw in frames()[2:]:
+        rest = spot_books._decode(venue, key, json.dumps(replies[venue]).encode())
+        stream = _stream(json.dumps(raw).encode()).read(venue, key, lambda: "rest")
+        assert [stream[field] for field in fields] == [rest[field] for field in fields]
+
+
+def test_kraken_amounts_sent_as_json_numbers_keep_their_exact_digits():
+    wire = (
+        b'{"channel":"book","type":"snapshot","data":[{"symbol":"BTC/USD",'
+        b'"bids":[{"price":90000.10,"qty":0.00000050},{"price":89999,"qty":5e-07}],'
+        b'"asks":[{"price":90100.5,"qty":1E+1}]}]}'
+    )
+    book = _stream(wire).read("kraken", "XBTUSD", lambda: "rest")
+    assert book["bids"] == [["90000.10", "0.00000050"], ["89999", "0.0000005"]]
+    assert book["asks"] == [["90100.5", "10"]]
+
+
+@pytest.mark.parametrize("qty", ["1e999999999", "0.0000000000000000001", "1000000000000", "-1", "true", '"0x1"'])
+def test_kraken_amounts_beyond_the_rest_bounds_fall_back(qty):
+    wire = (
+        b'{"channel":"book","type":"snapshot","data":[{"symbol":"BTC/USD",'
+        b'"bids":[{"price":90000,"qty":' + qty.encode() + b'}],"asks":[{"price":90100,"qty":1}]}]}'
+    )
+    assert _stream(wire).read("kraken", "XBTUSD", lambda: "rest") == "rest"
+
+
+@pytest.mark.parametrize("stamp", ["0" + str(NOW - 25), str(NOW - 4), str(NOW - 15_001), "1" * 17, "１796255999975"])
+def test_a_polymarket_book_time_is_checked_as_the_rest_reader_checks_it(stamp):
+    _, key, instrument, raw = frames()[1]
+    raw[0]["timestamp"] = stamp
+    # Received 5 ms ago. A book time after that receipt, or 15 s before now, is refused.
+    assert _stream(json.dumps(raw).encode(), NOW - 5).read("polymarket", key, lambda: "rest", instrument) == "rest"
+
+
 def test_measure_only_matching_coverage_and_do_not_hide_stream_failures():
+    assert choose_mode(None, None) == "rest"
     assert choose_mode([], []) == "rest"
+    assert choose_mode([200] * 29, [100] * 29) == "rest"
     assert choose_mode([200] * 30, [100] * 29) == "rest"
-    assert choose_mode([200] * 30, [100] * 29 + [None]) == "rest"
+    for failed in (None, True, -1, Decimal(100), 100.0):
+        assert choose_mode([200] * 30, [100] * 29 + [failed]) == "rest"
     assert choose_mode([200] * 30, [200] * 30) == "rest"
-    assert choose_mode([200] * 30, [100] * 30) == "stream"
     assert choose_mode([100] * 30, [200] * 30) == "rest"
+    assert choose_mode([200] * 30, [100] * 30) == "stream"
+    # The nearest-rank p95 decides, so a lower median cannot hide a slower tail.
+    assert choose_mode([200] * 30, [100] * 29 + [300]) == "stream"
+    assert choose_mode([200] * 30, [100] * 28 + [300] * 2) == "rest"
 
 
 def test_wrong_native_asset_mapping_and_stale_source_block_a_fresh_receipt():
@@ -125,47 +245,87 @@ def test_wrong_native_asset_mapping_and_stale_source_block_a_fresh_receipt():
     assert service.read(provider, key, lambda: "rest", instrument) == "rest"
 
 
-def test_stream_coinbase_is_distinct_from_sequenced_rest_and_an_auction_falls_back():
+def test_crossed_books_fall_back_on_every_venue():
+    kalshi, polymarket, coinbase, kraken = frames()
+    # A YES bid at 0.52 meets the YES ask of 0.51 that a NO bid at 0.49 makes.
+    kalshi[3]["msg"]["yes_dollars_fp"] = [["0.5200", "2.00"]]
+    polymarket[3][0]["bids"] = [{"price": "0.62", "size": "1"}]
+    coinbase[3]["bids"] = [["90100", "2"]]
+    kraken[3]["data"][0]["bids"] = [{"price": 90100.5, "qty": 2}]
+    for provider, key, instrument, raw in (kalshi, polymarket, coinbase, kraken):
+        assert _stream(json.dumps(raw).encode()).read(provider, key, lambda: "rest", instrument) == "rest"
+
+
+def test_a_coinbase_auction_book_falls_back():
     provider, key, _, message = frames()[2]
     message["auction_mode"] = True
-    reader = StreamBooks(lambda *args: (json.dumps(message).encode(), NOW), clock_ms=lambda: NOW, mode="stream")
-    assert reader.read(provider, key, lambda: "rest") == "rest"
+    assert _stream(json.dumps(message).encode()).read(provider, key, lambda: "rest") == "rest"
 
 
-def test_rest_sequence_comparison_survives_intervening_stream(tmp_path):
+@pytest.mark.parametrize("index", [2, 3])
+def test_spot_capture_never_records_a_stream_book(home, index):
     from krellbot.application.observation_store import ObservationStore
     from krellbot.application.spot_capture import SpotCaptureService
-    from krellbot.application.spot_depth import recorded_book
-    from krellbot.data.spot_books import _decode
-    from tests.test_public_spot_books import COINBASE
 
-    provider, key, _, message = frames()[2]
-    clock = NOW
-    reader = StreamBooks(lambda *args: (json.dumps(message).encode(), clock), clock_ms=lambda: clock, mode="stream")
+    venue, pair, _, message = frames()[index]
+    stream = _stream(json.dumps(message).encode())
+    service = SpotCaptureService(
+        home, reader=lambda v, p: stream.read(v, p, lambda: pytest.fail("no fallback")), clock_ms=lambda: NOW
+    )
+    service.watch(venue, pair, True)
+    service.run_once({f"spot-{venue}": 1})
+    assert stream.counts == {"stream": 1, "rest": 0, "fallback": 0}
+    # A stream book is not a REST observation. The archive keeps only a gap, with no depth.
+    (row,) = ObservationStore(home).history(f"spot-{venue}", pair)
+    assert (row["gap"], row["sample"]) == ("read_failed", None)
 
-    def read(provider, key):
-        if clock == NOW + 15000:
-            return reader.read(provider, key, lambda: pytest.fail("wrong fallback"))
-        value = dict(COINBASE, sequence=100 if clock == NOW else 90)
-        return {
-            **_decode(provider, key, json.dumps(value).encode()),
-            "schema_version": "1",
-            "max_levels_per_side": 50,
-            "venue": provider,
-            "pair": key,
-            "observed_ms": clock,
-        }
 
-    service = SpotCaptureService(tmp_path, reader=read, clock_ms=lambda: clock)
-    service.watch(provider, key, True)
-    for tick in range(3):
-        clock = NOW + 15000 * tick
-        service.run_once({"spot-coinbase": 1})
-    first, stream, last = ObservationStore(tmp_path).history("spot-coinbase", key)
-    assert recorded_book(first)["source_sequence"] == "100"
-    assert recorded_book(stream)["source_sequence"] is None
-    assert stream["sample"]["schema_version"] == "stream/1"
-    assert last["gap"] == "source_regression" and last["sample"] is None
-    stream["sample"]["schema_version"] = "1"
-    with pytest.raises(ValueError):
-        recorded_book(stream)
+@pytest.mark.parametrize(
+    "venue,pair,host,path",
+    [
+        ("coinbase", "BTC-USD", "api.exchange.coinbase.com", "/products/BTC-USD/book?level=2"),
+        ("kraken", "XBTUSD", "api.kraken.com", "/0/public/Depth?pair=XBTUSD&count=50"),
+    ],
+)
+def test_a_failed_stream_read_spends_one_bounded_spot_read(monkeypatch, venue, pair, host, path):
+    fetched, limited = [], []
+
+    def fetch(*args):
+        # The reader's deadline runs each read on a thread of its own.
+        fetched.append((*args, threading.current_thread().name))
+        raise spot_books.RateLimited(7)
+
+    def receive(*args):
+        raise http.client.HTTPException("closed")
+
+    monkeypatch.setattr(spot_books, "_fetch", fetch)
+    service = StreamBooks(receive, clock_ms=lambda: NOW, mode="stream")
+    row = service.read(venue, pair, lambda: spot_books.observe(venue, pair, refused=limited.append))
+    assert fetched == [(host, path, f"spot-book-{venue}")]
+    assert [exc.retry_after for exc in limited] == [7]
+    # The REST row is returned as the reader made it.
+    assert (row["schema_version"], row["status"], row["gap"]) == ("1", "gap", "provider_unavailable")
+    assert service.counts == {"stream": 0, "rest": 1, "fallback": 1}
+
+
+def test_a_failed_stream_read_spends_one_budgeted_event_read(home):
+    from krellbot.application.observation_scheduler import RequestWindow
+    from krellbot.predictions.public_http import PredictionReadError
+
+    source = FakeKalshi({"orderbook_fp": {"yes_dollars": [["0.4700", "2.00"]], "no_dollars": [["0.4900", "1.00"]]}})
+    waits = []
+    window = RequestWindow(home, "kalshi", source, limit=1, clock_ms=lambda: NOW, sleep=waits.append)
+
+    def rest():
+        return KalshiPublic(window, clock_ms=lambda: NOW).get_book("KXBTC")
+
+    service = _stream(b'{"type":"orderbook_delta","sid":1,"seq":2,"msg":{}}')
+    book = service.read("kalshi", "KXBTC", rest)
+    assert source.calls == [("/markets/KXBTC/orderbook", {"depth": "100"})]
+    assert json.loads((home / "run" / "observation-requests-kalshi.json").read_bytes()) == [NOW]
+    assert "transport" not in book and book["yes_asks"] == [{"price": "0.5100", "quantity": "1.00"}]
+    # The request budget still applies. With its one slot spent, the next fallback is refused, unchanged.
+    with pytest.raises(PredictionReadError) as refused:
+        service.read("kalshi", "KXBTC", rest)
+    assert refused.value.code == "local_read_budget" and len(source.calls) == 1 and waits
+    assert service.counts == {"stream": 0, "rest": 2, "fallback": 2}

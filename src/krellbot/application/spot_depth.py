@@ -1,6 +1,8 @@
 """Explicitly selected historical depth, without fallback to earlier samples or paper balances."""
 
+import json
 import re
+from contextlib import closing
 from decimal import Decimal
 
 from krellbot.application.observation_store import ObservationStore
@@ -11,29 +13,45 @@ from krellbot.domain.spot_fill_models import declaration
 from krellbot.execution.spot_depth import walk
 from krellbot.venues.paper import _fee_bps_for
 
+# Only a book among the pair's latest observations can be chosen.
+WINDOW = 64
+
+
+def _chosen(home, venue, pair, sequence):
+    """The chosen row, if it is among the pair's latest WINDOW observations.
+
+    Only that row's sample is parsed, so an unreadable row elsewhere in the window refuses nothing else.
+    """
+    with closing(ObservationStore(home, read_only=True)._connect()) as conn:
+        row = conn.execute(
+            """SELECT * FROM (SELECT * FROM observation_v1 WHERE provider=? AND market_id=?
+               ORDER BY sequence DESC LIMIT ?) WHERE sequence=?""",
+            (f"spot-{venue}", pair, WINDOW, sequence),
+        ).fetchone()
+    if row is None:
+        raise ValueError
+    return {**row, "sample": None if row["sample"] is None else json.loads(row["sample"])}
+
 
 def recorded_book(row):
     _metadata(row)
     book = row["sample"]
     if (
         not book
-        or book["schema_version"] not in ("1", "stream/1")
+        or book["schema_version"] != "1"
         or not book["asks"]
         or not book["bids"]
         or not re.fullmatch("[0-9a-f]{64}", book["payload_sha256"])
         or book["max_levels_per_side"] != DEPTH
         or type(book["truncated"]) is not bool
-        or (book["venue"] == "coinbase" and book["schema_version"] == "1") != (book["source_sequence"] is not None)
+        or (book["venue"] == "coinbase") != (book["source_sequence"] is not None)
     ):
         raise ValueError
     return book
 
 
 def simulate(home, *, venue, pair, sequence, side, quantity, limit):
-    rows = ObservationStore(home, read_only=True).history(f"spot-{venue}", pair, limit=64)
-    row = next((r for r in rows if r["sequence"] == sequence), None)
-    if row is None:
-        raise ValueError
+    row = _chosen(home, venue, pair, sequence)
     book = recorded_book(row)
     fill = walk(
         book,
