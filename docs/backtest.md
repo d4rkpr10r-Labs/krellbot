@@ -145,7 +145,10 @@ If the workstation's clock ran ahead and is then corrected, watched pairs
 are read again at once. Their listed times go back once at that point. If
 this version can't read the watch list, nothing is recorded or changed
 until **Start a new watch list** sets the old file aside beside the new
-one. A failed refresh keeps the last recordings on the page.
+one. If the watch list can't be opened at all, as with a folder in its
+place, the page offers no new list. It says to refresh, and if that keeps
+failing, to make the file readable or move it out of the markets folder.
+A failed refresh keeps the last recordings on the page.
 
 Reads are public and keyless. Offline mode refuses every pass. One read
 ends after 10 seconds. A pass reads Kraken and Coinbase at the same time,
@@ -154,6 +157,55 @@ book, and only the best 50 levels per side are kept. Kraken sends 50
 levels, so its deeper liquidity is unknown. Each snapshot takes about 5 KB
 in the local archive, and nothing is pruned. Paper runs, stops and orders
 never read these books.
+
+### Continuous spot collection
+
+The [foreground observation worker](prediction-markets.md#run-continuous-observation)
+can also record due spot pairs. Add `--spot-budget 1` to its command. Use
+`--once` for a single pass. The budget is the most due books one pass reads
+per exchange, from 0 to 10. It defaults to 0, which reads none.
+
+Each exchange reads on its own thread, one pass a second, apart from the
+prediction checks and captures. A slow exchange delays only its own pairs.
+One read holds that thread for at most 10 seconds. With `--once`, spot
+reads come after the prediction work, and Ctrl-C starts no further read.
+Spot reads never use the prediction request limits and never pause them.
+Offline mode reads nothing.
+
+Reads on one exchange start at least a second apart, whatever the budget,
+so a pass with a budget of 10 can take 10 seconds. After a failed read,
+that exchange pauses for 1 second, then 2, 4 and so on up to 64. If the
+exchange asks for a longer wait in seconds, the worker waits that long, up
+to 64 seconds. A successful read ends the pause. Pauses last only while
+the worker runs. Each output line lists every spot pass since the line
+before.
+
+Exchanges limit public requests from one address. Paper ticks, the preview
+and **Record due books** share that limit. The worker sends each exchange
+at most one book request a second, enough for 15 watched pairs. The worker
+also checks existing prediction paper runs. Freeze new entries first if you
+only want to observe.
+
+### Simulate against recorded depth
+
+Under **Record watched pairs**, choose **Simulate against recorded depth**
+on a pair. Select a snapshot from its latest five observations. Enter a
+quantity in base units and optionally a limit price. **Simulate fill**
+walks asks for a buy and bids for a sell. If a buy requests five units
+and only two are available, two fill and three remain unfilled. The
+result says what left size unfilled. If the last recorded level is at or
+beyond the limit price, the limit did, because any deeper level is beyond
+it too. Otherwise the recorded levels ran out, and liquidity past them is
+unknown.
+
+This is an estimate from one recorded book. It assumes enough cash or
+inventory and cannot show what would have filled. Each level is charged
+the paper venue's taker rate, exactly and with no rounding, and with no
+candle slippage. Paper fills round fees down to the pair's price decimals.
+A snapshot with a gap and no book is refused, and so is any snapshot older
+than the pair's latest 64 observations. Only the chosen snapshot is read,
+so an unreadable one elsewhere does not block it. The estimate never
+changes a paper wallet, run or order.
 
 ### Workstation model receipts
 

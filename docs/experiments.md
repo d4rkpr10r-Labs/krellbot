@@ -15,3 +15,33 @@ The v1 limits are 24 MiB per document, 256 KiB per canonical pack, 100,000 spot 
 Each amount has one text: plain digits, no exponent and no trailing zeros, such as `0`, `4.2` or `0.00000075`. Write a `Decimal` with `amount()`. The reader refuses any other text, such as `4.20` or `7.5E-7`. The queue assumption keeps the text the replay recorded, such as `12.50`, because the replay's scenario digest covers that text.
 
 Canonical bytes use Python JSON with sorted keys, compact separators, ASCII escapes and no non-finite numbers. Hash the pack and ordered sequence separately. Compute the manifest hash over the whole object excluding only `manifest_sha256`. This internal format includes the original pack content. Do not publish it directly. Use a reviewed transfer to avoid disclosing sensitive pack metadata.
+
+## Reproducing a result
+
+`krellbot.application.experiment_verifier.record` runs a supported experiment on local data and returns its document. `verify` reruns a document on data you attach again. It compares the input's identity, the costs and the starting state, then every step in order, then the final ledger.
+
+A spot run takes this attachment. Give one row per bar with no gaps. Prices are plain decimal text above zero. Volume is zero or more. Timestamps are integer milliseconds at each bar's open.
+
+```json
+{
+  "format": "krellbot.candles.v1",
+  "venue": "kraken",
+  "pair": "SUIUSD",
+  "timeframe": "1h",
+  "candles": [
+    {"ts_ms": 0, "open": "10", "high": "11", "low": "9", "close": "10.2", "volume": "5"}
+  ]
+}
+```
+
+The venue and pair must be one of the pack's markets. The timeframe can differ from the pack's. A spot run also takes starting cash and costs: the fill model `next_open`, the fee model `taker, per side`, fee basis points and slippage basis points as integers, and a slippage multiplier as decimal text, such as `"1"`. A research run passes the multiplier as a float, so the verifier refuses one that a float would change. The run uses main's research loop with the next-open fill model: the same signals, stops, protections, warm-up and ledger. A spot step's status is `locked` while a protection holds new entries. Otherwise it is `filled`, `unfunded` when a queued buy could not be paid for, or `observed`. Its reason is the rule's decision: `warmup`, `flat`, `entry` or `exit`. Its stop is the entry signal's stop. A spot step has no intent, limit or requested amount.
+
+An event run takes a prediction recording and the event pack. It runs main's exact replay in a new temporary ledger. An optional queue assumption is part of the scenario. The fee model comes from the recording. Each step records the decision, the fills it made, cash, fees, and the position's quantity and payout.
+
+Both run in the reader's fixed Decimal settings, so the caller's settings cannot change a result. Nothing is written to the home. No run, arm, order or receipt is restored. No network is used.
+
+`verify` checks the document first. A tampered document raises `ValueError`. Then it compares the engine and the attachment's SHA-256. Either difference is a mismatch with no step. For a spot run it then checks the receiving home's holdout lock as a research run would, keyed by the pack's id, the venue, the pair and the pack's timeframe. A copy of a pack under another id is a different key, so a lock on the original does not refuse it. A run that overlaps the lock is refused before anything runs. The document's holdout counts as declared bounds, so a different local lock for the same key also refuses. A refusal gives the code and no step or result.
+
+Otherwise `verify` reruns the experiment. It compares the rerun's input identity first: provider, market, timeframe and SHA-256. Then it compares the costs, then the starting state. Each of these differences is a mismatch with no step. Then it reports the first step that differs: its zero-based index, the group that differs and both steps. Groups are checked in this order: time, decision, fill, fees, settlement, quantity, cash. A step that only one side has is group `count`, with `None` for the side that lacks it. The input's step count and first and last times are not compared before the steps. The reader already ties them to the document's steps, so an added, removed or retimed step is reported at its own index. A final ledger difference comes last, with no step. A match means these inputs reproduced these steps. It does not show that the inputs are genuine or that the strategy profits.
+
+A spot attachment holds at most 100,000 bars. Before a strategy runs, the verifier also bounds its work: the bars times a weight for each bar, indicator window and condition leaf. The limit admits 100,000 hourly bars with four indicators at lint's longest window. An event recording holds at most 2 MiB, as the replay route allows. Pack lint is not bounded. It runs before these bounds and checks the pack and every variant of a declared sweep, up to 64 variants. `record` and `verify` each lint a spot pack twice: once on the way in, and once when they seal the run's own document. A pack near the 256 KiB limit that declares a 64-variant sweep can take minutes to check. Check a document from someone you do not trust where you can stop the check. A spot run whose entry stop falls below zero cannot be written in v1. A receiving home with no lock cannot contradict the sender's holdout. That holdout stays evidence and grants no local permission.

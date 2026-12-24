@@ -68,6 +68,7 @@ _PUBLIC_MESSAGES = (
     "The saved event family limits could not be read. Restore them before freezing a split.",
     "The local capture archive could not be read. Repair or move it before freezing a split.",
     "The local capture archive is busy. Try again shortly.",
+    "The local capture archive has an unfinished write. The next capture pass clears it. Then try again.",
     "Review both legs and check the paired observations.",
     "Check both sets of contracts and exclusions.",
 )
@@ -522,7 +523,11 @@ def register(app: FastAPI) -> None:
 
     @app.post("/api/v1/prediction-forecasts/split")
     async def forecast_split(request: Request):
-        from krellbot.application.forecast_scores import ObservationsBusy, ObservationsUnavailable
+        from krellbot.application.forecast_scores import (
+            ObservationsBusy,
+            ObservationsInterrupted,
+            ObservationsUnavailable,
+        )
         from krellbot.application.forecast_split import FrozenSplit
         from krellbot.execution.family_risk import FamilyRefused
         from krellbot.storage.database import StoreBusy, StoreError
@@ -562,6 +567,16 @@ def register(app: FastAPI) -> None:
             return _error(
                 PredictionReadError(
                     409, "capture_busy", "The local capture archive is busy. Try again shortly.", retry_after=1
+                )
+            )
+        except ObservationsInterrupted:
+            # The lock reads the archive without writing, so it cannot roll back a crashed write. A capture pass does.
+            return _error(
+                PredictionReadError(
+                    409,
+                    "capture_interrupted",
+                    "The local capture archive has an unfinished write. The next capture pass clears it. Then try again.",
+                    retry_after=1,
                 )
             )
         except ObservationsUnavailable:

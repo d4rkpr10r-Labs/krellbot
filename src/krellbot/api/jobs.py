@@ -43,13 +43,14 @@ from collections.abc import Callable, Iterator
 from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from fastapi.responses import JSONResponse
 
-from krellbot.api import fold_progress
+from krellbot.api import fold_progress, trial_workers
 from krellbot.application.research_batch import (
     BATCH_PROGRESS_UNIT,
     CODE_MEMBER_CANCELLED,
@@ -3681,6 +3682,32 @@ class JobManager:
         reached: dict,
         scored: dict[str, tuple[int, int] | None],
     ) -> TrialOutcome:
+        return self._score_trial(
+            trial,
+            base_request,
+            base_identity,
+            base_payload,
+            sweep_digest,
+            service,
+            control,
+            reached,
+            scored,
+            self._keep_scored_run,
+        )
+
+    @staticmethod
+    def _score_trial(
+        trial: SweepTrial,
+        base_request: Any,
+        base_identity: dict,
+        base_payload: dict,
+        sweep_digest: str,
+        service: Any,
+        control: JobControl | None,
+        reached: dict,
+        scored: dict[str, tuple[int, int] | None],
+        keep: Callable | None,
+    ) -> TrialOutcome:
         """Run one sweep trial through ``ResearchService`` and keep it, or not, as a batch member is kept.
 
         A variant's trial at the first cost scenario is an ordinary run of
@@ -3689,10 +3716,13 @@ class JobManager:
         scenarios are cost reruns of it (``ResearchService.cost_rerun``,
         M28.9). Either way the trial is tied to the bytes the sweep read: a
         trial that scored others keeps no result (``dataset_changed``). A
-        scored trial is then kept through ``_keep_scored_run``: a cancel by
-        then keeps nothing, and a holdout lock the request declared is
-        recorded as a single run records it. Its run record names its own
-        inputs; codes are fixed and no service or exception text is kept.
+        scored trial is then kept through ``keep`` (``_keep_scored_run``): a
+        cancel by then keeps nothing, and a holdout lock the request declared
+        is recorded as a single run records it. Its run record names its own
+        inputs; codes are fixed and no service or exception text is kept. A
+        trial worker passes no ``keep`` (``trial_workers.score``): it holds
+        no job and no holdout writer, and its parent checks the cancel flag
+        (``_cancelled_once_scored``).
 
         ``scored`` gains the first and last bar this trial's backtest scored,
         whatever bytes it read and whatever state it ends in, or ``None``
@@ -3704,8 +3734,8 @@ class JobManager:
         bytes no trial was tied to.
         """
 
-        identity = self._trial_identity(base_identity, trial)
-        request = self._trial_request(base_request, trial)
+        identity = JobManager._trial_identity(base_identity, trial)
+        request = JobManager._trial_request(base_request, trial)
         reached.clear()
 
         def record(state: str, receipt: dict | None = None, digest: str | None = None) -> dict:
@@ -3761,7 +3791,7 @@ class JobManager:
                 state=TRIAL_FAILED, code=CODE_DATASET_CHANGED, run=record(JOB_STATE_FAILED), coverage=kept_coverage
             )
         outcome = {"ok": True, "legacy_receipt": receipt, "holdout_check": result.holdout_check}
-        code, _reveal = self._keep_scored_run(base_payload, outcome, identity, control)
+        code, _reveal = keep(base_payload, outcome, identity, control) if keep else (None, None)
         if code == CODE_MEMBER_CANCELLED:
             # Like a cancelled job: the inputs its receipt states, no digest, no result.
             return TrialOutcome(
@@ -3778,6 +3808,28 @@ class JobManager:
             run=record(JOB_STATE_SUCCEEDED, receipt, receipt_canonical_sha256(receipt)),
             metrics=copy.deepcopy(metrics) if isinstance(metrics, dict) else None,
             coverage=kept_coverage,
+        )
+
+    @staticmethod
+    def _cancelled_once_scored(outcome: TrialOutcome) -> TrialOutcome:
+        """A trial worker's outcome that a cancel overtook, kept as ``_score_trial`` keeps one through ``keep``.
+
+        A worker scores with no ``keep`` and no cancel flag, so its parent
+        applies a cancel that came by the time the outcome is back. A trial
+        that succeeded is then cancelled: it keeps the inputs its receipt
+        states and its coverage, but no digest and no result, as one worker
+        keeps a trial the cancel reaches once it has scored. Any other outcome
+        stays as it is, as one worker records a trial that failed before it
+        met the cancel.
+        """
+
+        if outcome.state != TRIAL_SUCCEEDED or not isinstance(outcome.run, dict):
+            return outcome
+        return TrialOutcome(
+            state=TRIAL_CANCELLED,
+            code=CODE_TRIAL_CANCELLED,
+            run={**outcome.run, "state": JOB_STATE_CANCELLED, "receipt_canonical_sha256": None},
+            coverage=outcome.coverage,
         )
 
     def _score_sweep_holdout(
@@ -3944,6 +3996,10 @@ class JobManager:
         return {"ok": False, "code": code, "message": walk_forward_message(code)}
 
     def _run_walk_forward(self, request_payload: dict, control: JobControl | None) -> dict:
+        with ExitStack() as resources:
+            return self._evaluate_walk_forward(request_payload, control, resources)
+
+    def _evaluate_walk_forward(self, request_payload: dict, control: JobControl | None, resources: ExitStack) -> dict:
         """Run a research.walk_forward job's folds in order (``application/research_walk_forward``).
 
         The shared inputs are resolved once, as for a sweep (``_grid_setup``),
@@ -3963,6 +4019,14 @@ class JobManager:
         stops the walk-forward there (``holdout_locked_mid_run``), in the
         guard's own words. A run that failed never stops it: its bars lie
         inside its window, which the guard reads.
+
+        An expanded study with more than one research worker, and no holdout
+        bounds, scores its in-sample trials in a few processes
+        (``trial_workers``, ADR 0711). This thread still records them in the
+        planned order, selects, runs every out-of-sample run and owns every
+        lock and holdout step. So a study that completes writes and answers
+        the same as with one worker, and a cancelled one keeps what one worker
+        keeps when the cancel comes once the trial in flight has scored.
 
         With ``control`` the cancel flag is checked before every fold, every
         trial and every out-of-sample run, progress counts every fold's
@@ -4011,6 +4075,16 @@ class JobManager:
         if refusal is not None:
             return {"ok": False, **refusal}
 
+        # Only an expanded study may score its in-sample trials in processes, and never one that declares holdout
+        # bounds: every lock and reveal is written by this thread alone (``trial_workers``).
+        workers = trial_workers.width(self._limit)
+        pool = None
+        if (
+            request_payload.get("profile") == EXPANDED_PROFILE
+            and setup.request.holdout_from_ms is None
+            and setup.request.holdout_to_ms is None
+        ):
+            pool = trial_workers.open_pool(resources, workers)
         trials_by_fold = [fold_trials(setup.pack, request_payload, fold) for fold in plan.folds]
         ledger = new_ledger_document(job_id)
         document = new_walk_forward_document(job_id, setup.pack, request_payload, plan, trials_by_fold)
@@ -4131,13 +4205,36 @@ class JobManager:
                 continue
 
             started_windows[f"f{fold.fold:02d}-in-sample"] = (fold.in_sample_from_ms, fold.in_sample_to_ms)
+
+            def score_here(trial: SweepTrial, request=fold_request, identity=fold_identity) -> TrialOutcome:
+                return self._run_sweep_trial(
+                    trial, request, identity, setup.payload, setup.digest, service, control, reached, coverage_windows
+                )
+
+            run_trial: Callable[[SweepTrial], TrialOutcome] = score_here
+            if pool is not None:
+                run_trial = trial_workers.ordered(
+                    pool,
+                    workers,
+                    trials,
+                    partial(
+                        trial_workers.score,
+                        home=self._home,
+                        request=fold_request,
+                        identity=fold_identity,
+                        payload=setup.payload,
+                        digest=setup.digest,
+                    ),
+                    score_here,
+                    control.cancel_requested if control is not None else lambda: False,
+                    deadline_passed,
+                    self._cancelled_once_scored,
+                )
             sweep = run_sweep(
                 trials,
                 ledger=ledger,
                 results=results,
-                run_trial=lambda trial, request=fold_request, identity=fold_identity: self._run_sweep_trial(
-                    trial, request, identity, setup.payload, setup.digest, service, control, reached, coverage_windows
-                ),
+                run_trial=run_trial,
                 not_reached=not_reached,
                 stop_requested=control.cancel_requested if control is not None else None,
                 deadline_passed=deadline_passed,
