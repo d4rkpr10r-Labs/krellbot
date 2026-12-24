@@ -43,6 +43,7 @@ export type ResearchJobSummary = {
 };
 
 export type StoredResult = {
+  fill_model?: unknown;
   legacy_receipt: Record<string, unknown>;
   trace: Array<Record<string, unknown>>;
 };
@@ -751,6 +752,7 @@ export type ResearchBatchMember = {
 
 /** A research batch: the job's state now, and every member. */
 export type ResearchBatch = {
+  fill_models?: unknown[];
   state: string;
   basis: string;
   /** Honesty labels the engine sent, e.g. "simulated". */
@@ -942,6 +944,7 @@ export type ResearchSweepHoldout = {
 
 /** A research sweep: the job's state now, every trial, and what the sweep chose. */
 export type ResearchSweep = {
+  fill_models?: unknown[];
   optimizer?: {
     model: "gp_ucb_v1";
     budget: number;
@@ -1146,6 +1149,134 @@ function readSweepHoldout(value: unknown, metric: string): ResearchSweepHoldout 
   };
 }
 
+const OPTIMIZER_MODEL = "gp_ucb_v1";
+const OPTIMIZER_HOLDOUT_CODE = "optimizer_development_only";
+// What the server writes: fixed scale, 12 places for the estimate and spread, 13 for the bound.
+const OPTIMIZER_ESTIMATE = /^-?\d+\.\d{12}$/;
+const OPTIMIZER_SPREAD = /^\d+\.\d{12}$/;
+const OPTIMIZER_BOUND = /^-?\d+\.\d{13}$/;
+const OPTIMIZER_NEGATIVE_ZERO = /^-0\.0+$/;
+const OPTIMIZER_PRIOR_SPREAD = 10n ** 12n;
+
+function readOptimizerCount(value: unknown): number | null {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= RESEARCH_SWEEP_MAX_TRIALS
+    ? value
+    : null;
+}
+
+function readOptimizerFigure(value: unknown, pattern: RegExp): bigint | null {
+  if (typeof value !== "string" || !pattern.test(value) || OPTIMIZER_NEGATIVE_ZERO.test(value)) {
+    return null;
+  }
+  return BigInt(value.replace(".", ""));
+}
+
+/**
+ * Validate a Bayesian search's record against the sweep it steered
+ * (ADR 0712). Each proposal is one variant of the declared grid, never
+ * proposed twice, with its trials at every cost scenario in run order; its
+ * prior-score count is the earlier proposals that scored; its figures are at
+ * the server's fixed scale and its bound is exactly mean + 1.5 x spread. The
+ * search never scores the holdout, so its holdout entry, if any, is the
+ * development-only one, and no trial reads as a confirmation. Anything else
+ * contradicts how the search runs and makes the whole sweep unavailable.
+ */
+function readSweepOptimizer(
+  value: unknown,
+  complete: boolean,
+  parameters: ResearchSweepParameter[],
+  scenarios: ResearchSweepScenario[],
+  trials: ResearchSweepTrial[],
+  best: ResearchSweepRef | null,
+  neighbours: ResearchSweepNeighbour[],
+  holdout: unknown,
+): NonNullable<ResearchSweep["optimizer"]> | null {
+  if (!isRecord(value) || value.model !== OPTIMIZER_MODEL || !Array.isArray(value.proposals)) {
+    return null;
+  }
+  const budget = readOptimizerCount(value.budget);
+  const candidates = readOptimizerCount(value.candidates);
+  const declared = parameters.reduce((size, entry) => size * entry.values.length, 1);
+  const width = scenarios.length;
+  if (budget === null || candidates === null || candidates !== declared) {
+    return null;
+  }
+  const steps = Math.min(budget, candidates);
+  const made = value.proposals.length;
+  if (made > steps || (complete && made !== steps) || trials.length !== made * width) {
+    return null;
+  }
+  if (!trials.every((trial) => trial.label === null || trial.label === "development")) {
+    return null;
+  }
+  const seen = new Set<string>();
+  const proposals: NonNullable<ResearchSweep["optimizer"]>["proposals"] = [];
+  let scored = 0;
+  for (const [index, step] of value.proposals.entries()) {
+    const group = trials.slice(index * width, index * width + width);
+    const variant = JSON.stringify(Object.entries(group[0].parameters).sort(([a], [b]) => (a < b ? -1 : 1)));
+    const settled = complete || index < made - 1;
+    if (
+      seen.has(variant) ||
+      !group.every(
+        (trial, scenario) =>
+          trial.cost_scenario === scenario &&
+          JSON.stringify(Object.entries(trial.parameters).sort(([a], [b]) => (a < b ? -1 : 1))) === variant &&
+          (!settled || trial.state === "succeeded" || trial.state === "failed"),
+      )
+    ) {
+      return null;
+    }
+    seen.add(variant);
+    if (!isRecord(step) || step.trial_id !== group[0].trial_id || step.prior_scores !== scored) {
+      return null;
+    }
+    const mean = readOptimizerFigure(step.mean, OPTIMIZER_ESTIMATE);
+    const spread = readOptimizerFigure(step.spread, OPTIMIZER_SPREAD);
+    const bound = readOptimizerFigure(step.upper_bound, OPTIMIZER_BOUND);
+    if (
+      mean === null ||
+      spread === null ||
+      bound === null ||
+      spread > OPTIMIZER_PRIOR_SPREAD ||
+      bound !== 10n * mean + 15n * spread ||
+      (scored === 0 && (mean !== 0n || spread !== OPTIMIZER_PRIOR_SPREAD))
+    ) {
+      return null;
+    }
+    proposals.push({
+      trial_id: group[0].trial_id,
+      prior_scores: scored,
+      mean: step.mean as string,
+      spread: step.spread as string,
+      upper_bound: step.upper_bound as string,
+    });
+    // Only the first cost scenario's score informs the next proposal.
+    if (group[0].state === "succeeded" && group[0].metric_value !== null) {
+      scored += 1;
+    }
+  }
+  // The best and its neighbours can only be trials the search ran.
+  const ran = (ref: ResearchSweepRef | null) =>
+    ref === null || trials.some((t) => t.trial_id === ref.trial_id && t.cost_scenario === ref.cost_scenario);
+  if (!ran(best) || !neighbours.every((entry) => ran(entry.lower) && ran(entry.higher))) {
+    return null;
+  }
+  if (
+    holdout !== null &&
+    !(
+      isRecord(holdout) &&
+      holdout.status === "not_scored" &&
+      holdout.code === OPTIMIZER_HOLDOUT_CODE &&
+      typeof holdout.message === "string" &&
+      ["trial_id", "window", "run_id", "run", "metrics", "reveal", "label"].every((key) => holdout[key] === null)
+    )
+  ) {
+    return null;
+  }
+  return { model: OPTIMIZER_MODEL, budget, candidates, proposals };
+}
+
 /**
  * Validate a sweep body (`GET /api/v1/jobs/{id}/sweep`). A malformed trial,
  * scenario or view makes the whole sweep unavailable rather than a table
@@ -1178,7 +1309,8 @@ function readSweep(raw: unknown, trialLimit: number): ResearchSweep | null {
     typeof s.trial_count !== "number" ||
     !Array.isArray(s.trials) ||
     s.trials.length !== s.trial_count ||
-    s.trials.length === 0 ||
+    // A Bayesian search lists only the trials it has proposed: none until its first proposal is saved.
+    (s.trials.length === 0 && s.optimizer === undefined) ||
     s.trials.length > trialLimit ||
     !Array.isArray(s.neighbours) ||
     !Array.isArray(s.best_by_cost_scenario)
@@ -1215,47 +1347,6 @@ function readSweep(raw: unknown, trialLimit: number): ResearchSweep | null {
     }
     trials.push(trial);
   }
-  let optimizer: ResearchSweep["optimizer"];
-  if (s.optimizer !== undefined) {
-    const o = s.optimizer;
-    const bounded = (n: unknown): n is number =>
-      typeof n === "number" && Number.isSafeInteger(n) && n >= 1 && n <= 64;
-    if (
-      !isRecord(o) ||
-      o.model !== "gp_ucb_v1" ||
-      !bounded(o.budget) ||
-      !bounded(o.candidates) ||
-      !Array.isArray(o.proposals) ||
-      o.proposals.length > Math.min(o.budget, o.candidates) ||
-      (s.complete && o.proposals.length !== Math.min(o.budget, o.candidates)) ||
-      o.proposals.length * scenarios.length !== trials.length
-    )
-      return null;
-    const proposals = [];
-    for (const [index, step] of o.proposals.entries()) {
-      if (
-        !isRecord(step) ||
-        typeof step.trial_id !== "string" ||
-        step.trial_id !== trials[index * scenarios.length].trial_id ||
-        typeof step.prior_scores !== "number" ||
-        !Number.isSafeInteger(step.prior_scores) ||
-        step.prior_scores < 0 ||
-        step.prior_scores > index ||
-        ![step.mean, step.spread, step.upper_bound].every(
-          (v) => typeof v === "string" && /^-?\d+(?:\.\d+)?$/.test(v),
-        )
-      )
-        return null;
-      proposals.push({
-        trial_id: step.trial_id,
-        prior_scores: step.prior_scores,
-        mean: String(step.mean),
-        spread: String(step.spread),
-        upper_bound: String(step.upper_bound),
-      });
-    }
-    optimizer = { model: "gp_ucb_v1", budget: o.budget, candidates: o.candidates, proposals };
-  }
   const best = readSweepRef(s.best);
   if (best === undefined) {
     return null;
@@ -1282,7 +1373,14 @@ function readSweep(raw: unknown, trialLimit: number): ResearchSweep | null {
     bestByScenario.push({ ...scenario, best: scenarioBest });
   }
   const holdout = readSweepHoldout(s.holdout, metric);
-  if (holdout === undefined || (optimizer && holdout && holdout.status !== "not_scored")) {
+  if (holdout === undefined) {
+    return null;
+  }
+  const optimizer =
+    s.optimizer === undefined
+      ? undefined
+      : readSweepOptimizer(s.optimizer, s.complete, parameters, scenarios, trials, best, neighbours, s.holdout);
+  if (optimizer === null) {
     return null;
   }
   // A server from before notes existed sends none: that reads as no note.
@@ -1320,10 +1418,14 @@ function readSweep(raw: unknown, trialLimit: number): ResearchSweep | null {
 
 /** At most this many folds run in one walk-forward. */
 export const RESEARCH_WALK_FORWARD_MAX_FOLDS = 8;
+/** The opt-in expanded profile (ADR 0710): up to 16 folds and 256 trials a fold. Nothing else changes. */
+export const RESEARCH_WALK_FORWARD_EXPANDED_PROFILE = "expanded_v1";
+export const RESEARCH_WALK_FORWARD_EXPANDED_MAX_FOLDS = 16;
+export const RESEARCH_WALK_FORWARD_EXPANDED_MAX_TRIALS = 256;
 
 /** A research.walk_forward request: a sweep's setup, at the setup's costs, and the fold lengths in bars. */
 export type WalkForwardRunRequest = Omit<SweepRunRequest, "optimizer"> & {
-  profile?: "expanded_v1";
+  profile?: typeof RESEARCH_WALK_FORWARD_EXPANDED_PROFILE;
   inSampleBars: number;
   outOfSampleBars: number;
 };
@@ -1368,6 +1470,7 @@ export type ResearchWalkForwardAggregate = {
 
 /** A walk-forward: the job's state now, its plan, every fold, and the aggregate once every fold ran. */
 export type ResearchWalkForward = {
+  fill_models?: unknown[];
   state: string;
   basis: string;
   /** Honesty labels the engine sent, e.g. "simulated". */
@@ -1439,7 +1542,10 @@ function readWalkForwardFold(
   const chosen = readSweepRef(value.chosen);
   const result = value.out_of_sample_result;
   // The fold's in-sample sweep reads exactly as a sweep body does: a malformed trial makes it unavailable.
-  const sweep = readSweep({ state, sweep: value.sweep }, expanded ? 256 : RESEARCH_SWEEP_MAX_TRIALS);
+  const sweep = readSweep(
+    { state, sweep: value.sweep },
+    expanded ? RESEARCH_WALK_FORWARD_EXPANDED_MAX_TRIALS : RESEARCH_SWEEP_MAX_TRIALS,
+  );
   const gap = value.gap;
   if (
     inSample === null ||
@@ -1548,8 +1654,11 @@ export function readResearchWalkForward(raw: unknown): ResearchWalkForward | nul
       (!isRecord(stopped) || typeof stopped.code !== "string" || typeof stopped.message !== "string")) ||
     !Array.isArray(w.folds) ||
     w.folds.length === 0 ||
-    (w.profile !== undefined && w.profile !== "expanded_v1") ||
-    w.folds.length > (w.profile === "expanded_v1" ? 16 : RESEARCH_WALK_FORWARD_MAX_FOLDS) ||
+    (w.profile !== undefined && w.profile !== RESEARCH_WALK_FORWARD_EXPANDED_PROFILE) ||
+    w.folds.length >
+      (w.profile === RESEARCH_WALK_FORWARD_EXPANDED_PROFILE
+        ? RESEARCH_WALK_FORWARD_EXPANDED_MAX_FOLDS
+        : RESEARCH_WALK_FORWARD_MAX_FOLDS) ||
     w.folds.length !== plan.fold_count
   ) {
     return null;
@@ -1557,7 +1666,13 @@ export function readResearchWalkForward(raw: unknown): ResearchWalkForward | nul
   const metric = selection.metric;
   const folds: ResearchWalkForwardFold[] = [];
   for (const [position, entry] of w.folds.entries()) {
-    const fold = readWalkForwardFold(entry, position, raw.state, metric, w.profile === "expanded_v1");
+    const fold = readWalkForwardFold(
+      entry,
+      position,
+      raw.state,
+      metric,
+      w.profile === RESEARCH_WALK_FORWARD_EXPANDED_PROFILE,
+    );
     if (fold === null) {
       return null;
     }
@@ -1756,6 +1871,7 @@ export type ResearchPortfolioPackCounts = {
 
 /** `GET /api/v1/jobs/{id}/portfolio`: the job's state and run label, and its side-car. */
 export type ResearchPortfolio = {
+  fill_models?: unknown[];
   state: string;
   label: string | null;
   basis: string;
@@ -2652,7 +2768,13 @@ async function readErrorCode(response: Response, deadline: Promise<never>): Prom
   return null;
 }
 
-async function getJson(url: string): Promise<unknown | null> {
+function scoredModels<T>(result: T | null, raw: unknown): T | null {
+  const rows = (raw as { fill_models?: unknown } | null)?.fill_models;
+  if (!result || !Array.isArray(rows)) return result;
+  return { ...result, fill_models: rows.map((row) => row?.model) };
+}
+
+async function getJson(url: string, models = false): Promise<unknown | null> {
   const controller = new AbortController();
   let expired = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -2670,6 +2792,7 @@ async function getJson(url: string): Promise<unknown | null> {
         credentials: "include",
         headers: {
           "X-Krellbot-CSRF": getCsrf(),
+          ...(models ? { "X-Krellbot-Fill-Models": "1" } : {}),
         },
         signal: controller.signal,
       }),
@@ -2748,7 +2871,7 @@ export function createHttpClient(): ResearchClient {
     },
     async getResult(jobId: string): Promise<StoredResult | null> {
       const raw = await getJson(
-        `/api/v1/jobs/${encodeURIComponent(jobId)}/result`,
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/result`, true,
       );
       if (raw === null) {
         return null;
@@ -2756,7 +2879,7 @@ export function createHttpClient(): ResearchClient {
       if (raw === null || typeof raw !== "object") {
         return null;
       }
-      const obj = raw as { legacy_receipt?: unknown; trace?: unknown };
+      const obj = raw as { legacy_receipt?: unknown; trace?: unknown; fill_models?: unknown };
       if (!obj.legacy_receipt || typeof obj.legacy_receipt !== "object") {
         return null;
       }
@@ -2764,6 +2887,9 @@ export function createHttpClient(): ResearchClient {
         ? (obj.trace as Array<Record<string, unknown>>)
         : [];
       return {
+        ...(Array.isArray(obj.fill_models) && obj.fill_models.length === 1
+          ? { fill_model: obj.fill_models[0]?.model }
+          : {}),
         legacy_receipt: obj.legacy_receipt as Record<string, unknown>,
         trace,
       };
@@ -2866,9 +2992,9 @@ export function createHttpClient(): ResearchClient {
     },
     async getBatch(jobId: string): Promise<ResearchBatch | null> {
       const raw = await getJson(
-        `/api/v1/jobs/${encodeURIComponent(jobId)}/batch`,
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/batch`, true,
       );
-      return readResearchBatch(raw);
+      return scoredModels(readResearchBatch(raw), raw);
     },
     async submitSweep(request: SweepRunRequest): Promise<ResearchJobSummary> {
       const body = gridJobBody("research.sweep", request);
@@ -2890,15 +3016,17 @@ export function createHttpClient(): ResearchClient {
     },
     async getSweep(jobId: string): Promise<ResearchSweep | null> {
       const raw = await getJson(
-        `/api/v1/jobs/${encodeURIComponent(jobId)}/sweep`,
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/sweep`, true,
       );
-      return readResearchSweep(raw);
+      return scoredModels(readResearchSweep(raw), raw);
     },
     async submitWalkForward(request: WalkForwardRunRequest): Promise<ResearchJobSummary> {
       const body = gridJobBody("research.walk_forward", request);
       body.in_sample_bars = request.inSampleBars;
       body.out_of_sample_bars = request.outOfSampleBars;
-      if (request.profile) body.profile = request.profile;
+      if (request.profile !== undefined) {
+        body.profile = request.profile;
+      }
       if (request.costScenarios !== undefined && request.costScenarios.length > 0) {
         body.cost_scenarios = request.costScenarios.map((scenario) => ({
           fee_bps: scenario.feeBps,
@@ -2916,9 +3044,9 @@ export function createHttpClient(): ResearchClient {
     },
     async getWalkForward(jobId: string): Promise<ResearchWalkForward | null> {
       const raw = await getJson(
-        `/api/v1/jobs/${encodeURIComponent(jobId)}/walk-forward`,
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/walk-forward`, true,
       );
-      return readResearchWalkForward(raw);
+      return scoredModels(readResearchWalkForward(raw), raw);
     },
     async submitPortfolio(request: PortfolioRunRequest): Promise<ResearchJobSummary> {
       const body: Record<string, unknown> = {
@@ -2939,9 +3067,9 @@ export function createHttpClient(): ResearchClient {
     },
     async getPortfolio(jobId: string): Promise<ResearchPortfolio | null> {
       const raw = await getJson(
-        `/api/v1/jobs/${encodeURIComponent(jobId)}/portfolio`,
+        `/api/v1/jobs/${encodeURIComponent(jobId)}/portfolio`, true,
       );
-      return readResearchPortfolio(raw);
+      return scoredModels(readResearchPortfolio(raw), raw);
     },
     async getResultDownload(jobId: string): Promise<Response> {
       const response = await fetch(

@@ -25,7 +25,9 @@ populate the reader; tests inject a static list.
 from __future__ import annotations
 
 import json
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
+from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal
 from pathlib import Path
 from typing import Any, Protocol
@@ -33,6 +35,7 @@ from typing import Any, Protocol
 from krellbot import paths as kb_paths
 from krellbot.data.candles import TF_MS, drop_forming, is_forming, pricing_close
 from krellbot.data.instruments import InstrumentMetadataError
+from krellbot.execution.recurring import TAKE_PROFIT, Installment
 from krellbot.venues.base import (
     Balance,
     Fill,
@@ -42,6 +45,7 @@ from krellbot.venues.base import (
     OrderRef,
     PairRules,
     Truth,
+    VenueRejectedError,
 )
 
 STATE_FILENAME_TEMPLATE = "paper-{venue}.json"
@@ -112,6 +116,17 @@ SLIPPAGE_BPS = 5
 
 class InsufficientQuoteCash(ValueError):
     """Typed refusal: quote cash cannot fund execution price plus fees."""
+
+
+@dataclass(frozen=True)
+class UntimedFill(Fill):
+    """A fill whose ``ts_ms`` in the state file is missing or not a JSON integer above 0.
+
+    The paper venue stamps every fill it records with the clock, in whole
+    milliseconds, so such a fill was made at no known time. Its ``ts_ms``
+    reads 0, whatever JSON value the file holds there (null, text, a
+    fraction, true, Infinity, NaN), and the file keeps that value.
+    """
 
 
 def _fee_bps_for(venue: str) -> int:
@@ -229,6 +244,9 @@ class PaperVenue:
         self.venue = venue
         self._rules_provider = rules_provider
         self._reader = candle_reader
+        # One entry's candles, and the clock just before they were read, from
+        # before its caller took the entry lock (``entry_prices``).
+        self._entry_reads: tuple[int, dict[str, list]] | None = None
         self._home = Path(home)
         self._fee_bps = _fee_bps_for(venue)
         self._slip = Decimal(SLIPPAGE_BPS) / Decimal(10_000)
@@ -266,6 +284,33 @@ class PaperVenue:
         self._apply_triggered_stops()
         return _to_truth(self._state)
 
+    @contextmanager
+    def entry_prices(self, coid: str, pair: str) -> Iterator[None]:
+        """Read every candle an entry on ``pair`` needs, then price it from those reads alone.
+
+        The caller takes the home's entry lock inside this block, so a pause,
+        stop or freeze never waits on a price provider. Inside it the clock
+        stays where it was just before those reads, for the fill's price and
+        time and for which bars have closed, so a bar that closes while the
+        caller waits for the lock still counts as forming. A failed read
+        raises here, before anything is written. An entry this wallet already
+        holds reads nothing, as ``place_entry_with_stop`` returns it unpriced.
+        """
+        held = [*self._state.get("open_orders", []), *self._state.get("recent_fills", [])]
+        if any(row.get("coid") == coid for row in held):
+            yield
+            return
+        read_ms = self._now_ms()
+        stops = {str(o.get("pair", "")) for o in self._state.get("open_orders", []) if o.get("stop_price") is not None}
+        reads = {name: list(self._reader(self.venue, name) or []) for name in sorted(stops | {pair})}
+        if not reads[pair]:
+            raise ValueError("paper: no candle available to price entry")
+        self._entry_reads = (read_ms, reads)
+        try:
+            yield
+        finally:
+            self._entry_reads = None
+
     def place_entry_with_stop(
         self,
         coid: str,
@@ -273,6 +318,7 @@ class PaperVenue:
         stop: Decimal,
         *,
         pair: str,
+        order: Installment | None = None,
     ) -> OrderRef:
         existing = self.order_by_coid(coid)
         if existing is not None:
@@ -321,10 +367,33 @@ class PaperVenue:
         available = self._state["balances"].get(quote, Decimal(0))
         if notional + fee > available:
             raise InsufficientQuoteCash("paper: insufficient quote cash for execution price and fee")
+        protected = qty
+        if order is not None:
+            if (coid, pair) != (order.coid, order.pair) or not order.ready or notional + fee > order.budget:
+                order.reason = "budget_exceeded"
+                raise InsufficientQuoteCash("paper: installment refused")
+            # One stop covers the whole campaign. Never lower the previous
+            # protection or absorb unrelated holdings into the order.
+            old = [o for o in self._state["open_orders"] if o["pair"] == pair and o.get("stop_price") is not None]
+            if not order.protected_by([(o.get("coid"), o.get("side"), Decimal(str(o["qty"]))) for o in old]):
+                order.reason = "protection_mismatch"
+                raise ValueError("paper: protection mismatch")
+            if old:
+                stop = max(stop, Decimal(str(old[0]["stop_price"])))
+                self._state["open_orders"].remove(old[0])
+            order.stop_coid = coid
+            protected += order.owned
+            if order.ladder is not None:
+                order.ladder.buy(owned=order.owned, qty=qty, price=buy_price)
+            order.allocated += order.budget
+            order.debit = notional + fee
+            order.reason = "filled"
+            # Same atomic write as the cash, fill and replacement stop.
+            self._state.setdefault("installments", {})[order.arm_id] = order.finish(None)
         self._state["balances"][quote] = available - notional - fee
         self._state["balances"][base] = self._state["balances"].get(base, Decimal(0)) + qty
 
-        ts_ms = int((self._clock() if self._clock else _now_seconds()) * 1000)
+        ts_ms = self._now_ms()
         self._state["recent_fills"].append(
             {
                 "id": coid,
@@ -346,7 +415,7 @@ class PaperVenue:
                 "coid": coid,
                 "pair": pair,
                 "side": "sell",
-                "qty": _quantize(qty, rules.lot_decimals),
+                "qty": _quantize(protected, rules.lot_decimals),
                 "stop_price": stop_q,
                 "ts_ms": ts_ms,
             }
@@ -355,7 +424,12 @@ class PaperVenue:
         self._advance_pair_cursor(pair, self._latest_bar_ts(pair))
         self._persist()
 
-        # Kraken paper shape check: validate=true POST, no fill.
+        # Kraken paper shape check: validate=true POST, no fill. Only a caller
+        # that injects a validate transport makes it, and none in krellbot does.
+        # It stays after the fill, inside a tick's entry lock: sent first, it
+        # would also go out for buys a hold, a freeze or the cash check refuses;
+        # sent after the lock, its failure would surface after the Outbox had
+        # marked the buy sent.
         if self.venue == "kraken" and self._has_stored_key and self._validate_transport is not None:
             self._validate_transport.post(
                 "https://api.kraken.com/0/private/AddOrder",
@@ -379,14 +453,49 @@ class PaperVenue:
             stop_price=stop_q,
         )
 
-    def place_exit(self, coid: str, qty: Decimal, *, pair: str) -> OrderRef:
-        rules = self.rules(pair)
+    def modeled_exit_price(self, pair: str) -> Decimal | None:
         last_close = self._last_close_for(pair)
         if last_close is None:
+            return None
+        return _quantize(last_close * (Decimal(1) - self._slip), self.rules(pair).price_decimals)
+
+    def place_exit(self, coid: str, qty: Decimal, *, pair: str, order: Installment | None = None) -> OrderRef:
+        rules = self.rules(pair)
+        sell_price = self.modeled_exit_price(pair)
+        if sell_price is None:
             raise ValueError("paper: no candle available to price exit")
-        sell_price = (last_close * (Decimal(1) - self._slip)).quantize(
-            Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
-        )
+        remainder = None
+        if order is not None and order.ladder is not None:
+            # Only the sale the ladder decided, and never a sale of no units.
+            # The price is read again here, from new candles on an online
+            # run, so it can be below the target the tick saw. Each refusal
+            # comes before anything in the wallet changes, and is typed: the
+            # tick journals its code and settles the sale as never executed.
+            if (
+                not qty > 0
+                or (coid, pair, qty) != (order.coid, order.pair, order.ladder.sell)
+                or sell_price < order.ladder.minimum
+            ):
+                order.refuse_sale("profit_price_not_met")
+                raise VenueRejectedError("paper", "profit_price_not_met")
+            old = [o for o in self._state["open_orders"] if o["pair"] == pair and o.get("stop_price") is not None]
+            if (
+                not order.protected_by([(o.get("coid"), o.get("side"), Decimal(str(o["qty"]))) for o in old])
+                or qty > order.owned
+            ):
+                order.refuse_sale("protection_mismatch")
+                raise VenueRejectedError("paper", "protection_mismatch")
+            if qty < order.owned:
+                remainder = {**old[0], "qty": order.owned - qty}
+                if order.ladder.stop is not None:
+                    # The higher of the resting stop and this bar's: the signal's own, or the trail.
+                    remainder["stop_price"] = max(
+                        Decimal(str(remainder["stop_price"])),
+                        _quantize(order.ladder.stop, rules.price_decimals),
+                    )
+            order.ladder.complete()
+            order.reason = TAKE_PROFIT
+            self._state.setdefault("installments", {})[order.arm_id] = order.finish(None)
         proceeds = qty * sell_price
         fee = (proceeds * Decimal(self._fee_bps) / Decimal(10_000)).quantize(
             Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
@@ -415,6 +524,8 @@ class PaperVenue:
             for o in self._state["open_orders"]
             if not (o.get("pair") == pair and (o.get("coid") == coid or o.get("stop_price") is not None))
         ]
+        if remainder is not None:
+            self._state["open_orders"].append(remainder)
         self._persist()
         return OrderRef(
             id=coid,
@@ -532,7 +643,7 @@ class PaperVenue:
         self._state["balances"][quote] = self._state["balances"].get(quote, Decimal(0)) + proceeds - fee
         trigger = self.resting_stop(pair)  # the stop that fired, kept with its fill before it is dropped
 
-        ts_ms = int((self._clock() if self._clock else _now_seconds()) * 1000)
+        ts_ms = self._now_ms()
         self._state["recent_fills"].append(
             {
                 "id": coid,
@@ -596,7 +707,16 @@ class PaperVenue:
 
     # ---- internals ---------------------------------------------------------
 
+    def _candles(self, pair: str) -> list:
+        """``pair``'s candles: those read for the entry being placed, else a fresh read."""
+        if self._entry_reads is not None and pair in self._entry_reads[1]:
+            return self._entry_reads[1][pair]
+        return self._reader(self.venue, pair) or []
+
     def _now_ms(self) -> int:
+        """The clock, or while an entry is priced from its earlier reads (``entry_prices``), the clock before them."""
+        if self._entry_reads is not None:
+            return self._entry_reads[0]
         return int((self._clock() if self._clock else _now_seconds()) * 1000)
 
     def _timeframe(self, pair: str) -> str | None:
@@ -611,7 +731,7 @@ class PaperVenue:
         Entry placement advances the stop cursor to this value so a still-
         forming bar remains eligible for an intrabar stop check.
         """
-        candles = self._reader(self.venue, pair) or []
+        candles = self._candles(pair)
         tf = self._timeframe(pair)
         if tf is not None:
             closed = drop_forming(candles, tf, self._now_ms())
@@ -638,7 +758,7 @@ class PaperVenue:
             return
         changed = self._cursor_migration_pending
         for pair in sorted(pairs):
-            candles = sorted(self._reader(self.venue, pair) or [], key=lambda candle: int(candle.ts_ms))
+            candles = sorted(self._candles(pair), key=lambda candle: int(candle.ts_ms))
             tf = self._timeframe(pair)
             now_ms = self._now_ms()
             if tf is not None:
@@ -706,7 +826,7 @@ class PaperVenue:
         return Decimal(0), None
 
     def _last_close_for(self, pair: str) -> Decimal | None:
-        candles = self._reader(self.venue, pair) or []
+        candles = self._candles(pair)
         if not candles:
             return None
         tf = self._timeframe(pair)
@@ -805,19 +925,26 @@ def _to_truth(state: dict) -> Truth:
         )
     fills: list[Fill] = []
     for f in state.get("recent_fills", []):
+        made = f.get("ts_ms", 0)
+        timed = type(made) is int and made > 0
         fills.append(
-            Fill(
+            (Fill if timed else UntimedFill)(
                 id=str(f.get("id", "")),
                 coid=str(f.get("coid", "")),
                 pair=str(f.get("pair", "")),
                 side=str(f.get("side", "")),
                 qty=Decimal(str(f.get("qty", "0"))),
                 price=Decimal(str(f.get("price", "0"))),
-                ts_ms=int(f.get("ts_ms", 0)),
+                ts_ms=made if timed else 0,
                 order_coid=(str(f["order_coid"]) if f.get("order_coid") else None),
             )
         )
-    return Truth(balances=balances, open_orders=orders, recent_fills=fills)
+    return Truth(
+        balances=balances,
+        open_orders=orders,
+        recent_fills=fills,
+        installments={key: dict(value) for key, value in state.get("installments", {}).items()},
+    )
 
 
 def _now_seconds() -> float:

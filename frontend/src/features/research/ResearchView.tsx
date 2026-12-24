@@ -1,3 +1,4 @@
+import { FillModel, ScoredModels } from "./FillModel";
 import { WorkerCapacity } from "./WorkerCapacity";
 import {
   memo,
@@ -28,6 +29,9 @@ import {
   RESEARCH_SWEEP_MAX_SCENARIO_BPS,
   RESEARCH_SWEEP_MAX_TRIALS,
   RESEARCH_SWEEP_SELECTION_METRICS,
+  RESEARCH_WALK_FORWARD_EXPANDED_MAX_FOLDS,
+  RESEARCH_WALK_FORWARD_EXPANDED_MAX_TRIALS,
+  RESEARCH_WALK_FORWARD_EXPANDED_PROFILE,
   RESEARCH_WALK_FORWARD_MAX_FOLDS,
   SweepRefused,
   WalkForwardRefused,
@@ -65,6 +69,7 @@ import {
   type StoredResult,
 } from "./client";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
+import { PageHeader } from "../../components/page/PageHeader";
 import { getCsrf } from "../../session";
 import { plainTime } from "../../components/format/timeFormat";
 import {
@@ -95,6 +100,7 @@ import "./ResearchView.batch.signal.css";
 import "./ResearchView.resultLabel.signal.css";
 import "./ResearchView.sweep.signal.css";
 import "./ResearchView.walkForward.signal.css";
+import { SeededStudy } from "./SeededStudy";
 import "./ResearchView.portfolio.signal.css";
 
 export type { ResearchClient, StoredResult } from "./client";
@@ -128,6 +134,7 @@ type TraceTarget = {
 };
 
 type TraceBar = {
+  protections?: { version?: unknown; status?: unknown; reason?: unknown };
   bar_ts?: unknown;
   input?: { close?: unknown };
   conditions?: TraceCondition[];
@@ -710,6 +717,23 @@ function describeBarDecision(
   }
   if (!long) {
     if (reason === "entry" && bar.target?.long === true && hasNextBar) {
+      const guard = bar.protections;
+      if (guard !== undefined && (guard?.version !== 1 || guard.status !== "clear")) {
+        const label = new Map([
+          ["cooldown", "cooldown"],
+          ["stoploss_guard", "stop-loss guard"],
+          ["drawdown_lock", "drawdown lock"],
+          ["low_profit_lock", "low-profit lock"],
+        ]).get(typeof guard?.reason === "string" ? guard.reason : "");
+        return {
+          decision: "stay flat",
+          note: guard?.version === 1 && guard.status === "locked" && label
+            ? `The entry rule fired, but the ${label} blocked the buy.`
+            : "Entry protection evidence is unavailable. The buy is held.",
+          stop: "Stop price: none (no open position)",
+          legs,
+        };
+      }
       return {
         decision: "enter",
         note: "The entry rule fired while flat. The buy fills at the next bar's open.",
@@ -1678,18 +1702,11 @@ export function ResearchView({
       role="region"
       aria-label="Research"
     >
-      <header className="kbot-shell__pagehead">
-        <div className="kbot-shell__pagehead-copy">
-          <div className="kbot-shell__heading-row">
-            <h1 className="kbot-shell__heading">Research</h1>
-            <PreviewChip view="research" />
-          </div>
-          <p className="kbot-shell__pagesub">
-            Backtest a crypto strategy on historical candles. Simulations and
-            fixtures are not market performance or live trading results.
-          </p>
-          <WorkerCapacity />
-        </div>
+      <PageHeader
+        title="Research"
+        titleAside={<PreviewChip view="research" />}
+        subtitle="Backtest a crypto strategy on historical candles. Simulations and fixtures are not market performance or live trading results."
+        actions={storedResult || onOpenMarkets ? (
         <div className="kbot-research__runbar">
           {storedResult ? (
             <button type="button" onClick={() => resultsHeading.current?.focus()}>
@@ -1706,7 +1723,8 @@ export function ResearchView({
             </button>
           ) : null}
         </div>
-      </header>
+        ) : null}
+      />
 
       <div className="kbot-research__setup">
         <section
@@ -2072,6 +2090,7 @@ export function ResearchView({
           </div>
         </div>
       </details>
+      <WorkerCapacity />
       <div className="kbot-research__runbar" data-testid="research-runbar">
         <button
           type="button"
@@ -2200,6 +2219,11 @@ export function ResearchView({
         </h2>
       ) : null}
       {storedResult ? (
+        <p className="kbot-research__panel-note">
+          <FillModel value={storedResult.fill_model} />
+        </p>
+      ) : null}
+      {storedResult ? (
         <ResultPanel
           receipt={storedResult.legacy_receipt}
           trace={trace}
@@ -2242,6 +2266,7 @@ export function ResearchView({
         />
       ) : null}
 
+      {storedResult && jobId ? <SeededStudy key={jobId} jobId={jobId} /> : null}
       {storedResult ? (
         <button
           type="button"
@@ -3991,6 +4016,7 @@ function BatchTable({
       <p className="kbot-research__result-honesty" data-testid="research-batch-honesty">
         {RESULT_HONESTY_COPY}
       </p>
+      <ScoredModels values={batch.fill_models} />
       <p className="kbot-research__status" data-testid="research-batch-summary">
         {describeBatch(batch)}
       </p>
@@ -4520,6 +4546,24 @@ const SWEEP_NOTE =
   "market and holdout come from the setup. The best trial is picked on the setup's window only; " +
   "a locked holdout is then scored once, for that trial, and recorded as a reveal.";
 const SWEEP_BASIS = "Backtest, simulated: never market performance.";
+const SWEEP_SEARCH_NOTE =
+  "Runs only a budget of the declared variants, chosen one at a time from the development results " +
+  "so far. It adapts to those results, so its best trial is optimistic and is not shown to be a better " +
+  "strategy. The locked holdout is never scored and no reveal is recorded.";
+const SWEEP_SEARCH_LIMITS_NOTE =
+  "Runs up to the variant budget of the values the strategy's pack declares under parameters, each at " +
+  `every cost scenario, one trial at a time: at most ${RESEARCH_SWEEP_MAX_TRIALS} trials and 15 minutes. ` +
+  "The dataset, window, market and holdout come from the setup. Declared holdout bounds are locked, " +
+  "but the search never scores the holdout.";
+const SWEEP_BUDGET_NOTE =
+  `From 1 to ${RESEARCH_SWEEP_MAX_TRIALS} variants. A grid with fewer variants runs each of them once.`;
+const SWEEP_BUDGET_ERROR = `Choose a variant budget from 1 to ${RESEARCH_SWEEP_MAX_TRIALS}.`;
+const SWEEP_SEARCH_RESULT_NOTE =
+  "Each proposal is the untried variant with the highest estimate plus 1.5 times its uncertainty, from " +
+  "the development scores under the first cost scenario so far. Scores are rescaled at each proposal, so " +
+  "figures cannot be compared between proposals. Variants the search did not propose never ran, and one " +
+  "of them could score better. The best below was picked from the same development results that steered " +
+  "the search, so it is optimistic. The locked holdout was not scored.";
 const SWEEP_COSTS_NOTE =
   "Without cost scenarios the sweep runs at the setup's fee and slippage. The best trial is picked " +
   "under the first scenario; the others show which parameters win under them.";
@@ -4608,6 +4652,41 @@ function describeSweepProgress(progress: { done: number; total: number; unit: st
   return `Running the sweep: ${progress.done} of ${progress.total} trials done…`;
 }
 
+/** Why a neighbour has no trial: none is declared there, or (in a Bayesian search) none was proposed. */
+function sweepMissingStepText(
+  sweep: ResearchSweep,
+  neighbour: ResearchSweep["neighbours"][number],
+  side: "lower" | "higher",
+): string {
+  const values = sweep.parameters.find((entry) => entry.path === neighbour.path)?.values ?? [];
+  const at = values.indexOf(neighbour.best_value);
+  const declared = at !== -1 && (side === "lower" ? at > 0 : at < values.length - 1);
+  return sweep.optimizer && declared ? "not proposed by the search" : "none declared";
+}
+
+function SweepSearchRecord({ search }: { search: NonNullable<ResearchSweep["optimizer"]> }): JSX.Element {
+  const planned = Math.min(search.budget, search.candidates);
+  return (
+    <details className="kbot-research__disclosure" data-testid="research-sweep-search">
+      <summary>
+        {`Bayesian search: ${search.proposals.length} of ${planned} variants proposed (budget ${search.budget}, ${search.candidates} declared)`}
+      </summary>
+      <p className="kbot-research__panel-note" data-testid="research-sweep-search-note">
+        {SWEEP_SEARCH_RESULT_NOTE}
+      </p>
+      <ol className="kbot-research__sweep-list" data-testid="research-sweep-proposals">
+        {search.proposals.map((step, index) => (
+          <li key={step.trial_id} data-testid={`research-sweep-proposal-${step.trial_id}`}>
+            {`Proposal ${index + 1}, trial ${step.trial_id}: from ${step.prior_scores} earlier development ` +
+              `score${step.prior_scores === 1 ? "" : "s"}, estimate ${step.mean}, uncertainty ${step.spread}, ` +
+              `upper bound ${step.upper_bound}.`}
+          </li>
+        ))}
+      </ol>
+    </details>
+  );
+}
+
 function SweepRefText({
   metricKey,
   reference,
@@ -4655,21 +4734,11 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
       <p className="kbot-research__result-honesty" data-testid="research-sweep-honesty">
         {RESULT_HONESTY_COPY}
       </p>
+      <ScoredModels values={sweep.fill_models} />
       <p className="kbot-research__status" data-testid="research-sweep-summary">
         {`${state}: ${ran} of ${sweep.trial_count} trials on record.`}
       </p>
-      {sweep.optimizer ? (
-        <details>
-          <summary>Bayesian search · {sweep.optimizer.proposals.length} of {sweep.optimizer.candidates} variants proposed</summary>
-          <p>Budget {sweep.optimizer.budget}. A Gaussian process ranks the next proposal by predicted score
-            plus 1.5 times its uncertainty. Scores are normalized within each step, so bounds cannot be
-            compared across steps. Untested choices could perform better.</p>
-          <ol>{sweep.optimizer.proposals.map(step => (
-            <li key={step.trial_id}>{step.trial_id} · {step.prior_scores} prior scores · mean {step.mean}
-              {" "}· uncertainty {step.spread} · upper bound {step.upper_bound}</li>
-          ))}</ol>
-        </details>
-      ) : null}
+      {sweep.optimizer ? <SweepSearchRecord search={sweep.optimizer} /> : null}
       {sweep.note !== null ? (
         <p className="kbot-research__sweep-note" data-testid="research-sweep-note">
           {sweep.note}
@@ -4695,6 +4764,7 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
       </p>
       <p className="kbot-research__panel-note" data-testid="research-sweep-selection">
         {`Picked by ${metricLabel} (${direction}) under scenario ${sweep.selection.cost_scenario + 1}, on the setup's window only. A tie goes to the earliest trial.`}
+        {sweep.optimizer ? " Only the variants the search proposed were ranked." : ""}
       </p>
       {holdout !== null ? (
         <div className="kbot-research__sweep-holdout" data-testid="research-sweep-holdout">
@@ -4736,7 +4806,7 @@ function SweepResult({ sweep }: { sweep: ResearchSweep }): JSX.Element {
                     <span key={side} className="kbot-research__sweep-step">
                       {`${side === "lower" ? "One step lower" : "One step higher"}: `}
                       {step === null ? (
-                        <span data-testid={testId}>{sweep.optimizer ? "not sampled or outside grid" : "none declared"}</span>
+                        <span data-testid={testId}>{sweepMissingStepText(sweep, neighbour, side)}</span>
                       ) : (
                         <SweepRefText metricKey={sweep.selection.metric} reference={step} testId={testId} />
                       )}
@@ -5055,11 +5125,12 @@ function SweepPanel({
     }
     const request: SweepRunRequest = { selectionMetric: metric, datasetPath };
     if (bayesian) {
-      if (!/^[1-9][0-9]?$/.test(budget) || Number(budget) > RESEARCH_SWEEP_MAX_TRIALS) {
-        setFormError("Choose a variant budget from 1 to 64.");
+      const variants = budget.trim();
+      if (!/^[1-9][0-9]?$/.test(variants) || Number(variants) > RESEARCH_SWEEP_MAX_TRIALS) {
+        setFormError(SWEEP_BUDGET_ERROR);
         return;
       }
-      request.optimizer = { model:"gp_ucb_v1", budget:Number(budget) };
+      request.optimizer = { model: "gp_ucb_v1", budget: Number(variants) };
     }
     const fields: Array<[OptionalInteger, (value: number | undefined) => void]> = [
       [parseOptionalIntegerField(fromMs, "From must be an integer timestamp"), (v) => (request.fromMs = v)],
@@ -5160,22 +5231,47 @@ function SweepPanel({
         forceOpen={load !== null || jobError !== null || formError !== null}
         data-testid="research-sweep-disclosure"
       >
-        <label>
-          <input type="checkbox" checked={bayesian} onChange={(e) => setBayesian(e.target.checked)} />
-          Bayesian search
+        <p className="kbot-research__panel-note">{bayesian ? SWEEP_SEARCH_LIMITS_NOTE : SWEEP_NOTE}</p>
+        <label className="kbot-research__confirm" htmlFor="kbot-research-sweep-search">
+          <input
+            id="kbot-research-sweep-search"
+            type="checkbox"
+            data-testid="research-sweep-search-toggle"
+            aria-describedby="kbot-research-sweep-search-note"
+            checked={bayesian}
+            onChange={(event: ChangeEvent<HTMLInputElement>) => setBayesian(event.target.checked)}
+          />
+          <span className="kbot-research__confirm-copy">
+            <span className="kbot-research__confirm-title">Bayesian search</span>
+            <span
+              className="kbot-research__hint"
+              id="kbot-research-sweep-search-note"
+              data-testid="research-sweep-search-toggle-note"
+            >
+              {SWEEP_SEARCH_NOTE}
+            </span>
+          </span>
         </label>
         {bayesian ? (
           <>
-            <label className="kbot-research__field">
-              Variant budget
-              <input className="kbot-research__input" inputMode="numeric" value={budget}
-                onChange={(e) => setBudget(e.target.value)} />
+            <label className="kbot-research__field" htmlFor="kbot-research-sweep-budget">
+              <span className="kbot-research__field-label">Variant budget</span>
+              <input
+                id="kbot-research-sweep-budget"
+                className="kbot-research__input"
+                type="text"
+                inputMode="numeric"
+                aria-describedby="kbot-research-sweep-budget-note"
+                value={budget}
+                onChange={(event: ChangeEvent<HTMLInputElement>) => setBudget(event.target.value)}
+                autoComplete="off"
+              />
             </label>
-            <p>This search never scores a holdout. It learns from completed development trials to choose
-              promising or uncertain variants within the declared grid. Each choice runs at every cost
-              scenario, up to 64 trials and 15 minutes in all. The first cost scenario guides selection.</p>
+            <p className="kbot-research__hint" id="kbot-research-sweep-budget-note">
+              {SWEEP_BUDGET_NOTE}
+            </p>
           </>
-        ) : <p className="kbot-research__panel-note">{SWEEP_NOTE}</p>}
+        ) : null}
         <p className="kbot-research__panel-note" data-testid="research-sweep-basis-note">
           {SWEEP_BASIS}
         </p>
@@ -5340,12 +5436,34 @@ function SweepPanel({
 
 const WALK_FORWARD_TITLE = "Walk-forward";
 const WALK_FORWARD_SUMMARY = "Backtest · simulated · folds roll forward";
-const WALK_FORWARD_NOTE =
+// The panel's note names only the limits that apply: the default ones, or the expanded profile's once it is ticked.
+const walkForwardNote = (folds: number, trials: number): string =>
   "Splits the setup's window into folds. Each fold runs every value the pack declares on its in-sample bars, " +
   "picks the best, then scores that pick once on the out-of-sample bars right after them. " +
-  `At most ${RESEARCH_WALK_FORWARD_MAX_FOLDS} folds, ${RESEARCH_SWEEP_MAX_TRIALS} trials a fold and 15 minutes in all. ` +
+  `At most ${folds} folds, ${trials} trials a fold and 15 minutes in all. ` +
   "The dataset, window, market, costs and holdout come from the setup. No fold may touch a locked holdout.";
+const WALK_FORWARD_NOTE = walkForwardNote(RESEARCH_WALK_FORWARD_MAX_FOLDS, RESEARCH_SWEEP_MAX_TRIALS);
+const WALK_FORWARD_EXPANDED_LIMITS_NOTE = walkForwardNote(
+  RESEARCH_WALK_FORWARD_EXPANDED_MAX_FOLDS,
+  RESEARCH_WALK_FORWARD_EXPANDED_MAX_TRIALS,
+);
 const WALK_FORWARD_BASIS = "Backtest, simulated: never market performance, and never a holdout confirmation.";
+const WALK_FORWARD_EXPANDED_NOTE =
+  `Allows up to ${RESEARCH_WALK_FORWARD_EXPANDED_MAX_FOLDS} folds and ${RESEARCH_WALK_FORWARD_EXPANDED_MAX_TRIALS} ` +
+  "trials a fold. It takes much longer, and it still stops at 15 minutes. " +
+  "More trials raise the chance that the best one won by luck.";
+const WALK_FORWARD_PAIRS_NOTE =
+  "Leave blank to use the setup's costs. Each pair runs every variant, so 64 variants and 4 pairs make 256 trials. " +
+  "The first pair picks each fold's choice.";
+// Trial workers (ADR 0711): a completed study's results never depend on them, so the note says when they apply and nothing more.
+const WALK_FORWARD_WORKERS_NOTE =
+  "With more than one research worker, trials can run in separate processes. A completed study's results are the same. " +
+  "A holdout declared in the setup makes every trial run one at a time.";
+const WALK_FORWARD_PAIRS_ERROR =
+  `Enter up to ${RESEARCH_SWEEP_MAX_COST_SCENARIOS} different fee/slippage pairs from 0 to ` +
+  `${RESEARCH_SWEEP_MAX_SCENARIO_BPS}, separated by commas, such as 10/5, 20/10.`;
+// A fee/slippage pair in whole basis points, 0 to RESEARCH_SWEEP_MAX_SCENARIO_BPS (1000) each, no leading zero.
+const WALK_FORWARD_PAIR = /^(0|[1-9][0-9]{0,2}|1000)\/(0|[1-9][0-9]{0,2}|1000)$/;
 const WALK_FORWARD_NO_STRATEGY_ERROR = "Enter a pack path above, or open a saved revision, to run a walk-forward.";
 const WALK_FORWARD_NO_DATASET_ERROR = "Enter a dataset path above to run a walk-forward.";
 const WALK_FORWARD_BARS_ERROR = "Fold lengths must be whole numbers of bars, 1 or more.";
@@ -5525,6 +5643,7 @@ function WalkForwardResult({ walkForward }: { walkForward: ResearchWalkForward }
       <p className="kbot-research__result-honesty" data-testid="research-walk-forward-honesty">
         {RESULT_HONESTY_COPY}
       </p>
+      <ScoredModels values={walkForward.fill_models} />
       <p className="kbot-research__panel-note" data-testid="research-walk-forward-note">
         {walkForward.out_of_sample_note}
       </p>
@@ -5760,17 +5879,19 @@ function WalkForwardPanel({
       outOfSampleBars: outBars.value,
     };
     if (expanded) {
-      request.profile = "expanded_v1";
-      if (pairs.trim()) {
+      request.profile = RESEARCH_WALK_FORWARD_EXPANDED_PROFILE;
+      if (pairs.trim() !== "") {
         const scenarios = pairs.split(",").map((pair) => pair.trim());
-        const valid = /^(0|[1-9][0-9]{0,2}|1000)\/(0|[1-9][0-9]{0,2}|1000)$/;
-        if (scenarios.length > RESEARCH_SWEEP_MAX_COST_SCENARIOS ||
-          new Set(scenarios).size !== scenarios.length || scenarios.some((s) => !valid.test(s))) {
-          setFormError("Enter up to nine different fee/slippage pairs from 0 to 1000, separated by commas.");
+        if (
+          scenarios.length > RESEARCH_SWEEP_MAX_COST_SCENARIOS ||
+          new Set(scenarios).size !== scenarios.length ||
+          scenarios.some((pair) => !WALK_FORWARD_PAIR.test(pair))
+        ) {
+          setFormError(WALK_FORWARD_PAIRS_ERROR);
           return;
         }
-        request.costScenarios = scenarios.map((s) => {
-          const [feeBps, slippageBps] = s.split("/").map(Number);
+        request.costScenarios = scenarios.map((pair) => {
+          const [feeBps, slippageBps] = pair.split("/").map(Number);
           return { feeBps, slippageBps };
         });
       }
@@ -5869,24 +5990,50 @@ function WalkForwardPanel({
         forceOpen={load !== null || jobError !== null || formError !== null}
         data-testid="research-walk-forward-disclosure"
       >
-        <p className="kbot-research__panel-note">{expanded
-          ? "Score up to 16 rolling folds and 256 trials per fold within 15 minutes. The first cost scenario selects the winner. The next bars test that choice. Locked holdouts remain protected."
-          : WALK_FORWARD_NOTE}</p>
-        <label>
-          <input type="checkbox" checked={expanded} onChange={(e) => setExpanded(e.target.checked)} />
-          Expanded walk-forward
+        <p className="kbot-research__panel-note" data-testid="research-walk-forward-limits-note">
+          {expanded ? WALK_FORWARD_EXPANDED_LIMITS_NOTE : WALK_FORWARD_NOTE}
+        </p>
+        <label className="kbot-research__confirm" htmlFor="kbot-research-walk-forward-expanded">
+          <input
+            id="kbot-research-walk-forward-expanded"
+            type="checkbox"
+            data-testid="research-walk-forward-expanded"
+            aria-describedby="kbot-research-walk-forward-expanded-note"
+            checked={expanded}
+            onChange={(event: ChangeEvent<HTMLInputElement>) => setExpanded(event.target.checked)}
+          />
+          <span className="kbot-research__confirm-copy">
+            <span className="kbot-research__confirm-title">Expanded walk-forward</span>
+            <span
+              className="kbot-research__hint"
+              id="kbot-research-walk-forward-expanded-note"
+              data-testid="research-walk-forward-expanded-note"
+            >
+              {WALK_FORWARD_EXPANDED_NOTE}
+            </span>
+          </span>
         </label>
         {expanded ? (
           <>
-            <label className="kbot-research__field">
-              Fee and slippage pairs in basis points
-              <input className="kbot-research__input" value={pairs} onChange={(e) => setPairs(e.target.value)}
-                placeholder="10/5, 10/10, 20/5, 20/10" />
+            <label className="kbot-research__field" htmlFor="kbot-research-walk-forward-pairs">
+              <span className="kbot-research__field-label">Fee and slippage pairs in basis points</span>
+              <input
+                id="kbot-research-walk-forward-pairs"
+                className="kbot-research__input"
+                type="text"
+                aria-describedby="kbot-research-walk-forward-pairs-note"
+                value={pairs}
+                onChange={(event: ChangeEvent<HTMLInputElement>) => setPairs(event.target.value)}
+                placeholder="10/5, 10/10, 20/5, 20/10"
+                autoComplete="off"
+              />
             </label>
-            <p>Up to four research workers can score trials together. Results always use the declared order.
-              Declaring a holdout here uses one worker to protect the lock.</p>
-            <p>Leave blank for the setup costs. Enter up to nine distinct pairs to replace them.
-              For example, 64 declared variants with four pairs produce 256 trials per fold.</p>
+            <p className="kbot-research__hint" id="kbot-research-walk-forward-pairs-note">
+              {WALK_FORWARD_PAIRS_NOTE}
+            </p>
+            <p className="kbot-research__hint" data-testid="research-walk-forward-workers-note">
+              {WALK_FORWARD_WORKERS_NOTE}
+            </p>
           </>
         ) : null}
         <p className="kbot-research__panel-note" data-testid="research-walk-forward-basis-note">
@@ -6483,6 +6630,7 @@ function PortfolioResultView({ portfolio }: { portfolio: ResearchPortfolio }): J
       <p className="kbot-research__result-honesty" data-testid="research-portfolio-honesty">
         {RESULT_HONESTY_COPY}
       </p>
+      <ScoredModels values={portfolio.fill_models} />
       <p className="kbot-research__status" data-testid="research-portfolio-summary">
         {portfolioStateWords(portfolio)}
       </p>

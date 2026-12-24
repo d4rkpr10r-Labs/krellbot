@@ -76,6 +76,7 @@ import {
   positionText,
   runEntriesText,
 } from "./watchFacts";
+import { lastCheckOf, type RunRead } from "./botActivity";
 
 export type WatchClient = Partial<
   Pick<PaperClient, "getStatus" | "getHealth" | "getPosition" | "getChart" | "getDailyLossLimit" | "pauseEntries">
@@ -401,6 +402,8 @@ export type WatchRunFactsProps = {
   onStatusMutated?(): void;
   /** Pause new buys per market, kept by GuidedRun across remounts; without it, kept here. */
   pauses?: GuidedPauses;
+  /** Told the run's strategy and last market check whenever these reads change them. */
+  onRunRead?(read: RunRead): void;
 };
 
 type LossLimitRow = { text: string; caution: boolean };
@@ -416,6 +419,7 @@ export function WatchRunFacts({
   onGone,
   onStatusMutated,
   pauses: keptPauses,
+  onRunRead,
 }: WatchRunFactsProps): JSX.Element {
   const { venue, pair } = market;
   const select = useMemo<PaperStatusSelect>(() => ({ venue, pair }), [venue, pair]);
@@ -566,6 +570,15 @@ export function WatchRunFacts({
 
   const statusValue = status.status === "ready" && forMarket(status.value, select) ? status.value : null;
   const packId = statusValue?.pack_id ?? row?.pack_id ?? null;
+
+  // What your bot did reads the ledger by these reads' strategy and last check.
+  const lastCheck = lastCheckOf(health);
+  const onRunReadRef = useRef(onRunRead);
+  onRunReadRef.current = onRunRead;
+  useEffect(() => {
+    onRunReadRef.current?.({ packId, lastCheck });
+  }, [packId, lastCheck]);
+
   const strategyLabel = engineStrategyLabel(strategies, packId, select) ?? label;
   const fleetPaused = status.status === "loading" && !showFleetFallback ? null : row?.entries_paused ?? null;
   const paused = statusValue !== null ? statusValue.entries_paused === true : fleetPaused;
