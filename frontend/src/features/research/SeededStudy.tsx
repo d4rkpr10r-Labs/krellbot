@@ -163,7 +163,10 @@ export function SeededStudy({ jobId }: { jobId: string }) {
       setResult(data);
     } catch {
       if (!request.signal.aborted)
-        setState("Study unavailable. Check your connection and this run’s recorded trade evidence.");
+        setState(
+          "Study unavailable. Check your connection. If this run is from an earlier version or its saved files " +
+            "changed, start a new development backtest.",
+        );
     }
   }
   return (
