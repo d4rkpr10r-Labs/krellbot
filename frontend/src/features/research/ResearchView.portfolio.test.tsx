@@ -818,3 +818,441 @@ describe("Research shared-capital client", () => {
     expect(readResearchPortfolio({ state: "succeeded" })).toBeNull();
   });
 });
+
+describe("Separate portfolio ledgers", () => {
+  function grouped() {
+    const first = portfolioWire("succeeded").portfolio as Wire;
+    const order = (first.declared_order as Wire[]).map((row) => ({
+      ...row,
+      venue: "coinbase",
+      market: String(row.market) + "C",
+    }));
+    const second = {
+      ...first,
+      venue: "coinbase",
+      quote: "USDC",
+      run_id: "7".repeat(64),
+      declared_order: order,
+    };
+    const result = { pools: [first, second] };
+    const wire = portfolioWire("succeeded", {
+      profile: "pools_v1",
+      pool_sizes: [2, 2],
+      starting_capital: null,
+      venue: null,
+      quote: null,
+      timeframe: null,
+      refusal_count: null,
+      pack_counts: null,
+      equity_summary: null,
+      run_id: "8".repeat(64),
+      declared_order: [
+        ...(first.declared_order as Wire[]),
+        ...order.map((row, index) => ({ ...row, index: index + 2 })),
+      ],
+      result,
+    });
+    return { wire, result };
+  }
+
+  it("funds each pool separately and selects its own ledger", async () => {
+    const client = makeClient({ getPortfolio: vi.fn(async () => portfolioOf(grouped().wire)) });
+    await renderSetup(client);
+    fireEvent.click(screen.getByLabelText("Separate capital pools"));
+    addPack(REV_A, "a.csv");
+    fireEvent.click(screen.getByRole("button", { name: "Save pool" }));
+    addPack(REV_B, "b.csv");
+    setField(/Pool starting capital/i, "200.20");
+    fireEvent.click(within(panel()).getByTestId("research-portfolio-run"));
+    const select = await screen.findByLabelText("Inspect pool");
+    expect(client.submitPortfolio).toHaveBeenCalledWith(
+      expect.objectContaining({
+        pools: [
+          { packs: [{ revisionId: REV_A, datasetPath: "a.csv" }], startingCapital: "10000" },
+          { packs: [{ revisionId: REV_B, datasetPath: "b.csv" }], startingCapital: "200.20" },
+        ],
+      }),
+    );
+    expect(panel().textContent).toContain("No currency conversion");
+    fireEvent.change(select, { target: { value: "1" } });
+    expect(screen.getByTestId("research-portfolio-run-id").textContent).toContain("7".repeat(64));
+  });
+
+  it("refuses pooled results with incomplete or misplaced evidence", () => {
+    const { wire, result } = grouped();
+    expect(readResearchPortfolio(wire)).not.toBeNull();
+    result.pools.reverse();
+    expect(readResearchPortfolio(wire)).toBeNull();
+    result.pools.pop();
+    expect(readResearchPortfolio(wire)).toBeNull();
+  });
+
+  it("posts only the separate capital amounts, with one shared study window", async () => {
+    let sent: Wire = {};
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (_url: string, init: RequestInit) => {
+        sent = JSON.parse(String(init.body));
+        return new Response(JSON.stringify({ id: "pf-1", state: "running" }));
+      }),
+    );
+    await createHttpClient().submitPortfolio?.({
+      packs: [],
+      startingCapital: "",
+      fromMs: 0,
+      toMs: 10,
+      pools: [{ packs: [{ revisionId: REV_B, datasetPath: "b.csv" }], startingCapital: "0.12" }],
+    });
+    expect(sent).toEqual({
+      kind: "research.portfolio",
+      correlation_id: "research-ui",
+      profile: "pools_v1",
+      from_ms: 0,
+      to_ms: 10,
+      pools: [{ packs: [{ revision_id: REV_B, dataset_csv: "b.csv" }], starting_capital: "0.12" }],
+    });
+  });
+});
+
+describe("Separately funded pools: reading the whole study and showing each pool apart", () => {
+  const MODEL = {
+    id: "next_open",
+    version: 1,
+    resolution: "bar",
+    timeframe: "1h",
+    size: "unknown",
+    assumptions: "Simulate the next opening price.",
+  };
+
+  /** Two pools: kraken in USD on 1h bars, coinbase in USDC on 4h bars. A synthetic fixture, never market data. */
+  function study(): { wire: Wire; study: Wire; pools: Wire[] } {
+    const usd = portfolioWire("succeeded").portfolio as Wire;
+    const usdcResult = { ...resultWire(), timeframe: "4h", starting_capital: "200.20", final_equity: "224" };
+    const usdcOrder = (usd.declared_order as Wire[]).map((row) => ({
+      ...row,
+      venue: "coinbase",
+      market: `${String(row.pair).slice(0, 3)}/USDC`,
+      timeframe: "4h",
+    }));
+    const usdc: Wire = {
+      ...usd,
+      run_id: "7".repeat(64),
+      starting_capital: "200.20",
+      venue: "coinbase",
+      quote: "USDC",
+      timeframe: "4h",
+      declared_order: usdcOrder,
+      result: usdcResult,
+    };
+    const pools = [usd, usdc];
+    const wire = portfolioWire("succeeded", {
+      profile: "pools_v1",
+      pool_sizes: [2, 2],
+      starting_capital: null,
+      venue: null,
+      quote: null,
+      timeframe: null,
+      refusal_count: null,
+      pack_counts: null,
+      equity_summary: null,
+      run_id: "8".repeat(64),
+      declared_order: [...(usd.declared_order as Wire[]), ...usdcOrder.map((row, index) => ({ ...row, index: index + 2 }))],
+      result: { pools },
+    });
+    return { wire, study: wire.portfolio as Wire, pools };
+  }
+
+  it("reads a whole study and refuses a missing, nested, duplicate, reordered or contradictory pool", () => {
+    expect(readResearchPortfolio(study().wire)?.pools?.map((pool) => pool.quote)).toEqual(["USD", "USDC"]);
+    const broken: Array<[string, (s: ReturnType<typeof study>) => void]> = [
+      ["no pools", (s) => (s.study.result = {})],
+      ["one pool short", (s) => (s.study.result = { pools: [s.pools[0]] })],
+      ["a pool too many", (s) => (s.study.pool_sizes = [2, 1, 1])],
+      ["sizes that miss a pack", (s) => (s.study.pool_sizes = [2, 1])],
+      ["a group inside a pool", (s) => (s.pools[1].pool_sizes = [2])],
+      ["a profile inside a pool", (s) => (s.pools[1].profile = "pools_v1")],
+      ["pools inside a pool", (s) => (s.pools[1].result = { ...(s.pools[1].result as Wire), pools: [] })],
+      ["the same pool twice", (s) => (s.study.result = { pools: [s.pools[0], s.pools[0]] })],
+      [
+        "two pools on one venue, quote and interval",
+        (s) => {
+          const order = (s.pools[0].declared_order as Wire[]).map((row) => ({
+            ...row,
+            pair: `C${String(row.pair)}`,
+            market: `C${String(row.market)}`,
+          }));
+          Object.assign(s.pools[1], {
+            venue: "kraken",
+            quote: "USD",
+            timeframe: "1h",
+            declared_order: order,
+            result: { ...(s.pools[1].result as Wire), timeframe: "1h" },
+          });
+          s.study.declared_order = [
+            ...(s.pools[0].declared_order as Wire[]),
+            ...order.map((row, index) => ({ ...row, index: index + 2 })),
+          ];
+        },
+      ],
+      ["pools out of order", (s) => (s.pools as Wire[]).reverse()],
+      [
+        "packs out of order inside a pool",
+        (s) => (s.pools[1].declared_order = [...(s.pools[1].declared_order as Wire[])].reverse()),
+      ],
+      ["a pool from another job", (s) => (s.pools[1].job_id = "pf-2")],
+      ["a pool under the study's id", (s) => (s.pools[1].run_id = s.study.run_id)],
+      ["two pools under one id", (s) => (s.pools[1].run_id = s.pools[0].run_id)],
+      ["a pool over another window", (s) => (s.pools[1].to_ms = at(9))],
+      ["a pool whose market is in another currency", (s) => (s.pools[1].quote = "EUR")],
+      ["a pool whose capital is not its ledger's", (s) => (s.pools[1].starting_capital = "10010.0000015")],
+      ["a pool that did not score", (s) => (s.pools[1].status = "refused")],
+      ["a combined return", (s) => (s.study.result = { pools: s.pools, total_return_pct: "1" })],
+      ["a study capital", (s) => (s.study.starting_capital = "10210.2000015")],
+      ["a study currency", (s) => (s.study.quote = "USD")],
+      ["a study refusal count", (s) => (s.study.refusal_count = 1)],
+      ["a study equity line", (s) => (s.study.equity_summary = (s.pools[0] as Wire).equity_summary)],
+      ["an unknown profile", (s) => (s.study.profile = "pools_v2")],
+      ["a study that never finished", (s) => ((s.wire as Wire).state = "running")],
+    ];
+    for (const [name, mutate] of broken) {
+      const s = study();
+      mutate(s);
+      expect([name, readResearchPortfolio(s.wire)]).toEqual([name, null]);
+    }
+    const single = portfolioWire("succeeded");
+    (single.portfolio as Wire).pool_sizes = [2];
+    expect(readResearchPortfolio(single)).toBeNull();
+  });
+
+  it("names each pool by venue, quote and interval, keeps every amount in its own currency and never sums them", async () => {
+    const client = makeClient({ getPortfolio: vi.fn(async () => portfolioOf(study().wire)) });
+    await renderSetup(client);
+    const toggle = within(panel()).getByLabelText("Separate capital pools");
+    expect(toggle.getAttribute("aria-describedby")).toBe("kbot-research-portfolio-pools-hint");
+    fireEvent.click(toggle);
+    addPack(REV_A, "a.csv");
+    fireEvent.click(within(panel()).getByRole("button", { name: "Save pool" }));
+    const saved = within(panel()).getByRole("list", { name: "Saved pools" });
+    expect(within(saved).getAllByRole("listitem")[0].textContent).toContain(
+      "Starting capital 10000, in this pool's quote currency",
+    );
+    expect(within(panel()).getByRole("button", { name: "Remove pool 1" })).toBeTruthy();
+    addPack(REV_B, "b.csv");
+    fireEvent.click(within(panel()).getByRole("button", { name: "Run separately funded pools (2 of 16 packs)" }));
+    const select = (await screen.findByLabelText("Inspect pool")) as HTMLSelectElement;
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
+      "Pool 1 · kraken · USD · 1h · 10,010.00 USD to 11,200.00 USD",
+      "Pool 2 · coinbase · USDC · 4h · 200.20 USDC to 224.00 USDC",
+    ]);
+    const result = screen.getByTestId("research-portfolio-study");
+    expect(within(result).getByTestId("research-portfolio-study-id").textContent).toContain("8".repeat(64));
+    expect(within(result).getByTestId("research-portfolio-pools-note").textContent).toContain("no combined return");
+    expect(within(result).getByTestId("research-portfolio-capital").textContent).toBe("10,010.00 USD");
+    expect(within(result).getByText("Simulated return on this pool's starting capital")).toBeTruthy();
+    fireEvent.change(select, { target: { value: "1" } });
+    expect(within(result).getByTestId("research-portfolio-capital").textContent).toBe("200.20 USDC");
+    expect(within(result).getByTestId("research-portfolio-final-equity").textContent).toBe("224.00 USDC");
+    // No figure adds one pool's currency to another's.
+    expect(result.textContent).not.toMatch(/10,210|11,424|Total starting capital/);
+    expect(result.textContent).not.toContain("USD to 224");
+  });
+
+  it("puts each fill model on the pool whose run id it names", async () => {
+    const { wire, pools } = study();
+    const rows = [
+      { run_id: pools[0].run_id, receipt_canonical_sha256: null, model: MODEL },
+      { run_id: pools[1].run_id, receipt_canonical_sha256: null, model: { ...MODEL, timeframe: "4h" } },
+    ];
+    const serve = (fillModels: unknown[]) =>
+      vi.fn().mockResolvedValue({ ok: true, status: 200, json: async () => ({ ...wire, fill_models: fillModels }) });
+    vi.stubGlobal("fetch", serve(rows));
+    const read = await createHttpClient().getPortfolio!("pf-1");
+    expect(read?.pools?.map((pool) => (pool.fill_models?.[0] as { timeframe?: string })?.timeframe)).toEqual([
+      "1h",
+      "4h",
+    ]);
+    vi.stubGlobal("fetch", serve([rows[1], rows[0]]));
+    const swapped = await createHttpClient().getPortfolio!("pf-1");
+    expect(swapped?.pools?.map((pool) => pool.fill_models)).toEqual([undefined, undefined]);
+    vi.unstubAllGlobals();
+    await runPortfolio(makeClient({ getPortfolio: vi.fn(async () => read) }));
+    expect(screen.getByTestId("spot-fill-model").textContent).toContain("1h bars");
+    fireEvent.change(screen.getByLabelText("Inspect pool"), { target: { value: "1" } });
+    expect(screen.getByTestId("spot-fill-model").textContent).toContain("4h bars");
+  });
+
+  it("shows a refused study's packs pool by pool, numbered within each, and names the pool that refused", async () => {
+    const { study: s } = study();
+    const refused = portfolioWire("failed", {
+      ...s,
+      status: "refused",
+      code: "series_misaligned",
+      message: "Pool 2. Bar 1 of pack 2 inside the window differs.",
+      result: null,
+      series: { pool: 2, pack: 2, bar: 1, ts_ms: at(4), expected_ts_ms: at(0), bars: 2, expected_bars: 2 },
+    });
+    const portfolio = portfolioOf(refused);
+    expect(portfolio.pool_sizes).toEqual([2, 2]);
+    expect(portfolio.series?.pool).toBe(2);
+    const client = makeClient({
+      getJob: vi.fn().mockResolvedValue({ id: "pf-1", state: "failed" }),
+      getPortfolio: vi.fn(async () => portfolio),
+    });
+    const result = await runPortfolio(client);
+    expect(within(result).getByTestId("research-portfolio-order-rule").textContent).toContain(
+      "Each pool funds only its own packs",
+    );
+    const second = within(result).getByTestId("research-portfolio-pool-order-1");
+    expect(within(second).getAllByRole("listitem").map((item) => item.textContent?.slice(0, 9))).toEqual([
+      "1. pack-a",
+      "2. pack-b",
+    ]);
+    expect(within(result).getByRole("heading", { name: "Pool 2" })).toBeTruthy();
+    expect(within(result).getByTestId("research-portfolio-refused-series-words").textContent).toMatch(/^In pool 2: /);
+    expect(within(result).getByTestId("research-portfolio-study-id").textContent).toContain("8".repeat(64));
+    expect(within(result).queryByTestId("research-portfolio-run-id")).toBeNull();
+  });
+});
+
+describe("Separately funded pools: one difference apart, focus, and what the form says", () => {
+  /** A real route answer: four pools, each later one differing from the first by interval, quote or venue alone. */
+  const ANSWER = readFileSync(join(here, "ResearchView.portfolio.pools.answer.json"), "utf8");
+  const captured = (): Wire => JSON.parse(ANSWER) as Wire;
+  const studyOf = (wire: Wire): Wire => wire.portfolio as Wire;
+  const poolOf = (wire: Wire, index: number): Wire => ((studyOf(wire).result as Wire).pools as Wire[])[index];
+
+  function savePool(revision: string, dataset: string): void {
+    addPack(revision, dataset);
+    fireEvent.click(within(panel()).getByRole("button", { name: "Save pool" }));
+  }
+
+  it("reads pools that differ by interval, quote or venue alone, and refuses any two made to match", () => {
+    expect(
+      readResearchPortfolio(captured())?.pools?.map((pool) => [
+        pool.declared_order[0].venue,
+        pool.quote,
+        pool.result?.timeframe,
+      ]),
+    ).toEqual([
+      ["kraken", "USD", "1h"],
+      ["kraken", "USD", "4h"],
+      ["kraken", "USDT", "1h"],
+      ["coinbase", "USD", "1h"],
+    ]);
+    // Each rewrite is consistent everywhere the reader looks, so only the pool identity can refuse it.
+    const matchFirst: Array<[string, number, (pool: Wire, entry: Wire) => void]> = [
+      [
+        "interval",
+        1,
+        (pool, entry) => {
+          pool.timeframe = "1h";
+          (pool.result as Wire).timeframe = "1h";
+          entry.timeframe = "1h";
+        },
+      ],
+      [
+        "quote",
+        2,
+        (pool, entry) => {
+          pool.quote = "USD";
+          entry.market = "CCC/USD";
+        },
+      ],
+      [
+        "venue",
+        3,
+        (pool, entry) => {
+          pool.venue = "kraken";
+          entry.venue = "kraken";
+        },
+      ],
+    ];
+    for (const [name, index, mutate] of matchFirst) {
+      const wire = captured();
+      const pool = poolOf(wire, index);
+      for (const entry of [(pool.declared_order as Wire[])[0], (studyOf(wire).declared_order as Wire[])[index]]) {
+        mutate(pool, entry);
+      }
+      expect([name, readResearchPortfolio(wire)]).toEqual([name, null]);
+    }
+  });
+
+  it("names every captured pool in its own currency, and shows an amount that rounds to nothing exactly", async () => {
+    const wire = captured();
+    (poolOf(wire, 3).result as Wire).final_equity = "0.000000499";
+    await runPortfolio(makeClient({ getPortfolio: vi.fn(async () => portfolioOf(wire)) }));
+    const select = screen.getByLabelText("Inspect pool") as HTMLSelectElement;
+    expect(Array.from(select.options).map((option) => option.textContent)).toEqual([
+      "Pool 1 · kraken · USD · 1h · 10,010.00 USD to 11,200.00 USD",
+      "Pool 2 · kraken · USD · 4h · 500.00 USD to 559.44 USD",
+      "Pool 3 · kraken · USDT · 1h · 300.00 USDT to 335.66 USDT",
+      "Pool 4 · coinbase · USD · 1h · 200.20 USD to 0.000000499 USD",
+    ]);
+  });
+
+  it("moves focus to the revision field and announces a saved pool; Save pool waits for unsaved packs", async () => {
+    await renderSetup(makeClient());
+    fireEvent.click(within(panel()).getByLabelText("Separate capital pools"));
+    const save = within(panel()).getByRole("button", { name: "Save pool" }) as HTMLButtonElement;
+    expect(save.disabled).toBe(true);
+    addPack(REV_A, "a.csv");
+    addPack(REV_B, "b.csv");
+    expect(save.disabled).toBe(false);
+    save.focus();
+    fireEvent.click(save);
+    expect(save.disabled).toBe(true);
+    expect(document.activeElement).toBe(within(panel()).getByLabelText("Saved revision"));
+    const news = within(panel()).getByTestId("research-portfolio-pools-status");
+    expect([news.getAttribute("role"), news.getAttribute("aria-live")]).toEqual(["status", "polite"]);
+    expect(news.textContent).toBe(
+      "Pool 1 saved: 2 packs, starting capital 10000 in its quote currency. Add the next pool's packs, or run the study.",
+    );
+  });
+
+  it("moves focus to the next Remove, then the one before, then the revision field, and announces each removal", async () => {
+    await renderSetup(makeClient());
+    fireEvent.click(within(panel()).getByLabelText("Separate capital pools"));
+    savePool(REV_A, "a.csv");
+    savePool(REV_B, "b.csv");
+    savePool("c".repeat(64), "c.csv");
+    const news = (): string | null => within(panel()).getByTestId("research-portfolio-pools-status").textContent;
+    const remove = (n: number): HTMLElement => within(panel()).getByRole("button", { name: `Remove pool ${n}` });
+    remove(2).focus();
+    fireEvent.click(remove(2));
+    expect(document.activeElement).toBe(remove(2));
+    expect(news()).toBe("Pool 2 removed. 2 pools are saved, numbered from 1.");
+    fireEvent.click(remove(2));
+    expect(document.activeElement).toBe(remove(1));
+    expect(news()).toBe("Pool 2 removed. 1 pool is saved, numbered from 1.");
+    fireEvent.click(remove(1));
+    expect(document.activeElement).toBe(within(panel()).getByLabelText("Saved revision"));
+    expect(news()).toBe("Pool 1 removed. No pools are saved.");
+  });
+
+  it("locks the toggle while pools are saved and says why on screen", async () => {
+    await renderSetup(makeClient());
+    const toggle = within(panel()).getByLabelText("Separate capital pools") as HTMLInputElement;
+    const hint = within(panel()).getByTestId("research-portfolio-pools-hint");
+    fireEvent.click(toggle);
+    expect([toggle.disabled, hint.textContent?.includes("Remove every saved pool")]).toEqual([false, false]);
+    savePool(REV_A, "a.csv");
+    expect(toggle.disabled).toBe(true);
+    expect(hint.textContent).toContain("Remove every saved pool to turn this off.");
+    fireEvent.click(within(panel()).getByRole("button", { name: "Remove pool 1" }));
+    expect([toggle.disabled, hint.textContent?.includes("Remove every saved pool")]).toEqual([false, false]);
+  });
+
+  it("drops the eight-pack limit's words once separate pools are ticked", async () => {
+    await renderSetup(makeClient());
+    for (let index = 0; index < 9; index += 1) {
+      addPack(String(index).repeat(64), `${index}.csv`);
+    }
+    expect(within(panel()).getByTestId("research-portfolio-error").textContent).toBe(
+      "A shared-capital backtest holds at most 8 packs.",
+    );
+    fireEvent.click(within(panel()).getByLabelText("Separate capital pools"));
+    expect(within(panel()).queryByTestId("research-portfolio-error")).toBeNull();
+    addPack("9".repeat(64), "9.csv");
+    expect(within(panel()).getByRole("button", { name: "Run separately funded pools (9 of 16 packs)" })).toBeTruthy();
+  });
+});
