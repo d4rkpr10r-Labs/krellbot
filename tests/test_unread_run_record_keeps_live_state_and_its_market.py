@@ -1,0 +1,124 @@
+"""M46.K18. An unread arm is not evidence of spare capacity."""
+
+import json
+from decimal import Decimal
+
+import pytest
+from test_ns14_reservations import _write_pack
+
+from krellbot import config, run
+from krellbot.execution.reservations import would_over_reserve
+from krellbot.storage import live_marker
+
+MARKET = {"venue": "kraken", "pair": "SUIUSD"}
+UNREAD = {**MARKET, "armed_at_ts": "soon"}
+PAPER = {**MARKET, "mode": "paper", "starting_cash": "100", "cap": "60"}
+
+
+def _store(home, entry):
+    path = config.config_path(home)
+    path.write_text(json.dumps({"armed": [entry]}), encoding="utf-8")
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize("mode", ["paper", "live"])
+def test_duplicate_refusal_precedes_sizing_and_live_gate(tmp_path, mode, capsys, monkeypatch):
+    before = _store(tmp_path, UNREAD)
+    pack = _write_pack(tmp_path, pack_id="unread-market")
+    monkeypatch.setattr(run.live_gate, "check_live_send", lambda *a, **kw: pytest.fail("reached live gate"))
+    assert run.arm_pack(pack, home=tmp_path, venue="kraken", mode=mode, paper_balance=Decimal(100)) == 1
+    assert "already armed: kraken SUIUSD" in capsys.readouterr().out
+    assert config.config_path(tmp_path).read_bytes() == before
+
+
+@pytest.mark.parametrize("stale", [True, False])
+def test_save_refuses_before_numbering(tmp_path, stale):
+    empty = config.load_config(tmp_path)
+    before = _store(tmp_path, UNREAD)
+    cfg = empty if stale else config.load_config(tmp_path)
+    cfg.armed.append(
+        config.ArmedPack(
+            **MARKET,
+            pack_id="new",
+            pack_version="1",
+            pack_path="",
+            pack_sha256="",
+            cap=Decimal(10),
+            stop=Decimal(1),
+            mode="paper",
+            starting_cash=Decimal(100),
+            requires_license=False,
+            armed_at_ts=1,
+            arm_id=config.NEW_ARM_ID,
+        )
+    )
+    with pytest.raises(config.ConfigConflict, match="kraken SUIUSD"):
+        config.save_config(tmp_path, cfg)
+    assert config.config_path(tmp_path).read_bytes() == before
+    assert not (tmp_path / config.ARM_COUNT_FILENAME).exists()
+
+
+@pytest.mark.parametrize(
+    "entry,keep",
+    [
+        (None, True),
+        (UNREAD, True),
+        ({**UNREAD, "mode": "live"}, True),
+        ({**UNREAD, "venue": None}, True),
+        ({**UNREAD, "venue": " "}, True),
+        ({**UNREAD, "venue": "coinbase"}, False),
+        ({**UNREAD, "mode": "paper"}, False),
+        (PAPER, False),
+    ],
+)
+def test_settle_only_releases_a_provably_free_venue(tmp_path, entry, keep, monkeypatch):
+    _store(tmp_path, entry)
+    marker = live_marker.Marker("1.0.0", {"kraken": (live_marker.REASON_ARM,)})
+    settled = []
+    monkeypatch.setattr(live_marker, "read_marker", lambda home: marker)
+    monkeypatch.setattr(live_marker, "settle", lambda home, venue, reasons: settled.append((venue, reasons)))
+    run._settle_live_state(tmp_path, "kraken")
+    assert settled == [("kraken", {live_marker.REASON_ARM} if keep else set())]
+
+
+@pytest.mark.parametrize(
+    "entry",
+    [
+        UNREAD,
+        None,
+        {**PAPER, "starting_cash": None},
+        *({**PAPER, key: value} for key in ("cap", "starting_cash") for value in ("NaN", "Infinity", "-1", "bad")),
+    ],
+)
+def test_uncertain_reservation_refuses_added_exposure_without_mutation(tmp_path, entry):
+    before = _store(tmp_path, entry)
+    assert would_over_reserve(tmp_path, new_starting_cash=Decimal(100), new_cap=Decimal(1))
+    assert config.config_path(tmp_path).read_bytes() == before
+
+
+def test_pool_boundary_and_live_exclusion(tmp_path):
+    _store(tmp_path, PAPER)
+    assert not would_over_reserve(tmp_path, new_starting_cash=Decimal(100), new_cap=Decimal(40))
+    assert would_over_reserve(tmp_path, new_starting_cash=Decimal(100), new_cap=Decimal("40.01"))
+    _store(tmp_path, {**UNREAD, "mode": "live"})
+    assert not would_over_reserve(tmp_path, new_starting_cash=Decimal(100), new_cap=Decimal(100))
+
+
+@pytest.mark.parametrize("value", ["-1", "NaN", "sNaN", "Infinity"])
+def test_invalid_proposal_is_refused_even_on_an_empty_home(tmp_path, value):
+    assert would_over_reserve(tmp_path, new_starting_cash=Decimal(value), new_cap=Decimal(10))
+    assert would_over_reserve(tmp_path, new_starting_cash=Decimal(100), new_cap=Decimal(value))
+
+
+def test_other_market_can_still_be_paused_and_removed(tmp_path):
+    path = config.config_path(tmp_path)
+    path.write_text(json.dumps({"armed": [UNREAD, {**PAPER, "pair": "ETHUSD"}]}), encoding="utf-8")
+    cfg = config.load_config(tmp_path)
+    cfg.armed[0].entries_paused = True
+    config.save_config(tmp_path, cfg)
+    saved = config.load_config(tmp_path)
+    assert saved.armed[0].entries_paused
+    assert saved.unread == [UNREAD]
+    saved.armed.clear()
+    config.save_config(tmp_path, saved)
+    assert json.loads(path.read_text(encoding="utf-8"))["armed"] == [UNREAD]

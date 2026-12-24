@@ -359,6 +359,22 @@ def save_config(home: Path, config: Config) -> None:
     # Keep the entry lock outside the config lock, in the same order as resume.
     with guard, _save_lock(home):
         current = _read_file(path)
+        # The unchanged-file fast path skips _apply_to. Check both snapshots
+        # before allocating an arm ID, including a concurrent writer's additions.
+        for record in config.armed:
+            key = _record_key(record)
+            if config.loaded is not None and key in config.loaded.keys and record.arm_id != NEW_ARM_ID:
+                continue
+            if unread_market(config, *key):
+                raise ConfigConflict(*key, "has an unread run")
+            if current and (config.loaded is None or current != config.loaded.raw):
+                entries = current.get("armed")
+                if (
+                    isinstance(entries, list)
+                    and any(_entry_key(entry) == key for entry in entries)
+                    and (config.loaded is not None or unread_market(_decode_config(current), *key))
+                ):
+                    raise ConfigConflict(*key, "was armed meanwhile")
         numbered = _number_new_arms(home, config, current)
         try:
             payload = _unread_keys(config.loaded.raw if config.loaded is not None else {})
@@ -824,6 +840,11 @@ def set_daily_loss_limit_locked(home: Path, *, venue: str, pair: str, pct: Decim
     armed.daily_loss_limit_pct = pct
     save_config(home, config)
     return "changed"
+
+
+def unread_market(config: Config, venue: str, pair: str) -> bool:
+    """An unread run still occupies its named market."""
+    return any(_entry_key(entry) == (venue, pair) for entry in config.unread)
 
 
 def find_armed(config: Config, venue: str, pair: str) -> ArmedPack | None:
