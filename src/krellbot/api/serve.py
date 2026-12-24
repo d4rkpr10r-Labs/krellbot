@@ -92,6 +92,7 @@ class WorkstationServer:
         self._socket: socket.socket | None = None
         self._server: uvicorn.Server | None = None
         self._thread: threading.Thread | None = None
+        self._closing: threading.Event | None = None
 
     def start(self) -> None:
         """Bind the socket, build the app, and serve it on a daemon thread.
@@ -133,6 +134,7 @@ class WorkstationServer:
             tailnet_access=self._tailnet_access,
         )
         self.bootstrap_token = bootstrap_token
+        self._closing = app.state.krellbot.closing
 
         config = uvicorn.Config(
             app,
@@ -191,6 +193,9 @@ class WorkstationServer:
 
         server = self._server
         thread = self._thread
+        if self._closing is not None:
+            # Open event streams end first, or uvicorn would wait for them.
+            self._closing.set()
         if server is not None:
             # ``should_exit`` is a plain attribute on uvicorn 0.54.0;
             # guarding the assignment keeps the cleanup path resilient
@@ -203,6 +208,7 @@ class WorkstationServer:
             thread.join(timeout=2)
         self._thread = None
         self._server = None
+        self._closing = None
         sock = self._socket
         if sock is not None:
             try:
