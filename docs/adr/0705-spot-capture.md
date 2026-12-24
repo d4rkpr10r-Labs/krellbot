@@ -52,7 +52,11 @@ only its own pairs. Watch list edits have their own lock.
 A watch list this version cannot read, such as one a newer version wrote,
 stops recording and edits, and the page says so. **Start a new watch
 list** moves the file aside in the same folder and starts an empty list.
-Recordings stay.
+Recordings stay. A path that cannot be opened at all, such as a folder in
+the file's place or a file Krellbot may not read, also stops recording and
+edits. The same fault can stop Krellbot moving it, so the page offers no
+new list. It names the file and says to make it readable or move it out of
+the folder.
 
 The observation worker records spot books only with `--spot-budget`. Each
 exchange then reads on its own thread and never uses or pauses a prediction

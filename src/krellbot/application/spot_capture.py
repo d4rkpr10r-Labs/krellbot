@@ -28,6 +28,10 @@ class WatchlistUnreadable(ValueError):
     """This version cannot read the watch list file. It is left as it is."""
 
 
+class WatchlistUnavailable(OSError):
+    """The watch list path cannot be opened, as when a folder is in its place. It is left as it is."""
+
+
 class WatchlistFull(ValueError):
     """The watch list already holds MAX_WATCHED pairs."""
 
@@ -110,6 +114,8 @@ class SpotCaptureService:
             rows = json.loads(self.path.read_bytes())
         except FileNotFoundError:
             return set()
+        except OSError as exc:
+            raise WatchlistUnavailable from exc
         except (ValueError, RecursionError) as exc:
             raise WatchlistUnreadable from exc
         try:
@@ -150,7 +156,8 @@ class SpotCaptureService:
     def start_new_list(self):
         """Set an unreadable watch list aside, in the same folder, and start an empty one.
 
-        A readable list is left as it is. Recordings are never touched.
+        A readable list is left as it is. Recordings are never touched. A path that cannot be opened
+        raises WatchlistUnavailable: the same fault can stop the move, so the user fixes or moves it.
         """
         with TickLock(self.home, "spot-watchlist") as acquired:
             if not acquired:
