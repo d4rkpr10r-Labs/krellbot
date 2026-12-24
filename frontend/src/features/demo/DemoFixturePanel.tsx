@@ -1,4 +1,6 @@
 import { useEffect, useRef, useState, type JSX } from "react";
+import { formatMarket } from "../../components/format/marketName";
+import { NameDetails } from "../../components/format/NameDetails";
 import {
   createDemoFixtureHttpClient,
   type DemoFixtureClient,
@@ -152,9 +154,15 @@ export function DemoFixturePanel({
               data-testid={`demo-fixture-row-${row.id}`}
             >
               <span className="kbot-demo-fixture__row-label">{row.label}</span>
+              {/* The market by its one name (M41.15); its venue symbol, exactly as sent, in Details. */}
               <span className="kbot-demo-fixture__row-meta">
-                {row.venue} {row.pair} · fixture
+                {formatMarket(row)} · fixture
               </span>
+              <NameDetails
+                venue={row.venue}
+                pair={row.pair}
+                testId={`demo-fixture-row-details-${row.id}`}
+              />
             </li>
           ))}
         </ul>

@@ -10,6 +10,7 @@ type Capacity = {
   exclusive: boolean;
 };
 
+/** The counts in words; throws on a reply that breaks the capacity contract. */
 function capacityText(c: Capacity): string {
   if (
     c.schema_version !== "1" ||
@@ -25,9 +26,10 @@ function capacityText(c: Capacity): string {
     (c.exclusive && c.running !== 1)
   )
     throw new Error("Invalid worker counts");
-  return `Last check showed ${c.running} of ${c.workers} running and ${c.queued} of ${c.queue_limit} queued.${c.exclusive ? " An exclusive job occupies the pool." : ""}`;
+  return `Last check: ${c.running} of ${c.workers} running, ${c.queued} of ${c.queue_limit} waiting.${c.exclusive ? " The running job runs alone." : ""}`;
 }
 
+/** How many research jobs may run and wait. Reads the counts only when asked. */
 export function WorkerCapacity() {
   const [status, setStatus] = useState("");
   const pending = useRef<AbortController | null>(null);
@@ -45,17 +47,29 @@ export function WorkerCapacity() {
     }
   }
   return (
-    <details>
-      <summary>Research workers</summary>
-      <p>
-        Set KRELLBOT_RESEARCH_WORKERS to 2, 3 or 4 before starting the workstation to overlap ordinary
-        backtests. The default is 1. Jobs with pins, holdout changes or confirmations, multi-run jobs and data
-        downloads use the pool exclusively. Jobs wait in submission order.
+    <details className="kbot-research__disclosure" data-testid="research-workers">
+      <summary>How many jobs can run at once</summary>
+      <p className="kbot-research__panel-note">
+        One research job runs at a time by default, and four more can wait. To run up to four ordinary
+        backtests at once, set KRELLBOT_RESEARCH_WORKERS to 2, 3 or 4, then restart the workstation. Each
+        worker adds four places in the queue.
       </p>
-      <button type="button" onClick={() => void check()}>
+      <p className="kbot-research__panel-note">
+        Backtests that run at once share one processor core. Each one takes longer, and the whole set ends
+        later than on one worker. Use more workers to queue more jobs or to start a short backtest beside a
+        long one.
+      </p>
+      <p className="kbot-research__panel-note">
+        A run that sets or confirms a holdout, or pins a window, runs alone. So do batches, sweeps,
+        walk-forwards, shared-capital backtests and candle fetches. Jobs start in the order you send them. A
+        new job is refused while the queue is full.
+      </p>
+      <button type="button" className="kbot-research__action" onClick={() => void check()}>
         Check job capacity
       </button>
-      <p role="status">{status}</p>
+      <p className="kbot-research__status" role="status">
+        {status}
+      </p>
     </details>
   );
 }

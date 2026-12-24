@@ -1,8 +1,12 @@
 """Bounded serial smoke and negative gates for the expanded walk-forward workload."""
 
+import json
 from copy import deepcopy
+from pathlib import Path
 
 import pytest
+
+REPORT = Path(__file__).resolve().parents[1] / "bench" / "walk-forward.json"
 
 
 def test_actual_smoke_observes_each_trial_and_selected_run(tmp_path):
@@ -45,7 +49,12 @@ def test_comparison_refuses_incomplete_or_inconsistent_evidence():
             )
         },
     }
-    report = {"machine": machine, "runs": [row, {**row, "workers": 2, "processes": 2}]}
+    report = {
+        "format": "expanded-walk-forward-v1",
+        "revision": "0" * 40,
+        "machine": machine,
+        "runs": [row, {**row, "workers": 2, "processes": 2}],
+    }
     validate(report)
     for key, invalid in (
         ("machine_sha256", "b" * 64),
@@ -55,16 +64,27 @@ def test_comparison_refuses_incomplete_or_inconsistent_evidence():
         ("ordered_event_sha256", "b" * 64),
         ("study_sha256", "b" * 64),
         ("elapsed_ns", False),
+        ("fills", 101),
+        ("receipt_sha256", 7),
+        ("speedup", 1.6),
     ):
         altered = deepcopy(report)
         altered["runs"][1][key] = invalid
         with pytest.raises(ValueError):
             validate(altered)
+    for key, invalid in (("format", "expanded-walk-forward-v0"), ("revision", "HEAD"), ("home", "/home/someone")):
+        with pytest.raises(ValueError):
+            validate({**report, key: invalid})
+    for runs in (report["runs"][:1], report["runs"][::-1], report["runs"] + report["runs"][1:]):
+        with pytest.raises(ValueError):
+            validate({**report, "runs": runs})
+    altered = deepcopy(report)
+    del altered["runs"][0]["fills_sha256"]
+    with pytest.raises(ValueError):
+        validate(altered)
 
 
 def test_windows_newline_translation_cannot_change_benchmark_input(tmp_path, monkeypatch):
-    from pathlib import Path
-
     from bench.walk_forward import workload
 
     write = Path.write_text
@@ -80,11 +100,19 @@ def test_windows_newline_translation_cannot_change_benchmark_input(tmp_path, mon
 
 
 def test_measured_pair_passes_all_production_gates():
-    import json
-    from pathlib import Path
-
     from bench.walk_forward import validate
 
-    report = json.loads((Path(__file__).parents[1] / "bench" / "walk-forward.json").read_bytes())
+    report = json.loads(REPORT.read_bytes())
     assert report["format"] == "expanded-walk-forward-v1"
     validate(report)
+
+
+def test_recorded_pair_measured_this_workload_and_names_no_local_path(tmp_path):
+    from bench.walk_forward import workload
+
+    report = json.loads(REPORT.read_bytes())
+    _payload, identity = workload(tmp_path, False)
+    assert [run["workload_sha256"] for run in report["runs"]] == [identity, identity]
+    # The fingerprint names hardware and software versions, never a path or a home directory.
+    text = json.dumps(report)
+    assert not any(mark in text for mark in ("/", "\\\\", "~", "home", "Users"))
