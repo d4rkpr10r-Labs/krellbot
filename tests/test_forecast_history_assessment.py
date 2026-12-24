@@ -184,6 +184,31 @@ def test_the_route_refuses_in_the_shared_shape_without_echoing_input(workstation
     assert (status, body["error"]["code"]) == (413, "payload_too_large")
 
 
+@pytest.mark.parametrize("path", [ROUTE, histories.PATH], ids=["assessment", "raw"])
+def test_the_gate_refuses_a_caller_before_any_body_is_read(workstation, path):
+    """A refused caller gets the gate's 403 whatever it sends, never the answer of a body check."""
+    app, headers, _ = workstation
+    host, origin, cookie, csrf = headers
+    callers = {
+        "no CSRF token": [host, origin, cookie],
+        "no session": [host, origin, csrf],
+        "no origin": [host, cookie, csrf],
+        "another origin": [host, ("Origin", "http://evil.example"), cookie, csrf],
+        "another host": [("Host", "evil.example"), origin, cookie, csrf],
+    }
+    bodies = {
+        "over 2 MiB": b" " * (2 * 1024 * 1024 + 1),
+        "not JSON": b"{",
+        "a repeated key": b'{"rows": [], "rows": []}',
+    }
+    for caller, sent in callers.items():
+        for kind, raw in bodies.items():
+            status, _, body = post(app, sent, raw, path)
+            assert (status, set(body)) == (403, {"detail"}), (caller, kind)
+    # Let in, the same bodies meet their own checks.
+    assert [post(app, headers, raw, path)[0] for raw in bodies.values()] == [413, 400, 400]
+
+
 HOSTILE = (None, True, -1, 0, 10**30, 1.5, "", "CANARY" * 1000, [], {}, ["CANARY"], {"CANARY": 1}, "NaN", "\x00")
 
 

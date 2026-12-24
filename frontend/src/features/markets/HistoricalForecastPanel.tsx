@@ -1,5 +1,6 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { getCsrf } from "../../session";
+import "./HistoricalForecastPanel.css";
 
 const ROUTE = "/api/v1/prediction-forecasts/assessment/history";
 /** The most the workstation reads of one forecast history (ADR 1205). */
@@ -11,6 +12,11 @@ const FORMAT = "forecast-history-assessment/v1";
 const SEED = 4703;
 /** A calibration range with fewer forecasts than this shows no YES share. */
 const FEW = 10;
+/**
+ * How far the difference may stray from the midpoint's Brier less the forecast's. The workstation rounds each of the
+ * three once, to 48 significant digits, so they agree within 2e-47. Reading them as numbers here adds under 5e-16.
+ */
+const AGREE = 1e-12;
 /**
  * Version 1 coverage floors (ADR 1206). The workstation applies them. The page only checks that an answer agrees with
  * its own counts, so it never shows a figure the workstation withheld.
@@ -86,6 +92,9 @@ function figures(s: Record<string, unknown>): s is Scores {
   if (s.seed !== SEED || !count(n) || !count(paired) || !count(unmatched) || !count(clusters)) return false;
   if (!metric(s.brier, n) || !metric(s.paired_brier, paired) || !metric(s.midpoint_brier, paired)
     || !metric(s.difference, paired, -1)) return false;
+  // The difference is the midpoint's Brier less the forecast's, on the same pairs, so one that contradicts them is refused.
+  if (paired > 0 && !(Math.abs(Number(s.difference) - (Number(s.midpoint_brier) - Number(s.paired_brier))) <= AGREE))
+    return false;
   // The workstation resamples only two or more groups. A one-group interval is refused, never shown.
   if (clusters >= 2 ? !(Array.isArray(interval) && interval.length === 2 && interval.every(x => decimal(x, -1, 1))
     && Number(interval[0]) <= Number(interval[1])) : interval !== null) return false;
@@ -144,13 +153,23 @@ class Refusal extends Error {
 class Mismatch extends Error {}
 /** No answer arrived. */
 class NoAnswer extends Error {}
+/** The browser can no longer read the chosen file, as after it changed or moved. */
+class Unreadable extends Error {}
 
 async function send(file: File, signal: AbortSignal): Promise<unknown> {
+  // Read when scored, and sent as read. A browser may refuse to read a file that changed or moved after it was
+  // chosen. Then nothing is sent.
+  let bytes: ArrayBuffer;
+  try {
+    bytes = await file.arrayBuffer();
+  } catch {
+    throw new Unreadable();
+  }
   let response: Response;
   try {
     // The file's own bytes, so the workstation refuses a repeated key or another JSON trick itself.
     response = await fetch(ROUTE, {
-      method: "POST", body: file, cache: "no-store", credentials: "same-origin", redirect: "error", signal,
+      method: "POST", body: bytes, cache: "no-store", credentials: "same-origin", redirect: "error", signal,
       headers: { "Content-Type": "application/json", "X-Krellbot-CSRF": getCsrf() },
     });
   } catch (cause) {
@@ -164,7 +183,19 @@ async function send(file: File, signal: AbortSignal): Promise<unknown> {
       : isObject(data) && typeof data.code === "string" ? data.code : "";
     throw new Refusal(response.status, code);
   }
-  return response.json().catch(() => { throw new Mismatch(); });
+  // A body cut off mid-read is no answer. A whole body that is not JSON is not this answer.
+  let text: string;
+  try {
+    text = await response.text();
+  } catch (cause) {
+    if (signal.aborted) throw cause;
+    throw new NoAnswer();
+  }
+  try {
+    return JSON.parse(text);
+  } catch {
+    throw new Mismatch();
+  }
 }
 
 /** The page's own words for each failure. Text from the workstation is never shown. */
@@ -184,6 +215,8 @@ function failure(error: unknown) {
     return "The workstation could not score this file. Try again.";
   }
   if (error instanceof NoAnswer) return "The file could not be sent or the workstation did not answer. Try again.";
+  if (error instanceof Unreadable)
+    return "The browser can no longer read the chosen file. It may have changed or moved since you chose it. Choose it again.";
   return "The answer did not match this request, so nothing is shown. Try again.";
 }
 
@@ -270,17 +303,22 @@ function Report({ result, heading }: { result: Result; heading: RefObject<HTMLHe
   </section>;
 }
 
+/** A problem to show. Each one gets its own id, so the same words a second time are a new alert. */
+type Problem = { text: string; id: number };
+
 function History() {
   const [file, setFile] = useState<File>();
   const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState("");
+  const [problem, setProblem] = useState<Problem>();
   const [result, setResult] = useState<Result>();
   const body = useRef<HTMLDivElement>(null);
   const problemRef = useRef<HTMLParagraphElement>(null);
   const heading = useRef<HTMLHeadingElement>(null);
   const focusNext = useRef<RefObject<HTMLElement | null> | null>(null);
   const controller = useRef<AbortController | null>(null);
+  const problems = useRef(0);
   const noteId = useId();
+  const chosenId = useId();
 
   // Focus moves in the commit that shows its target, and only if the person has not moved it out of the panel.
   useLayoutEffect(() => {
@@ -293,18 +331,24 @@ function History() {
   // Closing the panel drops the answer in flight.
   useEffect(() => () => { controller.current?.abort(); controller.current = null; }, []);
 
+  /** A new alert every time, so it is announced and takes focus in the commit that shows it, and never later. */
+  function refuse(text: string) {
+    problems.current += 1;
+    setProblem({ text, id: problems.current });
+    focusNext.current = problemRef;
+  }
+
   function choose(next: File | undefined) {
     // Another file makes any answer in flight or shown stale.
     controller.current?.abort();
     controller.current = null;
     setBusy(false);
     setResult(undefined);
-    setProblem("");
+    setProblem(undefined);
     setFile(undefined);
     if (!next) return;
     if (!next.size || next.size > LIMIT) {
-      setProblem("Choose a JSON file between 1 byte and 2 MiB.");
-      focusNext.current = problemRef;
+      refuse("Choose a JSON file between 1 byte and 2 MiB.");
       return;
     }
     setFile(next);
@@ -316,7 +360,7 @@ function History() {
     controller.current = ctl;
     const name = file.name;
     setBusy(true);
-    setProblem("");
+    setProblem(undefined);
     setResult(undefined);
     try {
       const answer = readAssessment(await send(file, ctl.signal));
@@ -326,8 +370,9 @@ function History() {
       focusNext.current = heading;
     } catch (error) {
       if (ctl.signal.aborted) return;
-      setProblem(failure(error));
-      focusNext.current = problemRef;
+      // Only choosing the file again lets the browser read it again.
+      if (error instanceof Unreadable) setFile(undefined);
+      refuse(failure(error));
     } finally {
       if (controller.current === ctl) {
         controller.current = null;
@@ -343,14 +388,21 @@ function History() {
       its scores, and nothing is saved.</p>
     <div className="market-controls">
       <label className="market-field">Forecast history file
-        <input type="file" accept=".json,application/json" aria-describedby={noteId}
-          onChange={event => choose(event.target.files?.[0])} /></label>
+        <input type="file" accept=".json,application/json" aria-describedby={file ? `${chosenId} ${noteId}` : noteId}
+          onChange={event => {
+            const input = event.currentTarget;
+            const next = input.files?.[0];
+            // Cleared at once, so choosing the same file again, as after editing it, is a new choice. The panel keeps it.
+            input.value = "";
+            choose(next);
+          }} /></label>
       <button type="button" disabled={!file} aria-disabled={busy || undefined} onClick={() => void score()}>Score file</button>
     </div>
+    {file && <p className="market-note" id={chosenId}>Chosen file: {file.name}</p>}
     <p className="market-note" id={noteId}>Use a forecast-history/v1 JSON file of 1 to 2,000 rows and at most 2 MiB.
       Score file sends it to the workstation, which scores it in memory.</p>
     {busy && <p role="status">Scoring the file…</p>}
-    {problem && <p role="alert" tabIndex={-1} ref={problemRef}>{problem}</p>}
+    {problem && <p key={problem.id} role="alert" tabIndex={-1} ref={problemRef}>{problem.text}</p>}
     {result && <Report result={result} heading={heading} />}
   </div>;
 }
@@ -359,7 +411,7 @@ function History() {
 export function HistoricalForecastPanel() {
   const [open, setOpen] = useState(false);
   const bodyId = useId();
-  return <section className="market-panel market-forecast" aria-label="Unverified forecast history">
+  return <section className="market-panel market-forecast forecast-history" aria-label="Unverified forecast history">
     <div className="market-heading">
       <h2><button type="button" aria-controls={bodyId} aria-expanded={open} onClick={() => setOpen(!open)}>
         Unverified forecast history</button></h2>

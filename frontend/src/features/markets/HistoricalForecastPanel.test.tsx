@@ -1,4 +1,4 @@
-import { Profiler } from "react";
+import { Profiler, useState } from "react";
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { HistoricalForecastPanel } from "./HistoricalForecastPanel";
@@ -35,6 +35,10 @@ function workstation(...answers: Answer[]) {
 }
 
 const history = (name = "history.json", size = 64) => new File([new Uint8Array(size)], name, { type: "application/json" });
+/** The text a request carried. */
+const sent = (init: RequestInit) => new TextDecoder().decode(init.body as ArrayBuffer);
+/** Lets a chosen file be read, so its request is in flight. */
+const flush = () => act(async () => { await new Promise(resolve => setTimeout(resolve, 0)); });
 const toggle = () => screen.getByRole("button", { name: "Unverified forecast history" });
 const scoreButton = () => screen.getByRole("button", { name: "Score file" }) as HTMLButtonElement;
 const choose = (file: File) => fireEvent.change(screen.getByLabelText("Forecast history file"), { target: { files: [file] } });
@@ -59,8 +63,8 @@ it("sends nothing until a chosen file is scored, sends the file itself, and forg
   fireEvent.click(toggle());
   expect(toggle().getAttribute("aria-expanded")).toBe("true");
   expect(scoreButton().disabled).toBe(true);
-  const file = history();
-  choose(file);
+  const text = '{"format": "forecast-history/v1", "format": "", "rows": []}';
+  choose(new File([text], "history.json", { type: "application/json" }));
   expect(scoreButton().disabled).toBe(false);
   expect(calls).toEqual([]);
   fireEvent.click(scoreButton());
@@ -69,7 +73,7 @@ it("sends nothing until a chosen file is scored, sends the file itself, and forg
   const [{ url, init }] = calls;
   expect(url).toBe(ROUTE);
   // The original bytes, so the workstation refuses a repeated key or another JSON trick itself.
-  expect(init.body).toBe(file);
+  expect(sent(init)).toBe(text);
   expect(init).toMatchObject({ method: "POST", cache: "no-store", credentials: "same-origin", redirect: "error" });
   const headers = new Headers(init.headers);
   expect(headers.get("X-Krellbot-CSRF")).toBe("csrf");
@@ -208,14 +212,13 @@ it("keeps the chosen file so a failed score can be tried again", async () => {
   const calls = workstation(() => Promise.reject(new TypeError("Failed to fetch")), () => json(examples.full));
   render(<HistoricalForecastPanel />);
   fireEvent.click(toggle());
-  const file = history();
-  choose(file);
+  choose(new File(['{"rows": []}'], "history.json", { type: "application/json" }));
   fireEvent.click(scoreButton());
   expect((await screen.findByRole("alert")).textContent).toBe("The file could not be sent or the workstation did not answer. Try again.");
   fireEvent.click(scoreButton());
   await screen.findByRole("region", { name: "Unverified history · scores" });
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(calls.map(call => call.init.body === file)).toEqual([true, true]);
+  expect(calls.map(call => sent(call.init))).toEqual(['{"rows": []}', '{"rows": []}']);
 });
 
 it("refuses an empty or oversized file before sending it", async () => {
@@ -246,6 +249,8 @@ it("drops an answer that arrives after another file is chosen or the panel close
   expect(scoreButton().getAttribute("aria-disabled")).toBe("true");
   // A second press while one is in flight sends nothing.
   fireEvent.click(scoreButton());
+  await flush();
+  fireEvent.click(scoreButton());
   expect(calls).toHaveLength(1);
   choose(history("second.json"));
   expect(calls[0].init.signal?.aborted).toBe(true);
@@ -253,6 +258,7 @@ it("drops an answer that arrives after another file is chosen or the panel close
   await act(async () => { pending[0](json(examples.full)); });
   expect(screen.queryByRole("region", { name: RESULT })).toBeNull();
   fireEvent.click(scoreButton());
+  await flush();
   expect(calls).toHaveLength(2);
   fireEvent.click(toggle());
   expect(calls[1].init.signal?.aborted).toBe(true);
@@ -300,4 +306,263 @@ it("leaves focus where the person moved it outside the panel", async () => {
   elsewhere.focus();
   await screen.findByRole("region", { name: RESULT });
   expect(document.activeElement).toBe(elsewhere);
+});
+
+/**
+ * Chooses files as a browser does: choosing the file the field already holds, from the same path, fires no change. So
+ * the same file can be chosen again only if the field was cleared after the last choice.
+ */
+function picker() {
+  const field = screen.getByLabelText("Forecast history file") as HTMLInputElement;
+  const native = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!;
+  let held: string | undefined;
+  Object.defineProperty(field, "value", {
+    configurable: true,
+    get: () => native.get!.call(field),
+    set: (value: string) => {
+      if (value === "") held = undefined;
+      native.set!.call(field, value);
+    },
+  });
+  return (file: File) => {
+    if (file.name === held) return;
+    held = file.name;
+    fireEvent.change(field, { target: { files: [file] } });
+  };
+}
+
+/** A file changed on disk after it was chosen. A browser can no longer read it. */
+function changed(name: string) {
+  const file = history(name);
+  vi.spyOn(file, "arrayBuffer").mockRejectedValue(new DOMException("The requested file could not be read.", "NotReadableError"));
+  return file;
+}
+
+/** The workstation's own scores at an edge of the floors, with one stand-in reading per forecast with a midpoint. */
+function edge(scores: { paired: number }) {
+  const readings = Array.from({ length: scores.paired }, (_, i) => ({ ...examples.full.readings[0], market_id: `KX-E${i}` }));
+  return { ...examples.sparse, excluded: { skipped: 0, pending: 0, void: 0 }, readings, scores };
+}
+
+it("starts clean when the same file is chosen again after a score, and scores it again", async () => {
+  const calls = workstation(() => json(examples.full), () => json(examples.sparse));
+  render(<HistoricalForecastPanel />);
+  fireEvent.click(toggle());
+  const pick = picker();
+  pick(history("model.json"));
+  fireEvent.click(scoreButton());
+  await screen.findByRole("region", { name: "Unverified history · scores" });
+  // The same file again, as after editing and saving it.
+  pick(history("model.json"));
+  expect(screen.queryByRole("region", { name: RESULT })).toBeNull();
+  expect(screen.getByText("Chosen file: model.json")).toBeTruthy();
+  fireEvent.click(scoreButton());
+  await screen.findByRole("region", { name: "Unverified history · coverage only" });
+  expect(calls).toHaveLength(2);
+});
+
+it("asks for the file again when the browser can no longer read it, and scores it once chosen again", async () => {
+  const calls = workstation();
+  render(<HistoricalForecastPanel />);
+  fireEvent.click(toggle());
+  const pick = picker();
+  pick(changed("edited.json"));
+  fireEvent.click(scoreButton());
+  const alert = await screen.findByRole("alert");
+  expect(calls).toEqual([]);
+  expect(alert.textContent).toBe(
+    "The browser can no longer read the chosen file. It may have changed or moved since you chose it. Choose it again.");
+  expect(document.activeElement).toBe(alert);
+  // It is dropped, so Score file offers nothing that cannot work.
+  expect(scoreButton().disabled).toBe(true);
+  expect(screen.queryByText(/^Chosen file/)).toBeNull();
+  // Chosen again from the same place, it is read afresh.
+  pick(history("edited.json"));
+  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(scoreButton());
+  await screen.findByRole("region", { name: "Unverified history · scores" });
+  expect(calls).toHaveLength(1);
+});
+
+it("keeps the chosen file's name in view and in the field's description once the field is cleared", () => {
+  workstation();
+  render(<HistoricalForecastPanel />);
+  fireEvent.click(toggle());
+  const field = screen.getByLabelText("Forecast history file");
+  const described = () => (field.getAttribute("aria-describedby") ?? "").split(" ").map(id => document.getElementById(id)?.textContent);
+  expect(described()).toEqual([expect.stringMatching(/^Use a forecast-history\/v1 JSON file/)]);
+  choose(history("model-2025.json"));
+  expect(screen.getByText("Chosen file: model-2025.json")).toBeTruthy();
+  expect(described()).toEqual(["Chosen file: model-2025.json", expect.stringMatching(/^Use a forecast-history\/v1 JSON file/)]);
+  // Its name is still the label's alone.
+  expect(screen.getByLabelText("Forecast history file")).toBe(field);
+  choose(history("empty.json", 0));
+  expect(screen.queryByText(/^Chosen file/)).toBeNull();
+  expect(described()).toHaveLength(1);
+});
+
+it("announces each refused file and moves focus to it at once, and never on a later render", () => {
+  const calls = workstation();
+  let rerender = () => {};
+  function Page() {
+    const [renders, setRenders] = useState(0);
+    rerender = () => setRenders(renders + 1);
+    return <><output>{renders}</output><HistoricalForecastPanel /></>;
+  }
+  render(<Page />);
+  fireEvent.click(toggle());
+  const field = screen.getByLabelText("Forecast history file");
+  choose(history("empty.json", 0));
+  const first = screen.getByRole("alert");
+  expect(document.activeElement).toBe(first);
+  field.focus();
+  choose(history("large.json", LIMIT + 1));
+  const second = screen.getByRole("alert");
+  // A new alert with the same words, so it is announced again, and it takes focus in the commit that shows it.
+  expect(second).not.toBe(first);
+  expect(second.textContent).toBe(first.textContent);
+  expect(document.activeElement).toBe(second);
+  field.focus();
+  act(() => rerender());
+  expect(document.activeElement).toBe(field);
+  expect(calls).toEqual([]);
+});
+
+it("reads the workstation's own floors at their edges, where rounding 80% to the nearest would need one fewer", async () => {
+  const { edges } = examples;
+  const midpoints = (need: number) => `Forecasts with a midpoint: needs ${need} (80% of those scored), 1 short`;
+  const cases: [keyof typeof edges, string[]][] = [
+    ["n103_p82", [midpoints(83)]],
+    ["n108_p86", [midpoints(87)]],
+    ["n3_p2", ["Scored forecasts: needs 100, 97 short", midpoints(3), "Event groups with a midpoint: needs 30, 28 short"]],
+    ["n8_p6", ["Scored forecasts: needs 100, 92 short", midpoints(7), "Event groups with a midpoint: needs 30, 24 short"]],
+    ["polymarket_4", ["Scored forecasts: needs 100, 96 short", "Forecasts with a midpoint: needs 4 (80% of those scored), 4 short",
+      "Event groups with a midpoint: needs 30, 30 short"]],
+  ];
+  for (const [name, floors] of cases) {
+    workstation(() => json(edge(edges[name])));
+    render(<HistoricalForecastPanel />);
+    const result = await scored();
+    expect(within(result).getAllByRole("listitem").map(item => item.textContent), name).toEqual(floors);
+    cleanup();
+  }
+  // Every floor met with nothing to spare gives the figures.
+  workstation(() => json(edge(edges.n100_p80)));
+  render(<HistoricalForecastPanel />);
+  const result = await scored();
+  expect(within(result).getByRole("heading").textContent).toBe("Unverified history · scores");
+  expect(fact(result, "Midpoint minus forecast · 80 pairs")).toBe("+0.2625");
+});
+
+it("shows nothing when a browser rejects the request that choosing another file aborted", async () => {
+  // A browser's fetch rejects with an AbortError as soon as its request is aborted.
+  const calls: RequestInit[] = [];
+  vi.stubGlobal("fetch", vi.fn((_url: string, init: RequestInit) => {
+    calls.push(init);
+    return new Promise<Response>((_resolve, reject) => {
+      init.signal?.addEventListener("abort", () => reject(new DOMException("The operation was aborted.", "AbortError")));
+    });
+  }));
+  render(<HistoricalForecastPanel />);
+  fireEvent.click(toggle());
+  choose(history("first.json"));
+  scoreButton().focus();
+  fireEvent.click(scoreButton());
+  // While busy it keeps focus: it is marked unavailable, never disabled.
+  expect(document.activeElement).toBe(scoreButton());
+  expect(scoreButton().disabled).toBe(false);
+  expect(scoreButton().getAttribute("aria-disabled")).toBe("true");
+  await flush();
+  expect(calls).toHaveLength(1);
+  choose(history("second.json"));
+  await flush();
+  expect(calls[0].signal?.aborted).toBe(true);
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(screen.getByText("Chosen file: second.json")).toBeTruthy();
+  expect(scoreButton().disabled).toBe(false);
+});
+
+it("clears a shown result as soon as another file is chosen", async () => {
+  workstation();
+  render(<HistoricalForecastPanel />);
+  await scored(history("first.json"));
+  choose(history("second.json"));
+  expect(screen.queryByRole("region", { name: RESULT })).toBeNull();
+  expect(screen.getByText("Chosen file: second.json")).toBeTruthy();
+});
+
+it("refuses figures out of range or order, sums that do not add up, and a difference its Brier scores contradict", async () => {
+  const { full } = examples;
+  const s = full.scores;
+  const [first, ...rest] = full.readings;
+  const scores = (change: object) => () => json({ ...full, scores: { ...s, ...change } });
+  const reading = (change: object) => () => json({ ...full, readings: [{ ...first, ...change }, ...rest] });
+  const broken: Record<string, Answer> = {
+    "an interval in reverse": scores({ interval: [s.interval[1], s.interval[0]] }),
+    "an interval below −1": scores({ interval: ["-1.5", s.interval[1]] }),
+    "an interval above 1": scores({ interval: [s.interval[0], "1.5"] }),
+    "a mean forecast outside its YES range": scores({ deciles: s.deciles.map((d, i) => i === 0 ? { ...d, forecast: "0.15" } : d) }),
+    "a Brier score above 1": scores({ brier: "1.5" }),
+    "a Brier score below 0": scores({ brier: "-0.1" }),
+    "a forecast Brier score above 1": scores({ paired_brier: "1.5" }),
+    "a midpoint Brier score above 1": scores({ midpoint_brier: "1.5" }),
+    "a difference written with an exponent": scores({ difference: "7.01e-2" }),
+    "a difference with the wrong sign": scores({ difference: "-0.0701" }),
+    "a difference off by a hundredth": scores({ difference: "0.0801" }),
+    "spread counts that do not add up": scores({ spreads: s.spreads.map((d, i) => i === 2 ? { ...d, n: d.n - 1 } : d) }),
+    "a digest one character short": () => json({ ...full, input_sha256: full.input_sha256.slice(1) }),
+    "a Kalshi market ID with a space": reading({ market_id: "KX P0" }),
+    "a Kalshi market ID of 129 characters": reading({ market_id: "K".repeat(129) }),
+    "a Polymarket market ID with a leading zero": reading({ provider: "polymarket", market_id: "0123" }),
+    "a Polymarket market ID of 21 digits": reading({ provider: "polymarket", market_id: "1".repeat(21) }),
+  };
+  for (const [name, answer] of Object.entries(broken)) {
+    workstation(answer);
+    render(<HistoricalForecastPanel />);
+    fireEvent.click(toggle());
+    choose(history());
+    fireEvent.click(scoreButton());
+    expect((await screen.findByRole("alert")).textContent, name)
+      .toBe("The answer did not match this request, so nothing is shown. Try again.");
+    expect(screen.queryByRole("region", { name: RESULT }), name).toBeNull();
+    cleanup();
+  }
+  // A difference that strays from its Brier scores only past the workstation's 48 digits is its own rounding.
+  workstation(scores({ difference: "0.07010000000000000000000000000000000000000000001" }));
+  render(<HistoricalForecastPanel />);
+  expect(fact(await scored(), "Midpoint minus forecast · 84 pairs")).toBe("+0.0701");
+});
+
+it("shows readings at the edges of each venue's market ID format, as the workstation answered them", async () => {
+  workstation(() => json(examples.market_ids));
+  render(<HistoricalForecastPanel />);
+  const result = await scored();
+  expect(within(result).getByRole("heading").textContent).toBe("Unverified history · coverage only");
+  expect(fact(result, "With a market midpoint")).toBe("4 · 4 event groups");
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it("says an empty YES range is unknown, not too few to judge", async () => {
+  workstation();
+  render(<HistoricalForecastPanel />);
+  const calibration = within(await scored()).getByRole("table", { name: /^Calibration/ });
+  expect(within(calibration).getByRole("row", { name: /^40–50%/ }).textContent).toBe("40–50%0UnknownUnknown");
+  expect(within(calibration).getByRole("row", { name: /^20–30%/ }).textContent).toBe("20–30%325%Too few to judge");
+});
+
+it("reads a 200 whose body is cut off as no answer, not as a mismatch", async () => {
+  workstation(() => new Response(new ReadableStream({
+    start(stream) {
+      stream.enqueue(new TextEncoder().encode('{"format": "forecast-history-'));
+      stream.error(new TypeError("network error"));
+    },
+  }), { status: 200 }));
+  render(<HistoricalForecastPanel />);
+  fireEvent.click(toggle());
+  choose(history());
+  fireEvent.click(scoreButton());
+  expect((await screen.findByRole("alert")).textContent)
+    .toBe("The file could not be sent or the workstation did not answer. Try again.");
+  expect(screen.queryByRole("region", { name: RESULT })).toBeNull();
 });

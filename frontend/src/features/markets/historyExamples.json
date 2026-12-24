@@ -1,4 +1,191 @@
 {
+  "edges": {
+    "n100_p80": {
+      "brier": "0.04",
+      "clusters": 30,
+      "coverage_only": false,
+      "deciles": [
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        },
+        {
+          "forecast": "0.8",
+          "n": 100,
+          "observed": "1"
+        },
+        {
+          "forecast": null,
+          "n": 0,
+          "observed": null
+        }
+      ],
+      "difference": "0.2625",
+      "interval": [
+        "0.2625",
+        "0.2625"
+      ],
+      "midpoint_brier": "0.3025",
+      "n": 100,
+      "paired": 80,
+      "paired_brier": "0.04",
+      "seed": 4703,
+      "spreads": [
+        {
+          "brier": null,
+          "midpoint_brier": null,
+          "n": 0
+        },
+        {
+          "brier": null,
+          "midpoint_brier": null,
+          "n": 0
+        },
+        {
+          "brier": "0.04",
+          "midpoint_brier": "0.3025",
+          "n": 80
+        }
+      ],
+      "unmatched": 20
+    },
+    "n103_p82": {
+      "clusters": 30,
+      "coverage_only": true,
+      "missed": [
+        {
+          "floor": "paired_midpoints",
+          "required": 83,
+          "short": 1
+        }
+      ],
+      "n": 103,
+      "paired": 82,
+      "unmatched": 21
+    },
+    "n108_p86": {
+      "clusters": 30,
+      "coverage_only": true,
+      "missed": [
+        {
+          "floor": "paired_midpoints",
+          "required": 87,
+          "short": 1
+        }
+      ],
+      "n": 108,
+      "paired": 86,
+      "unmatched": 22
+    },
+    "n3_p2": {
+      "clusters": 2,
+      "coverage_only": true,
+      "missed": [
+        {
+          "floor": "scored_forecasts",
+          "required": 100,
+          "short": 97
+        },
+        {
+          "floor": "paired_midpoints",
+          "required": 3,
+          "short": 1
+        },
+        {
+          "floor": "event_groups",
+          "required": 30,
+          "short": 28
+        }
+      ],
+      "n": 3,
+      "paired": 2,
+      "unmatched": 1
+    },
+    "n8_p6": {
+      "clusters": 6,
+      "coverage_only": true,
+      "missed": [
+        {
+          "floor": "scored_forecasts",
+          "required": 100,
+          "short": 92
+        },
+        {
+          "floor": "paired_midpoints",
+          "required": 7,
+          "short": 1
+        },
+        {
+          "floor": "event_groups",
+          "required": 30,
+          "short": 24
+        }
+      ],
+      "n": 8,
+      "paired": 6,
+      "unmatched": 2
+    },
+    "polymarket_4": {
+      "clusters": 0,
+      "coverage_only": true,
+      "missed": [
+        {
+          "floor": "scored_forecasts",
+          "required": 100,
+          "short": 96
+        },
+        {
+          "floor": "paired_midpoints",
+          "required": 4,
+          "short": 4
+        },
+        {
+          "floor": "event_groups",
+          "required": 30,
+          "short": 30
+        }
+      ],
+      "n": 4,
+      "paired": 0,
+      "unmatched": 4
+    }
+  },
   "full": {
     "basis": {
       "document_bytes": "sha256",
@@ -628,6 +815,72 @@
       }
     },
     "status": 400
+  },
+  "market_ids": {
+    "basis": {
+      "document_bytes": "sha256",
+      "events": "declared",
+      "midpoints": "declared",
+      "outcomes": "declared",
+      "probabilities": "declared",
+      "reading_bytes": "sha256",
+      "reading_contents": "declared",
+      "times": "declared"
+    },
+    "excluded": {
+      "pending": 0,
+      "skipped": 0,
+      "void": 0
+    },
+    "format": "forecast-history-assessment/v1",
+    "input_sha256": "11d5d99d583e1186c402b5d598202442e82ae560f2a20f98e0e266efbfecbf3b",
+    "made": "after_the_fact",
+    "readings": [
+      {
+        "frame_sha256": "2491f4c9193dd090d2998f1db53b8a3906caf763f54e880088b558efb5695734",
+        "horizon": "resolution",
+        "market_id": "K0._:-ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "cfa656467c5e0083c21c5b9b0f672ce121cec3ac216a141d0fc4b0367fe9262a",
+        "horizon": "resolution",
+        "market_id": "K1._:-ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "7da500657065c0bb111b0236b7323dda8f950ca9825cf1143f20a17cdeeaef1e",
+        "horizon": "resolution",
+        "market_id": "K2._:-ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZ",
+        "provider": "kalshi"
+      },
+      {
+        "frame_sha256": "0d90d2503c9c7456a7e9e69467f31ed94bed19e8d0e05a97eb278517db1571bf",
+        "horizon": "resolution",
+        "market_id": "123",
+        "provider": "polymarket"
+      }
+    ],
+    "registry": "untouched",
+    "scores": {
+      "clusters": 4,
+      "coverage_only": true,
+      "missed": [
+        {
+          "floor": "scored_forecasts",
+          "required": 100,
+          "short": 96
+        },
+        {
+          "floor": "event_groups",
+          "required": 30,
+          "short": 26
+        }
+      ],
+      "n": 4,
+      "paired": 4,
+      "unmatched": 0
+    }
   },
   "none_scored": {
     "basis": {

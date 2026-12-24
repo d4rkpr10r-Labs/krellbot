@@ -8,7 +8,7 @@ import json
 from pathlib import Path
 
 from tests import test_historical_forecasts as histories
-from tests.test_forecast_history_assessment import ROUTE, post
+from tests.test_forecast_history_assessment import ROUTE, document, post
 from tests.test_historical_forecasts import LATER, forecast, history, renamed, sample, unread
 
 workstation = histories.workstation
@@ -48,6 +48,41 @@ def refusal(answer):
     return {"status": status, "body": body}
 
 
+def polymarket(*market_ids):
+    """Settled Polymarket forecasts with no reading, one event family each."""
+    return [
+        unread(market_id, provider="polymarket", event_ticker=f"PM{i}-EVENT", family=f"p{i}")
+        for i, market_id in enumerate(market_ids)
+    ]
+
+
+def edges(app, headers, readings):
+    """Scores at the floors' edges: where rounding 80% to the nearest would need one fewer, and every floor met exactly."""
+    documents = {
+        "n103_p82": document(readings, 103, 82, 30),
+        "n108_p86": document(readings, 108, 86, 30),
+        "n3_p2": document(readings, 3, 2, 2),
+        "n8_p6": document(readings, 8, 6, 6),
+        # Polymarket IDs at both ends of their format.
+        "polymarket_4": history(*polymarket("1", "9", "10000000000000000000", "99999999999999999999")),
+        # Each floor met with nothing to spare.
+        "n100_p80": document(readings, 100, 80, 30),
+    }
+    return {name: post(app, headers, data)[2]["scores"] for name, data in documents.items()}
+
+
+def market_ids(app, headers, readings):
+    """Readings at the edges of each venue's market ID format, so the panel never refuses one the workstation reads."""
+    rows = []
+    for i in range(3):
+        # 128 characters, the most a Kalshi ticker has, with every punctuation mark one may carry.
+        reading = renamed(readings["kalshi"], (f"K{i}._:-" + "Z" * 128)[:128])
+        event = f"KXEV{i}-26DEC"
+        reading["observations"][0]["market"]["event_ticker"] = event
+        rows.append(forecast(reading, event_ticker=event, family=f"f{i}"))
+    return post(app, headers, history(*rows, forecast(readings["polymarket"])))[2]
+
+
 def answers(workstation, readings, tmp_path):
     """Every answer the panel's tests replay."""
     from tests.test_tailnet_session_read_only_scope import _serve, _Session, _tailnet_session
@@ -64,6 +99,8 @@ def answers(workstation, readings, tmp_path):
         "invalid_request": refusal(post(app, headers, b'{"format": "forecast-history/v1", "format": "", "rows": []}')),
         "too_large": refusal(post(app, headers, b" " * (2 * 1024 * 1024 + 1))),
         "session": refusal(post(app, headers[:3], sample(readings))),
+        "edges": edges(app, headers, readings),
+        "market_ids": market_ids(app, headers, readings),
     }
     with _serve(tmp_path, tmp_path / "remote", tailnet=True) as server:
         remote = _tailnet_session(server)
@@ -89,4 +126,12 @@ def test_history_panel_examples_are_the_workstations_own_answers(workstation, re
     statuses = [found[k]["status"] for k in ("invalid_history", "invalid_request", "too_large", "session")]
     assert statuses == [400, 400, 413, 403] and found["remote_read_only"]["status"] == 403
     assert found["remote_read_only"]["body"]["code"] == "remote_read_only" and found["signed_out"]["status"] == 401
+    edge = found["edges"]
+    for name in ("n103_p82", "n108_p86", "n3_p2", "n8_p6", "polymarket_4"):
+        n, missed = edge[name]["n"], {m["floor"]: m for m in edge[name]["missed"]}
+        # The midpoint floor rounds 80% up, so these miss it where rounding to the nearest would not.
+        assert missed["paired_midpoints"]["required"] == -(-4 * n // 5) == round(0.8 * n) + 1, name
+    assert edge["n100_p80"]["coverage_only"] is False and edge["n100_p80"]["paired"] == 80
+    ids = [(r["provider"], r["market_id"]) for r in found["market_ids"]["readings"]]
+    assert sorted(len(m) for p, m in ids if p == "kalshi") == [128] * 3 and ("polymarket", "123") in ids
     assert json.loads(EXAMPLES.read_text(encoding="utf-8")) == found
