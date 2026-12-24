@@ -17,6 +17,7 @@ from krellbot.application.spot_capture import (
     SpotCaptureService,
     WatchlistBusy,
     WatchlistFull,
+    WatchlistUnavailable,
     WatchlistUnreadable,
 )
 from krellbot.application.spot_variants import bar_sensitivity, stop_variant
@@ -67,8 +68,13 @@ def register(app: FastAPI) -> None:
             return JSONResponse(body, headers=headers)
         except PredictionReadError as exc:
             return JSONResponse({"code": exc.code}, status_code=exc.status, headers=headers)
-        except (WatchlistUnreadable, WatchlistFull, WatchlistBusy) as exc:
-            code = {WatchlistUnreadable: "unreadable", WatchlistFull: "full", WatchlistBusy: "busy"}[type(exc)]
+        except (WatchlistUnreadable, WatchlistUnavailable, WatchlistFull, WatchlistBusy) as exc:
+            code = {
+                WatchlistUnreadable: "unreadable",
+                WatchlistUnavailable: "unavailable",
+                WatchlistFull: "full",
+                WatchlistBusy: "busy",
+            }[type(exc)]
             return JSONResponse({"code": "spot_watchlist_" + code}, status_code=409, headers=headers)
         except (ValueError, OSError, TypeError, KeyError, sqlite3.Error, RecursionError):
             return JSONResponse({"code": "spot_capture_unavailable"}, status_code=409, headers=headers)
