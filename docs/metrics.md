@@ -213,6 +213,64 @@ interval for the mean 0.01% to 0.99% (normal approximation)". The sample
 line itself still says no statistical confidence is computed for the
 receipt's figures, which stays true: the interval is for this mean only.
 
+## Seeded backtest study
+
+Open **Seeded backtest study** under a completed research result, enter a
+seed from 0 to 4294967295 and choose **Run study**. Compare the same seed,
+receipt and study input hashes across workstations. The authenticated read
+`GET /api/v1/jobs/{job_id}/statistics/{seed}` requires a local backtest,
+its matching run record and trade sidecar, and a digest of its original
+trades and decision trace. It does not submit a job,
+reveal a holdout or promote an experiment.
+
+At completion the workstation records a SHA-256 digest under
+`research-statistics/` that binds the job, run and receipt to the ordered
+study inputs. A study checks those inputs before making any draws. A
+missing or inconsistent digest, changed trade or changed trace returns
+`404 statistics_unavailable`. This detects changed or damaged files. It
+does not prove where they came from. Someone able to replace all of the
+local files could also replace the digest.
+
+Jobs from earlier versions keep their receipts and analytics. They have
+no digest from the original run, so Krellbot cannot check a study from
+those files. Start a new development backtest instead. No study request
+rewrites the old run. See [ADR 1166](adr/1166-resampling-evidence.md).
+
+- **Trade order.** Take the largest drop from a prior peak in cumulative
+  net profit in quote units, starting at zero, after each closed trade.
+  Monte Carlo shuffles those amounts 1,024 times without replacement and
+  reports the 95th percentile of that decline. Fixed amounts ignore how
+  capital and sizing could change with the path.
+- **Mean return.** Draw the same number of completed trades with replacement
+  1,024 times. Report the 2.5th and 97.5th percentiles of their sample
+  mean net return percentages. Both studies use nearest ranks and need
+  two trades. Small samples and dependent trades can mislead.
+- **Entry rule.** Exclude warm-up and the last decision. A hit means a next
+  observed bar closed above its open after an entry target. Count targets
+  even when already invested. Compare those hits against every circular
+  alignment of the next-bar outcomes, up to 1,024 alignments. For longer
+  series include the original and 1,023 distinct random shifts. The one-sided
+  p-value counts alignments with at least as many hits, divided by alignments
+  tested. Circular shifts retain clustering and assume a stable null process.
+  No variation in targets or directions means unknown. Gaps can separate
+  adjacent observations. This tests direction only and ignores fills, costs
+  and how many rules the researcher tried.
+
+A missing completed-trade record is different from a known sample of
+zero or one trade. Both withhold drawdown and bootstrap estimates. The
+workspace can still show entry timing when the trace supports it.
+If a response contradicts itself, the workspace withholds the report.
+It checks that losses are nonnegative, interval endpoints are in order,
+and event counts fit the eligible observations. The p-value must equal
+the extreme count divided by the shift count, exactly or rounded to at
+least five decimal places. These checks use the recorded digits before
+display rounding.
+
+Study inputs bind the complete trade list and decision trace to a digest.
+This identifies local inputs without authenticating their origin. A changed
+seed can change the estimates without changing the backtest. No statistic
+is a forecast or approval to trade.
+
 ## Number format and determinism
 
 Prices, money, returns and ratios are exact Decimal text on the wire (plain
@@ -404,7 +462,7 @@ simulated backtest, never market performance.
   the in-sample and out-of-sample windows hold different numbers of bars,
   their figures are not like for like (a total return over 6 bars against
   one over 4), and Research says so beside the gap.
-- **Caps.** At most 8 folds and at least one; each fold's grid is a sweep's
+- **Default caps.** At most 8 folds and at least one; each fold's grid is a sweep's
   (at most 64 trials and 9 cost scenarios); so at most 512 in-sample trials
   and 8 out-of-sample runs. One run at a time inside the one job, and 15
   minutes of wall time for the whole walk-forward, checked before each
@@ -412,6 +470,29 @@ simulated backtest, never market performance.
   before any job exists, with the arithmetic. The grid's size is checked
   before the pack is linted; a pack that then fails lint, or nests too deep
   to lint, is refused `invalid_pack` before any job exists.
+- **Expanded walk-forward.** Tick **Expanded walk-forward** or send
+  `profile: "expanded_v1"` to allow up to 16 folds and 256 trials a fold,
+  in the same 15 minutes. Nothing else changes. Without it, every cap,
+  file and response stays as above. The pack still declares at most 64
+  variants. A trial is one variant at one cost scenario, so 64 variants at
+  four fee/slippage pairs in basis points (`10/5, 10/10, 20/5, 20/10`) make
+  256 trials. The first pair picks each fold's choice. Leave the pairs
+  blank to use the setup's costs. A 17th fold, or more than 256 trials a
+  fold, is refused before any job exists, with the arithmetic. It takes
+  much longer: one fold of 256 trials on 1,250 synthetic bars took 13.5
+  seconds in one run.
+  More trials raise the chance that the best one won by luck. Every
+  figure is still a simulated backtest, never market performance.
+- **Expanded progress files.** After each expanded trial Krellbot writes
+  one small progress file for that trial's block of 16, not the whole
+  ledger and folds. Each fold boundary writes both in full and deletes the
+  progress files. A read uses a progress file only whole, and only when it
+  is a regular file that matches its digest, its job, its place and the
+  trials planned there. It ignores any other file. The fold then reads as
+  the run had recorded it at its last good trial, with each trial counted
+  once. A read while the job runs reads the full save again after the
+  progress files, so it never shows fewer trials than an earlier read. A
+  restart never resumes the job and never scores anything.
 - **The locked holdout.** No fold may touch it. A request with a fold window
   over the strategy's locked holdout, or over the holdout bounds it
   declares, is refused before any job exists (`holdout_overlap`), and so are
@@ -429,3 +510,27 @@ simulated backtest, never market performance.
   out-of-sample, since it classes a run out-of-sample only when its holdout
   reveal is in the lock file. `GET /api/v1/jobs/{job_id}/walk-forward`
   serves every fold, the aggregate and the ledger.
+
+## Parallel research jobs
+
+The workstation runs one job and keeps up to four waiting by default.
+Set `KRELLBOT_RESEARCH_WORKERS=2` (or 3 or 4), then restart the
+workstation, to let ordinary backtests overlap. Each worker adds four
+waiting places. Any other value, including a blank one, uses the default.
+When the queue is full, a new submission gets HTTP 429 and creates no job.
+In **Research**, open **How many jobs can run at once** and choose
+**Check job capacity** to see how many jobs run and wait. The
+session-gated `GET /api/v1/research/capacity` reports the same counts and
+limits.
+
+A run that declares a holdout, confirms one or names a window pin runs
+alone. So do batches, sweeps, walk-forwards, shared-capital backtests and
+public candle fetches. Jobs start in the order they arrive. A later job
+waits behind an exclusive job even when a worker is free, so one job never
+scores while another writes a new lock, pin or dataset. A cancelled job
+frees its worker only when its run stops. A job whose own record cannot be
+written still frees its worker. Workers are local threads that share one
+processor core. Overlapping backtests each run slower, the whole set ends
+later than on one worker, and they use more memory. More workers help when
+more jobs must wait, or when a short backtest should start beside a long
+one. Results are the same as a run on one worker.

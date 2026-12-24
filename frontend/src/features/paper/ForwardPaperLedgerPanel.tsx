@@ -1,3 +1,4 @@
+import { FillModel } from "../research/FillModel";
 import { useCallback, useEffect, useRef, useState, type JSX } from "react";
 import "./ForwardPaperLedgerPanel.signal.css";
 import { plainTimeFromSeconds } from "../../components/format/timeFormat";
@@ -69,6 +70,9 @@ function LedgerDetail({ row }: { row: ForwardPaperLedgerEvent }): JSX.Element {
       <span className="kbot-paper-ledger__summary" data-testid="paper-forward-ledger-detail-summary">
         {ledgerDetailSummary(row)}
       </span>
+      {row.kind === "tick" && row.detail.mode !== "live" ? (
+        <div><FillModel value={row.detail.fill_model} /></div>
+      ) : null}
       {hasDetail ? (
         <details className="kbot-paper-ledger__json">
           <summary className="kbot-paper-ledger__json-toggle" aria-label={detailsName(row)}>

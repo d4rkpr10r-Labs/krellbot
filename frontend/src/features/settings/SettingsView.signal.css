@@ -18,14 +18,6 @@
   min-width: 0;
 }
 
-/* The head is page, not panel: no banner box behind the title. */
-.kbot-shell .kbot-settings > .kbot-shell__pagehead {
-  padding: 4px 2px 0;
-  background: none;
-  border: 0;
-  border-radius: 0;
-}
-
 .kbot-settings__layout {
   display: grid;
   grid-template-columns: 224px minmax(0, 1fr);
