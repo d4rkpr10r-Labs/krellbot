@@ -23,6 +23,8 @@ def test_consumed_asks_do_not_reappear_or_double_charge_fees():
     result = walk_queue(BOOK, side="buy", quantity=D("1.5"), limit=None, fee_bps=10, ahead=D(0), repeats=3)
     assert [D(row["filled"]) for row in result["queue"]["orders"]] == [D("1.5"), D("0.5"), D(0)]
     assert [row["status"] for row in result["queue"]["orders"]] == ["filled", "partial", "unfilled"]
+    # The total speaks for every order together, not for the first one, which filled.
+    assert result["status"] == "partial"
     assert D(result["requested"]) == D("4.5") and D(result["remaining"]) == D("2.5")
     assert D(result["cash_delta"]) == D("-200.7005") and D(result["fee"]) == D("0.2005")
     assert result["remaining_depth"]["asks"] == []
@@ -115,6 +117,7 @@ def test_each_displayed_unit_is_taken_at_most_once_and_never_beats_one_combined_
         combined = walk(rest, **dict(args, quantity=quantity * repeats))
         for key in ("filled", "notional", "fee", "cash_delta", "quantity_delta"):
             assert D(row[key]) == D(combined[key])
+        assert row["status"] == combined["status"]
         assert left == {D(price): D(size) for price, size in combined["remaining_depth"][take]}
         if not ahead:
             assert row["unfilled_because"] == combined["unfilled_because"]
@@ -158,6 +161,15 @@ def test_consent_and_model_identity_are_explicit_and_bound_to_the_result(home, i
         assert inspect(queue=bad)[0] == 400
     assert inspect(token="", queue=QUEUE)[0] == 403
     assert _tree(home) == before
+
+
+def test_answers_echo_each_typed_amount_as_sent_so_the_page_can_match_it(inspect):
+    # The page compares these echoes with what it sent as text, so "01" must come back as "01", not "1".
+    status, single = inspect(quantity="01")
+    assert status == 200 and single["requested"] == "01" and D(single["filled"]) == 1
+    status, shared = inspect(quantity="01", queue=dict(QUEUE, ahead="01"))
+    assert status == 200 and D(shared["requested"]) == 2 and D(shared["queue"]["ahead_filled"]) == 1
+    assert shared["queue"]["ahead"] == "01" and shared["queue"]["order_quantity"] == "01"
 
 
 def test_queued_orders_refuse_every_snapshot_one_order_refuses(home, inspect):

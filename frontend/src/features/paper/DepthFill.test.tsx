@@ -430,18 +430,57 @@ it.each([
   ],
   ["a total that is not every order together", { requested: "5", remaining: "4" }],
   ["more taken ahead than the competing order", { queue: { ...queue, ahead_filled: "2" } }],
-  ["another size ahead", { queue: { ...queue, ahead: "0.5" } }],
-  ["another number of orders", { queue: { ...queue, repeats: 3 } }],
-  ["another order size", { queue: { ...queue, order_quantity: "3" } }],
+  // The true answer for 0.5 ahead on the same book, so only its echo of the size ahead can refuse it.
+  [
+    "another size ahead",
+    {
+      filled: "1.5",
+      remaining: "2.5",
+      fee: "0.6015",
+      cash_delta: "-150.9765",
+      legs: [{ ...leg("100.25", "1.5", "0.6015"), order: 1 }],
+      queue: {
+        ...queue,
+        ahead: "0.5",
+        ahead_filled: "0.5",
+        orders: [{ filled: "1.5", remaining: "0.5" }, queue.orders[1]],
+      },
+    },
+  ],
+  // Its totals follow the three orders it names, but it lists the two that were sent. A true answer for
+  // three orders would list three, and the count of orders would refuse it even without the echo.
+  ["another number of orders", { requested: "6", remaining: "5", queue: { ...queue, repeats: 3 } }],
+  // The true answer for two orders of 3 on the same book, so only its echo of the order size can refuse it.
+  [
+    "another order size",
+    {
+      requested: "6",
+      remaining: "5",
+      queue: {
+        ...queue,
+        order_quantity: "3",
+        orders: [
+          { filled: "1", remaining: "2" },
+          { filled: "0", remaining: "3" },
+        ],
+      },
+    },
+  ],
+  ["a phantom extra order that fills nothing", { queue: { ...queue, orders: [...queue.orders, queue.orders[1]] } }],
+  ["an order left out", { queue: { ...queue, orders: [queue.orders[0]] } }],
   ["no shared scenario", { queue: undefined }],
 ])("refuses a shared answer with %s", async (_, change) => {
   await openShared(Response.json({ ...shared, ...change }));
   expect((await screen.findByRole("alert")).textContent).toBe(unavailable);
   expect(screen.queryByText(/of 4/)).toBeNull();
+  expect(within(depth()).getByRole("status").textContent).toBe("");
 });
 
 it("refuses a shared answer to a single order", async () => {
-  await open(Response.json({ ...receipt, queue: { ...queue, order_quantity: "5" } }));
+  // The scenario is the order that was sent: one order of 5 with nothing ahead, and every amount agrees.
+  // Its levels name no order, as a single order's do, so only the scenario never sent can refuse it.
+  const alone = { ...queue, ahead: "0", ahead_filled: "0", order_quantity: "5", repeats: 1 };
+  await open(Response.json({ ...receipt, queue: { ...alone, orders: [{ filled: "2", remaining: "3" }] } }));
   expect((await screen.findByRole("alert")).textContent).toBe(unavailable);
   expect(screen.queryByText(/of 5/)).toBeNull();
 });
@@ -465,4 +504,31 @@ it.each([
 it("names the shared fields when a shared scenario is refused as invalid", async () => {
   await openShared(Response.json({ code: "invalid_depth_scenario" }, { status: 400 }), { ahead: "1x" });
   expect((await screen.findByRole("alert")).textContent).toMatch(/size ahead.*1 to 16 orders/);
+});
+
+it("keeps Simulate fill unavailable while shared depth lacks a size ahead or a number of orders", async () => {
+  const fetch = vi.fn().mockResolvedValueOnce(Response.json({ schema_version: "1", items: [{ ...market, recent }] }));
+  vi.stubGlobal("fetch", fetch);
+  render(<SpotBooks />);
+  fireEvent.click(screen.getByText("Spot order books"));
+  fireEvent.click(await screen.findByText("Record watched pairs"));
+  fireEvent.click(await screen.findByText("Simulate against recorded depth"));
+  const toggle = await screen.findByRole("checkbox", { name: "Share depth in arrival order" });
+  fireEvent.change(screen.getByLabelText("Book sequence"), { target: { value: "1" } });
+  fireEvent.change(screen.getByLabelText("Base quantity"), { target: { value: "2" } });
+  const button = screen.getByRole("button", { name: "Simulate fill" }) as HTMLButtonElement;
+  fireEvent.click(toggle);
+  expect(button.disabled).toBe(false);
+  fireEvent.change(screen.getByLabelText("Competing quantity ahead"), { target: { value: "" } });
+  expect(button.disabled).toBe(true);
+  fireEvent.click(button);
+  fireEvent.change(screen.getByLabelText("Competing quantity ahead"), { target: { value: "1" } });
+  expect(button.disabled).toBe(false);
+  fireEvent.change(screen.getByLabelText("Number of identical orders"), { target: { value: "" } });
+  expect(button.disabled).toBe(true);
+  fireEvent.click(button);
+  expect(fetch).toHaveBeenCalledTimes(1);
+  // A single order needs neither field.
+  fireEvent.click(toggle);
+  expect(button.disabled).toBe(false);
 });
