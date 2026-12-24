@@ -6,7 +6,7 @@ All candles and books are synthetic test data, not market data.
 import copy
 import json
 import socket
-from decimal import ROUND_FLOOR, Context, Decimal, Inexact, Rounded, localcontext
+from decimal import ROUND_FLOOR, ROUND_HALF_EVEN, Context, Decimal, Inexact, Rounded, localcontext
 from hashlib import sha256
 from pathlib import Path
 
@@ -17,11 +17,14 @@ from krellbot.application.research import ResearchRequest, ResearchService
 from krellbot.backtest.engine import Backtester
 from krellbot.pack.event_contract import pack_from_run
 from krellbot.pack.model import Candle
+from krellbot.predictions import replay as prediction_replay
+from krellbot.predictions.fees import NO_WAIVER_MODEL, WAIVER_MODEL
 from krellbot.predictions.replay import capture, replay
 from krellbot.research import experiment_manifest as manifest
 from krellbot.research.holdout_locks import HoldoutLockKey, record_holdout_lock
 from tests import test_prediction_market_workflow as events
 from tests.test_experiment_manifest import options
+from tests.test_experiment_manifest import row as waiting_step
 from tests.test_prediction_exact_replay import exact, tape
 from tests.test_prediction_queue import ladder
 from tests.test_prediction_record_replay import NOW, observation, recording, strategy
@@ -65,12 +68,50 @@ def spot(home, data, pack=None, costs=None):
     return record(home, pack or _pack(), data, starting_cash="10000", costs=costs or options(False))
 
 
-def seal(body):
+def rehash(body):
+    """Every digest recomputed and nothing checked, as a sender who edits a document would."""
     body["pack_sha256"] = manifest.digest(body["pack"])
     body["sequence_sha256"] = manifest.digest(body["sequence"])
     body.pop("manifest_sha256")
     body["manifest_sha256"] = manifest.digest(body)
-    return manifest.decode(manifest.encode(body))
+    return body
+
+
+def seal(body):
+    return manifest.decode(manifest.encode(rehash(body)))
+
+
+def seal_steps(body):
+    """Reseal edited steps with the count and the first and last times rewritten to match them."""
+    rows = body["sequence"]
+    body["input"].update(count=len(rows), first_ms=rows[0]["at_ms"], last_ms=rows[-1]["at_ms"])
+    return seal(body)
+
+
+def recorded(home, kind):
+    """A spot run with a same-candle stop, a halt and an open position, or an event run that settles."""
+    if kind == "spot":
+        data = candles(HALT_AND_OPEN_BARS)
+        return spot(home, data, halting_pack()), data
+    return record(home, exact()["pack"], tape()), tape()
+
+
+def nothing_runs(monkeypatch):
+    monkeypatch.setattr(Backtester, "run", lambda *_: pytest.fail("a strategy ran"))
+    monkeypatch.setattr(prediction_replay, "replay", lambda *_args, **_kwargs: pytest.fail("a replay ran"))
+
+
+def heavy_pack():
+    """Four windows at lint's longest and 601 condition leaves."""
+    heavy = _pack()
+    heavy["indicators"] = {f"h{i}": {"fn": "hma", "src": "close", "len": 599} for i in range(4)}
+    heavy["entry"] = {"any": [["close", ">", f"h{i % 4}"] for i in range(600)]}
+    heavy["exit"] = ["close", "<", "h1"]
+    return heavy
+
+
+def flat_bars(count):
+    return [(i * HOUR, "10", "11", "9", "10") for i in range(count)]
 
 
 def lock(home, start, end=100 * HOUR, tf="1h"):
@@ -274,6 +315,56 @@ def test_resealed_event_evidence_fails_at_the_first_divergence(tmp_path, field, 
     assert (result["status"], result["group"], result["index"]) == ("mismatch", group, 1)
 
 
+@pytest.mark.parametrize("kind", ["spot", "event"])
+@pytest.mark.parametrize("change", ["delete_middle", "delete_last", "append", "first_time", "last_time"])
+def test_an_added_removed_or_retimed_step_fails_at_that_step(tmp_path, kind, change):
+    original, data = recorded(tmp_path / "producer", kind)
+    body = copy.deepcopy(original)
+    rows = body["sequence"]
+    if change == "delete_middle":
+        # The spot run's step 3 is the entry stopped on its own candle.
+        index, group = (3 if kind == "spot" else 1), "time"
+        del rows[index]
+    elif change == "delete_last":
+        rows.pop()
+        index, group = len(rows), "count"
+    elif change == "append":
+        rows.append(dict(rows[-1], at_ms=rows[-1]["at_ms"] + 1))
+        index, group = len(rows) - 1, "count"
+    else:
+        index, group = (0 if change == "first_time" else len(rows) - 1), "time"
+        rows[index]["at_ms"] += 1
+    result = verify(tmp_path / "fresh", seal_steps(body), data)
+    assert (result["status"], result["group"], result["index"]) == ("mismatch", group, index)
+    rerun = original["sequence"]
+    assert result["expected"] == (rows[index] if index < len(rows) else None)
+    assert result["actual"] == (rerun[index] if index < len(rerun) else None)
+
+
+@pytest.mark.parametrize("kind", ["spot", "event"])
+@pytest.mark.parametrize(("field", "change"), [("count", 1), ("count", -1), ("first_ms", 1), ("last_ms", 1)])
+def test_a_document_whose_count_or_end_times_alone_lie_cannot_verify(tmp_path, monkeypatch, kind, field, change):
+    body, data = recorded(tmp_path / "producer", kind)
+    body["input"][field] += change
+    nothing_runs(monkeypatch)
+    with pytest.raises(ValueError):
+        verify(tmp_path / "fresh", rehash(body), data)
+
+
+@pytest.mark.parametrize(("field", "claim"), [("provider", "coinbase"), ("market_id", "XBTUSD"), ("timeframe", "4h")])
+def test_a_document_that_misnames_its_market_or_timeframe_fails_at_the_input(tmp_path, field, claim):
+    pack = _pack()
+    pack["markets"] = [
+        {"venue": v, "pair": p} for v, p in (("kraken", "SUIUSD"), ("coinbase", "SUIUSD"), ("kraken", "XBTUSD"))
+    ]
+    body = spot(tmp_path / "producer", candles(), pack)
+    ran = {key: body["input"][key] for key in ("provider", "market_id", "timeframe", "sha256")}
+    body["input"][field] = claim
+    result = verify(tmp_path / "fresh", seal(body), candles())
+    assert (result["status"], result["group"], result["index"]) == ("mismatch", "input", None)
+    assert (result["expected"], result["actual"]) == ({**ran, field: claim}, ran)
+
+
 @pytest.mark.parametrize("change", ["version", "uv_lock_sha256", "python", "input", "ledger", "costs", "pack"])
 def test_changed_engine_input_costs_or_pack_cannot_verify(tmp_path, change):
     data = candles()
@@ -291,6 +382,30 @@ def test_changed_engine_input_costs_or_pack_cannot_verify(tmp_path, change):
     result = verify(tmp_path / "fresh", seal(body), data)
     first = {"input": ("input", None), "ledger": ("ledger", None), "costs": ("fill", 3), "pack": ("decision", 2)}
     assert (result["status"], result["group"], result["index"]) == ("mismatch", *first.get(change, ("engine", None)))
+
+
+@pytest.mark.parametrize("claim", [WAIVER_MODEL, "unknown"])
+def test_an_event_document_that_claims_another_fee_model_is_a_costs_mismatch(tmp_path, claim):
+    body = record(tmp_path / "producer", exact()["pack"], tape())
+    # The recording's fee terms name no model version, so the replay reads them as the legacy no-waiver model.
+    assert body["costs"]["fee_model"] == NO_WAIVER_MODEL
+    body["costs"]["fee_model"] = claim
+    result = verify(tmp_path / "fresh", seal(body), tape())
+    assert (result["status"], result["group"], result["index"]) == ("mismatch", "costs", None)
+    assert (result["expected"]["fee_model"], result["actual"]["fee_model"]) == (claim, NO_WAIVER_MODEL)
+
+
+@pytest.mark.parametrize("kind", ["spot", "event"])
+def test_a_changed_attachment_is_refused_before_any_strategy_runs(tmp_path, monkeypatch, kind):
+    body, data = recorded(tmp_path / "producer", kind)
+    if kind == "spot":
+        data["candles"][0]["volume"] = "200"
+    else:
+        data["observations"][0]["captured_at_ms"] += 1
+    nothing_runs(monkeypatch)
+    result = verify(tmp_path / "fresh", body, data)
+    assert (result["status"], result["group"], result["index"]) == ("mismatch", "input", None)
+    assert (result["expected"], result["actual"]) == (body["input"]["sha256"], manifest.digest(data))
 
 
 def test_tampered_document_is_refused_before_anything_runs(tmp_path, monkeypatch):
@@ -378,15 +493,24 @@ def test_the_callers_decimal_context_cannot_change_a_result(tmp_path, settings):
         assert verify(tmp_path, expected_event, tape())["status"] == "verified"
 
 
+def test_no_caller_can_change_the_fixed_decimal_settings_another_caller_gets(tmp_path):
+    expected = spot(tmp_path, candles(HALT_AND_OPEN_BARS), halting_pack())
+    held = manifest.decimal_context()
+    held.prec, held.rounding, held.Emax = 3, ROUND_FLOOR, 3
+    held.traps[Inexact] = True
+    fresh = manifest.decimal_context()
+    assert (fresh.prec, fresh.rounding, fresh.Emax, fresh.traps[Inexact]) == (28, ROUND_HALF_EVEN, 999999, False)
+    assert spot(tmp_path, candles(HALT_AND_OPEN_BARS), halting_pack()) == expected
+    assert verify(tmp_path, expected, candles(HALT_AND_OPEN_BARS))["status"] == "verified"
+    # No settings object is shared at module level, public or private, for in-process code to change.
+    assert not [name for name, value in vars(manifest).items() if isinstance(value, Context)]
+
+
 def test_hostile_inputs_are_bounded_before_a_strategy_runs(tmp_path, monkeypatch):
     monkeypatch.setattr(Backtester, "run", lambda *_: pytest.fail("a strategy ran"))
-    heavy = _pack()
-    heavy["indicators"] = {f"h{i}": {"fn": "hma", "src": "close", "len": 599} for i in range(4)}
-    heavy["entry"] = {"any": [["close", ">", f"h{i % 4}"] for i in range(600)]}
-    heavy["exit"] = ["close", "<", "h1"]
-    rows = [(i * HOUR, "10", "11", "9", "10") for i in range(manifest.MAX_STEPS)]
+    rows = flat_bars(manifest.MAX_STEPS)
     with pytest.raises(ValueError, match="work"):
-        spot(tmp_path, candles(rows), heavy)
+        spot(tmp_path, candles(rows), heavy_pack())
     too_many = candles(rows + [(manifest.MAX_STEPS * HOUR, "10", "11", "9", "10")])
     with pytest.raises(ValueError):
         spot(tmp_path, too_many)
@@ -394,6 +518,53 @@ def test_hostile_inputs_are_bounded_before_a_strategy_runs(tmp_path, monkeypatch
     huge["candles"][1]["close"] = "1" * 10_000_000
     with pytest.raises(ValueError):
         spot(tmp_path, huge)
+
+
+def test_a_hostile_document_cannot_make_verify_run_more_work_than_v1_allows(tmp_path, monkeypatch):
+    # The sender attaches the bars its document names, so only the work bound stands before the run.
+    data = candles(flat_bars(manifest.MAX_STEPS))
+    body = manifest.build(
+        pack=heavy_pack(),
+        provider="kraken",
+        market_id="SUIUSD",
+        timeframe="1h",
+        input_sha256=manifest.digest(data),
+        starting_cash="10000",
+        costs=options(False),
+        sequence=[waiting_step(0)],
+        ledger_sha256="b" * 64,
+    )
+    nothing_runs(monkeypatch)
+    with pytest.raises(ValueError, match="work"):
+        verify(tmp_path, body, data)
+
+
+class Replayed(Exception):
+    """The replay was reached."""
+
+
+def test_an_event_recording_over_the_replay_limit_is_refused_before_it_replays(tmp_path, monkeypatch):
+    body = record(tmp_path / "producer", exact()["pack"], tape())
+    at_limit = tape()
+    market = at_limit["observations"][0]["market"]
+    market["rules_secondary"] = ""
+    market["rules_secondary"] = "r" * (prediction_replay.MAX_BYTES - len(manifest.canonical(at_limit)))
+    over = copy.deepcopy(at_limit)
+    over["observations"][0]["market"]["rules_secondary"] += "r"
+    sizes = (len(manifest.canonical(at_limit)), len(manifest.canonical(over)))
+    assert sizes == (prediction_replay.MAX_BYTES, prediction_replay.MAX_BYTES + 1)
+
+    def replayed(*_args, **_kwargs):
+        raise Replayed
+
+    monkeypatch.setattr(prediction_replay, "replay", replayed)
+    for data, outcome in ((at_limit, Replayed), (over, ValueError)):
+        # The sender names this recording's own digest, so only the size bound stands before the replay.
+        named = seal(dict(copy.deepcopy(body), input={**body["input"], "sha256": manifest.digest(data)}))
+        with pytest.raises(outcome):
+            record(tmp_path / "producer", exact()["pack"], data)
+        with pytest.raises(outcome):
+            verify(tmp_path / "fresh", named, data)
 
 
 def test_runs_v1_cannot_record_are_refused(tmp_path):

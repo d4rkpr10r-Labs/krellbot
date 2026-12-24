@@ -35,6 +35,8 @@ _LAST_MS = 253402300799999
 # indicator series take. The check runs before any strategy does.
 _BAR_UNITS, _INDICATOR_UNITS, _LEAF_UNITS = 200, 64, 16
 MAX_SPOT_WORK = 300_000_000
+# What names the input. Its count and first and last times only summarise the steps, compared one by one.
+_INPUT_IDENTITY = ("provider", "market_id", "timeframe", "sha256")
 _GROUPS = {
     "time": ("at_ms",),
     "decision": ("status", "reason", "intent", "limit", "requested", "stop"),
@@ -277,7 +279,7 @@ def record(home, pack, data, *, starting_cash=None, costs=None, execution=None):
     A spot run takes ``starting_cash`` and ``costs`` and meets the home's holdout lock. An event run
     takes an optional queue ``execution``. Raises ValueError, or `ExperimentRefused` for a refusal.
     """
-    with localcontext(manifest.DECIMAL_CONTEXT):
+    with localcontext(manifest.decimal_context()):
         try:
             kind = _kind(pack)
             if kind == "spot" and execution is None:
@@ -299,13 +301,13 @@ def _result(status, group=None, index=None, expected=None, actual=None, **extra)
 
 
 def verify(home, body, data):
-    """Rerun ``body`` on ``data`` and compare it step by step, then the final ledger.
+    """Rerun ``body`` on ``data``. Compare the input's identity, costs and starting state, each step, then the ledger.
 
     Returns ``verified``, ``mismatch`` with the first differing group and step, or ``refused`` when the
     home's holdout lock or the numeric range stops the rerun. A refusal carries no step or result.
     Raises ValueError for a malformed or tampered document or data.
     """
-    with localcontext(manifest.DECIMAL_CONTEXT):
+    with localcontext(manifest.decimal_context()):
         manifest.validate(body)
         engine = manifest.engine_identity()
         if body["engine"] != engine:
@@ -335,9 +337,15 @@ def verify(home, body, data):
             return _result("refused", reason=exc.code, message=exc.message)
         except (RecursionError, TypeError, KeyError, AttributeError) as exc:
             raise ValueError("Invalid experiment data.") from exc
-        for key in ("input", "costs", "initial_state"):
+        named = {key: window[key] for key in _INPUT_IDENTITY}
+        ran = {key: current["input"][key] for key in _INPUT_IDENTITY}
+        if ran != named:
+            return _result("mismatch", "input", None, named, ran)
+        for key in ("costs", "initial_state"):
             if current[key] != body[key]:
                 return _result("mismatch", key, None, body[key], current[key])
+        # The reader tied the document's count and first and last times to its own steps, so an added,
+        # removed or retimed step is reported here, at its index.
         for index, (expected, actual) in enumerate(zip_longest(body["sequence"], current["sequence"])):
             if expected is None or actual is None:
                 return _result("mismatch", "count", index, expected, actual)

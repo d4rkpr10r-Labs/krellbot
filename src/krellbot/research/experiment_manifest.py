@@ -34,18 +34,24 @@ MAX_PACK_BYTES = 256 * 1024
 MAX_BYTES = 24 * 1024 * 1024
 # Every object and array a valid document can hold, counted before parsing.
 _MAX_CONTAINERS = max((2 + MAX_SPOT_FILLS) * MAX_STEPS, (2 + MAX_EVENT_FILLS) * MAX_OBSERVATIONS) + MAX_PACK_BYTES + 64
-# Python's default Decimal settings, fixed, so the caller's context cannot change a verdict.
-# The verifier also runs the engines in it, which compute in these settings by default.
-DECIMAL_CONTEXT = Context(
-    prec=28,
-    rounding=ROUND_HALF_EVEN,
-    Emin=-999999,
-    Emax=999999,
-    capitals=1,
-    clamp=0,
-    flags=[],
-    traps=[InvalidOperation, DivisionByZero, Overflow],
-)
+
+
+def decimal_context() -> Context:
+    """Python's default Decimal settings, fixed, so the caller's context cannot change a verdict.
+
+    The verifier also runs the engines in them, which compute in these settings by default. Each call
+    builds a new object, so no caller can change the settings another caller gets.
+    """
+    return Context(
+        prec=28,
+        rounding=ROUND_HALF_EVEN,
+        Emin=-999999,
+        Emax=999999,
+        capitals=1,
+        clamp=0,
+        flags=[],
+        traps=[InvalidOperation, DivisionByZero, Overflow],
+    )
 
 
 def dependency_digest(module: Path = Path(__file__)) -> str:
@@ -239,7 +245,7 @@ def _check_model(body):
 def validate(body):
     """Raise ValueError, and only ValueError, unless ``body`` is a sealed v1 experiment."""
     try:
-        with localcontext(DECIMAL_CONTEXT):
+        with localcontext(decimal_context()):
             _validate(body)
     except (RecursionError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError) as exc:
         raise ValueError("Invalid experiment document.") from exc
@@ -319,7 +325,7 @@ def engine_identity():
 def check_spot_settings(cash, costs):
     """Raise ValueError unless v1 can record a spot run with this starting cash and these costs."""
     try:
-        with localcontext(DECIMAL_CONTEXT):
+        with localcontext(decimal_context()):
             valid = (
                 _validator.evolve(schema=_amount).is_valid(cash)
                 and _validator.evolve(schema=_spot).is_valid(costs)
