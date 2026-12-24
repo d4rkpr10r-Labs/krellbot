@@ -34,7 +34,6 @@ it("opens a validated scheduled plan for paper and keeps research unavailable", 
     onOpenInRun={open} onOpenResearch={vi.fn()} />);
   fireEvent.click(screen.getByRole("button", { name: "Validate" }));
   expect(await screen.findByText(/recurring paper buys/i)).toBeTruthy();
-  expect(screen.getByText(/entry weights split each cycle/i)).toBeTruthy();
   expect(screen.queryByRole("button", {name: /open in research/i})).toBeNull();
   fireEvent.click(screen.getByTestId("editor-open-in-run"));
   expect(open).toHaveBeenCalledWith("r");

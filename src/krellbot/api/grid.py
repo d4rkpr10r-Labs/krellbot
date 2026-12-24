@@ -1,4 +1,4 @@
-"""Authenticated, wallet-independent grid replays of saved strategy revisions."""
+"""Replay a saved, validated grid revision over a recording sent in the request. Nothing is saved or armed."""
 
 from __future__ import annotations
 
@@ -9,25 +9,33 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
+from krellbot.api.predictions import _unique_keys
+from krellbot.application.strategy import StrategyDraftService
 from krellbot.backtest.receipt import pack_sha256
 from krellbot.execution.grid import replay_grid
 
-_LIMIT = 1024 * 1024
-_HEADERS = {"Cache-Control": "no-store"}
+# One recording per request. Within this size the engine's own bounds keep a replay to about a second.
+MAX_BYTES = 1024 * 1024
+_NO_STORE = {"Cache-Control": "no-store"}
+_REVISION = re.compile("[0-9a-f]{64}")
+_NOT_FOUND = (404, "draft_not_found", "Unknown strategy revision.")
+_NOT_VALIDATED = (409, "grid_not_validated", "Save and validate this exact grid revision first.")
+_UNREADABLE = (500, "grid_revision_unreadable", "The saved revision could not be read.")
+_INVALID_REQUEST = (400, "invalid_request", "Send the recording as a JSON body, without query parameters.")
+_TOO_LARGE = (413, "recording_too_large", "Choose a recording of at most 1 MiB.")
+_INVALID_RECORDING = (
+    400,
+    "invalid_grid_recording",
+    "Check the recording's market, timeframe, bars and books. A replay stops above 100,000 fills.",
+)
 
 
-def _unique(pairs):
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        raise ValueError("duplicate field")
-    return obj
+def _refused(status: int, code: str, message: str) -> JSONResponse:
+    """Fixed words only: a recording or a damaged file never reaches the answer."""
+    return JSONResponse({"error": {"code": code, "message": message}}, status_code=status, headers=_NO_STORE)
 
 
-def _error(status, message):
-    return JSONResponse({"message": message}, status_code=status, headers=_HEADERS)
-
-
-def register(app: FastAPI):
+def register(app: FastAPI) -> None:
     from krellbot.api.app import _draft_service, _gate_state_change
 
     @app.post("/api/v1/strategies/drafts/{revision_id}/grid-replay")
@@ -36,24 +44,38 @@ def register(app: FastAPI):
         denied = _gate_state_change(request, state)
         if denied is not None:
             return denied
-        if not re.fullmatch(r"[a-f0-9]{64}", revision_id):
-            return _error(404, "Unknown strategy revision.")
-        try:
-            draft = _draft_service(state).get(revision_id)
-            if not draft or draft["state"] != "validated" or pack_sha256(draft["pack"]) != revision_id:
-                return _error(409, "Save and validate the exact grid revision first.")
-            raw = bytearray()
-            async for chunk in request.stream():
-                if len(raw) + len(chunk) > _LIMIT:
-                    return _error(413, "Choose a recording up to 1 MiB or replay it with krellbot grid.")
-                raw.extend(chunk)
-            tape = json.loads(raw, object_pairs_hook=_unique)
-            frames = tape.get("frames") if isinstance(tape, dict) else None
-            if not isinstance(frames, list):
-                raise TypeError
-            if len(frames) * len(draft["pack"]["execution"]["entries"]) > 50000:
-                return _error(413, "Use krellbot grid for more than 50,000 level and frame combinations.")
-            result = await run_in_threadpool(replay_grid, draft["pack"], tape)
-        except (OSError, KeyError, TypeError, ValueError, ArithmeticError, RecursionError):
-            return _error(400, "Check the grid, market, timeframe, candle sequence and book observations.")
-        return JSONResponse({"revision_id": revision_id, "result": result}, headers=_HEADERS)
+        if not _REVISION.fullmatch(revision_id):
+            return _refused(*_NOT_FOUND)
+        if request.query_params or request.headers.get("content-type", "").split(";")[0] != "application/json":
+            return _refused(*_INVALID_REQUEST)
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > MAX_BYTES:
+                return _refused(*_TOO_LARGE)
+            raw.extend(chunk)
+        # The saved revision, the replay and its JSON, which can reach about 15 MB, stay off the event loop.
+        return await run_in_threadpool(_replay, _draft_service(state), revision_id, bytes(raw))
+
+
+def _replay(drafts: StrategyDraftService, revision_id: str, raw: bytes) -> JSONResponse:
+    """Replay the stored bytes that this id names, if they are a validated grid. Runs in a worker thread."""
+    try:
+        draft = drafts.get(revision_id)
+    except (OSError, ValueError, TypeError, AttributeError, RecursionError):
+        return _refused(*_UNREADABLE)
+    if draft is None:
+        return _refused(*_NOT_FOUND)
+    pack = draft["pack"]
+    if (
+        pack_sha256(pack) != revision_id
+        or draft["state"] != "validated"
+        or draft["pack_format"] != "spot_plan"
+        or not isinstance(pack.get("execution"), dict)
+        or "grid" not in pack["execution"]
+    ):
+        return _refused(*_NOT_VALIDATED)
+    try:
+        result = replay_grid(pack, json.loads(raw, object_pairs_hook=_unique_keys))
+    except (ValueError, TypeError, KeyError, ArithmeticError, RecursionError):
+        return _refused(*_INVALID_RECORDING)
+    return JSONResponse({"revision_id": revision_id, "result": result}, headers=_NO_STORE)

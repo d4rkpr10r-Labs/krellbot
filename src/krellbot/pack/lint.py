@@ -79,6 +79,12 @@ def check(pack: Any, *, expand_parameters: bool = True) -> list[dict]:
     if kind == "unknown" and "schema_version" in pack:
         return [{"field": "schema_version", "message": UNKNOWN_REFUSAL}]
     schema = _schema()
+    if "venue_registry_version" in pack:
+        from .venue_registry import extension_schema
+
+        if type(pack["venue_registry_version"]) is not int or pack["venue_registry_version"] != 2:
+            return [{"field": "venue_registry_version", "message": "Expected the integer registry version 2."}]
+        schema = extension_schema(schema)
     validator = jsonschema.Draft202012Validator(schema)
     seen: set[tuple] = set()
     for err in validator.iter_errors(pack):
@@ -139,6 +145,9 @@ def _format_path(path) -> str:
 
 def _semantic_checks(pack: dict) -> list[dict]:
     errors: list[dict] = []
+    guard = pack["risk"].get("protections", {}).get("stoploss_guard")
+    if guard and guard["stops"] > guard["trades"]:
+        errors.append({"field": "risk.protections.stoploss_guard.stops", "message": "must fit the trade window"})
     errors.extend(_check_indicators(pack))
     errors.extend(_check_operands(pack))
     for kind in ("entry", "exit"):

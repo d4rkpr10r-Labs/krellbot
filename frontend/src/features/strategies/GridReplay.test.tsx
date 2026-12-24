@@ -63,3 +63,80 @@ it("an edit to the recording discards an in-flight replay", async () => {
   expect(screen.queryByText(/remaining cash/i)).toBeNull();
   expect((screen.getByRole("button",{name:"Replay grid"}) as HTMLButtonElement).disabled).toBe(false);
 });
+
+function answer(status: number, body: unknown) {
+  return new Response(JSON.stringify(body), { status });
+}
+
+it("shows the route's fixed refusal and never sends a person to a command line", async () => {
+  const message = "Choose a recording of at most 1 MiB.";
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(answer(413, { error: { code: "recording_too_large", message } })));
+  render(<GridReplay revision={revision}/>);
+  submit();
+  expect((await screen.findByRole("alert")).textContent).toBe(message);
+  const big = new File(["x".repeat(1024 * 1024 + 1)], "big.json", { type: "application/json" });
+  const read = vi.spyOn(big, "text");
+  fireEvent.change(screen.getByLabelText("Recording file"), { target: { files: [big] } });
+  expect(screen.getByRole("alert").textContent).toBe(message);
+  expect(read).not.toHaveBeenCalled();
+  expect(screen.getByRole("region", { name: "Grid replay" }).textContent).not.toMatch(/krellbot grid|command/i);
+});
+
+it("does not blame the recording for a refusal that gives no reason", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(answer(403, { detail: "csrf required" })));
+  render(<GridReplay revision={revision}/>);
+  submit();
+  const alert = await screen.findByRole("alert");
+  expect(alert.textContent).toMatch(/could not run/i);
+  expect(alert.textContent).not.toMatch(/recording|market|timeframe/i);
+});
+
+it("turning a page of fills keeps keyboard focus on the fill range", async () => {
+  const fills = Array.from({ length: 30 }, (_, i) => ({ ...result.fills[0], bar: i + 1 }));
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(answer(200, { revision_id: revision, result: { ...result, fills } })));
+  render(<GridReplay revision={revision}/>);
+  submit();
+  const later = await screen.findByRole("button", { name: "Later fills" });
+  later.focus();
+  fireEvent.click(later);
+  expect((later as HTMLButtonElement).disabled).toBe(true);
+  expect(document.activeElement?.textContent).toBe("Fills 26–30 of 30");
+  fireEvent.click(screen.getByRole("button", { name: "Earlier fills" }));
+  expect(document.activeElement?.textContent).toBe("Fills 1–25 of 30");
+});
+
+it("labels results as simulated on this recording and a pending pack exit without bids", async () => {
+  const levels = [{ ...result.levels[0], resting: null, pending_exit: "signal_exit" }];
+  vi.stubGlobal("fetch", vi.fn().mockResolvedValue(answer(200, { revision_id: revision, result: { ...result, levels } })));
+  render(<GridReplay revision={revision}/>);
+  submit();
+  expect(await screen.findByText(/not market performance/i)).toBeTruthy();
+  expect(screen.getByText(/pack exit pending/i)).toBeTruthy();
+  expect(screen.getByRole("region", { name: "Grid replay" }).textContent).not.toMatch(/bids/i);
+});
+
+it("a shown result clears when the recording is edited or another file is chosen", async () => {
+  vi.stubGlobal("fetch", vi.fn().mockImplementation(async () => answer(200, { revision_id: revision, result })));
+  render(<GridReplay revision={revision}/>);
+  submit();
+  expect(await screen.findByText(/remaining cash 378/i)).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Recording JSON"), { target: { value: '{"frames":[1]}' } });
+  expect(screen.queryByText(/remaining cash/i)).toBeNull();
+  fireEvent.click(screen.getByRole("button", { name: "Replay grid" }));
+  expect(await screen.findByText(/remaining cash 378/i)).toBeTruthy();
+  const file = new File(['{"frames":[]}'], "other.json", { type: "application/json" });
+  fireEvent.change(screen.getByLabelText("Recording file"), { target: { files: [file] } });
+  expect(screen.queryByText(/remaining cash/i)).toBeNull();
+});
+
+it("announces a replay in progress", async () => {
+  let finish!: (response: Response) => void;
+  vi.stubGlobal("fetch", vi.fn().mockReturnValue(new Promise<Response>(resolve => { finish = resolve; })));
+  render(<GridReplay revision={revision}/>);
+  submit();
+  expect(screen.getByRole("status").textContent).toMatch(/replaying/i);
+  expect(screen.getByRole("button", { name: "Replay grid" }).getAttribute("aria-busy")).toBe("true");
+  finish(answer(200, { revision_id: revision, result }));
+  expect(await screen.findByText(/remaining cash 378/i)).toBeTruthy();
+  expect(screen.queryByText(/replaying/i)).toBeNull();
+});

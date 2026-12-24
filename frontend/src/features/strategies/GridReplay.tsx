@@ -16,47 +16,62 @@ type Result = {
 const pageSize = 25;
 const domains = { pack: "Pack", recording: "Recording", decisions: "Ordered decisions", cash: "Cash ledger" } as const;
 const button = "kbot-strategy-editor__action";
+// The route's own limit, refused here before the file is read.
 const limit = 1024 * 1024;
+const tooLarge = "Choose a recording of at most 1 MiB.";
 
 function order(row: Order) {
   return row.side + " " + row.qty + " at " + row.price;
 }
 
+function standing(level: Level) {
+  if (level.resting) return order(level.resting);
+  if (level.pending_exit === "stop") return "Stop exit pending";
+  if (level.pending_exit) return "Pack exit pending";
+  return "No resting order";
+}
+
 function Results({ result }: { result: Result }) {
   const [start, setStart] = useState(0);
+  const range = useRef<HTMLHeadingElement>(null);
   const end = Math.min(result.fills.length, start + pageSize);
+  function turn(to: number) {
+    setStart(to);
+    // A pressed button can become disabled, so focus moves to the new page.
+    range.current?.focus();
+  }
   function download() {
     const url = URL.createObjectURL(new Blob([JSON.stringify(result)], {type:"application/json"}));
     const link = document.createElement("a");
     link.download = "grid-replay.json";
     link.href = url;
     link.click();
-    URL.revokeObjectURL(url);
+    window.setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
   return <section aria-label="Grid results">
     <p role="status">{result.fills.length} simulated fills · Remaining cash {result.cash}</p>
+    <p>Simulated on this recording. Not market performance.</p>
     <p>{result.model.id === "grid_cross" ? "Bar crossings · Available size unknown" : "Recorded book · Queue position unknown"}</p>
     <p>{result.model.assumptions}</p>
-    <h4>Levels</h4>
+    <h5>Levels</h5>
     <p>Unrealized results use the last close before exit fees.</p>
     <ol>
       {result.levels.map(level => <li key={level.level}>
         <strong>{level.buy} to {level.sell}</strong>
         <p>Held {level.held} · Realized {level.realized} · Unrealized {level.unrealized}</p>
-        <p>{level.resting ? order(level.resting) : level.pending_exit ? "Exit waiting for bids" : "No resting order"}
-          {level.stop !== null && " · Stop " + level.stop}</p>
+        <p>{standing(level)}{level.stop !== null && " · Stop " + level.stop}</p>
       </li>)}
     </ol>
     {result.fills.length > 0 && <>
-      <h4>Fills {start+1}–{end} of {result.fills.length}</h4>
+      <h5 ref={range} tabIndex={-1}>Fills {start+1}–{end} of {result.fills.length}</h5>
       <ol start={start+1}>
-        {result.fills.slice(start,end).map((fill,i) => <li key={i}>
+        {result.fills.slice(start,end).map((fill,i) => <li key={start+i}>
           Bar {fill.bar} · Level {fill.level} · {order(fill)} · {fill.reason.replaceAll("_", " ")} · Fee {fill.fee} · Cash {fill.cash}
         </li>)}
       </ol>
       {result.fills.length > pageSize && <>
-        <button type="button" className={button} disabled={!start} onClick={()=>setStart(start-pageSize)}>Earlier fills</button>
-        <button type="button" className={button} disabled={end === result.fills.length} onClick={()=>setStart(end)}>Later fills</button>
+        <button type="button" className={button} disabled={!start} onClick={()=>turn(start-pageSize)}>Earlier fills</button>
+        <button type="button" className={button} disabled={end === result.fills.length} onClick={()=>turn(end)}>Later fills</button>
       </>}
     </>}
     <details><summary>SHA-256 digests</summary>
@@ -83,7 +98,7 @@ export function GridReplay({revision}: {revision: string}) {
   async function load(file: File) {
     reset("");
     const token = operation.current;
-    if (file.size > limit) return setError("Use krellbot grid for recordings larger than 1 MiB.");
+    if (file.size > limit) return setError(tooLarge);
     try {
       const text = await file.text();
       if (token === operation.current) setRaw(text);
@@ -99,15 +114,14 @@ export function GridReplay({revision}: {revision: string}) {
       const response = await fetch("/api/v1/strategies/drafts/"+encodeURIComponent(revision)+"/grid-replay",{
         method:"POST", credentials:"include", headers:{"Content-Type":"application/json","X-Krellbot-CSRF":getCsrf()}, body:raw,
       });
+      const answer = await response.json().catch(() => null);
       if (token !== operation.current) return;
       if (!response.ok) {
-        setError(response.status === 413 ? "Use krellbot grid for large recordings."
-          : response.status === 409 ? "Save and validate this grid again."
-          : "Replay unavailable. Check the recording format, market, timeframe and book timestamps.");
+        // The route answers with fixed words only. Anything else names no cause.
+        const message = answer?.error?.message;
+        setError(typeof message === "string" ? message : "The replay could not run. Reload the workstation and try again.");
         return;
       }
-      const answer = await response.json();
-      if (token !== operation.current) return;
       const data:Result = answer?.result;
       if (answer?.revision_id !== revision || data?.version !== 1 || data.mode !== "paper_replay" ||
           data.sha256?.pack !== revision || !Array.isArray(data.fills) || !Array.isArray(data.levels) ||
@@ -132,9 +146,11 @@ export function GridReplay({revision}: {revision: string}) {
       if (file) void load(file);
     }}/></label>
     <label>Recording JSON<textarea rows={5} spellCheck={false} value={raw} onChange={event=>reset(event.target.value)}/></label>
-    <button type="button" className={button+" "+button+"--primary"} disabled={busy || !raw.trim()} onClick={run}>
-      {busy ? "Replaying…" : "Replay grid"}
+    <button type="button" className={button+" "+button+"--primary"} disabled={busy || !raw.trim()} aria-busy={busy}
+      onClick={run}>
+      Replay grid
     </button>
+    {busy && <p role="status">Replaying the recording…</p>}
     {error && <p role="alert">{error}</p>}
     {result && <Results result={result}/>}
   </section>;
