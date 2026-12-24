@@ -27,7 +27,6 @@ _PUBLIC_MESSAGES = (
     "Choose a valid prediction market.",
     "Supply a recording and strategy.",
     "Compare a saved strategy with its recording and scenario hashes.",
-    "Check the forecast history: every field, time, outcome and reading.",
     "Scenario changed. Replay the recording again.",
     "Choose a decision in the recording.",
     "Paper history unavailable.",
@@ -69,22 +68,7 @@ _PUBLIC_MESSAGES = (
     "The saved event family limits could not be read. Restore them before freezing a split.",
     "The local capture archive could not be read. Repair or move it before freezing a split.",
     "The local capture archive is busy. Try again shortly.",
-    "The local capture archive has an unfinished write. The next capture pass clears it. Then try again.",
     "Review both legs and check the paired observations.",
-    # The shared Polymarket request window, which a wallet refresh also uses.
-    "The provider is paused after failures.",
-    "No local provider request slot became free.",
-    "Choose track, refresh or remove for one address.",
-    "Use a public address: 0x and 40 hexadecimal characters.",
-    "Track this address first.",
-    "Track at most eight addresses.",
-    "Another wallet change is still running.",
-    "Wait 15 seconds between refreshes of one address.",
-    "This computer's clock is out of step with the wallet history. Check the clock.",
-    "Refresh requires public provider data.",
-    "Polymarket returned trades that could not be checked. Nothing was saved.",
-    "The saved wallet history could not be read.",
-    "Cannot save wallet history.",
     "Check both sets of contracts and exclusions.",
 )
 _FALLBACK_MESSAGES = {
@@ -285,10 +269,8 @@ def register(app: FastAPI) -> None:
         return JSONResponse(recording, headers=_NO_STORE)
 
     from krellbot.api import discovery as _discovery
-    from krellbot.api import wallets as _wallets
 
     _discovery.register(app)
-    _wallets.register(app)
 
     @app.post("/api/v1/prediction-replay")
     async def prediction_replay(request: Request):
@@ -540,11 +522,7 @@ def register(app: FastAPI) -> None:
 
     @app.post("/api/v1/prediction-forecasts/split")
     async def forecast_split(request: Request):
-        from krellbot.application.forecast_scores import (
-            ObservationsBusy,
-            ObservationsInterrupted,
-            ObservationsUnavailable,
-        )
+        from krellbot.application.forecast_scores import ObservationsBusy, ObservationsUnavailable
         from krellbot.application.forecast_split import FrozenSplit
         from krellbot.execution.family_risk import FamilyRefused
         from krellbot.storage.database import StoreBusy, StoreError
@@ -586,16 +564,6 @@ def register(app: FastAPI) -> None:
                     409, "capture_busy", "The local capture archive is busy. Try again shortly.", retry_after=1
                 )
             )
-        except ObservationsInterrupted:
-            # The lock reads the archive without writing, so it cannot roll back a crashed write. A capture pass does.
-            return _error(
-                PredictionReadError(
-                    409,
-                    "capture_interrupted",
-                    "The local capture archive has an unfinished write. The next capture pass clears it. Then try again.",
-                    retry_after=1,
-                )
-            )
         except ObservationsUnavailable:
             # Midpoints are saved only at the lock, so an unreadable archive locks nothing.
             return _error(
@@ -617,27 +585,6 @@ def register(app: FastAPI) -> None:
                 status_code=409,
                 headers=_NO_STORE,
             )
-
-    @app.post("/api/v1/prediction-forecasts/history")
-    async def historical_forecasts(request: Request):
-        from krellbot.application.historical_forecasts import MAX_BYTES, historical_scores
-
-        denied = _gate_state_change(request, request.app.state.krellbot)
-        if denied is not None:
-            return denied
-        body = await _payload(request, MAX_BYTES)
-        if isinstance(body, JSONResponse):
-            return body
-        try:
-            # Computed from the document alone: no record in the home is read or written, and no lock is held.
-            result = await run_in_threadpool(historical_scores, body)
-        except (ValueError, TypeError, LookupError, AttributeError, ArithmeticError, RecursionError):
-            return _error(
-                PredictionReadError(
-                    400, "invalid_history", "Check the forecast history: every field, time, outcome and reading."
-                )
-            )
-        return JSONResponse(result, headers=_NO_STORE)
 
     @app.get("/api/v1/prediction-forecasts/scores")
     def forecast_scores(request: Request):
