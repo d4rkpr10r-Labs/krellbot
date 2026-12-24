@@ -807,6 +807,8 @@ class _MemVenue:
     ``order_outcome`` answers from ``outcomes``.
     """
 
+    mode = "live"
+
     def __init__(self, *, balances: dict[str, Decimal], stops: list[OpenOrder], fills: list[Fill] | None = None):
         self.balances = dict(balances)
         self.orders = list(stops)

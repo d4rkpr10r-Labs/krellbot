@@ -8,6 +8,13 @@ on:
         description: "Request macOS Developer ID + notarization and Windows Authenticode (requires secrets). Leave false for unsigned smoke."
         type: boolean
         default: false
+      release_channel:
+        description: "prerelease uploads the archives as workflow artifacts. restricted builds and signs but publishes nothing: no release, tag, installer manifest, image or archive artifact (M46.E9). Releases publish only from v* tag pushes."
+        type: choice
+        options:
+          - prerelease
+          - restricted
+        default: prerelease
   pull_request:
     paths:
       - ".github/workflows/release-frozen.yml"
@@ -33,6 +40,17 @@ permissions:
 concurrency:
   group: release-frozen-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
+
+env:
+  # The release channel of tag pushes and dispatches (pull requests and merge
+  # groups never sign or publish):
+  #   prerelease  the default: a GitHub prerelease, archives as workflow artifacts;
+  #   ga          a normal release, refused unless every platform is signed;
+  #   restricted  builds and signs, publishes nothing (M46.E9).
+  # Tag pushes read the repository variable KRELLBOT_RELEASE_CHANNEL. A
+  # dispatch reads its release_channel input, except that the variable set to
+  # restricted holds every run restricted. Any other value fails the build.
+  RELEASE_CHANNEL: ${{ vars.KRELLBOT_RELEASE_CHANNEL == 'restricted' && 'restricted' || inputs.release_channel || vars.KRELLBOT_RELEASE_CHANNEL || 'prerelease' }}
 
 jobs:
   build:
@@ -70,14 +88,34 @@ jobs:
       # fails the run closed with a clear error message — release
       # automation must pin the CDN per matrix.
       KRELLBOT_RELEASE_BASE_URL: ${{ vars.KRELLBOT_RELEASE_BASE_URL }}
+      # Every uv command installs exactly what uv.lock pins and never
+      # re-locks, so ``uv run`` cannot resolve newer packages into the build.
+      UV_FROZEN: "1"
     steps:
-      - uses: actions/checkout@v4
+      - name: Resolve the release channel
+        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
+        shell: bash
+        run: |
+          set -euo pipefail
+          case "${RELEASE_CHANNEL}" in
+            prerelease|ga)
+              echo "Release channel: ${RELEASE_CHANNEL}" ;;
+            restricted)
+              echo "Release channel: restricted. This run builds and signs but publishes nothing:"
+              echo "no release, tag, installer manifest, image or archive artifact (M46.E9)." ;;
+            *)
+              echo "::error::Unknown release channel '${RELEASE_CHANNEL}'; expected prerelease, ga or restricted"
+              exit 1 ;;
+          esac
 
-      - uses: astral-sh/setup-uv@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (Node 24)
+
+      # Freeze with Python 3.13, which CI tests.
+      - uses: astral-sh/setup-uv@1c37ad07a6a961277cf70c0d37d6f313000f5884 # v10.3.0 (Node 24)
         with:
-          python-version: "3.11"
+          python-version: "3.13"
 
-      # Pin Node 22 with actions/setup-node@v4 before the freeze step.
+      # Pin Node 22 with actions/setup-node before the freeze step.
       # The Vite build needs the dev toolchain (vite, @vitejs/plugin-react,
       # typescript, vitest) on PATH. ``npm ci`` alone is NOT enough: the
       # github-hosted runners export ``NODE_ENV=production`` by default and
@@ -86,7 +124,9 @@ jobs:
       # ``frontend/dist/index.html`` exists when PyInstaller is invoked —
       # ``scripts/freeze.freeze()`` refuses to start PyInstaller when the
       # built index is missing.
-      - uses: actions/setup-node@v4
+      # "(Node 24)" in the pin's label is the runtime the action itself runs
+      # on, as in ci.yml; node-version picks the Node the build installs.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0 (Node 24)
         with:
           node-version: "22"
 
@@ -102,7 +142,7 @@ jobs:
         run: npm --prefix frontend run build
 
       - name: Sync dependencies
-        run: uv sync --group dev
+        run: uv sync --frozen --group dev
 
       - name: Run unit tests
         run: uv run pytest -q tests/test_release_archive.py tests/test_frozen_main.py tests/test_ci_smoke_frozen_paper.py tests/test_release_signing_gates.py tests/test_macos_app_bundle.py
@@ -254,7 +294,7 @@ jobs:
         # failed smoke so the missing resource/refusal can be diagnosed
         # without re-running a native build.
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         with:
           name: frozen-paper-smoke-${{ matrix.platform_tag }}-${{ matrix.arch }}
           path: |
@@ -296,6 +336,11 @@ jobs:
             requested=true
           elif [ "${VAR_SIGN}" = "true" ] || [ "${VAR_SIGN}" = "1" ]; then
             requested=true
+          fi
+          # The restricted channel builds and signs (M46.E9): it never ships unsigned.
+          if [ "${RELEASE_CHANNEL}" = "restricted" ] && [ "${requested}" != "true" ]; then
+            echo "::error::The restricted channel builds and signs, but this run did not request signing. Dispatch with sign_release=true or set the repository variable KRELLBOT_SIGN_RELEASE=true."
+            exit 1
           fi
           echo "requested=${requested}" >> "$GITHUB_OUTPUT"
           if [ "${requested}" = "true" ]; then
@@ -560,8 +605,14 @@ jobs:
             --signtool "$SIGNTOOL" "${args[@]}"
 
       - name: Upload archive and manifest
-        if: github.event_name != 'pull_request' && github.event_name != 'merge_group'
-        uses: actions/upload-artifact@v4
+        # A public repository's workflow artifacts are readable by anyone with
+        # read access. Only prerelease and ga deliver archives this way; the
+        # restricted channel (and any unknown channel) uploads none (M46.E9).
+        if: >-
+          github.event_name != 'pull_request'
+          && github.event_name != 'merge_group'
+          && (env.RELEASE_CHANNEL == 'prerelease' || env.RELEASE_CHANNEL == 'ga')
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         with:
           name: krellbot-${{ matrix.platform_tag }}-${{ matrix.arch }}
           path: |
@@ -625,7 +676,7 @@ jobs:
 
       - name: Upload unsigned merge-group candidate
         if: github.event_name == 'merge_group' || github.event_name == 'pull_request'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         with:
           name: paper-candidate-${{ matrix.platform_tag }}-${{ matrix.arch }}
           path: candidate-artifacts/
@@ -634,7 +685,7 @@ jobs:
 
       - name: Preserve native installed-app evidence
         if: always() && matrix.browser
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2 (Node 24)
         with:
           name: ${{ matrix.platform_tag }}-installed-preview-evidence
           path: |
@@ -646,13 +697,16 @@ jobs:
   publish:
     name: publish GitHub release assets
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push'
+    # Tag pushes carry no dispatch input, so the repository variable is their
+    # RELEASE_CHANNEL. Only prerelease and ga publish; restricted, or any
+    # unknown value, never reaches this job.
+    if: startsWith(github.ref, 'refs/tags/v') && github.event_name == 'push' && contains(fromJSON('["prerelease", "ga"]'), vars.KRELLBOT_RELEASE_CHANNEL || 'prerelease')
     runs-on: ubuntu-latest
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/download-artifact@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1 (Node 24)
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2 (Node 24)
         with:
           path: release-assets
           pattern: krellbot-*
@@ -662,25 +716,58 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          mapfile -t zips < <(find release-assets -type f -name '*.zip' | sort)
-          if [ "${#zips[@]}" -eq 0 ]; then
-            echo "::error::no release zips downloaded"
-            exit 1
-          fi
+          # All three builds still supply evidence to --verify-archives.
+          # Only supported desktop ZIPs belong on the GitHub release.
+          zips=(
+            release-assets/krellbot-windows-x86_64.zip
+            release-assets/krellbot-macos-arm64.zip
+          )
+          for zip in "${zips[@]}"; do
+            test -s "$zip" || { echo "::error::Missing desktop ZIP $zip"; exit 1; }
+          done
+          # Each ZIP is published with its SHA-256 manifest and signing status
+          # beside it. --verify-archives below checks both against the ZIP.
+          evidence=()
+          for zip in "${zips[@]}"; do
+            target="${zip##*/krellbot-}"
+            target="${target%.zip}"
+            evidence+=("release-assets/manifest-${target}.json" "release-assets/signing-status-${target}.json")
+          done
+
+          # RELEASE_CHANNEL decides the release type. prerelease (the default)
+          # publishes a GitHub prerelease. ga publishes a normal release, which
+          # the notes helper refuses unless every platform is signed. Any other
+          # channel, restricted included, publishes nothing.
+          channel="${RELEASE_CHANNEL:-prerelease}"
+          case "$channel" in
+            prerelease) prerelease_flag=--prerelease ;;
+            ga) prerelease_flag= ;;
+            *) echo "::error::Release channel '$channel' publishes nothing"; exit 1 ;;
+          esac
 
           # Honest release notes from signing-status markers. Never claim
           # notarized / Authenticode unless the platform markers say so.
-          # Channel stays --prerelease until owner flips ARTIFACTS_SIGNED
-          # (M12.2 / M13.3) — this job does not promote to GA.
           # Unsigned candidates retain the "Not notarized" and
           # "Not Authenticode-signed" notes when verification passes.
-          NOTES="$(python3 scripts/ci_release_notes_from_signing_status.py --root release-assets --sha "${GITHUB_SHA}" --verify-archives)"
+          NOTES="$(python3 scripts/ci_release_notes_from_signing_status.py --root release-assets --sha "${GITHUB_SHA}" --verify-archives --channel "$channel")"
 
           if ! gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
             gh release create "${GITHUB_REF_NAME}" \
               --repo "${GITHUB_REPOSITORY}" \
               --title "${GITHUB_REF_NAME}" \
-              --prerelease \
+              ${prerelease_flag:+"$prerelease_flag"} \
               --notes "${NOTES}"
           fi
-          gh release upload "${GITHUB_REF_NAME}" "${zips[@]}" --repo "${GITHUB_REPOSITORY}" --clobber
+          # --clobber replaces only same-name assets. Inspect the entire target,
+          # including drafts and later pages, before touching either desktop ZIP.
+          api_url=$(gh release view "${GITHUB_REF_NAME}" --repo "${GITHUB_REPOSITORY}" --json apiUrl --jq .apiUrl)
+          release_id=${api_url##*/}
+          [[ $release_id =~ ^[0-9]+$ ]] || { echo "::error::Invalid target release ID"; exit 1; }
+          assets=$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases/$release_id/assets" --jq '.[].name')
+          while IFS= read -r asset; do
+            case "$asset" in
+              *[Ll][Ii][Nn][Uu][Xx]*.[Zz][Ii][Pp]) echo "::error::Target release already contains a Linux ZIP. Owner review required."; exit 1 ;;
+            esac
+          done <<< "$assets"
+
+          gh release upload "${GITHUB_REF_NAME}" "${zips[@]}" "${evidence[@]}" --repo "${GITHUB_REPOSITORY}" --clobber
