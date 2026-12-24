@@ -1,4 +1,5 @@
 import { FillModel, ScoredModels } from "./FillModel";
+import { WorkerCapacity } from "./WorkerCapacity";
 import {
   memo,
   useCallback,
@@ -2087,6 +2088,7 @@ export function ResearchView({
           </div>
         </div>
       </details>
+      <WorkerCapacity />
       <div className="kbot-research__runbar" data-testid="research-runbar">
         <button
           type="button"

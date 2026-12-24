@@ -30,6 +30,7 @@ _PUBLIC_MESSAGES = (
     "Scenario changed. Replay the recording again.",
     "Choose a decision in the recording.",
     "Paper history unavailable.",
+    "Invalid execution scenario.",
     "Supply 2 to 100 observations.",
     "Order observations by strictly increasing capture time.",
     "Invalid recording or replay strategy.",
@@ -62,7 +63,11 @@ _PUBLIC_MESSAGES = (
     "Capture requires public provider data.",
     "Another capture pass is still running.",
     "The local capture archive could not be read or written.",
+    "The local forecast records could not be read.",
+    "The local store is busy. Try again shortly.",
+    "The saved event family limits could not be read. Restore them before freezing a split.",
     "Review both legs and check the paired observations.",
+    "Check both sets of contracts and exclusions.",
 )
 _FALLBACK_MESSAGES = {
     400: "Check the market, strategy and request fields.",
@@ -111,6 +116,27 @@ async def _payload(request: Request, limit: int):
 
 def register(app: FastAPI) -> None:
     from krellbot.api.app import _gate_get, _gate_state_change
+
+    @app.post("/api/v1/research/candidates")
+    async def venue_candidates(request: Request):
+        from krellbot.application.cross_venue import scan
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 2 * 1024 * 1024)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            if set(body) != {"kalshi", "polymarket", "exclude", "at_ms"}:
+                raise ValueError
+            result = await run_in_threadpool(scan, state.home, **body)
+            return JSONResponse(result, headers=_NO_STORE)
+        except (TypeError, ValueError, KeyError, ArithmeticError, RecursionError):
+            return _error(
+                PredictionReadError(400, "invalid_candidates", "Check both sets of contracts and exclusions.")
+            )
 
     @app.post("/api/v1/research/paired-simulation")
     async def paired_simulation(request: Request):
@@ -255,11 +281,13 @@ def register(app: FastAPI) -> None:
         if isinstance(body, JSONResponse):
             return body
         if (
-            set(body) - {"recording_sha256", "comparison"} != {"recording", "strategy"}
+            set(body) - {"recording_sha256", "comparison", "execution"} != {"recording", "strategy"}
             or not isinstance(body.get("recording_sha256", ""), str)
             or not isinstance(body.get("comparison", {}), dict)
         ):
             return _error(PredictionReadError(400, "invalid_replay", "Supply a recording and strategy."))
+        if not isinstance(body.get("execution", {}), dict):
+            return _error(PredictionReadError(400, "invalid_replay", "Invalid execution scenario."))
         try:
             result = await run_in_threadpool(replay, home=request.app.state.krellbot.home, **body)
         except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError) as exc:
@@ -435,13 +463,21 @@ def register(app: FastAPI) -> None:
 
     @app.get("/api/v1/prediction-forecasts")
     def forecast_registry(request: Request):
+        import sqlite3
+
         from krellbot.application.forecasts import ForecastRegistry
 
         state = request.app.state.krellbot
         denied = _gate_get(request, state)
         if denied is not None:
             return denied
-        return JSONResponse({"forecasts": ForecastRegistry(state.home).rows()}, headers=_NO_STORE)
+        try:
+            return JSONResponse({"forecasts": ForecastRegistry(state.home).rows()}, headers=_NO_STORE)
+        except (ValueError, TypeError, KeyError, AttributeError, RecursionError, sqlite3.Error, OSError):
+            # A damaged registry or holdout record shows no records at all, never unmasked ones.
+            return _error(
+                PredictionReadError(503, "forecasts_unavailable", "The local forecast records could not be read.")
+            )
 
     @app.post("/api/v1/prediction-forecasts")
     async def declare_forecast(request: Request):
@@ -479,3 +515,52 @@ def register(app: FastAPI) -> None:
             return _error(exc)
         except ValueError:
             return _error(PredictionReadError(400, "invalid_observation", "Invalid observation."))
+
+    @app.post("/api/v1/prediction-forecasts/split")
+    async def forecast_split(request: Request):
+        from krellbot.application.forecast_split import FrozenSplit
+        from krellbot.execution.family_risk import FamilyRefused
+        from krellbot.storage.database import StoreBusy, StoreError
+
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        body = await _payload(request, 1024)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            holdout = FrozenSplit(state.home)
+            if set(body) == {"reveal"}:
+                data = await run_in_threadpool(holdout.reveal, body["reveal"])
+            elif set(body) == {"cutoff_ms", "embargo_ms"}:
+                data = await run_in_threadpool(holdout.lock, **body)
+            else:
+                return _error(PredictionReadError(400, "invalid_split", "Invalid holdout request."))
+            return JSONResponse(data, headers=_NO_STORE)
+        except StoreBusy:
+            # Another writer holds the store. Nothing was locked or revealed, so it can be retried.
+            return _error(
+                PredictionReadError(409, "holdout_busy", "The local store is busy. Try again shortly.", retry_after=1)
+            )
+        except FamilyRefused:
+            # Read before any forecast record, so it says nothing about outcomes. A missing link could leak.
+            return _error(
+                PredictionReadError(
+                    503,
+                    "family_risk_unknown",
+                    "The saved event family limits could not be read. Restore them before freezing a split.",
+                )
+            )
+        except (ValueError, StoreError):
+            # One answer for every other refusal, a damaged store included.
+            return JSONResponse(
+                {
+                    "error": {
+                        "code": "holdout_unavailable",
+                        "message": "Check the frozen split or eligible event coverage.",
+                    }
+                },
+                status_code=409,
+                headers=_NO_STORE,
+            )

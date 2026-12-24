@@ -8,7 +8,14 @@ from decimal import Decimal
 from functools import lru_cache
 from importlib import resources
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, validators
+
+# JSON Schema counts 4000.0 as an integer. The engine multiplies Decimals by
+# these counts, so a whole number written as a float is refused here.
+_WHOLE_NUMBERS = validators.extend(
+    Draft202012Validator,
+    type_checker=Draft202012Validator.TYPE_CHECKER.redefine("integer", lambda _checker, value: type(value) is int),
+)
 
 # Free-text metadata must be portable. Never repeat a rejected value in the message.
 _PRIVATE = re.compile(
@@ -22,7 +29,7 @@ _PRIVATE = re.compile(
 @lru_cache(maxsize=1)
 def _validator() -> Draft202012Validator:
     raw = resources.files(__package__).joinpath("schema-execution-v1.1.json").read_text(encoding="utf-8")
-    return Draft202012Validator(json.loads(raw))
+    return _WHOLE_NUMBERS(json.loads(raw))
 
 
 def check_execution(pack: dict) -> list[dict]:
@@ -71,11 +78,11 @@ def recurring_plan(pack: dict) -> bool:
         return False
     entries = plan.get("entries")
     return (
-        set(plan) == {"entries", "budget_schedule"}
+        "budget_schedule" in plan
+        and set(plan) <= {"entries", "budget_schedule", "take_profits", "trailing_stop_bps"}
         and isinstance(entries, list)
-        and len(entries) == 1
-        and isinstance(entries[0], dict)
-        and entries[0].get("order_type") == "market"
+        and bool(entries)
+        and all(isinstance(row, dict) and row.get("order_type") == "market" for row in entries)
     )
 
 

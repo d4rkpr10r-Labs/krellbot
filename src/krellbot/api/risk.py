@@ -37,6 +37,21 @@ def register(app: FastAPI) -> None:
             return JSONResponse({"code": "unexpected_parameter"}, status_code=400, headers=_NO_STORE)
         return JSONResponse(paper_exposure(state.home), headers=_NO_STORE)
 
+    @app.get("/api/v1/paper/protections")
+    def protections(request: Request):
+        from krellbot.application.protection_report import protection_report
+
+        state = request.app.state.krellbot
+        denied = _gate_get(request, state)
+        if denied is not None:
+            return denied
+        if request.query_params:
+            return JSONResponse({"code": "unexpected_parameter"}, status_code=400, headers=_NO_STORE)
+        try:
+            return JSONResponse(protection_report(state.home), headers=_NO_STORE)
+        except (OSError, ValueError, TypeError, ArithmeticError):
+            return JSONResponse({"code": "protections_unavailable"}, status_code=503, headers=_NO_STORE)
+
     @app.get("/api/v1/paper/family-risk")
     def families(request: Request):
         state = request.app.state.krellbot

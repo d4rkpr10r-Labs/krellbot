@@ -36,7 +36,7 @@ from krellbot import paths as kb_paths
 from krellbot.data.candles import TF_MS, drop_forming, is_forming, pricing_close
 from krellbot.data.expanded_spot import Rules as PublicRules
 from krellbot.data.instruments import InstrumentMetadataError
-from krellbot.execution.recurring import Installment
+from krellbot.execution.recurring import TAKE_PROFIT, Installment
 from krellbot.pack.venue_registry import PUBLIC_MARKETS
 from krellbot.venues.base import (
     Balance,
@@ -47,6 +47,7 @@ from krellbot.venues.base import (
     OrderRef,
     PairRules,
     Truth,
+    VenueRejectedError,
 )
 
 STATE_FILENAME_TEMPLATE = "paper-{venue}.json"
@@ -399,13 +400,16 @@ class PaperVenue:
             # One stop covers the whole campaign. Never lower the previous
             # protection or absorb unrelated holdings into the order.
             old = [o for o in self._state["open_orders"] if o["pair"] == pair and o.get("stop_price") is not None]
-            if len(old) > 1 or sum((Decimal(str(o["qty"])) for o in old), Decimal(0)) != order.owned:
+            if not order.protected_by([(o.get("coid"), o.get("side"), Decimal(str(o["qty"]))) for o in old]):
                 order.reason = "protection_mismatch"
                 raise ValueError("paper: protection mismatch")
             if old:
                 stop = max(stop, Decimal(str(old[0]["stop_price"])))
                 self._state["open_orders"].remove(old[0])
+            order.stop_coid = coid
             protected += order.owned
+            if order.ladder is not None:
+                order.ladder.buy(owned=order.owned, qty=qty, price=buy_price)
             order.allocated += order.budget
             order.debit = notional + fee
             order.reason = "filled"
@@ -477,19 +481,62 @@ class PaperVenue:
             stop_price=stop_q,
         )
 
-    def place_exit(self, coid: str, qty: Decimal, *, pair: str) -> OrderRef:
-        rules = self.rules(pair)
+    def modeled_exit_price(self, pair: str) -> Decimal | None:
         last_close = self._last_close_for(pair)
         if last_close is None:
-            raise ValueError("paper: no candle available to price exit")
+            return None
+        return _quantize(last_close * (Decimal(1) - self._slip), self.rules(pair).price_decimals)
+
+    def place_exit(self, coid: str, qty: Decimal, *, pair: str, order: Installment | None = None) -> OrderRef:
+        rules = self.rules(pair)
         if isinstance(rules, PublicRules):
+            if order is not None:
+                # Registry v2 refuses v1.1 plans: no profit sale or remainder stop is modeled on its lot and ticks.
+                raise ValueError("paper: registry v2 markets do not model take-profit ladders")
+            # Registry v2 prices the sale from the unrounded close by the venue's own
+            # increments and fee (ADR 1009), never by ``modeled_exit_price``'s decimal places.
+            last_close = self._last_close_for(pair)
+            if last_close is None:
+                raise ValueError("paper: no candle available to price exit")
             sell_price, fee = rules.sale(qty, last_close * (Decimal(1) - self._slip), self.owned_qty(pair))
-            proceeds = qty * sell_price
         else:
-            sell_price = (last_close * (Decimal(1) - self._slip)).quantize(
-                Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
-            )
-            proceeds = qty * sell_price
+            sell_price = self.modeled_exit_price(pair)
+            if sell_price is None:
+                raise ValueError("paper: no candle available to price exit")
+        remainder = None
+        if order is not None and order.ladder is not None:
+            # Only the sale the ladder decided, and never a sale of no units.
+            # The price is read again here, from new candles on an online
+            # run, so it can be below the target the tick saw. Each refusal
+            # comes before anything in the wallet changes, and is typed: the
+            # tick journals its code and settles the sale as never executed.
+            if (
+                not qty > 0
+                or (coid, pair, qty) != (order.coid, order.pair, order.ladder.sell)
+                or sell_price < order.ladder.minimum
+            ):
+                order.refuse_sale("profit_price_not_met")
+                raise VenueRejectedError("paper", "profit_price_not_met")
+            old = [o for o in self._state["open_orders"] if o["pair"] == pair and o.get("stop_price") is not None]
+            if (
+                not order.protected_by([(o.get("coid"), o.get("side"), Decimal(str(o["qty"]))) for o in old])
+                or qty > order.owned
+            ):
+                order.refuse_sale("protection_mismatch")
+                raise VenueRejectedError("paper", "protection_mismatch")
+            if qty < order.owned:
+                remainder = {**old[0], "qty": order.owned - qty}
+                if order.ladder.stop is not None:
+                    # The higher of the resting stop and this bar's: the signal's own, or the trail.
+                    remainder["stop_price"] = max(
+                        Decimal(str(remainder["stop_price"])),
+                        _quantize(order.ladder.stop, rules.price_decimals),
+                    )
+            order.ladder.complete()
+            order.reason = TAKE_PROFIT
+            self._state.setdefault("installments", {})[order.arm_id] = order.finish(None)
+        proceeds = qty * sell_price
+        if not isinstance(rules, PublicRules):
             fee = (proceeds * Decimal(self._fee_bps) / Decimal(10_000)).quantize(
                 Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
             )
@@ -518,6 +565,8 @@ class PaperVenue:
             for o in self._state["open_orders"]
             if not (o.get("pair") == pair and (o.get("coid") == coid or o.get("stop_price") is not None))
         ]
+        if remainder is not None:
+            self._state["open_orders"].append(remainder)
         self._persist()
         return OrderRef(
             id=coid,
