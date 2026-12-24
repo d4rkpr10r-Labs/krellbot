@@ -521,6 +521,8 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - PaperMarkets.tsx:83,212 and ArmedRecordsList.tsx:96 leave Start and Resume enabled while the entry freeze status is unknown; the server still refuses (#914 re-review).
 - EntryFreeze.tsx keeps `open` after the disclosure unmounts, so a later freeze can show receipts read under the earlier one (#914 re-review).
 - "Kill switch" wording remains in OperationsView.tsx:78,241,619, ArmedRecordsList.tsx:902, ToolResultCard.tsx:382 and RevisionCompare.tsx:820 beside the renamed entry freeze.
+- `POST /api/v1/commands` (`async def commands`, `api/app.py`) runs `paper.pause_entries` and `paper.disarm` on the event loop, so a pause or stop that waits for a busy paper entry lock stalls every API request for up to 5 s (R-11 review).
+- `_drop_new_arm` (`application/paper.py`) removes the paper run a failed loss-limit arm added without taking the paper entry lock, so a buy of that run that has passed its check under the lock can still commit (R-11 review).
 - A pipe at config.json blocks load_config, and a deeply nested one raises RecursionError as a 500.
 - storage/read_only.py `immutable=1` reads can tear if another process checkpoints on close during the read.
 - SpotStopVariant.tsx shows raw `result.pnl` (can read "0E-10") and counts bars from zero beside the sensitivity table's bar numbers from one.
