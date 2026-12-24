@@ -42,7 +42,8 @@ the run holds a position bought before it.
 - For [grid replay](grid-replay.md), pair two or more GTC limit entries with
   `grid.sell_limits` and choose `grid_cross` or `depth_constrained`. A grid
   cannot combine with a schedule or independent profit and trailing rules.
-  No page or route runs it yet, so it stays inspection-only.
+  **Strategies** can replay it on a recording. It cannot be armed or
+  backtested, so it stays inspection-only.
 - Only limit orders specify a `limit_price`. Both order types can use
   immediate-or-cancel (`ioc`) or fill-or-kill (`fok`). Limit orders also
   accept good-till-cancelled (`gtc`) and good-till-date (`gtd`). Only

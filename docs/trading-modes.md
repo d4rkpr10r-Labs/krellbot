@@ -154,7 +154,7 @@ timeframe, start the run again.
 ### Grid (`kind: "grid"`)
 
 A 1.1 plan can describe a multi-order ladder with P&L per level. See
-[Grid replay](grid-replay.md). No page or route runs it yet.
+[Grid replay](grid-replay.md). **Strategies** can replay it on a recording.
 
 Requires `mode.levels` (integer 2–50): how many long-only grid steps the pack
 describes. Band edges and triggers stay in `indicators` + `entry` / `exit`

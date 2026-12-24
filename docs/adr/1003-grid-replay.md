@@ -34,8 +34,9 @@ rows, and a replay stops above 100,000 fills. These bounds keep one call
 within seconds and its JSON result within tens of megabytes. The call
 needs more memory than that while it runs. A measured replay of 100,000
 frames and 1,000,000 rows returned 21.7 MB of JSON and grew the process by
-228 MB. The engine is a library: no page, route or command calls it yet,
-and a later pull request adds it to the web workstation. Only this replay
+228 MB. The web workstation runs the engine from **Strategies** through a
+local route. That route takes a recording of at most 1 MiB and replays only
+a saved, validated grid revision. No command calls it. Only this replay
 declares `grid_cross` and its own `depth_constrained` assumptions. Existing
 v1 histories, other paper schedules and the shared fill models are
 unchanged.

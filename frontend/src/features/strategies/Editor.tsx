@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type JSX } from "react";
 import "./Editor.signal.css";
 import "./Editor.saveKeyboard.signal.css";
+import { GridReplay } from "./GridReplay";
 import { EditorCsvExport } from "./EditorCsvExport";
 import { summarizeDraftState } from "./draftStateLabel";
 import type {
@@ -640,10 +641,13 @@ export function Editor({
   const canOpenInRun =
     lastSummary !== null && lastSummary.state === "validated" && !planOnly;
   const editedSinceSave = lastSummary !== null && rawJson !== savedBytes;
+  const execution = lastSummary?.pack.execution;
+  const gridRevision = isPlan && lastSummary?.state === "validated" && !editedSinceSave &&
+    execution && typeof execution === "object" && "grid" in execution ? lastSummary.revision_id : null;
   const hasDraft = rawJson.trim() !== "";
   const nextStep = !hasDraft && !lastSummary ? "create"
     : !lastSummary || editedSinceSave ? "save"
-    : canOpenInRun ? "run" : "validate";
+    : gridRevision ? "grid" : canOpenInRun ? "run" : "validate";
 
   const handleOpenInRun = (): void => {
     if (!canOpenInRun || !lastSummary) {
@@ -995,7 +999,9 @@ export function Editor({
             </header>
             <div className="kbot-strategy-editor__group-body">
               <p className="kbot-strategy-editor__hint">
-                {planOnly
+                {gridRevision
+                  ? "Replay this saved grid against closed bars or a recorded book."
+                  : planOnly
                   ? "Spot plan 1.1. Validate to check whether the paper engine supports every instruction."
                   : isPlan && canOpenInRun
                   ? recurringPlanHint(lastSummary?.pack)
@@ -1003,6 +1009,7 @@ export function Editor({
                   ? "Choose a market and simulated balance in Run. Review both before you start."
                   : "Needs a validated revision"}
               </p>
+              {gridRevision && <GridReplay key={gridRevision} revision={gridRevision} />}
               <div className="kbot-strategy-editor__actions">
                 <button
                   type="button"
