@@ -8,15 +8,14 @@ import re
 import time
 from dataclasses import dataclass
 from decimal import Context, Decimal, localcontext
-from types import MappingProxyType
 
 from krellbot.data.hyperliquid_public import SpotInfoTransport, _spot_name
 from krellbot.data.spot_public import PublicCandleTransport
 from krellbot.domain.replay_arithmetic import replay_context
+from krellbot.pack.venue_registry import PUBLIC_MARKETS as MARKETS
 from krellbot.paths import atomic_write
 from krellbot.venues.base import PairRules
 
-MARKETS = MappingProxyType({"hyperliquid": "UBTC-USDC", "hollaex": "BTC-USDT"})
 _HOLLAEX = "https://api.hollaex.com/v2/"
 _TTL = 86400
 _MAX_TERMS_BYTES = 64 * 1024
@@ -85,6 +84,41 @@ class Rules(PairRules):
     def spendable(self, gross):
         with localcontext(_terms_context()):
             return self.size(gross * (1 - self.fee_rate) if self.venue == "hollaex" else gross)
+
+    def fundable(self, budget, close, slip):
+        with localcontext(_terms_context()):
+            price = self.price(close * (1 + slip))
+            if price <= 0:
+                return Decimal(0)
+            unit = price * (1 + self.fee_rate) if self.venue == "hyperliquid" else price
+            return self.size(min(budget / unit, self.max_size or budget / unit))
+
+    def entry(self, quantity, close, slip, stop):
+        with localcontext(_terms_context()):
+            price = self.price(close * (1 + slip))
+            protect, trigger = self.spendable(quantity), self.price(stop)
+            self.check(quantity, price)
+            self.check(protect, trigger)
+            if trigger >= price:
+                raise ValueError("stop must rest below acquisition price")
+            notional = quantity * price
+            base_fee = quantity * self.fee_rate if self.venue == "hollaex" else Decimal(0)
+            quote_fee = notional * self.fee_rate if self.venue == "hyperliquid" else Decimal(0)
+            return price, protect, trigger, base_fee, quote_fee
+
+    def sale(self, quantity, price, owned, *, resting=False):
+        with localcontext(_terms_context()):
+            execution = self.price(price)
+            if resting:
+                # The order met the placement limits when accepted. A later
+                # gap or execution slippage cannot cancel its protection.
+                if quantity <= 0 or execution <= 0:
+                    raise ValueError("invalid triggered amount")
+            else:
+                self.check(quantity, execution)
+            if quantity > owned:
+                raise ValueError("insufficient spendable base")
+            return execution, quantity * execution * self.fee_rate
 
     def check(self, quantity, price):
         if (

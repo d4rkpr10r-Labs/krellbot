@@ -79,6 +79,12 @@ def check(pack: Any, *, expand_parameters: bool = True) -> list[dict]:
     if kind == "unknown" and "schema_version" in pack:
         return [{"field": "schema_version", "message": UNKNOWN_REFUSAL}]
     schema = _schema()
+    if "venue_registry_version" in pack:
+        from .venue_registry import extension_schema
+
+        if type(pack["venue_registry_version"]) is not int or pack["venue_registry_version"] != 2:
+            return [{"field": "venue_registry_version", "message": "Expected the integer registry version 2."}]
+        schema = extension_schema(schema)
     validator = jsonschema.Draft202012Validator(schema)
     seen: set[tuple] = set()
     for err in validator.iter_errors(pack):

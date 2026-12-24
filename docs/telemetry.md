@@ -276,6 +276,7 @@ refuses a live run before it reads a key or contacts the exchange.
 | Markets | `external-api.kalshi.com`, `gamma-api.polymarket.com`, `clob.polymarket.com` | Requests for public market lists, prices, order books and history, and the reads a prediction paper run makes when you check it there. No key, no account, and no redirect is followed. Only production data is read: no demo host is contacted. |
 | Keep the workstation open: it reads its alert list every few seconds | the SMTP server you set | An email for each new alert, only once you turn email alerts on. |
 | Add a license key, open the pack catalogue, check out a pack or ask for a refund | `krellbot.dev` | Your license key when you add it, and the checkout and refund requests for a pack. Opening the catalogue sends no key. Never an exchange key. |
+| Choose Buy subscription in a development build with an injected test store | `checkout.stripe.com` | The browser opens the test session URL. The engine sends the installation nonce only to the fake store. Default builds offer no checkout. |
 | Settings → Trust & billing → Record disclosed referral attribution | `krellbot.dev` | A referral record: its kind (an exchange sign-up), the exchange you chose, the time, a random receipt id, a schema version and a fixed disclosure label. It names no pack, key or balance. It is sent whether or not telemetry is on. |
 | Packs: community packs | `raw.githubusercontent.com` | Requests for the community pack index and pack files, only under the community packs repository. |
 | Telemetry funnel events | `krellbot.dev` | Only while telemetry is on. |
@@ -328,8 +329,9 @@ set it:
   catalogue, checkout, refund and referral requests. Any other value is
   ignored there.
 - The older license check of `krellbot list`, `show`, `search` and `run`
-  tries `KRELLBOT_API` whatever its scheme, plain `http://` included, then an
-  address saved in `~/.krellbot/api-base`, then `krellbot.dev`, then
+  tries the HTTPS origin in `KRELLBOT_API` first. It accepts a trailing
+  `/api` for compatibility and ignores plain HTTP overrides. Next it tries
+  the address saved in `~/.krellbot/api-base` as written, then `krellbot.dev`, then
   `krellbot.pages.dev`. It sends the license key to each in turn until one
   answers with JSON, or with an error whose JSON body gives a `status`.
   After any other error, an answer that is not JSON, or no answer at all, it

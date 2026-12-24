@@ -23,10 +23,12 @@ FORMAT = "krellbot.experiment.v1"
 # A research run has one step per bar: 100,000 is about 11 years of hourly bars.
 MAX_STEPS = 100_000
 # A prediction replay reads at most this many observations (`predictions.replay.MAX_FRAMES`).
-MAX_OBSERVATIONS = 100
+# Most have no fill, so a full replay with one order is about 2 MB.
+MAX_OBSERVATIONS = 10_000
 # A bar fills a signal and its stop at most.
 MAX_SPOT_FILLS = 4
-# An event order fills once per book level it takes (`predictions.replay.LEVELS`).
+# An event order fills once per book level it takes. Capture keeps 20 (`predictions.replay.LEVELS`).
+# Replay reads up to 50 from an imported file, so v1 cannot record a run whose order took more than 20.
 MAX_EVENT_FILLS = 20
 MAX_PACK_BYTES = 256 * 1024
 # Room for long runs with exact amounts, since most bars have no fill. A run with fills

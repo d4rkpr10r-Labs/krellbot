@@ -166,18 +166,18 @@ Version 1 requires each captured leg to equal the single reviewed term set: the 
 
 For Kalshi, the reviewed `rules` must equal its primary rules, a blank line, then its secondary rules. An empty part is left out, with no blank line. For Polymarket, `rules` must equal its primary rules and `source` its secondary rules, which name the resolution source. The reviewed `cutoff_ms` must equal each venue's close time. The study also checks native token identity. Kalshi settlement-source review relies on the operator's declaration.
 
-Each leg is one immediate purchase across its recorded levels. A capture taken after `at_ms` is refused. The book and the market observation must each be at most 60 seconds older than `at_ms`. A quote must also be at most 60 seconds old, and not dated after `at_ms`. The quantity must suit each venue's captured step and minimum. Kalshi counts in steps of 0.01 contracts with a minimum of 0.01. Polymarket counts in steps of 0.01 with the market's own minimum order size. At each level the fill rounds down to the step, so size below one step is skipped. One malformed level on the leg's side of the book refuses the whole leg, even a level the purchase would not reach: off the price grid, out of order or outside 0 to 1, bids included. A best bid at or above the best ask also refuses it. Fees round per fill as one paper order does. Kalshi fee terms must come from a capture that records waivers, and they must still apply at `at_ms`. A waiver or known fee change that ends at or before `at_ms` refuses that leg. Each leg must settle in its own venue's cash. Recorded size caps every fill. A quote never supplies size. A leg that bought something lists the fee terms it used under `fee_schedule`, as a paper order records them, so a zero fee during a waiver shows its `waiver_until_ms`. Check **unmatched** even when both books filled something. Seven simulated contracts on one leg and two on the other would leave five unmatched on the first. USD and pUSD charges stay separate. No account, order or settlement is created.
+Each leg is one immediate purchase across its recorded levels. A capture taken after `at_ms` is refused. The book and the market observation must each be at most 60 seconds older than `at_ms`. A quote must also be at most 60 seconds old, and not dated after `at_ms`. The quantity must suit each venue's captured step and minimum. Kalshi counts in steps of 0.01 contracts with a minimum of 0.01. Polymarket counts in steps of 0.01 with the market's own minimum order size. At each level the fill rounds down to the step, so size below one step is skipped. One malformed level on the leg's side of the book refuses the whole leg, even a level the purchase would not reach: off the price grid or out of order, bids included. A best bid at or above the best ask also refuses it. Fees round per fill as one paper order does. Kalshi fee terms must come from a capture that records waivers, and they must still apply at `at_ms`. A waiver or known fee change that ends at or before `at_ms` refuses that leg. Each leg must settle in its own venue's cash. Recorded size caps every fill. A quote never supplies size. A leg that bought something lists the fee terms it used under `fee_schedule`, as a paper order records them, so a zero fee during a waiver shows its `waiver_until_ms`. Check **unmatched** even when both books filled something. Seven simulated contracts on one leg and two on the other would leave five unmatched on the first. USD and pUSD charges stay separate. No account, order or settlement is created.
 
 A leg's `status` is `filled` or `partial` when it bought something. Otherwise it gives the reason:
 
 - `missing`: the observation is null.
-- `invalid`: the observation cannot be read, or does not match its venue, market, outcome tokens or fee fields. A repeated price or a level without size anywhere in the book is also `invalid`.
+- `invalid`: the observation cannot be read, or does not match its venue, market, outcome tokens or fee fields. A price at or outside 0 and 1, a repeated price or a level without size anywhere in the book is also `invalid`.
 - `quote_only`: a quote without recorded size.
 - `invalid_quote`: a quote outside 0 to 1, more than 60 seconds old or dated after `at_ms`.
 - `source_change`: Polymarket's resolution source differs from the review.
 - `terms_change`: the rule text or close time differs from the review.
 - `ineligible`: the capture is dated after `at_ms`, or at `at_ms` the market is not open (paused or closed, for example), not yet open or past its close time. A combination market, an unsupported payoff or unsupported settlement bounds is also `ineligible`.
-- `currency_mismatch`: the market does not settle in its own venue's cash.
+- `currency_mismatch`: the market does not settle in its own venue's cash (USD on Kalshi, pUSD on Polymarket) or names no currency.
 - `settlement`: a result, settlement value or settlement time is recorded.
 - `no_depth`: no book, no asks on the leg's side, or nothing fills.
 - `stale`: the book or the market observation is more than 60 seconds older than `at_ms`.
@@ -200,11 +200,25 @@ Open **Markets → Compare two venues** to run it from the workstation. The libr
 
 Titles only nominate a pair. The two titles must share a word, and the shared words must be at least half of all their words. Common words such as "will", "above" and "not" do not count, and nor does a word ending in n't, such as "won't" or "isn’t". So a question and its opposite can still pair up. The numbers in both titles must match, in order. A number keeps its sign, a percent and a k, m or b scale. So "100k" matches "100,000" but not "100". "5%" does not match "5", ".5" does not match "5", and "-1" does not match "1". A pair is dropped when it is excluded, or when its exact terms were rejected in rule review. A shared word never shows that two rules are the same. At most 256 pairs are compared, and each capture is checked once.
 
-Each candidate shows the shared words, the review decision and digest, and the blocked fields. `equivalent` is true only when the exact terms were approved and both venues are `current`. An approval covers only the exact terms it was made on. `orientation` is `same` only when the pair is `equivalent`, and `unknown` otherwise. Titles never decide it, and the declared orientations do not either. Each contract has one declaration for all its partners. Two questions such as "Chiefs win" and "Eagles win" exclude each other, but both can lose, so they are not two sides of one bet. `declared_orientation` shows each venue's declaration, `yes` or `no`, or null when it is unknown. It is what was declared, not a check. A pair whose declarations differ stays on the list for review. Rule review blocks `orientation` for it, so it cannot be approved as it is.
+Each candidate shows the shared words, the review decision and digest, and the blocked fields. `equivalent` is true only when the exact terms were approved, both venues are `current` and one direction has a quoted ask on each venue: Kalshi YES with Polymarket NO, or Kalshi NO with Polymarket YES. An outcome with the status `no_depth`, `invalid_depth`, `crossed` or `quantity_rule` has no quoted ask, whatever asks its book records. Any other outcome has a quoted ask, and an ask counts whatever its size and fee status. A quoted ask is a price only, so a study of an `equivalent` pair can still match nothing, for example when fee terms are missing or the recorded size is below one step. Quoted asks are not a blocked field, so their absence never stops an approval, and an approval stays when its pair is not `equivalent`. An approval covers only the exact terms it was made on. `orientation` is `same` only when the pair is `equivalent`, and `unknown` otherwise. Titles never decide it, and the declared orientations do not either. Each contract has one declaration for all its partners. Two questions such as "Chiefs win" and "Eagles win" exclude each other, but both can lose, so they are not two sides of one bet. `declared_orientation` shows each venue's declaration, `yes` or `no`, or null when it is unknown. It is what was declared, not a check. A pair whose declarations differ stays on the list for review. Rule review blocks `orientation` for it, so it cannot be approved as it is.
 
 Each venue has a `status`. `current` means its capture passed the same checks as a two-leg study leg. The capture's rule text and close time equal the reviewed terms, and on Polymarket its source does too. The capture was taken no later than `at_ms`. The market is open at `at_ms`, settles in its own venue's cash and has no result. The book and market observation are at most 60 seconds old. Otherwise the status is `missing`, `invalid` or the study's reason, such as `terms_change` or `stale`. A venue that is not `current` adds `unverified_frame` to the blocked fields. No capture checks the other terms. The timezone, void, settlement and orientation terms on both venues, and the Kalshi source, are declarations only.
 
 For a `current` venue, each outcome shows its best ask, the venue's `minimum` order, and the estimated `fee` and `cost` of one order of that minimum, in the venue's own currency. Its status is then `estimated`, and `fee_schedule` shows the fee terms behind the fee, as in the two-leg study. During a Kalshi fee waiver the fee is 0 and `fee_schedule` shows `waiver_until_ms`, when the waiver ends. The fee rounds as one paper order does. A Kalshi order of 0.01 contracts at 0.50 costs 0.0052 USD, and 0.0002 of that is fee. That is not a rate per contract, so do not scale it. Missing, unversioned or expired fee terms leave the fee, cost and `fee_schedule` empty, with the status `fees_unknown`, `fees_unverified` or `fees_expired`. An outcome without usable depth shows only `no_depth`, `invalid_depth`, `crossed` or `quantity_rule`. USD and pUSD are never added together. The shortlist never uses recorded size, so it claims no fill. Only the two-leg study uses size. Nothing here places an order, paper or live, or saves anything.
+
+### Bind a review to both captures
+
+The three routes above review and study the declared terms. Three more routes also bind what each capture is: `candidates`, `rule-review` and `paired-simulation` under `/api/v1/research/native-v2/`. Each is the same authenticated, CSRF-protected local POST, and each needs exactly one `X-Krellbot-Pair-Review` header with the value `native-pair/v2`. A request without that header, with another value or with the header twice is refused. The routes above refuse the header. The workstation panel still uses the routes above.
+
+From each capture the server reads the event, the series, the recorded YES label and the settlement cash. On Polymarket it also reads the complete instrument: the condition and the YES and NO token IDs, in that order. That instrument must be valid for the market, and the book's copy of it must match. These two identities and both sets of declared terms make one digest, in its own format, `native-pair/v2`. A decision on the declared terms alone never counts for a native review, and a native decision never counts for the routes above.
+
+`candidates` takes the same four fields as the shortlist route. Each candidate adds `native`, with each venue's identity. A venue's identity is null when its capture cannot be read, or when its YES label or cash is not text, is longer than 1,024 characters or holds a character that UTF-8 cannot encode, such as a lone surrogate. Such a pair cannot be approved, and the rest of the batch still answers. The candidate's `review`, `review_sha256` and `blocked` come from the native review.
+
+`rule-review` takes `contracts`, both captures under `observations`, named `kalshi` and `polymarket`, and `at_ms`, up to 253402300799999. Add `sha256` and `decision` to decide. The body can be up to 256 KiB, as for the study. The answer adds `native` to the fields of the declared review, and its `format` is `native-pair/v2`. A candidate and a review of the same captures at the same `at_ms` give the same digest and blocked fields. `unverified_frame` is blocked when a capture has no identity, or fails a check of the two-leg study at `at_ms`. `yes_label` is blocked when a YES label is blank, a placeholder such as `unknown` or `n/a`, or holds a character that is not printable, other than a tab or line break. Either one stops an approval. A rejection still works. It revokes that exact pair, with those identities, and hides it from later native scans. A declared term that holds a character UTF-8 cannot encode gets the route's fixed 400, and no decision on it is saved.
+
+`paired-simulation` takes the fields of the two-leg study and `sha256`, the approved native digest. The study works the digest out again from both captures and refuses the request unless the two match and the digest is approved. A capture that is null, cannot be read or holds only a quote has no identity, so it refuses the study. The result has the `format` `paired-research/v2` and the `review_scope` `native-pair/v2`, both inside the data that `result_sha256` hashes.
+
+A new condition, swapped outcome tokens, another YES label, event, series or cash, or another market needs a new approval, even when the declared terms and every copy in the capture change together. New prices, sizes and fees keep the approval. The study checks them again, as the study of declared terms does, so a stale capture still fills nothing. These checks cover the captures you supply. They cannot show that a local file came from either venue. See [ADR 1311](adr/1311-native-pair-review.md).
 
 ### Compare two venues from the workstation
 
@@ -212,13 +226,13 @@ Open **Markets → Compare two venues**. Try the synthetic example, or choose yo
 
 Real venues word their rules differently, so no unedited Kalshi and Polymarket pair can be approved yet. Approval needs the same rule text on both sides. The example is synthetic. It was captured from test fixtures, not from the venues.
 
-Choose a pair to review. The panel shows each venue's terms as declarations. A current capture checks only the rule text and close time, and on Polymarket the source. Each of those terms says when it matches the capture. The other terms are marked as declared. The panel says **Same bet** only when the exact pair is approved and both captures are current. Otherwise it says the pair is not shown to be the same bet.
+Choose a pair to review. The panel shows each venue's terms as declarations. A current capture checks only the rule text and close time, and on Polymarket the source. Each of those terms says when it matches the capture. The other terms are marked as declared. The panel says **Same bet** only when the exact pair is approved, both captures are current and one direction has a quoted ask on each venue. Otherwise it says the pair is not shown to be the same bet. **No quoted opposing asks** means neither direction has a quoted ask on both venues. Approval cannot supply a price.
 
 Each quote is a price without size, for one order of the venue's minimum, in that venue's own cash. A zero Kalshi fee during a waiver shows when the waiver ends. USD and pUSD are never added.
 
-To approve, choose **Approve exact terms…**. The confirmation shows the pair digest. Tick the box to say you checked both sets of terms against the venues' own rules, then choose **Confirm approval**. The panel sends that exact digest and reads the pair back with a fresh scan. **Reject this pair** hides the pair from later scans and revokes any approval. Neither places an order.
+To approve, choose **Approve exact terms…**. The confirmation shows the pair digest. Tick the box to say you checked both sets of terms against the venues' own rules, then choose **Confirm approval**. The panel sends that exact digest and reads the pair back with a fresh scan. **Reject this pair** revokes an approval of those exact declared terms and hides the pair from the panel's later scans. A native review of the same pair is a separate decision: the rejection neither revokes a native approval nor hides the pair from a native scan. Neither button places an order.
 
-For a pair that is the same bet, choose the Kalshi side and the number of contracts per leg, then **Simulate pair**. The panel shows each leg's fill and cost in its own cash, and how many contracts on each venue have no partner. In the synthetic example, five contracts per leg match three, and two Polymarket contracts stay unmatched. Changing the side or the number clears the result.
+For an approved pair with both captures current, choose the Kalshi side and the number of contracts per leg, then **Simulate pair**. This works without quoted opposing asks too. The panel shows each leg's fill and cost in its own cash, and how many contracts on each venue have no partner. A leg can fill nothing, for example when its side of the book has no asks or no fee terms were captured. In the synthetic example, five contracts per leg match three, and two Polymarket contracts stay unmatched. Changing the side or the number clears the result.
 
 The panel checks every answer against what it asked. An answer that breaks a rule above shows nothing. If a decision cannot be confirmed, the panel hides the list until **Scan again** reads the reviews back. A read-only Tailscale session cannot run any of this, because every step is a POST. Closing the panel forgets the batch and any result.
 
@@ -290,6 +304,52 @@ The lock hides results only in the forecast list and the forecast scores:
 - A `registered: false` reply to a new horizon can show that its contract has a recorded outcome. Whether a record appears in training can show that a related later forecast has one. Neither shows which outcome. A refused split can show that no later forecast was scorable.
 - Restoring a backup taken before the lock removes the lock and the mask. After a rollback, an earlier build ignores both, so its forecast list shows every result.
 - It cannot hide results you have already seen.
+
+### Score forecasts made after the fact
+
+You can score forecasts written down elsewhere, or after the event, without adding them to the registry. There is no screen for this yet. POST the document to `/api/v1/prediction-forecasts/history` with the session cookie and CSRF header. A read-only Tailscale session is refused, as for every other POST. The body can be up to 2 MiB with 1 to 2,000 rows. Here is a complete synthetic example:
+
+```json
+{
+  "format": "forecast-history/v1",
+  "rows": [{
+    "provider": "kalshi", "market_id": "KXDEMO-26DEC-T1", "horizon": "resolution",
+    "probability_yes": "0.8", "source": "offline notes", "input_version": "demo-1",
+    "as_of_ms": 1000, "declared_ms": 1100, "expires_at_ms": 1500,
+    "close_ms": 2000, "event_ticker": "KXDEMO-26DEC", "family": "demo",
+    "result": "yes", "outcome_ms": 3000, "reading": null
+  }]
+}
+```
+
+Its Brier score is 0.04. It has no reading, so it has no midpoint and counts as unmatched.
+
+Each row has the fields of a forecast declaration: provider, market_id, horizon, probability_yes, source, input_version, as_of_ms and expires_at_ms. They follow the same rules, so the expiry is within 30 days of `as_of_ms`. For a skip, send a null probability and a short lowercase `skip_reason`. Each row also has these fields, with times in UTC milliseconds:
+
+- `declared_ms`: when the forecast was made. It must be at or after `as_of_ms` and before `expires_at_ms`.
+- `close_ms`: when the market closed. It must be in the past, and at least the horizon after `declared_ms`. For `resolution` it must still be later than `declared_ms`.
+- `event_ticker`: the provider's event. `family`: your own code, up to 80 letters, digits, `_` or `-`, for events that belong together.
+- `result`: `yes`, `no`, `void` or `pending`. `outcome_ms` is when it was known: at or after the close and in the past, or null when pending.
+- `reading`: null, or one recorded observation of the same contract, in the recording format an exported recording or the capture archive uses.
+
+Each forecast can appear once. Every horizon of one contract must give the same event, family, close, result and outcome time.
+
+A reading gives a midpoint only if it passes the checks a frozen split makes on its reading. It must come at or before `as_of_ms`, and before `declared_ms` and the close. Its market and book must be no more than a minute old at `declared_ms`. The market must be open and tradable, the event must match, and the book must have both sides, no crossing and prices on the market's grid. Its `source` must be the provider's public data label, such as `Kalshi public data`. A reading that does not qualify leaves the forecast unmatched. A reading that cannot be read refuses the whole document, and so does a Polymarket reading whose outcome tokens are not valid.
+
+This is weaker than a frozen split. The lock takes the latest reading in the capture archive, and if that one fails, the forecast stays unmatched. Here you choose the reading, so any reading from the minute before `declared_ms` that passes gives a midpoint. Nothing checks where a reading came from. Its prices, capture times and source label are as the document gives them. A Fixture reading relabelled as public data, or a book typed in by hand, gives a midpoint and a `difference` that look real.
+
+Skipped, pending and void rows are counted in `excluded` and never scored. The other rows are scored as frozen scores are, with the same fields in `scores`. Rows that share a provider event or a family form one event group for `interval`.
+
+The answer says what it rests on:
+
+- `made` is `after_the_fact`. These forecasts were not registered on this workstation before their outcome.
+- `registry` is `untouched`. Nothing is saved. The forecast registry, frozen split and capture archive are not read or changed, and these scores never mix with registered forecasts.
+- `basis` says what each part rests on. `document_bytes` and `reading_bytes` are `sha256`: a digest identifies those bytes and nothing more. Every other part is `declared`: it comes from the document, and nothing confirms it is true. These are `times`, `probabilities`, `outcomes`, `events`, `reading_contents` and `midpoints`. Reading contents are everything a reading holds, such as its prices, capture times and source label. The midpoints are worked out from those prices.
+- `input_sha256` is the digest of the parsed document. `readings` lists the `frame_sha256` of each reading that gave a midpoint. It is the digest of the reading's one observation, so you can compare it with your own captures. `result_sha256` is the digest of the rest of the answer. Each digest is the SHA-256 of UTF-8 JSON with sorted keys, ASCII escapes and no optional whitespace, written as 64 lowercase hex characters. The same document always gives the same answer.
+
+A digest shows which bytes were scored. It cannot show when a forecast was made, that a reading came from a provider or that an outcome is right. The lead time is checked only against the close you declare, and a result can be public before the close. These scores are not a track record and do not qualify a strategy. No fill, order, balance or profit enters them, and they do not show an edge or market performance.
+
+A document that breaks any rule answers 400 `invalid_history` with one fixed message. This includes extra or missing fields in the document, a row, a reading or its observation, NaN, infinite numbers, booleans or decimals where a time belongs, and a lone surrogate such as `\ud800` in any text. Send the body as UTF-8. Bytes that cannot be decoded answer 400 `invalid_request`, as does a body that is not a JSON object or repeats a key. A larger body answers 413 `payload_too_large`.
 
 ### Read forecast scores
 
@@ -422,8 +482,8 @@ not use it. Differences describe evidence and cannot establish cause.
 
 Data compares the market and each book both checks read, in order. A book
 only one check read, for example while entries are paused, counts as a
-timing difference. Recordings keep 20 levels on each side of a book, so a
-deeper paper book counts as a data difference. Settlement covers the
+timing difference. Captured recordings keep 20 levels on each side of a
+book, so a deeper paper book counts as a data difference. Settlement covers the
 market's provider status, lifecycle, result, settled time and settlement
 value. It also covers the position's status, settled quantity, payout and
 realized P&L. A lifecycle change counts there rather than under data. A
@@ -498,16 +558,66 @@ the intent. This can leave an order waiting when the recording ends, or until
 the market closes. The default replay matches the first newer book. The
 ledger still checks that book, with its market, time, fees and price grid,
 and the receipt records its times. Depth that the book the order arrives at
-no longer shows at the same price is removed. Competing orders then take the
+no longer shows at the same price is removed. A level off the price grid
+within the order's limit keeps its depth, because the ledger refuses an
+order that reaches such a level either way. Competing orders then take the
 chosen quantity from the best prices on the selected outcome. The market must
 still be open and the forecast current when the order arrives. With 10
 contracts at the limit, nine ahead and two requested, at most one fills
-there. The assumptions never give a decision more contracts or better prices
-than the default replay, and never let it pass a check that the default
-replay fails. This holds for each decision, not the whole run, because a
-missed entry can lead to a cheaper later fill.
+there. An order that the default replay fills can still be refused. For
+example, competition can push it onto an off-grid level that the default
+fill never reached. The assumptions never give a decision more contracts or
+better prices than the default replay, and never let it pass a check that
+the default replay fails. This holds for each decision, not the whole run.
+A missed entry can lead to a cheaper later fill, and filling less can end
+with more cash.
 
 This is a sensitivity check. Public snapshots cannot establish actual queue
 position, cancellation priority or arrival time. The evidence manifest
 records the assumptions and `prediction-paper-queue-v1`. Disable the setting
 to reproduce the default immediate-or-cancel simulation.
+
+## Large local recordings
+
+Use **Import recording** for UTF-8 v1 files with up to 10,000 observations
+and 50 price levels on each side of each outcome. Less depth remains less
+depth. Capture still keeps 20 levels, and paired simulation still accepts
+20. The panel checks larger files when you run replay, shows 100 decisions
+per page and keeps the selected file for comparison and reruns.
+
+Allow free disk space for the uploaded file, a working copy of its
+observations and a local simulated ledger. The working copy stores each
+character outside printable ASCII as an escape. Text in other alphabets
+takes two or three times its size there, and the copy can reach six times
+the size of the file.
+
+A large replay is slow. A file with 10,000 observations and 50 levels can
+take about half an hour. Keep the page open until it ends. If the page
+closes, the connection drops or the workstation stops, the replay stops at
+its next observation and its temporary files are removed. The workstation
+runs one large import at a time. Another one is refused until the first
+ends.
+
+The 2 MiB JSON API stays available. For larger recordings, use the same
+authenticated session and CSRF header with
+`POST /api/v1/prediction-replay/import`. Send a single UTF-8 JSON line
+containing the replay options without `recording`, a newline, then the
+original recording bytes. The line can use 64 KiB including its newline.
+The complete body can use 256 MiB. A larger `Content-Length` is refused
+before any of the body is read. Each observation is limited to 2,097,152
+decoded characters. A byte order mark at the start of the recording is
+ignored. Duplicate fields, truncated files, extra content or invalid depth
+reject the whole request before the first check. An upload that sends
+nothing for 60 seconds is refused with status 408. A second import while
+one runs gets status 409. If the workstation stops during an upload or a
+replay, the request gets status 503 with code `workstation_stopping`.
+
+A replay still running 15 seconds after the whole file passed its checks
+answers with status 200 at once. The body then receives a space every 15
+seconds, so the request is never silent for longer, and ends with the same
+result as the 2 MiB request. A replay that fails after that point ends the
+body with an `error` object instead. It holds `code`, `message` and
+`status`, the status the request would have had. Read the body to the end
+and check for `error`, not only the status line. Refusals of the file
+itself come before the first byte of the response and keep their own
+status.

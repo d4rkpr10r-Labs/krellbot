@@ -576,3 +576,19 @@ contract. Risk caps and order size must be positive and at most 1,000,000.
 
 Use `krellbot lint <file>` to validate this format. `krellbot list` labels
 these packs as prediction strategies. Start prediction paper runs in Markets.
+
+### Public paper market registry v2
+
+The original 24-venue registry remains the default. Two additional exact
+rows require a v1 spot pack with integer `"venue_registry_version": 2`
+and **one** market. Use `{"venue":"hyperliquid","pair":"UBTC-USDC"}`
+or `{"venue":"hollaex","pair":"BTC-USDT"}`. All other v1 fields and
+semantic checks still apply. Use the original document without this
+selector for existing venues. Execution plans in v1.1 are incompatible
+with these two additions. No key setup or live mode applies.
+
+Inspect the complete selected JSON Schema by calling
+`krellbot.pack.venue_registry.extension_schema(original)` with
+`original` read from `krellbot.pack/schema.json`. This preserves the
+previous schema and its generated tool contract. This stage adds syntax
+and accounting. See the capability registry for scheduled availability.

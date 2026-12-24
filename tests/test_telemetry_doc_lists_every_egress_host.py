@@ -75,6 +75,7 @@ _SHAPED_LIKE_A_HOST = {
 # expression that gives the host. Each says where that host comes from; any
 # other such URL fails until it is named here.
 _HOSTS_SET_AT_RUN_TIME = {
+    ("src/krellbot/cli.py", "url.netloc"): "KRELLBOT_API HTTPS origin checked by cli._api_override",
     ("src/krellbot/data/spot_books.py", "host"): "spot_books._HOSTS allowlist checked by _fetch",
     ("src/krellbot/data/spot_books.py", "path"): "adjacent path starts with /, checked by recorded book requests",
     ("src/krellbot/api/serve.py", "self.bound_host"): "the workstation's own address, _BIND_HOST (127.0.0.1)",
@@ -246,6 +247,10 @@ def reachable(tmp_path_factory: pytest.TempPathFactory) -> dict[str, set[str]]:
         add("telemetry", telemetry.DEFAULT_URL)
         add("device token", activation.device_token_url())
         add("checkout", checkout.checkout_session_url(), checkout.checkout_refund_url())
+        # The engine validates this destination and the user's browser opens it.
+        pending = checkout.start_subscription(tmp_path_factory.mktemp("test-store"), checkout.FakePaymentTransport())
+        assert pending and pending["status"] == "pending"
+        add("test subscription in browser", pending["url"])
         add(
             "license and catalogue",
             license_activation.license_url(),

@@ -2,11 +2,16 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+import logging
+import tempfile
+import threading
 
 from fastapi import FastAPI, Request
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, StreamingResponse
 from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 
 from krellbot.application import live_gate
 from krellbot.application.markets import prediction_offline, prediction_providers, read_market
@@ -15,6 +20,20 @@ from krellbot.predictions.public_http import PredictionReadError
 _BASE = "/api/v1/markets/prediction"
 _PAPER = "/api/v1/prediction-paper"
 _NO_STORE = {"Cache-Control": "no-store"}
+# A large recording upload that sends nothing for this long gives back its place.
+_UPLOAD_IDLE_SECONDS = 60
+# A replay still running this long after every check passed answers 200 at once. JSON whitespace
+# then follows at this interval until the result, so no idle browser or proxy ends the request.
+_HEARTBEAT_SECONDS = 15
+# How soon a stopping workstation ends an upload or a replay. Operations status streams wake as often.
+_WAKE_SECONDS = 0.25
+_STREAM_HEADERS = {"Cache-Control": "no-store", "X-Accel-Buffering": "no"}
+_IMPORT_BUSY = "Another recording import is still running."
+_UPLOAD_STOPPED = "The recording upload stopped before it finished. Try again."
+_IMPORT_STORAGE = "Temporary storage for this recording is unavailable."
+_IMPORT_ENDED = "The replay stopped because its request ended."
+_IMPORT_CLOSING = "The workstation is stopping. Start it again to replay the recording."
+_IMPORT_INVALID = "Invalid recording or replay strategy."
 
 
 # Only these operator-facing strings may leave the application boundary. JSON,
@@ -27,11 +46,17 @@ _PUBLIC_MESSAGES = (
     "Choose a valid prediction market.",
     "Supply a recording and strategy.",
     "Compare a saved strategy with its recording and scenario hashes.",
+    "Check the forecast history: every field, time, outcome and reading.",
     "Scenario changed. Replay the recording again.",
     "Choose a decision in the recording.",
     "Paper history unavailable.",
     "Invalid execution scenario.",
-    "Supply 2 to 100 observations.",
+    "Supply 2 to 10000 observations.",
+    _IMPORT_BUSY,
+    _UPLOAD_STOPPED,
+    _IMPORT_STORAGE,
+    _IMPORT_ENDED,
+    _IMPORT_CLOSING,
     "Order observations by strictly increasing capture time.",
     "Invalid recording or replay strategy.",
     "The strategy pack does not match its saved revision.",
@@ -93,6 +118,38 @@ def _error(exc: PredictionReadError) -> JSONResponse:
     return JSONResponse({"error": {"code": exc.code, "message": message}}, status_code=exc.status, headers=headers)
 
 
+async def _until_set(flag: threading.Event):
+    """Return once another thread sets the flag. The launcher sets `closing` from its own thread."""
+    while not flag.is_set():
+        await asyncio.sleep(_WAKE_SECONDS)
+
+
+def _ending(response: JSONResponse) -> bytes:
+    """The end of a streamed 200: the result, or a refusal that names the status it would have had."""
+    if response.status_code == 200:
+        return response.body
+    error = json.loads(response.body)["error"]
+    return json.dumps({"error": {**error, "status": response.status_code}}, separators=(",", ":")).encode()
+
+
+async def _heartbeats(job: asyncio.Future, stop: threading.Event):
+    """Whitespace until the replay ends, then its result or refusal. The status line already said 200."""
+    try:
+        while not job.done():
+            await asyncio.wait({job}, timeout=_HEARTBEAT_SECONDS)
+            if not job.done():
+                yield b" "
+        try:
+            response = job.result()
+        except Exception as exc:  # noqa: BLE001 — after the status line, any failure ends the body in fixed words.
+            logging.getLogger("krellbot.api").warning("recording replay failed: %s", type(exc).__name__)
+            response = _error(PredictionReadError(500, "replay_failed", ""))
+        yield _ending(response)
+    finally:
+        # However the response ends, the replay stops at its next observation.
+        stop.set()
+
+
 def _unique_keys(pairs):
     result = {}
     for key, value in pairs:
@@ -120,8 +177,13 @@ async def _payload(request: Request, limit: int):
 def register(app: FastAPI) -> None:
     from krellbot.api.app import _gate_get, _gate_state_change
 
-    @app.post("/api/v1/research/candidates")
-    async def venue_candidates(request: Request):
+    def scope(request: Request, native: bool) -> bool:
+        """Exactly one version 2 review header on a native route, and none on a declaration route."""
+        from krellbot.application.rule_mapping import NATIVE
+
+        return request.headers.getlist("x-krellbot-pair-review") == ([NATIVE] if native else [])
+
+    async def candidates(request: Request, native: bool):
         from krellbot.application.cross_venue import scan
 
         state = request.app.state.krellbot
@@ -132,17 +194,16 @@ def register(app: FastAPI) -> None:
         if isinstance(body, JSONResponse):
             return body
         try:
-            if set(body) != {"kalshi", "polymarket", "exclude", "at_ms"}:
+            if not scope(request, native) or set(body) != {"kalshi", "polymarket", "exclude", "at_ms"}:
                 raise ValueError
-            result = await run_in_threadpool(scan, state.home, **body)
+            result = await run_in_threadpool(scan, state.home, native=native, **body)
             return JSONResponse(result, headers=_NO_STORE)
         except (TypeError, ValueError, KeyError, ArithmeticError, RecursionError):
             return _error(
                 PredictionReadError(400, "invalid_candidates", "Check both sets of contracts and exclusions.")
             )
 
-    @app.post("/api/v1/research/paired-simulation")
-    async def paired_simulation(request: Request):
+    async def study(request: Request, native: bool):
         from krellbot.application.paired_simulation import simulate
 
         state = request.app.state.krellbot
@@ -153,39 +214,76 @@ def register(app: FastAPI) -> None:
         if isinstance(body, JSONResponse):
             return body
         try:
-            if set(body) != {"contracts", "observations", "at_ms", "quantity", "kalshi_side"}:
+            fields = {"contracts", "observations", "at_ms", "quantity", "kalshi_side"}
+            # A version 2 study names the approval it reproduces.
+            if not scope(request, native) or set(body) != (fields | {"sha256"} if native else fields):
                 raise ValueError
-            result = await run_in_threadpool(simulate, state.home, **body)
+            result = await run_in_threadpool(simulate, state.home, native=native, **body)
             return JSONResponse(result, headers=_NO_STORE)
         except (TypeError, ValueError, KeyError, ArithmeticError, RecursionError):
             return _error(
                 PredictionReadError(400, "invalid_pair", "Review both legs and check the paired observations.")
             )
 
-    @app.post("/api/v1/research/rule-review")
-    async def rule_review(request: Request):
+    async def review(request: Request, native: bool):
+        from krellbot.application.cross_venue import native_review
         from krellbot.application.rule_mapping import RuleReview
 
         state = request.app.state.krellbot
         denied = _gate_state_change(request, state)
         if denied is not None:
             return denied
-        body = await _payload(request, 128 * 1024)
+        # A version 2 review carries both captures, as the study it approves does.
+        body = await _payload(request, (256 if native else 128) * 1024)
         if isinstance(body, JSONResponse):
             return body
         try:
-            review = RuleReview(state.home)
-            if set(body) == {"contracts"}:
-                data = await run_in_threadpool(review.inspect, **body)
-            elif set(body) == {"contracts", "sha256", "decision"}:
-                data = await run_in_threadpool(review.decide, **body)
-            else:
+            # A native review also carries both captures and the reference time.
+            extra = {"observations", "at_ms"} if native else set()
+            shapes = ({"contracts", *extra}, {"contracts", "sha256", "decision", *extra})
+            if not scope(request, native) or set(body) not in shapes:
                 raise ValueError
+            observed = [body.pop(key) for key in ("observations", "at_ms") if native]
+            if native:
+                reviewer = await run_in_threadpool(native_review, state.home, body["contracts"], *observed)
+                if "sha256" in body:
+                    # A decision answers with both declarations. Text that answer cannot carry, such as a lone
+                    # surrogate, is refused here, before anything is saved, rather than after.
+                    JSONResponse(await run_in_threadpool(reviewer.inspect, body["contracts"]))
+            else:
+                reviewer = RuleReview(state.home)
+            data = await run_in_threadpool(reviewer.decide if "sha256" in body else reviewer.inspect, **body)
             return JSONResponse(data, headers=_NO_STORE)
         except (ValueError, OSError, RecursionError):
             return _error(
                 PredictionReadError(400, "invalid_pair", "Check both contracts and review their exact terms.")
             )
+
+    # The declaration routes review and study the supplied terms alone. The native-v2 routes also bind what both
+    # captures are, under the review header. A decision made on one never counts on the other.
+    @app.post("/api/v1/research/candidates")
+    async def venue_candidates(request: Request):
+        return await candidates(request, False)
+
+    @app.post("/api/v1/research/paired-simulation")
+    async def paired_simulation(request: Request):
+        return await study(request, False)
+
+    @app.post("/api/v1/research/rule-review")
+    async def rule_review(request: Request):
+        return await review(request, False)
+
+    @app.post("/api/v1/research/native-v2/candidates")
+    async def native_venue_candidates(request: Request):
+        return await candidates(request, True)
+
+    @app.post("/api/v1/research/native-v2/paired-simulation")
+    async def native_paired_simulation(request: Request):
+        return await study(request, True)
+
+    @app.post("/api/v1/research/native-v2/rule-review")
+    async def native_rule_review(request: Request):
+        return await review(request, True)
 
     def read(request: Request, market_id: str | None = None, *, book: bool = False):
         state = request.app.state.krellbot
@@ -278,11 +376,16 @@ def register(app: FastAPI) -> None:
         denied = _gate_state_change(request, request.app.state.krellbot)
         if denied is not None:
             return denied
-        from krellbot.predictions.replay import MAX_BYTES, replay
+        from krellbot.predictions.replay import MAX_BYTES
 
         body = await _payload(request, MAX_BYTES)
         if isinstance(body, JSONResponse):
             return body
+        return await run_in_threadpool(replay_response, request.app.state.krellbot.home, body)
+
+    def replay_response(home, body):
+        from krellbot.predictions.replay import replay
+
         if (
             set(body) - {"recording_sha256", "comparison", "execution"} != {"recording", "strategy"}
             or not isinstance(body.get("recording_sha256", ""), str)
@@ -292,10 +395,125 @@ def register(app: FastAPI) -> None:
         if not isinstance(body.get("execution", {}), dict):
             return _error(PredictionReadError(400, "invalid_replay", "Invalid execution scenario."))
         try:
-            result = await run_in_threadpool(replay, home=request.app.state.krellbot.home, **body)
+            result = replay(home=home, **body)
         except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError) as exc:
             return _error(PredictionReadError(400, "invalid_replay", str(exc)))
         return JSONResponse(result, headers=_NO_STORE)
+
+    # One large import at a time per app, from its first byte until its replay thread ends.
+    # Read and set only on the event loop.
+    importing = {"busy": False}
+
+    async def disconnected(request: Request):
+        """Return once the client has left. After the body, a server sends nothing else."""
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    @app.post("/api/v1/prediction-replay/import")
+    async def prediction_import(request: Request):
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        from krellbot.predictions.recording_stream import MAX_UPLOAD, Cancelled, read_import
+
+        declared = request.headers.get("content-length", "")
+        if declared.isascii() and declared.isdigit():
+            digits = declared.lstrip("0")
+            # Counted before int(): a length of thousands of digits is too large, never a crash.
+            if len(digits) > len(str(MAX_UPLOAD)) or int(digits or "0") > MAX_UPLOAD:
+                return _error(PredictionReadError(413, "payload_too_large", "The submitted data is too large."))
+        if importing["busy"]:
+            return _error(PredictionReadError(409, "import_busy", _IMPORT_BUSY))
+
+        loop = asyncio.get_running_loop()
+        stop = threading.Event()
+        checked = loop.create_future()
+
+        def announce():
+            # From the replay thread: every check of the recording passed and its first observation is next.
+            loop.call_soon_threadsafe(lambda: checked.done() or checked.set_result(None))
+
+        def run(upload):
+            # The thread owns the spool file from here and closes it, whatever happens to the request.
+            try:
+                with read_import(upload, _unique_keys, stop, announce) as body:
+                    return replay_response(state.home, body)
+            except Cancelled:
+                if state.closing.is_set():
+                    return _error(PredictionReadError(503, "workstation_stopping", _IMPORT_CLOSING))
+                return _error(PredictionReadError(409, "replay_stopped", _IMPORT_ENDED))
+            except (KeyError, TypeError, ValueError, ArithmeticError, RecursionError, OverflowError) as exc:
+                text = str(exc) if str(exc) in _PUBLIC_MESSAGES else _IMPORT_INVALID
+                return _error(PredictionReadError(400, "invalid_replay", text))
+            except OSError:
+                return _error(PredictionReadError(503, "storage_error", _IMPORT_STORAGE))
+            finally:
+                upload.close()
+
+        importing["busy"] = True
+        closing = asyncio.ensure_future(_until_set(state.closing))
+        upload = chunk = job = None
+        try:
+            # An unnamed file on POSIX and delete-on-close on Windows, so a crash leaves nothing behind.
+            upload = tempfile.TemporaryFile()  # noqa: SIM115 - the replay thread closes it once it starts
+            chunks = request.stream()
+            size = 0
+            while True:
+                chunk = asyncio.ensure_future(chunks.__anext__())
+                # asyncio.wait never cancels the read, so the wait restarts with each chunk.
+                await asyncio.wait({chunk, closing}, timeout=_UPLOAD_IDLE_SECONDS, return_when=asyncio.FIRST_COMPLETED)
+                if closing.done():
+                    return _error(PredictionReadError(503, "workstation_stopping", _IMPORT_CLOSING))
+                if not chunk.done():
+                    return _error(PredictionReadError(408, "upload_stopped", _UPLOAD_STOPPED))
+                try:
+                    data = chunk.result()
+                except StopAsyncIteration:
+                    break
+                size += len(data)
+                if size > MAX_UPLOAD:
+                    return _error(PredictionReadError(413, "payload_too_large", "The submitted data is too large."))
+                if data:
+                    await asyncio.to_thread(upload.write, data)
+            job = asyncio.ensure_future(asyncio.to_thread(run, upload))
+        except ClientDisconnect:
+            return _error(PredictionReadError(400, "upload_stopped", _UPLOAD_STOPPED))
+        except OSError:
+            return _error(PredictionReadError(503, "storage_error", _IMPORT_STORAGE))
+        finally:
+            if chunk is not None and not chunk.cancel() and not chunk.cancelled():
+                # Retrieved, so a read that failed as the workstation stopped logs nothing.
+                chunk.exception()
+            if job is None:
+                closing.cancel()
+                importing["busy"] = False
+                if upload is not None:
+                    upload.close()
+        listener = asyncio.ensure_future(disconnected(request))
+        for watcher in (listener, closing):
+            # Once the client leaves or the workstation stops, the replay stops at its next observation.
+            watcher.add_done_callback(lambda _: stop.set())
+
+        def ended(_):
+            # The place is given back when the thread ends, not when this request does.
+            importing["busy"] = False
+            listener.cancel()
+            closing.cancel()
+
+        job.add_done_callback(ended)
+        try:
+            # Waits never cancel the job, so a cancelled request cannot free the place while the thread runs.
+            await asyncio.wait({job, checked}, return_when=asyncio.FIRST_COMPLETED)
+            if not job.done():
+                # Every check passed. A replay that ends within one interval still answers with its own status.
+                await asyncio.wait({job}, timeout=_HEARTBEAT_SECONDS)
+        except asyncio.CancelledError:
+            stop.set()
+            raise
+        if job.done():
+            return job.result()
+        return StreamingResponse(_heartbeats(job, stop), media_type="application/json", headers=_STREAM_HEADERS)
 
     @app.get(_PAPER + "/runs")
     def paper_status(request: Request):
@@ -600,6 +818,27 @@ def register(app: FastAPI) -> None:
                 status_code=409,
                 headers=_NO_STORE,
             )
+
+    @app.post("/api/v1/prediction-forecasts/history")
+    async def historical_forecasts(request: Request):
+        from krellbot.application.historical_forecasts import MAX_BYTES, historical_scores
+
+        denied = _gate_state_change(request, request.app.state.krellbot)
+        if denied is not None:
+            return denied
+        body = await _payload(request, MAX_BYTES)
+        if isinstance(body, JSONResponse):
+            return body
+        try:
+            # Computed from the document alone: no record in the home is read or written, and no lock is held.
+            result = await run_in_threadpool(historical_scores, body)
+        except (ValueError, TypeError, LookupError, AttributeError, ArithmeticError, RecursionError):
+            return _error(
+                PredictionReadError(
+                    400, "invalid_history", "Check the forecast history: every field, time, outcome and reading."
+                )
+            )
+        return JSONResponse(result, headers=_NO_STORE)
 
     @app.get("/api/v1/prediction-forecasts/scores")
     def forecast_scores(request: Request):
