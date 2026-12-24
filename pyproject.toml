@@ -37,6 +37,9 @@ build-backend = "hatchling.build"
 [tool.hatch.build.targets.wheel]
 packages = ["src/krellbot"]
 
+[tool.hatch.build.targets.wheel.force-include]
+"uv.lock" = "krellbot/research/uv.lock"
+
 [tool.pytest.ini_options]
 testpaths = ["tests"]
 pythonpath = ["."]
