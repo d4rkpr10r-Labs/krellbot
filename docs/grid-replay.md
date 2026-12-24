@@ -60,14 +60,16 @@ eight decimals.
   exits and stops sell at recorded bid prices. A pack exit sells into the
   next bar's closing bids. A stop triggers when the bar's low or the best
   bid reaches it, also on the bar that bought. It sells into recorded bids
-  at no more than the stop. A triggered stop or signal exit persists across
-  frames until sold. A partial buy starts a sale for the filled units only.
-  Its unfilled part is cancelled, and the level bids again after it sells
-  out. Size taken at a price stays spent in later frames while that price
-  is shown. A smaller shown size lowers what stays spent, so only a later
-  increase is new size. A price that disappears inside the shown rows
-  resets. One beyond the deepest shown row stays spent. No queue position
-  is inferred.
+  at no more than the stop. A triggered stop or pack exit persists across
+  frames until sold. A later pack exit leaves a triggered stop in place. A
+  pending pack exit becomes a stop if the stop triggers. A partial buy
+  starts a sale for the filled units only. Its unfilled part is cancelled,
+  and the level bids again after it sells out. Size taken at a price stays
+  spent in later frames while that price is shown. A smaller shown size
+  lowers what stays spent, so only a later increase is new size. A price
+  that disappears inside the shown rows resets. One beyond the deepest shown
+  row stays spent. A frame with no rows on a side clears that side's spent
+  size. No queue position is inferred.
 
 Inspect `levels` for inventory, remaining orders and realized P&L after fees.
 Unrealized P&L marks units at the last close before exit costs. Each

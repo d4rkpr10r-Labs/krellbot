@@ -47,8 +47,10 @@ GRID_MODELS = MappingProxyType(
             "order_book",
             "Requires a recorded book at every bar close. Recorded depth decides whether a resting buy or "
             "profit sale fills and caps its size, but it fills at its own limit. Pack exits and stops sell "
-            "into recorded bids at their prices, and a stop never sells above its stop. Size taken stays "
-            "spent while its price is shown. A bar supplies no executable quantity or queue position.",
+            "into recorded bids at their prices, and a stop never sells above its stop. A later pack exit "
+            "leaves a triggered stop in place, and a pending pack exit becomes a stop if the stop triggers. "
+            "Size taken stays spent while its price is shown. A bar supplies no executable quantity or "
+            "queue position.",
         ),
     }
 )

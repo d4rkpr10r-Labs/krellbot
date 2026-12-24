@@ -312,7 +312,7 @@ def _replay(pack: dict, tape: dict) -> dict:
         )
         orders = _orders(levels, signal, bars[i - 1].close, cash, fee_rate)
         for level in sellers:
-            if signal.reason == "exit":
+            if signal.reason == "exit" and not level.pending:  # A triggered stop keeps its reason and cap.
                 level.pending = "signal_exit"
             if not depth:
                 if level.pending:
@@ -360,7 +360,7 @@ def _replay(pack: dict, tape: dict) -> dict:
     for status, level in zip(ledger["levels"], levels, strict=True):
         status["resting"] = None
         if level.held:
-            if targets[-1].reason == "exit":
+            if targets[-1].reason == "exit" and not level.pending:
                 status["pending_exit"] = "signal_exit"
             if not status["pending_exit"]:
                 status["resting"] = {"side": "sell", "price": _text(level.sell), "qty": _text(level.held)}

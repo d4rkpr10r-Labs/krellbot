@@ -279,6 +279,68 @@ def test_a_stop_left_unsold_on_its_purchase_bar_halts_the_other_buys():
     assert [row["pending_exit"] for row in result["levels"]] == ["stop", None]
 
 
+def stop_then_pack_exit():
+    """Level 1 buys 4 at 10 with a stop at 7. Bar 4 falls through the stop, sells 1 and closes on a pack exit."""
+    plan = pack("depth_constrained")
+    plan["exit"] = ["sma2", "<", 10.5]
+    tape = booked()
+    tape["frames"][3]["book"]["asks"] = [["10", "4"]]
+    tape["frames"][4].update(low="6.5", close="9.9")
+    tape["frames"][4]["book"]["bids"] = [["6.9", "1"]]
+    # Bars 5 and 6 recover above the stop, close on the pack exit again, and their bids take the rest.
+    tape["frames"][5].update(open="9.9", high="10", low="9.4", close="9.5")
+    tape["frames"][5]["book"].update(bids=[["9.5", "1"]], asks=[["9.6", "10"]])
+    tape["frames"][6].update(open="9.5", high="9.8", low="9.4", close="9.7")
+    tape["frames"][6]["book"].update(bids=[["9.6", "10"]], asks=[["9.7", "10"]])
+    return plan, tape
+
+
+def test_book_mode_a_triggered_stop_keeps_its_cap_after_a_pack_exit():
+    plan, tape = stop_then_pack_exit()
+    result = simulate(plan, tape)
+    assert [row["signal"] for row in result["decisions"]][-2:] == ["exit", "exit"]
+    assert fills(result) == [
+        (3, 1, "buy", 10, 4, "limit"),
+        (4, 1, "sell", Decimal("6.9"), 1, "stop"),
+        (5, 1, "sell", 7, 1, "stop"),  # Not 9.5: the pack exit cannot lift the triggered stop's cap.
+        (6, 1, "sell", 7, 2, "stop"),
+    ]
+    assert Decimal(result["levels"][0]["realized"]) == Decimal("-12.1")
+    assert "A later pack exit leaves a triggered stop in place" in result["model"]["assumptions"]
+
+
+def test_the_ledger_still_reports_a_triggered_stop_when_the_last_bar_signals_an_exit():
+    plan, tape = stop_then_pack_exit()
+    signals = {row["bar"]: row["signal"] for row in simulate(plan, tape)["decisions"]}
+    assert signals[5] == "exit"  # Bar 5 acts on bar 4's close.
+    del tape["frames"][5:]  # Now the recording ends on bar 4, which triggered the stop and closed on the exit.
+    result = simulate(plan, tape)
+    assert fills(result)[-1] == (4, 1, "sell", Decimal("6.9"), 1, "stop")
+    assert [(Decimal(row["held"]), row["pending_exit"], row["resting"]) for row in result["levels"]] == [
+        (3, "stop", None),
+        (0, None, None),
+    ]
+
+
+def test_book_mode_a_pending_pack_exit_becomes_a_stop_when_a_bar_reaches_the_stop():
+    plan = pack("depth_constrained")
+    plan["exit"] = ["sma2", "<", 10.5]
+    tape = booked()
+    tape["frames"][3]["book"]["asks"] = [["10", "4"]]  # Level 1 buys 4 at 10. Its stop is 7.
+    tape["frames"][4]["close"] = "9.9"  # Bar 4 stays above the stop and closes on the pack exit.
+    tape["frames"][5].update(open="9.9", high="10", low="9.4", close="9.6")
+    tape["frames"][5]["book"].update(bids=[["9.5", "1"]], asks=[["9.7", "10"]])
+    tape["frames"][6].update(open="9.6", high="9.8", low="6.5", close="9")
+    tape["frames"][6]["book"].update(bids=[["8.9", "10"]], asks=[["9.1", "10"]])
+    result = simulate(plan, tape)
+    assert fills(result) == [
+        (3, 1, "buy", 10, 4, "limit"),
+        (5, 1, "sell", Decimal("9.5"), 1, "signal_exit"),
+        (6, 1, "sell", 7, 3, "stop"),  # Not 8.9: bar 6 fell through the stop before its bids closed.
+    ]
+    assert "a pending pack exit becomes a stop if the stop triggers" in result["model"]["assumptions"]
+
+
 @pytest.mark.parametrize(
     ("bids", "sold"),
     [
