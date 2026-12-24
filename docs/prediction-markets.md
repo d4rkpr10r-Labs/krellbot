@@ -242,6 +242,23 @@ Once a registered forecast has recorded a reading that shows an outcome, no fore
 
 An open reading is still only the provider's claim. A result can be public while Polymarket still accepts orders, or shortly before Kalshi closes a market early. Polymarket readings are stamped when the reply arrives, so a proof can reflect a state older than its stamp.
 
+### Freeze a forecast evaluation
+
+The authenticated POST route `/api/v1/prediction-forecasts/split` takes `cutoff_ms` and a nonnegative `embargo_ms` below `cutoff_ms`. Use UTC milliseconds. Choose the boundary before inspecting results. The first valid split fixes the cohort in this home. Its response includes the training rows, the number of training and held-back rows, and a SHA-256 digest. It does not say how the held-back rows divide between test and purged.
+
+Records of the same provider event stay together. Each record lists in `events` every event that a reading of its market named. Once its outcome is recorded, the record joins all of them, so a market the provider moved to another event stays with its siblings in each. A pending record joins no group. A record saved by an earlier build joins the event saved with its outcome and any event a later reading names. The registry knows an event only from its own readings, so if the provider moved a market before the registry read it, the earlier event is unknown. After a rollback, an earlier build forgets a record's `events` when it records an outcome or a dispute for it. A split locked after that can separate the record from a related record in an earlier event. Events linked in any saved revision of the event family limits stay together too, across providers and through other linked events, even after you remove the link. Only each revision's events are read. If a revision has a group whose events are empty or cannot be read, every new split is refused with 503 `family_risk_unknown` until the ledger is repaired or restored from a backup, because a missing link could let related events straddle the split. A whole group trains only if every record in it was registered before the cutoff, and its last close and recorded outcome come before the cutoff minus the embargo. A test row's source time and registration are both at or after the cutoff. Only a settled forecast with a probability and its stored proof of lead time is scored. Pending, skipped, late, void, unresolved and disputed records are purged from scoring but stay in the registry. So are forecasts that span the boundary. A purged record keeps its group out of training only if it was registered at or after the cutoff, or it closed or got its outcome at or after the cutoff minus the embargo. A void or late record that ended before that does not, and a pending record keeps no group out. The split is refused unless it has at least one training row and one test row.
+
+While the split is locked, GET `/api/v1/prediction-forecasts` shows each record outside training with its declaration only. Its outcome is `withheld`, and its outcome time, target and evidence fields are null. The record omits `close_ms`, `event_ticker` and `events` rather than returning them as null. This also applies to forecasts registered after the lock. If the holdout or a registry record cannot be read, the list answers 503 `forecasts_unavailable` with no records. An outcome check answers the same and records nothing when a record of its contract cannot be parsed. A damaged holdout record does not stop outcome checks from recording their readings.
+
+Keep the digest. Submitting `{"reveal":"<digest>"}` to this route opens that exact test set permanently. This ends fitting against the locked study. Reopening a reveal returns the same snapshot. New declarations, readings and policy edits cannot change the locked set. The reveal returns the outcomes sealed at the lock, even if a later reading disputes one in the registry, so compare the two before scoring. A damaged holdout record refuses the split with `holdout_unavailable`. If another write holds the local store, the route answers `holdout_busy` and changes nothing. Try again shortly.
+
+The lock hides results only in the forecast list:
+
+- A market page and the `prediction_market` read in Krell or MCP still show the provider's status, such as finalized. The page's book and trade history can show the result. A paper run shows the settlement it pays.
+- A `registered: false` reply to a new horizon can show that its contract has a recorded outcome. Whether a record appears in training can show that a related later forecast has one. Neither shows which outcome. A refused split can show that no later forecast was scorable.
+- Restoring a backup taken before the lock removes the lock and the mask. After a rollback, an earlier build ignores both, so its forecast list shows every result.
+- It cannot hide results you have already seen.
+
 ## Compare and export replay evidence
 
 Under **Replay this pack**, load a recording and select **Try a variant** to
@@ -359,3 +376,41 @@ Add `"rerun_index":1` inside `comparison` to rebuild the first two checks
 in an isolated temporary account and return only index 1 and its balance.
 The entire recording and scenario are validated before simulation. The
 engine sees only one observation at a time and stops at that index.
+
+### See why a paper run waits
+
+In **Prediction paper runs**, open **Why is the paper run waiting?**. It
+replays one of two made-up examples, one for Kalshi and one for Polymarket.
+They are not market data, and their result is not market performance.
+
+Each example starts with 100 in paper cash (USD for Kalshi, pUSD for
+Polymarket). Its forecast gives YES a 90% chance. It asks for five YES
+contracts at 0.50 each.
+
+1. **Replay the repeated book.** The second check returns a book with the
+   same timestamp. The decision waits and no cash is spent.
+2. **Replay a later book.** This book was recorded two seconds after the
+   decision. It still offers enough size at the limit, so all five
+   contracts fill. The guide shows the remaining cash and fees. The
+   position stays open and its settlement is unknown.
+
+Both steps send the bundled examples to the local replay route, which uses
+a temporary account. No provider is contacted. No saved run, schedule or
+paper balance changes.
+
+A waiting run card names the provider whose newer book it needs. It shows
+the estimated next check, or says the time is unknown. The estimate depends
+on the scheduler, busy providers and the run rotation.
+
+A waiting decision is kept for up to 60 seconds. A check in that time can
+fill it only from a book observed after the decision. On the hourly
+schedule it lapses before the next check, so that check makes a new
+decision from fresh quotes. An observation worker can check sooner. A
+later book can still have worse prices or too little depth.
+
+An entry freeze drops a waiting decision for good. The decision cannot
+fill, even after a release. While the freeze lasts, checks make no entry.
+If the freeze was engaged and released since the decision, the next check
+makes no entry, and a check after that can decide again. If the card
+cannot read the freeze status, it says it cannot tell whether the entry
+can fill.
