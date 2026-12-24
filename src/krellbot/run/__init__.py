@@ -981,7 +981,7 @@ def tick(
         snap = venue_obj.snapshot()
         obligations_view = kb_obligations.read_obligations(home)
         snap_balances = _snapshot_balances(snap)
-        snap_orders = _snapshot_orders(snap)
+        all_orders = _snapshot_orders(snap)
         orders_unread = _snapshot_unread(snap)
         unread_rows = _snapshot_unread_rows(snap)
         fills_before = {f.coid for f in (snap.recent_fills or [])}
@@ -1039,6 +1039,28 @@ def tick(
 
                 base, _quote = balance_assets(armed.pair, (base, _quote), snap_balances)
             identity = _ownership_identity(armed, venue)
+            # Work from the original snapshot for every arm. An unknown
+            # stop market can neither prove protection nor prove absence.
+            snap_orders = _stop_orders_for(venue_obj, all_orders, armed.pair)
+            if snap_orders is None:
+                # Do not mark this bar evaluated. Retry it with a fresh snapshot.
+                _record_tick(
+                    journal,
+                    now=int(now),
+                    venue=venue,
+                    pack=armed.pack_id,
+                    bar_ts=0,
+                    detail={
+                        "reason": "stop_market_unknown",
+                        "mode": armed.mode,
+                        "pair": armed.pair,
+                        "intent_refused": OWNERSHIP_AMBIGUOUS,
+                    },
+                )
+                print("orders held: the venue could not identify a stop market", flush=True)
+                if on_pack_completed is not None:
+                    on_pack_completed(armed.pack_id, armed.pair)
+                continue
             if armed.mode == "paper":
                 # Before anything reads the journal: a scheduled fill no record
                 # names yet is journaled from the wallet's receipt, once.
@@ -2791,6 +2813,9 @@ def _close_locked(
         snap = venue_obj.snapshot()
     except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
         return ClosePositionResult(code="venue_unavailable", mode=mode)
+    snap_orders = _stop_orders_for(venue_obj, _snapshot_orders(snap), pair)
+    if snap_orders is None:
+        return ClosePositionResult(code=OWNERSHIP_AMBIGUOUS, mode=mode)
     if mode == "paper" and _journal_unrecorded_installment(
         home, kb_journal.append, now=now, venue=venue, armed=armed, identity=identity, snap=snap
     ):
@@ -2813,7 +2838,7 @@ def _close_locked(
                 armed,
                 identity,
                 venue_obj,
-                snap_orders=_snapshot_orders(snap),
+                snap_orders=snap_orders,
                 own=_own_order_coids(home, armed, venue, identity, candles, view),
                 ownership=ownership,
                 bar_ts=bar_ts,
@@ -2846,7 +2871,7 @@ def _close_locked(
     venue_base = _snapshot_balances(snap).get(base, Decimal(0)) + _held_by_own_stops(
         venue_obj, snap, home, armed, venue, identity, candles, view
     )
-    recognized = _recognized_open_qty(armed, venue, candles, _snapshot_orders(snap))
+    recognized = _recognized_open_qty(armed, venue, candles, snap_orders)
     attributed = max(journal_qty, recognized)
     owned = min(venue_base, attributed)
     if owned <= 0:
@@ -2859,11 +2884,11 @@ def _close_locked(
         if not _set_closed_marker(home, armed, int(now)):
             return ClosePositionResult(code="config_busy", mode=mode)
         own = _own_order_coids(home, armed, venue, identity, candles, view)
-        baseline = _stops_on(_snapshot_orders(snap), pair)
+        baseline = _stops_on(snap_orders, pair)
         # The stops the snapshot shows, and those the cancel's own complete
         # read finds, are recorded before any cancel is sent: if the close
         # stops before what they executed is held, the next tick reads them.
-        recorder = _StopCancelRecorder(home, identity, _stop_sizes(_snapshot_orders(snap), pair), bar_ts=bar_ts)
+        recorder = _StopCancelRecorder(home, identity, _stop_sizes(snap_orders, pair), bar_ts=bar_ts)
         try:
             cancelled = _cancel_stops_for_close(
                 venue_obj,
@@ -2897,7 +2922,7 @@ def _close_locked(
             after_unresolved,
             executed=executed,
             baseline=baseline,
-            requested=_stop_sizes(_snapshot_orders(snap), pair),
+            requested=_stop_sizes(snap_orders, pair),
             debited_rows=debited_rows,
             position_debit=ownership.position_stop_qty,
             bound=ownership.attributable_qty,
@@ -3101,8 +3126,9 @@ def _cancel_stops_for_close(
         after = venue_obj.snapshot()
     except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
         return STOP_CANCEL_FAILED
-    if any(
-        getattr(o, "pair", None) == pair and getattr(o, "stop_price", None) is not None for o in _snapshot_orders(after)
+    remaining = _stop_orders_for(venue_obj, _snapshot_orders(after), pair)
+    if remaining is None or any(
+        getattr(o, "pair", None) == pair and getattr(o, "stop_price", None) is not None for o in remaining
     ):
         return STOP_CANCEL_FAILED
     return (*_sellable_after(after, base=base, owned=owned, external=external), {})
@@ -3191,6 +3217,15 @@ def _cancel_own_stops(
     if not isinstance(executed, dict):
         return STOP_CANCEL_FAILED
     return (*_sellable_after(after, base=base, owned=owned, external=external), executed)
+
+
+def _stop_orders_for(venue_obj: Any, orders: list, pair: str) -> list | None:
+    """Give stop lookups one arm-local spelling without changing the venue snapshot."""
+    from krellbot.venues.kraken import KrakenVenue, resolve_stop_pairs
+
+    if isinstance(venue_obj, KrakenVenue):
+        return resolve_stop_pairs(venue_obj, orders, pair)
+    return orders
 
 
 def _stops_on(orders: list, pair: str) -> dict[str, Decimal | None]:
@@ -3660,7 +3695,9 @@ def _resolve_obligations(
                 store, coid=intent.coid, outcome="open", filled_qty=Decimal(0), evidence="protective_stop_resting"
             )
         elif outcome.status == "filled" and outcome.authoritative:
-            if intent.kind == "entry" and not _protected_or_flat(home, intent, venue=venue, snap=snap):
+            if intent.kind == "entry" and not _protected_or_flat(
+                home, intent, venue=venue, venue_obj=venue_obj, snap=snap
+            ):
                 continue  # executed but unprotected: the arm's ensure-stop path must act first
             kb_obligations.record_resolution(
                 store, coid=intent.coid, outcome="filled", filled_qty=outcome.filled_qty, evidence="venue_fill"
@@ -3926,12 +3963,12 @@ def _has_resolved_record(home: Path, coid: str) -> bool:
     )
 
 
-def _protected_or_flat(home: Path, intent, *, venue: str, snap: Any) -> bool:
+def _protected_or_flat(home: Path, intent, *, venue: str, venue_obj: Any, snap: Any) -> bool:
     """True when a stop rests on the pair or the intent's identity owns nothing."""
-    if any(
-        getattr(o, "pair", None) == intent.pair and getattr(o, "stop_price", None) is not None
-        for o in (getattr(snap, "open_orders", None) or [])
-    ):
+    orders = _stop_orders_for(venue_obj, _snapshot_orders(snap), intent.pair)
+    if orders is None:
+        return False
+    if any(getattr(o, "pair", None) == intent.pair and getattr(o, "stop_price", None) is not None for o in orders):
         return True
     identity = OwnershipIdentity(pack_id=intent.pack_id, venue=venue, pair=intent.pair, mode=intent.mode)
     return project_ownership(home, identity).attributable_qty == 0
@@ -4748,7 +4785,10 @@ def _reconcile_stop_cancel(
     if terms is None:
         return _CANCEL_UNREAD, []
     order_ids, sizes = terms
-    resting = set(_stops_on(snap_orders, identity.pair))
+    orders = _stop_orders_for(venue_obj, snap_orders, identity.pair)
+    if orders is None:
+        return _CANCEL_UNREAD, []
+    resting = set(_stops_on(orders, identity.pair))
     still = [oid for oid in order_ids if oid in resting]
     gone = [oid for oid in order_ids if oid not in resting]
     if not gone:

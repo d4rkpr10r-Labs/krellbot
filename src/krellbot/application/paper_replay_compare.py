@@ -1318,6 +1318,27 @@ def project_replay_compare(
             row["paper"]["modeled_px"] = _exact(price) if price is not None and price > 0 else None
         rows.append(row)
     _publish_rows(body, rows, page)
+    if page is not None:
+        # Only expose the rules and evidence for the listed bars. No
+        # descriptions, operator notes, pack paths or raw journal payloads.
+        body["comparison"]["rules"] = {
+            "timeframe": tf,
+            "entry": pack.get("entry"),
+            "exit": pack.get("exit"),
+            "risk": {"stop": pack.get("risk", {}).get("stop")},
+            "indicators": pack.get("indicators", {}),
+        }
+        listed = {row["bar_ts"]: row for row in body["bars"]}
+        for stamp, row in listed.items():
+            row["input"] = None
+            if row["paper"] is not None:
+                records = ticks[stamp]
+                row["paper"]["journal_ms"] = records[0]["ts"] * 1000 if len(records) == 1 else None
+        for candle in candles[start:]:
+            if candle.ts_ms in listed:
+                listed[candle.ts_ms]["input"] = {
+                    key: _exact(getattr(candle, key)) for key in ("open", "high", "low", "close", "volume")
+                }
     return body
 
 

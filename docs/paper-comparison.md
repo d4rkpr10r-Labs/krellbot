@@ -26,6 +26,15 @@ first difference, then the first unknown if there are no known differences,
 then the latest bars. Without either parameter the original API returns
 the newest 1,000 bars. Counts always describe the entire interval.
 
+A paged response also carries the evidence the Run panel shows.
+`comparison.rules` holds the verified pack's timeframe, entry, exit,
+stop and indicators, and nothing else from the pack. Each listed bar
+adds `input`, the replay's candle for that bar, and `paper.journal_ms`,
+the time the paper tick was journaled. `input` is null when the dataset
+has no candle at that time. `journal_ms` is null when more than one
+paper tick names the bar. The newest-1,000 view without paging
+parameters is unchanged.
+
 If the status is unavailable, read the reason in `unavailable`. There
 is no comparison window in that case.
 
@@ -80,3 +89,25 @@ A small file under `evidence/paper-ticks-v1` links these fields to the
 redacted journal record and armed pack by SHA-256. A missing, corrupt or
 mismatched file leaves the fields unknown. Paper execution, the wallet
 and the journal remain independent of these optional files.
+
+## Open a decision in Run
+
+In **Run → Advanced**, open the paper run and choose **Why different?**.
+The first differing bar opens automatically, even when it predates the
+latest 1,000 bars. Indexes count from zero. When an unknown bar, or a
+due bar neither side has, comes before it, the panel calls it the first
+observed difference and says an earlier difference cannot be ruled out.
+Choose a bar or page through the interval to investigate another
+decision. After a page change, focus moves to the bar it opens.
+
+- **Journal** shows the paper tick time, decision and recorded hold.
+- **Rule** reads the entry, exit and stop from the verified pack.
+- **Trigger** shows the replay candle and any recorded paper stop trigger.
+- **Fill** keeps the paper reference, wallet price and replay fill apart.
+
+These links open local evidence. Reopening a link checks the bar timestamp,
+pack and dataset digests. A changed comparison asks you to reopen it.
+A reload or going back to a link opens it. When the run stops, or Run
+reads its panels again, the panel closes and stays closed until you ask.
+**All counts and model differences** includes the research run ID if one
+is available. Opening the panel never starts a run.
