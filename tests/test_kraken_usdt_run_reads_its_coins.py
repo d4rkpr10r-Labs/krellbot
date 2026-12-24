@@ -1,32 +1,27 @@
-"""A live Kraken USDT/USD run reads, owns and sells its own coins; a paper run keeps its wallet's names.
+"""A live Kraken USDT/USD run reads, protects and sells only its own coins; a paper run is unchanged.
 
-Kraken keys Get Tradable Asset Pairs by the asset-pair key and names open
-and closed order rows by the pair's ``altname``
-(https://docs.kraken.com/api-reference/market-data/get-tradable-asset-pairs,
-https://docs.kraken.com/api-reference/account-data/get-open-orders). For
-USDT/USD the key is ``USDTZUSD`` and the altname ``USDTUSD``, and ``Balance``
-lists the coins as ``USDT`` and the dollars as ``ZUSD``. The key puts a newer
-asset's name before a legacy quote code, so its ordinary split,
-``USDTZ``/``USD``, names no balance at all.
+Kraken keys USDT/USD as ``USDTZUSD``, writing USDT before the legacy quote
+code (``_legacy_era_bases`` in ``krellbot.application.research_portfolio``),
+so the ordinary split, ``USDTZ``/``USD``, names no balance at all. The fake
+lists the pair with the altname ``USDTUSD``, names every order row by that
+altname whichever name the arm uses, and answers ``Balance`` with ``USDT``
+and ``ZUSD``.
 
 Pins:
 
-* ``balance_assets`` reads both names of USDT/USD as ``USDT`` and ``ZUSD``.
-  Names that only look alike keep the keys they had.
+* ``balance_assets`` reads both names of USDT/USD as ``USDT`` and ``ZUSD``
+  and takes the quote after ``USDT`` from the pair. Names that only look
+  alike keep the keys they had.
 * A live arm on either name, armed without reserved cash as production live
   arms are, on an account that also holds USDT of the person's own: the
-  entry is sized from ZUSD, the run counts what it bought as owned, and the
-  exit and Close each sell exactly that, never the person's USDT.
-* A paper arm on ``XXBTZUSD`` keeps the names its own wallet uses
-  (``XXBTZ``, ``USD``): its exit and Close sell what it bought. Kraken's
+  entry is sized from ZUSD, the run counts what it bought as owned, hold
+  bars send nothing, and the exit and Close each cancel the arm's stop, then
+  sell exactly what it bought, leaving no stop open.
+* A paper arm on ``XXBTZUSD`` exits and Closes what it bought: Kraken's
   balance names are for live arms only.
 
-What a live arm does with its own stop while Kraken names it by the altname
-(whether it repairs it, and whether it cancels it before a sale) is
-M46.F16's, and nothing here asserts it either way. The fake never renames
-an order row to the arm's pair. Runs on fake transports with the release
-gate patched in-process (``live_capable_release``); ``PAPER_ONLY_RELEASE``
-stays True in source.
+Runs on fake transports with the release gate patched in-process
+(``live_capable_release``); ``PAPER_ONLY_RELEASE`` stays True in source.
 """
 
 from __future__ import annotations
@@ -68,17 +63,17 @@ PACK = "kraken-usdt-coins"
 VERSION = "1.0.0"
 H = 3_600_000
 ENTRY_BAR = 2 * H
+EXIT_BAR = 5 * H
 NOW = 1_700_000_000
 CASH = Decimal(100)  # ZUSD
 OWN_USDT = Decimal(250)  # USDT the person held before the arm: never the strategy's
 ENTRY_TXID = "OENTRY-AAAAA-BBBBBB"
 STOP_TXID = "OSTOP-CCCCC-DDDDDD"
-# Kraken's answer to an order or a cancel. Two follow the buy: the sale takes one, and a
-# cancel of the stop before it, when one is sent, takes the other.
+# Kraken's answer to the cancel of the stop, and to the sale after it.
 ACCEPTED = {"error": [], "result": {"count": 1, "txid": ["OSELL0-11111-222222"]}}
 
 # Kraken's own names for the assets below, and names a wrong split would pick instead.
-BALANCES = {"USDT", "ZUSD", "ZEUR", "CHF", "XXBT", "XETH", "AI16Z", "SUI", "XTZ"} | {
+BALANCES = {"USDT", "ZUSD", "ZEUR", "USDC", "CHF", "XXBT", "XETH", "AI16Z", "SUI", "XTZ"} | {
     "USDTZ",
     "USD",
     "EUR",
@@ -104,13 +99,10 @@ def _bars(*closes: str, spread: str) -> list[Candle]:
     ]
 
 
-USDT_ENTRY = _bars("0.9990", "0.9990", "1.0010", spread="0.0005")
-USDT_EXIT = _bars("0.9990", "0.9990", "1.0010", "0.9980", spread="0.0005")
-USDT_HOLD = _bars("0.9990", "0.9990", "1.0010", "1.0020", spread="0.0005")
-# What the 100 ZUSD alone buys at the entry bar's close, as the tick sizes a full-cap entry.
-ENTRY_QTY = run._fundable_entry_qty(
-    CASH, close_price=USDT_ENTRY[-1].close, rules=USDT_RULES, fee_bps=run._fee_bps_for_venue("kraken")
-)
+# Entry on bar 2, holds on bars 3 and 4, exit on bar 5.
+USDT_EXIT = _bars("0.9990", "0.9990", "1.0010", "1.0020", "1.0030", "1.0000", spread="0.0005")
+USDT_ENTRY = USDT_EXIT[:3]
+USDT_HOLDS = [USDT_EXIT[:4], USDT_EXIT[:5]]
 
 
 def _arm(home: Path, *, pair: str, mode: str, starting_cash: Decimal | None) -> None:
@@ -167,6 +159,11 @@ def test_both_names_of_usdt_usd_read_usdt_and_zusd(pair):
     assert balance_assets(pair, run._base_quote(pair), BALANCES) == ("USDT", "ZUSD")
 
 
+def test_usdt_before_a_legacy_quote_code_reads_the_quote_that_code_names():
+    # Pins the rule, not a pair Kraken is known to list.
+    assert balance_assets("USDTZEUR", run._base_quote("USDTZEUR"), BALANCES) == ("USDT", "ZEUR")
+
+
 @pytest.mark.parametrize(
     "pair,keys",
     [
@@ -178,6 +175,7 @@ def test_both_names_of_usdt_usd_read_usdt_and_zusd(pair):
         ("XBTUSDT", ("XXBT", "USDT")),
         ("USDTEUR", ("USDT", "ZEUR")),
         ("USDTCHF", ("USDT", "CHF")),
+        ("USDTUSDC", ("USDT", "USDC")),  # USDT and four letters that are no legacy code
     ],
 )
 def test_names_that_only_look_alike_keep_their_keys(pair, keys):
@@ -185,6 +183,14 @@ def test_names_that_only_look_alike_keep_their_keys(pair, keys):
 
 
 # ---- a live USDT/USD arm ---------------------------------------------------------------
+
+
+def _sent(call) -> tuple:
+    """An order, amendment or cancel, by endpoint and what it asked for."""
+    endpoint = call.url.rsplit("/", 1)[-1]
+    if endpoint == "AddOrder":
+        return endpoint, call.form["type"], call.form["ordertype"], call.form["pair"], Decimal(call.form["volume"])
+    return endpoint, call.form.get("txid")
 
 
 class _UsdtAccount:
@@ -213,15 +219,10 @@ class _UsdtAccount:
         rc = run.tick(venue="kraken", venue_obj=self.venue(), reader=lambda *_: bars, home=self.home, clock=lambda: NOW)
         assert rc == 0
 
-    def adds(self) -> list:
-        return [c for c in self.transport.calls if c.url.endswith("/AddOrder")]
-
-    def market_sells(self) -> list[Decimal]:
-        return [
-            Decimal(c.form["volume"])
-            for c in self.adds()
-            if c.form.get("type") == "sell" and c.form.get("ordertype") == "market"
-        ]
+    def writes(self, since: int = 0) -> list:
+        """The orders, amendments and cancels sent from call ``since`` on."""
+        endpoints = ("/AddOrder", "/AmendOrder", "/CancelOrder")
+        return [c for c in self.transport.calls[since:] if c.url.endswith(endpoints)]
 
     def owned(self) -> Decimal:
         identity = OwnershipIdentity(pack_id=PACK, venue="kraken", pair=self.pair, mode="live")
@@ -230,45 +231,14 @@ class _UsdtAccount:
     def enter(self) -> Decimal:
         """Buy on the entry bar; Kraken then shows the buy executed, its stop resting and the coins held."""
         self.tick(USDT_ENTRY)
-        [buy] = self.adds()
+        [buy] = self.writes()
         assert (buy.form["type"], buy.form["ordertype"], buy.form["pair"]) == ("buy", "market", self.pair)
         qty = Decimal(buy.form["volume"])
         # Sized from the 100 ZUSD alone: the person's USDT is not cash.
-        assert qty == ENTRY_QTY
-        self._bought(qty)
-        self.tick(USDT_ENTRY)  # the same bar again: Kraken's record of the buy settles it
-        assert self.owned() == qty
-        return qty
-
-    def holding(self, qty: Decimal) -> None:
-        """The arm's entry of ``qty`` already settled, journaled as the engine journals it, and Kraken after the buy.
-
-        A close refuses while any intent on the venue is open, and an entry
-        on the asset-pair key settles only once its stop is recognized under
-        the altname (M46.F16), so a close starts from the settled entry.
-        """
-        kb_journal.append(
-            {
-                "ts": 2,
-                "kind": "tick",
-                "venue": "kraken",
-                "pack": PACK,
-                "bar_ts": ENTRY_BAR,
-                "detail": {
-                    "pair": self.pair,
-                    "mode": "live",
-                    "reason": "entry",
-                    "entry_qty": str(qty),
-                    "exit_qty": "0",
-                    "stop_qty": "0",
-                    "entry_coid": self.entry_coid,
-                },
-            }
+        assert qty == run._fundable_entry_qty(
+            CASH, close_price=USDT_ENTRY[-1].close, rules=USDT_RULES, fee_bps=run._fee_bps_for_venue("kraken")
         )
-        self._bought(qty)
-        assert self.owned() == qty
 
-    def _bought(self, qty: Decimal) -> None:
         entry = order_info(
             vol=str(qty),
             vol_exec=str(qty),
@@ -293,6 +263,18 @@ class _UsdtAccount:
         self.transport.on_cancel = lambda: stop.update(status="canceled")
         self.transport._responses.extend([ACCEPTED, ACCEPTED])
 
+        self.tick(USDT_ENTRY)  # the same bar again: Kraken's record of the buy settles it
+        assert self.owned() == qty
+        return qty
+
+    def assert_stop_cancelled_then_sold(self, qty: Decimal, *, since: int) -> None:
+        """From call ``since`` on: the arm's stop cancelled, then ``qty`` sold, and no stop left open."""
+        assert [_sent(c) for c in self.writes(since)] == [
+            ("CancelOrder", STOP_TXID),
+            ("AddOrder", "sell", "market", self.pair, qty),
+        ]
+        assert not [row for row in self.transport._book("open").values() if "stop" in row["descr"]["ordertype"]]
+
 
 @pytest.fixture(params=[KEY, ALTNAME], ids=["asset-pair-key", "altname"])
 def account(home, monkeypatch, live_capable_release, request):
@@ -305,33 +287,37 @@ def account(home, monkeypatch, live_capable_release, request):
 
 def test_a_live_usdt_exit_sells_exactly_the_coins_the_run_bought(account):
     qty = account.enter()
+    since = len(account.transport.calls)
+
+    for bars in USDT_HOLDS:
+        account.tick(bars)
+        assert Decimal(_bar_record(account.home, bars[-1].ts_ms)["owned_qty_after"]) == qty
+    # Holding what it bought sends nothing: the stop Kraken lists under USDTUSD is the arm's.
+    assert [_sent(c) for c in account.writes(since)] == []
 
     account.tick(USDT_EXIT)
 
     # The run read its coins under USDT: it owns what it bought, not nothing
-    # and not the person's USDT beside it, and sells exactly that.
-    assert Decimal(_bar_record(account.home, 3 * H)["owned_qty_after"]) == qty
-    assert account.market_sells() == [qty]
-    assert {c.form["pair"] for c in account.adds()} == {account.pair}
+    # and not the person's USDT beside it.
+    assert Decimal(_bar_record(account.home, EXIT_BAR)["owned_qty_after"]) == qty
+    account.assert_stop_cancelled_then_sold(qty, since=since)
 
 
 def test_a_live_usdt_close_sells_exactly_the_coins_the_run_bought(account):
-    qty = ENTRY_QTY
-    account.holding(qty)
+    qty = account.enter()
+    since = len(account.transport.calls)
 
     result = run.close_position(
         venue="kraken",
         pair=account.pair,
         confirmation=account.pair,
-        open_venue=lambda _armed: (account.venue(), lambda *_: USDT_HOLD),
+        open_venue=lambda _armed: (account.venue(), lambda *_: USDT_HOLDS[0]),
         home=account.home,
         clock=lambda: NOW,
     )
 
-    assert result.code == "close_pending"
-    assert result.requested_qty == qty
-    assert account.market_sells() == [qty]
-    assert {c.form["pair"] for c in account.adds()} == {account.pair}
+    assert (result.code, result.requested_qty) == ("close_pending", qty)
+    account.assert_stop_cancelled_then_sold(qty, since=since)
 
 
 # ---- a paper XXBTZUSD arm --------------------------------------------------------------
@@ -344,7 +330,7 @@ BTC_HOLD = _bars("60000", "60000", "61000", "62000", spread="100")
 
 
 class _PaperRun:
-    """A paper arm on ``XXBTZUSD``; its wallet splits the pair as ``XXBTZ``/``USD``."""
+    """A paper arm on ``XXBTZUSD``, whose Kraken balance names (``XXBT``, ``ZUSD``) are not its wallet's."""
 
     def __init__(self, home: Path) -> None:
         self.home = home
@@ -367,21 +353,13 @@ class _PaperRun:
         rc = run.tick(venue="kraken", venue_obj=self.venue(), reader=lambda *_: bars, home=self.home, clock=lambda: NOW)
         assert rc == 0
 
-    def wallet(self) -> dict:
-        return json.loads((self.home / "run" / "paper-kraken.json").read_text(encoding="utf-8"))
-
-    def sells(self) -> list[Decimal]:
-        fills = self.wallet()["recent_fills"]
-        return [Decimal(str(f["qty"])) for f in fills if f["side"] == "sell" and f.get("kind") != "stop"]
+    def fills(self, side: str) -> list[Decimal]:
+        wallet = json.loads((self.home / "run" / "paper-kraken.json").read_text(encoding="utf-8"))
+        return [Decimal(str(f["qty"])) for f in wallet["recent_fills"] if f["side"] == side and f.get("kind") != "stop"]
 
     def enter(self) -> Decimal:
         self.tick(BTC_ENTRY)
-        [buy] = [f for f in self.wallet()["recent_fills"] if f["side"] == "buy"]
-        qty = Decimal(str(buy["qty"]))
-        balances = self.wallet()["balances"]
-        assert qty > 0
-        assert Decimal(str(balances["XXBTZ"])) == qty
-        assert not {"XBT", "XXBT"} & balances.keys()
+        [qty] = self.fills("buy")
         return qty
 
 
@@ -390,19 +368,17 @@ def paper(home):
     return _PaperRun(home)
 
 
-def test_a_paper_xxbtzusd_exit_sells_what_its_wallet_holds_under_xxbtz(paper):
+def test_a_paper_xxbtzusd_exit_sells_what_it_bought(paper):
     qty = paper.enter()
 
     paper.tick(BTC_EXIT)
 
     record = _bar_record(paper.home, 3 * H)
-    assert Decimal(record["exit_qty"]) == qty
-    assert Decimal(record["owned_qty_after"]) == 0
-    assert paper.sells() == [qty]
-    assert Decimal(str(paper.wallet()["balances"]["XXBTZ"])) == 0
+    assert (Decimal(record["exit_qty"]), Decimal(record["owned_qty_after"])) == (qty, 0)
+    assert paper.fills("sell") == [qty]
 
 
-def test_a_paper_xxbtzusd_close_sells_what_its_wallet_holds_under_xxbtz(paper):
+def test_a_paper_xxbtzusd_close_sells_what_it_bought(paper):
     qty = paper.enter()
     paper.bars = BTC_HOLD
 
@@ -415,7 +391,5 @@ def test_a_paper_xxbtzusd_close_sells_what_its_wallet_holds_under_xxbtz(paper):
         clock=lambda: NOW,
     )
 
-    assert result.code == "position_closed"
-    assert result.sold_qty == qty
-    assert paper.sells() == [qty]
-    assert Decimal(str(paper.wallet()["balances"]["XXBTZ"])) == 0
+    assert (result.code, result.sold_qty) == ("position_closed", qty)
+    assert paper.fills("sell") == [qty]
