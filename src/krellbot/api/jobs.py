@@ -49,6 +49,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from fastapi.responses import JSONResponse
 
+from krellbot.api import fold_progress
 from krellbot.application.research_batch import (
     BATCH_PROGRESS_UNIT,
     CODE_MEMBER_CANCELLED,
@@ -128,6 +129,7 @@ from krellbot.application.research_walk_forward import (
     CODE_WALK_FORWARD_DATASET_CHANGED,
     CODE_WALK_FORWARD_NOT_SAVED,
     CODE_WALK_FORWARD_TIME_LIMIT,
+    EXPANDED_PROFILE,
     GUARD_TRIAL_MESSAGE,
     OUT_OF_SAMPLE_NOT_SCORED,
     OUT_OF_SAMPLE_REFUSED,
@@ -1149,6 +1151,12 @@ class _InternalJob:
         return copy.deepcopy(self.result)
 
 
+def _sweep_file_text(path: Path) -> str:
+    """A sweep store file's text (a test may hold a read here)."""
+
+    return path.read_text(encoding="utf-8")
+
+
 class JobManager:
     """Owns the bounded queue and workers for one FastAPI app.
 
@@ -1479,7 +1487,9 @@ class JobManager:
         Both live in the sweep store (``<home>/research-sweeps/<job_id>/``),
         outside ``research-jobs/``, and are rewritten whole, each by an atomic
         write, as each trial and each out-of-sample run is recorded. The
-        ledger goes first, so it is never behind the folds.
+        ledger goes first, so it is never behind the folds. An expanded fold
+        writes them at its boundaries, and a progress file after each trial
+        (``fold_progress``).
         """
         directory = self._sweep_dir(job_id)
         if directory is None:
@@ -1493,20 +1503,66 @@ class JobManager:
         return True
 
     def _read_walk_forward(self, job_id: str) -> tuple[dict, dict] | None:
-        """A research.walk_forward job's ``(ledger, folds document)``, when both are readable and name that job."""
+        """A research.walk_forward job's ``(ledger, folds document)``, when both are readable and name that job.
+
+        An expanded walk-forward is read twice (``_read_expanded_again``).
+        """
         directory = self._sweep_dir(job_id)
         if directory is None:
             return None
+        texts: dict[str, str] = {}
         documents: list[dict] = []
         for name in (LEDGER_FILENAME, WALK_FORWARD_FILENAME):
             try:
-                document = json.loads((directory / name).read_text(encoding="utf-8"))
+                texts[name] = _sweep_file_text(directory / name)
+                document = json.loads(texts[name])
             except (OSError, ValueError):
                 return None
             if not isinstance(document, dict) or document.get("job_id") != job_id:
                 return None
             documents.append(document)
-        return documents[0], documents[1]
+        if documents[1].get("profile") != EXPANDED_PROFILE:
+            return documents[0], documents[1]
+        return self._read_expanded_again(directory, job_id, texts, documents[0], documents[1])
+
+    def _read_expanded_again(
+        self, directory: Path, job_id: str, texts: dict[str, str], ledger: dict, document: dict
+    ) -> tuple[dict, dict] | None:
+        """An expanded walk-forward's ``(ledger, folds document)``, its fold in flight extended by its progress files.
+
+        A running job deletes progress files after each full save, and writes
+        the ledger before the folds. So the progress files of the fold in
+        flight are read after the first read (``fold_progress.read_blocks``),
+        and then the folds and then the ledger are read again and used. A
+        file missed because a full save deleted it was in that save, which
+        the second read holds; the ledger read last is never behind the
+        folds. So a read never shows fewer trials or records than one that
+        ended before it began, with no clock, retry or lock. A bad progress
+        file is ignored (``fold_progress``); only a full save this cannot
+        read is refused, as above.
+        """
+        try:
+            blocks = fold_progress.read_blocks(directory, document) if document.get("complete") is not True else None
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
+            return None
+        first = {LEDGER_FILENAME: ledger, WALK_FORWARD_FILENAME: document}
+        again: dict[str, dict] = {}
+        for name in (WALK_FORWARD_FILENAME, LEDGER_FILENAME):
+            try:
+                text = _sweep_file_text(directory / name)
+                # Unchanged since the first read, which nothing has changed yet: used without parsing again.
+                again[name] = first[name] if text == texts[name] else json.loads(text)
+            except (OSError, ValueError):
+                return None
+            if not isinstance(again[name], dict) or again[name].get("job_id") != job_id:
+                return None
+        ledger, document = again[LEDGER_FILENAME], again[WALK_FORWARD_FILENAME]
+        if document.get("complete") is not True:
+            try:
+                fold_progress.recover(ledger, document, blocks)
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
+                return None
+        return ledger, document
 
     def _walk_forward_runs(self, job_id: str) -> list:
         """The run records a walk-forward's folds hold, for variants tried; none when unreadable."""
@@ -2322,6 +2378,7 @@ class JobManager:
             stamps,
             in_sample_bars=request_payload["in_sample_bars"],
             out_of_sample_bars=request_payload["out_of_sample_bars"],
+            expanded=request_payload.get("profile") == EXPANDED_PROFILE,
         )
         refusal = fold_plan_refusal(plan)
         if refusal is not None:
@@ -3940,6 +3997,7 @@ class JobManager:
             stamps,
             in_sample_bars=request_payload["in_sample_bars"],
             out_of_sample_bars=request_payload["out_of_sample_bars"],
+            expanded=request_payload.get("profile") == EXPANDED_PROFILE,
         )
         refusal = fold_plan_refusal(plan)
         if refusal is not None:
@@ -3972,6 +4030,10 @@ class JobManager:
 
         service = ResearchService(home=self._home, checkpoint=checkpoint)
 
+        # The expanded profile's progress files written since the last full save (``fold_progress``).
+        expanded = document.get("profile") == EXPANDED_PROFILE
+        progress_files: set[Path] = set()
+
         def record() -> None:
             if control is None:
                 return
@@ -3981,6 +4043,44 @@ class JobManager:
                 if internal is not None:
                     internal.member_runs = copy.deepcopy(runs)
             saved["last"] = self._persist_walk_forward(job_id, ledger, document)
+            if saved["last"]:
+                # The full save holds every trial those files did.
+                fold_progress.discard(progress_files)
+                progress_files.clear()
+
+        def record_trial(sweep: SweepRun, number: int) -> None:
+            """After each in-sample trial: a full save, or for the expanded profile one small progress file.
+
+            The expanded profile also saves in full while the last full save failed.
+            """
+
+            if control is None:
+                return
+            if not expanded or sweep.stopped is not None:
+                record()
+                return
+            directory = self._sweep_dir(job_id)
+            try:
+                if directory is None:
+                    raise ValueError("no sweep store for this job")
+                progress_files.add(fold_progress.checkpoint(directory, job_id, number, ledger, sweep.results))
+            except (OSError, TypeError, ValueError, KeyError, IndexError):
+                # A progress file that cannot be written whole falls back to a full save.
+                record()
+                return
+            if not saved["last"]:
+                # A read uses only the progress files of the fold the last good full save left in flight, and that
+                # may be an earlier fold. So while full saves fail, each trial also tries one. One that works
+                # deletes every progress file it now holds; while they fail, this trial's progress file stays.
+                record()
+                return
+            entry = sweep.results["trials"][ledger["records"][-1]["trial_id"]]
+            if isinstance(entry.get("run"), dict):
+                # The trial counts toward variants tried at once, as a full save would count it.
+                with self._lock:
+                    internal = self._jobs.get(job_id)
+                    if internal is not None:
+                        internal.member_runs.append(copy.deepcopy(entry["run"]))
 
         total = document["trial_count"]
         done_before = {"trials": 0}
@@ -4042,7 +4142,7 @@ class JobManager:
                 stop_requested=control.cancel_requested if control is not None else None,
                 deadline_passed=deadline_passed,
                 report=report,
-                on_trial=lambda _sweep: record(),
+                on_trial=lambda sweep, number=fold.fold: record_trial(sweep, number),
             )
             done_before["trials"] += len(trials)
             if sweep.stopped is not None:

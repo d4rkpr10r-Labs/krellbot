@@ -43,6 +43,12 @@ The caps:
     (15 minutes) of wall time for the whole walk-forward, checked before
     each trial and before each out-of-sample run; a run already started
     finishes, because a backtest is never cut short.
+  * The opt-in ``expanded_v1`` profile (``EXPANDED_PROFILE``, ADR 0710)
+    raises only the first two caps: ``EXPANDED_FOLDS`` (16) folds and
+    ``EXPANDED_TRIALS`` (256) trials a fold. The pack still declares at most
+    64 variants, so the extra trials come from cost scenarios. Selection,
+    the time limit, the windows and the holdout rules stay the same. A
+    request without ``profile`` reads and writes exactly as before.
 
 The locked holdout (M29.6): no fold may touch it. A request whose fold
 windows overlap the strategy's lock, or the holdout bounds it declares, is
@@ -76,7 +82,9 @@ fold, ids ``f01-t01``, ``f01-t02``, ... (``DuplicateTrial`` refuses a
 repeat). ``walk-forward.json`` holds the plan and, per fold, its windows, its
 in-sample sweep as an M29.9 results document, the trial it chose, its
 out-of-sample run and the gap. Both are rewritten whole, the ledger first, as
-each trial and each out-of-sample run ends.
+each trial and each out-of-sample run ends. An ``expanded_v1`` fold writes one
+small progress file after each trial instead, and both in full at each fold
+boundary (``krellbot.api.fold_progress``).
 
 Arithmetic, in ``Decimal`` under M29.3's fixed 28-digit context
 (``backtest.metrics.RISK_CONTEXT``), from each receipt metric's shortest
@@ -135,6 +143,10 @@ WALK_FORWARD_SCHEMA_VERSION = "1"
 
 # The fold cap: a batch's window cap, so a walk-forward is no wider than a batch.
 MAX_WALK_FORWARD_FOLDS = MAX_BATCH_MEMBERS
+# The opt-in profile (ADR 0710): more folds and more trials a fold, nothing else.
+EXPANDED_PROFILE = "expanded_v1"
+EXPANDED_FOLDS = 16
+EXPANDED_TRIALS = 256
 # A fold's in-sample or out-of-sample length, in bars.
 MAX_FOLD_BARS = 1_000_000
 # A walk-forward job's progress counts the in-sample trials of every fold.
@@ -296,6 +308,8 @@ def walk_forward_request_refusal(payload: Any) -> dict | None:
 
     if not isinstance(payload, dict):
         return _refusal(WALK_FORWARD_STRATEGY_MESSAGE)
+    if "profile" in payload and payload["profile"] != EXPANDED_PROFILE:
+        return _refusal(f"The only optional walk-forward profile is {EXPANDED_PROFILE}.")
     if payload.get("pin_id") is not None:
         return _refusal(WALK_FORWARD_PIN_MESSAGE)
     if payload.get("confirmation") is True:
@@ -323,11 +337,12 @@ def walk_forward_size_refusal(pack: Any, payload: dict) -> dict | None:
         return None
     scenarios = len(cost_scenarios(payload))
     per_fold = grid * scenarios
-    if per_fold <= MAX_SWEEP_TRIALS:
+    limit = EXPANDED_TRIALS if payload.get("profile") == EXPANDED_PROFILE else MAX_SWEEP_TRIALS
+    if per_fold <= limit:
         return None
     return _refusal(
         f"Each fold of this walk-forward would run {per_fold} trials ({grid} parameter combinations times "
-        f"{scenarios} cost scenarios); at most {MAX_SWEEP_TRIALS} are allowed. Declare fewer values or list fewer "
+        f"{scenarios} cost scenarios); at most {limit} are allowed. Declare fewer values or list fewer "
         "cost scenarios.",
         CODE_WALK_FORWARD_TOO_LARGE,
     )
@@ -367,6 +382,7 @@ class FoldPlan:
     unused_bars: int
     unused_from_ms: int | None
     unused_to_ms: int | None
+    limit: int = MAX_WALK_FORWARD_FOLDS
 
     @property
     def step_bars(self) -> int:
@@ -403,7 +419,9 @@ def bar_stamps(candles: Iterable[Any], *, from_ms: int | None, to_ms: int | None
     )
 
 
-def plan_folds(stamps: Sequence[int], *, in_sample_bars: int, out_of_sample_bars: int) -> FoldPlan:
+def plan_folds(
+    stamps: Sequence[int], *, in_sample_bars: int, out_of_sample_bars: int, expanded: bool = False
+) -> FoldPlan:
     """The rolling folds over ``stamps`` (distinct, in order; see the module docstring)."""
 
     count = len(stamps)
@@ -412,7 +430,8 @@ def plan_folds(stamps: Sequence[int], *, in_sample_bars: int, out_of_sample_bars
     )
     folds: list[FoldWindow] = []
     unused, unused_from, unused_to = 0, None, None
-    if 1 <= folds_possible <= MAX_WALK_FORWARD_FOLDS:
+    limit = EXPANDED_FOLDS if expanded else MAX_WALK_FORWARD_FOLDS
+    if 1 <= folds_possible <= limit:
         for index in range(folds_possible):
             start = index * out_of_sample_bars
             in_sample_last = start + in_sample_bars - 1
@@ -443,6 +462,7 @@ def plan_folds(stamps: Sequence[int], *, in_sample_bars: int, out_of_sample_bars
         unused_bars=unused,
         unused_from_ms=unused_from,
         unused_to_ms=unused_to,
+        limit=limit,
     )
 
 
@@ -456,12 +476,12 @@ def fold_plan_refusal(plan: FoldPlan) -> dict | None:
             f"{out_bars} out-of-sample), but the window holds {bars}. Widen the window or use fewer bars per fold.",
             CODE_WALK_FORWARD_TOO_SHORT,
         )
-    if plan.fold_count > MAX_WALK_FORWARD_FOLDS:
+    if plan.fold_count > plan.limit:
         rest = bars - in_bars
         return _refusal(
             f"This walk-forward would run {plan.fold_count} folds: the window holds {bars} bars, and after the first "
             f"{in_bars} in-sample bars the other {rest} hold {plan.fold_count} out-of-sample windows of {out_bars} "
-            f"bars ({rest} / {out_bars}, rounded down). At most {MAX_WALK_FORWARD_FOLDS} folds are allowed. Narrow "
+            f"bars ({rest} / {out_bars}, rounded down). At most {plan.limit} folds are allowed. Narrow "
             "the window or use more out-of-sample bars per fold.",
             CODE_WALK_FORWARD_TOO_MANY_FOLDS,
         )
@@ -649,6 +669,7 @@ def new_walk_forward_document(
             }
         )
     return {
+        **({"profile": EXPANDED_PROFILE} if payload.get("profile") == EXPANDED_PROFILE else {}),
         "schema_version": WALK_FORWARD_SCHEMA_VERSION,
         "job_id": job_id,
         "basis": WALK_FORWARD_BASIS,
@@ -834,6 +855,7 @@ def walk_forward_view(ledger: dict, document: dict, *, state: str | None = None)
             }
         )
     return {
+        **({"profile": document["profile"]} if "profile" in document else {}),
         "basis": document.get("basis"),
         "labels": document.get("labels"),
         "out_of_sample": document.get("out_of_sample"),
@@ -861,6 +883,9 @@ __all__ = [
     "CODE_WALK_FORWARD_TOO_LARGE",
     "CODE_WALK_FORWARD_TOO_MANY_FOLDS",
     "CODE_WALK_FORWARD_TOO_SHORT",
+    "EXPANDED_FOLDS",
+    "EXPANDED_PROFILE",
+    "EXPANDED_TRIALS",
     "GAP_METRICS",
     "GUARD_TRIAL_MESSAGE",
     "MAX_FOLD_BARS",
