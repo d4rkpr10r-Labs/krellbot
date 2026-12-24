@@ -77,15 +77,18 @@ def _report(store):
 
 def _family_response(home, payload=None):
     store = OperationalStore(home / "ops.sqlite")
+    saved = None
     try:
         if payload is not None:
             # A damaged ledger leaves the policy unchanged. The writer holds the store only for the change.
             _report(store)
             with store.transaction() as conn:
-                family_risk.change(conn, payload)
+                revision = family_risk.change(conn, payload)
+            # Committed. A read that fails after this must not claim that nothing changed.
+            saved = {"code": "family_policy_saved_usage_unknown", "revision": revision}
         return JSONResponse(_report(store), headers=_NO_STORE)
     except StoreBusy:
-        return JSONResponse({"code": "store_busy"}, status_code=503, headers=_NO_STORE)
+        error = {"code": "store_busy"}
     except (
         StoreError,
         sqlite3.Error,
@@ -99,4 +102,5 @@ def _family_response(home, payload=None):
         # The request was validated before the store was read, so any other fault is local state.
         if isinstance(exc, ValueError) and str(exc) == "family_policy_changed":
             return JSONResponse({"code": "family_policy_changed"}, status_code=409, headers=_NO_STORE)
-        return JSONResponse({"code": "family_risk_unknown"}, status_code=503, headers=_NO_STORE)
+        error = {"code": "family_risk_unknown"}
+    return JSONResponse(saved or error, status_code=503, headers=_NO_STORE)
