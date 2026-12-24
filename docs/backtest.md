@@ -145,7 +145,10 @@ If the workstation's clock ran ahead and is then corrected, watched pairs
 are read again at once. Their listed times go back once at that point. If
 this version can't read the watch list, nothing is recorded or changed
 until **Start a new watch list** sets the old file aside beside the new
-one. A failed refresh keeps the last recordings on the page.
+one. If the watch list can't be opened at all, as with a folder in its
+place, the page offers no new list. It says to refresh, and if that keeps
+failing, to make the file readable or move it out of the markets folder.
+A failed refresh keeps the last recordings on the page.
 
 Reads are public and keyless. Offline mode refuses every pass. One read
 ends after 10 seconds. A pass reads Kraken and Coinbase at the same time,

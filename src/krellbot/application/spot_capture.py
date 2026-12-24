@@ -29,7 +29,10 @@ class WatchlistUnreadable(ValueError):
 
 
 class WatchlistUnavailable(OSError):
-    """The watch list path cannot be opened, as when a folder is in its place. It is left as it is."""
+    """The watch list path cannot be opened. It is left as it is.
+
+    The cause may last, as with a folder in its place, or pass, as with too many open files.
+    """
 
 
 class WatchlistFull(ValueError):
@@ -157,7 +160,7 @@ class SpotCaptureService:
         """Set an unreadable watch list aside, in the same folder, and start an empty one.
 
         A readable list is left as it is. Recordings are never touched. A path that cannot be opened
-        raises WatchlistUnavailable: the same fault can stop the move, so the user fixes or moves it.
+        raises WatchlistUnavailable: the same fault can stop the move, so the page says what to do instead.
         """
         with TickLock(self.home, "spot-watchlist") as acquired:
             if not acquired:

@@ -31,10 +31,11 @@ const UNREADABLE_LIST =
   "This version can't read the watch list, so it records and changes nothing. A newer version may have " +
   "written it. Update Krellbot to use it again, or start a new list here. The old file is kept.";
 // A new list can't replace a path that can't be opened, so the page says how to fix it instead.
+// The fault may pass, as when too many files are open, so moving the file comes last.
 const UNOPENED_LIST =
   "Krellbot can't open the watch list, markets/spot-watch-v1.json in your Krellbot folder, so it records and " +
-  "changes nothing. Make it a file Krellbot can read, or move it out of the markets folder to start an empty " +
-  "list. Then refresh.";
+  "changes nothing. Refresh to try again. If it keeps happening, make it a file Krellbot can read, or move it " +
+  "out of the markets folder to start an empty list.";
 
 function refusal(status: number, code: string | null, action: string) {
   // Only Tailscale answers 401: it no longer knows this login, as after a restart.
