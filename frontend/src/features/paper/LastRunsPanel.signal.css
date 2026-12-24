@@ -760,3 +760,12 @@
     flex-basis: auto;
   }
 }
+
+.kbot-paper-runs .kbot-paper-runs__book {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
+  max-height: 24rem;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  font-family: var(--font-mono);
+}

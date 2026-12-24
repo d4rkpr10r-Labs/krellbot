@@ -365,6 +365,11 @@ reason, forecasts and paths. A changed generation invalidates the read.
 resume paused runs. A busy or damaged gate reports a control error separately
 from an invalid reason. Check the current state before retrying.
 
+### Paper run health in Operations
+
+**Paper run health** in Operations shows each paper run's health and next
+check, updated while the page is open. See [Paper run health](operations-status.md).
+
 ### Reading the current pause state
 
 On Run, an immediately available market status takes precedence over the fleet summary. A paused run therefore opens with **Paused** even when the earlier list still says **On**. When the status read is pending, the list can provide context. The pause control remains disabled until the current run can be confirmed.

@@ -524,6 +524,8 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - PaperMarkets.tsx:83,212 and ArmedRecordsList.tsx:96 leave Start and Resume enabled while the entry freeze status is unknown; the server still refuses (#914 re-review).
 - EntryFreeze.tsx keeps `open` after the disclosure unmounts, so a later freeze can show receipts read under the earlier one (#914 re-review).
 - "Kill switch" wording remains in OperationsView.tsx:78,241,619, ArmedRecordsList.tsx:902, ToolResultCard.tsx:382 and RevisionCompare.tsx:820 beside the renamed entry freeze.
+- `POST /api/v1/commands` (`async def commands`, `api/app.py`) runs `paper.pause_entries` and `paper.disarm` on the event loop, so a pause or stop that waits for a busy paper entry lock stalls every API request for up to 5 s (R-11 review).
+- `_drop_new_arm` (`application/paper.py`) removes the paper run a failed loss-limit arm added without taking the paper entry lock, so a buy of that run that has passed its check under the lock can still commit (R-11 review).
 - A pipe at config.json blocks load_config, and a deeply nested one raises RecursionError as a 500.
 - storage/read_only.py `immutable=1` reads can tear if another process checkpoints on close during the read.
 - SpotStopVariant.tsx shows raw `result.pnl` (can read "0E-10") and counts bars from zero beside the sensitivity table's bar numbers from one.
@@ -566,6 +568,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - An event market already determined against a held position keeps its pre-close bid as the mark until that bid expires.
 - AssetExposurePanel and PaperPnlLedger still value holdings at the last paper fill, labelled as history.
 - journal.append does not repair a torn last line, so the next record is joined to the half line and lost with it.
+- The journey harness starts the workstation before it launches the browser and outside its try/finally, so a browser that fails to launch leaves that workstation process running.
 - `run._already_journaled` raises on a non-integer `bar_ts`, and it and `reconcile._tick_records` let UnicodeDecodeError through; either stops every tick of that venue.
 - `daily_loss._exit_coids` finds an exit by its record's bar, so a record with a damaged bar can never be priced again.
 - Reconciled journal records carry no `owned_qty_after` and name the intent's bar.

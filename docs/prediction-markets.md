@@ -398,3 +398,41 @@ Add `"rerun_index":1` inside `comparison` to rebuild the first two checks
 in an isolated temporary account and return only index 1 and its balance.
 The entire recording and scenario are validated before simulation. The
 engine sees only one observation at a time and stops at that index.
+
+### See why a paper run waits
+
+In **Prediction paper runs**, open **Why is the paper run waiting?**. It
+replays one of two made-up examples, one for Kalshi and one for Polymarket.
+They are not market data, and their result is not market performance.
+
+Each example starts with 100 in paper cash (USD for Kalshi, pUSD for
+Polymarket). Its forecast gives YES a 90% chance. It asks for five YES
+contracts at 0.50 each.
+
+1. **Replay the repeated book.** The second check returns a book with the
+   same timestamp. The decision waits and no cash is spent.
+2. **Replay a later book.** This book was recorded two seconds after the
+   decision. It still offers enough size at the limit, so all five
+   contracts fill. The guide shows the remaining cash and fees. The
+   position stays open and its settlement is unknown.
+
+Both steps send the bundled examples to the local replay route, which uses
+a temporary account. No provider is contacted. No saved run, schedule or
+paper balance changes.
+
+A waiting run card names the provider whose newer book it needs. It shows
+the estimated next check, or says the time is unknown. The estimate depends
+on the scheduler, busy providers and the run rotation.
+
+A waiting decision is kept for up to 60 seconds. A check in that time can
+fill it only from a book observed after the decision. On the hourly
+schedule it lapses before the next check, so that check makes a new
+decision from fresh quotes. An observation worker can check sooner. A
+later book can still have worse prices or too little depth.
+
+An entry freeze drops a waiting decision for good. The decision cannot
+fill, even after a release. While the freeze lasts, checks make no entry.
+If the freeze was engaged and released since the decision, the next check
+makes no entry, and a check after that can decide again. If the card
+cannot read the freeze status, it says it cannot tell whether the entry
+can fill.

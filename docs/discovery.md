@@ -80,3 +80,33 @@ A decision needs a later book to fill. Review waiting or refusal reasons,
 fees and the ordered decision digest. Simulated cash excludes any held
 contract's future payout. No strategy is armed and no own forecast is
 registered. Gaps and no-trade decisions remain visible.
+
+## Use the discovery feed
+
+Open **Markets** and choose **Read watchlist feed**. It reads saved
+evidence for both providers and contacts neither of them. To check other
+markets, search in **Browse contracts**, open **Scan browser results for
+discovery** and choose a numbered group. A scan reads at most five visible
+contracts from the provider, and only when you choose a group. **Scan group
+again** rechecks the same IDs even if the list has changed. Allow 15
+seconds between scans. The coverage line says how many contracts the scan
+captured, how many were read in the last 15 seconds and show earlier
+evidence, and how many could not be read. Each row gives its own reason.
+
+Filter by **Movers**, **New** or **Closing soon**. A market can meet more
+than one filter. Each row says why it matched and shows the YES bid and
+ask at both ends of the window. Open the title to check the contract's
+rules.
+
+**Try on paper** runs the neutral scenario on the exact window shown. It
+starts no paper run and changes no order or balance. The button turns off
+once the latest book is over 60 seconds old or the contract has closed.
+Review the ordered decisions, fees and cash beside the decision digest.
+The result tests the engine on recorded books. It is not a forecast or
+market performance. If the evidence changed or expired, read the feed
+again.
+
+The page refuses a reply that names other contracts, another window or
+other terms. A lost session asks you to reconnect. Offline sample mode
+cannot scan. When another capture holds the lock, scan again in a few
+seconds.
