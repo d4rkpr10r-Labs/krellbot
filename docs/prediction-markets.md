@@ -291,9 +291,55 @@ The lock hides results only in the forecast list and the forecast scores:
 - Restoring a backup taken before the lock removes the lock and the mask. After a rollback, an earlier build ignores both, so its forecast list shows every result.
 - It cannot hide results you have already seen.
 
+### Score forecasts made after the fact
+
+You can score forecasts written down elsewhere, or after the event, without adding them to the registry. There is no screen for this yet. POST the document to `/api/v1/prediction-forecasts/history` with the session cookie and CSRF header. A read-only Tailscale session is refused, as for every other POST. The body can be up to 2 MiB with 1 to 2,000 rows. Here is a complete synthetic example:
+
+```json
+{
+  "format": "forecast-history/v1",
+  "rows": [{
+    "provider": "kalshi", "market_id": "KXDEMO-26DEC-T1", "horizon": "resolution",
+    "probability_yes": "0.8", "source": "offline notes", "input_version": "demo-1",
+    "as_of_ms": 1000, "declared_ms": 1100, "expires_at_ms": 1500,
+    "close_ms": 2000, "event_ticker": "KXDEMO-26DEC", "family": "demo",
+    "result": "yes", "outcome_ms": 3000, "reading": null
+  }]
+}
+```
+
+Its Brier score is 0.04. It has no reading, so it has no midpoint and counts as unmatched.
+
+Each row has the fields of a forecast declaration: provider, market_id, horizon, probability_yes, source, input_version, as_of_ms and expires_at_ms. They follow the same rules, so the expiry is within 30 days of `as_of_ms`. For a skip, send a null probability and a short lowercase `skip_reason`. Each row also has these fields, with times in UTC milliseconds:
+
+- `declared_ms`: when the forecast was made. It must be at or after `as_of_ms` and before `expires_at_ms`.
+- `close_ms`: when the market closed. It must be in the past, and at least the horizon after `declared_ms`. For `resolution` it must still be later than `declared_ms`.
+- `event_ticker`: the provider's event. `family`: your own code, up to 80 letters, digits, `_` or `-`, for events that belong together.
+- `result`: `yes`, `no`, `void` or `pending`. `outcome_ms` is when it was known: at or after the close and in the past, or null when pending.
+- `reading`: null, or one recorded observation of the same contract, in the recording format an exported recording or the capture archive uses.
+
+Each forecast can appear once. Every horizon of one contract must give the same event, family, close, result and outcome time.
+
+A reading gives a midpoint only if it passes the checks a frozen split makes on its reading. It must come at or before `as_of_ms`, and before `declared_ms` and the close. Its market and book must be no more than a minute old at `declared_ms`. The market must be open and tradable, the event must match, and the book must have both sides, no crossing and prices on the market's grid. Its `source` must be the provider's public data label, such as `Kalshi public data`. A reading that does not qualify leaves the forecast unmatched. A reading that cannot be read refuses the whole document, and so does a Polymarket reading whose outcome tokens are not valid.
+
+This is weaker than a frozen split. The lock takes the latest reading in the capture archive, and if that one fails, the forecast stays unmatched. Here you choose the reading, so any reading from the minute before `declared_ms` that passes gives a midpoint. Nothing checks where a reading came from. Its prices, capture times and source label are as the document gives them. A Fixture reading relabelled as public data, or a book typed in by hand, gives a midpoint and a `difference` that look real.
+
+Skipped, pending and void rows are counted in `excluded` and never scored. The other rows are scored as frozen scores are, with the same fields in `scores`. Rows that share a provider event or a family form one event group for `interval`.
+
+The answer says what it rests on:
+
+- `made` is `after_the_fact`. These forecasts were not registered on this workstation before their outcome.
+- `registry` is `untouched`. Nothing is saved. The forecast registry, frozen split and capture archive are not read or changed, and these scores never mix with registered forecasts.
+- `basis` says what each part rests on. `document_bytes` and `reading_bytes` are `sha256`: a digest identifies those bytes and nothing more. Every other part is `declared`: it comes from the document, and nothing confirms it is true. These are `times`, `probabilities`, `outcomes`, `events`, `reading_contents` and `midpoints`. Reading contents are everything a reading holds, such as its prices, capture times and source label. The midpoints are worked out from those prices.
+- `input_sha256` is the digest of the parsed document. `readings` lists the `frame_sha256` of each reading that gave a midpoint. It is the digest of the reading's one observation, so you can compare it with your own captures. `result_sha256` is the digest of the rest of the answer. Each digest is the SHA-256 of UTF-8 JSON with sorted keys, ASCII escapes and no optional whitespace, written as 64 lowercase hex characters. The same document always gives the same answer.
+
+A digest shows which bytes were scored. It cannot show when a forecast was made, that a reading came from a provider or that an outcome is right. The lead time is checked only against the close you declare, and a result can be public before the close. These scores are not a track record and do not qualify a strategy. No fill, order, balance or profit enters them, and they do not show an edge or market performance.
+
+A document that breaks any rule answers 400 `invalid_history` with one fixed message. This includes extra or missing fields in the document, a row, a reading or its observation, NaN, infinite numbers, booleans or decimals where a time belongs, and a lone surrogate such as `\ud800` in any text. Send the body as UTF-8. Bytes that cannot be decoded answer 400 `invalid_request`, as does a body that is not a JSON object or repeats a key. A larger body answers 413 `payload_too_large`.
+
 ### Read forecast scores
 
-There is no screen for forecast scores yet. GET `/api/v1/prediction-forecasts/scores` in the workstation session. Before a split is locked it answers `{"state":"unlocked"}`.
+Open **Forecast evaluation** in Markets to read them, or GET `/api/v1/prediction-forecasts/scores` in the workstation session. Before a split is locked it answers `{"state":"unlocked"}`.
 
 While the split is locked, you get scores for the training forecasts only. `counts` gives the training and held-back totals, as the lock did. Nothing shows a test score, the test count or any other detail of a held-back forecast. After the reveal, the reply adds the test scores and the test and purged counts.
 
@@ -303,7 +349,7 @@ The lock saves a market midpoint with each training and test forecast. It is the
 
 If the last reading failed, does not qualify or cannot be read, the forecast has no midpoint. An earlier reading never takes its place. A reading that only came late still counts.
 
-The midpoint, spread, capture time and SHA-256 of the reading are saved in the locked split. Later captures, edits or a removed archive cannot change a score. Without an archive every forecast is unmatched. If the archive exists but cannot be read, the lock answers 503 `capture_unavailable` and locks nothing. If another connection holds the archive, the lock answers 409 `capture_busy` at once and locks nothing. Try again shortly. Do not move the archive to get past it, because the lock would then save no midpoints. A split locked before midpoints were saved stays readable, with every forecast unmatched.
+The midpoint, spread, capture time and SHA-256 of the reading are saved in the locked split. Later captures, edits or a removed archive cannot change a score. Without an archive every forecast is unmatched. If the archive exists but cannot be read, the lock answers 503 `capture_unavailable` and locks nothing. If another connection holds the archive, the lock answers 409 `capture_busy` at once and locks nothing. Try again shortly. Do not move the archive to get past it, because the lock would then save no midpoints. If a crash left an archive write unfinished, the lock answers 409 `capture_interrupted` and locks nothing. The lock only reads the archive, so it cannot clear that write. The next capture pass clears it, and then the lock can go ahead. The lock reads the archive in one snapshot. A capture pass waits up to five seconds to save, so a very long lock read can make one capture pass fail. A split locked before midpoints were saved stays readable, with every forecast unmatched.
 
 Paired scores use only forecasts with a midpoint. `difference` is the midpoint's Brier score minus the forecast's, on those forecasts. It is the mean of each forecast's difference, rounded once. A positive difference says the forecasts had smaller errors on this sample. It does not show an edge. Unmatched forecasts count only in the overall score. Always check `paired` and `unmatched`.
 
@@ -312,6 +358,21 @@ There are ten calibration ranges of 10 percentage points each. Each range includ
 `interval` resamples whole event groups 1,000 times with seed 4703, and keeps every forecast of a group together. It gives the 2.5% and 97.5% values of the paired difference. With fewer than two groups that have a midpoint, it is null. The same locked split always gives the same interval.
 
 Scores use the outcomes sealed at the lock. A later dispute or correction in the registry does not change them, so compare the forecast list first. A damaged holdout or training record answers 503 `forecasts_unavailable` with no scores. Held-back records are scored only after the reveal. Until then, damage that only scoring would find in one leaves the reply unchanged. After the reveal it answers 503.
+
+### Evaluate forecasts in Markets
+
+Open **Forecast evaluation** in Markets. Nothing is read until you open it, and closing it drops what it showed. It shows four separate steps.
+
+1. **Declare forecasts.** Arming a paper run declares its forecast. Research declarations use the route above. The panel lists every declaration by contract and horizon.
+2. **Check outcomes.** **Check outcome for** a pending contract reads that contract from its provider. It never takes a typed result. A forecast scores only if a reading showed its market still open after you declared it.
+3. **Lock the split.** Enter the cutoff in UTC and the embargo in whole minutes, then choose **Review lock**. The list shows declaration times in UTC, like the cutoff. The review shows the exact boundary. It also shows the cutoff in your browser's time zone and how many listed forecasts were declared before it and at or after it, so a local time entered as UTC is visible before anything is sent. **Lock split permanently** sends it. **Cancel** sends nothing.
+4. **Reveal the test set.** **Review reveal** shows the full frozen sample digest. **Reveal test scores permanently** sends that digest and no other.
+
+While the split is locked, the list shows which declarations are in training and which are not. It shows no outcome for any of them. The panel shows training scores only. It never shows a test score or count before you reveal that digest.
+
+Each score says what it is measured on. It gives the number of settled forecasts, how many have a midpoint, how many event groups they come from and how many have none. The split facts give the training count and the held-back total. After the reveal they give the test and excluded counts. The interval shows only with at least two event groups. With one group the panel says why there is none. A calibration range with fewer than 10 forecasts shows no YES share, because so few events cannot show calibration. No figure is a profit, a return or market performance.
+
+The panel checks every answer against what it asked. An answer with a field it does not expect, a count that does not add up or a value out of range shows nothing. So does a lock or reveal answer for another boundary or digest. Then refresh before you do anything else. If the workstation does not answer a check, lock or reveal, or fails it with no reason the panel knows, the panel says it cannot tell whether anything changed and shows nothing until a refresh. When the workstation accepts a change, the panel reads the forecasts again. If that read fails or does not match the change, the panel still says the change happened and says what could not be read. It then shows no step until you refresh, so it never offers a lock or reveal again from what it showed before. The panel describes every refusal in its own words. A refusal the route sends before it changes anything keeps what the panel showed. A busy store, archive or provider says how long to wait. Unreadable forecast records show nothing.
 
 ## Compare and export replay evidence
 
@@ -407,8 +468,8 @@ not use it. Differences describe evidence and cannot establish cause.
 
 Data compares the market and each book both checks read, in order. A book
 only one check read, for example while entries are paused, counts as a
-timing difference. Recordings keep 20 levels on each side of a book, so a
-deeper paper book counts as a data difference. Settlement covers the
+timing difference. Captured recordings keep 20 levels on each side of a
+book, so a deeper paper book counts as a data difference. Settlement covers the
 market's provider status, lifecycle, result, settled time and settlement
 value. It also covers the position's status, settled quantity, payout and
 realized P&L. A lifecycle change counts there rather than under data. A
@@ -483,16 +544,66 @@ the intent. This can leave an order waiting when the recording ends, or until
 the market closes. The default replay matches the first newer book. The
 ledger still checks that book, with its market, time, fees and price grid,
 and the receipt records its times. Depth that the book the order arrives at
-no longer shows at the same price is removed. Competing orders then take the
+no longer shows at the same price is removed. A level off the price grid
+within the order's limit keeps its depth, because the ledger refuses an
+order that reaches such a level either way. Competing orders then take the
 chosen quantity from the best prices on the selected outcome. The market must
 still be open and the forecast current when the order arrives. With 10
 contracts at the limit, nine ahead and two requested, at most one fills
-there. The assumptions never give a decision more contracts or better prices
-than the default replay, and never let it pass a check that the default
-replay fails. This holds for each decision, not the whole run, because a
-missed entry can lead to a cheaper later fill.
+there. An order that the default replay fills can still be refused. For
+example, competition can push it onto an off-grid level that the default
+fill never reached. The assumptions never give a decision more contracts or
+better prices than the default replay, and never let it pass a check that
+the default replay fails. This holds for each decision, not the whole run.
+A missed entry can lead to a cheaper later fill, and filling less can end
+with more cash.
 
 This is a sensitivity check. Public snapshots cannot establish actual queue
 position, cancellation priority or arrival time. The evidence manifest
 records the assumptions and `prediction-paper-queue-v1`. Disable the setting
 to reproduce the default immediate-or-cancel simulation.
+
+## Large local recordings
+
+Use **Import recording** for UTF-8 v1 files with up to 10,000 observations
+and 50 price levels on each side of each outcome. Less depth remains less
+depth. Capture still keeps 20 levels, and paired simulation still accepts
+20. The panel checks larger files when you run replay, shows 100 decisions
+per page and keeps the selected file for comparison and reruns.
+
+Allow free disk space for the uploaded file, a working copy of its
+observations and a local simulated ledger. The working copy stores each
+character outside printable ASCII as an escape. Text in other alphabets
+takes two or three times its size there, and the copy can reach six times
+the size of the file.
+
+A large replay is slow. A file with 10,000 observations and 50 levels can
+take about half an hour. Keep the page open until it ends. If the page
+closes, the connection drops or the workstation stops, the replay stops at
+its next observation and its temporary files are removed. The workstation
+runs one large import at a time. Another one is refused until the first
+ends.
+
+The 2 MiB JSON API stays available. For larger recordings, use the same
+authenticated session and CSRF header with
+`POST /api/v1/prediction-replay/import`. Send a single UTF-8 JSON line
+containing the replay options without `recording`, a newline, then the
+original recording bytes. The line can use 64 KiB including its newline.
+The complete body can use 256 MiB. A larger `Content-Length` is refused
+before any of the body is read. Each observation is limited to 2,097,152
+decoded characters. A byte order mark at the start of the recording is
+ignored. Duplicate fields, truncated files, extra content or invalid depth
+reject the whole request before the first check. An upload that sends
+nothing for 60 seconds is refused with status 408. A second import while
+one runs gets status 409. If the workstation stops during an upload or a
+replay, the request gets status 503 with code `workstation_stopping`.
+
+A replay still running 15 seconds after the whole file passed its checks
+answers with status 200 at once. The body then receives a space every 15
+seconds, so the request is never silent for longer, and ends with the same
+result as the 2 MiB request. A replay that fails after that point ends the
+body with an `error` object instead. It holds `code`, `message` and
+`status`, the status the request would have had. Read the body to the end
+and check for `error`, not only the status line. Refusals of the file
+itself come before the first byte of the response and keep their own
+status.

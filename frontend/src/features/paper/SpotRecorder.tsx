@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { getCsrf } from "../../session";
 import { plainTime } from "../../components/format/timeFormat";
 
@@ -29,6 +29,12 @@ const BAD_REPLY = "Krellbot sent a reply this page can't read. Reload the page."
 const UNREADABLE_LIST =
   "This version can't read the watch list, so it records and changes nothing. A newer version may have " +
   "written it. Update Krellbot to use it again, or start a new list here. The old file is kept.";
+// A new list can't replace a path that can't be opened, so the page says how to fix it instead.
+// The fault may pass, as when too many files are open, so moving the file comes last.
+const UNOPENED_LIST =
+  "Krellbot can't open the watch list, markets/spot-watch-v1.json in your Krellbot folder, so it records and " +
+  "changes nothing. Refresh to try again. If it keeps happening, make it a file Krellbot can read, or move it " +
+  "out of the markets folder to start an empty list.";
 
 function refusal(status: number, code: string | null, action: string) {
   // Only Tailscale answers 401: it no longer knows this login, as after a restart.
@@ -40,6 +46,7 @@ function refusal(status: number, code: string | null, action: string) {
   if (status === 403) return "This page's session has ended. Reload the page, then try again.";
   if (status === 400) return "This pair can't be watched. Check the exchange and the pair.";
   if (code === "spot_watchlist_unreadable") return UNREADABLE_LIST;
+  if (code === "spot_watchlist_unavailable") return UNOPENED_LIST;
   if (code === "spot_watchlist_full") return "The watch list already holds 64 pairs. Stop watching one first.";
   if (code === "spot_watchlist_busy") return "Another change to the watch list is being saved. Try again.";
   if (code === "spot_capture_unavailable") {
@@ -136,7 +143,8 @@ function Recording({ venue, pair }: Market) {
   const [view, setView] = useState<Coverage | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Failure | null>(null);
-  // Set when this version can't read the watch list, until a list arrives. Other failures leave it.
+  // Set when this version can't read the watch list, until a list arrives or the path can't be opened.
+  // Other failures leave it.
   const [unreadable, setUnreadable] = useState(false);
   const active = useRef<AbortController | null>(null);
   const startButton = useRef<HTMLButtonElement>(null);
@@ -163,6 +171,10 @@ function Recording({ venue, pair }: Market) {
       setView(outcome);
     } else {
       if (outcome.code === "spot_watchlist_unreadable") setUnreadable(true);
+      if (outcome.code === "spot_watchlist_unavailable") {
+        refocus.current = document.activeElement === startButton.current;
+        setUnreadable(false);
+      }
       setError(outcome);
     }
   }
@@ -170,7 +182,8 @@ function Recording({ venue, pair }: Market) {
     void request();
     return () => active.current?.abort();
   }, []);
-  useEffect(() => {
+  // A layout effect, so focus has moved before the browser can paint the page without the button.
+  useLayoutEffect(() => {
     if (!refocus.current) return;
     refocus.current = false;
     (watchButton.current?.disabled ? refreshButton.current : watchButton.current)?.focus();
@@ -179,8 +192,12 @@ function Recording({ venue, pair }: Market) {
   return (
     <div>
       <p>
-        Watch up to 64 pairs. Each pass reads up to two due pairs per venue from public data. Pairs become
-        due after 15 seconds. Stopping keeps the recording. Paper runs and orders never use it.
+        Watch up to 64 pairs. Each manual pass reads up to two due pairs per venue from public data. Pairs
+        become due after 15 seconds. Stopping keeps the recording. Paper runs and orders never use it.
+      </p>
+      <p>
+        For continuous capture, the observation worker accepts <code>--spot-budget</code> from 0 to 10 per
+        exchange. It also checks existing prediction paper runs. Freeze new entries to prevent simulated buys.
       </p>
       <button
         ref={refreshButton}
