@@ -591,9 +591,8 @@ character outside printable ASCII as an escape. Text in other alphabets
 takes two or three times its size there, and the copy can reach six times
 the size of the file.
 
-A large replay takes time. One import of a file with 10,000 observations
-and 50 levels, whose strategy bought once and then held, took 73 seconds on
-a shared machine. Keep the page open until it ends. If the page
+A large replay is slow. A file with 10,000 observations and 50 levels can
+take about half an hour. Keep the page open until it ends. If the page
 closes, the connection drops or the workstation stops, the replay stops at
 its next observation and its temporary files are removed. The workstation
 runs one large import at a time. Another one is refused until the first
@@ -622,11 +621,3 @@ body with an `error` object instead. It holds `code`, `message` and
 and check for `error`, not only the status line. Refusals of the file
 itself come before the first byte of the response and keep their own
 status.
-
-Each replay starts a fresh, temporary account and checks every observation
-in order, with the engine a paper run uses. Within one replay, that engine
-keeps the account it last read from saved ledger entries and applies only
-newer ones, so it does not rebuild the whole account at each check.
-Decisions, cash and hashes stay the same. The copy is discarded with the
-replay's temporary files when the replay ends or stops. A paper run never
-uses it.

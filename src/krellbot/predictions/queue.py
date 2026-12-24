@@ -11,9 +11,9 @@ from __future__ import annotations
 from dataclasses import replace
 from decimal import Decimal
 
+from krellbot.application.prediction_runs import PredictionRuns
 from krellbot.domain.event_prices import BUY_NO, BUY_YES, exact, parse_fixed_point
 from krellbot.execution.event_contracts import OutcomeBooks, estimate_buy_reserve
-from krellbot.predictions.private_replay import PrivateReplay
 
 MODEL = "prediction-paper-queue-v1"
 _INVALID = "Invalid execution scenario."
@@ -77,7 +77,7 @@ def _affordable(fees, limit, quantity, reach, available):
         return False
 
 
-class QueueReplay(PrivateReplay):
+class QueueReplay(PredictionRuns):
     """Apply the assumptions inside one isolated replay. Workstation runs never construct this class."""
 
     def __init__(self, *args, execution, **kwargs):

@@ -12,13 +12,12 @@ import itertools
 import json
 import tempfile
 import time
-from contextlib import ExitStack
 from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
 
 from krellbot.application.markets import _MARKET_IDS, PROVIDERS, _clean, _provider, prediction_offline
-from krellbot.application.prediction_runs import MAX_AGE_MS
+from krellbot.application.prediction_runs import MAX_AGE_MS, PredictionRuns
 from krellbot.domain.event_contract import (
     PRODUCTION,
     EventContractId,
@@ -31,7 +30,6 @@ from krellbot.predictions.comparison import compare
 from krellbot.predictions.edge import prepare_arm
 from krellbot.predictions.fees import NO_WAIVER_MODEL, WAIVER_MODEL, FeeSchedule, FeeUnavailable
 from krellbot.predictions.polymarket_fees import PaperFeeRate
-from krellbot.predictions.private_replay import PrivateReplay
 from krellbot.predictions.public_http import FixtureTransport, PredictionReadError, PublicPredictionTransport
 from krellbot.predictions.recording_stream import MAX_FRAMES, FrameStore
 
@@ -438,21 +436,18 @@ def replay(
             selected = comparison["rerun_index"]
             if type(selected) is not int or not 0 <= selected < len(frames):
                 raise ValueError("Choose a decision in the recording.")
-    with tempfile.TemporaryDirectory(prefix="krellbot-prediction-replay-") as folder, ExitStack() as stack:
+    with tempfile.TemporaryDirectory(prefix="krellbot-prediction-replay-") as folder:
         # The live run engine retains an unfilled decision until a later book.
         # A replay tick can see only its own frame, including on repeated reads.
         current = frames[0]
         providers = {provider: current}
         clocks = {"clock_ms": lambda: current.at_ms, "wait": lambda _: None}
         service = (
-            PrivateReplay(Path(folder), providers, **clocks)
+            PredictionRuns(Path(folder), providers, **clocks)
             if execution is None
             else queue.QueueReplay(Path(folder), providers, execution=model["execution"], **clocks)
         )
-        # One store for the whole replay, closed before its folder is removed. It keeps its account between checks.
-        stack.enter_context(service.session())
         armed = service.command("arm", config)
-        service.index_pending()
         events = []
         decisions = []
         for index, current in enumerate(frames):

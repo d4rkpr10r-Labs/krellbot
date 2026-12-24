@@ -154,15 +154,8 @@ class PredictionRuns:
         self.providers = providers
         self.now = clock_ms or (lambda: time.time_ns() // 1_000_000)
 
-    def _command_store(self):
-        store = OperationalStore(self.path)
-        return store, closing(store.connect())
-
-    def _paper_ledger(self, store, run):
-        return _ledger(store, run)
-
     def _view(self, run, store):
-        return {**run, "account": self._paper_ledger(store, run).snapshot(strategy_owner(run["run_id"]))}
+        return {**run, "account": _ledger(store, run).snapshot(strategy_owner(run["run_id"]))}
 
     def status(self):
         if not (self.home / "run" / "prediction-runs.enabled").is_file():
@@ -212,8 +205,8 @@ class PredictionRuns:
         with TickLock(self.home, "prediction-" + run_id) as acquired:
             if not acquired:
                 raise _RunBusy("Another prediction command is still running.")
-            store, connection = self._command_store()
-            with connection as db:
+            store = OperationalStore(self.path)
+            with closing(store.connect()) as db:
                 db.execute("CREATE TABLE IF NOT EXISTS prediction_runs (id TEXT PRIMARY KEY, payload TEXT NOT NULL)")
                 db.execute("""CREATE TABLE IF NOT EXISTS prediction_ticks
                     (run_id TEXT NOT NULL, request_id TEXT NOT NULL, decision TEXT, PRIMARY KEY(run_id, request_id))""")
@@ -222,7 +215,7 @@ class PredictionRuns:
                 if action == "arm" and run and run["pack_revision"] != revision:
                     raise ValueError("This run ID already has a different prediction pack.")
                 if run:
-                    self._recover(db, run, self._paper_ledger(store, run), owner)
+                    self._recover(db, run, _ledger(store, run), owner)
                 if action == "arm":
                     creating = run is None
                     if creating:
@@ -245,7 +238,7 @@ class PredictionRuns:
                             self._save(tx, run)
                             if creating:
                                 declare_arm(tx, run, declared_ms)
-                        self._paper_ledger(store, run).fund(owner, Decimal(run["capital"]))
+                        _ledger(store, run).fund(owner, Decimal(run["capital"]))
                 elif run is None:
                     raise ValueError("Unknown prediction run.")
                 elif action == "tick":
@@ -297,7 +290,7 @@ class PredictionRuns:
 
     def _tick(self, store, db, run, request_id, freeze):
         owner = strategy_owner(run["run_id"])
-        ledger = self._paper_ledger(store, run)
+        ledger = _ledger(store, run)
         ledger.fund(owner, Decimal(run["capital"]))
         params = (run["run_id"], request_id)
         existing = db.execute(

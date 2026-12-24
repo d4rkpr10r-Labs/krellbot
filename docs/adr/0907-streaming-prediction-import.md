@@ -5,8 +5,8 @@
 The small JSON replay request is capped at 2 MiB. Raising it to cover all
 recordings would materialize the full order-book array in both processes.
 A server-side library of uploads would retain private research by default.
-When this was decided, a replay of a large file ran for tens of minutes. A
-browser or proxy can end a request that receives nothing for minutes.
+A replay of a large file runs for tens of minutes. A browser or proxy can
+end a request that receives nothing for minutes.
 
 ## Decision
 
@@ -43,9 +43,8 @@ with frame count, as do the decisions. A client must read a long response
 to its end, because its status line comes before the outcome.
 The temporary files have no name on POSIX and are deleted on close on
 Windows, so a crash leaves no copy behind. A request ends its own temporary
-files. When this was decided, replay time grew faster than the frame count,
-because the isolated ledger read its rows again at each check. ADR 0908
-keeps that account between checks within one replay. Comparing or
-rerunning a large recording sends the file again.
+files. Replay time grows faster than the frame count, because the isolated
+ledger reads its rows again at each check. A full-size file takes tens of
+minutes. Comparing or rerunning a large recording sends the file again.
 Removing the import route and large-file control restores the small request
 workflow. Keep the v1 file reader.
