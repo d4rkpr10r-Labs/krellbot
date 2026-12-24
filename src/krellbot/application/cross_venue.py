@@ -6,14 +6,12 @@ import re
 from decimal import Context, Decimal, localcontext
 
 from krellbot.application.markets import _MARKET_IDS
-from krellbot.application.paired_simulation import _text
-from krellbot.application.rule_mapping import FIELDS, VENUES, RuleReview, _known
-from krellbot.domain.event_contract import PRODUCTION, EventContractId, trading_eligibility
+from krellbot.application.paired_simulation import _text, depth_status, fee_status, recorded_leg
+from krellbot.application.rule_mapping import FIELDS, VENUES, RuleReview, _canonical, _known
 from krellbot.execution.event_contracts import estimate_buy_cost
-from krellbot.predictions.edge import MAX_AGE_MS
-from krellbot.predictions.replay import _check_tokens, _frame
 
-_IGNORE = frozenset(
+_NEGATION = frozenset(["not", "no", "never", "cannot"])
+_IGNORE = _NEGATION | frozenset(
     [
         "will",
         "is",
@@ -36,70 +34,68 @@ _IGNORE = frozenset(
         "than",
         "more",
         "less",
-        "not",
     ]
 )
+# A sign only where the dash does not join two words or numbers, as in 2026-12-31.
+# A scale or percent belongs to its number, so 100k is 100,000 and 5% is not 5.
+_NUMBER = re.compile(
+    r"(?:(?<![\w.])([-\u2212\u2013]))?(\d+(?:\.\d+)?|(?<!\d)\.\d+)"
+    r"(?:(k|m|bn|b)\b|\s?(thousand|million|billion|trillion)\b)?(\s?(?:%|percent\b|pct\b))?"
+)
+_SCALE = {"k": 3, "thousand": 3, "m": 6, "million": 6, "b": 9, "bn": 9, "billion": 9, "trillion": 12}
 
 
 def _tokens(title):
-    cleaned = re.sub(r"(?<=\d),(?=\d{3}\b)", "", title.casefold())
-    words = set(re.findall(r"[^\W\d_]+", cleaned)) - _IGNORE
-    numbers = tuple(re.findall(r"\d+(?:\.\d+)?", cleaned))
-    return words, numbers
-
-
-def _quote(frame, provider, side):
-    book = frame.book
-    asks, bids = book[side + "_asks"], book[side + "_bids"]
-    if not asks:
-        return None
-    prices = [Decimal(v["price"]) for v in asks]
-    if prices != sorted(set(prices)):
-        return None
-    ask = prices[0]
-    if bids and max(Decimal(b["price"]) for b in bids) >= ask:
-        return None
-    native = 1 - ask if provider == "kalshi" and side == "no" else ask
-    if not 0 < ask < 1 or not frame.market.price_grid.check(native).ok:
-        return None
-    size = frame.market.quantity_rule.minimum
-    if frame.market.quantity_rule.check(size) is not None:
-        return None
-    cost = estimate_buy_cost(frame.fees, ask, size) if frame.fees is not None else None
-    return {
-        "ask": _text(ask),
-        "size": _text(size),
-        "fee": None if cost is None else _text(cost - size * ask),
-        "cost": None if cost is None else _text(cost),
-        "currency": "USD" if provider == "kalshi" else "pUSD",
-    }
+    text = re.sub(r"n['’]t\b", " not", re.sub(r"(?<=\d),(?=\d{3}\b)", "", title.casefold()))
+    numbers = []
+    for sign, digits, short, word, percent in _NUMBER.findall(text):
+        # Built from its digits, so no Decimal context can round two numbers together.
+        value = Decimal(digits).as_tuple()
+        scale = _SCALE.get(short or word, 0)
+        numbers.append((Decimal((int(bool(sign)), value.digits, value.exponent + scale)), bool(percent)))
+    found = re.findall(r"[^\W\d_]+", _NUMBER.sub(" ", text))
+    negated = sum(word in _NEGATION for word in found) % 2 == 1
+    return set(found) - _IGNORE, tuple(numbers), negated
 
 
 def _quotes(provider, terms, raw, at):
-    key = terms["market_id"]
-    if provider == "polymarket":
-        _check_tokens([raw], key)
-    frame = _frame(raw, EventContractId(provider, PRODUCTION, key))
-    market = frame.market
-    rules = market.rules_primary
-    if provider == "kalshi":
-        rules = "\n\n".join(filter(None, (rules, market.rules_secondary)))
-    elif market.rules_secondary != terms["source"]:
-        return None
-    if (
-        not frame.book
-        or rules != terms["rules"]
-        or market.close_ts_ms != terms["cutoff_ms"]
-        or frame.at_ms > at
-        or market.result
-        or market.settlement_value is not None
-        or market.settled_ts_ms is not None
-        or not trading_eligibility(market, now_ms=at).eligible
-        or market.payoff.notional != 1
-        or at - min(market.observed_at_ms, frame.book["observed_at_ms"]) > MAX_AGE_MS
-    ):
-        return None
-    return {side: _quote(frame, provider, side) for side in ("yes", "no")}
+    """The checks of a two-leg study, then each outcome's best ask and one minimum order's cost."""
+    if raw is None:
+        return {"status": "missing"}
+    try:
+        status, frame = recorded_leg(provider, terms, raw, at)
+        if status:
+            return {"status": status}
+        market = frame.market
+        minimum = market.quantity_rule.minimum
+        unpriced = fee_status(frame.fees, at)
+        result = {"status": "current"}
+        for side in ("yes", "no"):
+            if market.quantity_rule.check(minimum) is not None:
+                reason = "quantity_rule"
+            else:
+                reason = depth_status(provider, market, frame.book, side)
+            if reason:
+                result[side] = {"status": reason}
+                continue
+            # A price without size. The recorded size at this ask is never used.
+            ask = Decimal(frame.book[side + "_asks"][0]["price"])
+            quote = {
+                "status": unpriced or "estimated",
+                "ask": _text(ask),
+                "minimum": _text(minimum),
+                "fee": None,
+                "cost": None,
+                "currency": market.payoff.currency,
+            }
+            if not unpriced:
+                # One order of the minimum, rounded as one paper order is. Not a per-contract rate.
+                cost = estimate_buy_cost(frame.fees, ask, minimum)
+                quote.update(fee=_text(cost - minimum * ask), cost=_text(cost))
+            result[side] = quote
+        return result
+    except (TypeError, ValueError, KeyError, ArithmeticError, AttributeError, RecursionError):
+        return {"status": "invalid"}
 
 
 def _index(provider, rows, at):
@@ -123,17 +119,18 @@ def _index(provider, rows, at):
         if not isinstance(key, str) or not _MARKET_IDS[provider].fullmatch(key) or key in entries:
             raise ValueError("Invalid or duplicate market.")
         try:
-            quotes = _quotes(provider, terms, row["frame"], at)
-        except (TypeError, ValueError, KeyError, ArithmeticError, AttributeError):
-            quotes = None
-        entries[key] = (terms, *_tokens(title), quotes)
+            # Refuse what the review digest cannot encode before any pair is tried.
+            _canonical(terms)
+        except (TypeError, ValueError, RecursionError):
+            raise ValueError("Incomplete candidate.") from None
+        entries[key] = (terms, *_tokens(title), _quotes(provider, terms, row["frame"], at))
     return entries
 
 
 def scan(home, *, kalshi, polymarket, at_ms, exclude):
     if (
         type(at_ms) is not int
-        or at_ms < 0
+        or not 0 <= at_ms <= 253402300799999
         or not isinstance(exclude, list)
         or len(exclude) > 256
         or any(
@@ -150,18 +147,23 @@ def scan(home, *, kalshi, polymarket, at_ms, exclude):
     with localcontext(Context(prec=48)):
         left = _index("kalshi", kalshi, at_ms)
         right = _index("polymarket", polymarket, at_ms)
-        for a, (x, words, nums, k_quotes) in left.items():
-            for b, (y, other, values, p_quotes) in right.items():
+        for a, (x, words, nums, k_negated, k_quotes) in left.items():
+            for b, (y, other, values, p_negated, p_quotes) in right.items():
                 common = words & other
                 if (a, b) in excluded or nums != values or not common or len(common) * 2 < len(words | other):
                     continue
                 item = review.inspect({"kalshi": x, "polymarket": y})
                 if item["decision"] == "reject":
                     continue
+                current = k_quotes["status"] == p_quotes["status"] == "current"
+                equivalent = item["equivalent"] and current
                 orientation = "unknown"
                 if all(_known("orientation", r["orientation"]) for r in (x, y)):
-                    orientation = "same" if x["orientation"] == y["orientation"] else "inverted"
-                current = k_quotes is not None and p_quotes is not None
+                    if x["orientation"] != y["orientation"]:
+                        orientation = "inverted"
+                    # A negation in one title outweighs the declarations until the exact pair is verified.
+                    elif k_negated == p_negated or equivalent:
+                        orientation = "same"
                 output.append(
                     {
                         "kalshi": a,
@@ -171,7 +173,7 @@ def scan(home, *, kalshi, polymarket, at_ms, exclude):
                         "review": item["decision"],
                         "review_sha256": item["sha256"],
                         "blocked": item["blocked"] + ([] if current else ["unverified_frame"]),
-                        "equivalent": item["equivalent"] and current,
+                        "equivalent": equivalent,
                         "quotes": {"kalshi": k_quotes, "polymarket": p_quotes},
                         "basis": "quote_only",
                     }

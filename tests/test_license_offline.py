@@ -310,6 +310,8 @@ class _SpyPaperVenue:
     rules(pair) -> PairRules, snapshot() -> Truth, place_entry_with_stop, place_exit.
     """
 
+    mode = "paper"
+
     def __init__(self, venue: str, *, initial_balances: dict, on_entry, on_exit) -> None:
         self.venue = venue
         self._balances = dict(initial_balances)

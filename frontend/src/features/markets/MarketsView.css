@@ -15,6 +15,7 @@
   min-width: 0;
   gap: var(--space-4);
 }
+.market-result > a[download] { justify-self: start; }
 
 .market-view {
   width: 100%;
@@ -284,6 +285,7 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
   .market-panel .market-pagination { gap: var(--space-2); }
   .market-pagination span { order: -1; width: 100%; text-align: center; }
   .market-view .market-quotes :is(td, th) { padding-inline: var(--space-1); }
+  .market-result > a[download] { display: inline-flex; align-items: center; min-height: 44px; }
 }
 
 @media (prefers-reduced-motion: no-preference) {
@@ -296,6 +298,17 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
   }
 }
 
+.market-watch-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: center;
+  gap: var(--space-3);
+  padding-block: var(--space-2);
+  overflow-wrap: anywhere;
+}
+
+.market-watch-row button { min-height: 44px; }
+
 .market-arm label.market-replay-variant {
   display: flex;
   align-items: center;
@@ -303,3 +316,13 @@ details.market-panel[open] > :not(summary) { margin-block: var(--space-3); }
 }
 .kbot-shell .market-arm .market-replay-variant input[type="checkbox"] { width: auto; }
 .market-result code { overflow-wrap: anywhere; }
+
+/* Why different? inside a replay result. Paper and replay sit side by side when they fit. */
+.market-compare { display: grid; gap: var(--space-3); min-width: 0; }
+.market-compare > button { justify-self: start; }
+.market-compare :is(h4, h5) { margin: 0; font-size: var(--font-size-md); font-weight: var(--font-weight-title); }
+.market-compare-sides {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 18rem), 1fr));
+  gap: var(--space-4);
+}

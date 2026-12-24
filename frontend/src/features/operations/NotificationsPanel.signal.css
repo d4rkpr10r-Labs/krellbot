@@ -31,7 +31,7 @@
 .kbot-ops__notifications .kbot-ops__panel-title {
   margin: 0;
   font-family: inherit;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 1.2px;
   text-transform: uppercase;
@@ -45,7 +45,7 @@
   padding: 8px 14px;
   border-radius: 7px;
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   font-weight: 650;
   cursor: pointer;
 }
@@ -56,7 +56,7 @@
   border: 1px solid var(--line, #22465d);
   background: var(--panel, #18354a);
   color: var(--text, #e9f0f5);
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
 }
 
@@ -77,14 +77,14 @@
 .kbot-ops__notifications .kbot-ops__notifications-feedback,
 .kbot-ops__notifications .kbot-ops__notifications-error {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
 .kbot-ops__notifications .kbot-ops__notifications-helper {
   color: var(--muted, #abc4d8);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-ops__notifications .kbot-ops__notifications-error {
@@ -116,7 +116,7 @@
 
 .kbot-ops__notifications .kbot-ops__notifications-toggle-label {
   display: block;
-  font-size: 13.5px;
+  font-size: var(--font-size-sm);
   font-weight: 650;
   color: var(--text, #e9f0f5);
 }
@@ -124,14 +124,14 @@
 .kbot-ops__notifications .kbot-ops__notifications-toggle-hint {
   display: block;
   margin-top: 2px;
-  font-size: 12px;
+  font-size: var(--font-size-sm);
   color: var(--muted, #abc4d8);
   line-height: 1.45;
 }
 
 .kbot-ops__notifications .kbot-ops__notifications-env {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 11.5px;
+  font-size: var(--font-size-xs);
   color: var(--seafoam, #a8d8d1);
 }
 
@@ -153,7 +153,7 @@
 }
 
 .kbot-ops__notifications .kbot-ops__notifications-field > span {
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   letter-spacing: 0.6px;
   text-transform: uppercase;
   color: var(--muted, #abc4d8);
@@ -167,7 +167,7 @@
   background: var(--panel, #18354a);
   color: var(--text, #e9f0f5);
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   width: 100%;
   min-width: 0;
 }
@@ -178,18 +178,23 @@
   gap: 8px;
 }
 
-.kbot-ops__notifications .kbot-ops__notifications-delivery {
+/* A group under a hairline, not a panel: the shell paints every
+   `section.kbot-…` as one, so this rule resets its fill, sides and radius. */
+.kbot-shell__main .kbot-ops__notifications section.kbot-ops__notifications-delivery {
   display: grid;
   gap: 8px;
-  padding-top: 10px;
+  padding: var(--space-3) 0 0;
+  background: none;
+  border: 0;
   border-top: 1px solid var(--line, #22465d);
+  border-radius: 0;
   min-width: 0;
 }
 
 .kbot-ops__notifications .kbot-ops__notifications-delivery-title {
   margin: 0;
   font-family: inherit;
-  font-size: 11px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 0.6px;
   text-transform: uppercase;
@@ -209,7 +214,7 @@
   display: grid;
   gap: 2px;
   min-width: 0;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
@@ -229,7 +234,7 @@
 
 .kbot-ops__notifications .kbot-ops__notifications-delivery-ts {
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 12px;
+  font-size: var(--font-size-xs);
 }
 
 .kbot-ops__notifications .kbot-ops__notifications-refresh:focus-visible,

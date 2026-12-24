@@ -6,9 +6,7 @@
  *
  * Engine evidence:
  * - Stop paper run is `paper.disarm`: `PaperService.disarm` removes the armed
- *   record only. The paper venue state keeps the base balance and the resting
- *   stop, and `run.tick` evaluates armed records only, so no tick raises or
- *   re-places that stop or acts on an exit signal for it.
+ *   record and keeps an exit-only manager for a held position until flat.
  * - Close position is `positions.close`: `run.close_position` (the pair typed
  *   back) cancels the pair's stop, sells only the quantity this strategy owns
  *   and holds new entries with `closed_by_operator_at` until resume.
@@ -17,7 +15,7 @@
  */
 
 export const STOP_RUN_DISCLOSURE =
-  "Stop paper run removes the arm only. Any open paper position and its resting stop stay in place, unmanaged: nothing raises or re-places that stop or acts on an exit signal for it. To sell the position first, use Close position: it cancels the stop, sells only what this strategy owns and pauses new buys.";
+  "Stop paper run keeps managed exits by default. New buys end. On each paper tick, the strategy manages exits and stops until its position is sold. To sell now, use Close position in Paper controls first. Stop the run after the sale is confirmed.";
 
 export const PAUSE_NEW_BUYS_DISCLOSURE =
   "Pause new buys stops new entries only. Exits, stop repair and stop raises keep running.";
