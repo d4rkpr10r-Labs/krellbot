@@ -303,6 +303,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - The ordinary paper snapshot in `venues/paper.py` (`_apply_triggered_stops`) reads the candles before the clock. A bar that closes between the two reads is then marked applied with its low from before the close, so a stop can miss the bar's final low (found in R-11's review).
 - `.kbot-shell a { color: inherit; text-decoration: none; }` (`frontend/src/styles/shell.css:88`) outranks the single-class `.kbot-guided-run__link` (`frontend/src/features/run-guided/RunGuided.signal.css:151`), so Guided's "Turn on the hourly check" and "See every detail in Advanced" render in the surrounding text colour with no underline instead of as seafoam links (found while fixing "armed, not checking").
 - The stop replay writes `first_stop.trigger` with `str()`, so a stop below 0.000001 reads like `1.2E-7` and the intrabar form refuses that prefilled stop.
+- `home_export` (`src/krellbot/api/app.py`) builds the home backup on the event loop and then reads the whole archive into memory, observation archive included, and nothing prunes the observation archive: watched spot books alone add about 27 MB a pair a day (found in M-01b's review).
 - With nothing checking a paper run, Guided's watch still says "This run trades pretend money on this computer … This page updates after each market check." (`GuidedRun.tsx:273`) and Run's header "Watch your paper run. It trades pretend money on this computer." (`guidedPhase.ts:30`), above a last-check fact that says it is not checking (found while fixing "armed, not checking").
 - The wizard's status step reads `getStatus()` and `getHealth()` with no venue or pair (`frontend/src/features/onboarding/FirstRunWizard.tsx`, the status-step reads), so when another paper run was armed first it reports that run, while the win step reads the market the wizard armed (found while fixing "armed, not checking").
 - `PaperHealthDetails` shows "Automatic checks need attention" next to "Waiting for the first market check." when a read has no scheduler fields (`frontend/src/features/paper/paperHealth.tsx`, `needsScheduler`, about line 197), because `!health.scheduler_installed` is true for an absent field (found while fixing "armed, not checking").
@@ -540,6 +541,8 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - Text matching a private key or `kb_live_` pattern in a forecast or prediction run `source` blocks home backup with no way to delete it.
 - `e2e/shell-header-fit.spec.ts:303` failed once in CI on #956, which changes no frontend file: after scrolling to the end the strip still read `data-fade="both"`; it sets `scrollLeft` once, so a strip that widens afterwards never reaches the end.
 - capture.py:94 records `read_failed` without logging or storing the cause, so a local bug looks like a provider outage.
+- The public prediction transport (`predictions/public_http.py`) bounds each socket wait at 5 s but not the whole read, so a reply that drips slowly can hold the capture lock or the wallet history lock for longer.
+- Retrying a wallet remove after a lost reply answers 409 `wallet_not_tracked`, although the first request removed the address.
 - A `file:` URI for a Krellbot home on a Windows UNC path fails with "invalid uri authority" (observation_store.py and storage/database.py).
 - `CaptureService.recording()` has no caller outside tests.
 - application/global_loss.py traps `Inexact` while it totals loss, so an amount past 128 digits reads as unknown and stops buys.
@@ -570,6 +573,8 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - An event market already determined against a held position keeps its pre-close bid as the mark until that bid expires.
 - AssetExposurePanel and PaperPnlLedger still value holdings at the last paper fill, labelled as history.
 - journal.append does not repair a torn last line, so the next record is joined to the half line and lost with it.
+- `OperationalStore` transactions report any sqlite3 error raised inside the block as an ops store fault, even one from another database file such as the capture archive.
+- Forecast scores keep the outcomes sealed at the lock and do not say which sealed outcomes the registry later disputed.
 - The journey harness starts the workstation before it launches the browser and outside its try/finally, so a browser that fails to launch leaves that workstation process running.
 - `run._already_journaled` raises on a non-integer `bar_ts`, and it and `reconcile._tick_records` let UnicodeDecodeError through; either stops every tick of that venue.
 - `daily_loss._exit_coids` finds an exit by its record's bar, so a record with a damaged bar can never be priced again.
@@ -601,3 +606,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - The paper capabilities payload has no observation-worker status, so the estimated next check on a prediction run cannot account for a running worker.
 - Event pack validation checks the order size in the caller's Decimal context, so a low-precision context raises `InvalidOperation` instead of a field error.
 - A Research run refused because the job queue is full shows `request failed: 429`; it does not say the queue is full.
+- The cross-venue shortlist splits other apostrophe words, such as "Biden's", into extra words like "s", which can stop a related question from pairing up.
+- The rule-review route answers 400 for a review that is busy behind its lock, so a client cannot tell it from a bad request.
+- No test pins that `ArmDiffConfirm` (`ArmedRecordsList.tsx`) moves focus to its heading before the first paint: `ArmedRecordsList.diffBeforeArm.test.tsx` checks focus only after its awaits finish, so a passive `useEffect` would pass too.
+- A pair rejected in **Markets → Compare two venues** cannot be un-rejected from the panel: later scans leave it out, and the panel offers no way to show or reopen it.
