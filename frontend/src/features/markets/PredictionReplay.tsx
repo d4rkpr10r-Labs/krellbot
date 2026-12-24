@@ -94,14 +94,16 @@ export function PredictionReplay({ provider, market_id, saved }: {
     });
   }
   function load(file: File) {
+    // A large file is not read here, so nothing is busy and its replay can start at once.
+    if (!request.current && file.size > MAX_FILE_BYTES - 65536 && file.size <= MAX_IMPORT_BYTES) {
+      setError("");
+      setRecording(null);
+      setImported(file);
+      setResult(null);
+      return;
+    }
     void act(async signal => {
       if (file.size > MAX_IMPORT_BYTES) throw new Error("Choose a smaller recording. The request limit is 256 MiB including settings.");
-      if (file.size > MAX_FILE_BYTES - 65536) {
-        setRecording(null);
-        setImported(file);
-        setResult(null);
-        return;
-      }
       const contents = await file.text();
       let parsed: unknown;
       try { parsed = JSON.parse(contents); }
