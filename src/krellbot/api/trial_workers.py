@@ -55,7 +55,7 @@ def open_pool(stack: ExitStack, workers: int) -> Any | None:
     app, not Python. Nor does a system that cannot build the pool, such as
     one with no named semaphores or no /dev/shm. Closing ``stack`` waits for
     the trials in flight, at most one per process, and a worker whose parent
-    is killed outright ends by itself. So no process outlives the job.
+    is killed outright ends by itself. So no worker outlives the job.
     """
 
     if workers < 2 or getattr(sys, "frozen", False) or not sys.executable:

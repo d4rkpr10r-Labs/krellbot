@@ -234,6 +234,52 @@ def test_a_cancel_during_a_trial_keeps_what_one_worker_keeps(tmp_path, monkeypat
     assert views[0] == views[1]
 
 
+def test_a_time_limit_during_a_trial_keeps_what_one_worker_keeps(tmp_path, monkeypatch):
+    from krellbot.api import jobs as jobs_module
+    from krellbot.api.jobs import JobManager
+
+    request, _stamps = _expanded_request(tmp_path)
+    pools = _count_pools(monkeypatch)
+    clock = {"expired": False}
+    monkeypatch.setattr(jobs_module, "_sweep_clock", lambda: 10**9 if clock["expired"] else 0.0)
+    real_keep = JobManager._keep_scored_run
+    real_ordered = trial_workers.ordered
+
+    def keep(self, *args):
+        clock["expired"] = True  # One worker: the limit passes while the job keeps the first trial.
+        return real_keep(self, *args)
+
+    def ordered(pool, *args):
+        class ExpireOnSend:
+            def submit(self, fn, trial):
+                future = pool.submit(fn, trial)
+                clock["expired"] = True  # Workers: the limit passes once the first trial is sent.
+                return future
+
+            def shutdown(self, **kwargs):
+                pool.shutdown(**kwargs)
+
+        return real_ordered(ExpireOnSend(), *args)
+
+    monkeypatch.setattr(JobManager, "_keep_scored_run", keep)
+    monkeypatch.setattr(trial_workers, "ordered", ordered)
+    views = []
+    for workers in (1, 2):
+        monkeypatch.setenv("KRELLBOT_RESEARCH_WORKERS", str(workers))
+        clock["expired"] = False
+        app = _build_app(tmp_path)
+        key = _run(app, *_bootstrap_session(app), request, expect="failed")
+        view = app.state.krellbot.jobs.walk_forward_for(key)["walk_forward"]
+        first, second = view["folds"][0]["sweep"]["trials"][:2]
+        # Unlike a cancel, the limit keeps the trial it passed during. Only later trials are stopped.
+        assert first["state"] == "succeeded" and first["metrics"] is not None
+        assert (second["state"], second["code"]) == ("cancelled", "sweep_time_limit")
+        views.append(json.dumps(view).replace(key, "<job>"))
+        assert multiprocessing.active_children() == []
+    assert pools == [(2, "spawn")]
+    assert views[0] == views[1]
+
+
 def test_a_cancel_with_workers_records_the_same_trials_as_one_worker_and_leaves_no_process(tmp_path, monkeypatch):
     from krellbot.api import fold_progress
     from tests.test_expanded_walk_forward import GRID_40
