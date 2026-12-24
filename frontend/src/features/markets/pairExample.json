@@ -1,0 +1,235 @@
+{
+  "at_ms": 1796256012000,
+  "exclude": [],
+  "kalshi": [
+    {
+      "frame": {
+        "book": {
+          "no_asks": [
+            {
+              "price": "0.6000",
+              "quantity": "20.00"
+            }
+          ],
+          "no_bids": [
+            {
+              "price": "0.5000",
+              "quantity": "3.00"
+            }
+          ],
+          "observed_at_ms": 1796256007000,
+          "yes_asks": [
+            {
+              "price": "0.5000",
+              "quantity": "3.00"
+            }
+          ],
+          "yes_bids": [
+            {
+              "price": "0.4000",
+              "quantity": "20.00"
+            }
+          ]
+        },
+        "captured_at_ms": 1796256007000,
+        "fees": {
+          "fee_type": "quadratic",
+          "model_version": "kalshi-fees-2026-12-13",
+          "multiplier": "1",
+          "waiver_until_ms": 1796860800000
+        },
+        "market": {
+          "asset_class": "event_contract",
+          "can_close_early": true,
+          "close_ts_ms": 1798675200000,
+          "event_ticker": "KXTEST-26DEC",
+          "exchange_index": null,
+          "expected_expiration_ts_ms": null,
+          "id": {
+            "environment": "production",
+            "market_ticker": "KXTEST-26DEC-T42",
+            "provider": "kalshi"
+          },
+          "is_combination": false,
+          "latest_expiration_ts_ms": 1798761600000,
+          "lifecycle": "open",
+          "observed_at_ms": 1796256001000,
+          "open_ts_ms": 1795996800000,
+          "payoff": {
+            "currency": "USD",
+            "model": "binary_unit",
+            "notional": "1",
+            "unsupported_reason": null
+          },
+          "price_grid": {
+            "bands": [
+              {
+                "end": "1.0000",
+                "start": "0.0000",
+                "step": "0.0100"
+              }
+            ],
+            "payout": "1.0000"
+          },
+          "provider_status": "active",
+          "quantity_rule": {
+            "minimum": "0.01",
+            "step": "0.01"
+          },
+          "result": "",
+          "rules_primary": "YES if the synthetic BTC index closes above 90,000 at the cutoff. Otherwise NO.",
+          "rules_secondary": "",
+          "schema_version": "1",
+          "series_ticker": null,
+          "settled_ts_ms": null,
+          "settlement_bounds": "default",
+          "settlement_value": null,
+          "title": "Synthetic BTC above 90,000",
+          "yes_label": "Synthetic BTC above 90,000"
+        }
+      },
+      "terms": {
+        "cutoff_ms": 1798675200000,
+        "market_id": "KXTEST-26DEC-T42",
+        "orientation": "yes",
+        "rules": "YES if the synthetic BTC index closes above 90,000 at the cutoff. Otherwise NO.",
+        "settlement": "One unit of the venue's own cash per winning contract",
+        "source": "Synthetic BTC index",
+        "timezone": "UTC",
+        "void": "Refund if the index is not published"
+      },
+      "title": "Will synthetic BTC close above 90,000 at the cutoff?"
+    }
+  ],
+  "polymarket": [
+    {
+      "frame": {
+        "book": {
+          "instrument": {
+            "condition_id": "0xafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf",
+            "market_id": "123",
+            "no_asset_id": "456",
+            "provider": "polymarket",
+            "version": "v1",
+            "yes_asset_id": "789"
+          },
+          "no_asks": [
+            {
+              "price": "0.40",
+              "quantity": "20"
+            }
+          ],
+          "no_bids": [
+            {
+              "price": "0.31",
+              "quantity": "1"
+            }
+          ],
+          "observed_at_ms": 1796256011000,
+          "yes_asks": [
+            {
+              "price": "0.62",
+              "quantity": "20"
+            }
+          ],
+          "yes_bids": [
+            {
+              "price": "0.55",
+              "quantity": "2.25"
+            },
+            {
+              "price": "0.20",
+              "quantity": "3.0"
+            }
+          ]
+        },
+        "captured_at_ms": 1796256012000,
+        "fees": {
+          "rate": "0.05"
+        },
+        "instrument": {
+          "condition_id": "0xafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf",
+          "market_id": "123",
+          "no_asset_id": "456",
+          "provider": "polymarket",
+          "version": "v1",
+          "yes_asset_id": "789"
+        },
+        "market": {
+          "asset_class": "event_contract",
+          "can_close_early": true,
+          "close_ts_ms": 1798675200000,
+          "event_ticker": "44",
+          "exchange_index": null,
+          "expected_expiration_ts_ms": null,
+          "id": {
+            "environment": "production",
+            "market_ticker": "123",
+            "provider": "polymarket"
+          },
+          "is_combination": false,
+          "latest_expiration_ts_ms": null,
+          "lifecycle": "open",
+          "observed_at_ms": 1796256008000,
+          "open_ts_ms": 1767323045123,
+          "payoff": {
+            "currency": "pUSD",
+            "model": "binary_unit",
+            "notional": "1",
+            "unsupported_reason": null
+          },
+          "price_grid": {
+            "bands": [
+              {
+                "end": "1",
+                "start": "0",
+                "step": "0.01"
+              }
+            ],
+            "payout": "1"
+          },
+          "provider_status": "accepting_orders",
+          "quantity_rule": {
+            "minimum": "5",
+            "step": "0.01"
+          },
+          "result": "",
+          "rules_primary": "YES if the synthetic BTC index closes above 90,000 at the cutoff. Otherwise NO.",
+          "rules_secondary": "Synthetic BTC index",
+          "schema_version": "1",
+          "series_ticker": null,
+          "settled_ts_ms": null,
+          "settlement_bounds": "default",
+          "settlement_value": null,
+          "title": "Synthetic BTC above 90,000 at the cutoff?",
+          "yes_label": "Yes"
+        }
+      },
+      "terms": {
+        "cutoff_ms": 1798675200000,
+        "market_id": "123",
+        "orientation": "yes",
+        "rules": "YES if the synthetic BTC index closes above 90,000 at the cutoff. Otherwise NO.",
+        "settlement": "One unit of the venue's own cash per winning contract",
+        "source": "Synthetic BTC index",
+        "timezone": "UTC",
+        "void": "Refund if the index is not published"
+      },
+      "title": "Synthetic BTC above 90,000 at the cutoff?"
+    },
+    {
+      "frame": null,
+      "terms": {
+        "cutoff_ms": 1798675200000,
+        "market_id": "124",
+        "orientation": "no",
+        "rules": "YES if the synthetic BTC index closes at or below 90,000 at the cutoff. Otherwise NO.",
+        "settlement": "One unit of the venue's own cash per winning contract",
+        "source": "Synthetic BTC index",
+        "timezone": "UTC",
+        "void": "Refund if the index is not published"
+      },
+      "title": "Will synthetic BTC stay below 90,000 at the cutoff?"
+    }
+  ]
+}

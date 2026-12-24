@@ -32,3 +32,16 @@
 <!-- The lines this pull request adds to docs/milestones/PARKING.md, or "None". -->
 
 <!-- After two failed attempts at the same task, leave this pull request as a draft and write the blocker here. -->
+
+## n+1 plan fields
+
+<!-- For n+1 plan work. Write "None" where a line does not apply. -->
+
+- Backlog ID and dependencies:
+- Delta rows:
+- Roadmap IDs:
+- Acceptance: the expected behavior and added regression test, the red result, the green commands and their actual output:
+- Benchmark workload, environment, ordered-event and ledger digests, baseline and deltas, or why unchanged:
+- Decisions: ADRs and applicable invariants, documentation and user-facing behavior:
+- DEFERRED.md entries and written approvals, or none:
+- Parent work remaining: open gates and linked PRs. Keep parent work open until the full acceptance evidence is recorded.

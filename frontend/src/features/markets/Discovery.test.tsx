@@ -252,6 +252,168 @@ it("turns the trial off once its book is over 60 seconds old while shown", async
   expect(feedPanel.getByText(/Snapshot expired/)).toBeDefined();
 });
 
+it("moves focus to the expiry note when the focused trial button expires", async () => {
+  serve({ feed: () => Response.json(feed(mover({ book_ms: NOW - 59_900, at_ms: NOW - 59_900, from_ms: NOW - 74_900 }))) });
+  const feedPanel = await readFeed();
+  const button = await feedPanel.findByRole("button", { name: "Try on paper" });
+  button.focus();
+  await waitFor(() => expect(button.hasAttribute("disabled")).toBe(true), { timeout: 3000 });
+  const note = feedPanel.getByText("Snapshot expired. Read again for current matches.");
+  expect(note.getAttribute("tabindex")).toBe("-1");
+  expect(document.activeElement).toBe(note);
+});
+
+it.each(["another control", "nothing"] as const)("leaves focus alone when a row expires while %s has it", async holder => {
+  serve({ feed: () => Response.json(feed(mover({ book_ms: NOW - 59_900, at_ms: NOW - 59_900, from_ms: NOW - 74_900 }))) });
+  const feedPanel = await readFeed();
+  const button = await feedPanel.findByRole("button", { name: "Try on paper" });
+  const other = feedPanel.getByRole("button", { name: "All" });
+  if (holder === "another control") other.focus();
+  else (document.activeElement as HTMLElement).blur();
+  const focused = document.activeElement;
+  expect(focused).toBe(holder === "another control" ? other : document.body);
+  await waitFor(() => expect(button.hasAttribute("disabled")).toBe(true), { timeout: 3000 });
+  expect(document.activeElement).toBe(focused);
+});
+
+it("keeps a busy trial button focusable and sends one trial for two clicks", async () => {
+  const pending = deferred();
+  const calls = serve({ feed: () => Response.json(feed(mover())), trial: pending.reply });
+  const feedPanel = await readFeed();
+  const button = await feedPanel.findByRole("button", { name: "Try on paper" });
+  button.focus();
+  fireEvent.click(button);
+  expect(feedPanel.getByRole("button", { name: "Replaying…" })).toBe(button);
+  expect(button.getAttribute("aria-disabled")).toBe("true");
+  expect(button.hasAttribute("disabled")).toBe(false);
+  expect(document.activeElement).toBe(button);
+  fireEvent.click(button);
+  expect(calls).toHaveLength(2);
+  pending.release(Response.json(replay()));
+  expect(await feedPanel.findByRole("heading", { name: "Isolated replay · 2 observations" })).toBeDefined();
+});
+
+it.each(["scan", "trial"] as const)("tells a read-only Tailscale session where to change the scope on a %s", async route => {
+  const message = "Tailscale sessions are read-only. Change this in Settings from a local session on this computer.";
+  const body = { code: "remote_read_only", ok: false, effect: "refused", message, detail: message };
+  serve({
+    feed: () => Response.json(feed(mover())),
+    scan: () => Response.json(body, { status: 403 }),
+    trial: () => Response.json(body, { status: 403 }),
+  });
+  if (route === "scan") fireEvent.click(await screen.findByRole("button", { name: "Scan contracts 1–5" }));
+  const feedPanel = await (route === "scan" ? panel() : readFeed());
+  if (route === "trial") fireEvent.click(await feedPanel.findByRole("button", { name: "Try on paper" }));
+  expect((await feedPanel.findByRole("alert")).textContent).toBe(message);
+});
+
+it.each([
+  ["a 503", () => Response.json({ code: "discovery_unavailable" }, { status: 503 }),
+    "The scan may have recorded evidence, but the archive could not be read. Scan the group again."],
+  ["a mismatched reply", () => Response.json(covered([mover()], 1, 1, 0)),
+    "Discovery unavailable. The reply did not match the request. Scan the group again."],
+  ["an unknown refusal", () => Response.json({}, { status: 500 }), "Discovery unavailable. Scan the group again."],
+] as const)("asks for another scan, not a feed read, after %s", async (_, reply, message) => {
+  serve({ scan: reply });
+  fireEvent.click(await screen.findByRole("button", { name: "Scan contracts 1–5" }));
+  const feedPanel = await panel();
+  expect((await feedPanel.findByRole("alert")).textContent).toBe(message);
+  expect(feedPanel.getByRole("button", { name: "Scan group again" })).toBeDefined();
+});
+
+it("asks for another scan when a scanned row's evidence changed", async () => {
+  const ids = ["KX-0", "KX-1", "KX-2", "KX-3", "KX-4"];
+  serve({
+    scan: () => Response.json(covered([mover(), ...ids.slice(1).map(id => empty(id, "need_comparable_book"))], 5, 5, 0)),
+    trial: () => Response.json({ code: "evidence_changed" }, { status: 409 }),
+  });
+  fireEvent.click(await screen.findByRole("button", { name: "Scan contracts 1–5" }));
+  const feedPanel = await panel();
+  fireEvent.click(await feedPanel.findByRole("button", { name: "Try on paper" }));
+  expect((await feedPanel.findByRole("alert")).textContent).toBe(
+    "This evidence expired or changed. Scan the group again before another trial.");
+});
+
+it("asks for another scan when a scanned row's snapshot expires", async () => {
+  const ids = ["KX-0", "KX-1", "KX-2", "KX-3", "KX-4"];
+  const calls = serve({ scan: () => Response.json(covered(
+    [mover({ close_ms: NOW }), ...ids.slice(1).map(id => empty(id, "need_comparable_book"))], 5, 5, 0)) });
+  fireEvent.click(await screen.findByRole("button", { name: "Scan contracts 1–5" }));
+  const feedPanel = await panel();
+  const button = await feedPanel.findByRole("button", { name: "Try on paper" });
+  expect(button.hasAttribute("disabled")).toBe(true);
+  expect(feedPanel.getByText(/^Snapshot expired/).textContent).toBe("Snapshot expired. Scan the group again for current matches.");
+  fireEvent.click(button);
+  expect(calls).toHaveLength(1);
+});
+
+it("says what brings another comparable book in a watchlist read and in a scan", async () => {
+  serve({
+    feed: () => Response.json(feed(empty("KX-5", "need_comparable_book"))),
+    scan: () => Response.json(covered(["KX-0", "KX-1", "KX-2", "KX-3", "KX-4"].map(id => empty(id, "need_comparable_book")), 5, 5, 0)),
+  });
+  const feedPanel = await readFeed();
+  const watched = await feedPanel.findByText(/^Need another comparable book/);
+  expect(watched.textContent).toBe("Need another comparable book. Read the feed again after its next capture, or scan it in Browse contracts.");
+  fireEvent.click(screen.getByRole("button", { name: "Scan contracts 1–5" }));
+  await waitFor(() => expect(feedPanel.getAllByText(/^Need another comparable book/)).toHaveLength(5));
+  for (const row of feedPanel.getAllByText(/^Need another comparable book/))
+    expect(row.textContent).toBe("Need another comparable book. Scan the same group again after 15 seconds.");
+});
+
+it("does not call a book that stayed put a move in different directions", async () => {
+  serve({ feed: () => Response.json(feed(
+    mover({ market_id: "KX-1", title: "Still", matches: [], change_points: "0", from_bid: "0.28", from_ask: "0.30",
+      trial: { ...PIN, market_id: "KX-1" } }),
+    mover({ market_id: "KX-2", title: "Wider", matches: [], change_points: "0", bid: "0.27", ask: "0.31",
+      from_bid: "0.28", from_ask: "0.3", trial: { ...PIN, market_id: "KX-2" } }),
+  )) });
+  const feedPanel = await readFeed();
+  const row = (title: string) => within(feedPanel.getByText(title).closest("li")!);
+  await feedPanel.findByText("Still");
+  expect(row("Still").getByText(/did not move/).textContent).toBe("YES bid and ask did not move over 15 seconds. A mover needs five.");
+  expect(row("Wider").getByText(/did not move/).textContent).toMatch(/^YES bid and ask did not move the same way over 15 seconds/);
+});
+
+it("names the 50% assumption, not a forecast, as the reason for a fill", async () => {
+  const order = { intent: "buy_yes", requested: "5", filled: "5", fee: "0.07", cash_change: "-2.57" };
+  const events = [event(NOW - 16000, "no_trade", "no_affordable_positive_edge"),
+    event(NOW - 1000, "filled", "forecast_exceeds_estimated_cost", order)];
+  serve({ feed: () => Response.json(feed(mover())), trial: () => Response.json(replay({}, events)) });
+  const feedPanel = await readFeed();
+  fireEvent.click(await feedPanel.findByRole("button", { name: "Try on paper" }));
+  const result = within(await feedPanel.findByRole("region", { name: "Isolated replay" }));
+  expect(result.getByText(/^Filled/).textContent).toBe("Filled · 50% assumption exceeds estimated cost · Buy YES · filled 5 of 5");
+  expect(result.queryByText(/forecast exceeds/)).toBeNull();
+});
+
+it("announces scan coverage by changing the text of one mounted status region", async () => {
+  const pending = deferred();
+  const ids = ["KX-0", "KX-1", "KX-2", "KX-3", "KX-4"];
+  serve({ scan: pending.reply });
+  fireEvent.click(await screen.findByRole("button", { name: "Scan contracts 1–5" }));
+  const feedPanel = await panel();
+  const region = await feedPanel.findByRole("status");
+  expect(region.textContent).toBe("Scanning 5 contracts from Kalshi…");
+  pending.release(Response.json(covered(
+    [mover(), empty("KX-1", "capture_gap"), ...ids.slice(2).map(id => empty(id, "need_comparable_book"))], 3, 2, 1)));
+  await feedPanel.findByText("42 degrees or higher");
+  expect(region.isConnected).toBe(true);
+  expect(region.textContent).toMatch(/^Captured 2 of 5 contracts\..*Contracts outside this group were not scanned\.$/);
+});
+
+it("keeps the scan groups disclosure open while the browse list reloads", async () => {
+  serve();
+  await screen.findByRole("button", { name: "Scan contracts 1–5" });
+  const details = screen.getByText("Scan browser results for discovery").closest("details")!;
+  details.open = true;
+  fireEvent.click(screen.getByRole("button", { name: "Refresh list" }));
+  expect(details.isConnected).toBe(true);
+  await screen.findByRole("button", { name: "Scan contracts 1–5" });
+  expect(details.isConnected).toBe(true);
+  expect(details.open).toBe(true);
+});
+
 it("names the side of each paper fill for YES and NO", async () => {
   const order = (intent: string) => ({ intent, requested: "5", filled: "5", fee: "0.07", cash_change: "-2.57" });
   const events = [

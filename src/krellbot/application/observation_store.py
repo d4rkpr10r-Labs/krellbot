@@ -27,10 +27,12 @@ class ObservationStore:
     def exists(home: Path) -> bool:
         return os.path.lexists(home / _ARCHIVE)
 
-    def __init__(self, home: Path, *, read_only=False):
+    def __init__(self, home: Path, *, read_only=False, timeout=5.0):
         self.home = home
         self.path = home / _ARCHIVE
         self.read_only = read_only
+        # Seconds a connection waits for another connection's lock before SQLite reports the archive locked.
+        self.timeout = timeout
         if not read_only and not self.exists(home):
             self._create()
         # Whatever is at the archive path must already be an archive. An empty or
@@ -79,7 +81,7 @@ class ObservationStore:
         # Never creates the file, so an archive that disappears is not restarted
         # empty. Only a writable connection rolls back a commit a crash interrupted.
         mode = "ro" if self.read_only else "rw"
-        conn = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode={mode}", uri=True)
+        conn = sqlite3.connect(f"{self.path.resolve().as_uri()}?mode={mode}", uri=True, timeout=self.timeout)
         conn.row_factory = sqlite3.Row
         return conn
 

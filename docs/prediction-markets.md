@@ -192,19 +192,35 @@ A leg's `status` is `filled` or `partial` when it bought something. Otherwise it
 
 ### Shortlist related questions
 
-This is a library step with a local route. There is no screen yet. The library function is `scan` in `krellbot.application.cross_venue`. The route is the authenticated, CSRF-protected local POST `/api/v1/research/candidates`. Send exactly four fields:
+Open **Markets → Compare two venues** to run it from the workstation. The library function is `scan` in `krellbot.application.cross_venue`. The route is the authenticated, CSRF-protected local POST `/api/v1/research/candidates`. Send exactly four fields:
 
 - `kalshi` and `polymarket`: up to 16 contracts each. Each contract has a `title` of up to 512 printable characters, its rule-review `terms` (`market_id` and the seven terms above) and a captured `frame`, or null. In a title, a no-break space or any other space character counts as a space. A market can appear only once in its list.
 - `exclude`: up to 256 pairs to skip. Each pair is a Kalshi ticker, then a Polymarket ID.
 - `at_ms`: the UTC reference time in milliseconds, up to 253402300799999. Quotes are as of this time, not now.
 
-Titles only nominate a pair. The two titles must share a word, and the shared words must be at least half of all their words. Common words such as "will", "above" and "not" do not count, so a question and its opposite can still pair up. The numbers in both titles must match, in order. A number keeps its sign, a percent and a k, m or b scale. So "100k" matches "100,000" but not "100". "5%" does not match "5", ".5" does not match "5", and "-1" does not match "1". A pair is dropped when it is excluded, or when its exact terms were rejected in rule review. A shared word never shows that two rules are the same. At most 256 pairs are compared, and each capture is checked once.
+Titles only nominate a pair. The two titles must share a word, and the shared words must be at least half of all their words. Common words such as "will", "above" and "not" do not count, and nor does a word ending in n't, such as "won't" or "isn’t". So a question and its opposite can still pair up. The numbers in both titles must match, in order. A number keeps its sign, a percent and a k, m or b scale. So "100k" matches "100,000" but not "100". "5%" does not match "5", ".5" does not match "5", and "-1" does not match "1". A pair is dropped when it is excluded, or when its exact terms were rejected in rule review. A shared word never shows that two rules are the same. At most 256 pairs are compared, and each capture is checked once.
 
 Each candidate shows the shared words, the review decision and digest, and the blocked fields. `equivalent` is true only when the exact terms were approved and both venues are `current`. An approval covers only the exact terms it was made on. `orientation` is `same` only when the pair is `equivalent`, and `unknown` otherwise. Titles never decide it, and the declared orientations do not either. Each contract has one declaration for all its partners. Two questions such as "Chiefs win" and "Eagles win" exclude each other, but both can lose, so they are not two sides of one bet. `declared_orientation` shows each venue's declaration, `yes` or `no`, or null when it is unknown. It is what was declared, not a check. A pair whose declarations differ stays on the list for review. Rule review blocks `orientation` for it, so it cannot be approved as it is.
 
 Each venue has a `status`. `current` means its capture passed the same checks as a two-leg study leg. The capture's rule text and close time equal the reviewed terms, and on Polymarket its source does too. The capture was taken no later than `at_ms`. The market is open at `at_ms`, settles in its own venue's cash and has no result. The book and market observation are at most 60 seconds old. Otherwise the status is `missing`, `invalid` or the study's reason, such as `terms_change` or `stale`. A venue that is not `current` adds `unverified_frame` to the blocked fields. No capture checks the other terms. The timezone, void, settlement and orientation terms on both venues, and the Kalshi source, are declarations only.
 
 For a `current` venue, each outcome shows its best ask, the venue's `minimum` order, and the estimated `fee` and `cost` of one order of that minimum, in the venue's own currency. Its status is then `estimated`, and `fee_schedule` shows the fee terms behind the fee, as in the two-leg study. During a Kalshi fee waiver the fee is 0 and `fee_schedule` shows `waiver_until_ms`, when the waiver ends. The fee rounds as one paper order does. A Kalshi order of 0.01 contracts at 0.50 costs 0.0052 USD, and 0.0002 of that is fee. That is not a rate per contract, so do not scale it. Missing, unversioned or expired fee terms leave the fee, cost and `fee_schedule` empty, with the status `fees_unknown`, `fees_unverified` or `fees_expired`. An outcome without usable depth shows only `no_depth`, `invalid_depth`, `crossed` or `quantity_rule`. USD and pUSD are never added together. The shortlist never uses recorded size, so it claims no fill. Only the two-leg study uses size. Nothing here places an order, paper or live, or saves anything.
+
+### Compare two venues from the workstation
+
+Open **Markets → Compare two venues**. Try the synthetic example, or choose your own JSON batch in the same format as the shortlist route above. **Download example format** shows that format. A batch can be up to 2 MiB. It stays on this computer, and it cannot approve anything by itself.
+
+Real venues word their rules differently, so no unedited Kalshi and Polymarket pair can be approved yet. Approval needs the same rule text on both sides. The example is synthetic. It was captured from test fixtures, not from the venues.
+
+Choose a pair to review. The panel shows each venue's terms as declarations. A current capture checks only the rule text and close time, and on Polymarket the source. Each of those terms says when it matches the capture. The other terms are marked as declared. The panel says **Same bet** only when the exact pair is approved and both captures are current. Otherwise it says the pair is not shown to be the same bet.
+
+Each quote is a price without size, for one order of the venue's minimum, in that venue's own cash. A zero Kalshi fee during a waiver shows when the waiver ends. USD and pUSD are never added.
+
+To approve, choose **Approve exact terms…**. The confirmation shows the pair digest. Tick the box to say you checked both sets of terms against the venues' own rules, then choose **Confirm approval**. The panel sends that exact digest and reads the pair back with a fresh scan. **Reject this pair** hides the pair from later scans and revokes any approval. Neither places an order.
+
+For a pair that is the same bet, choose the Kalshi side and the number of contracts per leg, then **Simulate pair**. The panel shows each leg's fill and cost in its own cash, and how many contracts on each venue have no partner. In the synthetic example, five contracts per leg match three, and two Polymarket contracts stay unmatched. Changing the side or the number clears the result.
+
+The panel checks every answer against what it asked. An answer that breaks a rule above shows nothing. If a decision cannot be confirmed, the panel hides the list until **Scan again** reads the reviews back. A read-only Tailscale session cannot run any of this, because every step is a POST. Closing the panel forgets the batch and any result.
 
 ### Entry freeze
 
@@ -264,16 +280,38 @@ The authenticated POST route `/api/v1/prediction-forecasts/split` takes `cutoff_
 
 Records of the same provider event stay together. Each record lists in `events` every event that a reading of its market named. Once its outcome is recorded, the record joins all of them, so a market the provider moved to another event stays with its siblings in each. A pending record joins no group. A record saved by an earlier build joins the event saved with its outcome and any event a later reading names. The registry knows an event only from its own readings, so if the provider moved a market before the registry read it, the earlier event is unknown. After a rollback, an earlier build forgets a record's `events` when it records an outcome or a dispute for it. A split locked after that can separate the record from a related record in an earlier event. Events linked in any saved revision of the event family limits stay together too, across providers and through other linked events, even after you remove the link. Only each revision's events are read. If a revision has a group whose events are empty or cannot be read, every new split is refused with 503 `family_risk_unknown` until the ledger is repaired or restored from a backup, because a missing link could let related events straddle the split. A whole group trains only if every record in it was registered before the cutoff, and its last close and recorded outcome come before the cutoff minus the embargo. A test row's source time and registration are both at or after the cutoff. Only a settled forecast with a probability and its stored proof of lead time is scored. Pending, skipped, late, void, unresolved and disputed records are purged from scoring but stay in the registry. So are forecasts that span the boundary. A purged record keeps its group out of training only if it was registered at or after the cutoff, or it closed or got its outcome at or after the cutoff minus the embargo. A void or late record that ended before that does not, and a pending record keeps no group out. The split is refused unless it has at least one training row and one test row.
 
-While the split is locked, GET `/api/v1/prediction-forecasts` shows each record outside training with its declaration only. Its outcome is `withheld`, and its outcome time, target and evidence fields are null. The record omits `close_ms`, `event_ticker` and `events` rather than returning them as null. This also applies to forecasts registered after the lock. If the holdout or a registry record cannot be read, the list answers 503 `forecasts_unavailable` with no records. An outcome check answers the same and records nothing when a record of its contract cannot be parsed. A damaged holdout record does not stop outcome checks from recording their readings.
+While the split is locked, GET `/api/v1/prediction-forecasts` shows each record outside training with its declaration only. Its outcome is `withheld`, and its outcome time, target and evidence fields are null. The record omits `close_ms`, `event_ticker` and `events` rather than returning them as null. This also applies to forecasts registered after the lock. If the holdout or a registry record cannot be read, the list answers 503 `forecasts_unavailable` with no records. An outcome check answers the same and records nothing when a record of its contract cannot be read. A new declaration answers the same and registers nothing when an outcome of its contract cannot be read. A paper arm on that contract is refused. This includes text that is not UTF-8 and a record holding NaN or an infinite number. A damaged holdout record does not stop outcome checks from recording their readings.
 
 Keep the digest. Submitting `{"reveal":"<digest>"}` to this route opens that exact test set permanently. This ends fitting against the locked study. Reopening a reveal returns the same snapshot. New declarations, readings and policy edits cannot change the locked set. The reveal returns the outcomes sealed at the lock, even if a later reading disputes one in the registry, so compare the two before scoring. A damaged holdout record refuses the split with `holdout_unavailable`. If another write holds the local store, the route answers `holdout_busy` and changes nothing. Try again shortly.
 
-The lock hides results only in the forecast list:
+The lock hides results only in the forecast list and the forecast scores:
 
 - A market page and the `prediction_market` read in Krell or MCP still show the provider's status, such as finalized. The page's book and trade history can show the result. A paper run shows the settlement it pays.
 - A `registered: false` reply to a new horizon can show that its contract has a recorded outcome. Whether a record appears in training can show that a related later forecast has one. Neither shows which outcome. A refused split can show that no later forecast was scorable.
 - Restoring a backup taken before the lock removes the lock and the mask. After a rollback, an earlier build ignores both, so its forecast list shows every result.
 - It cannot hide results you have already seen.
+
+### Read forecast scores
+
+There is no screen for forecast scores yet. GET `/api/v1/prediction-forecasts/scores` in the workstation session. Before a split is locked it answers `{"state":"unlocked"}`.
+
+While the split is locked, you get scores for the training forecasts only. `counts` gives the training and held-back totals, as the lock did. Nothing shows a test score, the test count or any other detail of a held-back forecast. After the reveal, the reply adds the test scores and the test and purged counts.
+
+The Brier score is the mean squared error of the YES probability, with 1 for YES and 0 for NO. Lower means smaller errors. Each horizon of a contract is a separate forecast. The registry keeps the first forecast for each horizon and refuses later ones, so a forecast cannot be revised. No fill, order, balance or profit enters any score.
+
+The lock saves a market midpoint with each training and test forecast. It is the middle of the best YES bid and ask in the last reading the workstation captured before the forecast. That reading must come at or before the forecast's `as_of_ms`, and before its registration and the market's close. Its market and book must be no more than a minute old at registration. The market must be open and tradable, and the book must have both sides, no crossing and prices on the market's grid. A Polymarket reading must keep valid outcome tokens. Only public provider data counts, never fixture data. Capture times come from this computer's clock. If it steps back after a forecast is registered, a capture taken later can carry an earlier time and be saved as that forecast's midpoint.
+
+If the last reading failed, does not qualify or cannot be read, the forecast has no midpoint. An earlier reading never takes its place. A reading that only came late still counts.
+
+The midpoint, spread, capture time and SHA-256 of the reading are saved in the locked split. Later captures, edits or a removed archive cannot change a score. Without an archive every forecast is unmatched. If the archive exists but cannot be read, the lock answers 503 `capture_unavailable` and locks nothing. If another connection holds the archive, the lock answers 409 `capture_busy` at once and locks nothing. Try again shortly. Do not move the archive to get past it, because the lock would then save no midpoints. A split locked before midpoints were saved stays readable, with every forecast unmatched.
+
+Paired scores use only forecasts with a midpoint. `difference` is the midpoint's Brier score minus the forecast's, on those forecasts. It is the mean of each forecast's difference, rounded once. A positive difference says the forecasts had smaller errors on this sample. It does not show an edge. Unmatched forecasts count only in the overall score. Always check `paired` and `unmatched`.
+
+There are ten calibration ranges of 10 percentage points each. Each range includes its lower edge, and the last one also includes 100%. Spread ranges are at most 2 cents, over 2 up to 5 cents, and over 5 cents. An empty range has a count of 0 and null values, which mean unknown.
+
+`interval` resamples whole event groups 1,000 times with seed 4703, and keeps every forecast of a group together. It gives the 2.5% and 97.5% values of the paired difference. With fewer than two groups that have a midpoint, it is null. The same locked split always gives the same interval.
+
+Scores use the outcomes sealed at the lock. A later dispute or correction in the registry does not change them, so compare the forecast list first. A damaged holdout or training record answers 503 `forecasts_unavailable` with no scores. Held-back records are scored only after the reveal. Until then, damage that only scoring would find in one leaves the reply unchanged. After the reveal it answers 503.
 
 ## Compare and export replay evidence
 
@@ -430,3 +468,31 @@ If the freeze was engaged and released since the decision, the next check
 makes no entry, and a check after that can decide again. If the card
 cannot read the freeze status, it says it cannot tell whether the entry
 can fill.
+
+## Stress a replay with queue and latency assumptions
+
+**Simulate queue and latency** is off by default. Enable it to test the
+same recorded events against competition for visible depth. Enter contracts
+ahead from 0 to 1,000,000 (up to two decimal places) and an order latency
+from 0 to 60,000 whole milliseconds. The authenticated replay API accepts
+`"execution":{"queue_ahead":"9","latency_ms":1000}` alongside the strategy.
+
+The strategy makes its decision against the original book. The matcher waits
+for a strictly newer book whose timestamp is at least the chosen latency past
+the intent. This can leave an order waiting when the recording ends, or until
+the market closes. The default replay matches the first newer book. The
+ledger still checks that book, with its market, time, fees and price grid,
+and the receipt records its times. Depth that the book the order arrives at
+no longer shows at the same price is removed. Competing orders then take the
+chosen quantity from the best prices on the selected outcome. The market must
+still be open and the forecast current when the order arrives. With 10
+contracts at the limit, nine ahead and two requested, at most one fills
+there. The assumptions never give a decision more contracts or better prices
+than the default replay, and never let it pass a check that the default
+replay fails. This holds for each decision, not the whole run, because a
+missed entry can lead to a cheaper later fill.
+
+This is a sensitivity check. Public snapshots cannot establish actual queue
+position, cancellation priority or arrival time. The evidence manifest
+records the assumptions and `prediction-paper-queue-v1`. Disable the setting
+to reproduce the default immediate-or-cancel simulation.

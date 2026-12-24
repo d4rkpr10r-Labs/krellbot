@@ -11,7 +11,7 @@ export type ReplayEvidence = {
   cash_sha256: string;
   metadata_sha256: string;
   metadata: Record<string, unknown>;
-  scenario: {changes: Record<string, string>};
+  scenario: {changes: Record<string, string>; execution?: {queue_ahead: string; latency_ms: number}};
 };
 
 function fields(pack: PredictionPack) {
@@ -60,12 +60,16 @@ function download(evidence: ReplayEvidence) {
 export function ReplayHashes({ evidence, compare }: {
   evidence?: ReplayEvidence; compare?: (manifest: ReplayEvidence) => React.ReactNode;
 }) {
+  const execution = evidence?.scenario?.execution;
   if (evidence?.format !== "krellbot.prediction-evidence.v1" ||
     !["exact", "manual", "variant"].includes(evidence.kind) ||
     ![evidence.pack_sha256, evidence.effective_pack_sha256, evidence.recording_sha256, evidence.scenario_sha256,
       evidence.ordered_decisions_sha256, evidence.cash_sha256, evidence.metadata_sha256]
       .every(value => typeof value === "string" && /^[0-9a-f]{64}$/.test(value)) ||
     !evidence.scenario?.changes || !evidence.metadata ||
+    (execution !== undefined && (!execution || typeof execution.queue_ahead !== "string" ||
+      !/^(0|[1-9][0-9]{0,6})([.][0-9]{1,2})?$/.test(execution.queue_ahead) || Number(execution.queue_ahead) > 1000000 ||
+      !Number.isSafeInteger(execution.latency_ms) || execution.latency_ms < 0 || execution.latency_ms > 60000)) ||
     (evidence.kind === "variant") !== (evidence.pack_sha256 !== evidence.effective_pack_sha256))
     return <p>Replay evidence unavailable. Run the replay again to compare inputs.</p>;
   const names = [
@@ -82,6 +86,7 @@ export function ReplayHashes({ evidence, compare }: {
       evidence.kind === "manual" ? "Manual forecast" : "Exact saved pack"}</h4>
     {evidence.kind === "variant" && <p>Changed fields · {Object.entries(evidence.scenario.changes)
       .map(([field, value]) => field.replaceAll("_", " ") + " = " + value).join(" · ")}</p>}
+    {evidence.scenario.execution && <p>Simulated execution · {evidence.scenario.execution.queue_ahead} contracts ahead · {evidence.scenario.execution.latency_ms} ms latency</p>}
     <p className="market-note">Compare the pack, observations and scenario before comparing outcomes.
       A digest alone cannot verify the origin of a file.</p>
     <dl className="market-facts">
