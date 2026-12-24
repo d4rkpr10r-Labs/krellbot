@@ -108,7 +108,7 @@ the result, and an answer for an earlier recording or revision is never
 shown.
 
 The replay reads the saved revision only while the SHA-256 of its canonical
-JSON still equals its id, so a revision file changed on disk is refused. It
+JSON still equals its id, so a plan whose content changed on disk is refused. It
 also checks the plan again as validation does, so a plan marked validated by
 hand, or validated before a newer rule, is refused. The simulation starts
 from the recording's cash. It saves nothing, never arms a run and never

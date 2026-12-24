@@ -146,6 +146,7 @@ NESTED = b"[" * 100_000 + b"]" * 100_000  # json.loads raises RecursionError on 
         ("validated recurring plan", 409, "grid_not_validated"),
         ("marked validated by hand", 409, "grid_not_validated"),
         ("lint rule added since validation", 409, "grid_not_validated"),
+        ("saved plan nested too deeply to check", 409, "grid_not_validated"),
         ("bytes changed on disk", 409, "grid_not_validated"),
         ("unreadable saved revision", 500, "grid_revision_unreadable"),
         ("saved revision nested too deeply", 500, "grid_revision_unreadable"),
@@ -192,6 +193,13 @@ def test_every_refusal_has_a_fixed_code_and_message_and_echoes_nothing(home, mon
 
         monkeypatch.setattr(grid, "check_document", newer_rule)
         monkeypatch.setattr(grid_api, "check_document", newer_rule, raising=False)
+    elif case == "saved plan nested too deeply to check":
+        # Deep enough that the check raises RecursionError, shallow enough that the file still reads.
+        nested = pack()
+        for _ in range(300):
+            nested["entry"] = {"all": [nested["entry"]]}
+        revision = drafts.create(nested)["revision_id"]
+        _marked_validated(home, revision)
     elif case == "bytes changed on disk":
         forged = pack()
         forged["execution"]["grid"]["sell_limits"][0] = "15"

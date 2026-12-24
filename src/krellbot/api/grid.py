@@ -70,13 +70,18 @@ def _replay(drafts: StrategyDraftService, revision_id: str, raw: bytes) -> JSONR
     pack = draft["pack"]
     # The id is the SHA-256 of the pack's canonical JSON. A saved state can be edited by hand or predate a
     # lint rule, so the document is checked again, as the engine will check it, before any replay.
-    if (
-        pack_sha256(pack) != revision_id
-        or draft["state"] != "validated"
-        or draft["pack_format"] != "spot_plan"
-        or check_document(pack)
-        or "grid" not in pack["execution"]
-    ):
+    try:
+        ready = (
+            pack_sha256(pack) == revision_id
+            and draft["state"] == "validated"
+            and draft["pack_format"] == "spot_plan"
+            and not check_document(pack)
+            and "grid" in pack["execution"]
+        )
+    except RecursionError:
+        # A plan nested deeper than the check can walk was never validated.
+        ready = False
+    if not ready:
         return _refused(*_NOT_VALIDATED)
     try:
         result = replay_grid(pack, json.loads(raw, object_pairs_hook=_unique_keys))
