@@ -1,0 +1,37 @@
+{
+  "kalshi": {
+    "name": "kalshi",
+    "workload_sha256": "52e9aa86822f17f2cafc2d63c17f67e3a792fb733a98d60ab2d4ccfbd265ca7f",
+    "ordered_event_sha256": "678b895561084f80bf67e1c841a9de42a3f39624d9e9a308efdd8c286b035d9e",
+    "final_ledger_sha256": "1ce9cf6cb6d34f8e6c376a31c08db2a480508821d995f7a52468d8139e2b5ddf",
+    "events": 100,
+    "filled": "2",
+    "fees": "0.035"
+  },
+  "polymarket": {
+    "name": "polymarket",
+    "workload_sha256": "1a1fb5ee648c5b762e959b133b05cbb9cee3c38debbe5e12bb0f95aed658e980",
+    "ordered_event_sha256": "12c5577699419de9979973750fafe23ecb13459bd756525f0a3d4ccdcc9ccbb7",
+    "final_ledger_sha256": "82410c2668631b22eecbbe77575265c0c7557fea28d580eb88e5438e7af284e0",
+    "events": 100,
+    "filled": "5",
+    "fees": "0.0625"
+  },
+  "rotation": {
+    "name": "rotation",
+    "markets": 10,
+    "passes": 90,
+    "request_count": 100,
+    "reservations": 100,
+    "checks": 10,
+    "captures": 60,
+    "order_count": 10,
+    "age_count": 810,
+    "age_p95_ms": 15250,
+    "shortfall": 0,
+    "gaps": 0,
+    "workload_sha256": "e7561fa9c80534bb1a037bb543675fca5b32417ee71033c3c86e63b98f9061f3",
+    "ordered_event_sha256": "91df7e63b68cf8e97b12899978c113b9c29f473ef3859928e6db77faa79a8fe1",
+    "final_ledger_sha256": "8b56610d5afa8c238b8ac80e98984cc792b5f1cb16f7f4c88bab32f2c189f83c"
+  }
+}

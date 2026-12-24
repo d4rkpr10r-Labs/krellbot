@@ -65,13 +65,19 @@ export function marketPath(provider: Provider, market?: string, book = false, cu
 
 /** The provider answered with a rate limit (429). */
 export class ProviderBusy extends Error {}
+/** The workstation refused a result over its size limit (413). */
+export class TooLarge extends Error {}
+
+/** The workstation refused the page's session (401 or 403). */
+export class SessionEnded extends Error {}
 
 export async function readJson<T>(path: string, signal: AbortSignal): Promise<T> {
   const response = await fetch(path, { credentials: "same-origin", cache: "no-store", signal });
   if (!response.ok) {
     if (response.status === 429) throw new ProviderBusy("The provider is receiving too many requests. Try again shortly.");
+    if (response.status === 413) throw new TooLarge("This result is too large. Choose a smaller request.");
     if (response.status === 404) throw new Error("This market or data source is unavailable.");
-    if (response.status === 401 || response.status === 403) throw new Error("Reconnect to the workstation and try again.");
+    if (response.status === 401 || response.status === 403) throw new SessionEnded("Reconnect to the workstation and try again.");
     throw new Error("The data source is unavailable. Try again shortly.");
   }
   return response.json() as Promise<T>;
