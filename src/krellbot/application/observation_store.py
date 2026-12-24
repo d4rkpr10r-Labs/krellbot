@@ -94,7 +94,14 @@ class ObservationStore:
         next_due_ms: int,
         expires_ms: int | None,
         gap: str | None = None,
+        now_ms: int | None = None,
     ) -> bool:
+        """Add the next row of a series. False, with nothing written, when the last row is not earlier.
+
+        With ``now_ms``, a last row stamped after it cannot be real: the clock has stepped back
+        since. The new row then follows it in sequence although its time is earlier, and a time
+        the series already holds is refused.
+        """
         if not provider or not market_id or type(observed_ms) is not int or observed_ms < 0:
             raise ValueError("Invalid observation identity.")
         if sample is None and not gap:
@@ -105,8 +112,16 @@ class ObservationStore:
         with closing(self._connect()) as conn, conn:
             conn.execute("BEGIN IMMEDIATE")
             previous = self._last(conn, provider, market_id)
-            if previous and previous["observed_ms"] >= observed_ms:
+            stepped_back = now_ms is not None and previous is not None and previous["observed_ms"] > now_ms
+            if previous and previous["observed_ms"] >= observed_ms and not stepped_back:
                 return False
+            if now_ms is not None:
+                taken = conn.execute(
+                    "SELECT 1 FROM observation_v1 WHERE provider=? AND market_id=? AND observed_ms=?",
+                    (provider, market_id, observed_ms),
+                ).fetchone()
+                if taken:
+                    return False
             sequence = previous["sequence"] + 1 if previous else 1
             conn.execute(
                 "INSERT INTO observation_v1 VALUES (?,?,?,?,?,?,?,?,?)",
