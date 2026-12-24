@@ -291,28 +291,6 @@ The lock hides results only in the forecast list and the forecast scores:
 - Restoring a backup taken before the lock removes the lock and the mask. After a rollback, an earlier build ignores both, so its forecast list shows every result.
 - It cannot hide results you have already seen.
 
-### Read forecast scores
-
-There is no screen for forecast scores yet. GET `/api/v1/prediction-forecasts/scores` in the workstation session. Before a split is locked it answers `{"state":"unlocked"}`.
-
-While the split is locked, you get scores for the training forecasts only. `counts` gives the training and held-back totals, as the lock did. Nothing shows a test score, the test count or any other detail of a held-back forecast. After the reveal, the reply adds the test scores and the test and purged counts.
-
-The Brier score is the mean squared error of the YES probability, with 1 for YES and 0 for NO. Lower means smaller errors. Each horizon of a contract is a separate forecast. The registry keeps the first forecast for each horizon and refuses later ones, so a forecast cannot be revised. No fill, order, balance or profit enters any score.
-
-The lock saves a market midpoint with each training and test forecast. It is the middle of the best YES bid and ask in the last reading the workstation captured before the forecast. That reading must come at or before the forecast's `as_of_ms`, and before its registration and the market's close. Its market and book must be no more than a minute old at registration. The market must be open and tradable, and the book must have both sides, no crossing and prices on the market's grid. A Polymarket reading must keep valid outcome tokens. Only public provider data counts, never fixture data. Capture times come from this computer's clock. If it steps back after a forecast is registered, a capture taken later can carry an earlier time and be saved as that forecast's midpoint.
-
-If the last reading failed, does not qualify or cannot be read, the forecast has no midpoint. An earlier reading never takes its place. A reading that only came late still counts.
-
-The midpoint, spread, capture time and SHA-256 of the reading are saved in the locked split. Later captures, edits or a removed archive cannot change a score. Without an archive every forecast is unmatched. If the archive exists but cannot be read, the lock answers 503 `capture_unavailable` and locks nothing. If another connection holds the archive, the lock answers 409 `capture_busy` at once and locks nothing. Try again shortly. Do not move the archive to get past it, because the lock would then save no midpoints. A split locked before midpoints were saved stays readable, with every forecast unmatched.
-
-Paired scores use only forecasts with a midpoint. `difference` is the midpoint's Brier score minus the forecast's, on those forecasts. It is the mean of each forecast's difference, rounded once. A positive difference says the forecasts had smaller errors on this sample. It does not show an edge. Unmatched forecasts count only in the overall score. Always check `paired` and `unmatched`.
-
-There are ten calibration ranges of 10 percentage points each. Each range includes its lower edge, and the last one also includes 100%. Spread ranges are at most 2 cents, over 2 up to 5 cents, and over 5 cents. An empty range has a count of 0 and null values, which mean unknown.
-
-`interval` resamples whole event groups 1,000 times with seed 4703, and keeps every forecast of a group together. It gives the 2.5% and 97.5% values of the paired difference. With fewer than two groups that have a midpoint, it is null. The same locked split always gives the same interval.
-
-Scores use the outcomes sealed at the lock. A later dispute or correction in the registry does not change them, so compare the forecast list first. A damaged holdout or training record answers 503 `forecasts_unavailable` with no scores. Held-back records are scored only after the reveal. Until then, damage that only scoring would find in one leaves the reply unchanged. After the reveal it answers 503.
-
 ### Score forecasts made after the fact
 
 You can score forecasts written down elsewhere, or after the event, without adding them to the registry. There is no screen for this yet. POST the document to `/api/v1/prediction-forecasts/history` with the session cookie and CSRF header. A read-only Tailscale session is refused, as for every other POST. The body can be up to 2 MiB with 1 to 2,000 rows. Here is a complete synthetic example:
@@ -358,6 +336,28 @@ The answer says what it rests on:
 A digest shows which bytes were scored. It cannot show when a forecast was made, that a reading came from a provider or that an outcome is right. The lead time is checked only against the close you declare, and a result can be public before the close. These scores are not a track record and do not qualify a strategy. No fill, order, balance or profit enters them, and they do not show an edge or market performance.
 
 A document that breaks any rule answers 400 `invalid_history` with one fixed message. This includes extra or missing fields in the document, a row, a reading or its observation, NaN, infinite numbers, booleans or decimals where a time belongs, and a lone surrogate such as `\ud800` in any text. Send the body as UTF-8. Bytes that cannot be decoded answer 400 `invalid_request`, as does a body that is not a JSON object or repeats a key. A larger body answers 413 `payload_too_large`.
+
+### Read forecast scores
+
+There is no screen for forecast scores yet. GET `/api/v1/prediction-forecasts/scores` in the workstation session. Before a split is locked it answers `{"state":"unlocked"}`.
+
+While the split is locked, you get scores for the training forecasts only. `counts` gives the training and held-back totals, as the lock did. Nothing shows a test score, the test count or any other detail of a held-back forecast. After the reveal, the reply adds the test scores and the test and purged counts.
+
+The Brier score is the mean squared error of the YES probability, with 1 for YES and 0 for NO. Lower means smaller errors. Each horizon of a contract is a separate forecast. The registry keeps the first forecast for each horizon and refuses later ones, so a forecast cannot be revised. No fill, order, balance or profit enters any score.
+
+The lock saves a market midpoint with each training and test forecast. It is the middle of the best YES bid and ask in the last reading the workstation captured before the forecast. That reading must come at or before the forecast's `as_of_ms`, and before its registration and the market's close. Its market and book must be no more than a minute old at registration. The market must be open and tradable, and the book must have both sides, no crossing and prices on the market's grid. A Polymarket reading must keep valid outcome tokens. Only public provider data counts, never fixture data. Capture times come from this computer's clock. If it steps back after a forecast is registered, a capture taken later can carry an earlier time and be saved as that forecast's midpoint.
+
+If the last reading failed, does not qualify or cannot be read, the forecast has no midpoint. An earlier reading never takes its place. A reading that only came late still counts.
+
+The midpoint, spread, capture time and SHA-256 of the reading are saved in the locked split. Later captures, edits or a removed archive cannot change a score. Without an archive every forecast is unmatched. If the archive exists but cannot be read, the lock answers 503 `capture_unavailable` and locks nothing. If another connection holds the archive, the lock answers 409 `capture_busy` at once and locks nothing. Try again shortly. Do not move the archive to get past it, because the lock would then save no midpoints. A split locked before midpoints were saved stays readable, with every forecast unmatched.
+
+Paired scores use only forecasts with a midpoint. `difference` is the midpoint's Brier score minus the forecast's, on those forecasts. It is the mean of each forecast's difference, rounded once. A positive difference says the forecasts had smaller errors on this sample. It does not show an edge. Unmatched forecasts count only in the overall score. Always check `paired` and `unmatched`.
+
+There are ten calibration ranges of 10 percentage points each. Each range includes its lower edge, and the last one also includes 100%. Spread ranges are at most 2 cents, over 2 up to 5 cents, and over 5 cents. An empty range has a count of 0 and null values, which mean unknown.
+
+`interval` resamples whole event groups 1,000 times with seed 4703, and keeps every forecast of a group together. It gives the 2.5% and 97.5% values of the paired difference. With fewer than two groups that have a midpoint, it is null. The same locked split always gives the same interval.
+
+Scores use the outcomes sealed at the lock. A later dispute or correction in the registry does not change them, so compare the forecast list first. A damaged holdout or training record answers 503 `forecasts_unavailable` with no scores. Held-back records are scored only after the reveal. Until then, damage that only scoring would find in one leaves the reply unchanged. After the reveal it answers 503.
 
 ## Compare and export replay evidence
 

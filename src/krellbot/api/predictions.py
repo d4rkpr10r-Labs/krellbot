@@ -27,6 +27,7 @@ _PUBLIC_MESSAGES = (
     "Choose a valid prediction market.",
     "Supply a recording and strategy.",
     "Compare a saved strategy with its recording and scenario hashes.",
+    "Check the forecast history: every field, time, outcome and reading.",
     "Scenario changed. Replay the recording again.",
     "Choose a decision in the recording.",
     "Paper history unavailable.",
@@ -69,7 +70,6 @@ _PUBLIC_MESSAGES = (
     "The local capture archive could not be read. Repair or move it before freezing a split.",
     "The local capture archive is busy. Try again shortly.",
     "Review both legs and check the paired observations.",
-    "Check the forecast history: every field, time, outcome and reading.",
     "Check both sets of contracts and exclusions.",
 )
 _FALLBACK_MESSAGES = {
