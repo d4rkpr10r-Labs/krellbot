@@ -1034,6 +1034,10 @@ def tick(
                 continue
 
             base, _quote = _base_quote(armed.pair)
+            if armed.mode == "live" and venue == "kraken":
+                from krellbot.venues.kraken import balance_assets
+
+                base, _quote = balance_assets(armed.pair, (base, _quote), snap_balances)
             identity = _ownership_identity(armed, venue)
             if armed.mode == "paper":
                 # Before anything reads the journal: a scheduled fill no record
@@ -2823,6 +2827,10 @@ def _close_locked(
             return ClosePositionResult(code="obligation_open", mode=mode)
 
     base, _quote = _base_quote(pair)
+    if mode == "live" and venue == "kraken":
+        from krellbot.venues.kraken import balance_assets
+
+        base, _quote = balance_assets(pair, (base, _quote), _snapshot_balances(snap))
     fills, unresolved_sells = _fills_named_as(venue_obj, snap.recent_fills or [], pair)
     debited_rows = _stop_fill_rows(home, identity, fills)
     stop_fill_qty = sum((Decimal(row["qty"]) for row in debited_rows), Decimal(0))
@@ -5578,8 +5586,14 @@ def _snapshot_unread(snap: Any) -> int:
 
 
 def _cash_for(venue_obj: Any, pair: str) -> Decimal:
+    from krellbot.venues.kraken import KrakenVenue, balance_assets
+
     _base, quote = _base_quote(pair)
     snap = venue_obj.snapshot()
+    if isinstance(venue_obj, KrakenVenue):
+        balances = _snapshot_balances(snap)
+        _, quote = balance_assets(pair, (_base, quote), balances)
+        return balances.get(quote, Decimal(0))
     if isinstance(snap, dict):
         return Decimal(str(snap.get("balances", {}).get(quote, Decimal(0))))
     for b in snap.balances:

@@ -422,6 +422,50 @@ class _PairNotListed(TypeError):
     """Kraken answered that it lists no pair by the name asked (``UNKNOWN_PAIR_ERROR``)."""
 
 
+# Balance uses these legacy names. Only expand known aliases: stripping
+# arbitrary X/Z prefixes would conflate unrelated assets such as XTZ.
+_BALANCE_CODES = {
+    code[1:]: code
+    for code in (
+        "XETC",
+        "XETH",
+        "XLTC",
+        "XMLN",
+        "XREP",
+        "XXBT",
+        "XXDG",
+        "XXLM",
+        "XXMR",
+        "XXRP",
+        "XZEC",
+        "ZAUD",
+        "ZCAD",
+        "ZEUR",
+        "ZGBP",
+        "ZJPY",
+        "ZUSD",
+    )
+}
+
+
+def balance_assets(pair: str, split: tuple[str, str], balances: Collection[str]) -> tuple[str, str]:
+    """Pick a single Balance key per side without another exchange read.
+
+    The ordinary split of XXBTZUSD is XXBTZ/USD. Recognize the complete
+    legacy key before considering aliases. A trailing Z alone (AI16Z/USD)
+    is part of the base. An explicit zero takes priority over any alias.
+    """
+    base, quote = split
+    if len(pair) == 8 and pair[:4] in _BALANCE_CODES.values() and pair[4:] in _BALANCE_CODES.values():
+        base, quote = pair[1:4], pair[5:]
+
+    def key(asset: str) -> str:
+        code = _BALANCE_CODES.get(asset)
+        return code if code is not None and code in balances else asset
+
+    return key(base), key(quote)
+
+
 class KrakenVenue:
     """Kraken spot adapter.
 
