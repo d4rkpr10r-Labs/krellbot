@@ -698,11 +698,13 @@ def test_event_seen_only_by_a_paper_tick_keeps_related_records_together(tmp_path
 @pytest.mark.parametrize(
     "script",
     [
-        "UPDATE forecast_v1 SET outcome=json_set(outcome,'$.events','OLD') WHERE horizon='1h'",
-        "UPDATE forecast_v1 SET outcome='[]' WHERE horizon='1h'",
-        "UPDATE forecast_v1 SET outcome='{' WHERE horizon='1h'",
+        "UPDATE forecast_v1 SET outcome=json_set(outcome,'$.events','OLD') WHERE horizon='resolution'",
+        "UPDATE forecast_v1 SET outcome='[]' WHERE horizon='resolution'",
+        "UPDATE forecast_v1 SET outcome='{' WHERE horizon='resolution'",
+        """UPDATE forecast_v1 SET declaration=printf('{"declared_ms":%.5000c}','1') WHERE horizon='resolution'""",
+        "UPDATE forecast_v1 SET outcome=x'ff' WHERE horizon='resolution'",
     ],
-    ids=["events not a list", "record not an object", "record unreadable"],
+    ids=["events not a list", "record not an object", "record unreadable", "number too long", "blob not UTF-8"],
 )
 def test_outcome_check_of_a_damaged_record_answers_a_coded_503_and_records_nothing(
     tmp_path, fixture, monkeypatch, script
@@ -713,6 +715,7 @@ def test_outcome_check_of_a_damaged_record_answers_a_coded_503_and_records_nothi
     registry = ForecastRegistry(tmp_path, clock_ms=clock)
     for horizon in ("resolution", "1h"):
         registry.declare(declared(market_id="OPEN", horizon=horizon, as_of_ms=clock.ms))
+    # The 1h record is read first and changed before the damaged one refuses, so its change must be rolled back.
     damage(tmp_path, script)
     with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db:
         stored = db.execute("SELECT horizon,outcome FROM forecast_v1").fetchall()
@@ -721,5 +724,23 @@ def test_outcome_check_of_a_damaged_record_answers_a_coded_503_and_records_nothi
     clock.ms += 1
     status, extra, body = post(app, headers, {"provider": "kalshi", "market_id": "OPEN"}, OBSERVE)
     assert (status, extra["cache-control"], body) == (503, "no-store", UNREADABLE)
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db:
+        assert db.execute("SELECT horizon,outcome FROM forecast_v1").fetchall() == stored
+
+
+def test_outcome_check_of_a_reading_stamped_after_the_clock_stays_a_bad_request(tmp_path, fixture, monkeypatch):
+    _, clock, client, _ = fixture
+    app = _build_app(tmp_path)
+    headers = session(app)
+    ForecastRegistry(tmp_path, clock_ms=clock).declare(declared(market_id="OPEN", as_of_ms=clock.ms))
+    with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db:
+        stored = db.execute("SELECT horizon,outcome FROM forecast_v1").fetchall()
+    clock.ms += 1
+    ahead = replace(client.get_paper_market("OPEN"), observed_at_ms=clock.ms + 1)
+    monkeypatch.setattr(client, "get_paper_market", lambda key: ahead)
+    monkeypatch.setattr("time.time_ns", lambda: clock.ms * 1_000_000)
+    monkeypatch.setattr("krellbot.api.predictions.prediction_providers", lambda **kw: {"kalshi": client})
+    status, _, body = post(app, headers, {"provider": "kalshi", "market_id": "OPEN"}, OBSERVE)
+    assert (status, body["error"]["code"]) == (400, "invalid_observation")
     with closing(sqlite3.connect(tmp_path / "ops.sqlite")) as db:
         assert db.execute("SELECT horizon,outcome FROM forecast_v1").fetchall() == stored
