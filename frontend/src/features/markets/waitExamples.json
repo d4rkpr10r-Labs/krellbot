@@ -1,0 +1,586 @@
+{
+  "kalshi": {
+    "recording": {
+      "format": "krellbot.prediction-recording.v1",
+      "provider": "kalshi",
+      "market_id": "KXTEST-26DEC-T42",
+      "source": "Fixture",
+      "observations": [
+        {
+          "captured_at_ms": 1796256000000,
+          "market": {
+            "schema_version": "1",
+            "asset_class": "event_contract",
+            "id": {
+              "provider": "kalshi",
+              "environment": "production",
+              "market_ticker": "KXTEST-26DEC-T42"
+            },
+            "event_ticker": "KXTEST-26DEC",
+            "series_ticker": null,
+            "title": "42 degrees or higher",
+            "yes_label": "42 degrees or higher",
+            "provider_status": "active",
+            "lifecycle": "open",
+            "open_ts_ms": 1795996800000,
+            "close_ts_ms": 1796342400000,
+            "expected_expiration_ts_ms": null,
+            "latest_expiration_ts_ms": 1796428800000,
+            "settled_ts_ms": null,
+            "can_close_early": true,
+            "payoff": {
+              "model": "binary_unit",
+              "notional": "1",
+              "currency": "USD",
+              "unsupported_reason": null
+            },
+            "price_grid": {
+              "payout": "1.0000",
+              "bands": [
+                {
+                  "start": "0.0000",
+                  "end": "1.0000",
+                  "step": "0.0100"
+                }
+              ]
+            },
+            "quantity_rule": {
+              "step": "0.01",
+              "minimum": "0.01"
+            },
+            "result": "",
+            "settlement_value": null,
+            "settlement_bounds": "default",
+            "is_combination": false,
+            "exchange_index": null,
+            "rules_primary": "Use the reported daily temperature.",
+            "rules_secondary": "",
+            "observed_at_ms": 1796256000000
+          },
+          "fees": {
+            "fee_type": "quadratic",
+            "multiplier": "1",
+            "model_version": "kalshi-fees-2026-12-13"
+          },
+          "book": {
+            "observed_at_ms": 1796256000000,
+            "yes_bids": [
+              {
+                "price": "0.40",
+                "quantity": "10"
+              }
+            ],
+            "yes_asks": [
+              {
+                "price": "0.50",
+                "quantity": "10"
+              }
+            ],
+            "no_bids": [
+              {
+                "price": "0.50",
+                "quantity": "10"
+              }
+            ],
+            "no_asks": [
+              {
+                "price": "0.60",
+                "quantity": "10"
+              }
+            ]
+          }
+        },
+        {
+          "captured_at_ms": 1796256001000,
+          "market": {
+            "schema_version": "1",
+            "asset_class": "event_contract",
+            "id": {
+              "provider": "kalshi",
+              "environment": "production",
+              "market_ticker": "KXTEST-26DEC-T42"
+            },
+            "event_ticker": "KXTEST-26DEC",
+            "series_ticker": null,
+            "title": "42 degrees or higher",
+            "yes_label": "42 degrees or higher",
+            "provider_status": "active",
+            "lifecycle": "open",
+            "open_ts_ms": 1795996800000,
+            "close_ts_ms": 1796342400000,
+            "expected_expiration_ts_ms": null,
+            "latest_expiration_ts_ms": 1796428800000,
+            "settled_ts_ms": null,
+            "can_close_early": true,
+            "payoff": {
+              "model": "binary_unit",
+              "notional": "1",
+              "currency": "USD",
+              "unsupported_reason": null
+            },
+            "price_grid": {
+              "payout": "1.0000",
+              "bands": [
+                {
+                  "start": "0.0000",
+                  "end": "1.0000",
+                  "step": "0.0100"
+                }
+              ]
+            },
+            "quantity_rule": {
+              "step": "0.01",
+              "minimum": "0.01"
+            },
+            "result": "",
+            "settlement_value": null,
+            "settlement_bounds": "default",
+            "is_combination": false,
+            "exchange_index": null,
+            "rules_primary": "Use the reported daily temperature.",
+            "rules_secondary": "",
+            "observed_at_ms": 1796256001000
+          },
+          "fees": {
+            "fee_type": "quadratic",
+            "multiplier": "1",
+            "model_version": "kalshi-fees-2026-12-13"
+          },
+          "book": {
+            "observed_at_ms": 1796256000000,
+            "yes_bids": [
+              {
+                "price": "0.40",
+                "quantity": "10"
+              }
+            ],
+            "yes_asks": [
+              {
+                "price": "0.50",
+                "quantity": "10"
+              }
+            ],
+            "no_bids": [
+              {
+                "price": "0.50",
+                "quantity": "10"
+              }
+            ],
+            "no_asks": [
+              {
+                "price": "0.60",
+                "quantity": "10"
+              }
+            ]
+          }
+        },
+        {
+          "captured_at_ms": 1796256002000,
+          "market": {
+            "schema_version": "1",
+            "asset_class": "event_contract",
+            "id": {
+              "provider": "kalshi",
+              "environment": "production",
+              "market_ticker": "KXTEST-26DEC-T42"
+            },
+            "event_ticker": "KXTEST-26DEC",
+            "series_ticker": null,
+            "title": "42 degrees or higher",
+            "yes_label": "42 degrees or higher",
+            "provider_status": "active",
+            "lifecycle": "open",
+            "open_ts_ms": 1795996800000,
+            "close_ts_ms": 1796342400000,
+            "expected_expiration_ts_ms": null,
+            "latest_expiration_ts_ms": 1796428800000,
+            "settled_ts_ms": null,
+            "can_close_early": true,
+            "payoff": {
+              "model": "binary_unit",
+              "notional": "1",
+              "currency": "USD",
+              "unsupported_reason": null
+            },
+            "price_grid": {
+              "payout": "1.0000",
+              "bands": [
+                {
+                  "start": "0.0000",
+                  "end": "1.0000",
+                  "step": "0.0100"
+                }
+              ]
+            },
+            "quantity_rule": {
+              "step": "0.01",
+              "minimum": "0.01"
+            },
+            "result": "",
+            "settlement_value": null,
+            "settlement_bounds": "default",
+            "is_combination": false,
+            "exchange_index": null,
+            "rules_primary": "Use the reported daily temperature.",
+            "rules_secondary": "",
+            "observed_at_ms": 1796256002000
+          },
+          "fees": {
+            "fee_type": "quadratic",
+            "multiplier": "1",
+            "model_version": "kalshi-fees-2026-12-13"
+          },
+          "book": {
+            "observed_at_ms": 1796256002000,
+            "yes_bids": [
+              {
+                "price": "0.40",
+                "quantity": "10"
+              }
+            ],
+            "yes_asks": [
+              {
+                "price": "0.50",
+                "quantity": "10"
+              }
+            ],
+            "no_bids": [
+              {
+                "price": "0.50",
+                "quantity": "10"
+              }
+            ],
+            "no_asks": [
+              {
+                "price": "0.60",
+                "quantity": "10"
+              }
+            ]
+          }
+        }
+      ]
+    },
+    "strategy": {
+      "source": "Synthetic dated forecast",
+      "capital": "100",
+      "quantity": "5",
+      "minimum_edge": "0.02",
+      "probability_yes": "0.90",
+      "as_of_ms": 1796255999000,
+      "expires_at_ms": 1796256120000
+    }
+  },
+  "polymarket": {
+    "recording": {
+      "format": "krellbot.prediction-recording.v1",
+      "provider": "polymarket",
+      "market_id": "123",
+      "source": "Fixture",
+      "observations": [
+        {
+          "captured_at_ms": 1796256000000,
+          "market": {
+            "schema_version": "1",
+            "asset_class": "event_contract",
+            "id": {
+              "provider": "polymarket",
+              "environment": "production",
+              "market_ticker": "123"
+            },
+            "event_ticker": "44",
+            "series_ticker": null,
+            "title": "Will the fixture close on time?",
+            "yes_label": "Yes",
+            "provider_status": "accepting_orders",
+            "lifecycle": "open",
+            "open_ts_ms": 1767323045123,
+            "close_ts_ms": 1798859045000,
+            "expected_expiration_ts_ms": null,
+            "latest_expiration_ts_ms": null,
+            "settled_ts_ms": null,
+            "can_close_early": true,
+            "payoff": {
+              "model": "binary_unit",
+              "notional": "1",
+              "currency": "pUSD",
+              "unsupported_reason": null
+            },
+            "price_grid": {
+              "payout": "1",
+              "bands": [
+                {
+                  "start": "0",
+                  "end": "1",
+                  "step": "0.01"
+                }
+              ]
+            },
+            "quantity_rule": {
+              "step": "0.01",
+              "minimum": "5"
+            },
+            "result": "",
+            "settlement_value": null,
+            "settlement_bounds": "default",
+            "is_combination": false,
+            "exchange_index": null,
+            "rules_primary": "Count the published time.",
+            "rules_secondary": "",
+            "observed_at_ms": 1796256000000
+          },
+          "fees": {
+            "rate": "0.05"
+          },
+          "book": {
+            "yes_bids": [
+              {
+                "price": "0.40",
+                "quantity": "10"
+              }
+            ],
+            "yes_asks": [
+              {
+                "price": "0.50",
+                "quantity": "10"
+              }
+            ],
+            "no_bids": [
+              {
+                "price": "0.50",
+                "quantity": "10"
+              }
+            ],
+            "no_asks": [
+              {
+                "price": "0.60",
+                "quantity": "10"
+              }
+            ],
+            "observed_at_ms": 1796256000000,
+            "instrument": {
+              "provider": "polymarket",
+              "market_id": "123",
+              "condition_id": "0xafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf",
+              "version": "v1",
+              "yes_asset_id": "789",
+              "no_asset_id": "456"
+            }
+          },
+          "instrument": {
+            "provider": "polymarket",
+            "market_id": "123",
+            "condition_id": "0xafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf",
+            "version": "v1",
+            "yes_asset_id": "789",
+            "no_asset_id": "456"
+          }
+        },
+        {
+          "captured_at_ms": 1796256001000,
+          "market": {
+            "schema_version": "1",
+            "asset_class": "event_contract",
+            "id": {
+              "provider": "polymarket",
+              "environment": "production",
+              "market_ticker": "123"
+            },
+            "event_ticker": "44",
+            "series_ticker": null,
+            "title": "Will the fixture close on time?",
+            "yes_label": "Yes",
+            "provider_status": "accepting_orders",
+            "lifecycle": "open",
+            "open_ts_ms": 1767323045123,
+            "close_ts_ms": 1798859045000,
+            "expected_expiration_ts_ms": null,
+            "latest_expiration_ts_ms": null,
+            "settled_ts_ms": null,
+            "can_close_early": true,
+            "payoff": {
+              "model": "binary_unit",
+              "notional": "1",
+              "currency": "pUSD",
+              "unsupported_reason": null
+            },
+            "price_grid": {
+              "payout": "1",
+              "bands": [
+                {
+                  "start": "0",
+                  "end": "1",
+                  "step": "0.01"
+                }
+              ]
+            },
+            "quantity_rule": {
+              "step": "0.01",
+              "minimum": "5"
+            },
+            "result": "",
+            "settlement_value": null,
+            "settlement_bounds": "default",
+            "is_combination": false,
+            "exchange_index": null,
+            "rules_primary": "Count the published time.",
+            "rules_secondary": "",
+            "observed_at_ms": 1796256001000
+          },
+          "fees": {
+            "rate": "0.05"
+          },
+          "book": {
+            "yes_bids": [
+              {
+                "price": "0.40",
+                "quantity": "10"
+              }
+            ],
+            "yes_asks": [
+              {
+                "price": "0.50",
+                "quantity": "10"
+              }
+            ],
+            "no_bids": [
+              {
+                "price": "0.50",
+                "quantity": "10"
+              }
+            ],
+            "no_asks": [
+              {
+                "price": "0.60",
+                "quantity": "10"
+              }
+            ],
+            "observed_at_ms": 1796256000000,
+            "instrument": {
+              "provider": "polymarket",
+              "market_id": "123",
+              "condition_id": "0xafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf",
+              "version": "v1",
+              "yes_asset_id": "789",
+              "no_asset_id": "456"
+            }
+          },
+          "instrument": {
+            "provider": "polymarket",
+            "market_id": "123",
+            "condition_id": "0xafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf",
+            "version": "v1",
+            "yes_asset_id": "789",
+            "no_asset_id": "456"
+          }
+        },
+        {
+          "captured_at_ms": 1796256002000,
+          "market": {
+            "schema_version": "1",
+            "asset_class": "event_contract",
+            "id": {
+              "provider": "polymarket",
+              "environment": "production",
+              "market_ticker": "123"
+            },
+            "event_ticker": "44",
+            "series_ticker": null,
+            "title": "Will the fixture close on time?",
+            "yes_label": "Yes",
+            "provider_status": "accepting_orders",
+            "lifecycle": "open",
+            "open_ts_ms": 1767323045123,
+            "close_ts_ms": 1798859045000,
+            "expected_expiration_ts_ms": null,
+            "latest_expiration_ts_ms": null,
+            "settled_ts_ms": null,
+            "can_close_early": true,
+            "payoff": {
+              "model": "binary_unit",
+              "notional": "1",
+              "currency": "pUSD",
+              "unsupported_reason": null
+            },
+            "price_grid": {
+              "payout": "1",
+              "bands": [
+                {
+                  "start": "0",
+                  "end": "1",
+                  "step": "0.01"
+                }
+              ]
+            },
+            "quantity_rule": {
+              "step": "0.01",
+              "minimum": "5"
+            },
+            "result": "",
+            "settlement_value": null,
+            "settlement_bounds": "default",
+            "is_combination": false,
+            "exchange_index": null,
+            "rules_primary": "Count the published time.",
+            "rules_secondary": "",
+            "observed_at_ms": 1796256002000
+          },
+          "fees": {
+            "rate": "0.05"
+          },
+          "book": {
+            "yes_bids": [
+              {
+                "price": "0.40",
+                "quantity": "10"
+              }
+            ],
+            "yes_asks": [
+              {
+                "price": "0.50",
+                "quantity": "10"
+              }
+            ],
+            "no_bids": [
+              {
+                "price": "0.50",
+                "quantity": "10"
+              }
+            ],
+            "no_asks": [
+              {
+                "price": "0.60",
+                "quantity": "10"
+              }
+            ],
+            "observed_at_ms": 1796256002000,
+            "instrument": {
+              "provider": "polymarket",
+              "market_id": "123",
+              "condition_id": "0xafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf",
+              "version": "v1",
+              "yes_asset_id": "789",
+              "no_asset_id": "456"
+            }
+          },
+          "instrument": {
+            "provider": "polymarket",
+            "market_id": "123",
+            "condition_id": "0xafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf",
+            "version": "v1",
+            "yes_asset_id": "789",
+            "no_asset_id": "456"
+          }
+        }
+      ]
+    },
+    "strategy": {
+      "source": "Synthetic dated forecast",
+      "capital": "100",
+      "quantity": "5",
+      "minimum_edge": "0.02",
+      "probability_yes": "0.90",
+      "as_of_ms": 1796255999000,
+      "expires_at_ms": 1796256120000
+    }
+  }
+}
