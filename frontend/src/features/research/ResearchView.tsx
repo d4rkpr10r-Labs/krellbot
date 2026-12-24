@@ -5350,9 +5350,9 @@ const WALK_FORWARD_EXPANDED_NOTE =
 const WALK_FORWARD_PAIRS_NOTE =
   "Leave blank to use the setup's costs. Each pair runs every variant, so 64 variants and 4 pairs make 256 trials. " +
   "The first pair picks each fold's choice.";
-// Trial workers (ADR 0711): the results never depend on them, so the note says when they apply and nothing more.
+// Trial workers (ADR 0711): a completed study's results never depend on them, so the note says when they apply and nothing more.
 const WALK_FORWARD_WORKERS_NOTE =
-  "With more than one research worker, trials can run in separate processes. The results are the same. " +
+  "With more than one research worker, trials can run in separate processes. A completed study's results are the same. " +
   "A holdout declared in the setup makes every trial run one at a time.";
 const WALK_FORWARD_PAIRS_ERROR =
   `Enter up to ${RESEARCH_SWEEP_MAX_COST_SCENARIOS} different fee/slippage pairs from 0 to ` +
