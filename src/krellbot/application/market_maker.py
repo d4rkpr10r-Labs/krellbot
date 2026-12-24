@@ -91,7 +91,7 @@ def replay(plan, rows) -> dict:
     """Replay ``plan`` over rows already read from the archive. Anything but an unbroken run of books raises."""
     validate(plan)
     try:
-        books = _books(plan, rows)
+        books = _books(plan, list(rows))
     except (KeyError, TypeError, IndexError, AttributeError, RecursionError) as exc:
         raise ValueError("A recorded book cannot be read") from exc
     with localcontext(_DEPTH_CONTEXT):

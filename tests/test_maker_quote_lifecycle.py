@@ -526,6 +526,33 @@ def test_replay_refuses_rows_recorded_for_another_provider_or_market(venue, pair
         market_maker.replay(plan, rows)
 
 
+@pytest.mark.parametrize("at", [0, 1, 2])
+@pytest.mark.parametrize("change", [{"provider": "spot-kraken"}, {"market_id": "BTC-USD"}, {"market_id": None}])
+def test_one_row_from_another_market_refuses_the_whole_window(at, change):
+    plan, rows = {**PLAN, "last": 3}, _random_rows(random.Random(1008), "coinbase", "ETH-USD", 3)
+    assert market_maker.replay(plan, rows)["ledger"]
+    rows[at] = dict(rows[at], **change)
+    with pytest.raises(ValueError, match="another market"):
+        market_maker.replay(plan, rows)
+
+
+def test_rows_read_from_an_iterator_replay_like_a_list():
+    plan, rows = {**PLAN, "last": 3}, _random_rows(random.Random(1008), "coinbase", "ETH-USD", 3)
+    assert market_maker.replay(plan, iter(rows)) == market_maker.replay(plan, rows)
+    with pytest.raises(ValueError, match="another market"):
+        market_maker.replay({**plan, "venue": "kraken", "pair": "XBTUSD"}, iter(rows))
+
+
+@pytest.mark.parametrize(("field", "decimals"), [("cash", 18), ("inventory", 8), ("max_inventory", 8), ("quantity", 8)])
+def test_amounts_hold_twelve_digits_before_the_point_and_a_fixed_number_after_it(field, decimals):
+    plan = {**PLAN, "inventory": "0", "max_inventory": "9" * 12, "quantity": "0.00000001"}
+    for accepted in ("9" * 12, "0" * 11 + "1", "1." + "0" * (decimals - 1) + "1"):
+        market_maker.validate({**plan, field: accepted})
+    for refused in ("1" * 13, "0" * 12 + "1", "1." + "0" * decimals + "1", "1.", ".5", "+1", "-1", "1e3", " 1", "1\n"):
+        with pytest.raises(ValueError):
+            market_maker.validate({**plan, field: refused})
+
+
 @pytest.mark.parametrize(
     ("damage", "cause"),
     [

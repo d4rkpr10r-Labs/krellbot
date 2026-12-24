@@ -22,6 +22,7 @@ checks:
   `max_inventory` and `quantity` are units with up to 8 decimals, because
   fills come in whole lots of 0.00000001. All four have 1 to 12 digits
   before the decimal point, leading zeros included, and no sign or exponent.
+  A decimal point needs at least one digit after it.
 - At most one bid and one offer rest at a time. A new quote joins the best
   bid or best ask of the book it is placed on, behind all the size shown at
   that price.
