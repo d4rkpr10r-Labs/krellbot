@@ -2,7 +2,8 @@
 
 A library only. Nothing here connects to a stream, and no screen, worker or recording uses it yet. The
 caller supplies ``receive``, which returns one frame and its local receipt time, and the REST read to
-fall back on. Incremental messages never seed depth.
+fall back on. Incremental messages never seed depth. Until a versioned stream format exists, no stream
+book can pass for a REST book, so nothing can record, price or show one.
 """
 
 from __future__ import annotations
@@ -14,7 +15,7 @@ import re
 from decimal import Decimal
 
 from krellbot.data import spot_books
-from krellbot.data.kalshi_public import _book_levels
+from krellbot.data.kalshi_public import _book_levels, _ticker
 from krellbot.domain.event_prices import BUY_NO, BUY_YES, SELL_NO, SELL_YES, EventContractBook, decimal_text
 from krellbot.predictions.polymarket import _levels, valid_recorded_identity
 from krellbot.predictions.public_http import MAX_BODY
@@ -74,7 +75,8 @@ def _kalshi(key, raw, at):
     if raw["type"] != "orderbook_snapshot" or any(type(raw[k]) is not int or raw[k] < 1 for k in ("seq", "sid")):
         raise ValueError
     msg = raw["msg"]
-    if msg["market_ticker"] != key:
+    # The key is checked as the REST reader checks it before a request.
+    if msg["market_ticker"] != _ticker(key):
         raise ValueError
     book = EventContractBook.from_leg_bids(_book_levels(msg["yes_dollars_fp"]), _book_levels(msg["no_dollars_fp"]))
     # The snapshot has no book time, so its age starts at local receipt.
@@ -147,6 +149,7 @@ def _spot(provider, key, raw, at, blob):
 def _decode(provider, key, instrument, blob, at, now):
     if (
         type(at) is not int
+        or type(now) is not int
         or at < 0
         or not 0 <= now - at <= MAX_DELAY_MS
         or not isinstance(blob, bytes)
@@ -174,7 +177,9 @@ def _decode(provider, key, instrument, blob, at, now):
         bids, asks = result[leg + "_bids"], result[leg + "_asks"]
         if bids and asks and Decimal(bids[0]["price"]) >= Decimal(asks[0]["price"]):
             raise ValueError
-    return {"transport": "stream", "provider": provider, "market_id": key, **result}
+    # `venue`, never `provider`: every reader of a REST event book (capture, paper runs and the book
+    # screen) checks `provider` before it uses a book, so none can record, price or show this one.
+    return {"transport": "stream", "venue": provider, "market_id": key, **result}
 
 
 class StreamBooks:
@@ -183,7 +188,8 @@ class StreamBooks:
     ``receive(provider, key, instrument)`` returns one frame's bytes and its local receipt time in ms.
     ``rest`` is the existing REST read of the same book, with its own bounds, deadline and request budget.
     A failed stream read, or a frame that fails a check, falls back to exactly one call of ``rest``,
-    whose result or error is returned unchanged.
+    whose result or error is returned unchanged. ``last_fallback`` keeps the class name of the error
+    behind the latest fallback, never its text, so a wiring bug stays visible.
     """
 
     def __init__(self, receive, *, clock_ms, mode="rest"):
@@ -191,14 +197,16 @@ class StreamBooks:
             raise ValueError("Unknown book mode.")
         self.receive, self.clock, self.mode = receive, clock_ms, mode
         self.counts = {"stream": 0, "rest": 0, "fallback": 0}
+        self.last_fallback = None
 
     def read(self, provider, key, rest, instrument=None):
         if self.mode == "stream":
             try:
                 frame, received = self.receive(provider, key, instrument)
                 book = _decode(provider, key, instrument, frame, received, self.clock())
-            except Exception:  # noqa: BLE001 - any failed read or refused frame falls back once
+            except Exception as exc:  # noqa: BLE001 - any failed read or refused frame falls back once
                 self.counts["fallback"] += 1
+                self.last_fallback = type(exc).__name__
             else:
                 self.counts["stream"] += 1
                 return book
