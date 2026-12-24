@@ -96,15 +96,6 @@
   gap: 8px;
 }
 
-.app-home__title {
-  margin: 0;
-  font-size: clamp(var(--font-size-xl), 2.8vw, var(--font-size-2xl));
-  line-height: 1.15;
-  letter-spacing: -0.6px;
-  font-weight: 700;
-  color: var(--text);
-}
-
 .app-home__purpose {
   margin: 0;
   color: var(--muted);

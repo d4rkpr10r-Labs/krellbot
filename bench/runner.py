@@ -48,6 +48,7 @@ def summary(runs):
     from math import ceil
     from statistics import median
 
+    matching_evidence(runs)
     for row in runs:
         for key in ("run_ms", "bottom_ms", "middle_ms", "detail_ms"):
             if type(row[key]) is not int or row[key] < 0:
@@ -76,8 +77,9 @@ def matching_evidence(runs):
     for field in ("ordered_event_sha256", "receipt_sha256", "fills_sha256", "final_ledger_sha256"):
         if (
             not runs
+            or not isinstance(runs[0].get(field), str)
             or not re.fullmatch("[0-9a-f]{64}", runs[0][field])
-            or any(r[field] != runs[0][field] for r in runs)
+            or any(r.get(field) != runs[0][field] for r in runs)
         ):
             raise ValueError(f"Missing or changed {field}")
 

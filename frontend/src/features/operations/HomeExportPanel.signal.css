@@ -26,7 +26,7 @@
 
 .kbot-ops__home-export .kbot-ops__panel-title {
   margin: 0;
-  font-size: 15px;
+  font-size: var(--font-size-md);
   font-weight: 700;
   letter-spacing: -0.01em;
   color: var(--text, #e9f0f5);
@@ -36,7 +36,7 @@
 .kbot-ops__home-export .kbot-ops__home-export-feedback,
 .kbot-ops__home-export .kbot-ops__home-export-error {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.45;
   max-width: 62ch;
 }
@@ -61,7 +61,7 @@
   border-radius: 6px;
   background: var(--panel, #18354a);
   color: var(--text, #e9f0f5);
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   cursor: pointer;
 }
