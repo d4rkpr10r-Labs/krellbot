@@ -22,6 +22,15 @@ const reasons = {
   depth_unknown: "A valid two-sided YES book is unavailable.",
   need_comparable_book: "Need another comparable book. Scan the same group again after 15 seconds.",
 };
+/** A watchlist read cannot be scanned again, so its rows wait for a capture or a scan from Browse contracts. */
+const WATCHED_NEED_BOOK = "Need another comparable book. Read the feed again after its next capture, or scan it in Browse contracts.";
+/** The trial's probability is the stated 50% assumption. Engine reasons that call it a forecast are named for it. */
+const assumptions = {
+  forecast_exceeds_estimated_cost: "50% assumption exceeds estimated cost",
+  forecast_expired: "50% assumption expired",
+};
+/** What the workstation says when a read-only Tailscale session sends any POST. */
+const READ_ONLY = "Tailscale sessions are read-only. Change this in Settings from a local session on this computer.";
 type Item = {
   provider: Provider; market_id: string; title: string; source: string | null;
   matches: Match[]; reason: keyof typeof reasons | null; trial: Pin | null;
@@ -134,20 +143,24 @@ async function request(path: string, signal: AbortSignal, body?: Group | Pin): P
   return response.json();
 }
 
-function failure(error: unknown, action: "read" | "scan" | "trial"): string {
+/** `scanned` is true for a scan and for a trial of a scanned row: reading the feed reads the watchlist, not that group. */
+function failure(error: unknown, action: "read" | "scan" | "trial", scanned = action === "scan"): string {
   const subject = action === "trial" ? "Trial" : "Discovery";
+  const again = scanned ? "Scan the group again" : "Read the feed again";
   if (error instanceof Refusal) {
+    // Tailscale refuses every POST from a read-only session before the route runs.
+    if (error.status === 403 && error.code === "remote_read_only") return READ_ONLY;
     if (error.status === 401 || (error.status === 403 && !error.code)) return "Reconnect to the workstation and try again.";
     if (error.code === "prediction_offline") return "Scans need public provider data. Offline sample mode is on, so nothing was read.";
     if (error.code === "capture_busy") return "Another capture is running. Scan again in a few seconds.";
     if (error.code === "watchlist_unreadable") return "The watchlist could not be read. Open it to check what was saved.";
-    if (error.code === "evidence_changed") return "This evidence expired or changed. Read the feed again before another trial.";
+    if (error.code === "evidence_changed") return `This evidence expired or changed. ${again} before another trial.`;
     if (error.status === 503) return action === "scan"
-      ? "The scan may have recorded evidence, but the archive could not be read. Read the feed again."
+      ? "The scan may have recorded evidence, but the archive could not be read. Scan the group again."
       : "The capture archive could not be read. Try again shortly.";
   }
-  if (error instanceof Mismatch) return subject + " unavailable. The reply did not match the request. Read the feed again.";
-  return subject + " unavailable. Read the feed again.";
+  if (error instanceof Mismatch) return `${subject} unavailable. The reply did not match the request. ${again}.`;
+  return `${subject} unavailable. ${again}.`;
 }
 
 export function useDiscovery() {
@@ -207,7 +220,7 @@ export function useDiscovery() {
       if (!validTrial(reply, row)) throw new Mismatch();
       state = { status: "done", report: reply.report };
     } catch (e) {
-      state = { status: "failed", message: failure(e, "trial") };
+      state = { status: "failed", message: failure(e, "trial", Boolean(group)) };
     } finally {
       if (running.current.get(key) === ctl) running.current.delete(key);
     }
@@ -220,19 +233,19 @@ export function useDiscovery() {
 type Discovery = ReturnType<typeof useDiscovery>;
 
 export function ScanGroups({ids, provider, discovery}:{ ids: string[]; provider: Provider; discovery: Discovery }) {
-  if (!ids.length) return null;
+  // Stays mounted while the list reloads, so an open disclosure stays open.
   return <details>
     <summary>Scan browser results for discovery</summary>
     <p className="market-note">A scan reads up to five public contracts from {PROVIDERS[provider]} and saves the books locally.
       Nothing is read until you choose a group. Scan the same group again after 15 seconds to measure movement.</p>
-    <div className="market-controls">
+    {ids.length ? <div className="market-controls">
       {Array.from({length: Math.ceil(ids.length / 5)}, (_, i) => (
         <button type="button" key={i} disabled={discovery.busy}
           onClick={() => void discovery.read({provider, market_ids: ids.slice(i * 5, i * 5 + 5)})}>
           Scan contracts {i * 5 + 1}–{Math.min(i * 5 + 5, ids.length)}
         </button>
       ))}
-    </div>
+    </div> : <p className="market-note">Groups appear once the list shows contracts.</p>}
   </details>;
 }
 
@@ -249,14 +262,18 @@ const plural = (n: number, one: string, many = one + "s") => n + " " + (n === 1 
 function movement(row: Windowed) {
   const seconds = Math.round((row.at_ms - row.from_ms) / 1000);
   const size = row.change_points.replace(/^-/, "");
-  if (Number(size) === 0) return `YES bid and ask did not move the same way over ${plural(seconds, "second")}.`;
+  if (Number(size) === 0) {
+    const still = Number(row.from_bid) === Number(row.bid) && Number(row.from_ask) === Number(row.ask);
+    return `YES bid and ask did not move${still ? "" : " the same way"} over ${plural(seconds, "second")}.`;
+  }
   const way = row.change_points.startsWith("-") ? "fell" : "rose";
   return `YES bid and ask both ${way} by at least ${size} percentage points over ${plural(seconds, "second")}.`;
 }
 
 function decision(e: Decision) {
   const head = e.status === "waiting" ? "Waiting for a later book" : sentence(words(e.status));
-  const why = e.status === "waiting" && e.reason === "awaiting_post_intent_book" ? "" : " · " + words(e.reason);
+  const why = e.status === "waiting" && e.reason === "awaiting_post_intent_book" ? ""
+    : " · " + (known(assumptions, e.reason) ? assumptions[e.reason as keyof typeof assumptions] : words(e.reason));
   const order = e.order ? ` · ${intents[e.order.intent]} · filled ${e.order.filled} of ${e.order.requested}` : "";
   return head + why + order;
 }
@@ -292,6 +309,26 @@ function Row({ row, asOf, url, discovery }: { row: Item; asOf: number; url: (ite
   }, [state?.status]);
   const expired = row.book_ms !== null && (asOf - Math.min(row.book_ms, row.at_ms ?? row.book_ms) > MAX_AGE_MS
     || (row.close_ms !== null && asOf >= row.close_ms));
+  const scanned = Boolean(discovery.group);
+  const reason = row.reason === "need_comparable_book" && !scanned ? WATCHED_NEED_BOOK : row.reason && reasons[row.reason];
+  const replaying = state?.status === "busy";
+  const button = useRef<HTMLButtonElement>(null);
+  const note = useRef<HTMLSpanElement>(null);
+  const wasExpired = useRef(expired);
+  const focusedAtExpiry = useRef(false);
+  if (expired && !wasExpired.current) {
+    // Read in the render that expires the row, before React commits `disabled`. A browser moves focus off a
+    // disabled button by itself, and after that, focus on the page body no longer says where it was.
+    focusedAtExpiry.current = button.current !== null && document.activeElement === button.current;
+  }
+  wasExpired.current = expired;
+  useLayoutEffect(() => {
+    if (!expired || !focusedAtExpiry.current) return;
+    focusedAtExpiry.current = false;
+    // Only focus still on the button, or dropped to the body, moves. Focus taken elsewhere stays there.
+    const active = document.activeElement;
+    if (active === null || active === document.body || active === button.current) note.current?.focus();
+  }, [expired]);
   return <li className="discovery-item" ref={box}>
     <span className="market-note">{PROVIDERS[row.provider]} · {row.market_id}{row.source && " · " + row.source}</span>
     <a id={id + "-title"} href={url(row)}>{row.title}</a>
@@ -304,13 +341,16 @@ function Row({ row, asOf, url, discovery }: { row: Item; asOf: number; url: (ite
       {" · "}midpoint now {windowed.midpoint} · from <Time ms={windowed.from_ms} /></span>
       : row.midpoint !== null && <span className="market-note">YES bid {row.bid} · ask {row.ask} · midpoint {row.midpoint}
         {" · "}book at <Time ms={row.book_ms} /></span>}
-    {row.reason && <span className="market-note">{reasons[row.reason]}</span>}
-    {expired && <span className="market-caution" id={id + "-expired"}>Snapshot expired. Read again for current matches.</span>}
+    {reason && <span className="market-note">{reason}</span>}
+    {expired && <span className="market-caution" id={id + "-expired"} tabIndex={-1} ref={note}>
+      {`Snapshot expired. ${scanned ? "Scan the group again" : "Read again"} for current matches.`}</span>}
     {windowed && (state?.status === "done" ? <TrialResult report={state.report} heading={result} />
       : state?.status === "failed" ? <p role="alert" tabIndex={-1} ref={refusal}>{state.message}</p>
-      : <button type="button" disabled={state?.status === "busy" || expired}
+      // A busy trial stays focusable until its result takes focus, so it is aria-disabled and guarded.
+      : <button type="button" ref={button} disabled={expired} aria-disabled={replaying || undefined}
         aria-describedby={id + "-title" + (expired ? " " + id + "-expired" : "")}
-        onClick={() => void discovery.trial(windowed)}>{state?.status === "busy" ? "Replaying…" : "Try on paper"}</button>)}
+        onClick={() => { if (!replaying) void discovery.trial(windowed); }}>
+        {replaying ? "Replaying…" : "Try on paper"}</button>)}
   </li>;
 }
 
@@ -338,6 +378,7 @@ export function DiscoveryFeed({discovery, url}:{ discovery: Discovery; url: (ite
   }, [feed]);
   const items = feed?.items.filter(item => filter === "all" || item.matches.includes(filter));
   const scanned = group && feed?.attempts ? feed as Feed & Coverage : undefined;
+  const shown = busy || error ? undefined : feed;
   return <section className="market-panel" aria-label="Discovery feed">
     <div className="market-heading">
       <h2 tabIndex={-1} ref={heading}>Discovery feed</h2>
@@ -346,25 +387,29 @@ export function DiscoveryFeed({discovery, url}:{ discovery: Discovery; url: (ite
         {group && <button type="button" disabled={busy} onClick={() => void read(group)}>Scan group again</button>}
       </div>
     </div>
-    {busy ? <p role="status">{group ? `Scanning ${plural(group.market_ids.length, "contract")} from ${PROVIDERS[group.provider]}…`
-      : "Reading saved evidence…"}</p>
-      : error ? <p role="alert">{error}</p>
-      : !feed ? <p className="market-note">Find movers and recently opened or closing contracts.
-        Reading the feed uses saved evidence only. To check other markets, scan a group in Browse contracts.</p>
-      : <>
-        <div className="market-controls" role="group" aria-label="Show matches">
-          {Object.entries(filters).map(([k, v]) => <button type="button" key={k} aria-pressed={k === filter}
-            onClick={() => select(k as Filter)}>{v}</button>)}
-        </div>
-        <p className="market-note">{group ? `Scanned group · ${PROVIDERS[group.provider]}` : "Watchlist"} · <Time ms={feed.now_ms} />.
-          A mover's best YES bid and best YES ask both moved at least five percentage points the same way across up to twelve comparable books.
-          Trials assume 50% YES, 10 simulated units, up to five contracts and two cents of after-fee edge.
-          No run is armed.</p>
-        {scanned && group && <p className={scanned.captured === group.market_ids.length ? "market-note" : "market-caution"} role="status">
-          {coverage(scanned, group)} Contracts outside this group were not scanned.</p>}
-        {items?.length ? <ul className="discovery-list">{items.map(row => <Row key={keyOf(row)} row={row}
-          asOf={feed.now_ms + elapsed} url={url} discovery={discovery} />)}</ul>
-          : <p role="status">{feed.items.length ? "No matches for this filter." : group ? "No observations returned." : "No saved contracts yet."}</p>}
-      </>}
+    {!busy && error && <p role="alert">{error}</p>}
+    {!busy && !error && !feed && <p className="market-note">Find movers and recently opened or closing contracts.
+      Reading the feed uses saved evidence only. To check other markets, scan a group in Browse contracts.</p>}
+    {shown && <>
+      <div className="market-controls" role="group" aria-label="Show matches">
+        {Object.entries(filters).map(([k, v]) => <button type="button" key={k} aria-pressed={k === filter}
+          onClick={() => select(k as Filter)}>{v}</button>)}
+      </div>
+      <p className="market-note">{group ? `Scanned group · ${PROVIDERS[group.provider]}` : "Watchlist"} · <Time ms={shown.now_ms} />.
+        A mover's best YES bid and best YES ask both moved at least five percentage points the same way across up to twelve comparable books.
+        Trials assume 50% YES, 10 simulated units, up to five contracts and two cents of after-fee edge.
+        No run is armed.</p>
+    </>}
+    {/* One region, mounted throughout, so each change of its text is announced. */}
+    <div role="status" className="discovery-live discovery-status">
+      {busy && <p>{group ? `Scanning ${plural(group.market_ids.length, "contract")} from ${PROVIDERS[group.provider]}…`
+        : "Reading saved evidence…"}</p>}
+      {shown && scanned && group && <p className={scanned.captured === group.market_ids.length ? "market-note" : "market-caution"}>
+        {coverage(scanned, group)} Contracts outside this group were not scanned.</p>}
+      {shown && !items?.length && <p>{shown.items.length ? "No matches for this filter."
+        : group ? "No observations returned." : "No saved contracts yet."}</p>}
+    </div>
+    {shown && items?.length ? <ul className="discovery-list">{items.map(row => <Row key={keyOf(row)} row={row}
+      asOf={shown.now_ms + elapsed} url={url} discovery={discovery} />)}</ul> : null}
   </section>;
 }

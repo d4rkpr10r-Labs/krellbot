@@ -307,7 +307,7 @@ The lock hides results only in the forecast list and the forecast scores:
 
 ### Score forecasts made after the fact
 
-You can score forecasts written down elsewhere, or after the event, without adding them to the registry. There is no screen for this yet. POST the document to `/api/v1/prediction-forecasts/history` with the session cookie and CSRF header. A read-only Tailscale session is refused, as for every other POST. The body can be up to 2 MiB with 1 to 2,000 rows. Here is a complete synthetic example:
+You can score forecasts written down elsewhere, or after the event, without adding them to the registry. In the workstation, use **Unverified forecast history** in Markets (see below). Otherwise POST the document to `/api/v1/prediction-forecasts/history` with the session cookie and CSRF header. A read-only Tailscale session is refused, as for every other POST. The body can be up to 2 MiB with 1 to 2,000 rows. Here is a complete synthetic example:
 
 ```json
 {
@@ -373,6 +373,20 @@ There are ten calibration ranges of 10 percentage points each. Each range includ
 
 Scores use the outcomes sealed at the lock. A later dispute or correction in the registry does not change them, so compare the forecast list first. A damaged holdout or training record answers 503 `forecasts_unavailable` with no scores. Held-back records are scored only after the reveal. Until then, damage that only scoring would find in one leaves the reply unchanged. After the reveal it answers 503.
 
+### Check the coverage floors
+
+GET `/api/v1/prediction-forecasts/assessment/scores` in the workstation session. It reads the same locked split as the scores route. It checks the training forecasts, and the test forecasts after the reveal, against three floors:
+
+- at least 100 scored forecasts;
+- a saved midpoint for at least 80% of them;
+- at least 30 event groups among the forecasts with a midpoint.
+
+Each floor is checked in whole numbers, so 199 midpoints for 250 forecasts (79.6%) misses it. A sample below any floor gives its counts and `"coverage_only": true`. `missed` names each floor it misses, with the number `required` and how many it is `short`. For midpoints, `required` is 80% of the scored forecasts, rounded up. Such a sample gives no Brier score, difference, interval, calibration or spread figures.
+
+A sample that meets every floor gives the same figures as the scores route, with `"coverage_only": false`. Only revealed test forecasts get a `comparison`. It is `lower_error` when the difference and its whole interval are above zero, and `higher_error` when both are below zero. Anything else is `inconclusive`. Training never gets one, because you fitted against it. A comparison describes this frozen sample only. It does not show an edge or predict returns.
+
+Before the reveal, the answer has no test figures. Of the held-back forecasts it shows only their total, as the scores route does. Damaged records answer 503 `forecasts_unavailable` in the same cases as the scores route. **Forecast evaluation** in Markets does not read this route yet, so it still shows figures for samples below a floor. The scores route still gives every figure, for checking the arithmetic.
+
 ### Evaluate forecasts in Markets
 
 Open **Forecast evaluation** in Markets. Nothing is read until you open it, and closing it drops what it showed. It shows four separate steps.
@@ -387,6 +401,14 @@ While the split is locked, the list shows which declarations are in training and
 Each score says what it is measured on. It gives the number of settled forecasts, how many have a midpoint, how many event groups they come from and how many have none. The split facts give the training count and the held-back total. After the reveal they give the test and excluded counts. The interval shows only with at least two event groups. With one group the panel says why there is none. A calibration range with fewer than 10 forecasts shows no YES share, because so few events cannot show calibration. No figure is a profit, a return or market performance.
 
 The panel checks every answer against what it asked. An answer with a field it does not expect, a count that does not add up or a value out of range shows nothing. So does a lock or reveal answer for another boundary or digest. Then refresh before you do anything else. If the workstation does not answer a check, lock or reveal, or fails it with no reason the panel knows, the panel says it cannot tell whether anything changed and shows nothing until a refresh. When the workstation accepts a change, the panel reads the forecasts again. If that read fails or does not match the change, the panel still says the change happened and says what could not be read. It then shows no step until you refresh, so it never offers a lock or reveal again from what it showed before. The panel describes every refusal in its own words. A refusal the route sends before it changes anything keeps what the panel showed. A busy store, archive or provider says how long to wait. Unreadable forecast records show nothing.
+
+### Check a forecast history in Markets
+
+Open **Unverified forecast history** in Markets to score a forecast history file without the API. Choose a `forecast-history/v1` file of 1 byte to 2 MiB, then **Score file**. Nothing is sent before that. Closing the panel drops the file and the answer. The panel sends the file's own bytes to `/api/v1/prediction-forecasts/assessment/history`. That route scores the document as `/api/v1/prediction-forecasts/history` does and refuses the same documents with the same answers. Nothing is saved, and the file never joins your declared forecasts, the frozen split or their scores.
+
+The route then checks the scores against the coverage floors above. Below any floor the answer gives `"coverage_only": true`, the counts and `missed`, and the panel shows only those. A file that meets every floor gives the figures with `"coverage_only": false`. It never gets a `comparison`, because the file declares its own times, outcomes and readings and nothing kept its forecasts from being fitted to them. The answer's `format` is `forecast-history-assessment/v1`. It keeps `made`, `registry`, `basis`, `input_sha256`, `excluded` and `readings`, and has no `result_sha256`. For every figure and that digest, POST the same file to the route above.
+
+The panel shows the file name, how many rows were scored, skipped, pending or void, how many scored forecasts have a midpoint and from how many event groups, and the parsed document's SHA-256. It labels every result unverified. Its figures describe that file only. They are not an edge, a track record or market performance. An answer in another format, with a field the panel does not expect, or whose counts, readings or missed floors disagree shows nothing. The panel describes every refusal in its own words. A read-only Tailscale session cannot score a file, because it is refused every POST.
 
 ## Compare and export replay evidence
 
@@ -591,8 +613,9 @@ character outside printable ASCII as an escape. Text in other alphabets
 takes two or three times its size there, and the copy can reach six times
 the size of the file.
 
-A large replay is slow. A file with 10,000 observations and 50 levels can
-take about half an hour. Keep the page open until it ends. If the page
+A large replay takes time. One import of a file with 10,000 observations
+and 50 levels, whose strategy bought once and then held, took 73 seconds on
+a shared machine. Keep the page open until it ends. If the page
 closes, the connection drops or the workstation stops, the replay stops at
 its next observation and its temporary files are removed. The workstation
 runs one large import at a time. Another one is refused until the first
@@ -621,3 +644,11 @@ body with an `error` object instead. It holds `code`, `message` and
 and check for `error`, not only the status line. Refusals of the file
 itself come before the first byte of the response and keep their own
 status.
+
+Each replay starts a fresh, temporary account and checks every observation
+in order, with the engine a paper run uses. Within one replay, that engine
+keeps the account it last read from saved ledger entries and applies only
+newer ones, so it does not rebuild the whole account at each check.
+Decisions, cash and hashes stay the same. The copy is discarded with the
+replay's temporary files when the replay ends or stops. A paper run never
+uses it.
