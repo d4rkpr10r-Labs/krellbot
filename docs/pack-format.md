@@ -362,7 +362,8 @@ everything the strategy owns; it does not place a new stop on that bar.
 it may try. It is metadata: backtests and paper ticks read only the numbers
 written in `indicators` and `risk`, so a pack runs exactly as it would without
 the list. A research sweep (`research.sweep`, in Research under Advanced)
-runs every variant it declares; see `docs/metrics.md`.
+runs every variant it declares, or a budget of them with Bayesian search; see
+`docs/metrics.md`.
 
 Each entry has three keys, all required:
 
