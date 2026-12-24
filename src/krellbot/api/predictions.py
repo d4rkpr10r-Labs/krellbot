@@ -188,6 +188,10 @@ def register(app: FastAPI) -> None:
             observed = [body.pop(key) for key in ("observations", "at_ms") if native]
             if native:
                 reviewer = await run_in_threadpool(native_review, state.home, body["contracts"], *observed)
+                if "sha256" in body:
+                    # A decision answers with both declarations. Text that answer cannot carry, such as a lone
+                    # surrogate, is refused here, before anything is saved, rather than after.
+                    JSONResponse(await run_in_threadpool(reviewer.inspect, body["contracts"]))
             else:
                 reviewer = RuleReview(state.home)
             data = await run_in_threadpool(reviewer.decide if "sha256" in body else reviewer.inspect, **body)

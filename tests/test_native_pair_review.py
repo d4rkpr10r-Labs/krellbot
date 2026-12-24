@@ -270,6 +270,27 @@ def test_each_identity_change_needs_fresh_consent_even_when_every_copy_changes_t
     station.refused("paired-simulation", {**station.study, "sha256": digest})
 
 
+# Declarations that no capture checks. The same new text on both venues leaves nothing blocked.
+DECLARED_ONLY = {"void": "Never void, whatever happens.", "settlement": "Settles to the opposite outcome."}
+
+
+@pytest.mark.parametrize("term", sorted(DECLARED_ONLY))
+def test_the_native_digest_binds_declared_terms_that_no_capture_checks(station, term):
+    digest = station.approve()
+    identities = station.row()["native"]
+    for terms in station.contracts.values():
+        terms[term] = DECLARED_ONLY[term]
+    row = station.row()
+    # Both captures are what they were and still pass, so only the declarations moved the digest.
+    assert row["native"] == identities and row["blocked"] == []
+    assert row["review"] == "unreviewed" and not row["equivalent"] and row["review_sha256"] != digest
+    station.refused("paired-simulation", {**station.study, "sha256": digest})
+    station.refused("rule-review", station.review(sha256=digest, decision="approve"))
+    fresh = station.approve()
+    assert fresh == row["review_sha256"]
+    assert station.post("paired-simulation", {**station.study, "sha256": fresh})["review_sha256"] == fresh
+
+
 @pytest.mark.parametrize("currency", ["USD", "USDC", None, ["pUSD"], "p" * 1025])
 def test_a_changed_settlement_cash_needs_fresh_consent_and_cannot_be_approved(station, currency):
     digest = station.approve()
@@ -312,19 +333,76 @@ def test_two_copies_of_the_outcome_tokens_that_disagree_leave_the_capture_withou
     station.refused("paired-simulation", {**station.study, "sha256": digest})
 
 
+@pytest.mark.parametrize("venue", ["kalshi", "polymarket"])
 @pytest.mark.parametrize("label", ["unknown", "N/A", "?", " ", "Yes\x00", "x" * 1025])
-def test_a_yes_label_that_names_no_outcome_blocks_approval(station, label):
-    station.observations["kalshi"]["market"]["yes_label"] = label
+def test_a_yes_label_that_names_no_outcome_blocks_approval(station, label, venue):
+    station.observations[venue]["market"]["yes_label"] = label
     row = station.row()
     if len(label) > 1024:
         # Longer than any review term, so the capture is not named at all.
-        assert row["native"]["kalshi"] is None and row["blocked"] == ["unverified_frame"]
+        assert row["native"][venue] is None and row["blocked"] == ["unverified_frame"]
     else:
-        assert row["native"]["kalshi"]["yes_label"] == label and row["blocked"] == ["yes_label"]
+        assert row["native"][venue]["yes_label"] == label and row["blocked"] == ["yes_label"]
     station.refused("rule-review", station.review(sha256=row["review_sha256"], decision="approve"))
     rejected = station.post("rule-review", station.review(sha256=row["review_sha256"], decision="reject"))
     assert rejected["decision"] == "reject"
     assert station.post("candidates", station.batch)["candidates"] == []
+
+
+def second_contract(station, venue):
+    """A clean copy of one venue's contract under another market ID, so it pairs without the first capture."""
+    row = copy.deepcopy(station.batch[venue][0])
+    key = "KXTEST-26DEC-T43" if venue == "kalshi" else "124"
+    row["terms"]["market_id"] = row["frame"]["market"]["id"]["market_ticker"] = key
+    if venue == "polymarket":
+        for instrument in (row["frame"]["instrument"], row["frame"]["book"]["instrument"]):
+            instrument["market_id"] = key
+    station.batch[venue].append(row)
+    return key
+
+
+def unencodable(raw, field):
+    """A lone surrogate: valid JSON, but text that no UTF-8 answer can carry."""
+    holder = raw["market"] if field == "yes_label" else raw["market"]["payoff"]
+    holder[field] += "\ud800"
+
+
+@pytest.mark.parametrize("field", ["yes_label", "currency"])
+@pytest.mark.parametrize("venue", ["kalshi", "polymarket"])
+def test_a_capture_text_that_utf8_cannot_carry_names_nothing_and_the_rest_of_the_batch_still_answers(
+    station, venue, field
+):
+    key = second_contract(station, venue)
+    unencodable(station.observations[venue], field)
+    damaged, clean = sorted(station.post("candidates", station.batch)["candidates"], key=lambda r: r[venue] == key)
+    other = "polymarket" if venue == "kalshi" else "kalshi"
+    assert damaged["native"][venue] is None and damaged["native"][other] is not None
+    assert damaged["blocked"] == ["unverified_frame"] and not damaged["equivalent"]
+    # The pair that never reads the damaged capture answers as before.
+    assert clean[venue] == key and clean["blocked"] == [] and clean["native"][venue] is not None
+    review = station.post("rule-review", station.review())
+    assert (review["sha256"], review["blocked"], review["native"]) == (
+        damaged["review_sha256"],
+        damaged["blocked"],
+        damaged["native"],
+    )
+    station.refused("rule-review", station.review(sha256=review["sha256"], decision="approve"))
+    rejected = station.post("rule-review", station.review(sha256=review["sha256"], decision="reject"))
+    assert rejected["decision"] == "reject" and rejected["sha256"] == review["sha256"]
+    assert station.post("candidates", station.batch)["candidates"] == [clean]
+
+
+@pytest.mark.parametrize("decision", [None, "approve", "reject"])
+def test_a_declared_term_that_utf8_cannot_carry_is_refused_before_a_decision_is_saved(station, decision):
+    for terms in station.contracts.values():
+        terms["void"] += "\ud800"
+    # The shortlist never repeats the declared terms, so it still answers, and the term blocks approval.
+    row = station.row()
+    assert row["blocked"] == ["void"] and row["review"] == "unreviewed"
+    before = tree(station.home)
+    extra = {} if decision is None else {"sha256": row["review_sha256"], "decision": decision}
+    station.refused("rule-review", station.review(**extra))
+    assert tree(station.home) == before and station.row()["review"] == "unreviewed"
 
 
 def test_new_prices_sizes_and_fees_reuse_the_approval_and_are_checked_at_use(station):
@@ -564,11 +642,43 @@ def test_the_library_review_matches_the_route(station):
 def test_identities_given_to_the_wrong_venues_block_approval(station):
     identities = station.row()["native"]
     swapped = {"kalshi": identities["polymarket"], "polymarket": identities["kalshi"]}
-    assert RuleReview(station.home, native=swapped).inspect(station.contracts)["blocked"] == ["unverified_frame"]
-    assert RuleReview(station.home, native=identities).inspect(station.contracts)["blocked"] == []
+    review = RuleReview(station.home, native=swapped, current=True)
+    assert review.inspect(station.contracts)["blocked"] == ["unverified_frame"]
+    assert RuleReview(station.home, native=identities, current=True).inspect(station.contracts)["blocked"] == []
     for shape in ([], [identities], {"kalshi": identities["kalshi"]}):
         with pytest.raises(ValueError):
-            RuleReview(station.home, native=shape).inspect(station.contracts)
+            RuleReview(station.home, native=shape, current=True).inspect(station.contracts)
+
+
+def test_a_kalshi_identity_never_carries_an_instrument(station):
+    identities = station.row()["native"]
+    # The frame reader refuses an instrument in a Kalshi capture, so that capture has no identity at all.
+    station.observations["kalshi"]["instrument"] = copy.deepcopy(station.observations["polymarket"]["instrument"])
+    row = station.row()
+    assert row["native"]["kalshi"] is None and row["blocked"] == ["unverified_frame"]
+    # No capture can produce one, and the review still refuses the shape if it is given one.
+    kalshi = {**identities["kalshi"], "instrument": identities["polymarket"]["instrument"]}
+    review = RuleReview(station.home, native={**identities, "kalshi": kalshi}, current=True)
+    assert review.inspect(station.contracts)["blocked"] == ["unverified_frame"]
+
+
+def test_a_native_review_must_say_whether_both_captures_passed_their_checks(station):
+    identities = station.row()["native"]
+    # Left out, it never defaults to a review that can approve.
+    for options in ({}, {"current": None}, {"current": 1}, {"current": "yes"}):
+        with pytest.raises(TypeError):
+            RuleReview(station.home, native=identities, **options)
+    # A review of the declarations alone has no captures to check.
+    for current in (True, False):
+        with pytest.raises(TypeError):
+            RuleReview(station.home, current=current)
+    passed, failed = (
+        RuleReview(station.home, native=identities, current=current).inspect(station.contracts)
+        for current in (True, False)
+    )
+    assert passed["blocked"] == [] and failed["blocked"] == ["unverified_frame"]
+    # A failed check blocks approval without moving the digest, so the pair can still be rejected.
+    assert passed["sha256"] == failed["sha256"]
 
 
 @pytest.mark.parametrize(

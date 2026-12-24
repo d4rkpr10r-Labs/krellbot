@@ -181,16 +181,19 @@ def simulate(home, *, contracts, observations, at_ms, quantity, kalshi_side, nat
     `native` needs the version 2 approval named by `sha256`, which the study reproduces from what both captures are.
     Version 1 needs the approval of the declarations alone. Prices, sizes and fees are checked here either way.
     """
-    identities = None
     if native:
         if not isinstance(observations, dict) or set(observations) != set(VENUES):
             raise ValueError("Two named legs and one direction are required.")
         comparison(contracts)
         with localcontext(Context(prec=48)):
             identities = {p: _identity(p, contracts[p], observations[p], at_ms) for p in VENUES}
+        # Each leg is checked again below, at use, and shows its own refusal, so the review does not block on it.
+        reviewer = RuleReview(home, native=identities, current=True)
     elif sha256 is not None:
         raise ValueError("Review these exact contracts first.")
-    review = RuleReview(home, native=identities).inspect(contracts)
+    else:
+        reviewer = RuleReview(home)
+    review = reviewer.inspect(contracts)
     if not review["equivalent"] or (native and review["sha256"] != sha256):
         raise ValueError("Review these exact contracts first.")
     if not isinstance(observations, dict) or set(observations) != set(VENUES) or kalshi_side not in ("yes", "no"):

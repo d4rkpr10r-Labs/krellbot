@@ -48,6 +48,17 @@ def _known(key, value):
     return True
 
 
+def _nameable(text):
+    """Text an identity can bind and an answer can repeat: at most a review term's 1,024 characters, all UTF-8."""
+    if not isinstance(text, str) or len(text) > 1024:
+        return False
+    try:
+        text.encode()
+    except UnicodeEncodeError:
+        return False
+    return True
+
+
 def native_identity(frame):
     """What one parsed capture is, apart from price, size and fees, or None when it cannot be named.
 
@@ -56,10 +67,11 @@ def native_identity(frame):
     and the book's copy against the capture's (`recorded_leg`). Titles stay display text.
     """
     market = frame.market
-    # The market reader leaves the cash unchecked, so it can be any JSON value. Both texts keep a review term's
-    # length limit, so an answer never repeats more than that for each capture.
+    # The market reader leaves the cash unchecked, so it can be any JSON value, and a YES label can hold a lone
+    # surrogate. Both keep a review term's length limit and must encode as UTF-8, so an answer never repeats more
+    # than that for each capture, and never text it cannot send. The tickers and the instrument are ASCII already.
     label, cash = market.yes_label, market.payoff.currency
-    if not all(isinstance(text, str) and len(text) <= 1024 for text in (label, cash)):
+    if not (_nameable(label) and _nameable(cash)):
         return None
     return {
         "event_ticker": market.event_ticker,
@@ -112,12 +124,15 @@ def comparison(contracts, native=None):
 
 
 class RuleReview:
-    def __init__(self, home, *, native=None, current=True):
+    def __init__(self, home, *, native=None, current=None):
         """Version 1 reviews the declarations. `native` reviews them with both observed identities (version 2).
 
-        `current` is False when a capture failed the study's checks at the reference time. That blocks approval
-        without changing the digest, so a rejection still names the pair.
+        A native review must state `current`, so leaving it out never gives a review that can approve. It is False
+        when a capture failed the study's checks at the reference time. That blocks approval without changing the
+        digest, so a rejection still names the pair. A declaration review checks no capture and takes no `current`.
         """
+        if (native is None and current is not None) or (native is not None and type(current) is not bool):
+            raise TypeError("Only a native review, and every native review, states whether both captures passed.")
         self.home = Path(home)
         self.folder = self.home / "markets" / "rule-reviews"
         self.native = native
@@ -125,7 +140,7 @@ class RuleReview:
 
     def _preview(self, contracts):
         preview = comparison(contracts, self.native)
-        if not self.current:
+        if self.current is False:
             preview["blocked"] = sorted({*preview["blocked"], "unverified_frame"})
         return preview
 
