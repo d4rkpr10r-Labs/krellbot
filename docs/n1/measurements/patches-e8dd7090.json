@@ -1,0 +1,117 @@
+{
+  "base": "331dbe9d3a4388fe2022f7a8f3438b1abb8ba1a3",
+  "revision": "e8dd7090a9dbd2be612f4d7a9c2befa5bf0146a3",
+  "tree": "75d6c2709dc4b0ee07447ae76ac8b187499b0cb6",
+  "patches": [
+    {
+      "pr": 1082,
+      "input": "abdf4754d69508633d8f432d49f8ca7c184d0eff",
+      "head": "f75ae319a912aa8b77b20aa514a2b0b0be0e3d4b",
+      "result_tree": "9a1cc5cf877ead5578b560341666f6caf24af17a",
+      "paths": [
+        "docs/forward-paper.md"
+      ]
+    },
+    {
+      "pr": 1146,
+      "input": "ee4af22052c7c55353d68463e21091f301ee9b19",
+      "head": "c5467c69c69e939ba475d65f396d318637e0b37b",
+      "result_tree": "17f0987c62f4c2f6a45a702ef120640c16795a92",
+      "paths": [
+        "docs/adr/1172-observation-identity.md",
+        "docs/prediction-markets.md",
+        "src/krellbot/application/capture.py",
+        "src/krellbot/predictions/replay.py",
+        "tests/test_observation_identity.py"
+      ]
+    },
+    {
+      "pr": 1147,
+      "input": "04761c8590fa2ecc43287becb7bb076ffceb5617",
+      "head": "fd57f5e036f0a33baee48420d083d4422bca81ed",
+      "result_tree": "3a530f4a4eabbb9c4dc4605f47b8bee4923de76d",
+      "paths": [
+        "docs/adr/1174-paper-settlement-unit.md",
+        "docs/prediction-markets.md",
+        "src/krellbot/execution/event_contracts.py",
+        "tests/test_paper_settlement_unit.py"
+      ]
+    },
+    {
+      "pr": 1148,
+      "input": "2043fc975b3d89a3a00cfea1a19b69c83f6a55a4",
+      "head": "25c871ee447be1dee30fa0ac483f627f8761c3ab",
+      "result_tree": "7b13fe31d8f6bac65ee8918b3a7730a2cd5e222c",
+      "paths": [
+        "docs/adr/1176-show-declared-entry-protections.md",
+        "docs/paper-run-summary.md",
+        "frontend/src/features/paper/EntryProtectionSummary.test.tsx",
+        "frontend/src/features/paper/RunSummary.tsx",
+        "frontend/src/features/paper/scheduledSummary.ts"
+      ]
+    },
+    {
+      "pr": 1149,
+      "input": "2fbd925ff716316f62a2881e908cdfbc61697fd3",
+      "head": "cb08b81601c0fb27964a347ff32aef4adc6bfd00",
+      "result_tree": "0016d053500092fb42eec99814ef1e6b09d22b86",
+      "paths": [
+        "docs/adr/1179-portable-replay-refusals.md",
+        "docs/experiments.md",
+        "src/krellbot/application/experiment_transfer.py",
+        "tests/test_experiment_refusal_transfer.py"
+      ]
+    },
+    {
+      "pr": 1150,
+      "input": "51daa079f01e57ec99f15846999b49810df76ebb",
+      "head": "9023f1cca5ec9daa13bdcae29dd9a105e585c845",
+      "result_tree": "128e32c02f4980d5d69e7dd85d9c61300c085123",
+      "paths": [
+        "docs/adr/1177-spot-depth-decimals.md",
+        "docs/backtest.md",
+        "src/krellbot/execution/spot_depth.py",
+        "tests/test_spot_depth_decimal_isolation.py"
+      ]
+    },
+    {
+      "pr": 1151,
+      "input": "a9d3189dbcf0e036c874ba7a1bcd090f4ed2a569",
+      "head": "e8045560e180261e09b76aa1a70bae0fb10c60a0",
+      "result_tree": "02b9633de7f6e8e28e3d31bcba0a5e5e1b01f942",
+      "paths": [
+        "docs/adr/1173-held-bid-clock.md",
+        "docs/global-paper-loss.md",
+        "src/krellbot/application/global_loss.py",
+        "src/krellbot/application/prediction_runs.py",
+        "tests/test_held_bid_clock.py"
+      ]
+    },
+    {
+      "pr": 1152,
+      "input": "61c5aef60eae94c69991f70c096da8256d0e05af",
+      "head": "75ffa62671f03241432996407fcfd6d40ffc9ac8",
+      "result_tree": "ef6d1c9d83ee93782c1783758a6852a2a05da1f7",
+      "paths": [
+        "docs/adr/1178-trace-selection-work.md",
+        "docs/backtest.md",
+        "frontend/src/features/research/ResearchView.traceWork.test.tsx",
+        "frontend/src/features/research/ResearchView.tsx",
+        "frontend/src/shell/WorkstationShell.researchIsolation.test.tsx",
+        "frontend/src/shell/WorkstationShell.tsx"
+      ]
+    },
+    {
+      "pr": 1153,
+      "input": "415389c7288a2c05116ee21533a0a35ef8f68048",
+      "head": "05cd366b41893483dd1ad5a49f8d6f4ffeabc826",
+      "result_tree": "75d6c2709dc4b0ee07447ae76ac8b187499b0cb6",
+      "paths": [
+        "docs/adr/1175-signal-fill-evidence.md",
+        "docs/backtest.md",
+        "frontend/src/features/research/ResearchView.selectedBarDecision.test.tsx",
+        "frontend/src/features/research/ResearchView.tsx"
+      ]
+    }
+  ]
+}

@@ -1,4 +1,4 @@
-import { useEffect, useId, useMemo, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent } from "react";
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type JSX, type KeyboardEvent as ReactKeyboardEvent } from "react";
 import "./ArmedRecordsList.signal.css";
 import type { PaperArmedClient, PaperArmedRecord, PaperClient, PaperDailyLossLimitClient } from "./client";
 import { entriesStatusText, marketKey, useLossLimitHolds } from "./entriesHold";
@@ -995,7 +995,9 @@ export function useArmDiffBeforeArm(
   );
   const canCompare = typeof client.exportPaperPack === "function";
 
-  useEffect(() => {
+  // The tour can click as soon as the newly enabled button is committed.
+  // Invalidate the previous form before that click can start its comparison.
+  useLayoutEffect(() => {
     generation.current += 1;
     planRef.current = null;
     setState({ kind: "idle" });

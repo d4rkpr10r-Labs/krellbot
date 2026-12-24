@@ -1,0 +1,180 @@
+{
+  "base": "fb7c2eb5cb4e5eba1d21a7acabcb3316a89f8825",
+  "revision": "73b140ea065dc737691d07843b65e7de7b97bdf0",
+  "tree": "131b86d0e9db60b16fe72ef248f578a11ae02236",
+  "patches": [
+    {
+      "pr": 1134,
+      "input": "44d4117d8eff13852e9429fedf1126dc4d55635e",
+      "head": "5d8db27b1daadd20a800e60f9673ccc2bc0ba573",
+      "result_tree": "f4ed55a6145463eb0f7d8b4e708cf37625587264",
+      "paths": [
+        "docs/adr/1157-maker-book-continuity.md",
+        "docs/forward-paper.md",
+        "docs/maker-replay.md",
+        "src/krellbot/application/forward_maker.py",
+        "src/krellbot/application/market_maker.py",
+        "tests/test_maker_book_continuity.py"
+      ]
+    },
+    {
+      "pr": 1135,
+      "input": "aa53bade582c4f4110d4b01d0f278c6cb40e4727",
+      "head": "669ec8dbc1b09a3b14801e4c581541fb0140987e",
+      "result_tree": "16e87e8783331184e924424218b41f59dad1da71",
+      "paths": [
+        "docs/adr/1158-event-observation-eligibility.md",
+        "docs/btc-event-study.md",
+        "docs/prediction-markets.md",
+        "src/krellbot/application/btc_events.py",
+        "src/krellbot/application/cross_market_study.py",
+        "src/krellbot/application/forecast_scores.py",
+        "tests/test_event_observation_eligibility.py"
+      ]
+    },
+    {
+      "pr": 1136,
+      "input": "8506919fa43b1ec674d9c2440ed3123a67a85d65",
+      "head": "312563400e65dfd141dc85fdc7bd2e8b75f0a441",
+      "result_tree": "529525b15a47f03bf9c99533fe9cfd912d054c9c",
+      "paths": [
+        "docs/adr/1159-grid-trial-workers.md",
+        "docs/metrics.md",
+        "src/krellbot/api/jobs.py",
+        "src/krellbot/api/trial_workers.py",
+        "src/krellbot/application/research_sweep.py",
+        "tests/test_ordered_grid_workers.py"
+      ]
+    },
+    {
+      "pr": 1137,
+      "input": "d88857425385c455a0627a7282ba4c4580911b39",
+      "head": "b3258bc0c04d2e3ebf68fa8a116c04193bca2fcf",
+      "result_tree": "22317571e68d9122aa72d16ace8020ae031e3d6e",
+      "paths": [
+        "docs/adr/1160-replay-decimal-context.md",
+        "docs/basket-replay.md",
+        "docs/grid-replay.md",
+        "docs/margin-replay.md",
+        "src/krellbot/application/basket.py",
+        "src/krellbot/application/margin_replay.py",
+        "src/krellbot/execution/grid.py",
+        "tests/test_replay_decimal_context.py"
+      ]
+    },
+    {
+      "pr": 1138,
+      "input": "ba9a8dae982d7a59c8f91a3be9a757f0d8211694",
+      "head": "ac60328cfb6b30a84b5886b7b625e3af6a39bb77",
+      "result_tree": "7c32359576fb80780e05b082b08e2a35f797ac44",
+      "paths": [
+        "docs/adr/1161-discovery-evidence-age.md",
+        "docs/discovery.md",
+        "docs/prediction-markets.md",
+        "frontend/src/features/markets/Discovery.age.test.tsx",
+        "frontend/src/features/markets/Discovery.tsx",
+        "frontend/src/features/markets/MarketsView.condition.test.tsx",
+        "frontend/src/features/markets/MarketsView.tsx",
+        "frontend/src/features/markets/client.ts",
+        "src/krellbot/application/discovery.py",
+        "tests/test_discovery_age.py"
+      ]
+    },
+    {
+      "pr": 1139,
+      "input": "b3258bc0c04d2e3ebf68fa8a116c04193bca2fcf",
+      "head": "85115d196a408add1425b8e3cc6e2c4a78961885",
+      "result_tree": "1c1a57f6c752f1d0aa02e2cf0eb513e3b5d4b276",
+      "paths": [
+        "docs/adr/1162-unverified-paper-evidence.md",
+        "docs/paper-comparison.md",
+        "frontend/src/features/paper/ReplayComparePanel.evidence.test.tsx",
+        "frontend/src/features/paper/ReplayComparePanel.tsx"
+      ]
+    },
+    {
+      "pr": 1140,
+      "input": "c99d86a6168b068477cc461f04855307f4d9a709",
+      "head": "32287026475a46f7cf34fe550ea6eae8c603b695",
+      "result_tree": "ba5084b825f8b5c455532d4d512a95117697f21a",
+      "paths": [
+        "docs/adr/1164-paired-trading-windows.md",
+        "docs/prediction-markets.md",
+        "src/krellbot/application/cross_venue.py",
+        "src/krellbot/application/paired_simulation.py",
+        "tests/test_pair_trading_hours.py"
+      ]
+    },
+    {
+      "pr": 1141,
+      "input": "4c4774f6287a36bc0e02e11fb19da7f865533b5b",
+      "head": "42d1eb9f7b1c9f4349bf5c06c938ad60a18b6dea",
+      "result_tree": "25df2a8f904fdc6e056ac69a4dc563cc07a9c8ec",
+      "paths": [
+        "docs/adr/1163-replay-trading-window.md",
+        "docs/prediction-markets.md",
+        "src/krellbot/api/predictions.py",
+        "src/krellbot/predictions/replay.py",
+        "tests/test_prediction_replay_trading_window.py"
+      ]
+    },
+    {
+      "pr": 1142,
+      "input": "ac60328cfb6b30a84b5886b7b625e3af6a39bb77",
+      "head": "31299c2ee01b1280363b5476b3e256440aad0e1f",
+      "result_tree": "633c64d124055deec936d9bb4ba4c85358e6d800",
+      "paths": [
+        "docs/adr/1165-experiment-decimal-context.md",
+        "docs/experiments.md",
+        "src/krellbot/application/experiment_verifier.py",
+        "src/krellbot/research/experiment_manifest.py",
+        "tests/test_experiment_decimal_isolation.py"
+      ]
+    },
+    {
+      "pr": 1143,
+      "input": "593060cb53e82969f84ad47816b4a9fa7dfafaa3",
+      "head": "abdf24dc5262a2b1312ebb87e19cdfcc19f442cb",
+      "result_tree": "226917192b4f9846048713ba35ed8766f5f50769",
+      "paths": [
+        "docs/adr/1166-resampling-evidence.md",
+        "docs/metrics.md",
+        "frontend/src/features/research/SeededStudy.tsx",
+        "frontend/src/features/research/SeededStudy.unverified.test.tsx",
+        "src/krellbot/api/jobs.py",
+        "src/krellbot/api/research_statistics.py",
+        "src/krellbot/application/research_resampling.py",
+        "tests/test_resampling_evidence.py"
+      ]
+    },
+    {
+      "pr": 1144,
+      "input": "c32953393e7c858cb87f8df54713303850330112",
+      "head": "6289ba6fb124021e328bee1a61c8e352d07b9946",
+      "result_tree": "b69c5d4e124559f9d207af280961018c34bfae9f",
+      "paths": [
+        "docs/adr/1167-discovery-trading-hours.md",
+        "docs/discovery.md",
+        "docs/wallet-research.md",
+        "src/krellbot/application/discovery.py",
+        "src/krellbot/application/wallet_copy.py",
+        "tests/test_discovery_trading_hours.py"
+      ]
+    },
+    {
+      "pr": 1145,
+      "input": "42d1eb9f7b1c9f4349bf5c06c938ad60a18b6dea",
+      "head": "04761c8590fa2ecc43287becb7bb076ffceb5617",
+      "result_tree": "131b86d0e9db60b16fe72ef248f578a11ae02236",
+      "paths": [
+        "docs/adr/1168-paper-execution-window.md",
+        "docs/prediction-markets.md",
+        "src/krellbot/application/prediction_runs.py",
+        "src/krellbot/execution/event_contracts.py",
+        "tests/test_event_paper_ledger.py",
+        "tests/test_event_paper_window.py",
+        "tests/test_prediction_revised_opening.py"
+      ]
+    }
+  ]
+}

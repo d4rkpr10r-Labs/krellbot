@@ -1,0 +1,74 @@
+diff --git a/src/krellbot/application/forward.py b/src/krellbot/application/forward.py
+index eee46e54..975407b0 100644
+--- a/src/krellbot/application/forward.py
++++ b/src/krellbot/application/forward.py
+@@ -251 +251 @@ def safe_pool(home, pool):
+-        report = global_loss.report(home, candidate=pool)
++        report = global_loss.report(home, candidate=pool, admission=True)
+diff --git a/src/krellbot/application/global_loss.py b/src/krellbot/application/global_loss.py
+index 45236093..2656164b 100644
+--- a/src/krellbot/application/global_loss.py
++++ b/src/krellbot/application/global_loss.py
+@@ -316,5 +316 @@ def _usage(home, pools, unit, limit, now_ms, age):
+-<<<<<<< 2374ab4b
+-def report(home, *, candidate=None):
+-=======
+-def report(home, *, admission=False):
+->>>>>>> 5d1ed82f
++def report(home, *, candidate=None, admission=False):
+@@ -330 +325,0 @@ def report(home, *, admission=False):
+-<<<<<<< 2374ab4b
+@@ -334 +328,0 @@ def report(home, *, admission=False):
+-=======
+@@ -345 +338,0 @@ def report(home, *, admission=False):
+->>>>>>> 5d1ed82f
+diff --git a/tests/test_forward_mark_publication.py b/tests/test_forward_mark_publication.py
+new file mode 100644
+index 00000000..dbe019d4
+--- /dev/null
++++ b/tests/test_forward_mark_publication.py
+@@ -0,0 +1,44 @@
++from contextlib import nullcontext
++from decimal import Decimal
++
++from krellbot.application import exposure, forward, global_loss
++
++
++def test_candidate_admission_requires_stable_event_marks(tmp_path, monkeypatch):
++    event = {
++        "pool_id": "event:kalshi:test",
++        "venue": "kalshi",
++        "currency": "USD",
++        "status": "recorded",
++        "realized_after_fees": "0",
++        "open_cost": "0.31",
++        "positions": [{"market": "retained", "side": "yes", "quantity": "1", "status": "open"}],
++    }
++    candidate = {
++        "pool_id": "forward:grid:test",
++        "venue": "kraken",
++        "currency": "USD",
++        "status": "recorded",
++        "realized_after_fees": "0",
++        "open_cost": "0",
++        "positions": [],
++        "observed_value": "0",
++        "observed_ms": 119,
++    }
++    monkeypatch.setattr(exposure, "paper_exposure", lambda *a, **kw: {"pools": [event], "sources": {}})
++    monkeypatch.setattr(global_loss.time, "time_ns", lambda: 120_000_000)
++    global_loss.save(tmp_path, {"revision": 0, "limits": {"USD": "1"}, "max_age_seconds": 60})
++    global_loss.record_mark(tmp_path, "kalshi", "retained", "yes", Decimal("0.310"), 110, window=(0, 180, 100))
++    assert forward.safe_pool(tmp_path, candidate)
++    assert not forward.safe_pool(tmp_path, {**candidate, "realized_after_fees": "-2"})
++    calls = []
++
++    def busy(home, name):
++        calls.append(name)
++        return nullcontext(False)
++
++    monkeypatch.setattr(global_loss, "home_file_lock", busy)
++    assert global_loss.report(tmp_path)["usage"]["USD"]["state"] == "clear"
++    assert not calls
++    assert not forward.safe_pool(tmp_path, candidate)
++    assert calls == [".observed-marks.lock"]

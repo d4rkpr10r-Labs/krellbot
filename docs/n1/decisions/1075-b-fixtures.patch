@@ -1,0 +1,44 @@
+diff --git a/tests/test_m3_gui_operations_api.py b/tests/test_m3_gui_operations_api.py
+--- a/tests/test_m3_gui_operations_api.py
++++ b/tests/test_m3_gui_operations_api.py
+@@ -566,8 +566,13 @@
+     assert kill_file.exists(), kill_file
+     assert _config_bytes(home) == cfg_before, "config must not change on kill"
+
+-    # Now release.
+-    body = {"schema_version": "1", "command": "operations.release_kill", "payload": {}}
++    # Now release the generation recorded by operations.kill.
++    generation = json.loads(kill_file.with_name("entry-freeze.json").read_bytes())["generation"]
++    body = {
++        "schema_version": "1",
++        "command": "operations.release_kill",
++        "payload": {"reviewed_generation": generation},
++    }
+     s, _h, payload, _c = _post_command(app, csrf, session, body)
+     assert s == 200, (s, payload)
+     decoded = json.loads(payload)
+diff --git a/tests/test_m3_gui_session_recovery.py b/tests/test_m3_gui_session_recovery.py
+--- a/tests/test_m3_gui_session_recovery.py
++++ b/tests/test_m3_gui_session_recovery.py
+@@ -272,7 +272,12 @@
+     assert result["code"] == "kill_switch_engaged", result
+
+     # Clean up so the kill file does not leak into other assertions.
+-    release = {"schema_version": "1", "command": "operations.release_kill", "payload": {}}
++    generation = json.loads((home / "run" / "entry-freeze.json").read_bytes())["generation"]
++    release = {
++        "schema_version": "1",
++        "command": "operations.release_kill",
++        "payload": {"reviewed_generation": generation},
++    }
+     s, _h4, payload4, _c4 = _post_json(
+         app,
+         "/api/v1/commands",
+@@ -284,6 +289,7 @@
+         ],
+     )
+     assert s == 200, (s, payload4)
++    assert json.loads(payload4)["ok"] is True
+
+
+ # ---------------------------------------------------------------------------

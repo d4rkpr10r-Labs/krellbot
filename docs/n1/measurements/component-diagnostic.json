@@ -1,0 +1,203 @@
+{
+  "format": "research-component-diagnostic",
+  "qualifying": false,
+  "browser": "156.0.8078.79",
+  "node": "v24.22.3",
+  "commit": {
+    "median_ms": 3.65,
+    "p95_ms": 11.5,
+    "max_ms": 11.9
+  },
+  "detail": {
+    "median_ms": 96,
+    "p95_ms": 178,
+    "max_ms": 184
+  },
+  "click": {
+    "median_ms": 63,
+    "p95_ms": 125,
+    "max_ms": 135
+  },
+  "runs": [
+    {
+      "index": 1000,
+      "click_ms": 125,
+      "detail_ms": 156,
+      "commit_ms": 4.9
+    },
+    {
+      "index": 4300,
+      "click_ms": 92,
+      "detail_ms": 107,
+      "commit_ms": 2.7
+    },
+    {
+      "index": 7600,
+      "click_ms": 41,
+      "detail_ms": 63,
+      "commit_ms": 3.4
+    },
+    {
+      "index": 10900,
+      "click_ms": 52,
+      "detail_ms": 87,
+      "commit_ms": 2.9
+    },
+    {
+      "index": 14200,
+      "click_ms": 35,
+      "detail_ms": 73,
+      "commit_ms": 2.3
+    },
+    {
+      "index": 17500,
+      "click_ms": 57,
+      "detail_ms": 94,
+      "commit_ms": 3.2
+    },
+    {
+      "index": 20800,
+      "click_ms": 56,
+      "detail_ms": 84,
+      "commit_ms": 2.2
+    },
+    {
+      "index": 24100,
+      "click_ms": 48,
+      "detail_ms": 66,
+      "commit_ms": 3.9
+    },
+    {
+      "index": 27400,
+      "click_ms": 74,
+      "detail_ms": 111,
+      "commit_ms": 8.4
+    },
+    {
+      "index": 30700,
+      "click_ms": 48,
+      "detail_ms": 71,
+      "commit_ms": 6.6
+    },
+    {
+      "index": 34000,
+      "click_ms": 73,
+      "detail_ms": 100,
+      "commit_ms": 4.4
+    },
+    {
+      "index": 37300,
+      "click_ms": 110,
+      "detail_ms": 172,
+      "commit_ms": 3.1
+    },
+    {
+      "index": 40600,
+      "click_ms": 51,
+      "detail_ms": 81,
+      "commit_ms": 2.9
+    },
+    {
+      "index": 43900,
+      "click_ms": 72,
+      "detail_ms": 112,
+      "commit_ms": 10.3
+    },
+    {
+      "index": 47200,
+      "click_ms": 59,
+      "detail_ms": 74,
+      "commit_ms": 2.6
+    },
+    {
+      "index": 50500,
+      "click_ms": 52,
+      "detail_ms": 97,
+      "commit_ms": 3.3
+    },
+    {
+      "index": 53800,
+      "click_ms": 70,
+      "detail_ms": 128,
+      "commit_ms": 11.5
+    },
+    {
+      "index": 57100,
+      "click_ms": 101,
+      "detail_ms": 178,
+      "commit_ms": 2.6
+    },
+    {
+      "index": 60400,
+      "click_ms": 73,
+      "detail_ms": 110,
+      "commit_ms": 3.3
+    },
+    {
+      "index": 63700,
+      "click_ms": 61,
+      "detail_ms": 91,
+      "commit_ms": 3.2
+    },
+    {
+      "index": 67000,
+      "click_ms": 39,
+      "detail_ms": 57,
+      "commit_ms": 3
+    },
+    {
+      "index": 70300,
+      "click_ms": 45,
+      "detail_ms": 73,
+      "commit_ms": 5.3
+    },
+    {
+      "index": 73600,
+      "click_ms": 70,
+      "detail_ms": 105,
+      "commit_ms": 3.2
+    },
+    {
+      "index": 76900,
+      "click_ms": 115,
+      "detail_ms": 170,
+      "commit_ms": 6.8
+    },
+    {
+      "index": 80200,
+      "click_ms": 51,
+      "detail_ms": 85,
+      "commit_ms": 4.9
+    },
+    {
+      "index": 83500,
+      "click_ms": 65,
+      "detail_ms": 93,
+      "commit_ms": 4.5
+    },
+    {
+      "index": 86800,
+      "click_ms": 135,
+      "detail_ms": 184,
+      "commit_ms": 5.5
+    },
+    {
+      "index": 90100,
+      "click_ms": 92,
+      "detail_ms": 112,
+      "commit_ms": 11.9
+    },
+    {
+      "index": 93400,
+      "click_ms": 66,
+      "detail_ms": 115,
+      "commit_ms": 5
+    },
+    {
+      "index": 96700,
+      "click_ms": 55,
+      "detail_ms": 95,
+      "commit_ms": 4.2
+    }
+  ]
+}

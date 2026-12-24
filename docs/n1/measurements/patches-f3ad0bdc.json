@@ -1,0 +1,19 @@
+{
+  "base": "ab2b099eebe4c7dfcc98a10a256dd7356eba1aa5",
+  "revision": "f3ad0bdcfd6ac049299ccacdf2e2a4e41900d345",
+  "tree": "6e91b1b188274f97e2c408a37590f8207d590562",
+  "patches": [
+    {
+      "pr": 1150,
+      "input": "9023f1cca5ec9daa13bdcae29dd9a105e585c845",
+      "head": "8a18c49215c3c9245ebbf5051aa3fa24af6d955a",
+      "result_tree": "6e91b1b188274f97e2c408a37590f8207d590562",
+      "paths": [
+        "docs/adr/1185-depth-fill-book-labels.md",
+        "docs/backtest.md",
+        "frontend/src/features/paper/DepthFill.bookLabels.test.tsx",
+        "frontend/src/features/paper/DepthFill.tsx"
+      ]
+    }
+  ]
+}

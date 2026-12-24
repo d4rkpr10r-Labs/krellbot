@@ -1,0 +1,77 @@
+{
+  "format": "krellbot.ns20-comparison.v1",
+  "mode": "historical-dry-run",
+  "host_confirmation_required": true,
+  "workload": "ns20-100k-sma2-kraken-suiusd-10bps-v2",
+  "sources": {
+    "control": {
+      "tree": "bb7f68b8e2cc5e06028c0db9339ccd37733fb56e",
+      "uv_lock_sha256": "255d52155cd6a8acc630e198acc6371004cdf2df2e8c4a2c0a94cb837dcd949a",
+      "npm_lock_sha256": "7f8e89907a424a4d95c3d7d97351c59207d48c3087230850a69e06f2ff156533"
+    },
+    "candidate": {
+      "tree": "e9d58d576dd5df01bc54646c638082e0998a3f2e",
+      "uv_lock_sha256": "1905978739c16bf265982012daeea7f488bd6d2aeb96bcd5829ee832ca566ceb",
+      "npm_lock_sha256": "7f8e89907a424a4d95c3d7d97351c59207d48c3087230850a69e06f2ff156533"
+    },
+    "observer_sha256": {
+      "bench/__init__.py": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+      "bench/runner.py": "e9ef91a50eafbc33935e919b795b424eb16ca9756a387cc5bc705c585ef7459a",
+      "bench/stages.py": "382c50cff5bc1b836b55edc1699cbb38cfd9c4dc4fb92b44a1c670092b8de8d9",
+      "bench/workstation.py": "2bfecc4906ccfe540dbd92103dac81d00f4d3dc85a4ddccdeb93b423be7d9c86",
+      "bench/evidence_output.py": "8f57761f15253dd20ce7594bc1ce36f04482d3469a66c6545e2b6d48bd05abbe",
+      "frontend/e2e/ns20-100k-rows.spec.ts": "688d23a2ed3c969c8d369927685812a799e2fff6be53d6e0985ae4e759cc8e55"
+    }
+  },
+  "control": {
+    "revision": "19cf7caeca5fe41788a93a7069b1444061490a49",
+    "artifact_sha256": "0a07e2fa6dc05d067d1cf6392619d087d8e73bb3d03bfaf7019fe0e37eb003a7",
+    "summary": {
+      "cold": {
+        "count": 30,
+        "median_ms": 41418.0,
+        "median_bottom_ms": 832.0,
+        "median_middle_ms": 419.0,
+        "p95_detail_ms": 4368
+      },
+      "warm": {
+        "count": 30,
+        "median_ms": 40706.0,
+        "median_bottom_ms": 502.5,
+        "median_middle_ms": 432.0,
+        "p95_detail_ms": 4568
+      }
+    }
+  },
+  "candidate": {
+    "revision": "10f154fdf435b0b5e7affb352845fe6a3058d8ff",
+    "artifact_sha256": "e94141299534bf53e05304000e1fbec60d7a98785ea5d11c236c9b574a19bd89",
+    "summary": {
+      "cold": {
+        "count": 30,
+        "median_ms": 15721.5,
+        "median_bottom_ms": 73.0,
+        "median_middle_ms": 27.5,
+        "p95_detail_ms": 123
+      },
+      "warm": {
+        "count": 30,
+        "median_ms": 18506.0,
+        "median_bottom_ms": 36.0,
+        "median_middle_ms": 21.0,
+        "p95_detail_ms": 223
+      }
+    }
+  },
+  "machine_sha256": "4db707f6840f0474c356e612f50d2292a9548d0fdfc07001d87ef41eabc865f2",
+  "simulation": {
+    "ordered_event_sha256": "a7845a75c9b71c0761dca8f19c236fa76c12e2f3c9d761816849a01e60b5a981",
+    "receipt_sha256": "57f1dfc5981501e8417df9e15056692b6a74dd08cfc38e901f012f0e70bcd708",
+    "fills_sha256": "9560b0563792c6f059ac2562c56e216c6584936a025e9e88194766cc7c6c6378",
+    "final_ledger_sha256": "bdcc41b46e8cc6171ce2d816db167c184b4da51cb7359836446159eb6573df9e"
+  },
+  "reduction_pct": {
+    "cold": 62.04,
+    "warm": 54.54
+  }
+}

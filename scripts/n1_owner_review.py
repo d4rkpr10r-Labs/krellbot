@@ -65,10 +65,19 @@ def inventory(rows):
     return {n: (oid, branches.get(base)) for n, (oid, base) in heads.items()}
 
 
-def affected(heads, parents, number, first):
+def pause_copies(heads):
+    """Include identical corrective patches carried across independently failing stacks."""
+    if 933 not in heads:
+        return set()
+    path = CHOICES[933].path
+    canonical = git("rev-parse", f"{heads[933][0]}:{path}")
+    return {n for n, (sha, _) in heads.items() if n != 933 and git("rev-parse", f"{sha}:{path}") == canonical}
+
+
+def affected(heads, parents, number, first, mirrors=()):
     # Propagate both historical Git edges and declared PR bases. A lower
     # branch can move before a child picks up its new head.
-    reached = {first}
+    reached = {first, *(heads[n][0] for n in mirrors)}
     changed = set()
     while True:
         before = len(reached), len(changed)
@@ -126,15 +135,15 @@ def render(rows):
         f"Snapshot of {len(heads)} open PRs. The SHA-256 of the numbers, heads and bases is `{digest}`.",
         "",
         "Each list excludes the edited PR itself. It follows current PR bases, earlier revisions and secondary Git",
-        "parents. Use batch order for landing. Combine lists for simultaneous edits and recheck each",
+        "parents. #933 includes copies of its exact regression on independent stacks. Use batch order for landing. Combine lists for simultaneous edits and recheck each",
         "new head once. Refresh before acting on a newer stack. [Options and reproduction](README.md).",
     ]
     for (number, choice), patch in zip(CHOICES.items(), patches, strict=True):
-        sha, base = heads[number]
-        if sha != choice.head or (heads[base][0] if base else MAIN) != choice.base:
-            raise ValueError(f"Refresh the decision and diff for #{number}")
+        sha, _ = heads[number]
         check_patch(choice, patch, git("show", f"{choice.head}:{choice.path}"))
-        ids = affected(heads, parents, number, choice.first)
+        copies = pause_copies(heads) if number == 933 else ()
+        first = choice.first if choice.first in parents else sha
+        ids = affected(heads, parents, number, first, copies)
         result.extend(["", f"## {number}", "", f"{len(ids)} downstream PRs", "", "```text"])
         for offset in range(0, len(ids), 10):
             result.append(" ".join(f"#{n}" for n in ids[offset : offset + 10]))

@@ -28,6 +28,14 @@ def backlog():
     return result
 
 
+def item_for_branch(name):
+    # This owner-requested supplement was opened under its descriptive branch name.
+    if name == "n1/F-01-extent-followup":
+        return "F-01b"
+    match = re.fullmatch(r"n1/([A-Z]-\d\d[a-z]?)-[a-z0-9-]+", name)
+    return match.group(1) if match else None
+
+
 def routing(item, ids):
     if item in ids:
         return item
@@ -59,10 +67,9 @@ def render(waves, pulls, observations, main, date, on_main, present):
         raise ValueError("One observation required per plan item")
     seen = set()
     for pr in sorted(pulls, key=lambda p: p["number"]):
-        match = re.match(r"^n1/([A-Z]-\d\d[a-z]?)-", pr["headRefName"])
-        if not match:
+        item = item_for_branch(pr["headRefName"])
+        if not item:
             raise ValueError("Unexpected branch in n+1 snapshot")
-        item = match.group(1)
         number = pr["number"]
         if type(number) is not int or number < 1 or number in seen:
             raise ValueError("Invalid or duplicate PR number")
