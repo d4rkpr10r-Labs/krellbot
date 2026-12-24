@@ -74,6 +74,7 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager, nullcontext
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -89,7 +90,7 @@ from krellbot.domain import paper_actions
 from krellbot.domain import trace as kb_trace
 from krellbot.domain.spot_fill_models import declaration as fill_model
 from krellbot.execution import obligations as kb_obligations
-from krellbot.execution.recurring import Installment, installment, previous_installment
+from krellbot.execution.recurring import TAKE_PROFIT, Installment, installment, previous_installment
 from krellbot.pack import evaluate as kb_evaluate
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle as Candle
@@ -101,7 +102,7 @@ from krellbot.run.reconcile import (
     stop_fill_explained,
     stop_fill_history,
 )
-from krellbot.storage import live_marker
+from krellbot.storage import live_marker, paper_tick_evidence
 from krellbot.storage.database import OperationalStore, StoreError, StoreFull, tick_store_scope
 from krellbot.storage.outbox import (
     ModeError,
@@ -201,6 +202,12 @@ ENTRY_SKIPPED_MINIMUM_NOT_MET = "minimum_not_met"
 # a plan file that no longer passes the plan check. It buys nothing; its exits,
 # stop repair and stop raise still follow its v1 rules (``signal_rules``).
 PLAN_REFUSED = "plan_refused"
+# Tick ``intent_refused`` code on each bar, other than an exit bar, a spot plan
+# 1.1 arm finds stops on its pair other than its own resting sell for exactly
+# what it owns (``Installment.protected_by``). It is also the reason of a due
+# installment it holds. The arm buys nothing, sells nothing at a profit target
+# and raises no stop. Its pack exit still sells what it owns.
+PROTECTION_MISMATCH = "protection_mismatch"
 
 
 # ---- coid ----------------------------------------------------------------
@@ -713,7 +720,12 @@ def _dispatch_place(
                 **({"order": scheduled} if scheduled is not None else {}),
             )
         elif kind == "exit":
-            captured[0] = venue_obj.place_exit(c, Decimal(str(payload["qty"])), pair=str(payload["pair"]))
+            captured[0] = venue_obj.place_exit(
+                c,
+                Decimal(str(payload["qty"])),
+                pair=str(payload["pair"]),
+                **({"order": scheduled} if scheduled is not None else {}),
+            )
         elif kind == "stop":
             captured[0] = venue_obj.place_stop(
                 c,
@@ -1237,6 +1249,7 @@ def tick(
             stop_price_unavailable = False
             ensure_stop_entry = ""
             exit_qty = Decimal(0)
+            modeled_px: str | None = None
             # Stop holds this tick's exit committed (``_commit_unlisted_stop_holds``).
             unlisted_held: list[str] = []
             # The stop cancel marker this tick's exit left (``_commit_stop_cancel``).
@@ -1373,6 +1386,7 @@ def tick(
                                 "fee_bps": _fee_bps_for_venue(venue),
                                 "kind": "exit",
                             }
+                            modeled_px = fill_context[exit_coid]["modeled_px"]
                         if exit_state in ("sent", "already_sent"):
                             sold = _executed_exit_qty(armed.mode, exit_ref, requested=owned)
                             if sold is None:
@@ -1504,11 +1518,14 @@ def tick(
             except InstrumentMetadataError as exc:
                 metadata_refusal = exc.code
             order = None
+            # The pack's own decision. A plan's profit sale replaces ``target``.
+            signal = target
+            mismatch = False
             if schedule is not None and latest is not None:
                 order = installment(
                     armed,
                     schedule,
-                    previous_installment(snap.installments, kb_journal.read_records_lenient(home), armed.arm_id),
+                    previous_installment(snap.installments, kb_journal.read_records_lenient(home), armed),
                     bar_ts=bar_ts,
                     owned=owned,
                     blocked=(
@@ -1531,6 +1548,63 @@ def tick(
                         else metadata_refusal or loss_refusal
                     ),
                 )
+                if ensure_stop_entry:
+                    order.stop_coid = ensure_stop_entry
+                elif (
+                    owned
+                    and resting is not None
+                    and not any(o.coid == order.stop_coid for o in snap_orders if o.pair == armed.pair)
+                ):
+                    # A prior arm may predate stop IDs in the installment
+                    # receipt, or a repair's record may be lost after its
+                    # send. Adopt a stop this identity journaled or committed,
+                    # as ``_raise_arm_stop`` does.
+                    known = stop_fill_history(home, identity)[0] | _committed_order_coids(home, identity)
+                    order.stop_coid = next(
+                        (
+                            o.coid
+                            for o in snap_orders
+                            if o.pair == armed.pair and o.stop_price is not None and o.coid in known
+                        ),
+                        "",
+                    )
+                current_stops = [
+                    (o.coid, o.side, o.qty) for o in snap_orders if o.pair == armed.pair and o.stop_price is not None
+                ]
+                mismatch = not ensure_stop_entry and target.reason != "exit" and not order.protected_by(current_stops)
+                if mismatch:
+                    # A stop this arm cannot verify holds its scheduled buys,
+                    # profit sales and stop raises, and is recorded on every
+                    # bar. The pack's own exit still sells what is owned, as
+                    # it does for any run.
+                    if order.ready:
+                        order.reason = PROTECTION_MISMATCH
+                    pack_intent_refused.setdefault(armed.pack_id, PROTECTION_MISMATCH)
+                    print("scheduled orders held: the arm's protection cannot be verified", flush=True)
+                    if order.ladder is not None and schedule["execution"].get("trailing_stop_bps"):
+                        # The trail's peak still follows what this bar traded at.
+                        order.ladder.observe(latest, order.owned)
+                elif order.ladder is not None:
+                    target = order.ladder.evaluate(
+                        order,
+                        schedule["execution"],
+                        latest,
+                        target,
+                        rules,
+                        partial(_sale_price, venue_obj, armed.pair, latest, rules),
+                    )
+            stop_to_raise = target.stop_price
+            if (
+                order is not None
+                and order.ladder is not None
+                and (order.ladder.targets or target.reason in ("flat", "warmup"))
+            ):
+                # A flat or warmup bar raises a plan's trail. A bar that decides
+                # a profit sale still raises the signal's stop, or the trail
+                # where it is higher, whether the sale fills, is refused or is held.
+                stop_to_raise = order.ladder.stop
+            if mismatch:
+                stop_to_raise = None
             entry_ready = (
                 not blocked
                 and not entries_suppressed
@@ -1691,6 +1765,7 @@ def tick(
                                         "fee_bps": _fee_bps_for_venue(venue),
                                         "kind": "entry",
                                     }
+                                    modeled_px = fill_context[entry_coid_for_signal]["modeled_px"]
                                 elif entry_state == "already_sent":
                                     snap_dedup = venue_obj.snapshot()
                                     dedup_fill = next(
@@ -1751,7 +1826,14 @@ def tick(
             elif target.reason == "exit" and owned > Decimal(0) and not exits_held and not repair_exited:
                 # What the exit sells, and whether it may sell at all.
                 exit_sell: Decimal | None = owned
-                if _tells_own_stops(venue_obj):
+                scaled = order.ladder if order is not None and order.ladder and order.ladder.targets else None
+                if scaled:
+                    # The paper venue atomically resizes the stop with the
+                    # sale. Cancelling first would expose the unsold units.
+                    # A profit sale of no units sells nothing: it is never
+                    # the whole exit.
+                    exit_sell = scaled.sell if scaled.sell > 0 else None
+                elif _tells_own_stops(venue_obj):
                     # A live venue: cancel only this arm's stops, and sell only
                     # once the venue shows none of them open. Otherwise the
                     # exit is held: the stop still protects the position, and
@@ -1876,6 +1958,7 @@ def tick(
                     try:
                         exit_state, _exit_ref = _dispatch_place(
                             home=home,
+                            scheduled=order if scaled else None,
                             mode=armed.mode,
                             venue=venue,
                             identity=_intent_identity(armed, bar_ts),
@@ -1899,6 +1982,7 @@ def tick(
                                 "fee_bps": _fee_bps_for_venue(venue),
                                 "kind": "exit",
                             }
+                            modeled_px = fill_context[exit_coid]["modeled_px"]
                     except StoreError as exc:
                         pack_intent_refused[armed.pack_id] = exc.code
                         any_refused = True
@@ -1914,12 +1998,12 @@ def tick(
             # bought nothing: an installment refused for cash or the pair's
             # minimums never keeps the stop down. One that filled rested its
             # stop at the higher of the two. A v1 entry is tried only while
-            # flat, so a v1 tick that tried one still raises nothing.
+            # flat, so a v1 tick that tried one still raises nothing. A plan's
+            # trailing stop also rises on a flat bar (``stop_to_raise``).
             if (
                 (not entry_tried or (order is not None and entry_qty == Decimal(0)))
-                and target.long
                 and owned > Decimal(0)
-                and target.stop_price is not None
+                and stop_to_raise is not None
                 and not repair_exited
                 and not stops_unexplained
                 and not attribution_held
@@ -1931,22 +2015,24 @@ def tick(
                     # pair rests below the target: the first stop listed may be
                     # the person's own, higher or lower than the arm's.
                     cur_stop = _lowest_sell_stop(snap_orders, armed.pair)
-                if (cur_stop is None or target.stop_price > cur_stop) and orders_unread:
+                if (cur_stop is None or stop_to_raise > cur_stop) and orders_unread:
                     # An order the snapshot could not read may be the arm's stop.
                     pack_intent_refused.setdefault(armed.pack_id, OPEN_ORDERS_UNREAD)
                     print("stop raise held: the venue listed an open order it could not read", flush=True)
-                elif cur_stop is None or target.stop_price > cur_stop:
+                elif cur_stop is None or stop_to_raise > cur_stop:
                     try:
-                        _raise_arm_stop(venue_obj, home, identity, armed.pair, target.stop_price)
+                        _raise_arm_stop(venue_obj, home, identity, armed.pair, stop_to_raise)
                     except (RuntimeError, ValueError):
                         pass
 
             if order is not None:
                 refusal = pack_intent_refused.get(armed.pack_id) or entry_skipped.get(ENTRY_SKIPPED_KEY)
                 trace_extra["installment"] = order.finish(refusal)
+            # A profit sale that was refused, held or empty sold nothing.
+            scaled_unsold = bool(order and order.ladder and order.ladder.targets) and not exit_qty
             armed.owned_qty = owned
             transient.remember(home, venue_obj, armed)
-            _record_tick(
+            recorded = _record_tick(
                 journal,
                 now=int(now),
                 venue=venue,
@@ -1955,7 +2041,8 @@ def tick(
                 detail={
                     "pair": armed.pair,
                     "mode": armed.mode,
-                    "reason": target.reason,
+                    # It records the pack's own decision, not an exit.
+                    "reason": (signal if scaled_unsold else target).reason,
                     "entry_qty": str(entry_qty),
                     "exit_qty": str(exit_qty),
                     "stop_qty": str(stop_fill_qty),
@@ -1986,6 +2073,10 @@ def tick(
                     **entry_skipped,
                 },
             )
+            if recorded and armed.mode == "paper" and journal is kb_journal.append:
+                paper_tick_evidence.save(
+                    home, recorded, armed.pack_sha256, blocked=reconcile_blocked, reference=modeled_px
+                )
             if armed.mode == "paper":
                 live_gate.check_paper_loss(home)
             # Journal first, then retire: an interruption in between keeps the
@@ -2972,6 +3063,29 @@ def _cancel_stops_for_close(
     ):
         return STOP_CANCEL_FAILED
     return (*_sellable_after(after, base=base, owned=owned, external=external), {})
+
+
+def _sale_price(venue_obj: Any, pair: str, latest: Candle, rules: PairRules) -> Decimal | None:
+    """What a plan's profit sale would fill at now, or None when the wallet cannot say.
+
+    The sale is decided at the paper wallet's own price, the forming bar's
+    when there is one, so a sale the wallet would refuse at this price is not
+    committed. The wallet reads its price again as it sells, from new candles
+    on an online run. Below the target, it refuses the sale before anything
+    changes (``VenueRejectedError``): the tick journals the code and settles
+    the sale as never executed, and the next bar decides again. If the wallet
+    cannot read a price as it sells, the sale stays open until the next run
+    settles it, as any exit does.
+    """
+    modeled = getattr(venue_obj, "modeled_exit_price", None)
+    if not callable(modeled):
+        return (Decimal(str(latest.close)) * (10000 - SLIPPAGE_BPS) / 10000).quantize(
+            Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
+        )
+    try:
+        return modeled(pair)
+    except (RuntimeError, ValueError, OSError):
+        return None
 
 
 def _tells_own_stops(venue_obj: Any) -> bool:
@@ -4018,7 +4132,10 @@ def _raise_arm_stop(venue_obj: Any, home: Path, identity: OwnershipIdentity, pai
 
 
 def _committed_order_coids(home: Path, identity: OwnershipIdentity) -> set[str]:
-    """The coids of the entry and stop intents ``identity`` committed to the Outbox; for ``_raise_arm_stop``.
+    """The coids of the entry and stop intents ``identity`` committed to the Outbox.
+
+    ``_raise_arm_stop`` moves only a stop these or the journal name. A
+    scheduled plan's tick adopts one as the stop it checks.
 
     ``_dispatch_place`` commits each entry and repaired stop to
     ``<home>/ops.sqlite`` before it sends it, and the ledger keeps the row,
@@ -4026,8 +4143,8 @@ def _committed_order_coids(home: Path, identity: OwnershipIdentity) -> set[str]:
     lost: the process stopped after the send and before ``_record_tick``. A
     row counts only when its record names this identity's venue and mode,
     and its body this identity's pack and pair and the kind ``entry`` or
-    ``stop``, as ``_dispatch_place`` writes them: an exit, a hold, a paper
-    intent and an intent of another pack, venue or pair never count. A coid
+    ``stop``, as ``_dispatch_place`` writes them: an exit, a hold and an
+    intent of another mode, pack, venue or pair never count. A coid
     no order carries (a send that never reached the venue) names no stop
     there. A row that cannot be read is skipped. A ledger that is missing or
     cannot be read gives nothing, and none is created, so the raise names
@@ -5474,6 +5591,11 @@ def _journal_unrecorded_installment(
     version's ids name. A receipt of another strategy, market or version is
     left alone.
 
+    A take-profit sale's receipt names the sale (``execution.ladder``). Lost
+    the same way, it is journaled as a reconciled exit of what the wallet's
+    fills under its coid sold, unless a record already resolved that coid
+    (``_account_intent`` settles a sale that was never marked sent).
+
     Close position runs it too, on its own snapshot, before it works out
     what the arm owns (``_close_locked``). Otherwise a fill of the stop that
     names the receipt's coid is not debited, so Close would count units the
@@ -5499,13 +5621,14 @@ def _journal_unrecorded_installment(
         bar_ms = receipt.get("bar_ms")
         if not isinstance(coid, str) or not coid or type(bar_ms) is not int or coid in journaled:
             continue
+        sale = receipt.get("reason") == TAKE_PROFIT
         if not (armed.arm_id and arm_id == armed.arm_id) and coid != coid_for(
             pack_id=armed.pack_id,
             pack_version=armed.pack_version,
             venue=venue,
             pair=armed.pair,
             bar_ts=bar_ms,
-            intent="entry",
+            intent="exit" if sale else "entry",
         ):
             continue
         if named is None:
@@ -5514,11 +5637,13 @@ def _journal_unrecorded_installment(
             continue
         if _already_journaled(home, armed.pack_id, bar_ms, venue=venue, pair=armed.pair):
             continue
+        if sale and _has_resolved_record(home, coid):
+            continue
         qty = sum(
             (
                 Decimal(str(fill.qty))
                 for fill in getattr(snap, "recent_fills", None) or []
-                if fill.coid == coid and fill.side == "buy" and fill.pair == armed.pair
+                if fill.coid == coid and fill.side == ("sell" if sale else "buy") and fill.pair == armed.pair
             ),
             Decimal(0),
         )
@@ -5533,10 +5658,12 @@ def _journal_unrecorded_installment(
                 "mode": armed.mode,
                 "reason": RECONCILED_REASON,
                 "resolved_coid": coid,
-                "entry_qty": str(qty),
-                "exit_qty": "0",
+                "entry_qty": "0" if sale else str(qty),
+                "exit_qty": str(qty) if sale else "0",
                 "stop_qty": "0",
-                "entry_coid": coid,
+                # A buy's coid names the stop resting under it. A sale leaves
+                # that stop's coid as it was.
+                **({} if sale else {"entry_coid": coid}),
                 "installment": receipt,
             },
         )
@@ -5552,21 +5679,14 @@ def _record_tick(
     pack: str,
     bar_ts: int,
     detail: dict,
-) -> None:
+) -> dict | None:
+    record = {"ts": int(now), "kind": "tick", "venue": venue, "pack": pack, "bar_ts": int(bar_ts), "detail": detail}
     try:
-        journal(
-            {
-                "ts": int(now),
-                "kind": "tick",
-                "venue": venue,
-                "pack": pack,
-                "bar_ts": int(bar_ts),
-                "detail": detail,
-            }
-        )
+        journal(record)
     except ValueError:
-        # Test sinks may not validate required keys; that's their problem.
-        pass
+        # Test sinks may not validate required keys.
+        return None
+    return record
 
 
 def _already_journaled(home: Path, pack_id: str, bar_ts: int, *, venue: str, pair: str) -> bool:
