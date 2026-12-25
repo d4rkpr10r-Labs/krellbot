@@ -1,6 +1,6 @@
-import { useEffect, useRef, useState, type JSX } from "react";
-import { GuidedSpot } from "../features/onboarding/GuidedSpot";
+import { lazy, Suspense, useEffect, useRef, useState, type JSX } from "react";
 import { BrandMark } from "../components/brand/BrandMark";
+import { PageHeader } from "../components/page/PageHeader";
 import type { DeploymentRow } from "../features/operations/client";
 import { PaperStarterChooser } from "../features/onboarding/PaperStarterChooser";
 import type { StrategyClient } from "../features/strategies/client";
@@ -17,7 +17,7 @@ import {
   paperHealthSentence,
   usePaperHealth,
 } from "../features/paper/paperHealth";
-import { formatStrategyName } from "../components/format/strategyName";
+import { savedStrategyName, useSavedStrategies } from "../components/format/savedStrategyNames";
 import type { StarterCatalogue } from "../features/strategies/StarterPicker.client";
 import { useReleaseCopy } from "../release/ReleasePolicyProvider";
 import type { View } from "./Navigation";
@@ -64,11 +64,6 @@ type AppHomeProps = {
   onReplaySetupTour?: () => void;
 };
 
-/** The run's strategy by its one name (M41.15), the same as Run, Strategies and Operations. */
-function friendlyPaperRunName(packId: string): string {
-  return formatStrategyName(packId);
-}
-
 /**
  * `armed`: nothing will check the run on its own (the hourly check is off),
  * so it is neither running nor waiting for anything.
@@ -82,6 +77,15 @@ const HOME_PAPER_TITLE: Record<HomePaperState, string> = {
   held: "Held",
   paused: "Paused",
 };
+
+/** The ETH stop example and its saved simulations load on first open, not with Home. */
+const StopExample = lazy(() =>
+  import("../features/onboarding/GuidedSpot").catch(() => ({ default: StopExampleUnavailable })),
+);
+
+function StopExampleUnavailable(): JSX.Element {
+  return <p role="alert">The stop example could not load. Reload the page to try again.</p>;
+}
 
 export function AppHome({
   onNavigate,
@@ -99,7 +103,6 @@ export function AppHome({
   onReplaySetupTour,
 }: AppHomeProps): JSX.Element {
   const releaseText = useReleaseCopy();
-  const [showStop, setShowStop] = useState(false);
   const [chooserOpen, setChooserOpen] = useState(startWithChooser);
   useEffect(() => {
     if (startWithChooser) {
@@ -107,6 +110,11 @@ export function AppHome({
       onStarterShown?.();
     }
   }, [startWithChooser, onStarterShown]);
+  const [stopExampleOpen, setStopExampleOpen] = useState(false);
+  useEffect(() => {
+    // The chooser replaces the links, so the example closes rather than reopening behind it.
+    if (chooserOpen) setStopExampleOpen(false);
+  }, [chooserOpen]);
   const [recoverError, setRecoverError] = useState<string | null>(null);
   const recoveryAttempt = useRef(0);
   const [pasteToken, setPasteToken] = useState("");
@@ -187,9 +195,14 @@ export function AppHome({
   const paperState: HomePaperState =
     notChecking && (readState === "running" || readState === "waiting") ? "armed" : readState;
   const hasPaperRun = primaryPaperRun !== null;
+  // The run's strategy by the name Run and Strategies give it (M41.15): the
+  // label it was saved with, read from the saved strategies, else its id alone.
+  const savedStrategies = useSavedStrategies(paperClient, armedPaperRuns);
   const primaryPaperTitle = primaryPaperRun
-    ? friendlyPaperRunName(primaryPaperRun.pack_id)
+    ? savedStrategyName(savedStrategies, primaryPaperRun)
     : null;
+  // With no name but its slug, the slug is shown once, as the name.
+  const primarySlugOnly = primaryPaperRun !== null && primaryPaperTitle === primaryPaperRun.pack_id;
   const extraPaperRunCount =
     armedPaperRuns.length > 1 ? armedPaperRuns.length - 1 : 0;
 
@@ -211,7 +224,13 @@ export function AppHome({
       <div className="app-home__active-paper-copy">
         <p className="app-home__active-paper-title">
           {HOME_PAPER_TITLE[paperState]}:{" "}
-          {primaryPaperTitle}
+          {/* The exact id one hover away, in a title (owner decision 5), so Home's hero keeps its height. */}
+          <span
+            data-testid="app-home-active-paper-name"
+            title={primaryPaperRun !== null && !primarySlugOnly ? `Strategy id ${primaryPaperRun.pack_id}` : undefined}
+          >
+            {primaryPaperTitle}
+          </span>
           {extraPaperRunCount > 0
             ? ` (+${extraPaperRunCount} more)`
             : ""}
@@ -248,10 +267,14 @@ export function AppHome({
         <div className="app-home__hero-brand">
           <BrandMark />
           <div className="app-home__hero-copy">
-            <h1 className="app-home__title" id="app-home-title">
-              Paper trading on this computer
-            </h1>
-            {!hasPaperRun && <p className="app-home__purpose">{releaseText.homePurpose}</p>}
+            <PageHeader
+              as="div"
+              title="Paper trading on this computer"
+              titleId="app-home-title"
+              titleClassName="app-home__title"
+              subtitle={hasPaperRun ? null : releaseText.homePurpose}
+              subtitleClassName="app-home__purpose"
+            />
             {hasPaperRun && chooserOpen && runSummary}
             {sessionPending && !sessionFailed ? (
               <p
@@ -410,10 +433,6 @@ export function AppHome({
               >
                 I already have a pack
               </button>
-              <button type="button" className="app-home__cta-link" aria-expanded={showStop}
-                aria-controls={showStop ? "guided-spot-example" : undefined} onClick={() => setShowStop(!showStop)}>
-                {showStop ? "Close ETH example" : "Try an ETH stop example"}
-              </button>
               {onReplaySetupTour ? (
                 <button
                   type="button"
@@ -424,8 +443,29 @@ export function AppHome({
                   Take setup tour
                 </button>
               ) : null}
+              <button
+                type="button"
+                className="app-home__cta-link"
+                data-testid="app-home-stop-example"
+                aria-expanded={stopExampleOpen}
+                aria-controls={stopExampleOpen ? "app-home-stop-example" : undefined}
+                onClick={(event) => {
+                  // Closing removes whatever had focus inside the example. Keep it here, even
+                  // where a click does not focus a button (Safari).
+                  if (stopExampleOpen) event.currentTarget.focus();
+                  setStopExampleOpen(!stopExampleOpen);
+                }}
+              >
+                {stopExampleOpen ? "Close stop example" : "Try a stop example"}
+              </button>
             </div>
-            {showStop && <GuidedSpot />}
+            {stopExampleOpen ? (
+              <div id="app-home-stop-example">
+                <Suspense fallback={<p role="status">Loading the stop example…</p>}>
+                  <StopExample />
+                </Suspense>
+              </div>
+            ) : null}
           </>
         )}
       </header>

@@ -1,28 +1,55 @@
 # Offline examples
 
-## Explore an ETH stop
+## ETH stop example
 
-On Workspace, select **Try an ETH stop example**. These saved simulations
-use 24 synthetic hourly candles for ETH-USD on Coinbase and 1,000 simulated
-USD. No key, network connection or paper account is needed. Looking at
-another stop distance changes only this example.
+On Workspace, choose **Try a stop example**. It works before the local
+session connects and needs no key or internet connection. It never
+leaves Workspace and changes no paper run, balance, order or setting.
 
-At the original distance of two average true ranges, the rising stop
-sells on bar 11. The static stop sells one bar later. The gap means the
-simulated fill can be below the trigger. Select seven average true ranges
-to see both rules hold through bar 11 and exit on bar 12. These are
-illustrations on a single synthetic day. They do not select an optimal
-distance or estimate the amount available to trade.
+The example uses the 24 synthetic hourly ETH-USD candles for Coinbase
+behind the 24-bar comparison in
+[Find where paper and replay diverged](paper-comparison.md). They are
+made up: not market data, a forecast or a result. A breakout strategy
+bought ETH during the rally. Bar 9 closed at 3601.79 USD and bar 10
+opened at 3061.52 USD. Bars count from 0, as **Why different?** counts
+them.
 
-Open **Rules and evidence for this distance** for the strategy, costs,
-pack, input, scenario, decision and ledger hashes. The comparison screen
-uses zero-based indices 10 and 11 for the same two bars.
+The example compares **Static v1** and **Ratcheted v1**, the rules that
+**Rerun the other rule** compares, in the engine's own words for each
+rule and for next-open fills. Each stop sits a multiple of the average
+true range (ATR) below the close of an entry signal. Choose 1, 2, 4 or
+7 × ATR to see the simulation saved for that distance. Choosing one
+recalculates nothing. **Reset stop distance** returns to 2 × ATR, the
+strategy's own.
 
-## Reproduce the evidence
+| Distance | Static v1 | Ratcheted v1 |
+| --- | --- | --- |
+| 1, 2 or 4 × ATR | Holds through bar 10, sells on bar 11 at 2652.4031350 | Sells at bar 10's open at 3059.9892400 |
+| 7 × ATR | Holds through bar 10, sells on bar 11 at 2652.4031350 | Holds through bar 10, sells on bar 11 at 2652.4031350 |
 
-Run `python -m pytest tests/test_guided_spot.py` in the frozen development
-environment. It reproduces each trial with a private temporary dataset.
-The source is the J10 ETH breakout fixture in tests/fixtures/candles.
-For an intentional refresh, `python -m tests.test_guided_spot` rewrites
-only the example JSON. Review changes to all eight receipts and confirm
-the explanation still matches before accepting the update.
+At 2 × ATR the ratcheted stop rests at 3403.11301269531268. Bar 10
+opens below it, so the stop sells at that open, less slippage. The
+static stop, 2963.885000000000210, stays below bar 10's low of
+3009.57. Bar 10's close meets the exit rule, but bar 11 opens at
+2653.73, below the stop, so the stop sells first. A stop price is never
+a guaranteed fill. Each simulation starts with 1,000 USD and pays the
+1.20% Coinbase paper fee and 0.05% slippage on each fill. Executable
+size is unknown. The example does not pick a best distance.
+
+The example's file loads only when you open it. If it cannot load, or
+its contents no longer fit the example's sentences, the example says it
+is unavailable and shows no numbers.
+
+## Keep the example true
+
+`tests/test_guided_spot.py` reruns both rules at every distance through
+`stop_variant`, the call behind **Rerun the other rule**, with a dataset
+stored in a temporary folder. It keeps only what the example shows and
+fails when `frontend/src/features/onboarding/ethStopExample.json`
+differs. It also checks that the Krellbot home is untouched. After an
+intended engine change, rewrite that file, then review the diff and the
+sentences above:
+
+```sh
+uv run python -m tests.test_guided_spot
+```

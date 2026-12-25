@@ -85,25 +85,25 @@ def _journal_dir(home: Path) -> Path:
     return Path(home) / "journal"
 
 
-def _tick_records(home: Path):
-    journal_dir = _journal_dir(home)
-    if not journal_dir.is_dir():
-        return
-    for path in sorted(journal_dir.glob("*.jsonl")):
+def _tick_records(home: Path, *, include_gaps: bool = False):
+    """Yield ticks in order. Only ownership needs a marker for lost evidence."""
+    for path in sorted(_journal_dir(home).glob("*.jsonl")):
         try:
-            text = path.read_text(encoding="utf-8")
+            with path.open("rb") as stream:
+                for line in stream:
+                    try:
+                        rec = json.loads(line.decode("utf-8"))
+                    except UnicodeDecodeError:
+                        if include_gaps:
+                            yield None
+                        continue
+                    except (ValueError, RecursionError):
+                        continue
+                    if isinstance(rec, dict) and rec.get("kind") == "tick":
+                        yield rec
         except OSError:
-            continue
-        for line in text.splitlines():
-            line = line.strip()
-            if not line:
-                continue
-            try:
-                rec = json.loads(line)
-            except json.JSONDecodeError:
-                continue
-            if isinstance(rec, dict) and rec.get("kind") == "tick":
-                yield rec
+            if include_gaps:
+                yield None
 
 
 def _text(raw: object) -> str | None:
@@ -159,7 +159,12 @@ def project_ownership(home: Path, identity: OwnershipIdentity) -> OwnershipProje
     position_stop = Decimal(0)
     ambiguous_records = 0
     expected = (identity.venue, identity.pair, identity.mode)
-    for rec in _tick_records(home):
+    for rec in _tick_records(home, include_gaps=True):
+        if rec is None:
+            # An unknown exit could have consumed the entire position here.
+            ambiguous_records += 1
+            bound = position_stop = Decimal(0)
+            continue
         if rec.get("pack") != identity.pack_id:
             continue
         detail = rec.get("detail")

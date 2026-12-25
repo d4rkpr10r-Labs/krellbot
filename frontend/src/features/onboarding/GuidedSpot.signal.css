@@ -1,28 +1,60 @@
-/* KRELL-SIGNAL-20261010 · one tutorial inside the Workspace panel */
-.kbot-guided-spot {
-  border-top: 1px solid var(--line);
-  padding-top: var(--space-4);
+/*
+ * KRELL-SIGNAL-20261010 · the ETH stop example inside Workspace home's hero.
+ * A hairline and spacing group it, never another panel (docs/design-system.md,
+ * Surfaces), so its classes stay out of the shell's kbot- section rule.
+ */
+.stop-example {
   display: grid;
   gap: var(--space-3);
+  padding-block-start: var(--space-4);
+  border-block-start: 1px solid var(--line);
+  font-size: var(--font-size-md);
   line-height: 1.5;
-  font-size: var(--font-size-sm);
-  overflow-wrap: anywhere;
+  min-width: 0;
 }
-.kbot-guided-spot :is(h3, h4, p) { margin: 0; }
-.kbot-guided-spot__controls,
-.kbot-guided-spot__controls label {
+
+.stop-example :is(h2, h3, p) {
+  margin: 0;
+  max-width: 76ch;
+}
+
+.stop-example h2 {
+  font-size: var(--font-size-lg);
+  line-height: 1.3;
+}
+
+.stop-example h3 {
+  font-size: var(--font-size-md);
+  font-weight: var(--font-weight-title);
+}
+
+.stop-example__controls {
   display: flex;
-  align-items: center;
   flex-wrap: wrap;
-  gap: var(--space-2);
+  align-items: flex-end;
+  gap: var(--space-3);
 }
-.kbot-guided-spot__outcomes {
+
+.stop-example__controls label {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr));
+  gap: var(--space-1);
+  font-weight: var(--font-weight-label);
+}
+
+.stop-example__rules {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr));
   gap: var(--space-4);
   font-variant-numeric: tabular-nums;
 }
-.kbot-guided-spot__outcomes section { display: grid; gap: var(--space-2); align-content: start; }
-.kbot-guided-spot__outcomes h4 { color: var(--seafoam); }
-.kbot-guided-spot summary { cursor: pointer; }
-.kbot-guided-spot details p { margin-top: var(--space-2); }
+
+.stop-example__rules > div {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+}
+
+.stop-example__note {
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}
