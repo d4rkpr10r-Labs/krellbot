@@ -65,6 +65,7 @@ from __future__ import annotations
 
 import dataclasses
 import errno
+import functools
 import hashlib
 import http.client
 import json
@@ -124,6 +125,7 @@ from krellbot.venues.base import OrderOutcome, OrderRef, PairRules, ProtectiveSt
 from krellbot.venues.paper import SLIPPAGE_BPS, InsufficientQuoteCash, PaperVenue
 
 from . import daily_loss as kb_daily_loss
+from . import restored_home as kb_restored_home
 from .lock import TickLock
 
 # Tick ``intent_refused`` code when journal history for an arm cannot be attributed.
@@ -437,7 +439,11 @@ def arm_pack(
     if mode == "live":
         gate_result = live_gate.check_live_send(home, venue=venue, pair=pair)
         if not gate_result.ok:
-            if gate_result.code in (live_gate.CODE_PAPER_ONLY_RELEASE, live_gate.CODE_LIVE_READ_ONLY):
+            if gate_result.code in (
+                live_gate.CODE_PAPER_ONLY_RELEASE,
+                live_gate.CODE_LIVE_READ_ONLY,
+                live_gate.CODE_RESTORE_UNCONFIRMED,
+            ):
                 print(f"live refused: {gate_result.message}", flush=True)
             elif gate_result.code == live_gate.CODE_LIVE_DISABLED:
                 print("live is off; set KRELLBOT_ENABLE_LIVE=1 to arm a live pack", flush=True)
@@ -1065,6 +1071,9 @@ def tick(
         )
         snap = venue_obj.snapshot()
         obligations_view = kb_obligations.read_obligations(home)
+        # A restored home's hold on this venue (``run.restored_home``), read
+        # once for its live arms. Paper arms never read it.
+        restore_hold = live_gate.restore_hold(home, venue) if any(a.mode == "live" for a in armed_for_venue) else None
         snap_balances = _snapshot_balances(snap)
         all_orders = _snapshot_orders(snap)
         orders_unread = _snapshot_unread(snap)
@@ -1333,6 +1342,39 @@ def tick(
                     "checked again next tick",
                     flush=True,
                 )
+            # A restored home holds its live arm until the person confirms it:
+            # no entry, and until the venue's answer agrees with the restored
+            # records, no exit, stop repair or stop raise either. Nothing is
+            # cancelled: a stop resting at the venue stays.
+            restore_state: str | None = None
+            if armed.mode == "live" and restore_hold is not None:
+                held_by_restore = kb_restored_home.tick_hold(
+                    home,
+                    restore_hold,
+                    armed,
+                    venue_obj=venue_obj,
+                    current=journal_qty,
+                    venue_base=venue_base,
+                    snap_orders=snap_orders,
+                    # With no candle the arm's own coids are not all known.
+                    own=functools.partial(_own_order_coids, home, armed, venue, identity, candles, obligations_view)
+                    if candles
+                    else None,
+                    view=obligations_view,
+                    journal_ambiguous=ownership.ambiguous,
+                    records_settled=not (
+                        exits_held or attribution_held or ownership.ambiguous or cancel_state is not None
+                    ),
+                    now=now,
+                )
+                restore_state = held_by_restore.state
+                pack_intent_refused.setdefault(armed.pack_id, held_by_restore.code)
+                if held_by_restore.holds_exits:
+                    exits_held = True
+                    attribution_held = True
+                    print(f"exits held: {held_by_restore.message}", flush=True)
+                else:
+                    print(f"entries held: {held_by_restore.message}", flush=True)
             ambiguous = (
                 ownership.ambiguous
                 or bool(pair_unresolved)
@@ -1598,7 +1640,12 @@ def tick(
             entries_suppressed = (
                 not paper_actions.transition(paper_actions.spot_state(armed), "buy", frozen=kill_engaged)
                 if armed.mode == "paper"
-                else armed.entries_paused or kill_engaged or armed.closed_by_operator_at is not None
+                else (
+                    armed.entries_paused
+                    or kill_engaged
+                    or armed.closed_by_operator_at is not None
+                    or restore_state is not None
+                )
             )
             # The daily-loss gate holds new entries only: it is checked last,
             # below, and the exit and stop paths never read it.
@@ -2335,6 +2382,7 @@ def tick(
                     "no_double_order": bool(ensure_stop_entry),
                     "metadata_refusal": metadata_refusal,
                     "intent_refused": pack_intent_refused.get(armed.pack_id),
+                    **({"restore_hold": restore_state} if restore_state is not None else {}),
                     **trace_extra,
                     **entry_skipped,
                 },
@@ -2830,6 +2878,10 @@ _CLOSE_MESSAGES = {
         "This home was restored, and live runs on this venue send nothing until the kill switch is released. "
         "Nothing was sent."
     ),
+    "restore_unmatched": (
+        "This home was restored, and the exchange does not agree with the restored records for this run, "
+        "so nothing is sold. Compare them in Operations. Nothing was sent."
+    ),
     "tick_running": "A tick for this venue is running. Try again in a moment.",
     "obligations_unavailable": "Unresolved orders cannot be read right now. Nothing was sent.",
     "obligation_open": (
@@ -2971,6 +3023,8 @@ def _close_gate(
     venue's whole tick. The kill switch alone does not: ``check_live_tick``
     lets exits run under it. Any other gate refusal of the arm is returned
     with the gate's code (``live_disabled_paper_only_release`` in this build).
+    A restored home's hold refuses until the venue agreed with the arm's
+    records (``run.restored_home``), as it holds the tick's exits.
     """
     if armed.mode != "live":
         return None
@@ -2985,6 +3039,8 @@ def _close_gate(
     result = live_gate.check_live_tick(home, venue=venue, pair=armed.pair, entries_paused=armed.entries_paused)
     if not result.ok:
         return ClosePositionResult(code=result.code, mode="live", gate_message=result.message)
+    if kb_restored_home.close_refused(home, armed):
+        return ClosePositionResult(code=kb_restored_home.CODE_UNMATCHED, mode="live")
     return None
 
 

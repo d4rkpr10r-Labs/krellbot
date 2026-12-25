@@ -35,6 +35,7 @@ journaled (for example paper stop-outs, which tick records as
 from __future__ import annotations
 
 import json
+from collections.abc import Iterable, Iterator
 from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
@@ -115,6 +116,19 @@ def _tick_records(home: Path, *, include_gaps: bool = False):
                 yield None
 
 
+def tick_records_in(text: str) -> Iterator[dict]:
+    """The tick records in one journal file's text, in order; a line that is not one is skipped."""
+    # Match binary iteration in _tick_records. A Unicode line separator can
+    # be part of a JSON string, including in a record that debits an exit.
+    for line in text.split("\n"):
+        try:
+            rec = json.loads(line)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(rec, dict) and rec.get("kind") == "tick":
+            yield rec
+
+
 def _text(raw: object) -> str | None:
     if isinstance(raw, str) and raw.strip():
         return raw
@@ -148,11 +162,15 @@ def _qty(detail: dict, key: str) -> Decimal | None:
     return value
 
 
-def project_ownership(home: Path, identity: OwnershipIdentity) -> OwnershipProjection:
+def project_ownership(
+    home: Path, identity: OwnershipIdentity, *, records: Iterable[dict] | None = None
+) -> OwnershipProjection:
     """Replay journal ticks for ``identity`` and bound what they establish.
 
     Records are replayed in journal order. Each quantity field is read on its
-    own, so an unusable field never discards a readable one.
+    own, so an unusable field never discards a readable one. ``records``, when
+    given, are the tick records to replay instead of ``home``'s journal (a
+    restored home's records, ``run.restored_home``).
 
     * Increases are credited only from records whose identity is established
       and whose ``entry_qty`` is usable.
@@ -168,7 +186,7 @@ def project_ownership(home: Path, identity: OwnershipIdentity) -> OwnershipProje
     position_stop = Decimal(0)
     ambiguous_records = 0
     expected = (identity.venue, identity.pair, identity.mode)
-    for rec in _tick_records(home, include_gaps=True):
+    for rec in _tick_records(home, include_gaps=True) if records is None else records:
         if rec is None:
             # An unknown exit could have consumed the entire position here.
             ambiguous_records += 1
