@@ -23,8 +23,8 @@ def _models(app, path, csrf, session):
 def test_model_registry_never_infers_depth_from_a_bar():
     from krellbot.domain.spot_fill_models import REGISTRY, declaration
 
-    assert set(REGISTRY) == {"bar_close", "next_open", "depth_constrained", "grid_cross"}
-    for name in ("bar_close", "next_open", "grid_cross"):
+    assert set(REGISTRY) == {"bar_close", "next_open", "depth_constrained"}
+    for name in ("bar_close", "next_open"):
         model = declaration(name, "1h")
         assert model["size"] == "unknown"
         assert model["resolution"] == "bar" and model["timeframe"] == "1h"
