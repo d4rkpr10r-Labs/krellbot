@@ -12,8 +12,9 @@ The hosts are read from the code, never from a second list kept here:
   endpoints, the krellbot.dev endpoints, the community pack index and the
   command line's own hosts.
 
-A guard then reads the hosts written in ``src/krellbot`` (apart from docstrings
-and direct citation literals in the prediction fee model’s SOURCES tuple)
+A guard then reads the hosts written in ``src/krellbot`` (apart from docstrings,
+and the citation literals in the prediction fee model’s SOURCES tuple while no
+code in ``src/krellbot`` reads that tuple: see ``_fee_citations``)
 and fails on one that none of those sources names, unless this file names it
 as never contacted (``_NAMED_BUT_NEVER_CONTACTED``) or as no host at all
 (``_SHAPED_LIKE_A_HOST``). It finds a host in three ways:
@@ -27,7 +28,8 @@ as never contacted (``_NAMED_BUT_NEVER_CONTACTED``) or as no host at all
 A URL built around a host the code holds only at run time fails unless
 ``_HOSTS_SET_AT_RUN_TIME`` names where that host comes from. A host the code
 would put together any other way while it runs (split across strings, read
-from a file, or ending in a domain this file does not know) is not seen.
+from a file, or ending in a domain this file does not know) is not seen, and
+neither is a cited host that code reaches without writing the name SOURCES.
 
 The doc's hosts are the backticked names in every table column whose header
 says "host". Nothing here opens a socket: urllib's opener records and refuses
@@ -371,25 +373,78 @@ def _built_url_host(node: ast.AST, names: dict[str, str]) -> tuple[str, list[str
     return _HOST_END.split(text.split("://", 1)[1], maxsplit=1)[0], unread
 
 
-def _fee_citations(tree: ast.Module, relative: str) -> set[ast.Constant]:
-    """Only literal references in the fee bibliography. A request nested there still counts."""
-    if relative != "src/krellbot/predictions/fees.py":
-        return set()
-    return {
-        item
-        for statement in tree.body
+def _docstrings(tree: ast.Module) -> set[int]:
+    """The ids of the docstring constants in a module."""
+    found = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
+            first = node.body[0] if node.body else None
+            if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
+                found.add(id(first.value))
+    return found
+
+
+def _imported_from(relative: str, node: ast.ImportFrom) -> str:
+    """The dotted name of the module that a ``from ... import`` in the file at ``relative`` reads."""
+    if not node.level:
+        return node.module or ""
+    package = Path(relative).relative_to("src").with_suffix("").parts[:-1]
+    return ".".join([*package[: len(package) - node.level + 1], *filter(None, [node.module])])
+
+
+def _fee_citations(trees: dict[str, ast.Module]) -> tuple[set[ast.Constant], list[str]]:
+    """The literal strings in the fee bibliography, and each place in ``src`` that could read it.
+
+    The guard skips those literals only while no place reads the tuple. A request
+    nested in it still counts. A read is any use of the name ``SOURCES`` in the
+    fee model besides the assignment of the tuple; an import of that name, or of
+    everything (``*``), from the fee model; a ``.SOURCES`` attribute or a
+    ``SOURCES=`` match pattern anywhere; or a string, other than a docstring,
+    holding the word ``SOURCES`` (as ``getattr`` needs). Code that reaches the
+    tuple without writing its name is not seen.
+    """
+    fees = "src/krellbot/predictions/fees.py"
+    statements = trees[fees].body if fees in trees else []
+    bindings = [
+        statement
+        for statement in statements
         if isinstance(statement, ast.Assign)
         and len(statement.targets) == 1
         and isinstance(statement.targets[0], ast.Name)
         and statement.targets[0].id == "SOURCES"
         and isinstance(statement.value, ast.Tuple)
+    ]
+    targets = {id(statement.targets[0]) for statement in bindings}
+    reads = []
+    for relative, tree in trees.items():
+        docstrings = _docstrings(tree)
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Name):
+                read = relative == fees and node.id == "SOURCES" and id(node) not in targets
+            elif isinstance(node, ast.ImportFrom):
+                imported = {"SOURCES", "*"} & {alias.name for alias in node.names}
+                read = bool(imported) and _imported_from(relative, node) == "krellbot.predictions.fees"
+            elif isinstance(node, ast.Attribute):
+                read = node.attr == "SOURCES"
+            elif isinstance(node, ast.MatchClass):
+                read = "SOURCES" in node.kwd_attrs
+            elif isinstance(node, ast.Constant) and isinstance(node.value, str | bytes) and id(node) not in docstrings:
+                read = re.search(r"\bSOURCES\b", str(node.value)) is not None
+            else:
+                read = False
+            if read:
+                reads.append(f"{relative}:{node.lineno}")
+    citations = {
+        item
+        for statement in bindings
         for item in statement.value.elts
         if isinstance(item, ast.Constant) and isinstance(item.value, str)
     }
+    return citations, reads
 
 
 def _hosts_in_source() -> tuple[dict[str, set[str]], dict[tuple[str, str], set[str]]]:
-    """Hosts written in the engine's source, apart from docstrings and fee citations, and where.
+    """Hosts written in the engine's source, apart from docstrings and unread fee citations, and where.
 
     Returns the hosts found (in an address, on their own, or built into a URL
     from literal text and module constants), and the URLs built around a host
@@ -399,21 +454,20 @@ def _hosts_in_source() -> tuple[dict[str, set[str]], dict[tuple[str, str], set[s
 
     found: dict[str, set[str]] = defaultdict(set)
     unread: dict[tuple[str, str], set[str]] = defaultdict(set)
-    for path in sorted(SOURCE.rglob("*.py")):
-        tree = ast.parse(path.read_text(encoding="utf-8"))
+    trees = {
+        path.relative_to(REPO).as_posix(): ast.parse(path.read_text(encoding="utf-8"))
+        for path in sorted(SOURCE.rglob("*.py"))
+    }
+    citations, reads = _fee_citations(trees)
+    for relative, tree in trees.items():
         names = _module_strings(tree)
-        relative = path.relative_to(REPO).as_posix()
-        citations = _fee_citations(tree, relative)
-        docstrings = set()
+        docstrings = _docstrings(tree)
         for node in ast.walk(tree):
-            if isinstance(node, ast.Module | ast.ClassDef | ast.FunctionDef | ast.AsyncFunctionDef):
-                first = node.body[0] if node.body else None
-                if isinstance(first, ast.Expr) and isinstance(first.value, ast.Constant):
-                    docstrings.add(id(first.value))
-        for node in ast.walk(tree):
-            if node in citations:
+            if node in citations and not reads:
                 continue
             where = f"{relative}:{getattr(node, 'lineno', 0)}"
+            if node in citations:
+                where += f" (cited in SOURCES, which is read at {', '.join(reads)})"
             if isinstance(node, ast.Constant) and isinstance(node.value, str) and id(node) not in docstrings:
                 for url in _URL.findall(node.value):
                     host = urlsplit(url).hostname
@@ -449,6 +503,50 @@ def test_fee_citations_do_not_exempt_requests_to_the_same_host(tmp_path, monkeyp
         encoding="utf-8",
     )
     assert set(_hosts_in_source()[0]) == {"example.org", "other.org"}
+
+
+@pytest.mark.parametrize(
+    ("module", "code"),
+    [
+        ("predictions/fees.py", "def live():\n    return urlopen(SOURCES[-1].split()[0])\n"),
+        ("predictions/fees.py", "def live():\n    *_, LIVE = SOURCES\n    return urlopen(LIVE)\n"),
+        ("predictions/fees.py", "FEEDS = SOURCES[-1:]\n"),
+        ("agent/feed.py", "from krellbot.predictions import fees\nurlopen(fees.SOURCES[-1])\n"),
+        ("agent/feed.py", "from krellbot.predictions.fees import SOURCES as CITED\nurlopen(CITED[-1])\n"),
+        (
+            "predictions/feed.py",
+            "from .fees import *\nurlopen([v for k, v in globals().items() if k.isupper()][-1][-1])\n",
+        ),
+        (
+            "agent/feed.py",
+            "import importlib\nurlopen(getattr(importlib.import_module('krellbot.predictions.fees'), 'SOURCES')[-1])\n",
+        ),
+        (
+            "agent/feed.py",
+            "match fees:\n    case Module(SOURCES=cited):\n        urlopen(cited[-1])\n",
+        ),
+        ("agent/feed.py", "urlopen(getattr(fees, b'SOURCES'.decode())[-1])\n"),
+    ],
+)
+def test_fee_citations_count_once_code_in_src_can_read_them(tmp_path, monkeypatch, module: str, code: str) -> None:
+    monkeypatch.setattr(sys.modules[__name__], "REPO", tmp_path)
+    monkeypatch.setattr(sys.modules[__name__], "SOURCE", tmp_path / "src" / "krellbot")
+    fees = SOURCE / "predictions" / "fees.py"
+    fees.parent.mkdir(parents=True)
+    fees.write_text('SOURCES = ("An offline reference", "https://feed.example.org/live")\n', encoding="utf-8")
+    other = SOURCE / "agent" / "other.py"
+    other.parent.mkdir(parents=True)
+    # None of these reads the fee model's tuple.
+    other.write_text(
+        '"""Keeps its own SOURCES."""\nfrom krellbot.agent.lists import SOURCES\nNAME = "FEE_SOURCES"\n'
+        "SOURCES = ['its own list']\nprint(SOURCES, _EXPORT_FEE_SOURCES)\n",
+        encoding="utf-8",
+    )
+    assert _hosts_in_source() == ({}, {})
+    reader = SOURCE / module
+    reader.parent.mkdir(parents=True, exist_ok=True)
+    reader.write_text((reader.read_text(encoding="utf-8") if reader.exists() else "") + code, encoding="utf-8")
+    assert set(_hosts_in_source()[0]) == {"feed.example.org"}
 
 
 def test_every_host_the_code_can_contact_is_listed_in_the_telemetry_doc(reachable) -> None:
