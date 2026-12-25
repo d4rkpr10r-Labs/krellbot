@@ -220,6 +220,8 @@ def _print_dsl_pack(pack):
             print("  Spot execution plan 1.1. Invalid. Check the file with krellbot lint.")
         elif recurring_plan(pack):
             print("  Spot execution plan 1.1. Recurring paper buys. See Operations for installment receipts.")
+        elif isinstance(pack.get("execution"), dict) and "margin" in pack["execution"]:
+            print("  Isolated margin plan 1.1. Inspection only. Cannot arm or backtest.")
         else:
             print("  Spot execution plan 1.1. Inspection only. Cannot arm or backtest.")
     timeframe = pack.get("timeframe") or "?"
