@@ -1,97 +1,633 @@
-"""Session-gated raw study bytes and decision-bound workstation actions."""
+"""Markets creates a frozen BTC study, inspects one made elsewhere, verifies it and reruns one decision.
 
+The four routes call `study_transfer` as it is and answer with what it returns (ADR 1306). They turn a
+caller away before reading a body, read bounded strict JSON in a worker thread, refuse in fixed words,
+share one place that only the end of a study's thread gives back, and write nothing to the home. The study
+panel's example answers are generated here from the same routes, so the page cannot drift from them.
+When an answer changes on purpose, write the file again from the repository root:
+``PYTHONPATH=src:. python -c "from tests.test_study_workstation import save; save()"``
+"""
+
+import asyncio
+import contextlib
 import json
+import re
+import sqlite3
+import tempfile
+import threading
+from pathlib import Path
 
 import pytest
+from fastapi.responses import JSONResponse
 
-from krellbot.application import study_transfer
-from krellbot.research.experiment_manifest import canonical
+from krellbot.api import predictions, studies
+from krellbot.application import cross_market_study, study_transfer
+from krellbot.research import experiment_manifest as manifest
+from krellbot.research.holdout_locks import holdout_locks_path
+from krellbot.storage.database import StoreError
+from tests.test_cross_market_study import case
+from tests.test_forecast_split import locked_registry
+from tests.test_joint_paper_replay import files
 from tests.test_markets_read_api import call, session
 from tests.test_ns06_api import _build_app
-from tests.test_study_transfer import inputs, reseal
+from tests.test_prediction_large_recording import Client
+from tests.test_prediction_run_recovery import fixture as recovery_fixture
+from tests.test_study_transfer import PACK_ID, PRIVATE, blocked, claim, forge, inputs, lock, reseal, unverifiable
+
+fixture = recovery_fixture
+ROUTE = "/api/v1/prediction-study/"
+MiB = 1024 * 1024
+EXAMPLES = Path(__file__).parents[1] / "frontend/src/features/markets/studyExamples.json"
+# What a refusal may say. Each is one of the workstation's public messages.
+TOO_LARGE = "The submitted data is too large."
+INVALID_REQUEST = "Send one JSON object with the study files as text."
+INVALID_DRAFT = "Choose a study file of at most 24 MiB that Krellbot wrote."
+INVALID_CASES = "Check the cases: a JSON list of 1 to 128 complete BTC study cases, one per contract."
+BUSY = "Another study request is still running."
+STOPPED = "The study upload stopped before it finished. Try again."
+CLOSING = "The workstation is stopping. Start it again to run the study."
+STORAGE = "Temporary storage for this study is unavailable."
 
 
-def workstation(home):
-    app = _build_app(home)
+@pytest.fixture
+def workstation(tmp_path):
+    app = _build_app(tmp_path)
+    return app, session(app)
+
+
+@pytest.fixture(scope="module")
+def draft(tmp_path_factory):
+    """The study file of `inputs()`, made in a home of its own."""
+    return study_transfer.export(tmp_path_factory.mktemp("source"), inputs()).decode()
+
+
+def post(app, headers, action, body):
+    raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+    extra = [("Content-Type", "application/json"), ("Content-Length", str(len(raw)))]
+    return call(app, ROUTE + action, [*headers, *extra], "POST", raw)
+
+
+def answered(result):
+    """The answer of a request that succeeded, which is never cached."""
+    status, extra, body = result
+    assert (status, extra["cache-control"]) == (200, "no-store"), body
+    return body
+
+
+def refused(result, status, code):
+    """A refusal in the shared shape: fixed words under `error`, never cached and never echoing the request."""
+    got, extra, body = result
+    assert (got, set(body), set(body["error"]), body["error"]["code"]) == (status, {"error"}, {"code", "message"}, code)
+    assert extra["cache-control"] == "no-store" and "CANARY" not in json.dumps(body)
+    assert body["error"]["message"] in predictions._PUBLIC_MESSAGES
+    return body["error"]["message"]
+
+
+def cases_text(cases=None):
+    return json.dumps(inputs() if cases is None else cases)
+
+
+def test_a_study_made_here_holds_no_input_and_checks_out_in_a_fresh_home(tmp_path):
+    sender, receiver = tmp_path / "sender", tmp_path / "receiver"
+    app = _build_app(sender)
     headers = session(app)
+    before = files(tmp_path)
+    created = answered(post(app, headers, "export", {"cases": cases_text()}))
+    raw = created["document"].encode()
+    # The library's own study file, which any home on this release makes alike, and what it claims.
+    assert raw == study_transfer.export(tmp_path / "elsewhere", inputs())
+    assert created == {**study_transfer.inspect(raw), "document": created["document"]}
+    assert (created["count"], created["blocked"]) == (3, [])
+    shown = json.dumps(created)
+    assert not any(text in shown for text in PRIVATE) and str(tmp_path) not in shown
+    other = _build_app(receiver)
+    theirs = session(other)
+    assert answered(post(other, theirs, "inspect", {"draft": created["document"]})) == study_transfer.inspect(raw)
+    body = {"draft": created["document"], "cases": cases_text()}
+    verified = answered(post(other, theirs, "verify", body))
+    assert verified == study_transfer.verify(tmp_path / "third", raw, inputs())
+    assert (verified["status"], verified["decisions"], verified["fills"], verified["not_run"]) == ("verified", 3, 2, 1)
+    disputed = answered(post(other, theirs, "rerun", {**body, "index": 0}))
+    assert disputed == study_transfer.rerun(tmp_path / "fourth", raw, inputs(), 0)
+    # Both sides of the decision, every alternative, and what a one-decision rerun cannot check.
+    assert disputed["status"] == "decision_reproduced" and disputed["draft"] == disputed["local"]
+    assert set(disputed["local"]["executions"]) == set(cross_market_study.ALTERNATIVES)
+    assert disputed["unchecked"] == ["other_decisions", "effects", "coverage", "common", "study"]
+    # Neither home holds a file it did not hold before: nothing is saved, armed or recorded.
+    assert files(tmp_path) == before
 
-    def request(action, draft=b"", cases=b"", index=None, *, csrf=True, header=None):
-        info = {"draft_size": len(draft)}
-        if index is not None:
-            info["index"] = index
-        body = (canonical(info) if header is None else header) + b"\n" + draft + cases
-        h = headers if csrf else headers[:-1]
-        return call(
-            app,
-            "/api/v1/prediction-study/" + action,
-            [*h, ("Content-Type", "application/octet-stream"), ("Content-Length", str(len(body)))],
-            "POST",
-            body,
+
+def forged_engine(document):
+    changed = json.loads(document)
+    changed["engine"]["version"] = "0.0.1"
+    return reseal(changed).decode()
+
+
+def claimed_first(document):
+    """The study file with its first decision in the shape a block writes, as if its home had blocked it."""
+    changed = json.loads(document)
+    changed["decisions"][0] = claim(changed["decisions"][0])
+    return reseal(changed).decode()
+
+
+CHANGES = {
+    "a fill": (lambda d: forge(json.loads(d), "fill").decode(), inputs, 0),
+    "a skip": (lambda d: forge(json.loads(d), "skip").decode(), inputs, 1),
+    "an outcome": (lambda d: forge(json.loads(d), "outcome").decode(), inputs, 1),
+    "another release": (forged_engine, inputs, 0),
+    "cases in another order": (lambda d: d, lambda: inputs()[::-1], 0),
+    "a case left out": (lambda d: d, lambda: inputs()[:2], 0),
+    "a decision the sender says it blocked": (claimed_first, inputs, 0),
+}
+
+
+@pytest.mark.parametrize(("change", "cases", "index"), CHANGES.values(), ids=CHANGES)
+def test_every_difference_and_claim_is_the_librarys_own_answer(workstation, tmp_path, draft, change, cases, index):
+    app, headers = workstation
+    sent = change(draft)
+    body = {"draft": sent, "cases": cases_text(cases())}
+    expected = study_transfer.verify(tmp_path / "library", sent.encode(), cases())
+    assert answered(post(app, headers, "verify", body)) == expected
+    assert expected["status"] in ("mismatch", "unverifiable")
+    rerun = study_transfer.rerun(tmp_path / "library", sent.encode(), cases(), index)
+    assert answered(post(app, headers, "rerun", {**body, "index": index})) == rerun
+
+
+def test_a_withheld_forecast_stays_withheld_when_a_study_is_made_checked_or_disputed(tmp_path, fixture):
+    _, clock, client, _ = fixture
+    locked_registry(tmp_path, client, clock)
+    app = _build_app(tmp_path)
+    headers = session(app)
+    cases = [case(market="TRAIN"), case(market="TEST")]
+    before = (tmp_path / "ops.sqlite").read_bytes()
+    # Made here, the withheld decision is the closed shape a block writes: no forecast, replay or outcome.
+    created = answered(post(app, headers, "export", {"cases": cases_text(cases)}))
+    row = json.loads(created["document"])["decisions"][1]
+    assert created["blocked"] == [1] and row == claim(row, "forecast_withheld")
+    # Made elsewhere and checked here, the decision is blocked before anything is compared, with no result.
+    elsewhere = study_transfer.export(tmp_path / "source", cases).decode()
+    body = {"draft": elsewhere, "cases": cases_text(cases)}
+    assert answered(post(app, headers, "verify", body)) == blocked(1, "forecast_withheld")
+    assert answered(post(app, headers, "rerun", {**body, "index": 1})) == blocked(1, "forecast_withheld")
+    assert answered(post(app, headers, "rerun", {**body, "index": 0}))["status"] == "decision_reproduced"
+    # The study file made here gives no other home anything to check about the withheld decision.
+    other = _build_app(tmp_path / "unlocked")
+    theirs = session(other)
+    body = {"draft": created["document"], "cases": cases_text(cases)}
+    assert answered(post(other, theirs, "verify", body)) == unverifiable(1, "forecast_withheld")
+    assert answered(post(other, theirs, "rerun", {**body, "index": 1})) == unverifiable(1, "forecast_withheld")
+    assert (tmp_path / "ops.sqlite").read_bytes() == before
+
+
+def test_a_holdout_lock_blocks_its_decision_where_it_is_kept_and_nowhere_shows_a_result(tmp_path, draft):
+    locked = tmp_path / "locked"
+    lock(locked, PACK_ID)
+    app = _build_app(locked)
+    headers = session(app)
+    body = {"draft": draft, "cases": cases_text()}
+    assert answered(post(app, headers, "verify", body)) == blocked(0, "holdout_overlap")
+    assert answered(post(app, headers, "rerun", {**body, "index": 0})) == blocked(0, "holdout_overlap")
+    created = answered(post(app, headers, "export", {"cases": cases_text()}))
+    row = json.loads(created["document"])["decisions"][0]
+    assert created["blocked"] == [0] and row == claim(row)
+
+
+def test_unreadable_forecast_records_or_holdout_locks_refuse_with_fixed_words_and_no_result(
+    workstation, tmp_path, draft
+):
+    app, headers = workstation
+    body = {"draft": draft, "cases": cases_text()}
+    path = holdout_locks_path(tmp_path)
+    path.parent.mkdir(parents=True)
+    path.write_text("{")
+    message = refused(post(app, headers, "export", {"cases": cases_text()}), 503, "holdout_locks_unreadable")
+    assert message == "The local holdout locks could not be read, so no study ran."
+    for action, extra in (("verify", {}), ("rerun", {"index": 1})):
+        result = answered(post(app, headers, action, {**body, **extra}))
+        assert (result["status"], result["reason"], result["index"]) == ("refused", "holdout_locks_unreadable", None)
+        assert "draft" not in result and str(tmp_path) not in json.dumps(result)
+    path.unlink()
+    (tmp_path / "ops.sqlite").write_bytes(b"CANARY: not a database")
+    message = refused(post(app, headers, "export", {"cases": cases_text()}), 503, "forecasts_unavailable")
+    assert message == "The local forecast records could not be read, so no study ran."
+    result = answered(post(app, headers, "verify", body))
+    assert (result["status"], result["reason"]) == ("refused", "forecasts_unavailable")
+
+
+@pytest.mark.parametrize("failure", [OSError(28, "CANARY"), sqlite3.OperationalError("CANARY"), StoreError("CANARY")])
+def test_a_temporary_ledger_that_cannot_be_made_refuses_with_fixed_words(workstation, draft, monkeypatch, failure):
+    app, headers = workstation
+
+    def fails(*args, **kwargs):
+        raise failure
+
+    monkeypatch.setattr(cross_market_study, "record", fails)
+    for action, body in (
+        ("export", {"cases": cases_text()}),
+        ("verify", {"draft": draft, "cases": cases_text()}),
+        ("rerun", {"draft": draft, "cases": cases_text(), "index": 0}),
+    ):
+        assert refused(post(app, headers, action, body), 503, "study_storage_unavailable") == STORAGE
+
+
+def test_malformed_requests_files_and_cases_are_refused_with_fixed_words(workstation, tmp_path, draft):
+    app, headers = workstation
+    cases = cases_text()
+    goods = {
+        "export": {"cases": cases},
+        "inspect": {"draft": draft},
+        "verify": {"draft": draft, "cases": cases},
+        "rerun": {"draft": draft, "cases": cases, "index": 0},
+    }
+    before = files(tmp_path)
+    for action, good in goods.items():
+        raw = json.dumps(good).encode()
+        first = next(iter(good))
+        for name, body in {
+            "a repeated field": b'{"CANARY": 1, "CANARY": 2, ' + raw[1:],
+            "a byte that is not UTF-8": raw.replace(b'": "', b'": "\xffCANARY', 1),
+            "NaN": raw.replace(b": ", b': NaN, "CANARY": ', 1),
+            "deep nesting": b"[" * 60_000,
+            "not an object": b'["CANARY"]',
+            "nothing": b"",
+            "an extra field": json.dumps({**good, "CANARY": True}).encode(),
+            "a missing field": json.dumps({k: v for k, v in good.items() if k != first}).encode(),
+            "a file as a JSON value": json.dumps({**good, first: json.loads(good[first])}).encode(),
+        }.items():
+            assert refused(post(app, headers, action, body), 400, "invalid_study_request") == INVALID_REQUEST, (
+                action,
+                name,
+            )
+    rerun = goods["rerun"]
+    for index in (True, 0.0, "0", None):
+        refused(post(app, headers, "rerun", {**rerun, "index": index}), 400, "invalid_study_request")
+    for index in (-1, 3):
+        message = refused(post(app, headers, "rerun", {**rerun, "index": index}), 400, "invalid_study_request")
+        assert message == "Choose a decision in the study file."
+    # A study file that is not one, or that Krellbot did not write as it is, is refused before anything runs.
+    genuine = json.loads(draft)
+    changed = {**genuine, "decisions": [{**genuine["decisions"][0], "decision_ms": 1}, *genuine["decisions"][1:]]}
+    for action in ("inspect", "verify", "rerun"):
+        sent = {key: value for key, value in goods[action].items()}
+        for bad in ("{", '{"format": "CANARY"}', draft.replace('"format"', '"format":1,"format"', 1), "\ud800", ""):
+            message = refused(post(app, headers, action, {**sent, "draft": bad}), 400, "invalid_study_draft")
+            assert message == INVALID_DRAFT
+        message = refused(
+            post(app, headers, action, {**sent, "draft": json.dumps(changed)}), 400, "study_draft_changed"
         )
+        assert message == "The study file does not match its own digest."
+    # Cases that are not JSON, hold a repeated key or NaN, or that the library refuses. Checked against a study,
+    # a list of another length is no refusal: the library names the difference in the number of cases.
+    malformed = ("{", '[{"CANARY": 1, "CANARY": 2}]', "[NaN]", "[" * 60_000, "\ud800", "{}")
+    for action in ("export", "verify", "rerun"):
+        for bad in malformed + (("[]", "[1]") if action == "export" else ()):
+            sent = {**goods[action], "cases": bad}
+            assert refused(post(app, headers, action, sent), 400, "invalid_study_cases") == INVALID_CASES, (action, bad)
+    assert files(tmp_path) == before
 
-    return request
 
-
-def test_user_chosen_inputs_verify_in_one_home_and_detect_tampering_in_another(tmp_path):
-    cases = canonical(inputs())
-    first = workstation(tmp_path / "first")
-    second = workstation(tmp_path / "second")
-    assert first("export", cases=cases, csrf=False)[0] == 403
-    status, headers, result = first("export", cases=cases)
-    assert status == 200 and "no-store" in str(headers)
-    assert result["status"] == "draft" and result["count"] == 2
-    assert "secret_token" not in str(result) and "/home/" not in str(result)
-    draft = result.pop("document").encode()
-    assert second("inspect", draft)[2] == result
-    assert second("verify", draft, cases, csrf=False)[0] == 403
-    assert second("verify", draft, cases)[2] == {
-        "status": "verified",
-        "study_sha256": result["study_sha256"],
-        "fills": 1,
-        "skips": 1,
+def test_each_route_reads_at_most_its_limit_and_each_file_at_most_its_own(workstation, monkeypatch):
+    app, headers = workstation
+    # A study file can hold the library's own 24 MiB, and so can a cases file. JSON escaping at most doubles them.
+    assert studies.DRAFT_BYTES == study_transfer.MAX_BYTES == studies.CASES_BYTES == 24 * MiB
+    assert {action: studies._limit(action) for action in studies._FIELDS} == {
+        "export": 48 * MiB + 256,
+        "inspect": 48 * MiB + 256,
+        "verify": 96 * MiB + 256,
+        "rerun": 96 * MiB + 256,
     }
-    forged = json.loads(draft)
-    forged["decisions"][1]["executions"]["spot"]["skip"] = "stale_close"
-    changed = reseal(forged)
-    assert second("verify", changed, cases)[2] == {
-        "status": "mismatch",
-        "index": 1,
-        "alternative": "spot",
-        "reason": "skip",
-        "step": None,
+    monkeypatch.setattr(studies, "DRAFT_BYTES", 1000)
+    monkeypatch.setattr(studies, "CASES_BYTES", 2000)
+    for action, limit in (("export", 4256), ("inspect", 2256), ("verify", 6256), ("rerun", 6256)):
+        # The largest body each route reads is read. One byte more is refused unread.
+        assert refused(post(app, headers, action, b" " * limit), 400, "invalid_study_request") == INVALID_REQUEST
+        assert refused(post(app, headers, action, b" " * (limit + 1)), 413, "payload_too_large") == TOO_LARGE
+    # A file's limit counts its own UTF-8 bytes, inside a body the route reads: "é" is two.
+    for field, action, limit, code in (
+        ("draft", "inspect", 1000, "invalid_study_draft"),
+        ("cases", "export", 2000, "invalid_study_cases"),
+    ):
+        for text in (" " * limit, "é" * (limit // 2)):
+            body = json.dumps({field: text}, ensure_ascii=False).encode()
+            refused(post(app, headers, action, body), 400, code)
+        for text in (" " * (limit + 1), "é" * (limit // 2 + 1)):
+            body = json.dumps({field: text}, ensure_ascii=False).encode()
+            assert refused(post(app, headers, action, body), 413, "payload_too_large") == TOO_LARGE
+
+
+def test_a_body_without_a_length_is_refused_once_it_passes_the_limit(workstation, monkeypatch):
+    app, headers = workstation
+    monkeypatch.setattr(studies, "CASES_BYTES", 450)
+    client = Client(b" " * 10_000, size=100)
+    status, body = asyncio.run(client.request(app, headers, ROUTE + "export"))
+    assert (status, body["error"]["code"]) == (413, "payload_too_large")
+    # Refused at the chunk that passes 1,156 bytes, long before the end of the body.
+    assert client.reads == 12
+
+
+@pytest.mark.parametrize("action", ["export", "inspect", "verify", "rerun"])
+def test_a_refused_caller_is_turned_away_before_any_body_is_read(workstation, monkeypatch, action):
+    served, headers = workstation
+    monkeypatch.setattr(studies, "DRAFT_BYTES", 1000)
+    monkeypatch.setattr(studies, "CASES_BYTES", 1000)
+    taken = []
+
+    async def app(scope, receive, send):
+        async def counted():
+            message = await receive()
+            taken.append(message["type"])
+            return message
+
+        await served(scope, counted, send)
+
+    host, origin, cookie, csrf = headers
+    callers = {
+        "no CSRF token": [host, origin, cookie],
+        "no session": [host, origin, csrf],
+        "no origin": [host, cookie, csrf],
+        "another origin": [host, ("Origin", "http://evil.example"), cookie, csrf],
+        "another host": [("Host", "evil.example"), origin, cookie, csrf],
     }
-    replay = second("rerun", changed, cases, 1)[2]
-    assert replay["status"] == "mismatch" and replay["index"] == 1
-    assert replay["draft"]["executions"]["spot"]["skip"] == "stale_close"
-    assert replay["actual"]["executions"]["spot"]["skip"] == "no_available_close"
-    assert second("rerun", changed, cases, 0)[2]["status"] == "decision_reproduced"
-    for root in (tmp_path / "first", tmp_path / "second"):
-        assert not (root / "ops.sqlite").exists() and not (root / "drafts").exists()
+    bodies = {"too large": b" " * (studies._limit(action) + 1), "not JSON": b"{", "a repeated key": b'{"a": 1, "a": 2}'}
+    for caller, sent in callers.items():
+        for kind, raw in bodies.items():
+            status, _, body = post(app, sent, action, raw)
+            assert (status, set(body)) == (403, {"detail"}), (caller, kind)
+            assert "http.request" not in taken, (caller, kind)
+    # Let in, the same bodies meet their own checks.
+    assert [post(app, headers, action, raw)[0] for raw in bodies.values()] == [413, 400, 400]
+    assert "http.request" in taken
 
 
-def test_inert_inspection_and_malformed_framing_do_not_run_a_study(tmp_path, monkeypatch):
-    request = workstation(tmp_path)
-    cases = canonical(inputs())
-    draft = study_transfer.export(tmp_path, inputs())
-    monkeypatch.setattr(study_transfer, "study", lambda *args: pytest.fail("unexpected execution"))
-    assert request("inspect", draft)[2]["status"] == "draft"
-    for header in (
-        b'{"draft_size":0,"draft_size":1}',
-        b'{"draft_size":false}',
-        b'{"draft_size":-1}',
-        b'{"draft_size":1,"action":"export"}',
-        b'{"draft_size":67108865}',
-        b" " * 1025,
+def test_reading_the_body_the_study_and_each_answer_stay_off_the_event_loop(workstation, draft, monkeypatch):
+    app, headers = workstation
+    seen = []
+
+    def where():
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return "worker thread"
+        return "event loop"
+
+    def watched(name, function):
+        def run(*args, **kwargs):
+            seen.append((name, where()))
+            return function(*args, **kwargs)
+
+        return run
+
+    render = JSONResponse.render
+
+    def rendered(self, content):
+        if isinstance(content, dict) and ("status" in content or "error" in content):
+            seen.append(("answer", where()))
+        return render(self, content)
+
+    monkeypatch.setattr(studies, "_request", watched("body", studies._request))
+    for name in ("export", "inspect", "verify", "rerun"):
+        monkeypatch.setattr(study_transfer, name, watched(name, getattr(study_transfer, name)))
+    monkeypatch.setattr(JSONResponse, "render", rendered)
+    body = {"draft": draft, "cases": cases_text()}
+    for action, sent in (
+        ("export", {"cases": body["cases"]}),
+        ("inspect", {"draft": draft}),
+        ("verify", body),
+        ("rerun", {**body, "index": 0}),
+        ("verify", {**body, "cases": "{"}),
     ):
-        assert request("inspect", draft, header=header)[0] == 400
-    for args in (
-        ("inspect", draft, cases),
-        ("verify", draft),
-        ("rerun", draft, cases, True),
-        ("verify", draft, cases, 0),
-        ("export", draft, cases),
-        ("arm", draft, cases),
-        ("export", b"", b'[{"pack":{},"pack":{}}]'),
-        ("inspect", draft[:-1]),
-    ):
-        assert request(*args)[0] == 400
+        assert post(app, headers, action, sent)[0] in (200, 400)
+    assert {name for name, _ in seen} == {"body", "export", "inspect", "verify", "rerun", "answer"}
+    assert {place for _, place in seen} == {"worker thread"}
+
+
+def held(monkeypatch, name="verify"):
+    """Hold the library's ``name`` until released. Returns (started, release, finished)."""
+    started, release, finished = threading.Event(), threading.Event(), threading.Event()
+    real = getattr(study_transfer, name)
+
+    def hold(*args):
+        started.set()
+        try:
+            assert release.wait(30)
+            return real(*args)
+        finally:
+            finished.set()
+
+    monkeypatch.setattr(study_transfer, name, hold)
+    return started, release, finished
+
+
+async def until_free(app, headers, body):
+    """Ask again until the place is free, within a generous bound, and return that answer."""
+    for _ in range(3000):
+        after = await Client(body).request(app, headers, ROUTE + "inspect")
+        if after[0] != 409:
+            return after
+        await asyncio.sleep(0.01)
+    return after
+
+
+def test_one_study_request_runs_at_a_time_and_keeps_its_place_until_its_study_ends(workstation, draft, monkeypatch):
+    app, headers = workstation
+    started, release, finished = held(monkeypatch)
+    verify = json.dumps({"draft": draft, "cases": cases_text()}).encode()
+    inspect = json.dumps({"draft": draft}).encode()
+    others = {
+        "export": json.dumps({"cases": cases_text()}).encode(),
+        "inspect": inspect,
+        "verify": verify,
+        "rerun": json.dumps({"draft": draft, "cases": cases_text(), "index": 0}).encode(),
+    }
+
+    async def overlap():
+        first = asyncio.ensure_future(Client(verify).request(app, headers, ROUTE + "verify"))
+        try:
+            assert await asyncio.to_thread(started.wait, 30)
+            busy = [await Client(body).request(app, headers, ROUTE + action) for action, body in others.items()]
+            runs = await Client().request(app, headers, "/api/v1/prediction-paper/runs", "GET")
+            # A request that ends early, as when the server drops it, does not give back the place.
+            first.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await first
+            still = await Client(inspect).request(app, headers, ROUTE + "inspect")
+        finally:
+            release.set()
+        assert await asyncio.to_thread(finished.wait, 30)
+        return busy, runs, still, await until_free(app, headers, inspect)
+
+    busy, runs, still, after = asyncio.run(overlap())
+    refusal = (409, {"error": {"code": "study_busy", "message": BUSY}})
+    assert busy == [refusal] * 4 and still == refusal and runs[0] == 200
+    assert after == (200, study_transfer.inspect(draft.encode()))
+
+
+def test_stopping_the_workstation_answers_at_once_and_the_study_keeps_its_place_until_it_ends(
+    workstation, draft, monkeypatch
+):
+    app, headers = workstation
+    closing = app.state.krellbot.closing
+    started, release, finished = held(monkeypatch)
+    verify = json.dumps({"draft": draft, "cases": cases_text()}).encode()
+    inspect = json.dumps({"draft": draft}).encode()
+
+    async def stop_during_study():
+        request = asyncio.ensure_future(Client(verify).request(app, headers, ROUTE + "verify"))
+        try:
+            assert await asyncio.to_thread(started.wait, 30)
+            closing.set()
+            # A generous bound, not a timing claim: the request ends at the next wake, not when the study ends.
+            done, _ = await asyncio.wait({request}, timeout=30)
+            assert done and not finished.is_set()
+            closing.clear()
+            # The study cannot be interrupted, so it keeps the place until its thread ends.
+            busy = await Client(inspect).request(app, headers, ROUTE + "inspect")
+        finally:
+            release.set()
+        assert await asyncio.to_thread(finished.wait, 30)
+        return request.result(), busy, await until_free(app, headers, inspect)
+
+    stopped, busy, after = asyncio.run(stop_during_study())
+    assert stopped == (503, {"error": {"code": "workstation_stopping", "message": CLOSING}})
+    assert busy[0] == 409 and after == (200, study_transfer.inspect(draft.encode()))
+
+
+def test_a_stalled_dropped_or_stopped_upload_gives_back_its_place(workstation, draft, monkeypatch):
+    app, headers = workstation
+    body = json.dumps({"draft": draft}).encode()
+    idle = predictions._UPLOAD_IDLE_SECONDS
+    monkeypatch.setattr(predictions, "_UPLOAD_IDLE_SECONDS", 0.05)
+
+    def upload(**client):
+        return asyncio.run(Client(body, **client).request(app, headers, ROUTE + "inspect"))
+
+    assert upload(size=100, stall=True) == (408, {"error": {"code": "upload_stopped", "message": STOPPED}})
+    assert upload(size=100, cut=2) == (400, {"error": {"code": "upload_stopped", "message": STOPPED}})
+    # Only the workstation stopping can end this stalled upload during the test.
+    monkeypatch.setattr(predictions, "_UPLOAD_IDLE_SECONDS", 600)
+    closing = app.state.krellbot.closing
+
+    async def stop_during_upload():
+        client = Client(body, size=100, stall=True)
+        request = asyncio.ensure_future(client.request(app, headers, ROUTE + "inspect"))
+        while not client.sent and not request.done():
+            await asyncio.sleep(0)
+        closing.set()
+        done, _ = await asyncio.wait({request}, timeout=30)
+        assert done
+        return request.result()
+
+    assert asyncio.run(stop_during_upload()) == (503, {"error": {"code": "workstation_stopping", "message": CLOSING}})
+    closing.clear()
+    monkeypatch.setattr(predictions, "_UPLOAD_IDLE_SECONDS", idle)
+    assert upload() == (200, study_transfer.inspect(draft.encode()))
+
+
+# The parts of an answer that name the engine release, so they change with every release. A difference in the
+# release names both releases.
+RELEASE = ("study_sha256", "document")
+
+
+def answer(result):
+    status, _, body = result
+    return body if status == 200 else {"status": status, "body": body}
+
+
+def answers(root):
+    """The study panel's examples: the documented three cases made, inspected, verified and disputed."""
+    found = {}
+    sender = _build_app(root / "sender")
+    receiver = _build_app(root / "receiver")
+    mine, theirs = session(sender), session(receiver)
+    cases = cases_text()
+    found["created"] = answer(post(sender, mine, "export", {"cases": cases}))
+    sent = found["created"]["document"]
+    body = {"draft": sent, "cases": cases}
+    found["inspected"] = answer(post(receiver, theirs, "inspect", {"draft": sent}))
+    found["verified"] = answer(post(receiver, theirs, "verify", body))
+    found["reproduced"] = answer(post(receiver, theirs, "rerun", {**body, "index": 0}))
+    found["skipped"] = answer(post(receiver, theirs, "rerun", {**body, "index": 1}))
+    fill = forge(json.loads(sent), "fill").decode()
+    found["fill_mismatch"] = answer(post(receiver, theirs, "verify", {**body, "draft": fill}))
+    found["fill_mismatch_rerun"] = answer(post(receiver, theirs, "rerun", {**body, "draft": fill, "index": 0}))
+    clock = forge(json.loads(sent), "clock").decode()
+    found["clock_mismatch"] = answer(post(receiver, theirs, "verify", {**body, "draft": clock}))
+    found["engine_mismatch"] = answer(post(receiver, theirs, "verify", {**body, "draft": forged_engine(sent)}))
+    found["input_mismatch"] = answer(post(receiver, theirs, "verify", {**body, "cases": cases_text(inputs()[::-1])}))
+    found["cases_mismatch"] = answer(post(receiver, theirs, "verify", {**body, "cases": cases_text(inputs()[:2])}))
+    genuine = json.loads(sent)
+    changed = {**genuine, "decisions": [{**genuine["decisions"][0], "decision_ms": 1}, *genuine["decisions"][1:]]}
+    found["draft_changed"] = answer(post(receiver, theirs, "inspect", {"draft": json.dumps(changed)}))
+    found["invalid_draft"] = answer(post(receiver, theirs, "inspect", {"draft": "{}"}))
+    found["invalid_cases"] = answer(post(receiver, theirs, "verify", {**body, "cases": "{}"}))
+    # The sending home keeps a holdout lock on the first case's spot window: no other home can check it.
+    lock(root / "locked", PACK_ID)
+    locked = _build_app(root / "locked")
+    found["created_blocked"] = answer(post(locked, session(locked), "export", {"cases": cases}))
+    claimed = {**body, "draft": found["created_blocked"]["document"]}
+    found["unverifiable"] = answer(post(receiver, theirs, "verify", claimed))
+    found["unverifiable_rerun"] = answer(post(receiver, theirs, "rerun", {**claimed, "index": 0}))
+    # The receiving home keeps that lock: it blocks the decision before anything is compared.
+    lock(root / "receiver", PACK_ID)
+    found["blocked"] = answer(post(receiver, theirs, "verify", body))
+    found["blocked_rerun"] = answer(post(receiver, theirs, "rerun", {**body, "index": 0}))
+    holdout_locks_path(root / "receiver").write_text("{", encoding="utf-8")
+    found["refused"] = answer(post(receiver, theirs, "verify", body))
+    found["refused_export"] = answer(post(receiver, theirs, "export", {"cases": cases}))
+    return found
+
+
+def _without_release(found):
+    def kept(value):
+        release = RELEASE + (("expected", "actual") if value.get("group") == "engine" else ())
+        return {k: v for k, v in value.items() if k not in release}
+
+    return {key: kept(value) for key, value in found.items()}
+
+
+def save():
+    with tempfile.TemporaryDirectory() as root:
+        found = answers(Path(root))
+    EXAMPLES.write_text(json.dumps(found, indent=2, sort_keys=True) + "\n", encoding="utf-8")
+
+
+def test_panel_examples_are_the_workstations_own_answers(tmp_path):
+    found = answers(tmp_path)
+    assert [found[key]["status"] for key in ("verified", "reproduced", "skipped", "unverifiable", "blocked")] == [
+        "verified",
+        "decision_reproduced",
+        "decision_reproduced",
+        "unverifiable",
+        "blocked",
+    ]
+    named = ("status", "group", "index", "alternative", "step")
+    assert [tuple(found[key][name] for name in named) for key in ("fill_mismatch", "clock_mismatch")] == [
+        ("mismatch", "fill", 0, "spot", 1),
+        ("mismatch", "clock", 1, None, None),
+    ]
+    assert [found[key]["group"] for key in ("engine_mismatch", "input_mismatch", "cases_mismatch")] == [
+        "engine",
+        "input",
+        "cases",
+    ]
+    assert found["refused"]["reason"] == "holdout_locks_unreadable"
+    refusals = ("draft_changed", "invalid_draft", "invalid_cases", "refused_export")
+    assert [(found[key]["status"], found[key]["body"]["error"]["code"]) for key in refusals] == [
+        (400, "study_draft_changed"),
+        (400, "invalid_study_draft"),
+        (400, "invalid_study_cases"),
+        (503, "holdout_locks_unreadable"),
+    ]
+    kept = json.loads(EXAMPLES.read_text(encoding="utf-8"))
+    assert _without_release(kept) == _without_release(found)
+    # The parts that name the release keep their form, and the file agrees with itself.
+    assert all(re.fullmatch("[0-9a-f]{64}", kept[key]["study_sha256"]) for key in ("created", "inspected", "verified"))
+    assert kept["created"]["study_sha256"] == kept["inspected"]["study_sha256"] == kept["verified"]["study_sha256"]
+    for key in ("created", "created_blocked"):
+        document = kept[key]["document"].encode()
+        assert {**study_transfer.inspect(document), "document": kept[key]["document"]} == kept[key]
+        assert manifest.canonical(json.loads(document)) == document
+    assert study_transfer.inspect(kept["created"]["document"].encode()) == kept["inspected"]
+    engine = kept["engine_mismatch"]
+    assert engine["expected"]["version"] == "0.0.1" and engine["expected"] != engine["actual"]
+    assert all(set(side) == {"version", "uv_lock_sha256"} for side in (engine["expected"], engine["actual"]))

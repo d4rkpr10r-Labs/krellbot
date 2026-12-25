@@ -1,64 +1,277 @@
-"""Explicit, workstation-local transfer actions for frozen BTC studies."""
+"""Create a frozen BTC study, inspect one made elsewhere, verify it and rerun one decision (ADR 1306).
 
+The four loopback routes of the Markets panel. They call `study_transfer` as it is and answer with what it
+returns. Each checks the session, CSRF token, origin and host before it reads the body. Like the large
+recording import, the four share one place, taken before a body is read and held until its worker thread
+ends, and give up an upload that stops sending or a workstation that is stopping. The body is one JSON
+object in UTF-8 with no repeated keys and no NaN or Infinity, and each file in it is a JSON string: the
+study file reaches the library as its own bytes, and each file has its own limit. Parsing the body, the
+study and rendering the answer all happen in the worker thread. A refusal carries fixed words only.
+
+Nothing is written to the home: a study reads only the forecast registry's masked list and the holdout
+locks, and each replay runs in a temporary ledger outside the home. Nothing is saved, armed or deployed,
+and a study file holds digests of the inputs, never the inputs. A study cannot be interrupted: once its
+thread starts it runs to the end, even after its client leaves or the workstation starts to stop, and only
+then gives back the place. A verified study is research evidence on recorded data, never market performance.
+"""
+
+from __future__ import annotations
+
+import asyncio
 import json
-from threading import Lock
+import sqlite3
 
-from fastapi import Request
+from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
-from starlette.concurrency import run_in_threadpool
+from starlette.requests import ClientDisconnect
 
+from krellbot.api import predictions
 from krellbot.application import study_transfer
-from krellbot.research.experiment_manifest import MAX_BYTES, _unique
-from krellbot.research.holdout_locks import HoldoutLockRefusal
+from krellbot.application.cross_market_study import REGISTRY_UNAVAILABLE
+from krellbot.application.experiment_verifier import ExperimentRefused
+from krellbot.predictions.public_http import PredictionReadError
+from krellbot.storage.database import StoreError
+
+_PATH = "/api/v1/prediction-study/"
+# The most a study file can hold: the library's own limit, 24 MiB.
+DRAFT_BYTES = study_transfer.MAX_BYTES
+# The most a cases file can hold. The library sets no byte limit on cases, so this is the same 24 MiB.
+CASES_BYTES = 24 * 1024 * 1024
+# The request's own fields around the files.
+_ENVELOPE = 256
+# The fields of each request. A file is a JSON string, and a decision is its index in the study file.
+_FIELDS = {
+    "export": ("cases",),
+    "inspect": ("draft",),
+    "verify": ("draft", "cases"),
+    "rerun": ("draft", "cases", "index"),
+}
+# What the library says when a study file's own digest does not match the rest of it.
+_HASH_MISMATCH = "Study draft hash mismatch."
+
+_TOO_LARGE = "The submitted data is too large."
+_INVALID_REQUEST = "Send one JSON object with the study files as text."
+_NO_DECISION = "Choose a decision in the study file."
+_INVALID_DRAFT = "Choose a study file of at most 24 MiB that Krellbot wrote."
+_DRAFT_CHANGED = "The study file does not match its own digest."
+_INVALID_CASES = "Check the cases: a JSON list of 1 to 128 complete BTC study cases, one per contract."
+_BUSY = "Another study request is still running."
+_STOPPED = "The study upload stopped before it finished. Try again."
+_CLOSING = "The workstation is stopping. Start it again to run the study."
+_STORAGE = "Temporary storage for this study is unavailable."
+_FORECASTS = "The local forecast records could not be read, so no study ran."
+_LOCKS = "The local holdout locks could not be read, so no study ran."
 
 
-def _reply(body, status=200):
-    return JSONResponse(body, status_code=status, headers={"Cache-Control": "no-store"})
+class _Refusal(Exception):
+    """Why a request is refused: its status, its code and fixed words."""
+
+    def __init__(self, status: int, code: str, message: str):
+        super().__init__(code)
+        self.status, self.code, self.message = status, code, message
 
 
-def _operate(home, action, body):
-    header, sep, data = body.partition(b"\n")
-    if not sep or len(header) > 1024:
-        raise ValueError
-    info = json.loads(header.decode("utf-8"), object_pairs_hook=_unique)
-    keys = {"draft_size", "index"} if action == "rerun" else {"draft_size"}
-    if not isinstance(info, dict) or set(info) != keys:
-        raise ValueError
-    n = info["draft_size"]
-    if type(n) is not int or not 0 <= n <= min(MAX_BYTES, len(data)) or len(data) - n > MAX_BYTES:
-        raise ValueError
-    result = study_transfer.operate(
-        home, action, draft=bytes(data[:n]) or None, cases=bytes(data[n:]) or None, index=info.get("index")
-    )
-    return _reply(result)
+def _refused(status: int, code: str, message: str) -> JSONResponse:
+    return predictions._error(PredictionReadError(status, code, message))
 
 
-def register(app):
+def _limit(action: str) -> int:
+    """The most a request body can hold. JSON escaping at most doubles the UTF-8 bytes of JSON text."""
+    sizes = {"draft": DRAFT_BYTES, "cases": CASES_BYTES, "index": 0}
+    return _ENVELOPE + 2 * sum(sizes[field] for field in _FIELDS[action])
+
+
+def _constant(name):
+    raise ValueError(f"Non-finite number {name}.")
+
+
+def _json(text: str):
+    return json.loads(text, object_pairs_hook=predictions._unique_keys, parse_constant=_constant)
+
+
+def _request(raw: bytearray, fields: tuple[str, ...]) -> dict:
+    """The body as one JSON object with exactly ``fields``. Raises `_Refusal`."""
+    try:
+        text = raw.decode("utf-8")
+        # The thread owns the body from here. Clearing it gives back its memory before the study runs.
+        raw.clear()
+        body = _json(text)
+    except (ValueError, RecursionError):
+        raise _Refusal(400, "invalid_study_request", _INVALID_REQUEST) from None
+    if (
+        not isinstance(body, dict)
+        or set(body) != set(fields)
+        or any(not isinstance(body[field], str) for field in fields if field != "index")
+        or ("index" in body and type(body["index"]) is not int)
+    ):
+        raise _Refusal(400, "invalid_study_request", _INVALID_REQUEST)
+    return body
+
+
+def _sized(text: str, limit: int, code: str, message: str) -> bytes:
+    """A file's own UTF-8 bytes, at most ``limit`` of them. A lone surrogate is in no file."""
+    try:
+        raw = text.encode("utf-8")
+    except UnicodeEncodeError:
+        raise _Refusal(400, code, message) from None
+    if len(raw) > limit:
+        raise _Refusal(413, "payload_too_large", _TOO_LARGE)
+    return raw
+
+
+def _draft(text: str) -> tuple[bytes, dict]:
+    """The study file's bytes and what it claims, checked as the library checks it. Nothing runs."""
+    raw = _sized(text, DRAFT_BYTES, "invalid_study_draft", _INVALID_DRAFT)
+    try:
+        return raw, study_transfer.inspect(raw)
+    except ValueError as exc:
+        if str(exc) == _HASH_MISMATCH:
+            raise _Refusal(400, "study_draft_changed", _DRAFT_CHANGED) from None
+        raise _Refusal(400, "invalid_study_draft", _INVALID_DRAFT) from None
+
+
+def _cases(text: str):
+    """The cases file as JSON. The library checks every case."""
+    _sized(text, CASES_BYTES, "invalid_study_cases", _INVALID_CASES)
+    try:
+        return _json(text)
+    except (ValueError, RecursionError):
+        raise _Refusal(400, "invalid_study_cases", _INVALID_CASES) from None
+
+
+def _export(home, body: dict) -> dict:
+    """A new study file of these cases, what it claims and its text. Decisions this home blocks carry nothing."""
+    cases = _cases(body["cases"])
+    try:
+        raw = study_transfer.export(home, cases)
+    except ExperimentRefused as exc:
+        # The forecast records or holdout locks could not be read, so no study shows what they hold back.
+        raise _Refusal(503, exc.code, _FORECASTS if exc.code == REGISTRY_UNAVAILABLE else _LOCKS) from None
+    except ValueError:
+        raise _Refusal(400, "invalid_study_cases", _INVALID_CASES) from None
+    return {**study_transfer.inspect(raw), "document": raw.decode("ascii")}
+
+
+def _inspect(home, body: dict) -> dict:
+    return _draft(body["draft"])[1]
+
+
+def _verify(home, body: dict) -> dict:
+    raw, _ = _draft(body["draft"])
+    cases = _cases(body["cases"])
+    try:
+        return study_transfer.verify(home, raw, cases)
+    except ValueError:
+        # The study file has passed its checks, so only the cases are left.
+        raise _Refusal(400, "invalid_study_cases", _INVALID_CASES) from None
+
+
+def _rerun(home, body: dict) -> dict:
+    raw, claims = _draft(body["draft"])
+    index = body["index"]
+    if not 0 <= index < claims["count"]:
+        raise _Refusal(400, "invalid_study_request", _NO_DECISION)
+    cases = _cases(body["cases"])
+    try:
+        return study_transfer.rerun(home, raw, cases, index)
+    except ValueError:
+        raise _Refusal(400, "invalid_study_cases", _INVALID_CASES) from None
+
+
+_ACTIONS = {"export": _export, "inspect": _inspect, "verify": _verify, "rerun": _rerun}
+
+
+def _work(action: str, home, raw: bytearray) -> JSONResponse:
+    """Parse the body, run the action and render its answer, all in the worker thread."""
+    try:
+        return JSONResponse(_ACTIONS[action](home, _request(raw, _FIELDS[action])), headers=predictions._NO_STORE)
+    except _Refusal as refusal:
+        return _refused(refusal.status, refusal.code, refusal.message)
+    except (OSError, StoreError, sqlite3.Error):
+        # A replay's temporary ledger could not be made or used. Nothing in the home is touched.
+        return _refused(503, "study_storage_unavailable", _STORAGE)
+
+
+def register(app: FastAPI) -> None:
     from krellbot.api.app import _gate_state_change
 
-    busy = Lock()
+    # One study request at a time per app, from the first byte of its body until its thread ends.
+    # Read and set only on the event loop.
+    place = {"busy": False}
 
-    @app.post("/api/v1/prediction-study/{action}")
-    async def study_action(request: Request, action: str):
+    async def handle(request: Request, action: str):
         state = request.app.state.krellbot
         denied = _gate_state_change(request, state)
         if denied is not None:
             return denied
-        if request.query_params or action not in {"export", "inspect", "verify", "rerun"}:
-            return _reply({"status": "unverifiable"}, 400)
-        if not busy.acquire(blocking=False):
-            return _reply({"status": "busy"}, 409)
+        limit = _limit(action)
+        declared = request.headers.get("content-length", "")
+        if declared.isascii() and declared.isdigit():
+            digits = declared.lstrip("0")
+            # Counted before int(): a length of thousands of digits is too large, never a crash.
+            if len(digits) > len(str(limit)) or int(digits or "0") > limit:
+                return _refused(413, "payload_too_large", _TOO_LARGE)
+        if place["busy"]:
+            return _refused(409, "study_busy", _BUSY)
+
+        place["busy"] = True
+        closing = asyncio.ensure_future(predictions._until_set(state.closing))
+        raw, chunk, job = bytearray(), None, None
         try:
-            limit = 1025 + MAX_BYTES * (1 if action in {"inspect", "export"} else 2)
-            body = bytearray()
-            async for chunk in request.stream():
-                if len(body) + len(chunk) > limit:
-                    return _reply({"status": "unverifiable"}, 413)
-                body.extend(chunk)
-            return await run_in_threadpool(_operate, state.home, action, body)
-        except (HoldoutLockRefusal, OSError):
-            return _reply({"status": "unverifiable"}, 409)
-        except (ValueError, TypeError, ArithmeticError, RecursionError, KeyError, AttributeError):
-            return _reply({"status": "unverifiable"}, 400)
+            chunks = request.stream()
+            while True:
+                chunk = asyncio.ensure_future(chunks.__anext__())
+                # asyncio.wait never cancels the read, so the wait restarts with each chunk.
+                await asyncio.wait(
+                    {chunk, closing}, timeout=predictions._UPLOAD_IDLE_SECONDS, return_when=asyncio.FIRST_COMPLETED
+                )
+                if closing.done():
+                    return _refused(503, "workstation_stopping", _CLOSING)
+                if not chunk.done():
+                    return _refused(408, "upload_stopped", _STOPPED)
+                try:
+                    data = chunk.result()
+                except StopAsyncIteration:
+                    break
+                if len(raw) + len(data) > limit:
+                    return _refused(413, "payload_too_large", _TOO_LARGE)
+                raw.extend(data)
+            job = asyncio.ensure_future(asyncio.to_thread(_work, action, state.home, raw))
+        except ClientDisconnect:
+            return _refused(400, "upload_stopped", _STOPPED)
         finally:
-            busy.release()
+            if chunk is not None and not chunk.cancel() and not chunk.cancelled():
+                # Retrieved, so a read that failed as the workstation stopped logs nothing.
+                chunk.exception()
+            if job is None:
+                closing.cancel()
+                place["busy"] = False
+
+        def ended(_):
+            # The place is given back when the thread ends, not when this request does.
+            place["busy"] = False
+            closing.cancel()
+
+        job.add_done_callback(ended)
+        # Waits never cancel the job, so a request that ends early cannot free the place while the study runs.
+        await asyncio.wait({job, closing}, return_when=asyncio.FIRST_COMPLETED)
+        if job.done():
+            return job.result()
+        # The study runs on in its thread, writing nothing to the home, and gives back the place when it ends.
+        return _refused(503, "workstation_stopping", _CLOSING)
+
+    @app.post(_PATH + "export")
+    async def study_export(request: Request):
+        return await handle(request, "export")
+
+    @app.post(_PATH + "inspect")
+    async def study_inspect(request: Request):
+        return await handle(request, "inspect")
+
+    @app.post(_PATH + "verify")
+    async def study_verify(request: Request):
+        return await handle(request, "verify")
+
+    @app.post(_PATH + "rerun")
+    async def study_rerun(request: Request):
+        return await handle(request, "rerun")

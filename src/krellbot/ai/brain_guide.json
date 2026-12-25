@@ -34,7 +34,7 @@
     {
       "id": "depends",
       "label": "Depends on the model you pick",
-      "providers": ["openrouter", "custom_openai", "custom_anthropic"],
+      "providers": ["openrouter", "ollama", "custom_openai", "custom_anthropic"],
       "reason": "These connect you to many models, so how well Krell works depends on the one you choose."
     }
   ],
@@ -83,6 +83,11 @@
       "tier": "depends",
       "one_liner": "One account that reaches models from many providers. Check the model you pick.",
       "source_url": "https://openrouter.ai/docs/models"
+    },
+    "ollama": {
+      "tier": "depends",
+      "one_liner": "Models running next to Krellbot, through Ollama. Krell's conversations stay there.",
+      "source_url": "https://ollama.com/library"
     },
     "custom_openai": {
       "tier": "depends",
@@ -140,5 +145,48 @@
       "as_of": "2026-11-28",
       "source_url": "https://docs.mistral.ai/getting-started/models/models_overview/"
     }
-  ]
+  ],
+  "free_models": {
+    "prefer": ["nemotron-3-ultra", "gemma-4-31b", "gemma-4-26b", "nemotron-3.5-super"],
+    "avoid": [
+      {
+        "id": "scaledown/toolcall:free",
+        "reason": "Returns only tool calls, never text."
+      },
+      {
+        "id": "liquid/lfm-3-1.7b:free",
+        "reason": "Too small for multi-step tool use."
+      }
+    ],
+    "min_context": 32768,
+    "as_of": "2026-12-01",
+    "source_url": "https://openrouter.ai/api/v1/models"
+  },
+  "local_models": {
+    "models": [
+      {
+        "label": "Qwen3.5 4B",
+        "tag": "qwen3.5:4b",
+        "memory_gb": 8,
+        "as_of": "2026-12-20",
+        "source_url": "https://ollama.com/library/qwen3.5"
+      },
+      {
+        "label": "Qwen3.5 9B",
+        "tag": "qwen3.5:9b",
+        "memory_gb": 16,
+        "as_of": "2026-12-20",
+        "source_url": "https://ollama.com/library/qwen3.5"
+      }
+    ],
+    "context": {
+      "default_context": 4096,
+      "default_text": "Ollama gives a model 4096 tokens of context by default when the graphics memory is under 24 GiB, and more on computers with more graphics memory. Krell's instructions and tools may not fit in that.",
+      "min_context": 32768,
+      "env_var": "OLLAMA_CONTEXT_LENGTH",
+      "how_to_raise": "Raise the context length with the slider in the Ollama app's settings, or set OLLAMA_CONTEXT_LENGTH=32768 for Ollama and restart it. From a terminal, for example: OLLAMA_CONTEXT_LENGTH=32768 ollama serve. A longer context uses more memory.",
+      "as_of": "2026-12-20",
+      "source_url": "https://docs.ollama.com/context-length"
+    }
+  }
 }

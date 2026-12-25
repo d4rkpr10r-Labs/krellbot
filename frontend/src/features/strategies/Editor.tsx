@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useRef, useState, type ChangeEvent, type KeyboardEvent, type JSX } from "react";
 import "./Editor.signal.css";
 import "./Editor.saveKeyboard.signal.css";
+import { GridReplay } from "./GridReplay";
 import { EditorCsvExport } from "./EditorCsvExport";
 import { summarizeDraftState } from "./draftStateLabel";
 import type {
@@ -128,6 +129,43 @@ function readLabel(pack: Pack | null): string {
   }
   const value = pack.label;
   return typeof value === "string" ? value : "";
+}
+
+/**
+ * The Run hint of a scheduled plan names only the weighted entries, profit
+ * targets, trailing stop, limit model and holding time it has.
+ */
+function recurringPlanHint(pack: Pack | undefined): string {
+  const execution = pack?.execution;
+  const plan: Record<string, unknown> =
+    typeof execution === "object" && execution !== null ? (execution as Record<string, unknown>) : {};
+  const {
+    entries,
+    take_profits: targets,
+    trailing_stop_bps: trail,
+    limit_model: limitModel,
+    time_exit_bars: holding,
+  } = plan;
+  return [
+    "Recurring paper buys can add to the position they build.",
+    "A run started while this strategy holds a position buys nothing until it sells.",
+    Array.isArray(entries) && entries.length > 1 ? "Entry weights split each cycle." : "",
+    targets !== undefined ? "Profit targets sell part of the position, and one stop covers the rest." : "",
+    trail !== undefined ? "The stop trails the highest price since the first buy and never moves down." : "",
+    limitModel !== undefined
+      ? "A limit buys only when a closed bar's price and the simulated fill price are both at or under it. " +
+        "An exit, stop, pause, freeze or loss limit cancels a waiting limit."
+      : "",
+    typeof holding === "number"
+      ? `The position is sold ${holding} ${holding === 1 ? "bar" : "bars"} after its first buy, even while new buys are paused or frozen.`
+      : "",
+    targets !== undefined
+      ? "Each installment, sale and skip is recorded in Operations."
+      : "Each installment and skip is recorded in Operations.",
+    "Backtesting is unavailable for this plan.",
+  ]
+    .filter(Boolean)
+    .join(" ");
 }
 
 export function Editor({
@@ -614,14 +652,18 @@ export function Editor({
     document.body.removeChild(anchor);
   };
 
-  const planOnly = lastSummary?.pack.schema_version === 1.1;
+  const isPlan = lastSummary?.pack.schema_version === 1.1;
+  const planOnly = isPlan && !lastSummary?.runnable;
   const canOpenInRun =
     lastSummary !== null && lastSummary.state === "validated" && !planOnly;
   const editedSinceSave = lastSummary !== null && rawJson !== savedBytes;
+  const execution = lastSummary?.pack.execution;
+  const gridRevision = isPlan && lastSummary?.state === "validated" && !editedSinceSave &&
+    execution && typeof execution === "object" && "grid" in execution ? lastSummary.revision_id : null;
   const hasDraft = rawJson.trim() !== "";
   const nextStep = !hasDraft && !lastSummary ? "create"
     : !lastSummary || editedSinceSave ? "save"
-    : canOpenInRun ? "run" : "validate";
+    : gridRevision ? "grid" : canOpenInRun ? "run" : "validate";
 
   const handleOpenInRun = (): void => {
     if (!canOpenInRun || !lastSummary) {
@@ -973,12 +1015,17 @@ export function Editor({
             </header>
             <div className="kbot-strategy-editor__group-body">
               <p className="kbot-strategy-editor__hint">
-                {planOnly
-                  ? "Spot plan 1.1 supports inspection and sharing. Its orders cannot run in the single-order simulator."
+                {gridRevision
+                  ? "Replay this saved grid against closed bars or a recorded book."
+                  : planOnly
+                  ? "Spot plan 1.1. Validate to check whether the paper engine supports every instruction."
+                  : isPlan && canOpenInRun
+                  ? recurringPlanHint(lastSummary?.pack)
                   : canOpenInRun
                   ? "Choose a market and simulated balance in Run. Review both before you start."
                   : "Needs a validated revision"}
               </p>
+              {gridRevision && <GridReplay key={gridRevision} revision={gridRevision} />}
               <div className="kbot-strategy-editor__actions">
                 <button
                   type="button"
@@ -989,7 +1036,7 @@ export function Editor({
                 >
                   Open in Run →
                 </button>
-                {onOpenResearch && canOpenInRun ? (
+                {onOpenResearch && canOpenInRun && !isPlan ? (
                   <button
                     type="button"
                     className="kbot-strategy-editor__action"
