@@ -215,7 +215,10 @@ def _print_dsl_pack(pack):
     if pack.get("schema_version") == 1.1:
         from krellbot.pack.spot_plan import recurring_plan
 
-        if recurring_plan(pack):
+        # recurring_plan assumes a linted plan. Listing does not lint, so an invalid plan claims nothing.
+        if kb_pack_lint.check_document(pack):
+            print("  Spot execution plan 1.1. Invalid. Check the file with krellbot lint.")
+        elif recurring_plan(pack):
             print("  Spot execution plan 1.1. Recurring paper buys. See Operations for installment receipts.")
         else:
             print("  Spot execution plan 1.1. Inspection only. Cannot arm or backtest.")

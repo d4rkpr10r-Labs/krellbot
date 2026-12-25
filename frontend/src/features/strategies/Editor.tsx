@@ -168,6 +168,41 @@ function recurringPlanHint(pack: Pack | undefined): string {
     .join(" ");
 }
 
+/**
+ * The numbers a validated scheduled plan runs with, as the paper engine reads
+ * them (docs/trading-modes.md): cadence, installment and entry weights, cap per arm,
+ * profit targets and trail. Amounts stay the plan's own decimal text.
+ */
+function recurringPlanTerms(pack: Pack | undefined): string | null {
+  const fields = (value: unknown): Record<string, unknown> =>
+    typeof value === "object" && value !== null ? (value as Record<string, unknown>) : {};
+  const percent = (bps: unknown): string => (typeof bps === "number" ? `${bps / 100}%` : "?");
+  const plan = fields(pack?.execution);
+  const { every_bars: bars, installment_quote: installment, cap_quote: cap } = fields(plan.budget_schedule);
+  if (typeof bars !== "number" || typeof installment !== "string" || typeof cap !== "string") {
+    return null;
+  }
+  const weights = (Array.isArray(plan.entries) ? plan.entries : []).map((row) => percent(fields(row).weight_bps));
+  const sales = (Array.isArray(plan.take_profits) ? plan.take_profits : []).map(
+    (row) => `${percent(fields(row).weight_bps)} at ${percent(fields(row).gain_bps)}`,
+  );
+  return [
+    `Buy due every ${bars === 1 ? "bar" : `${bars} bars`}, placed only while the entry rule holds`,
+    plan.limit_model !== undefined ? "A waiting limit can still buy after the rule stops holding" : "",
+    weights.length > 1
+      ? `Each buy takes the next share of ${installment} quote units in turn: ${weights.join(", ")}`
+      : `Up to ${installment} quote units a buy`,
+    `At most ${cap} quote units per start or applied revision`,
+    sales.length
+      ? `Sells ${sales.slice(0, -1).join(", ")}${sales.length > 1 ? " and " : ""}${sales[sales.length - 1]} ` +
+        "above the average buy price"
+      : "",
+    plan.trailing_stop_bps !== undefined ? `Trailing stop ${percent(plan.trailing_stop_bps)}` : "",
+  ]
+    .filter(Boolean)
+    .join(" · ");
+}
+
 export function Editor({
   client,
   initial,
@@ -652,6 +687,7 @@ export function Editor({
     document.body.removeChild(anchor);
   };
 
+  const planTerms = recurringPlanTerms(lastSummary?.pack);
   const isPlan = lastSummary?.pack.schema_version === 1.1;
   const planOnly = isPlan && !lastSummary?.runnable;
   const canOpenInRun =
@@ -1017,13 +1053,18 @@ export function Editor({
               </h3>
             </header>
             <div className="kbot-strategy-editor__group-body">
+              {isPlan && canOpenInRun && planTerms && (
+                <p className="kbot-strategy-editor__hint" data-testid="editor-plan-terms">{planTerms}</p>
+              )}
               <p className="kbot-strategy-editor__hint">
                 {replayKind === "grid"
                   ? "Replay this saved grid against closed bars or a recorded book."
                   : replayKind === "basket"
                   ? "Replay this saved basket on recorded bars of all its markets. A basket cannot open in Run or be backtested."
                   : planOnly
-                  ? "Spot plan 1.1. Validate to check whether the paper engine supports every instruction."
+                  ? lastSummary?.state === "validated" && lastSummary.runnable === false && !editedSinceSave
+                    ? "Spot plan 1.1. Validated for inspection only. Run cannot open it and Research cannot backtest it."
+                    : "Spot plan 1.1. Validate to check whether the paper engine supports every instruction."
                   : isPlan && canOpenInRun
                   ? recurringPlanHint(lastSummary?.pack)
                   : canOpenInRun
