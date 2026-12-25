@@ -15,7 +15,10 @@ on main, so a result carries the run record that names it (the record's
 ``receipt_canonical_sha256`` is that receipt's digest); a result stored
 before run records existed carries ``null``. Receipt windows stay date-only,
 as the receipt keeps them. A bundle names no local path, and the same
-strategy exports the same bytes.
+strategy exports the same bytes. An export that would carry a local path, a
+credential or a private note in any revision, date or result is refused
+(:data:`_PRIVATE_TEXT`), and :func:`revision_download` reads one saved
+revision's exact bytes for a download under the same rule (ADR 1010).
 
 Import takes two steps over the same untrusted bytes. :func:`dry_run` writes
 nothing: it reports which revisions would be created, which are already on
@@ -82,11 +85,11 @@ from pathlib import Path
 from typing import Any
 
 from krellbot.api.jobs import JOB_KIND_RESEARCH_BACKTEST, JOB_STATE_SUCCEEDED, receipt_canonical_sha256
-from krellbot.application.strategy import StrategyDraftService
+from krellbot.application.strategy import MAX_REVISION_BYTES as MAX_DRAFT_BYTES
+from krellbot.application.strategy import RevisionNotFound, StrategyDraftService, _read_regular_file
 from krellbot.backtest.receipt import pack_sha256 as receipt_pack_sha256
 from krellbot.pack import lint as pack_lint
 from krellbot.pack.formats import pack_format
-from krellbot.pack.spot_plan import _PRIVATE
 from krellbot.storage.home_backup import _detect_secret
 from krellbot.strategy_ir.v1 import strip_editor
 
@@ -144,9 +147,7 @@ _REFUSALS: dict[str, tuple[int, str]] = {
         "A strategy id is 1 to 32 lowercase letters, digits or hyphens, and starts with a letter or digit.",
     ),
     "strategy_not_found": (404, "No saved strategy has this id."),
-    "not_a_spot_strategy": (409, "Export requires a spot, event or joint revision."),
-    "unsafe_revision": (409, "Check the saved revision, validation and public metadata before downloading."),
-    "unsafe_joint": (409, "Correct invalid or nonportable joint packs before exporting."),
+    "not_a_spot_strategy": (409, "Only spot strategies can be exported, and this one has no spot revision."),
     "unsafe_spot_plan": (409, "Correct invalid or nonportable spot plans before exporting."),
     "strategy_too_large": (
         409,
@@ -159,6 +160,22 @@ _REFUSALS: dict[str, tuple[int, str]] = {
     "secret_detected": (
         400,
         "This strategy holds what looks like a private key or license token, so it is not exported.",
+    ),
+    "holds_private_text": (
+        409,
+        (
+            "A saved revision or research result of this strategy holds a local path, credential or private note, "
+            "so it is not exported. Copy a revision without it as new, save the copy, then export it."
+        ),
+    ),
+    "revision_not_found": (404, "No saved revision has this id."),
+    "revision_changed": (409, "This saved revision's file no longer matches its id, so it is not downloaded."),
+    "revision_holds_private_text": (
+        409,
+        (
+            "This saved revision holds a local path, credential or private note, so it is not downloaded. "
+            "Remove it, save, then export again."
+        ),
     ),
     "bundle_too_large": (413, "The file is larger than a strategy file can be."),
     "not_json": (400, "The file is not strict JSON: UTF-8 text with no NaN, no Infinity and no repeated keys."),
@@ -197,7 +214,7 @@ _REVISION_REASONS: dict[str, str] = {
         "drafts folder in the Krellbot home lets an import save it."
     ),
     "holds_a_secret": "It holds what looks like a private key or license token, so it is not saved.",
-    "unsupported_format": "Import requires a supported spot, event or joint revision.",
+    "unsupported_format": "Only spot strategies can be imported, and this revision is in another format.",
     "lint_failed": "It does not pass the strategy checks.",
     "parent_not_in_bundle": "Its parent revision is not in the file.",
     "parent_left_out": "Its parent revision is left out.",
@@ -492,62 +509,6 @@ def _parents_first(entries: list[_Revision]) -> list[_Revision]:
     return order
 
 
-_SUPPORTED = {"spot", "spot_plan", "event_contract", "joint"}
-
-
-def _private_fields(value) -> bool:
-    if isinstance(value, str):
-        return bool(_PRIVATE.search(value))
-    if isinstance(value, dict):
-        return any(
-            re.fullmatch(r"private[_ -]?notes?|password|secret|api[_ -]?key|token", key, re.IGNORECASE)
-            or _PRIVATE.search(key)
-            or _private_fields(item)
-            for key, item in value.items()
-        )
-    return isinstance(value, list) and any(_private_fields(item) for item in value)
-
-
-def _checked_pack(raw: bytes, revision: str) -> dict:
-    """Check each sibling independently before releasing its exact bytes."""
-    if len(raw) > MAX_REVISION_BYTES:
-        raise BundleRefused("strategy_too_large")
-    if hashlib.sha256(raw).hexdigest() != revision:
-        raise BundleRefused("unsafe_revision")
-    if _detect_secret(raw):
-        raise BundleRefused("secret_detected")
-    try:
-        pack = _strict_loads(raw.decode("utf-8"))
-        kind = pack_format(pack)
-        if (
-            kind in _SUPPORTED
-            and _is_unicode(pack)
-            and not _too_deep(pack, MAX_JSON_DEPTH)
-            and _store_canonical(pack) == raw
-            and not _private_fields(pack)
-            and not pack_lint.check_document(pack)
-        ):
-            return pack
-    except (ValueError, TypeError, ArithmeticError, RecursionError):
-        raise BundleRefused("unsafe_revision") from None
-    raise BundleRefused({"joint": "unsafe_joint", "spot_plan": "unsafe_spot_plan"}.get(kind, "unsafe_revision"))
-
-
-def validated_bytes(home: Path, revision: str) -> bytes:
-    """Download a validated revision only, independent of any unusable sibling."""
-    if not _is_digest(revision):
-        raise BundleRefused("unsafe_revision")
-    drafts = StrategyDraftService(home)
-    summary = drafts.get(revision)
-    if not summary or summary["state"] not in ("validated", "deployed"):
-        raise BundleRefused("unsafe_revision")
-    raw = drafts.canonical_bytes(revision)
-    pack = _checked_pack(raw, revision)
-    if pack["id"] != summary["strategy_id"]:
-        raise BundleRefused("unsafe_revision")
-    return raw
-
-
 def _assess(entry: _Revision, strategy_id: str, store: StrategyDraftService) -> None:
     """Decide what an import does with one revision, without writing anything."""
 
@@ -586,9 +547,6 @@ def _assess(entry: _Revision, strategy_id: str, store: StrategyDraftService) -> 
     if pack.get("id") != strategy_id:
         entry.leave_out("strategy_id_mismatch")
         return
-    if _private_fields(pack):
-        entry.leave_out("holds_a_secret")
-        return
     if _store_canonical(pack) != raw:
         entry.leave_out("not_canonical")
         return
@@ -603,7 +561,7 @@ def _assess(entry: _Revision, strategy_id: str, store: StrategyDraftService) -> 
             return
         entry.action = ACTION_EXISTS
         return
-    if pack_format(pack) not in _SUPPORTED:
+    if pack_format(pack) not in ("spot", "spot_plan"):
         entry.leave_out("unsupported_format")
         return
     try:
@@ -611,10 +569,7 @@ def _assess(entry: _Revision, strategy_id: str, store: StrategyDraftService) -> 
     except Exception:  # noqa: BLE001 — a check that cannot run leaves the revision out, never in.
         errors = [dict(_LINT_UNAVAILABLE)]
     if errors:
-        if pack_format(pack) == "event_contract":
-            entry.leave_out("unsupported_format")
-        else:
-            entry.leave_out("lint_failed", errors)
+        entry.leave_out("lint_failed", errors)
         return
     entry.action = ACTION_CREATE
 
@@ -942,6 +897,89 @@ def _write_planned_drafts(home: Path, plan: _Plan, now: float) -> dict:
 # Export
 # ---------------------------------------------------------------------------
 
+# Text no export carries (ADR 1010): a local path (a drive, a shared folder, a path of two or more parts, a home
+# file or a file address), a credential (in an address, after "bearer", assigned as in ``token=``, labelled as in
+# ``password:``, or a webhook address) or a private note. A slash between words or numbers and "Token:" in prose
+# are ordinary text, so labels such as "SMA 10 / 30" still export; the 1.1 and joint formats keep their stricter
+# rule for their own metadata (``krellbot.pack.spot_plan``). Private keys and license tokens are ``_detect_secret``'s.
+_PRIVATE_TEXT = re.compile(
+    r"(?:^|[\s\"'(<=,;])(?:[a-z]:[\\/]|\\\\[^\\\s]|~?/[^/\s]+/|~/)"
+    r"|\bfile:[\\/]|https?://[^\s/@]+@|\bbearer\s+\S"
+    r"|\b(?:api[_ -]?key|apikey|password|passwd|secret|(?:access[_ -]?|auth[_ -]?)?token|private[_ -]?notes?)\s*="
+    r"|\b(?:api[_ -]?key|apikey|password|passwd|secret|access[_ -]?token|private[_ -]?notes?)\s*:"
+    r"|hooks\.slack\.com/services/|discord(?:app)?\.com/api/webhooks/|api\.telegram\.org/bot",
+    re.IGNORECASE,
+)
+# A field named for a credential or a private note is private when it holds text, a number or a list. One that
+# holds an object is not: a v1 indicator may be named ``token`` or ``secret``.
+_PRIVATE_FIELD = re.compile(
+    r"api[_ -]?key|apikey|password|passwd|secret|(?:access[_ -]?|auth[_ -]?)?token|private[_ -]?notes?",
+    re.IGNORECASE,
+)
+
+
+class _Fields(list):
+    """One JSON object's fields in order, a repeated name kept, so no later value hides an earlier one."""
+
+
+def _holds_private_value(value: Any) -> bool:
+    """True when decoded JSON holds private text in any string or field name, at any depth."""
+
+    pending = [value]
+    while pending:
+        item = pending.pop()
+        if isinstance(item, str):
+            if _PRIVATE_TEXT.search(item):
+                return True
+        elif isinstance(item, (dict, _Fields)):
+            for name, child in item.items() if isinstance(item, dict) else item:
+                if isinstance(name, str) and (
+                    _PRIVATE_TEXT.search(name)
+                    or (
+                        _PRIVATE_FIELD.fullmatch(name)
+                        and not isinstance(child, (bool, dict, _Fields))
+                        and child not in (None, "", [])
+                    )
+                ):
+                    return True
+                pending.append(child)
+        elif isinstance(item, list):
+            pending.extend(item)
+    return False
+
+
+def _holds_private_text(text: str) -> bool:
+    """True when one revision's text holds private text. Text that is not JSON is searched as it stands."""
+
+    try:
+        value = json.loads(text, object_pairs_hook=_Fields)
+    except (ValueError, RecursionError):
+        return _PRIVATE_TEXT.search(text) is not None
+    return _holds_private_value(value)
+
+
+def revision_download(home: Path, revision_id: object) -> bytes:
+    """The bytes the draft store holds for one saved revision, exactly; raises :class:`BundleRefused`.
+
+    The id is checked before the store is read. The file is read once, as a regular file of at most the draft
+    store's bound, and its SHA-256 must be the id, so a file changed since it was saved is refused, never sent;
+    the browser checks the same digest again. A revision that holds private text, a private key or a license
+    token is refused, as an export of its strategy is. Any state and any format downloads. Reads only.
+    """
+
+    if not _is_digest(revision_id):
+        raise BundleRefused("revision_not_found")
+    try:
+        path = StrategyDraftService(Path(home)).revision_path(revision_id)
+    except RevisionNotFound:
+        raise BundleRefused("revision_not_found") from None
+    raw = _read_regular_file(path, MAX_DRAFT_BYTES)
+    if raw is None or hashlib.sha256(raw).hexdigest() != revision_id:
+        raise BundleRefused("revision_changed")
+    if _detect_secret(raw) or _holds_private_text(raw.decode("utf-8", errors="replace")):
+        raise BundleRefused("revision_holds_private_text")
+    return raw
+
 
 def _stored_receipts(jobs: Any, identities: set[str]) -> list[dict]:
     """The stored research results whose receipt names one of ``identities``, each with the run record naming it."""
@@ -996,12 +1034,13 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
     rows = [row for row in store.list_owned_summaries() if row.get("strategy_id") == safe_id]
     if not rows:
         raise BundleRefused("strategy_not_found")
-    if not any(row.get("pack_format") in _SUPPORTED for row in rows):
+    if not any(row.get("pack_format") in ("spot", "spot_plan") for row in rows):
         raise BundleRefused("not_a_spot_strategy")
 
     revisions: list[dict] = []
     identities: set[str] = set()
     exported: set[str] = set()
+    private = False
     for row in rows:
         revision_id = row.get("revision_id")
         parent = row.get("parent_revision_id")
@@ -1010,14 +1049,14 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
         if revision_id in exported:
             continue
         exported.add(revision_id)
-        raw = store.canonical_bytes(revision_id)
-        pack = _checked_pack(raw, revision_id)
-        if pack["id"] != safe_id:
-            raise BundleRefused("unsafe_revision")
-        text = raw.decode("utf-8")
+        try:
+            text = store.canonical_bytes(revision_id).decode("utf-8")
+        except (OSError, UnicodeDecodeError):
+            continue
         created_at = row.get("created_at")
-        if not isinstance(created_at, str) or (created_at and not _UTC_SECOND.fullmatch(created_at)):
-            raise BundleRefused("unsafe_revision")
+        if not isinstance(created_at, str) or len(created_at) > MAX_CREATED_AT_CHARS:
+            created_at = ""
+        private = private or _holds_private_text(text) or _PRIVATE_TEXT.search(created_at) is not None
         revisions.append(
             {
                 "revision_id": revision_id,
@@ -1026,7 +1065,17 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
                 "canonical_json": text,
             }
         )
-        identities.add(receipt_pack_sha256(strip_editor(pack)))
+        try:
+            pack = json.loads(text)
+        except (ValueError, RecursionError):
+            continue
+        if isinstance(pack, dict):
+            if pack_format(pack) == "spot_plan" and pack_lint.check_document(pack):
+                raise BundleRefused("unsafe_spot_plan")
+            identities.add(receipt_pack_sha256(strip_editor(pack)))
+    # After the checks above, so a nonportable 1.1 plan keeps its own refusal.
+    if private:
+        raise BundleRefused("holds_private_text")
 
     revisions.sort(key=lambda item: (item["created_at"], item["revision_id"]))
     by_id = {item["revision_id"]: item for item in revisions}
@@ -1041,8 +1090,8 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
         raise BundleRefused("lineage_loops") from None
     ordered = [by_id[entry.revision_id] for entry in _parents_first(lineage)]
     receipts = _stored_receipts(jobs, identities)
-    if _private_fields(receipts):
-        raise BundleRefused("unsafe_revision")
+    if any(_holds_private_value(entry) for entry in receipts):
+        raise BundleRefused("holds_private_text")
     if (
         len(ordered) > MAX_REVISIONS
         or len(receipts) > MAX_RECEIPTS

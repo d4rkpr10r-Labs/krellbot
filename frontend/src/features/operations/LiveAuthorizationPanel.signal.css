@@ -36,7 +36,7 @@
 .kbot-ops__live-auth .kbot-ops__panel-title {
   margin: 0;
   font-family: inherit;
-  font-size: 10.5px;
+  font-size: var(--font-size-xs);
   font-weight: 700;
   letter-spacing: 1.2px;
   text-transform: uppercase;
@@ -52,7 +52,7 @@
   background: var(--panel, #18354a);
   color: var(--text, #e9f0f5);
   font-family: inherit;
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
   font-weight: 600;
   cursor: pointer;
 }
@@ -68,21 +68,21 @@
 .kbot-ops__live-auth .kbot-ops__live-auth-error,
 .kbot-ops__live-auth .kbot-ops__live-auth-paper-only {
   margin: 0;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   line-height: 1.5;
   overflow-wrap: anywhere;
 }
 
 .kbot-ops__live-auth .kbot-ops__live-auth-helper {
   color: var(--muted, #abc4d8);
-  font-size: 12px;
+  font-size: var(--font-size-sm);
 }
 
+/* The paper-only notice is a callout inside the panel: a rule on the left,
+   not a box (docs/design-system.md, Surfaces). It stays fully visible. */
 .kbot-ops__live-auth .kbot-ops__live-auth-paper-only {
-  padding: 10px 12px;
-  border: 1px solid var(--caution-border, #8a5f55);
-  border-radius: 8px;
-  background: color-mix(in srgb, var(--coral, #cc9689) 14%, var(--surface, #14222e));
+  padding: var(--space-1) 0 var(--space-1) var(--space-3);
+  border-left: 3px solid var(--caution-border, #8a5f55);
   color: var(--caution-text, #e8c4bb);
 }
 
@@ -105,7 +105,7 @@
 }
 
 .kbot-ops__live-auth .kbot-ops__live-auth-label {
-  font-size: 12.5px;
+  font-size: var(--font-size-xs);
   color: var(--muted, #abc4d8);
 }
 
@@ -120,7 +120,7 @@
   background: var(--navy, #0e1c29);
   color: var(--text, #e9f0f5);
   font-family: var(--font-mono, "IBM Plex Mono", ui-monospace, monospace);
-  font-size: 12.5px;
+  font-size: var(--font-size-sm);
 }
 
 .kbot-ops__live-auth input:disabled {
@@ -147,7 +147,7 @@
   padding: 8px 14px;
   border-radius: 7px;
   font-family: inherit;
-  font-size: 13px;
+  font-size: var(--font-size-sm);
   font-weight: 650;
   cursor: pointer;
 }
