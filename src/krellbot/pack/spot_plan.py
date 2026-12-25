@@ -17,6 +17,9 @@ _WHOLE_NUMBERS = validators.extend(
     type_checker=Draft202012Validator.TYPE_CHECKER.redefine("integer", lambda _checker, value: type(value) is int),
 )
 
+# A scheduled plan's limit model and holding time (``execution.timing``, ADR 1004).
+TIMING_KEYS = ("limit_model", "time_exit_bars")
+
 # Free-text metadata must be portable. Never repeat a rejected value in the message.
 _PRIVATE = re.compile(
     r"(?:^|[\s=,;('\"<])(?:(?:~|\.{1,2}|[a-z]:)?[\\/])|file:[\\/]+|\bbearer\s+\S|"
@@ -63,6 +66,14 @@ def check_execution(pack: dict) -> list[dict]:
             elif i and row["gain_bps"] <= rows[i - 1]["gain_bps"]:
                 reject(f"execution.take_profits.{i}.gain_bps", "profit targets must be strictly increasing")
 
+    # Both belong to a scheduled paper plan (``execution.timing``).
+    timed = [key for key in TIMING_KEYS if key in plan]
+    if "limit_model" in plan and not any(row["order_type"] == "limit" for row in plan["entries"]):
+        reject("execution.limit_model", "limit_model needs at least one limit entry")
+    if timed and "grid" in plan:
+        reject(f"execution.{timed[0]}", "grid replay has its own fill model: remove limit_model and time_exit_bars")
+    elif timed and "budget_schedule" not in plan:
+        reject(f"execution.{timed[0]}", "limit_model and time_exit_bars need a budget_schedule")
     if "grid" in plan:
         entries = plan["entries"]
         sells = plan["grid"]["sell_limits"]
@@ -73,7 +84,7 @@ def check_execution(pack: dict) -> list[dict]:
             )
         if mode is not None and mode != {"kind": "grid", "levels": len(entries)}:
             reject("mode", "grid levels must match the entry count")
-        if set(plan) != {"entries", "grid"} or any(row["time_in_force"] != "gtc" for row in entries):
+        if set(plan) - set(TIMING_KEYS) != {"entries", "grid"} or any(row["time_in_force"] != "gtc" for row in entries):
             reject("execution.grid", "use only resting limit buys with good-till-cancelled duration")
         elif len(sells) != len(entries) or len({Decimal(row["limit_price"]) for row in entries}) != len(entries):
             reject("execution.grid", "supply a distinct buy and a corresponding sell for every level")
@@ -99,10 +110,17 @@ def recurring_plan(pack: dict) -> bool:
     entries = plan.get("entries")
     return (
         "budget_schedule" in plan
-        and set(plan) <= {"entries", "budget_schedule", "take_profits", "trailing_stop_bps"}
+        and set(plan) <= {"entries", "budget_schedule", "take_profits", "trailing_stop_bps", *TIMING_KEYS}
         and isinstance(entries, list)
         and bool(entries)
-        and all(isinstance(row, dict) and row.get("order_type") == "market" for row in entries)
+        and all(
+            isinstance(row, dict)
+            and (
+                row.get("order_type") == "market"
+                or (row.get("order_type") == "limit" and plan.get("limit_model") == "close_confirmed_v1")
+            )
+            for row in entries
+        )
     )
 
 

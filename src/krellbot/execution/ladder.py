@@ -71,12 +71,13 @@ class Ladder:
                 # unsettled. Then this bar holds, and its high counts.
                 self.observe(latest, order.owned)
             return target
-        due = order.ready
+        # This bar's buy: a due one, or a limit placed or waiting (``Installment.holdable``).
+        due = order.holdable
 
         def hold(reason: str) -> None:
-            # Says why a due installment buys nothing. Any other bar keeps its reason.
-            if order.ready:
-                order.reason = reason
+            # Says why a due installment buys nothing, and cancels a limit placed
+            # or waiting on this bar. Any other bar keeps its reason.
+            order.hold(reason)
 
         owned = order.owned
         rows = plan.get("take_profits", [])
@@ -135,7 +136,8 @@ class Ladder:
         self.sell = quantity
         self.targets = list(range(self.completed + 1, self.completed + len(crossed) + 1))
         if due:
-            # The due installment gives way to the sale. Any other bar keeps its reason.
+            # The due installment, or a limit placed or waiting, gives way to the
+            # sale. Any other bar keeps its reason.
             order.reason = PROFIT_PENDING
         return Target(False, None, "exit")
 

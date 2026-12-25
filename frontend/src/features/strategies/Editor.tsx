@@ -131,18 +131,34 @@ function readLabel(pack: Pack | null): string {
   return typeof value === "string" ? value : "";
 }
 
-/** The Run hint of a scheduled plan names only the weighted entries, profit targets and trailing stop it has. */
+/**
+ * The Run hint of a scheduled plan names only the weighted entries, profit
+ * targets, trailing stop, limit model and holding time it has.
+ */
 function recurringPlanHint(pack: Pack | undefined): string {
   const execution = pack?.execution;
   const plan: Record<string, unknown> =
     typeof execution === "object" && execution !== null ? (execution as Record<string, unknown>) : {};
-  const { entries, take_profits: targets, trailing_stop_bps: trail } = plan;
+  const {
+    entries,
+    take_profits: targets,
+    trailing_stop_bps: trail,
+    limit_model: limitModel,
+    time_exit_bars: holding,
+  } = plan;
   return [
     "Recurring paper buys can add to the position they build.",
     "A run started while this strategy holds a position buys nothing until it sells.",
     Array.isArray(entries) && entries.length > 1 ? "Entry weights split each cycle." : "",
     targets !== undefined ? "Profit targets sell part of the position, and one stop covers the rest." : "",
     trail !== undefined ? "The stop trails the highest price since the first buy and never moves down." : "",
+    limitModel !== undefined
+      ? "A limit buys only when a closed bar's price and the simulated fill price are both at or under it. " +
+        "An exit, stop, pause, freeze or loss limit cancels a waiting limit."
+      : "",
+    typeof holding === "number"
+      ? `The position is sold ${holding} ${holding === 1 ? "bar" : "bars"} after its first buy, even while new buys are paused or frozen.`
+      : "",
     targets !== undefined
       ? "Each installment, sale and skip is recorded in Operations."
       : "Each installment and skip is recorded in Operations.",

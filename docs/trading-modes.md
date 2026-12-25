@@ -151,6 +151,79 @@ the run holds its buys and profit sales and journals
 Once the position is sold, it buys from the first entry again. After a new
 timeframe, start the run again.
 
+#### Limits and time exits
+
+To run a scheduled limit buy, name its fill model. For a buy at 10 quote
+units per coin or less, use this execution plan.
+
+```json
+"execution": {
+  "entries": [{"order_type": "limit", "limit_price": "10", "time_in_force": "gtd", "timeout_bars": 2, "weight_bps": 10000}],
+  "limit_model": "close_confirmed_v1",
+  "time_exit_bars": 6,
+  "budget_schedule": {"every_bars": 5, "installment_quote": "25", "cap_quote": "100"}
+}
+```
+
+A due bar with an eligible entry places one waiting limit at 10 with the
+25-unit budget. That bar and the next two can fill it. It buys on the first
+closed bar whose close and whose paper buy price after slippage are both at
+or under 10. A low under 10 with a close above it never fills. The paper
+wallet checks its price again as it buys and refuses a price above the
+limit. Fees count toward the budget. No cash is reserved while the limit
+waits. When it fills, it buys what the 25-unit budget buys at that bar's
+close, as a market buy would. The wallet must hold the whole budget on the
+bar that places the limit, on each bar it waits and on the bar it fills.
+With less, the limit is cancelled as `insufficient cash`, never filled
+smaller. A flat signal does not cancel a waiting limit, and a due bar while
+it waits places no second one.
+
+Choose `gtc` to wait without a deadline. Choose `ioc` or `fok` to try only
+on the bar that places it. Either fills the whole quantity or nothing. The
+deadline counts bars from the bar that placed the limit, by the bars'
+timestamps, not the clock. A missed tick or a gap in the candles never
+extends it. The last eligible bar can still fill it. If it does not, or if
+the first bar a tick sees is already past the deadline, the journal shows
+`installment skipped (limit expired)`. A missed bar is never bought late.
+
+A waiting limit is cancelled, and never fills later, by a pack exit, a stop,
+a take-profit sale on that bar (whether or not it sells), a refused buy, or
+anything that would stop a market buy placed on that bar. That includes a
+pause, a freeze, a paper or daily loss limit, the license, a protection or
+reconciliation hold, a stop the run cannot verify, the plan's own holds
+(such as scaling out or a stop at or above the close), an open order the
+venue could not read, the plan's cap, market rules that cannot be used, too
+little cash, and a budget under the pair's minimums at that bar's close.
+The same checks keep a due bar from placing a limit. A stop, pause or
+freeze saved while a tick runs, before it records the limit as waiting,
+cancels it too. So do a freeze or a pause that was engaged and released
+between two ticks, a changed plan file, a new arm (an applied revision, or
+a stop and a start), and a journaled limit that is not the one the plan
+places (`limit mismatch`). A bar recorded without the plan, such as under a
+Krellbot version that cannot run it, drops the limit. A missed tick, which
+records nothing, does not. **Operations → Journal** shows
+`waiting for limit 10`, then the buy or the skip with its reason, such as
+`limit expired`, `freeze changed`, `pause changed`, `plan changed` or
+`scaling out`.
+
+`time_exit_bars` works with market entries too. Six bars after the first
+buy, the first closed bar observed sells every unit the strategy holds by
+its own records. Like any exit, it leaves coins held outside the strategy
+alone, except after a sale whose record was lost while the wallet held the
+same coin from outside: the strategy then counts that coin as its own.
+Buying again, a partial profit sale or a restart does not reset the clock.
+A pause, a freeze or a loss limit does not hold the sale. If a bar's exit
+is held, the next bar sells. A stop or the pack's exit can sell earlier,
+and nothing is sold twice. A run started over a position an earlier run
+bought cannot date that position, so it never sells it on time. Its stop
+and exit still sell it, and like any scheduled plan it buys nothing until
+that position is sold (`holding`). If the run's own records lose a
+position's first buy, its due buys are skipped as `holding age unknown`,
+unless another hold, such as a freeze, names the bar.
+
+A buy by a limit and a sale by the holding time keep the pack's own signal
+in the run's record, so Run never shows them as a buy or sell signal.
+
 ### Grid (`kind: "grid"`)
 
 A 1.1 plan can describe a multi-order ladder with P&L per level. See

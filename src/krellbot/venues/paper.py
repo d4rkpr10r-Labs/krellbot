@@ -408,6 +408,11 @@ class PaperVenue:
             buy_price = (last_close * (Decimal(1) + self._slip)).quantize(
                 Decimal(1).scaleb(-rules.price_decimals), rounding=ROUND_DOWN
             )
+            # A scheduled limit (``execution.timing``) never buys above its price, before anything is spent.
+            limit = order.clock.limit if order is not None and order.clock is not None else None
+            if limit is not None and buy_price > Decimal(limit["price"]):
+                order.reason = "limit_price_exceeded"
+                raise ValueError("paper: execution price above the buy limit")
             # Validate notional after slippage.
             notional = qty * buy_price
             if notional < rules.costmin:

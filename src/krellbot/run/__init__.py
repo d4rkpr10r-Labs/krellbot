@@ -91,6 +91,7 @@ from krellbot.domain import trace as kb_trace
 from krellbot.domain.spot_fill_models import declaration as fill_model
 from krellbot.execution import obligations as kb_obligations
 from krellbot.execution.recurring import TAKE_PROFIT, Installment, installment, previous_installment
+from krellbot.execution.timing import LIMIT_WAITING
 from krellbot.pack import evaluate as kb_evaluate
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle as Candle
@@ -680,6 +681,41 @@ def _paper_entry_gate(home: Path, generation: int | None) -> Iterator[None]:
             raise _EntryBusy
         with live_gate.entry_commit(home, generation):
             yield
+
+
+def _limit_run_hold(home: Path, armed: kb_config.ArmedPack, generation: int | None) -> str | None:
+    """What a scheduled buy's write boundary would refuse now (``_dispatch_place``), for a limit that waits.
+
+    In the buy's order: "frozen" when the entry freeze is engaged or is not
+    the one the tick began with, or a paper loss limit holds; "stopped" when
+    the run's record is gone or is another run; "paused" when its holds
+    changed or it may not buy. None otherwise. It takes no lock and writes
+    nothing: the next bar compares the generations the limit recorded, and
+    the next paper loss check engages the freeze.
+    """
+    from krellbot.application import global_loss
+
+    state = live_gate.freeze_state(home)
+    if state.engaged or type(generation) is not int or state.generation != generation:
+        return "frozen"
+    if global_loss.enabled(home):
+        # As ``live_gate.entry_decision`` reads it for a buy. One it cannot read holds.
+        try:
+            if global_loss.refusal(home) is not None:
+                return "frozen"
+        except (OSError, ValueError, TypeError, ArithmeticError):
+            return "frozen"
+    try:
+        current = kb_config.find_armed(kb_config.load_config(home), armed.venue, armed.pair)
+    except (OSError, ValueError):
+        current = None
+    if current is None or not _same_run(current, armed):
+        return "stopped"
+    if current.hold_generation != armed.hold_generation or not paper_actions.transition(
+        paper_actions.spot_state(current), "buy"
+    ):
+        return "paused"
+    return None
 
 
 def _dispatch_place(
@@ -1568,6 +1604,8 @@ def tick(
             order = None
             # The pack's own decision. A plan's profit sale replaces ``target``.
             signal = target
+            # A plan's limit or holding time replaced ``target``: the record keeps ``signal``.
+            clocked = False
             mismatch = False
             if schedule is not None and latest is not None:
                 order = installment(
@@ -1596,6 +1634,25 @@ def tick(
                         else metadata_refusal or loss_refusal
                     ),
                 )
+                if order.clock:
+                    # The plan's limit model or holding time (``execution.timing``)
+                    # can buy on a flat bar or sell on a bar the pack holds.
+                    timed = order.clock.evaluate(
+                        order,
+                        None
+                        if order.changed
+                        else schedule["execution"]["entries"][order.ladder.level if order.ladder else 0],
+                        target,
+                        close=Decimal(str(latest.close)),
+                        price_decimals=rules.price_decimals if rules is not None else None,
+                        slippage_bps=SLIPPAGE_BPS,
+                        stop=target.stop_price if target.long else kb_evaluate.stop_price(pack, candles),
+                        held=metadata_refusal or loss_refusal,
+                        freeze_generation=initial_freeze.generation,
+                        hold_generation=armed.hold_generation,
+                    )
+                    clocked = timed is not target
+                    target = timed
                 if ensure_stop_entry:
                     order.stop_coid = ensure_stop_entry
                 elif (
@@ -1621,12 +1678,11 @@ def tick(
                 ]
                 mismatch = not ensure_stop_entry and target.reason != "exit" and not order.protected_by(current_stops)
                 if mismatch:
-                    # A stop this arm cannot verify holds its scheduled buys,
-                    # profit sales and stop raises, and is recorded on every
-                    # bar. The pack's own exit still sells what is owned, as
-                    # it does for any run.
-                    if order.ready:
-                        order.reason = PROTECTION_MISMATCH
+                    # A stop this arm cannot verify holds its scheduled buys
+                    # (and cancels a limit placed or waiting), profit sales and
+                    # stop raises, and is recorded on every bar. The pack's own
+                    # exit still sells what is owned, as it does for any run.
+                    order.hold(PROTECTION_MISMATCH)
                     pack_intent_refused.setdefault(armed.pack_id, PROTECTION_MISMATCH)
                     print("scheduled orders held: the arm's protection cannot be verified", flush=True)
                     if order.ladder is not None and schedule["execution"].get("trailing_stop_bps"):
@@ -1665,18 +1721,25 @@ def tick(
                 and target.stop_price is not None
                 and rules is not None
             )
+            # A limit placed or still waiting on this bar (``execution.timing``)
+            # meets each check below that a buy placed now meets. One that
+            # holds cancels it and names the hold, as the plan's holds above do.
+            limit_pending = order is not None and order.reason == LIMIT_WAITING
             if plan_refused is not None and target.long:
                 # On every bar the plan would buy on. Its exits and stops run below.
                 pack_intent_refused.setdefault(armed.pack_id, plan_refused)
                 print(f"entries held: {plan_refused}", flush=True)
-            if entry_ready and orders_unread:
+            if (entry_ready or limit_pending) and orders_unread:
                 # Recorded only for an entry that would otherwise be placed: an
                 # order the snapshot could not read may hold base or be the
                 # arm's stop, so the arm cannot be shown to own nothing.
                 pack_intent_refused.setdefault(armed.pack_id, OPEN_ORDERS_UNREAD)
                 print("entries held: the venue listed an open order it could not read", flush=True)
                 entry_ready = False
-            if entry_ready and loss_refusal is None and armed.mode == "paper":
+                if order is not None and limit_pending:
+                    order.hold(OPEN_ORDERS_UNREAD)
+                    limit_pending = False
+            if (entry_ready or limit_pending) and loss_refusal is None and armed.mode == "paper":
                 from krellbot.data.candles import TF_MS
                 from krellbot.execution.paper_history import bar_decided_again, entry_history, unexplained_buys
 
@@ -1712,11 +1775,25 @@ def tick(
                     # The exact original id still goes through Outbox recovery.
                     # A changed pack version must not mint a second id here.
                     loss_refusal = "entry_bar_already_seen"
-            if entry_ready and loss_refusal is not None:
+            if (entry_ready or limit_pending) and loss_refusal is not None:
                 # Recorded only for an entry that would otherwise be placed.
                 # A hold blocks entries only. Scheduled buys can add to holdings.
                 pack_intent_refused.setdefault(armed.pack_id, loss_refusal)
                 print(f"entries held: {loss_refusal}", flush=True)
+                if order is not None and limit_pending:
+                    order.hold(loss_refusal)
+                    limit_pending = False
+            if order is not None and limit_pending and rules is not None:
+                # The cash and minimum checks of a buy placed now, sized at this
+                # bar's close as it would be. The limit fills at or under it.
+                close_now = Decimal(str(candles[-1].close))
+                sized = _fundable_entry_qty(
+                    order.budget, close_price=close_now, rules=rules, fee_bps=_fee_bps_for_venue(venue)
+                )
+                if _cash_for(venue_obj, armed.pair) < order.budget:
+                    order.hold("insufficient_cash")
+                elif order.budget < rules.costmin or sized < rules.ordermin or sized * close_now < rules.costmin:
+                    order.hold("minimum_not_met")
             entry_tried = entry_ready and loss_refusal is None
             if entry_tried:
                 entry_coid_for_signal = coid_for(
@@ -2132,6 +2209,13 @@ def tick(
                     except (RuntimeError, ValueError):
                         pass
 
+            if order is not None and order.reason == LIMIT_WAITING:
+                # The record below is a limit's write boundary, as the outbox
+                # commit is a buy's: a stop, pause or freeze saved since this
+                # tick read its run cancels it.
+                late_hold = _limit_run_hold(home, armed, initial_freeze.generation)
+                if late_hold is not None:
+                    order.hold(late_hold)
             if order is not None:
                 refusal = pack_intent_refused.get(armed.pack_id) or entry_skipped.get(ENTRY_SKIPPED_KEY)
                 trace_extra["installment"] = order.finish(refusal)
@@ -2149,7 +2233,7 @@ def tick(
                     "pair": armed.pair,
                     "mode": armed.mode,
                     # It records the pack's own decision, not an exit.
-                    "reason": (signal if scaled_unsold else target).reason,
+                    "reason": (signal if scaled_unsold or clocked else target).reason,
                     "entry_qty": str(entry_qty),
                     "exit_qty": str(exit_qty),
                     "stop_qty": str(stop_fill_qty),

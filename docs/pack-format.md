@@ -50,6 +50,12 @@ the run holds a position bought before it.
   immediate-or-cancel (`ioc`) or fill-or-kill (`fok`). Limit orders also
   accept good-till-cancelled (`gtc`) and good-till-date (`gtd`). Only
   `gtd` requires and permits `timeout_bars`.
+- For [scheduled limits and time exits](trading-modes.md#limits-and-time-exits),
+  set `"limit_model": "close_confirmed_v1"` to run limit entries in a
+  scheduled paper plan. Optional `time_exit_bars`, an integer from 1 to
+  1,000,000, sells the position that many bars after its first buy. Both need
+  a `budget_schedule` and neither combines with a grid. The limit model needs
+  at least one limit entry.
 - Optional take-profit gains must be strictly increasing from 1 to 1,000,000
   basis points. The optional trailing distance is 1–9,999 basis points.
 - A schedule is optional. Bar counts are integers from 1 to 1,000,000.
@@ -62,7 +68,8 @@ the run holds a position bought before it.
 accepts [recurring market buys](trading-modes.md#recurring-paper-buys-in-11),
 including [weighted entries, profit sales and trailing protection](trading-modes.md#weighted-entries-and-profit-sales).
 A plan with any unsupported instruction, including the combined illustration
-above, stays inspection-only. The v1 backtester refuses execution plans.
+above, stays inspection-only. A scheduled limit entry runs once the plan names
+its limit model, which the illustration does not. The v1 backtester refuses execution plans.
 Saving or importing a bundle creates drafts only. A changed instruction changes the pack digest and
 invalidates the previous evidence binding. The original v1 document and its
 digest stay unchanged. See the [execution schema](../src/krellbot/pack/schema-execution-v1.1.json).
