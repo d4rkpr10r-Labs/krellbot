@@ -1,0 +1,318 @@
+# Find where paper and replay diverged
+
+Compare an armed Kraken or Coinbase paper run with a local replay. Both
+are simulations. The replay checks the armed pack, data coverage and
+holdout before exposing results. It never writes a trade or calls a venue.
+
+With a workstation session, request a window around the first difference.
+
+```text
+GET /api/v1/paper/replay-compare?venue=coinbase&pair=ETH-USD&start=first&limit=21
+```
+
+The response scans the whole interval before paging. Rows are ordered by
+bar time across both sources, including bars only one source has. The first
+row is index 0. A missing bar on one side is a difference in coverage.
+An unreadable or ambiguous comparison is unknown. The two are reported
+separately in `comparison.first_divergence` and `comparison.first_unknown`.
+Each includes the absolute index, timestamp, classification and reason.
+A null first divergence alone cannot establish agreement.
+
+Use `comparison.page.previous` or `next` as the numeric `start`. A null
+value marks the end in that direction. Each request reads current evidence,
+so check the pack, dataset and time range if a tick has arrived. The page
+limit is 1 to 1,000 bars. Omitting only the start centers the page on the
+first difference, then the first unknown if there are no known differences,
+then the latest bars. Without either parameter the original API returns
+the newest 1,000 bars. Counts always describe the entire interval.
+
+A paged response also carries the evidence the Run panel shows.
+`comparison.rules` holds the verified pack's timeframe, entry, exit,
+stop and indicators, and nothing else from the pack. Each listed bar
+adds `input`, the replay's candle for that bar, and `paper.journal_ms`,
+the time the paper tick was journaled. `input` is null when the dataset
+has no candle at that time. `journal_ms` is null when more than one
+paper tick names the bar. The newest-1,000 view without paging
+parameters is unchanged.
+
+If the status is unavailable, read the reason in `unavailable`. There
+is no comparison window in that case.
+
+## Read the six categories separately
+
+A matching decision can buy a different amount at a different price.
+For example, in the 24-bar ETH fixture both buy at index 4. Paper buys
+0.10696 ETH at 3048.51. Replay buys 0.10685892 at 3051.5650200. The
+first different decision remains at index 10.
+
+The window includes per-bar `attribution` plus full-interval counts and
+first difference indexes under `comparison.attribution`. Unobserved state
+is never different, so its index marks the first unknown row instead. It
+is null only when `coverage.unobserved_rows` is 0.
+
+| Category | What it measures |
+| --- | --- |
+| Data | Paired timestamps or a missing side. A timestamp cannot verify identical candle values. |
+| Gate | A restriction on one side that explains the difference. |
+| Decision | What the two strategies did on that bar. |
+| Size | Exact quantities of all paired fills, including stops. |
+| Price | Exact fill prices of those same legs. |
+| Unobserved state | Whether missing or ambiguous evidence prevents a comparison. |
+
+No fills on either side makes price and size inapplicable. A missing
+counterpart or an absent price stays unknown. Coverage also counts, in
+`missing_both`, due bars with no row because neither side has them. It
+counts from `window.from_bar_ms`, which can be the bar forming at the
+arm, before the first tick, up to the last paper tick.
+`first_missing_both_ms` names the earliest. Coverage describes the
+recorded comparisons. It cannot establish equal market inputs,
+execution quality or performance.
+
+## Paper order references and reconciliation
+
+On new paper evaluations, a local file linked to the journal preserves
+whether unresolved order
+state blocked new entries at that time. Resolving an order later does not
+remove the recorded hold. An earlier tick without an explanation remains
+unknown. A recorded hold describes entry eligibility only. It never
+suppresses the comparison of a protective exit.
+
+For a newly sent market entry or exit, `paper.modeled_px` shows the
+decision's price reference from the order telemetry. The simulated fill
+can use a forming close and incur slippage and rounding. The replay fill
+uses a different model. Compare each value separately. An older entry,
+a duplicate order or a stop fill without a new market order can have no
+reference. The workstation never substitutes the wallet fill for it.
+
+
+A small file under `evidence/paper-ticks-v1` links these fields to the
+redacted journal record and armed pack by SHA-256. A missing, corrupt or
+mismatched file leaves the fields unknown. Paper execution, the wallet
+and the journal remain independent of these optional files.
+
+## Open a decision in Run
+
+In **Run → Advanced**, open the paper run and choose **Why different?**.
+The first differing bar opens automatically, even when it predates the
+latest 1,000 bars. Indexes count from zero. When an unknown bar, or a
+due bar neither side has, comes before it, the panel calls it the first
+observed difference and says an earlier difference cannot be ruled out.
+Choose a bar or page through the interval to investigate another
+decision. After a page change, focus moves to the bar it opens.
+
+- **Journal** shows the paper tick time, decision and recorded hold.
+- **Rule** reads the entry, exit and stop from the verified pack.
+- **Trigger** shows the replay candle and any recorded paper stop trigger.
+- **Fill** keeps the paper reference, wallet price and replay fill apart.
+
+These links open local evidence. Reopening a link checks the bar timestamp,
+pack and dataset digests. A changed comparison asks you to reopen it.
+A reload or going back to a link opens it. When the run stops, or Run
+reads its panels again, the panel closes and stays closed until you ask.
+**All counts and model differences** includes the research run ID if one
+is available. Opening the panel never starts a run.
+
+## Read the decision markers
+
+Under the page buttons, **Decision markers** lists each bar on the page
+as **Bar N** with the time its candle opened, in this browser's time
+zone. Each marker is a button that names its source, kind, action, rule
+and input bar, the decision it answers. Open one with a click or Enter
+to inspect that bar. An input bar on another page opens a page that
+starts there.
+
+- **Signal** is the entry or exit condition the bar's close met. A
+  repeated entry signal while a position is open sends no order.
+- **Intent** is an order the decision sent: a paper market order whose
+  tick recorded its reference price, or a fill the replay queued at the
+  close, even one it could not fund.
+- **Fill** is the simulated execution. A paper fill sits on the tick
+  that accounted it. A replay fill sits on the bar the backtest executed
+  it, usually the bar after its decision, which can be on the page before.
+- **Stop change** is a paper tick raising its resting stop. It shows the
+  wallet's stop before and after, never the level requested.
+- **Refusal** is a gate that held what a side was due to do, with the
+  gate's rule and text. It reads that side's own record, so it stays
+  visible where the runs already hold different positions. A replay
+  refusal is a stop that held its decision or a buy it could not fund.
+
+A stop fill also offers **Stop crossed on bar N**, the candle that
+reached the trigger, and **Stop set on bar N**. For paper that is the
+latest recorded raise, and only if it left exactly that trigger. A tick
+that decided to exit, sold or not, ends the search: the paper exit
+cancels the stop before it sends, and the journal does not say whether
+that cancel ran. So does a tick that found the stop missing and put one
+back, or tried to: the journal records that order, never its level. For
+the replay it is the entry decision, since the replay keeps its entry
+stop. When the evidence cannot say, the marker reads "Bar that crossed
+the stop unavailable" or "Bar that set the stop unavailable". A tick
+that cannot be read as one evaluation has no paper markers. A bar with
+no marker recorded no event, which does not prove that nothing could
+have happened.
+
+In the synthetic ETH fixture the paper wallet raised the stop to 3403.11
+at index 9. The candle at index 10 opened at 3061.52, below the trigger,
+and the stop sold at 3059.98. Its marker sits on index 10, crossed on
+index 10 and set on index 9. The stop price was never a guaranteed fill.
+When the daily loss limit holds the first entry, index 4 shows a paper
+signal and a refusal, "The daily loss limit held new entries.", with
+rule daily loss and no paper intent or fill. The replay's intent is
+still marked.
+
+A paged response adds `markers` to each listed bar and
+`paper.stop_change`, `{"from", "to"}` or null. Each marker has `source`,
+`kind`, `action`, `rule` and `input_index`, the absolute index of the
+decision it answers. Fills add `price` and `qty`. Stop fills add
+`crossed_index` and `stop_set_index`, null when unknown, and paper stop
+fills `trigger` and `trigger_bar_ts`. A stop change adds `from` and
+`to`, and a refusal `text`. The newest-1,000 view carries neither.
+
+A raise is kept in the same local file as `paper.modeled_px`, as an
+optional `stop_change` in its version 1 record, when both levels fit in
+14 integer digits and 18 places, as every price a venue's price step
+gives does. A damaged wallet level keeps no stop change, and the tick
+and the record's other fields are unaffected. A reader without it, as
+after a rollback, still verifies the file and reads the other fields.
+Ticks written before raises were kept, and a missing or malformed file,
+show no stop change. The journal and the wallet are unchanged.
+
+## Rerun the other stop rule
+
+On a bar the replay has, choose **Rerun the other rule** under the
+evidence. The workstation simulates both versioned stop rules, as
+**Replay a stop rule** does, and shows what each did on that bar.
+**Static v1** keeps the entry stop, and is the rule of the replay above.
+**Ratcheted v1** raises the stop after a continuing entry signal. Both
+start from the comparison's verified history, pack, dataset, cash and
+costs, with next-open fills. Only the stop rule differs. Executable size
+stays unknown. Nothing is written: the paper run, its journal and the
+evidence above stay as recorded.
+
+Each rule shows the bar's signal, its position and resting stop at the
+open and at the close, any fill with its trigger, and the order queued
+for the next open. Its first stop gives the time its candle opened, in
+this browser's time zone, and its bar number when this page lists that
+bar. **Reproduction hashes** hold the rule's scenario, ordered-decision
+and final-ledger hashes.
+
+In the synthetic ETH fixture, at index 10 the static rule is still long
+at the close with its exit queued, and its stop fires on bar 11. The
+ratcheted rule raised its stop to 3403.11301269531268, and it fires on
+bar 10 at 3059.9892400. The paper wallet sold at 3059.98. The same stop
+bar does not make the fill prices equal.
+
+The pair appears only when both rules start from the comparison's
+replay. A changed pack, dataset, engine version, window, starting cash,
+fee or slippage asks you to reopen the comparison. Starting cash counts
+as changed only when its value differs, however each side writes it
+(`1000` or `1E+3`). A bar the replay has no candle for reads
+unavailable, never another bar. Choosing another bar closes the pair,
+and an answer for the earlier bar is dropped. Each choice of
+**Rerun the other rule** costs two stop replays.
+
+The stop-variant route takes an optional `selected_ms`, the time the
+bar's candle opened:
+
+```text
+GET /api/v1/paper/stop-variant?venue=coinbase&pair=ETH-USD&stop_model=ratcheted_v1&selected_ms=1772445600000
+```
+
+The answer then adds `selected`: the bar's `bar_ts`, `index`, `signal`,
+`position_before`, `position_after`, `stop_before`, `stop_after`,
+`fills`, `queued` and `unfunded`. Each fill has a `kind` of `entry`,
+`exit` or `stop`, with `qty`, `price` and a stop's `trigger`, in the
+order the bar filled them. A buy the replay could not fund lists no
+fill and sets `unfunded`. `queued` is the `entry` or `exit` queued at
+the close, or null. `selected` writes its amounts in fixed point, as
+the comparison does, so `0.00000010` never reads `1.0E-7`; `first_stop`
+keeps the stop replay's own text. `stop_before` is null on the bar an
+entry fills, even though the queued entry already carries its stop,
+because nothing rests until a position exists. Every other field and
+hash is as without it.
+
+`index` counts from the first traded candle, as `first_stop.index`
+does. Where the replay lacks a bar the comparison lists, it is lower
+than the comparison's index. A time with no replay candle in the
+compared interval answers `selected_bar_unavailable`. So does the bar
+after the interval: the replay steps it to fill and stop the last
+decision, so a first stop can land on it, but it decides nothing. The
+bar-sensitivity route takes no `selected_ms`.
+
+## Compare three modes at the same time
+
+Under the decision markers, **Backtest, paper and replay** draws the
+page's bars on one time axis, one lane per mode:
+
+- **Backtest** is the research run the comparison links, read from its
+  stored job: what the run decided on each bar and the fills it
+  recorded there.
+- **Paper** is this run's journaled ticks. A paper fill sits on the
+  tick that accounted it.
+- **Replay** is the comparison's own backtest of this run's bars. A
+  replay fill sits on the bar that executed it.
+
+All three are simulated, never market performance. Distance along a
+lane follows the time between the page's bars. A filled upward triangle
+is an entry signal, a hollow downward one an exit, a dot a flat or
+warmup bar, a ring a fill, and a dash a bar that lane cannot read, such
+as a paper tick that cannot be read as one evaluation. A lane draws
+nothing on a bar it is known not to have: no paper tick, no replay bar,
+or a bar after the backtest's last bar.
+**Shared bar** is a slider over the page's bars, and a click on a lane
+picks the nearest bar. It is the panel's one selected bar: the bar list,
+the decision markers and the evidence follow it, and move it in turn.
+A marker or page change that opens another page moves it to the bar
+opened. Each lane reads the selected bar in words.
+
+The backtest's settings sit beside the replay's: pack, data, engine
+version, first evaluated bar, first traded bar, starting cash, fee and
+slippage. The replay evaluates up to 720 bars of history before the
+first bar it trades, and trades none of them. A research run evaluates
+and trades from its own first bar: one that starts earlier can trade
+before the replay does, and one that starts at the replay's first traded
+bar has none of that history. The panel says the lanes are the same only
+when every setting is read once and is the same, because only then do
+both step the same candles from the same state. Each setting that
+differs is named above the lanes with both values, one that cannot be
+read is named as unknown, and **Backtest settings beside the replay**
+lists them all. A run that ends before a listed bar has no bar there,
+and the panel says where it ends. Its end changes no bar before it: no
+order is queued and no position is closed because a run ends. In the
+synthetic ETH fixture the research job ran at its default cash of 10000
+and the replay at the paper run's 1000. On index 5 both bought at
+3051.5650200, the backtest 1.06858924 and the replay 0.10685892: the
+lanes differ for that reason alone. A job of the same run at 1000 buys
+0.10685892. On index 10 all three decide exit while paper is already
+flat and the replay is still long.
+
+A bar joins only on its exact time, and only when the stored run's
+candle is the replay's. A time the run's trace repeats, lacks or names
+with anything but a whole number reads unknown, and so does a bar inside
+the run's own declared holdout. A bar reads "no fill" only when the
+run's fill record is complete: its fills file names the job and holds
+every leg the run's costs file counted for its receipt. Otherwise a bar
+without a recorded fill reads unknown. The lane is unavailable, with its
+reason, when no research run of this pack is stored, none used the
+replayed data, the linked run kept no bar-by-bar record (a batch
+member), its job fails its checks, or it cannot be read. The comparison
+itself is unchanged in every case.
+
+A paged response adds `comparison.backtest` and, on each listed bar,
+`backtest`: `{"signal", "fills"}`, or null when unknown. `fills` lists
+`{"side", "price", "qty", "is_stop"}` with the run's exact amounts. It
+is empty only when the record is complete, and null otherwise.
+`comparison.backtest` has `status` (`shown` or `unavailable`), `reason`
+(`no_research_run`, `other_dataset`, `no_stored_trace`, `unverified`,
+`unreadable` or `runs_not_read`; null when shown), `fills_complete` and
+`settings`: one `{"name", "backtest", "replay", "same"}` for each of
+`pack`, `data`, `engine_version`, `first_evaluated_ms`,
+`first_traded_ms`, `starting_cash`, `fee_bps`, `slippage_bps` and
+`slippage_mult`. `same` is null when either side is unknown, and cash
+compares by value. `last_bar_ms` is the run's last bar. It is null, and
+both first bars unknown, when the lane is unavailable or the run's
+coverage record and trace disagree on where it starts or ends. The
+run's newest job is read: the latest creation time, kept to the second,
+then the larger job id, so of two jobs created in one second the larger
+id is read, before and after a restart. The job's fills and costs files
+are each read once, bounded, and nothing is written. The newest-1,000
+view carries neither field.

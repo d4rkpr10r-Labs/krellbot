@@ -8,10 +8,6 @@ This guide covers spot crypto packs. For Kalshi or Polymarket, choose
 **Prediction markets** and follow the [event contract guide](prediction-markets.md).
 Each forecast uses its own simulated allocation.
 
-When a new start would replace a running revision, keyboard focus moves
-to the comparison heading as the question opens. Review the changes
-before confirming or cancel to leave the current run alone.
-
 ## Check a paper market
 
 The Run picker uses the same coverage list as the local paper service.
@@ -101,6 +97,76 @@ The tick engine:
 10. If entries are blocked by the license gate, prints
     `License lapsed or unreachable: entries off, exits on`.
 
+### When a paper entry is held
+
+A paper tick holds a new entry, and records why, when the strategy's order
+history in the Outbox cannot rule out buying a bar it bought already. Exits
+and stop repair are never held this way.
+
+- `entry_bar_already_seen`: the strategy's last entry on this venue and
+  pair was decided on this bar, or on a later bar that opened once this one
+  had closed, and this entry would get a different order ID: another version
+  decides that bar again (after an apply, say), or the feed went backwards.
+  The original order ID still goes through normal Outbox recovery, which
+  never sends it twice. A bar of a coarser timeframe that opened before the
+  last entry's bar and closes after it, as after a stop and a start from 1h
+  to 4h, is a new decision; one that opens with that entry's bar is held.
+- `obligations_unavailable`: the history cannot be read whole (below), or
+  it holds a record this build could not have written: unreadable JSON, a
+  repeated key, a blank venue or pair, or an entry without its strategy,
+  version or bar. An order resolved in Operations or by a later check stays
+  in the history with its bar. The tick also holds the entry while the
+  paper wallet shows a buy on the pair, made since the bar being decided
+  opened or at no known time (the wallet holds no time for it, or one
+  that is not a JSON integer above 0), that the history does not
+  attribute to a strategy and a bar, and whose exact order ID the
+  journal does not name for the same strategy, venue, pair and paper
+  mode. That match can span rearming. It does not prove a particular arm
+  generation. A buy under the order ID this entry would get is not held
+  while the Outbox holds that ID, because the Outbox never sends it
+  again.
+
+Builds before v0.9.9 committed orders without their strategy, version and
+bar (an order from v0.9.7 names only its kind, quantity, stop and pair;
+one from v0.9.5 names no mode or venue either), and builds before the
+Outbox left paper buys that no order names. That history holds nothing by
+itself: a run started since applies revisions and buys next to it. A buy
+it made is checked as above, so it holds an entry only while it may be a
+buy of the bar being decided. Apply refuses with `obligations_unavailable`
+while the paper wallet holds a buy the run made since it started, through
+earlier applies, or one made at no known time, that neither the history
+nor the journal shows. A stop and a start begins a new run.
+
+Apply and the tick check at most 32,768 Outbox and resolution records plus
+one overflow check, with a 64 KiB limit per payload and an 8 MiB total
+payload budget. The budget covers paper orders on the same venue and pair,
+including other packs there, plus resolutions for pending orders and
+records of uncertain scope. Audit traffic, live orders and orders known
+to belong to another venue or pair do not consume the budget.
+Conflicting order scope keys hold entries, even if one value names
+a different market. If order history exceeds the limits, both checks
+refuse to rely on a partial history. A round trip adds a record for its
+entry and one for an exit sell (a filled stop adds none). A record takes
+about 220 to 310 bytes, more with a longer pack ID, pair or price. Once
+records average more than 256 bytes, the 8 MiB budget runs out before
+the record limit, so a venue and pair reach the limit after between
+about 14,000 and 16,384 round trips across all strategies there. A
+12-character pack ID on `SUIUSD` reaches the record limit first, at
+16,384; a 32-character pack ID on a 20-character pair runs out of budget
+after about 15,200. From then on, new paper entries there, and Apply for
+runs there, stay held with `obligations_unavailable`. Krellbot deletes
+no order records, and deleting them by hand can erase evidence needed
+for recovery. To go on paper trading past the limit, run the strategy on
+another venue or pair, or start paper runs in a new, empty data home
+(`KRELLBOT_HOME`) and keep this one as it is.
+
+The order indexes in `ops.sqlite` use SQLite's JSON functions, and every
+build that writes there keeps them up, an earlier build after a rollback
+included ([Upgrades](getting-started.md#upgrades)). Such writes were
+verified with SQLite 3.45.1, 3.46.1 and 3.53.1. A runtime without the JSON
+functions is untested and may fail to write. Keep a backup of the home
+before upgrading.
+
 ## Stop, pause, Stop paper run and the kill switch
 
 This is what the engine does today.
@@ -125,11 +191,16 @@ This is what the engine does today.
   placing the stop fails, the tick market-exits the owned qty.
 - **Pause new buys** sets `entries_paused`. It stops new entries only.
   Exits, stop repair and `raise_stop` keep running.
-- **Stop paper run** (`paper.disarm`) removes the armed record only. The
-  paper position and its resting stop stay in the state file, unmanaged.
-  Ticks evaluate armed records only, so nothing raises or re-places that stop
-  or acts on an exit signal for it. To sell the position first, use Close
-  position.
+- **Stop paper run** ends new buys. The default keeps managed exits.
+  The run leaves the active list. With a position, its pinned strategy
+  continues to check exits, repair its stop and raise it on paper ticks
+  until flat. Keep the scheduler running or supply fresh candles manually.
+  A stopped computer cannot check exits. For an immediate sale, choose
+  **Close position**, confirm the pair and stop the run after the sale.
+  If the sale is refused, the existing run stays in place.
+  Starting another revision of the same strategy transfers management to
+  that revision. A different strategy cannot take a held position.
+  Historical records from earlier builds alone cannot confirm protection.
 - **Close position** (`positions.close`, the pair typed back) runs the
   tick's exit now, under the venue's tick lock, without waiting for a bar.
   It cancels the pair's stop, sells exactly the quantity the strategy owns
@@ -138,8 +209,10 @@ This is what the engine does today.
   `closed_by_operator_at` until you resume new buys, or stop the run and arm
   it again. It refuses, writing nothing, while ownership is ambiguous, an
   order on the venue is unresolved, a tick is running, or nothing is owned.
-  It runs under the kill switch. On live it is settled from the venue's
-  record (see [live.md](live.md#close-position)).
+  It runs under the kill switch. On Hyperliquid and HollaEx it prices the
+  sale from the venue's own public candles, the ones the run's tick reads.
+  On live it is settled from the venue's record (see
+  [live.md](live.md#close-position)).
 - **Kill switch, paper.** New paper arms are refused with
   `kill_switch_engaged`. Every paper tick suppresses entries and journals
   `kill_switch: true`, while exits, stop repair and `raise_stop` run.
@@ -258,22 +331,6 @@ above the current stop — the engine never lowers a stop.
 
 On Run, an immediately available market status takes precedence over the fleet summary. A paused run therefore opens with **Paused** even when the earlier list still says **On**. When the status read is pending, the list can provide context. The pause control remains disabled until the current run can be confirmed.
 
-## Paper exposure by capital pool
-
-Open **Run → Advanced → Paper exposure by capital pool** to compare available
-cash and the cost of open holdings. Refresh pools after a check or settlement.
-A spot venue shares one wallet across runs. USD and USDT on that wallet have
-separate rows. Each prediction run has a separate allocation. Kalshi uses USD
-and Polymarket uses pUSD. Even two USD allocations remain separate.
-
-Open cost is the original cost of the remaining quantity before fees. A closed
-position contributes no open cost. An event order can reserve cash before a
-fill. Its reservation reduces available cash only in the order's allocation.
-Unknown holdings stay unknown. A mismatch means recorded cash or holdings
-disagree with ledger evidence. Review the affected pool before relying on it.
-The authenticated local read is `GET /api/v1/paper/exposure`. It reports any
-unavailable source independently. No conversion rate or current price is implied.
-
 ## Entry freeze generation
 
 The authenticated local read at `GET /api/v1/operations/entry-freeze` reports
@@ -293,3 +350,71 @@ during that tick. Protective stops, exits, manual close, reconciliation,
 prediction settlement and isolated research continue.
 
 When switching markets, the position chart starts the new read as soon as it displays the market’s loading state. Old responses cannot replace the new chart. A delayed read leaves the market visible with a loading message.
+
+### Freeze new entries in Operations
+
+Enter a reason and choose **Freeze new entries**. The banner on each page
+shows the last confirmed state. A failed refresh shows a warning. Open
+**What continues?** to see the actions that keep running and the local record
+of work committed before the freeze. The summary counts registered paper arms
+and retained buy fills by venue and market. Spot counts include every buy fill
+each paper wallet has recorded; a wallet keeps all of its fills. Event counts
+include earlier runs and settled contracts. Counts span
+generations and do not measure current holdings. The summary omits the freeze
+reason, forecasts and paths. A changed generation invalidates the read.
+
+**Release entry freeze** in Operations allows fresh decisions. It does not
+resume paused runs. A busy or damaged gate reports a control error separately
+from an invalid reason. Check the current state before retrying.
+
+### Paper run health in Operations
+
+**Paper run health** in Operations shows each paper run's health and next
+check, updated while the page is open. See [Paper run health](operations-status.md).
+
+### Reading the current pause state
+
+On Run, an immediately available market status takes precedence over the fleet summary. A paused run therefore opens with **Paused** even when the earlier list still says **On**. When the status read is pending, the list can provide context. The pause control remains disabled until the current run can be confirmed.
+
+## Paper exposure by capital pool
+
+Open **Run → Advanced → Paper risk dashboard** to compare available
+cash and the cost of open holdings. Refresh pools after a check or settlement.
+A spot venue shares one wallet across runs. USD and USDT on that wallet have
+separate rows. Each prediction run has a separate allocation. Kalshi uses USD
+and Polymarket uses pUSD. Even two USD allocations remain separate.
+
+Open cost is the original cost of the remaining quantity before fees. A closed
+position contributes no open cost. An event order can reserve cash before a
+fill. Its reservation reduces available cash only in the order's allocation.
+Unknown holdings stay unknown. A mismatch means recorded cash or holdings
+disagree with ledger evidence. Review the affected pool before relying on it.
+The authenticated local read is `GET /api/v1/paper/exposure`. It reports any
+unavailable source independently and never converts between currencies. Each
+open position carries its latest observed price and how long that price stays
+current. See [What a paper position is worth now](observed-paper-prices.md).
+
+## Event family limits
+
+A family includes all contracts under one provider event. Both outcomes and every paper run share its allowance. Link related events explicitly, including events on different venues. This describes exposure without assuming identical settlement rules.
+
+Read `GET /api/v1/paper/family-risk` in the local session. The response contains native families, policy revision, limits and one usage row per limit in request order. To replace the policy, send the current revision and the full list to `PUT /api/v1/paper/family-risk` with the workstation session, loopback origin and CSRF header. For example, an initial policy can limit two related events to one open market across both venues.
+
+```json
+{
+  "revision": 0,
+  "limits": [{
+    "events": ["kalshi:KXTEST-26DEC", "polymarket:12345"],
+    "max_loss": {"USD": "12.50", "pUSD": "10"},
+    "max_markets": 1
+  }]
+}
+```
+
+Use the exact Kalshi event ticker or Polymarket event ID. A single event sets its own limit. Include exactly the currencies of the selected events. A request holds at most 64 groups, 32 events in each group and 64 KiB. Loss limits are nonnegative fixed-point strings. Write a zero allowance as `"0"`, since `"-0"` is refused. Open market counts range from 0 to 10,000. All matching groups apply. An empty list clears the policy. A stale revision returns 409. Read the current limits before retrying. A busy store returns 503 with `store_busy` and changes nothing, so retry. A damaged ledger returns 503 with `family_risk_unknown` and also changes nothing. If the change is saved but its usage cannot then be read, the PUT returns 503 with `family_policy_saved_usage_unknown` and the saved `revision`. The new limits apply. Read them again before another change. If the newest saved policy is damaged, both routes return 503 and every new prediction paper entry is refused. The PUT cannot replace that policy. It needs a manual repair.
+
+Loss usage includes open cost, fees, losses realized per contract and owner, and worst-case pending purchase cost including fees. A pending sale adds nothing. Selling or settling releases open cost. Realized losses and fees still consume allowance. A total equal to a limit is allowed. An order above a cap is refused or cancelled before a simulated fill. Exits and settlement continue. External inventory never counts.
+
+A provider can move a market to another event. The market then counts once toward every limit on either event. While a limit covers either event, new entries in that market are refused as `family_identity_changed`. Without such a limit, nothing changes.
+
+An unknown unit means a position or pending purchase in that currency has no event identity that can be counted. This covers open, closed and settled positions, because their realized losses still count. Every limit in that unit is then unknown. `unknown_markets` names each one by provider, market and run, with the reason `no_event_identity` or `invalid_event_identity`. Earlier releases recorded no event identity. After an upgrade, every position and purchase they recorded is `no_event_identity`. A check of its run records the event its market has now. The hourly check, when turned on, reaches each such run in turn. The observation worker skips a paused or stopped run that holds nothing. Check any run that `unknown_markets` still names yourself: expand **Prediction paper runs** under **Prediction markets** or **Run**, find the run by its ID and select **Check market now**. This also works for a stopped run. An invalid identity needs a manual repair. A family with an unresolved settlement shows unknown loss. Only its own limits become unknown. An unknown limit refuses new entries.

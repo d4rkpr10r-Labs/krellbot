@@ -62,7 +62,7 @@ def test_kraken_entry_attaches_conditional_stop(home):
     """Entry must be a market order with a stop-loss attached via `close[...]`.
 
     The form must carry `ordertype=market`, the stop-loss instructions in the
-    `close` group, the `cl_ord_id` echo, and the masked userref of `coid`.
+    `close` group, the `cl_ord_id` echo, and absence of `userref`.
     """
     transport = FakeKrakenTransport(
         responses=[{"result": {"txid": ["AAABBBCCC"]}}],
@@ -82,7 +82,7 @@ def test_kraken_entry_attaches_conditional_stop(home):
     assert call.form["close[ordertype]"] == "stop-loss"
     assert call.form["close[price]"] == "37500.00000"
     assert call.form["cl_ord_id"] == "mycoid-1"
-    assert int(call.form["userref"]) == coid_userref("mycoid-1")
+    assert "userref" not in call.form
     # Header is signed under API-Sign.
     assert call.headers["API-Key"] == KRAKEN_TEST_KEY
     assert call.headers["API-Sign"] and len(call.headers["API-Sign"]) > 16
@@ -291,6 +291,7 @@ def test_kraken_valid_trade_only_key_accepted(home):
                 "query-open-trades",
                 "modify-trades",
                 "close-trades",
+                "query-closed-trades",
             ]
         },
     )
