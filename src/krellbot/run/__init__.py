@@ -413,9 +413,21 @@ def arm_pack(
         return terms
     pair, pack_id, pack_version, cap, stop = terms.pair, terms.pack_id, terms.pack_version, terms.cap, terms.stop
 
-    config = kb_config.load_config(home)
+    from krellbot.application.paper import venue_mode_refusal
+
+    conflict = venue_mode_refusal(home, venue, mode)
+    try:
+        config = kb_config.load_config(home)
+    except (ArithmeticError, OSError, TypeError, ValueError, RecursionError):
+        print("Krellbot cannot read config.json to verify the saved runs.", flush=True)
+        return 1
     if kb_config.find_armed(config, venue, pair) is not None or kb_config.unread_market(config, venue, pair):
         print(f"already armed: {venue} {pair}", flush=True)
+        return 1
+    if conflict:
+        if mode == "live" and live_gate.release_policy.paper_only_release_active():
+            print(f"live refused: {live_gate.release_policy.paper_only_message()}", flush=True)
+        print(conflict, flush=True)
         return 1
 
     if mode == "live":
@@ -488,6 +500,18 @@ def arm_pack(
         if refused is not None:
             return refused
 
+    def save_refusal() -> str:
+        # Preserve the exact-market diagnostic when a concurrent writer won it.
+        conflict = venue_mode_refusal(home, venue, mode)
+        if conflict:
+            try:
+                if kb_config.find_armed(kb_config.load_config(home), venue, pair) is None:
+                    return conflict
+            except (ArithmeticError, OSError, TypeError, ValueError, RecursionError):
+                return conflict
+        message = f"already armed: {venue} {pair}"
+        return f"{message}. {conflict}" if conflict else message
+
     kb_paths.ensure_layout()
     armed = armed_record(
         pack_path,
@@ -511,10 +535,10 @@ def arm_pack(
             print(f"live refused: {exc.code}", flush=True)
             return 1
         except kb_config.ConfigConflict:
-            # Another writer armed this venue and pair meanwhile, and nothing
-            # was saved: the marker lists what the venue holds now.
+            # Another writer may have armed a different pair in the opposite mode.
+            # Nothing was saved. Settle the marker against the winning snapshot.
             _settle_live_state(home, venue)
-            print(f"already armed: {venue} {pair}", flush=True)
+            print(save_refusal(), flush=True)
             return 1
         except kb_config.ArmCountUntrusted:
             # Nothing was saved: the marker lists what the venue holds, and the
@@ -532,7 +556,7 @@ def arm_pack(
             print("paper refused: kill_switch_engaged", flush=True)
             return 1
         except kb_config.ConfigConflict:
-            print(f"already armed: {venue} {pair}", flush=True)
+            print(save_refusal(), flush=True)
             return 1
     print(f"armed {pack_id} {pack_version} on {venue} {pair}", flush=True)
     return 0

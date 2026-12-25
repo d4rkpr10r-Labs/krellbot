@@ -4348,6 +4348,30 @@ def paper_entry_generation(home: Path) -> int | None:
     return None if state.engaged or live_gate.kill_state(home).engaged else state.generation
 
 
+def venue_mode_refusal(home: Path, venue: str, mode: str) -> str | None:
+    """Use the same set of runs as the tick, including managed paper exits."""
+    other = "live" if mode == "paper" else "paper"
+    unread = (
+        "Krellbot cannot read the saved runs to verify paper and live modes. Check config.json before starting a run."
+    )
+    try:
+        config = kb_config.load_config(home)
+        if config.loaded is None or not isinstance(config.loaded.raw.get("armed", []), list):
+            return unread
+        if kb_config.unread_mode_conflict(config, venue, mode):
+            return f"Krellbot cannot read a saved run that may conflict on {venue}. Check the saved runs or use another exchange."
+        records = kb_config._tick_records(home, config)
+    except (ArithmeticError, OSError, TypeError, ValueError, RecursionError):
+        return unread
+    for arm in records:
+        if arm.venue == venue and arm.mode == other:
+            name = arm.pack_id or "without a pack ID"
+            if arm.mode == "paper" and arm.entries_paused and kb_config.find_armed(config, venue, arm.pair) is None:
+                return f"Wait for the managed paper exits for {name} on {venue} {arm.pair} to finish before starting a live run."
+            return f"Stop the {other} run {name} on {venue} {arm.pair} before starting a {mode} run on this exchange, or use another exchange."
+    return None
+
+
 class PaperService:
     """Single application-service boundary for paper commands."""
 
@@ -4507,6 +4531,10 @@ class PaperService:
                 rev_before,
             )
 
+        conflict = venue_mode_refusal(self._home, venue, mode)
+        if conflict:
+            return self._refusal(CODE_ALREADY_ARMED, conflict, correlation_id, rev_before)
+
         try:
             cap = _resolve_cap(pack_path)
         except (OSError, json.JSONDecodeError, KeyError, ValueError, TypeError):
@@ -4619,6 +4647,9 @@ class PaperService:
         if rc == 1:
             if gate_refused:
                 return self._refusal(CODE_KILL_SWITCH_ENGAGED, "entry freeze changed", correlation_id, rev_before)
+            conflict = venue_mode_refusal(self._home, venue, mode)
+            if conflict:
+                return self._refusal(CODE_ALREADY_ARMED, conflict, correlation_id, rev_before)
             # State refusal. Distinguish already-armed from costmin by
             # inspecting the current config (costmin leaves no record;
             # already-armed leaves the record unchanged).

@@ -96,6 +96,7 @@ from krellbot.application.paper import (
     project_paper_pnl_position_chart,
     project_paper_run_fills,
     project_portfolio_history,
+    venue_mode_refusal,
 )
 from krellbot.application.research_batch import batch_request_refusal
 from krellbot.application.research_portfolio import portfolio_request_refusal
@@ -2368,6 +2369,26 @@ def create_app(
             # Successful gate ⇒ grant already collected typed LIVE; skip stdin
             # (see live_gate.web_arm_skips_stdin_confirmation).
 
+            def arm_refused(message: str) -> JSONResponse:
+                return JSONResponse(
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "correlation_id": correlation_id,
+                        "code": "live_arm_refused",
+                        "ok": False,
+                        "effect": "refused",
+                        "message": message,
+                        "detail": message,
+                        "venue": venue,
+                        "pair": pair,
+                    },
+                    status_code=403,
+                )
+
+            conflict = venue_mode_refusal(s.home, venue, "live")
+            if conflict:
+                return arm_refused(conflict)
+
             # Probe the stored key before arm_pack so withdraw-capable and
             # unknown-permission keys get typed 403s (M20.2 / SECURITY.md).
             # arm_pack still re-checks via key_check as defense in depth.
@@ -2410,20 +2431,7 @@ def create_app(
                     },
                     status_code=200,
                 )
-            return JSONResponse(
-                {
-                    "schema_version": SCHEMA_VERSION,
-                    "correlation_id": correlation_id,
-                    "code": "live_arm_refused",
-                    "ok": False,
-                    "effect": "refused",
-                    "message": "live arm refused",
-                    "detail": "live arm refused",
-                    "venue": venue,
-                    "pair": pair,
-                },
-                status_code=403,
-            )
+            return arm_refused(venue_mode_refusal(s.home, venue, "live") or "live arm refused")
         if command.startswith("live."):
             return JSONResponse({"detail": "live orders are disabled"}, status_code=403)
         if inner.get("mode") == "live":
