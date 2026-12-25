@@ -12,11 +12,11 @@ exchange, reconciles, and runs the exits and stops the restore hold allows.
 
 Nothing is loosened while the restore's own kill switch stands (even under
 another reason), for a live arm whose entries are paused but whose venue
-records no restore hold (as a restore by an older build left it), while the
-hold cannot be read, or while the freeze record cannot show a release since
-the restore (a generation the record cannot have kept shows none): then the
-fence still sends nothing. A kill switch with the restore's reason keeps the
-fence even beside a release on record.
+records no restore hold, while the hold cannot be read, or while the freeze
+record cannot show a release since the restore (a generation the record
+cannot have kept shows none): then the fence still sends nothing. A kill
+switch with the restore's reason keeps the fence even beside a release on
+record.
 
 In-memory venues and an isolated home; ``PAPER_ONLY_RELEASE`` stays True in
 source and the live release is simulated in-process (``live_capable_release``).
@@ -145,7 +145,7 @@ def test_a_later_kill_switch_leaves_the_restore_hold_keeping_sales_and_stops_unt
 
 
 def _drop_hold(home: Path) -> None:
-    """The venue records no restore hold, as a restore by an older build left a home."""
+    """The venue records no restore hold."""
     live_gate.clear_restore_hold(home, KRAKEN)
 
 

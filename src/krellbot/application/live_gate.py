@@ -511,8 +511,8 @@ def _generation_path(home: Path) -> Path:
 
 # What the freeze record keeps of its history (:func:`_advance`), each as a generation: ``restored`` that of
 # the kill switch the latest home restore engaged (:func:`engage_restore_fence`), ``released`` that of the
-# latest release (:func:`release_kill`). A restored home keeps none of the saved home's
-# (:func:`drop_saved_freeze_history`).
+# latest release (:func:`release_kill`). A home backup leaves it out, and a restored home keeps none of the
+# saved home's (:func:`drop_saved_freeze_history`).
 _FREEZE_HISTORY = ("restored", "released")
 
 
@@ -546,18 +546,21 @@ def _freeze_record(home: Path) -> tuple[FreezeState, dict[str, int]]:
 
 
 def drop_saved_freeze_history(staged: Path) -> None:
-    """Drop the history (``_FREEZE_HISTORY``) from the freeze record of a home backup staged for a restore.
+    """Drop the history (``_FREEZE_HISTORY``) from the freeze record of home files staged for a backup or a restore.
 
-    ``storage.home_backup.restore`` calls this on the archive's files before
-    any of them moves into the home. The history is the saved home's: its
-    restore and its releases. A restore that stopped before it recorded its
-    own kill switch would leave it in the restored home, and
-    :func:`_restore_kill_released` would read the saved home's release as
-    this home's. Every other key is kept as read. A record that is missing,
-    cannot be read, is not a JSON object or keeps no history is left as it
-    is (:func:`_freeze_record` reads no history from one it cannot read).
-    Nothing else uses the staged files, so the write is neither atomic nor
-    locked. ``OSError`` from it propagates.
+    The history is the home's own: its restore and its releases. In another
+    home :func:`_restore_kill_released` would read the release as that
+    home's. ``storage.home_backup.create`` calls this on a staged copy of the
+    home's record before it archives it, so a restore by an older build,
+    which copies the record as the archive carries it, brings none.
+    ``storage.home_backup.restore`` calls it on the archive's files before
+    any of them moves into the home: an archive an older build made can
+    still carry the history, and a restore that stopped before it recorded
+    its own kill switch would leave it there. Every other key is kept as
+    read. A record that is missing, cannot be read, is not a JSON object or
+    keeps no history is left as it is (:func:`_freeze_record` reads no
+    history from one it cannot read). Nothing else uses the staged files, so
+    the write is neither atomic nor locked. ``OSError`` from it propagates.
     """
     path = _generation_path(staged)
     try:
@@ -1276,10 +1279,11 @@ def _restore_kill_released(home: Path, venue: str) -> bool:
 
     The freeze record keeps the generation the restore's kill switch engaged
     at and that of the latest release (:func:`_advance`); generations only
-    grow. False whenever that cannot be shown: no hold on the venue (a
-    build from before restore holds records none), a hold that cannot be read, or
-    a freeze record that cannot be read or does not keep both generations
-    (one written by a build that did not keep them).
+    grow. False whenever that cannot be shown: no hold on the venue, a hold
+    that cannot be read, or a freeze record that cannot be read or does not
+    keep both generations (one written by a build that did not keep them, or
+    one an older build restored from a backup this build made, which leaves
+    both out).
     """
     hold = restore_hold(home, venue)
     if hold is None or hold.unreadable:

@@ -12,6 +12,14 @@ except secrets that never travel. The schema is small:
 ``ops.sqlite`` is captured via the sqlite ``Connection.backup`` API so a
 live WAL writer cannot tear the copy.
 
+The freeze record (``run/entry-freeze.json``) is archived without its kill
+switch history, the generations of the home's restore and of its releases:
+they are the home's own, and an older build's restore, which copies the
+archive's files as they are, can leave them in the new home. They are
+dropped from a staged copy (``live_gate.drop_saved_freeze_history``), so the
+home's own record is never written, and the manifest describes the bytes
+archived.
+
 The archive is deterministic: same home + same ``now`` → byte-identical
 archive. Members are written with ``mtime=0``, ``uid=gid=0``,
 ``uname/gname=""``, and ``mode=0o600``. The archive file itself is
@@ -29,8 +37,9 @@ Restore is fail-closed:
 - after restore, verifies the ledger rows sha matches the manifest,
   removing the restored home on mismatch (``archive_corrupt``).
 - the saved home's kill switch history (the generations of its restore and
-  its releases) leaves the freeze record before anything moves into the
-  home (``live_gate.drop_saved_freeze_history``).
+  its releases), which an archive an older build made can still carry,
+  leaves the freeze record before anything moves into the home
+  (``live_gate.drop_saved_freeze_history``).
 - after a successful restore, every live arm is marked ``entries_paused``
   and the kill switch is engaged so nothing sends until the operator
   releases both.
@@ -197,16 +206,43 @@ def _detect_secret(data: bytes) -> bool:
     return bool(_KB_LIVE_RE.search(data))
 
 
+def _archived_freeze_record(data: bytes) -> bytes:
+    """The home's freeze record ``data`` as a backup archives it: without its kill switch history.
+
+    The history is dropped from a staged copy
+    (``live_gate.drop_saved_freeze_history``), so the home's own record is
+    never written. Every other key is kept, and a record that cannot be read
+    is archived as it is. ``OSError`` from the staged copy propagates.
+    """
+    from krellbot.application.live_gate import _generation_path, drop_saved_freeze_history
+
+    with tempfile.TemporaryDirectory(prefix="krellbot-backup-") as td:
+        staged = Path(td)
+        path = _generation_path(staged)
+        path.parent.mkdir(parents=True)
+        path.write_bytes(data)
+        drop_saved_freeze_history(staged)
+        return path.read_bytes()
+
+
 def create(home: Path, out: Path, *, now: int) -> dict:
     """Capture ``home`` into a tar.gz at ``out``. Returns the manifest.
 
     Raises ``BackupError(secret_detected)`` if a captured file's bytes
     contain a private-key marker or ``kb_live_<20+alnum>`` token. The
     message names the relative path. No archive is written on refusal.
+
+    The freeze record is archived without its kill switch history
+    (:func:`_archived_freeze_record`); the manifest and the secret check
+    see the bytes archived.
     """
+    from krellbot.application.live_gate import _generation_path
+
     files = _iter_capture_files(home)
     manifest_files: list[dict] = []
     captures: list[tuple[str, bytes]] = []
+    # Compared without case: where the file system ignores it, the live gate reads the record under any case.
+    freeze_rel = _generation_path(Path()).as_posix().casefold()
 
     for path in files:
         rel = _posix_relpath(home, path)
@@ -215,6 +251,8 @@ def create(home: Path, out: Path, *, now: int) -> dict:
             # pages (including secrets) may still live only in the WAL.
             continue
         data = path.read_bytes()
+        if rel.casefold() == freeze_rel:
+            data = _archived_freeze_record(data)
         if _detect_secret(data):
             raise BackupError("secret_detected", rel)
         sha = _bytes_sha256(data)
@@ -462,8 +500,9 @@ def restore(archive: Path, home: Path) -> dict:
             finally:
                 _release_store_handle(store)
 
-        # The saved home's restore and releases are not this home's: they leave the staged freeze record
-        # before anything moves into the home, so no stop of this restore can leave them there.
+        # The saved home's restore and releases are not this home's. An archive this build makes carries
+        # neither (:func:`_archived_freeze_record`), but an older build's can: they leave the staged freeze
+        # record before anything moves into the home, so no stop of this restore can leave them there.
         from krellbot.application.live_gate import drop_saved_freeze_history
 
         drop_saved_freeze_history(staged)
@@ -506,7 +545,9 @@ def verify_home(home: Path, manifest: dict) -> list[str]:
     Empty list means every captured file matches the manifest sha256 and
     size. The signature only checks the file subset the manifest lists;
     it does not surface extra files (e.g. the operator authorization
-    record) since those are explicitly excluded.
+    record) since those are explicitly excluded. A home whose freeze record
+    keeps kill switch history differs there from its own backup, which
+    leaves the history out.
     """
     diffs: list[str] = []
     manifest_files = manifest.get("files")

@@ -158,8 +158,9 @@ stricter than the kill switch:
   "home restored" brings the fence back. And for a run whose buys the
   restore still pauses, the fence comes back when Krellbot cannot show from
   its records that the restore's kill switch was released: for example, an
-  older Krellbot restored the home or released its kill switch, or the
-  record of the restore cannot be read.
+  older Krellbot restored the home from a backup (a backup leaves those
+  records out) or released its kill switch, or the record of the restore
+  cannot be read.
 
 **Pause new buys** works on paper runs only. It refuses a live run. To stop
 a live run's buys, use the kill switch.
