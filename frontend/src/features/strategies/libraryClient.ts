@@ -1,5 +1,5 @@
 import { getCsrf } from "../../session";
-import type { DraftState } from "./client";
+import { revisionChangedError, type DraftState } from "./client";
 
 export type OwnedDraftSummary = {
   revision_id: string;
@@ -104,7 +104,7 @@ async function getJson<T>(url: string, failure: string): Promise<T> {
     headers: { "X-Krellbot-CSRF": getCsrf() },
   });
   if (!response.ok) {
-    throw new Error(`${failure}: ${response.status}`);
+    throw (await revisionChangedError(response)) ?? new Error(`${failure}: ${response.status}`);
   }
   return (await response.json()) as T;
 }

@@ -120,6 +120,10 @@ _MEMBER_MESSAGES: dict[str, str] = {
     "pack_has_no_market": "The strategy has no market for this member's venue and pair.",
     "pack_has_several_markets": "The strategy trades on several markets; name one.",
     "not_found": "The strategy revision was not found.",
+    "revision_changed": (
+        "The saved revision's file has changed since it was saved. Save the strategy as a new revision, "
+        "validate it and run that."
+    ),
     "unknown_venue": "This venue is not a research venue.",
     "unsupported_timeframe": "This timeframe is not supported.",
     "invalid_dataset": "The dataset could not be found or read.",

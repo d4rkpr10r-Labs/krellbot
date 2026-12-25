@@ -25,6 +25,7 @@ test("a saved local grid replays five fills and never arms on a phone", async ({
   });
   await replay.getByRole("button", {name:"Replay grid"}).click();
   await expect(replay).toContainText("5 simulated fills");
+  await expect(replay).toContainText("Simulated on this recording. Not market performance.");
   await expect(replay).toContainText(/Remaining cash 378/);
   await expect(replay).toContainText(/Realized 8/);
   await expect(replay).toContainText(/Realized 10/);

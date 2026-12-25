@@ -4,12 +4,13 @@ import sqlite3
 
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
+from starlette.concurrency import run_in_threadpool
 
 from krellbot.api.predictions import _payload
 from krellbot.application.exposure import paper_exposure
 from krellbot.execution import family_risk
 from krellbot.execution.event_contracts import workstation_states
-from krellbot.storage.database import OperationalStore, StoreError
+from krellbot.storage.database import OperationalStore, StoreBusy, StoreError
 from krellbot.storage.read_only import read_sqlite_snapshot
 
 _NO_STORE = {"Cache-Control": "no-store"}
@@ -72,27 +73,49 @@ def register(app: FastAPI) -> None:
         payload = await _payload(request, 65536)
         if not isinstance(payload, dict):
             return payload
-        return _family_response(state.home, payload)
+        try:
+            family_risk.validate_change(payload)
+        except (TypeError, ValueError):
+            return JSONResponse({"code": "invalid_family_limits"}, status_code=400, headers=_NO_STORE)
+        return await run_in_threadpool(_family_response, state.home, payload)
 
 
-def _family_response(home, payload=None):
-    store = OperationalStore(home / "ops.sqlite")
+def _report(store):
+    """Read usage at a committed snapshot, outside the writer lock."""
 
     def read(conn):
         return family_risk.report(conn, workstation_states(store, conn))
 
+    result = read_sqlite_snapshot(store.path, read, missing=None)
+    return family_risk.report(None, ()) if result is None else result
+
+
+def _family_response(home, payload=None):
+    store = OperationalStore(home / "ops.sqlite")
+    saved = None
     try:
-        if payload is None:
-            result = read_sqlite_snapshot(store.path, read, missing=family_risk.report(None, ()))
-        else:
+        if payload is not None:
+            # A damaged ledger leaves the policy unchanged. The writer holds the store only for the change.
+            _report(store)
             with store.transaction() as conn:
-                family_risk.change(conn, payload)
-                result = read(conn)
-        return JSONResponse(result, headers=_NO_STORE)
-    except (StoreError, sqlite3.Error, ValueError, TypeError, KeyError, ArithmeticError, OSError) as exc:
-        code, status = "family_risk_unknown", 503
+                revision = family_risk.change(conn, payload)
+            # Committed. A read that fails after this must not claim that nothing changed.
+            saved = {"code": "family_policy_saved_usage_unknown", "revision": revision}
+        return JSONResponse(_report(store), headers=_NO_STORE)
+    except StoreBusy:
+        error = {"code": "store_busy"}
+    except (
+        StoreError,
+        sqlite3.Error,
+        ValueError,
+        TypeError,
+        KeyError,
+        ArithmeticError,
+        OSError,
+        RecursionError,
+    ) as exc:
+        # The request was validated before the store was read, so any other fault is local state.
         if isinstance(exc, ValueError) and str(exc) == "family_policy_changed":
-            code, status = "family_policy_changed", 409
-        elif payload is not None and isinstance(exc, (TypeError, ValueError)) and str(exc) != "family_risk_unknown":
-            code, status = "invalid_family_limits", 400
-        return JSONResponse({"code": code}, status_code=status, headers=_NO_STORE)
+            return JSONResponse({"code": "family_policy_changed"}, status_code=409, headers=_NO_STORE)
+        error = {"code": "family_risk_unknown"}
+    return JSONResponse(saved or error, status_code=503, headers=_NO_STORE)
