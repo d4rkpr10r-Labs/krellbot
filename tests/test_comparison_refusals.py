@@ -6,9 +6,14 @@ performance.
 """
 
 import ast
+import dataclasses
 import datetime
+import functools
+import importlib
 import inspect
 import json
+import sys
+import types
 from decimal import Decimal
 from pathlib import Path
 
@@ -17,10 +22,11 @@ import pytest
 import krellbot.run as kb_run
 from krellbot import config as kb_config
 from krellbot.application import paper_replay_compare as compare
-from krellbot.application.comparison_refusals import REFUSALS_LISTED, RefusalQuery
+from krellbot.application.comparison_refusals import REFUSALS_LISTED, RefusalQuery, list_refusals
 from krellbot.application.paper import PaperService
 from krellbot.application.paper_replay_compare import (
     CODE_TEXT,
+    FIELD_CODES,
     GATE_TEXT,
     UNKNOWN_CODE_TEXT,
     ComparisonPage,
@@ -30,12 +36,14 @@ from krellbot.application.strategy_review import review
 from krellbot.data import instruments
 from krellbot.domain import protections
 from krellbot.run import daily_loss
+from krellbot.run import protections as run_protections
 from krellbot.storage import live_marker  # noqa: F401 (its store errors are journaled codes too)
 from krellbot.storage.database import StoreError
 from krellbot.venues.base import VENUE_REFUSAL_CODES
 from tests.test_ns06_api import _build_app
 from tests.test_paper_run_fills_route import _seed_rules
 from tests.test_paper_vs_replay_attribution import (
+    HEADER,
     HOUR_MS,
     J10_BARS,
     J10_ROWS,
@@ -51,6 +59,7 @@ from tests.test_paper_vs_replay_attribution import (
     _session,
     _store_dataset,
     _tick,
+    _tick_engine,
     _tree,
 )
 
@@ -72,32 +81,10 @@ def _held(body: dict) -> list[dict]:
 
 # ---- every code has a rule ----------------------------------------------------------------------------------------
 
-# The tick's locals that carry a hold code into ``intent_refused``; their own assignments are read instead.
-_CARRIERS = {"loss_refusal", "plan_refused", "cleared", "metadata_refusal"}
-
-
-def _parents(tree: ast.AST) -> dict[ast.AST, ast.AST]:
-    return {child: node for node in ast.walk(tree) for child in ast.iter_child_nodes(node)}
-
-
-def _enclosing(node: ast.AST, parents: dict, kind: type) -> list[ast.AST]:
-    out = []
-    while node in parents:
-        node = parents[node]
-        if isinstance(node, kind):
-            out.append(node)
-    return out
-
-
-def _string_returns(tree: ast.AST, function: str) -> set[str]:
-    (body,) = [node for node in ast.walk(tree) if isinstance(node, ast.FunctionDef) and node.name == function]
-    codes = set()
-    for node in ast.walk(body):
-        if isinstance(node, ast.Return) and isinstance(node.value, ast.Name):
-            codes.add(getattr(kb_run, node.value.id))
-        elif isinstance(node, ast.Return):
-            assert isinstance(node.value, ast.Tuple), ast.unparse(node)
-    return codes
+# The fields of the tick record a paper tick journals a hold code in, besides the keys a one-key gate reads.
+_FIELDS = ("intent_refused", "metadata_refusal", "entry_skipped")
+# Source trees by module name. A test may put an edited tree here to check that the reader finds a new code.
+_TREES: dict[str, ast.Module] = {}
 
 
 def _store_codes() -> set[str]:
@@ -109,62 +96,333 @@ def _store_codes() -> set[str]:
     return codes
 
 
-def _codes_of(value: ast.expr, tree: ast.AST, parents: dict) -> set[str]:
-    """The codes one value the tick journals as a hold can take, from the closed set its expression names."""
-    if isinstance(value, ast.Constant):
-        assert value.value is None or isinstance(value.value, str), ast.unparse(value)
-        return set() if value.value is None else {value.value}
-    if isinstance(value, ast.Name):
-        return set() if value.id in _CARRIERS else {getattr(kb_run, value.id)}
-    if isinstance(value, ast.BoolOp):
-        return set().union(*(_codes_of(part, tree, parents) for part in value.values))
-    if isinstance(value, ast.IfExp):
-        return _codes_of(value.body, tree, parents) | _codes_of(value.orelse, tree, parents)
-    if ast.unparse(value) == "protections['reason']":
-        # A lock names its rule, or why its result is unverified; an unusable check names why.
-        return set(protections._RULES) | {protections.UNAVAILABLE, protections.UNVERIFIED, protections.UNREADABLE}
-    if isinstance(value, ast.Attribute) and value.attr == "code":
-        owner = ast.unparse(value.value)
-        if owner == "held_by_restore":
-            # A restored home holds live arms only, and the comparison never reads a live tick.
-            assert any("armed.mode == 'live'" in ast.unparse(node.test) for node in _enclosing(value, parents, ast.If))
+# An exception's ``code`` is one of the closed set its class names.
+_RAISED = {
+    "StoreError": _store_codes,
+    "InstrumentMetadataError": lambda: set(instruments.REFUSAL_CODES),
+    "VenueRejectedError": lambda: set(VENUE_REFUSAL_CODES),
+}
+
+
+def _tree_of(module: types.ModuleType) -> ast.Module:
+    if module.__name__ not in _TREES:
+        _TREES[module.__name__] = ast.parse(Path(inspect.getfile(module)).read_text(encoding="utf-8"))
+    return _TREES[module.__name__]
+
+
+def _definition(module: types.ModuleType, name: str) -> ast.FunctionDef:
+    (found,) = [node for node in _tree_of(module).body if isinstance(node, ast.FunctionDef) and node.name == name]
+    return found
+
+
+@dataclasses.dataclass
+class _Scope:
+    """Where source is read: its module, the function around it (none for a default), and the call's arguments."""
+
+    module: types.ModuleType
+    function: ast.FunctionDef | None
+    bound: dict = dataclasses.field(default_factory=dict)  # parameter -> (argument, the caller's scope)
+
+    def where(self, node: ast.AST) -> str:
+        return f"{self.module.__name__} line {node.lineno}"
+
+
+@functools.cache
+def _own(function: ast.FunctionDef | None) -> tuple[ast.AST, ...]:
+    """The nodes of ``function``, without those of the functions, lambdas and classes nested in it."""
+    found, pending = [], list(function.body) if function is not None else []
+    while pending:
+        node = pending.pop()
+        found.append(node)
+        if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda, ast.ClassDef)):
+            pending.extend(ast.iter_child_nodes(node))
+    return tuple(found)
+
+
+@functools.cache
+def _parents(function: ast.FunctionDef | None) -> dict[ast.AST, ast.AST]:
+    return {child: parent for parent in _own(function) for child in ast.iter_child_nodes(parent)}
+
+
+def _parameters(function: ast.FunctionDef | None) -> dict[str, ast.arg]:
+    if function is None:
+        return {}
+    args = function.args
+    return {arg.arg: arg for arg in [*args.posonlyargs, *args.args, *args.kwonlyargs, args.vararg, args.kwarg] if arg}
+
+
+@functools.cache
+def _assigned(name: str, function: ast.FunctionDef | None) -> tuple[tuple[ast.expr, int | str | None], ...]:
+    """Each value ``function`` gives its local ``name``: (value, its place in a tuple target, or "each" in a loop)."""
+    found: list[tuple[ast.expr, int | str | None]] = []
+    for node in _own(function):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                places = enumerate(target.elts) if isinstance(target, (ast.Tuple, ast.List)) else [(None, target)]
+                found += [
+                    (node.value, place) for place, part in places if isinstance(part, ast.Name) and part.id == name
+                ]
+        elif isinstance(node, ast.AnnAssign) and node.value is not None and ast.unparse(node.target) == name:
+            found.append((node.value, None))
+        elif isinstance(node, ast.For) and ast.unparse(node.target) == name:
+            found.append((node.iter, "each"))
+    # Any other way to set it (``+=``, ``:=``, ``with ... as``, a starred or looped tuple) is one this reader cannot.
+    comprehended = {
+        id(part) for node in _own(function) if isinstance(node, ast.comprehension) for part in ast.walk(node.target)
+    }
+    stored = [
+        node
+        for node in _own(function)
+        if isinstance(node, ast.Name)
+        and node.id == name
+        and isinstance(node.ctx, ast.Store)
+        and id(node) not in comprehended
+    ]
+    assert len(stored) == len(found), (
+        f"{name} is set in a way this test cannot read: lines {[n.lineno for n in stored]}"
+    )
+    return tuple(found)
+
+
+def _module_value(node: ast.expr, scope: _Scope) -> object:
+    """The module-level object a name or dotted name stands for: a constant, a module or a function."""
+    if isinstance(node, ast.Attribute):
+        return getattr(_module_value(node.value, scope), node.attr)
+    assert isinstance(node, ast.Name), f"{scope.where(node)}: {ast.unparse(node)}"
+    assert node.id not in _parameters(scope.function) and not _assigned(node.id, scope.function), ast.unparse(node)
+    return getattr(scope.module, node.id)
+
+
+def _key(node: ast.expr, scope: _Scope) -> str | None:
+    """The key a subscript or a dict entry names, or ``None`` for one only known at run time (an armed pack's id)."""
+    if isinstance(node, ast.Constant):
+        return node.value if isinstance(node.value, str) else None
+    try:
+        value = _module_value(node, scope)
+    except (AssertionError, AttributeError):
+        return None
+    return value if isinstance(value, str) else None
+
+
+def _matches(stored: str | None, wanted: str | None) -> bool:
+    return stored is None or wanted is None or stored == wanted
+
+
+def _live_only(node: ast.AST, function: ast.FunctionDef) -> bool:
+    """Whether ``node`` runs only under ``if armed.mode == "live"``: the comparison reads paper ticks alone."""
+    parents = _parents(function)
+    while node in parents:
+        node, child = parents[node], node
+        if isinstance(node, ast.If) and child in node.body:
+            both = isinstance(node.test, ast.BoolOp) and isinstance(node.test.op, ast.And)
+            if "armed.mode == 'live'" in [ast.unparse(test) for test in (node.test.values if both else [node.test])]:
+                return True
+    return False
+
+
+@functools.cache
+def _stores(name: str, function: ast.FunctionDef | None) -> tuple[tuple[ast.expr, ast.expr], ...]:
+    """What ``function`` stores in its dict ``name``: (key, value) for each ``name[key] = value`` and setdefault."""
+    found = []
+    for node in _own(function):
+        if isinstance(node, ast.Assign):
+            for target in node.targets:
+                if isinstance(target, ast.Subscript) and ast.unparse(target.value) == name:
+                    found.append((node, target.slice, node.value))
+        elif isinstance(node, ast.Call) and ast.unparse(node.func) == f"{name}.setdefault":
+            found.append((node, node.args[0], node.args[1]))
+        else:
+            filled = isinstance(node, ast.Call) and ast.unparse(node.func) in (f"{name}.update", f"{name}.__setitem__")
+            if filled or (isinstance(node, ast.AugAssign) and ast.unparse(node.target) == name):
+                raise AssertionError(f"line {node.lineno} fills {name} in a way this test cannot read")
+    return tuple((key, value) for node, key, value in found if not _live_only(node, function))
+
+
+def _appended(name: str, scope: _Scope) -> list[ast.expr]:
+    """The items of the list ``name``: those it is made with and those appended to it."""
+    items: list[ast.expr] = []
+    for value, place in _assigned(name, scope.function):
+        assert place is None and isinstance(value, (ast.List, ast.Tuple)), f"{scope.where(value)}: {name}"
+        items += value.elts
+    for node in _own(scope.function):
+        if isinstance(node, ast.Call) and ast.unparse(node.func) == f"{name}.append":
+            items.append(node.args[0])
+        elif isinstance(node, ast.Call) and ast.unparse(node.func) in (f"{name}.extend", f"{name}.insert"):
+            raise AssertionError(f"{scope.where(node)} fills {name} in a way this test cannot read")
+    return items
+
+
+class _Codes:
+    """The string codes an expression in Krellbot's source can take, read from that source alone.
+
+    It reads without following control flow: a local takes every value its function gives it, a dict every value
+    stored in it, and a call every value its function returns with the call's arguments for its parameters. ``None``,
+    booleans, tuples and dicts are never codes, since the comparison reads only strings. Any other shape fails the
+    test, so a new way to journal a code cannot slip past the rules.
+    """
+
+    def __init__(self) -> None:
+        self.busy: set[tuple[int, str]] = set()
+
+    def local(self, name: str, scope: _Scope, read) -> set[str]:
+        """``read`` of each value the parameter or local ``name`` takes in ``scope``."""
+        if name in scope.bound:
+            argument, caller = scope.bound[name]
+            return read(argument, caller)
+        assert name not in _parameters(scope.function), f"{scope.where(scope.function)}: no call binds {name}"
+        if (id(scope), name) in self.busy:
+            return set()  # a value made from itself adds no code of its own
+        self.busy.add((id(scope), name))
+        try:
+            return set().union(set(), *(read(value, scope, place) for value, place in _assigned(name, scope.function)))
+        finally:
+            self.busy.discard((id(scope), name))
+
+    def of(self, node: ast.expr, scope: _Scope, place: int | str | None = None) -> set[str]:
+        """Every string ``node`` can be, or its item at ``place`` (a tuple's position, or "each" of a loop)."""
+        if place == "each":
+            items = _module_value(node, scope)
+            assert isinstance(items, (tuple, frozenset)) and all(isinstance(item, str) for item in items), place
+            return set(items)
+        if place is not None:
+            assert isinstance(node, ast.Call), f"{scope.where(node)}: a tuple this test cannot read"
+            returned = self.returns(node, scope)
+            assert all(isinstance(value, ast.Tuple) for value, _inner in returned), f"{scope.where(node)}: not a tuple"
+            return set().union(*(self.of(value.elts[place], inner) for value, inner in returned))
+        if isinstance(node, ast.Constant):
+            return {node.value} if isinstance(node.value, str) else set()
+        if isinstance(node, (ast.Tuple, ast.List, ast.Dict)):
             return set()
-        if owner == "exc":
-            (handler, *_outer) = _enclosing(value, parents, ast.ExceptHandler)
-            closed = {"StoreError": _store_codes(), "InstrumentMetadataError": set(instruments.REFUSAL_CODES)}
-            return closed[ast.unparse(handler.type)]
-        return {getattr(kb_run, owner).code}
-    if isinstance(value, ast.Call) and isinstance(value.func, ast.Name):
-        if value.func.id == "_venue_refused":
-            return set(VENUE_REFUSAL_CODES)
-        if value.func.id == "_daily_loss_refusal":
-            return {daily_loss.CODE_DAILY_LOSS_LIMIT, daily_loss.CODE_LOSS_LIMIT_UNAVAILABLE}
-        if value.func.id == "_cancel_own_stops":
-            return _string_returns(tree, "_cancel_own_stops")
-    raise AssertionError(f"run.tick line {value.lineno} journals a hold code no rule names yet: {ast.unparse(value)}")
+        if isinstance(node, ast.BoolOp):
+            return set().union(*(self.of(value, scope) for value in node.values))
+        if isinstance(node, ast.IfExp):
+            return self.of(node.body, scope) | self.of(node.orelse, scope)
+        if isinstance(node, ast.Attribute) and node.attr == "code" and isinstance(node.value, ast.Name):
+            raised = self.raised(node, scope)
+            if raised is not None:
+                return raised
+        if isinstance(node, ast.Name) and (
+            node.id in scope.bound or node.id in _parameters(scope.function) or _assigned(node.id, scope.function)
+        ):
+            return self.local(node.id, scope, self.of)
+        if isinstance(node, (ast.Name, ast.Attribute)):
+            value = _module_value(node, scope)
+            assert isinstance(value, str), f"{scope.where(node)}: {ast.unparse(node)} is not a code"
+            return {value}
+        if isinstance(node, ast.Subscript):
+            return self.stored(node.value, _key(node.slice, scope), scope)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get":
+            default = self.of(node.args[1], scope) if len(node.args) > 1 else set()
+            return self.stored(node.func.value, _key(node.args[0], scope), scope) | default
+        if isinstance(node, ast.Call):
+            return set().union(*(self.of(value, inner) for value, inner in self.returns(node, scope)))
+        raise AssertionError(f"{scope.where(node)} journals a hold code no rule names yet: {ast.unparse(node)}")
+
+    def stored(self, node: ast.expr, key: str | None, scope: _Scope, place: int | str | None = None) -> set[str]:
+        """Every string stored under ``key`` (``None``: any key) in each dict ``node`` can be."""
+        assert place is None, f"{scope.where(node)}: a dict from a tuple or a loop"
+        if isinstance(node, ast.Dict):
+            codes = set()
+            for name, value in zip(node.keys, node.values):
+                if name is None:  # ``**spread``
+                    codes |= self.stored(value, key, scope)
+                elif _matches(_key(name, scope), key):
+                    codes |= self.of(value, scope)
+            return codes
+        if isinstance(node, ast.Constant) and node.value is None:
+            return set()
+        if isinstance(node, ast.IfExp):
+            return self.stored(node.body, key, scope) | self.stored(node.orelse, key, scope)
+        if isinstance(node, ast.Name) and not (
+            node.id in scope.bound or node.id in _parameters(scope.function) or _assigned(node.id, scope.function)
+        ):
+            table = _module_value(node, scope)
+            assert isinstance(table, dict), f"{scope.where(node)}: {node.id} is not a dict"
+            return {value for name, value in table.items() if _matches(name, key) and isinstance(value, str)}
+        if isinstance(node, ast.Name):
+            codes = self.local(node.id, scope, lambda value, inner, place=None: self.stored(value, key, inner, place))
+            for name, value in _stores(node.id, scope.function):
+                if _matches(_key(name, scope), key):
+                    codes |= self.of(value, scope)
+            return codes
+        if (
+            isinstance(node, ast.Subscript)
+            and isinstance(node.value, ast.Name)
+            and isinstance(node.slice, ast.Constant)
+        ):
+            # An item of a list: any item it is made with or given.
+            return set().union(*(self.stored(item, key, scope) for item in _appended(node.value.id, scope)))
+        if isinstance(node, ast.Call):
+            return set().union(*(self.stored(value, key, inner) for value, inner in self.returns(node, scope)))
+        raise AssertionError(f"{scope.where(node)} journals a record this test cannot read: {ast.unparse(node)}")
+
+    def raised(self, node: ast.Attribute, scope: _Scope) -> set[str] | None:
+        """The codes of the exception ``node.value`` names, by its handler's or its parameter's class; else None."""
+        name = node.value.id
+        parents = _parents(scope.function)
+        at = node
+        while at in parents:
+            at = parents[at]
+            if isinstance(at, ast.ExceptHandler) and at.name == name:
+                return _RAISED[ast.unparse(at.type)]()
+        parameter = _parameters(scope.function).get(name)
+        if parameter is not None and parameter.annotation is not None:
+            return _RAISED[ast.unparse(parameter.annotation)]()
+        return None
+
+    def returns(self, call: ast.Call, scope: _Scope) -> list[tuple[ast.expr, _Scope]]:
+        """What the function ``call`` names returns, each with the call's arguments bound to its parameters."""
+        target = None
+        if isinstance(call.func, ast.Name):
+            # A function the caller imports in its own body, or one of its module.
+            for node in _own(scope.function):
+                if isinstance(node, ast.ImportFrom):
+                    for alias in node.names:
+                        if (alias.asname or alias.name) == call.func.id:
+                            module = importlib.import_module(
+                                "." * node.level + (node.module or ""), scope.module.__package__
+                            )
+                            target = getattr(module, alias.name)
+        if target is None:
+            target = _module_value(call.func, scope)
+        assert inspect.isfunction(target), f"{scope.where(call)}: {ast.unparse(call.func)} is not a function"
+        module = sys.modules[target.__module__]
+        definition = _definition(module, target.__name__)
+        args = definition.args
+        positional = [*args.posonlyargs, *args.args]
+        assert not any(isinstance(arg, ast.Starred) for arg in call.args), ast.unparse(call)
+        assert all(keyword.arg for keyword in call.keywords), ast.unparse(call)
+        bound = {parameter.arg: (value, scope) for parameter, value in zip(positional, call.args)}
+        bound |= {keyword.arg: (keyword.value, scope) for keyword in call.keywords}
+        # A parameter left out takes its default, read in the function's module.
+        defaults = [*zip(positional[len(positional) - len(args.defaults) :], args.defaults)]
+        for parameter, default in [*defaults, *zip(args.kwonlyargs, args.kw_defaults)]:
+            if default is not None:
+                bound.setdefault(parameter.arg, (default, _Scope(module, None)))
+        inner = _Scope(module, definition, bound)
+        return [(node.value, inner) for node in _own(definition) if isinstance(node, ast.Return) and node.value]
 
 
-def _tick_hold_codes() -> set[str]:
-    """Every code ``run.tick`` can journal as ``intent_refused``, ``metadata_refusal`` or ``entry_skipped``."""
-    tree = ast.parse(Path(inspect.getfile(kb_run)).read_text(encoding="utf-8"))
-    parents = _parents(tree)
-    values: list[ast.expr] = []
-    for node in ast.walk(tree):
-        if isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None:
-            for target in node.targets if isinstance(node, ast.Assign) else [node.target]:
-                journaled = isinstance(target, ast.Subscript) and ast.unparse(target.value) == "pack_intent_refused"
-                if journaled or (isinstance(target, ast.Name) and target.id in _CARRIERS):
-                    values.append(node.value)
-        elif isinstance(node, ast.Call) and ast.unparse(node.func) == "pack_intent_refused.setdefault":
-            values.append(node.args[1])
-        elif isinstance(node, ast.Call) and ast.unparse(node.func) == "_entry_skipped":
-            values.append(node.args[0])
-    assert len(values) > 30, "the scan no longer finds the tick's holds"
-    return set().union(*(_codes_of(value, tree, parents) for value in values))
+def _tick_hold_codes() -> dict[str, set[str]]:
+    """Every code ``run.tick`` can journal in each hold field of the tick record the comparison reads.
+
+    It starts from the record's dict literal, so a code written there, in a dict spread into it, or in a local, a
+    dict or a function's return value that feeds it is found, however deep. A hold only a live arm records is left
+    out: the comparison reads paper ticks.
+    """
+    tick = _Scope(kb_run, _definition(kb_run, "tick"))
+    (record,) = [
+        node
+        for node in _own(tick.function)
+        if isinstance(node, ast.Dict)
+        and {"intent_refused", "metadata_refusal"} <= {_key(k, tick) for k in node.keys if k}
+    ]
+    codes = _Codes()
+    return {field: codes.stored(record, field, tick) for field in _FIELDS}
 
 
 def _comparison_hold_codes() -> set[str]:
-    """The journal keys the comparison's one-code gates read, and the replay's own holds."""
+    """The journal keys the comparison's one-key gates read, and the replay's own holds."""
     tree = ast.parse(Path(inspect.getfile(compare)).read_text(encoding="utf-8"))
     codes = set()
     for node in ast.walk(tree):
@@ -182,10 +440,19 @@ def _comparison_hold_codes() -> set[str]:
 
 
 def test_every_code_a_paper_tick_or_the_replay_records_as_a_hold_has_one_plain_rule() -> None:
+    journaled = _tick_hold_codes()
+    assert {"store_busy", "daily_loss_limit", "loss_limit_unavailable", "cooldown", "same_bar_stop"} <= journaled[
+        "intent_refused"
+    ]
+    assert {"protection_state_unreadable", "closed_trade_unverified", "insufficient_funds"} <= journaled[
+        "intent_refused"
+    ]
+    assert "metadata_stale" in journaled["metadata_refusal"] and "insufficient_cash" in journaled["entry_skipped"]
+    # A code reads its rule only from a field that can record it.
+    assert {field: set(codes) for field, codes in FIELD_CODES.items()} == journaled
     comparison = _comparison_hold_codes()
     assert {"kill_switch", "exits_pending", "stop_bar", "entry_not_funded"} <= comparison
-    required = _tick_hold_codes() | comparison
-    assert {"store_busy", "metadata_stale", "insufficient_cash", "cooldown", "same_bar_stop"} <= required
+    required = set().union(comparison, *journaled.values())
     # A code shipped without a rule fails here; so does a rule for a code nothing journals (a typo).
     assert sorted(required - set(CODE_TEXT)) == []
     assert sorted(set(CODE_TEXT) - required) == []
@@ -194,6 +461,43 @@ def test_every_code_a_paper_tick_or_the_replay_records_as_a_hold_has_one_plain_r
         assert "_" not in text, code
     # The daily loss limit keeps the words its marker already reads.
     assert CODE_TEXT["daily_loss_limit"] == GATE_TEXT["daily_loss"] == "The daily loss limit held new entries."
+
+
+@pytest.mark.parametrize(
+    ("module", "anchor", "edit", "field"),
+    [
+        # A code written in the record itself, or in a dict spread into it.
+        (
+            kb_run,
+            '"metadata_refusal": metadata_refusal,',
+            '"metadata_refusal": metadata_refusal or "new",',
+            "metadata_refusal",
+        ),
+        (kb_run, "entry_skipped: dict = {}", 'entry_skipped: dict = {ENTRY_SKIPPED_KEY: "new"}', "entry_skipped"),
+        # A daily loss code the loss check returns, and a protection's reason.
+        (
+            daily_loss,
+            "return CODE_DAILY_LOSS_LIMIT, None",
+            'return CODE_DAILY_LOSS_LIMIT or "new", None',
+            "intent_refused",
+        ),
+        (run_protections, "return unknown()", 'return unknown("new")', "intent_refused"),
+        (protections, '"reason": UNVERIFIED}', '"reason": UNVERIFIED or "new"}', "intent_refused"),
+        # A local of the same name in another function is not the tick's, so nothing changes.
+        (kb_run, "\ndef _venue_refused(", "\ndef _elsewhere():\n    cleared = object()\n\n\ndef _venue_refused(", None),
+    ],
+)
+def test_the_rule_check_finds_a_new_code_wherever_the_tick_journals_it(
+    monkeypatch, module: types.ModuleType, anchor: str, edit: str, field: str | None
+) -> None:
+    before = _tick_hold_codes()
+    source = Path(inspect.getfile(module)).read_text(encoding="utf-8")
+    assert source.count(anchor) == 1, anchor
+    monkeypatch.setitem(_TREES, module.__name__, ast.parse(source.replace(anchor, edit)))
+
+    after = _tick_hold_codes()
+
+    assert after == {name: before[name] | ({"new"} if name == field else set()) for name in _FIELDS}
 
 
 # ---- each block, with its input bar and rule ----------------------------------------------------------------------
@@ -242,9 +546,117 @@ def test_a_held_decision_lists_its_input_bar_and_the_rule_its_code_stands_for(
         "rule": rule,
         "text": CODE_TEXT[code],
     }
-    # The marker on that bar reads the same code, rule and words.
-    (marker,) = [m for m in body["bars"][index]["markers"] if m["kind"] == "refusal"]
+    # The marker on that bar reads the same code, rule and words, and so do the bar's reason and gate.
+    row = body["bars"][index]
+    (marker,) = [m for m in row["markers"] if m["kind"] == "refusal"]
     assert (marker["action"], marker["rule"], marker["text"]) == (code, rule, item["text"])
+    assert row["reason"] == row["gate"]["text"] == item["text"]
+
+
+@pytest.mark.parametrize(
+    ("held", "text"),
+    [
+        ({"intent_refused": "cooldown"}, CODE_TEXT["cooldown"]),
+        ({"intent_refused": "venue_said_no"}, UNKNOWN_CODE_TEXT),
+    ],
+)
+def test_a_held_bar_reads_one_sentence_in_its_reason_its_gate_and_its_marker(home: Path, held: dict, text: str) -> None:
+    armed = _arm_eth(home)
+    _store_dataset(home, J10_ROWS)
+    _journal(home, *_flat_until_entry(armed, **held))
+
+    row = _read(home)["bars"][4]
+
+    (marker,) = [m for m in row["markers"] if m["kind"] == "refusal"]
+    assert row["reason"] == row["gate"]["text"] == marker["text"] == text
+    # The newest-1,000 view keeps its gate's words.
+    whole = project_replay_compare(home, venue="coinbase", pair="ETH-USD")
+    (unpaged,) = [bar for bar in whole["bars"] if bar["bar_ts"] == J10_BARS[4]]
+    assert unpaged["reason"] == unpaged["gate"]["text"] == GATE_TEXT["intent_refused"]
+
+
+def test_a_bar_where_the_runs_differ_keeps_its_own_reason_beside_paper_s_hold(home: Path) -> None:
+    armed = _arm_eth(home)
+    _store_dataset(home, J10_ROWS)
+    _journal(home, *_flat_until_entry(armed, intent_refused="cooldown"), _tick(armed, 5, "entry", entries_paused=True))
+
+    row = _read(home)["bars"][5]
+
+    assert (row["class"], row["side"], row["gate"]) == ("decision_differs", None, None)
+    assert [m["text"] for m in row["markers"] if m["kind"] == "refusal"] == [CODE_TEXT["entries_paused"]]
+    whole = project_replay_compare(home, venue="coinbase", pair="ETH-USD")
+    (unpaged,) = [bar for bar in whole["bars"] if bar["bar_ts"] == J10_BARS[5]]
+    assert row["reason"] == unpaged["reason"] != CODE_TEXT["entries_paused"]
+
+
+def _sui_stop_then_re_entry(home: Path) -> int:
+    """Engine ticks where paper buys again on the bar its stop fills; the replay takes no entry there (bar 3)."""
+    _seed_rules(home, "kraken", "SUIUSD", "SUI", "USD", price_increment="0.0001")
+    path = home / "sui.json"
+    path.write_text(json.dumps(SUI_PACK), encoding="utf-8")
+    assert PaperService(home=home).arm(path, venue="kraken", mode="paper", paper_balance=Decimal(1000)).ok
+    for count in range(1, len(SUI_ROWS)):
+        _tick_engine(home, "kraken", HEADER, SUI_ROWS[:count])
+    _store_dataset(home, SUI_ROWS, venue="kraken", pair="SUIUSD")
+    return 3
+
+
+def _eth_entry_the_replay_cannot_fund(home: Path) -> int:
+    """Engine ticks where paper buys on bar 4 and the replay, with almost no cash, sizes nothing."""
+    _eth_engine_run(home)
+    _store_dataset(home, J10_ROWS)
+    config = kb_config.load_config(home)
+    config.armed[0].starting_cash = Decimal("0.00001")
+    kb_config.save_config(home, config)
+    return 4
+
+
+@pytest.mark.parametrize(
+    ("setup", "market", "text"),
+    [
+        (
+            _sui_stop_then_re_entry,
+            {"venue": "kraken", "pair": "SUIUSD"},
+            "The replay takes no new entry on the bar its stop fills.",
+        ),
+        (_eth_entry_the_replay_cannot_fund, {}, "The replay could not fund the entry: its sized quantity was zero."),
+    ],
+)
+def test_a_bar_the_replay_held_reads_the_replay_s_own_sentence(home: Path, setup, market: dict, text: str) -> None:
+    index = setup(home)
+
+    body = _read(home, **market)
+
+    row = body["bars"][index]
+    (marker,) = [m for m in row["markers"] if m["kind"] == "refusal"]
+    (item,) = [i for i in _held(body) if i["index"] == index]
+    assert (row["side"], marker["source"], item["source"]) == ("replay", "replay", "replay")
+    assert row["reason"] == marker["text"] == item["text"] == text
+    assert row["gate"] is None or row["gate"]["text"] == text
+
+
+@pytest.mark.parametrize(
+    "held",
+    [
+        {"intent_refused": "stop_bar"},
+        {"intent_refused": "entries_paused"},
+        {"metadata_refusal": "cooldown"},
+        {"entry_skipped": "metadata_stale"},
+    ],
+)
+def test_a_code_reads_its_rule_only_from_a_field_that_can_record_it(home: Path, held: dict) -> None:
+    armed = _arm_eth(home)
+    _store_dataset(home, J10_ROWS)
+    _journal(home, *_flat_until_entry(armed, **held))
+
+    body = _read(home)
+
+    (item,) = _held(body)
+    row = body["bars"][4]
+    (marker,) = [m for m in row["markers"] if m["kind"] == "refusal"]
+    assert (item["code"], item["text"]) == ("unknown", UNKNOWN_CODE_TEXT)
+    assert (marker["action"], marker["text"]) == ("unknown", UNKNOWN_CODE_TEXT)
+    assert row["reason"] == row["gate"]["text"] == UNKNOWN_CODE_TEXT
 
 
 def test_an_unknown_code_from_another_version_reads_as_unknown_never_as_its_gates_rule(home: Path) -> None:
@@ -267,12 +679,15 @@ def test_an_unknown_code_from_another_version_reads_as_unknown_never_as_its_gate
         UNKNOWN_CODE_TEXT,
     )
     assert (second["index"], second["code"], second["text"]) == (5, "unknown", UNKNOWN_CODE_TEXT)
-    # Never the gate's own reasons ("not enough cash, or below the venue minimum").
+    # Never the gate's own reasons ("not enough cash, or below the venue minimum"), and the marker reads the same code.
     (marker,) = [m for m in body["bars"][4]["markers"] if m["kind"] == "refusal"]
-    assert marker["text"] == UNKNOWN_CODE_TEXT != GATE_TEXT["entry_skipped"]
+    assert (marker["action"], marker["text"]) == ("unknown", UNKNOWN_CODE_TEXT)
+    assert UNKNOWN_CODE_TEXT != GATE_TEXT["entry_skipped"]
     refusals = body["comparison"]["refusals"]
     assert refusals["facets"]["code"] == {"unknown": 2}
-    assert "<b>" not in json.dumps(refusals) and "budget_exhausted" not in json.dumps(refusals)
+    markers = [row["markers"] for row in body["bars"]]
+    for shown in (refusals, markers):
+        assert "<b>" not in json.dumps(shown) and "budget_exhausted" not in json.dumps(shown)
     assert [i["index"] for i in _held(_read(home, RefusalQuery(code="unknown")))] == [4, 5]
 
 
@@ -471,6 +886,19 @@ def test_blocks_on_every_page_are_listed_filtered_and_paged_and_the_answer_stays
     assert late["page"] == {"start": 1000, "limit": 20, "previous": 980, "next": None}
     past = _read(home, RefusalQuery(start=5000), limit=1)["comparison"]["refusals"]
     assert past["items"] == [] and past["page"] == {"start": 1006, "limit": 20, "previous": 986, "next": None}
+
+
+def test_paging_never_goes_before_the_first_block_or_past_an_exact_last_page() -> None:
+    rows = [{"bar_ts": index, "class": "signal_gated"} for index in range(40)]
+    held = {"source": "paper", "signal": "entry", "action": "entries_paused", "rule": "entries_paused", "text": "Held."}
+
+    def page(start: int) -> dict:
+        return list_refusals(rows, [[held]] * 40, RefusalQuery(start=start), {"lines": 0, "files": 0})["page"]
+
+    assert page(0) == {"start": 0, "limit": 20, "previous": None, "next": 20}
+    assert page(5) == {"start": 5, "limit": 20, "previous": 0, "next": 25}
+    assert page(20) == {"start": 20, "limit": 20, "previous": 0, "next": None}
+    assert page(40) == {"start": 40, "limit": 20, "previous": 20, "next": None}
 
 
 def test_a_journal_line_or_file_that_cannot_be_read_is_reported_with_the_list(home: Path) -> None:

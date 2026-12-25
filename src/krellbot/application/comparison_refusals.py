@@ -100,7 +100,7 @@ def list_refusals(rows: list[dict], holds: list[list[dict]], query: RefusalQuery
     for index, held in enumerate(holds):
         bars += 1 if held else 0
         for hold in held:
-            code = hold["action"] if hold["known"] else UNKNOWN
+            code = hold["action"]  # ``unknown`` for a code its field cannot record in this build
             total += 1
             facets["source"][hold["source"]] += 1
             facets["signal"][hold["signal"]] += 1

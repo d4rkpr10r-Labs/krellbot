@@ -62,8 +62,12 @@ function listFor(value: unknown, query: HeldQuery): Refusals | null {
 const plural = (count: number, noun: string) => count + " " + noun + (count === 1 ? "" : "s");
 const words = (code: string) => code.replaceAll("_", " ");
 const capital = (text: string) => text.charAt(0).toUpperCase() + text.slice(1);
-/** A block's reason: its code in words, as its decision marker reads it. A code this build does not know is unknown. */
-const reason = (code: string) => (code === "unknown" ? "unknown code" : words(code));
+// Codes named after the journal key that records them, in plain words.
+const PLAIN: Record<string, string> = {
+  entries_blocked: "license gate", reconcile_blocked: "unresolved orders", exits_held_by: "unlinked sale",
+};
+/** A block's reason: its code in words. A code this build does not know is unknown. */
+const reason = (code: string) => (code === "unknown" ? "unknown code" : PLAIN[code] ?? words(code));
 const SOURCES: Array<[string, string]> = [["paper", "Paper"], ["replay", "Replay"]];
 const SIGNALS: Array<[string, string, string]> = [["entry", "Entry", "Entries"], ["exit", "Exit", "Exits"]];
 const cannotVerify = "Cannot verify this comparison. Refresh the run and try again.";
@@ -102,15 +106,19 @@ function Blocks({ list, labels, open, page, after, announce }: {
   return <>
     <p ref={line} tabIndex={-1}>{said}</p>
     {list.items.length > 0 && <ol className="kbot-refusals__list" aria-label="Blocks on this page">
-      {list.items.map((item, offset) => <li key={list.page.start + offset}>
-        <p><strong>{SOURCES.find(([value]) => value === item.source)?.[1] ?? words(item.source)}
-          {" · "}{SIGNALS.find(([value]) => value === item.signal)?.[1] ?? words(item.signal)}
-          {" · "}{reason(item.code)}</strong></p>
-        <p>{item.text}</p>
-        <p className="kbot-refusals__meta">Rule {words(item.rule)} · Bar {item.index} · Candle opened{" "}
-          <Utc ms={item.bar_ts} /> · Counted as {labels[item.class] ?? "Unknown"}</p>
-        <button type="button" onClick={() => open(item.index)}>Open bar {item.index}</button>
-      </li>)}
+      {list.items.map((item, offset) => {
+        const source = SOURCES.find(([value]) => value === item.source)?.[1] ?? words(item.source);
+        const signal = SIGNALS.find(([value]) => value === item.signal)?.[1] ?? words(item.signal);
+        return <li key={list.page.start + offset}>
+          <p><strong>{source} · {signal} · {reason(item.code)}</strong></p>
+          <p>{item.text}</p>
+          <p className="kbot-refusals__meta">Bar {item.index} · Candle opened <Utc ms={item.bar_ts} /> · Counted as:{" "}
+            {labels[item.class] ?? "Unknown"}</p>
+          {/* Two holds on one bar keep two names: the source and decision follow the words on the button. */}
+          <button type="button" aria-label={"Open bar " + item.index + " · " + source + " " + signal.toLowerCase()}
+            onClick={() => open(item.index)}>Open bar {item.index}</button>
+        </li>;
+      })}
     </ol>}
     {(list.page.previous !== null || list.page.next !== null) && <div className="kbot-paper-status__actions">
       {list.page.previous !== null && <button type="button" onClick={() => page(list.page.previous!)}>Earlier blocks</button>}
@@ -190,7 +198,7 @@ export function RefusalInspector({ served, asked, held, change, read, market, id
         may be missing blocks.</p>}
       {list.total === 0 ? <p>No blocks were recorded on the compared bars.</p> : <>
         <p>{plural(list.total, "block")} on {plural(list.bars, "bar")}, across all {barCount} compared bars.
-          {" "}Times are UTC.</p>
+          {" "}List times are UTC; the markers and bars above use this browser's time zone.</p>
         <fieldset>
           <legend>Show</legend>
           <div className="kbot-refusals__filters">

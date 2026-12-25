@@ -31,24 +31,33 @@ fields before it reads any paper evidence and answers 400
 unpaged read.
 
 `CODE_TEXT` gives one sentence per code, whatever gate or direction
-held it, reusing the gate's text where a gate holds one code. A test
-derives every code the paper tick can journal as a hold from the
-engine's source and fails when one has no sentence, or a sentence names
-a code nothing records. A code missing from it reads `unknown`, with a
-sentence that says the rule is unknown. The list never echoes it. The
-journal read counts the lines and files it skipped; those in months
-from the arm's on are reported, since they could hold this run's
-ticks.
+held it, reusing the gate's text where a gate holds one code. The
+replay's two say "the replay", since on that panel "backtest" names the
+linked research run. `FIELD_CODES` names the codes each journaled field
+can hold, and a code reads its sentence only from a field that can
+record it. A test reads those codes from the engine's source, starting
+at the tick record and following the locals, dicts and functions that
+feed it, the daily loss check and the protections included. It fails
+when a code has no sentence or a sentence names a code nothing records,
+and it edits that source in memory to show that a new code is found.
+Any other code reads `unknown`, as the block's code and the marker's
+action, with a sentence that says the rule is unknown. The list never
+echoes it. The journal read counts the lines and files it skipped;
+those in months from the arm's on are reported, since they could hold
+this run's ticks.
 
 **Consequences** A refusal marker's text is now its code's sentence on
-paged reads; unpaged reads are unchanged byte for byte. A filter or
+paged reads, and so are a held bar's reason and gate text, so one bar
+says one thing; unpaged reads are unchanged byte for byte. A filter or
 page reads the comparison again with one bar, so the list costs one
-projection per change, off the event loop. The work grows with the
-armed interval and the answer does not. Recurring plan arms cannot be
+projection per change, off the event loop. The work grows with the armed
+interval and the answer does not. Recurring plan arms cannot be
 compared, and forward accounts are not in the journal, so neither is
-listed. Paper evidence and the replay are simulated on this machine,
-never live results or market performance.
+listed. A reconciliation hold is read from its tick's evidence file, so
+one whose file is missing or damaged is not listed, and the journal note
+does not count it. Paper evidence and the replay are simulated on this
+machine, never live results or market performance.
 
 **Reversal** Remove `comparison.refusals`, the route's filter fields and
-the list. Markers read their gate's text again. Nothing is written, so
-no recorded history changes.
+the list. Markers and held bars read their gate's text again. Nothing is
+written, so no recorded history changes.

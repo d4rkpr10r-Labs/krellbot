@@ -1,3 +1,6 @@
+// The viewer is in Auckland, so a time in UTC never reads like this browser's own.
+process.env.TZ = "Pacific/Auckland";
+
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { plainTime } from "../../components/format/timeFormat";
@@ -18,7 +21,7 @@ const FIRST = 2;
 const ts = (index: number) => T0 + index * HOUR;
 const PAUSED = "New buys were paused (Pause new buys, or the hold after Close position).";
 const LOSS = "The daily loss limit held new entries.";
-const STOP_BAR = "The backtest takes no new entry on the bar its stop fills.";
+const STOP_BAR = "The replay takes no new entry on the bar its stop fills.";
 const UNKNOWN = "This version of Krellbot does not know this code, so it cannot say which rule held the decision.";
 const classOf = (index: number) =>
   index === 30 || index === 35 ? "decision_differs" : index >= 2 && index <= 23 ? "signal_gated" : "match";
@@ -137,17 +140,21 @@ it("lists every block of the interval with its rule, input bar and UTC time, fro
 
   expect(reads()).toHaveLength(1);
   expect(within(blocks).getByText("Blocked entries and exits · 25")).toBeDefined();
-  expect(blocks.textContent).toContain("25 blocks on 24 bars, across all 40 compared bars. Times are UTC.");
+  expect(blocks.textContent).toContain("25 blocks on 24 bars, across all 40 compared bars. List times are UTC; "
+    + "the markers and bars above use this browser's time zone.");
   expect(within(blocks).getByText("Showing blocks 1–20 of 25.")).toBeDefined();
   const items = within(blocks).getAllByRole("listitem");
   expect(items).toHaveLength(20);
   within(items[0]).getByText("Paper · Entry · entries paused");
   within(items[0]).getByText(PAUSED);
+  // Bar 2's candle opened at 1:00 AM UTC on March 2, which is 2:00 PM in Auckland.
   const time = plainTime(ts(2), { timeZone: "UTC" });
-  expect(within(items[0]).getByText(/^Rule entries paused · Bar 2 · /).textContent)
-    .toBe("Rule entries paused · Bar 2 · Candle opened " + time.text + " UTC · Counted as A gate held the signal");
+  expect(time.text).toMatch(/^Mar 2, (2026, )?1:00 AM$/);
+  expect(plainTime(ts(2)).text).toMatch(/^Mar 2, (2026, )?2:00 PM$/);
+  expect(within(items[0]).getByText(/^Bar 2 · /).textContent)
+    .toBe("Bar 2 · Candle opened " + time.text + " UTC · Counted as: A gate held the signal");
   expect(items[0].querySelector("time")?.getAttribute("dateTime")).toBe(new Date(ts(2)).toISOString());
-  within(items[0]).getByRole("button", { name: "Open bar 2" });
+  expect(within(items[0]).getByRole("button", { name: "Open bar 2 · Paper entry" }).textContent).toBe("Open bar 2");
   // Every filter is labelled and counts what it would show.
   expect(within(within(blocks).getByLabelText("Source")).getAllByRole("option").map(node => node.textContent))
     .toEqual(["Paper and replay", "Paper (24)", "Replay (1)"]);
@@ -183,7 +190,7 @@ it("filters by source, decision and reason, reading only the list again and sayi
   fireEvent.change(within(blocks).getByLabelText("Decision"), { target: { value: "entry" } });
   const held = await within(blocks).findByRole("listitem");
   within(held).getByText("Replay · Entry · stop bar");
-  within(held).getByText("Rule stop bar · Bar 30 · Candle opened", { exact: false });
+  within(held).getByText("Bar 30 · Candle opened", { exact: false });
   expect(fields(reads().at(-1)!)).toEqual({
     venue: "coinbase", pair: "ETH-USD", start: "0", limit: "1", refusal_source: "replay", refusal_signal: "entry",
   });
@@ -227,17 +234,69 @@ it("pages through the blocks and moves focus to the page it shows", async () => 
   expect(reads()).toHaveLength(count);
 });
 
+it("starts the list again from its first block when a filter changes on a later page", async () => {
+  const blocks = await openBlocks(async url => answer(url));
+  fireEvent.click(within(blocks).getByRole("button", { name: "Later blocks" }));
+  await within(blocks).findByText("Showing blocks 21–25 of 25.");
+
+  fireEvent.change(within(blocks).getByLabelText("Source"), { target: { value: "paper" } });
+
+  await within(blocks).findByText("Showing blocks 1–20 of 24 matching, of 25.");
+  expect(fields(reads().at(-1)!)).toEqual({
+    venue: "coinbase", pair: "ETH-USD", start: "0", limit: "1", refusal_source: "paper",
+  });
+});
+
+it("keeps a chosen reason a later read no longer counts, at zero", async () => {
+  let holds = HOLDS;
+  const blocks = await openBlocks(async url => answer(url, { holds }));
+  fireEvent.change(within(blocks).getByLabelText("Reason"), { target: { value: "stop_bar" } });
+  await within(blocks).findByText("Replay · Entry · stop bar");
+
+  // The bars' next page reads the list again with its filter, and the stop bar's block is gone from the evidence.
+  holds = HOLDS.filter(hold => hold.code !== "stop_bar");
+  fireEvent.click(screen.getByRole("button", { name: "Later bars" }));
+  await screen.findByRole("heading", { name: "Bar 25 · Same decision" });
+
+  const kept = screen.getByText(/^Blocked entries and exits/).closest("details")!;
+  const reason = within(kept).getByLabelText("Reason") as HTMLSelectElement;
+  expect(reason.value).toBe("stop_bar");
+  expect(within(reason).getAllByRole("option").map(node => node.textContent))
+    .toEqual(["All reasons", "Daily loss limit (1)", "Entries paused (22)", "Unknown code (1)", "Stop bar (0)"]);
+  within(kept).getByText("No blocks match these filters.");
+});
+
+it("names codes kept as journal keys in plain words, and gives two blocks on one bar two names", async () => {
+  const held = (index: number, source: string, signal: string, code: string) =>
+    ({ index, source, signal, code, rule: code, text: "Held." });
+  const blocks = await openBlocks(async url => answer(url, { holds: [
+    held(3, "paper", "exit", "exits_held_by"), held(4, "paper", "entry", "entries_blocked"),
+    held(5, "paper", "entry", "reconcile_blocked"), held(30, "paper", "entry", "daily_loss_limit"),
+    held(30, "replay", "entry", "stop_bar"),
+  ] }));
+
+  expect(within(blocks).getAllByRole("listitem").map(node => node.querySelector("strong")?.textContent)).toEqual([
+    "Paper · Exit · unlinked sale", "Paper · Entry · license gate", "Paper · Entry · unresolved orders",
+    "Paper · Entry · daily loss limit", "Replay · Entry · stop bar",
+  ]);
+  expect(within(within(blocks).getByLabelText("Reason")).getAllByRole("option").map(node => node.textContent))
+    .toEqual(["All reasons", "Daily loss limit (1)", "License gate (1)", "Unlinked sale (1)", "Unresolved orders (1)",
+      "Stop bar (1)"]);
+  expect(within(blocks).getAllByRole("button", { name: /^Open bar 30/ }).map(node => node.getAttribute("aria-label")))
+    .toEqual(["Open bar 30 · Paper entry", "Open bar 30 · Replay entry"]);
+});
+
 it("opens a block's bar on this page, or a page that starts at it, and keeps the list until Why different? closes", async () => {
   const blocks = await openBlocks(async url => answer(url));
 
   // Bar 5 is on this page: selected without a read, and focus follows to its evidence.
-  fireEvent.click(within(blocks).getByRole("button", { name: "Open bar 5" }));
+  fireEvent.click(within(blocks).getByRole("button", { name: "Open bar 5 · Paper entry" }));
   expect(document.activeElement).toBe(screen.getByRole("heading", { name: "Bar 5 · A gate held the signal" }));
   expect(reads()).toHaveLength(1);
 
   // Bar 30 is not: its page opens with the list's filter, which the new page's own read carries.
   fireEvent.change(within(blocks).getByLabelText("Reason"), { target: { value: "daily_loss_limit" } });
-  fireEvent.click(await within(blocks).findByRole("button", { name: "Open bar 30" }));
+  fireEvent.click(await within(blocks).findByRole("button", { name: "Open bar 30 · Paper entry" }));
   const opened = await screen.findByRole("heading", { name: "Bar 30 · Decisions differ" });
   expect(document.activeElement).toBe(opened);
   expect(fields(reads().at(-1)!)).toEqual({

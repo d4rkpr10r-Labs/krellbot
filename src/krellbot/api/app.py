@@ -6002,7 +6002,7 @@ def create_app(
                 400,
                 "invalid_refusal_filter",
                 "On a paged read, use refusal_source paper or replay, refusal_signal entry or exit, a refusal_code of "
-                "lowercase letters, digits and underscores, and a zero-based refusal_start, each at most once.",
+                "1 to 64 lowercase letters, digits and underscores, and a zero-based refusal_start, each at most once.",
             )
         jobs = getattr(s, "jobs", None)
         read_runs = jobs.run_evidence if jobs is not None else None

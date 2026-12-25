@@ -241,13 +241,14 @@ test("Blocked entries and exits list each held decision with its input bar and r
   // By keyboard, the list opens from its summary.
   await summary.focus();
   await page.keyboard.press("Enter");
-  await expect(blocks).toContainText("3 blocks on 3 bars, across all 7 compared bars. Times are UTC.");
+  await expect(blocks).toContainText("3 blocks on 3 bars, across all 7 compared bars. List times are UTC; "
+    + "the markers and bars above use this browser's time zone.");
   const items = blocks.getByRole("listitem");
   await expect(items).toHaveCount(3);
   await expect(items.nth(0)).toContainText("Paper · Entry · daily loss limit");
   await expect(items.nth(0)).toContainText("The daily loss limit held new entries.");
   await expect(items.nth(0)).toContainText(
-    /Rule daily loss · Bar 4 · Candle opened Mar 2, (2026, )?4:00 AM UTC · Counted as A gate held the signal/);
+    /Bar 4 · Candle opened Mar 2, (2026, )?4:00 AM UTC · Counted as: A gate held the signal/);
   // A code this version does not know reads as unknown, never as its gate's own reasons.
   await expect(items.nth(2)).toContainText("Paper · Entry · unknown code");
   await expect(items.nth(2)).toContainText("This version of Krellbot does not know this code");
@@ -259,7 +260,9 @@ test("Blocked entries and exits list each held decision with its input bar and r
   await expect(blocks).toContainText("Showing blocks 1–1 of 1 matching, of 3.");
   await expect(panel.getByRole("heading", { name: "Bar 4 · A gate held the signal" })).toBeVisible();
   // Its input bar opens by keyboard, and focus follows to that bar's evidence.
-  await blocks.getByRole("button", { name: "Open bar 5" }).focus();
+  const openFive = blocks.getByRole("button", { name: "Open bar 5 · Paper entry", exact: true });
+  await expect(openFive).toHaveText("Open bar 5");
+  await openFive.focus();
   await page.keyboard.press("Enter");
   await expect(panel.getByRole("heading", { name: "Bar 5 · Decisions differ" })).toBeFocused();
   for (const width of [1440, 390, 320]) {
@@ -270,7 +273,7 @@ test("Blocked entries and exits list each held decision with its input bar and r
     expect(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     if (width <= 640) {
-      for (const control of [summary, blocks.getByLabel("Reason"), blocks.getByRole("button", { name: "Open bar 5" })]) {
+      for (const control of [summary, blocks.getByLabel("Reason"), openFive]) {
         expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
       }
     }
