@@ -50,8 +50,9 @@ def register(app: FastAPI) -> None:
                 request.query_params
                 or request.headers.get("content-type", "").split(";")[0] != "application/json"
                 or not isinstance(data, dict)
-                or set(data) - {"queue"} != {"venue", "pair", "side", "sequence", "quantity", "limit"}
+                or set(data) - {"queue", "sensitivity"} != {"venue", "pair", "side", "sequence", "quantity", "limit"}
                 or ("queue" in data and not _valid_queue(data["queue"]))
+                or ("sensitivity" in data and not spot_depth.valid_study(data["sensitivity"]))
                 or not spot_books.supported(data["venue"], data["pair"])
                 or data["side"] not in ("buy", "sell")
                 or type(data["sequence"]) is not int

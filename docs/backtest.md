@@ -203,8 +203,9 @@ inventory and cannot show what would have filled. Each level is charged
 the paper venue's taker rate, exactly and with no rounding, and with no
 candle slippage. Paper fills round fees down to the pair's price decimals.
 A snapshot with a gap and no book is refused, and so is any snapshot older
-than the pair's latest 64 observations. Only the chosen snapshot is read,
-so an unreadable one elsewhere does not block it. The estimate never
+than the pair's latest 64 observations. Only the chosen snapshot is read
+for the estimate, so an unreadable one elsewhere does not block it. A
+comparison, below, also reads the books after it. The estimate never
 changes a paper wallet, run or order.
 
 For a bid and an offer that rest through later books, see [Replay two-sided
@@ -229,6 +230,32 @@ would take after the competing order. When earlier orders took every
 recorded level, the reason for unfilled size still comes from the
 snapshot's last level. If that level is at or beyond your limit, the
 limit stopped the rest.
+
+### Compare depth and delay on a recorded spot order
+
+In **Simulate against recorded depth**, turn on **Compare depth and
+delay** and enter a delay of 1 to 300,000 milliseconds. Below the usual
+estimate, a table walks the same order with the best level only and with
+up to 50 levels, on the chosen snapshot and on the first book recorded at
+or after the delay. Each row starts from a fresh copy of its book, with
+the same side, quantity, limit, fee rate and depth sharing. Up to 50
+levels on the chosen snapshot is the estimate above the table.
+
+The recorded delay can be longer than the one asked. A 20-second delay on
+a 15-second cadence uses the book recorded 30 seconds later, and the table
+names that book and when it was recorded. Every book up to it must follow
+the one before within two recording intervals. A gap, a pause, an unusable
+book, no book that late or a failed read leaves both delayed rows unknown,
+never zero filled, and keeps the estimate. Nothing recorded after the book
+used can change a row, and every book used is among the pair's latest 64
+observations. The rows are simulated on recorded books. They are not
+performance, and not a claim about real latency. No order is sent and
+balances stay unchanged.
+
+API clients may add `"sensitivity":{"model":"recorded_latency_v1","delay_ms":20000}`
+to a depth-fill request. The answer keeps the same receipt and digest and
+adds the study beside them. [ADR 0714](adr/0714-depth-delay-sensitivity.md)
+describes how the study digest binds the receipt and each variant.
 
 ### Workstation model receipts
 
