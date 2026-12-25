@@ -144,6 +144,7 @@ _REFUSALS: dict[str, tuple[int, str]] = {
     ),
     "strategy_not_found": (404, "No saved strategy has this id."),
     "not_a_spot_strategy": (409, "Only spot strategies can be exported, and this one has no spot revision."),
+    "unsafe_spot_plan": (409, "Correct invalid or nonportable spot plans before exporting."),
     "strategy_too_large": (
         409,
         "This strategy has more revisions or research results than one strategy file can hold.",
@@ -540,11 +541,11 @@ def _assess(entry: _Revision, strategy_id: str, store: StrategyDraftService) -> 
             return
         entry.action = ACTION_EXISTS
         return
-    if pack_format(pack) != "spot":
+    if pack_format(pack) not in ("spot", "spot_plan"):
         entry.leave_out("unsupported_format")
         return
     try:
-        errors = pack_lint.check(pack)
+        errors = pack_lint.check_document(pack)
     except Exception:  # noqa: BLE001 — a check that cannot run leaves the revision out, never in.
         errors = [dict(_LINT_UNAVAILABLE)]
     if errors:
@@ -930,7 +931,7 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
     rows = [row for row in store.list_owned_summaries() if row.get("strategy_id") == safe_id]
     if not rows:
         raise BundleRefused("strategy_not_found")
-    if not any(row.get("pack_format") == "spot" for row in rows):
+    if not any(row.get("pack_format") in ("spot", "spot_plan") for row in rows):
         raise BundleRefused("not_a_spot_strategy")
 
     revisions: list[dict] = []
@@ -964,6 +965,8 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
         except (ValueError, RecursionError):
             continue
         if isinstance(pack, dict):
+            if pack_format(pack) == "spot_plan" and pack_lint.check_document(pack):
+                raise BundleRefused("unsafe_spot_plan")
             identities.add(receipt_pack_sha256(strip_editor(pack)))
 
     revisions.sort(key=lambda item: (item["created_at"], item["revision_id"]))

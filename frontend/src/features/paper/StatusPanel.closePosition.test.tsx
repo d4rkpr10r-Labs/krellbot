@@ -74,6 +74,59 @@ describe("close-position copy", () => {
 });
 
 describe("StatusPanel Close position", () => {
+  it("defaults to managed exits and requires a separate stop after a confirmed typed sale", async () => {
+    const fetchMock = vi.fn().mockResolvedValue(jsonResponse(CLOSED));
+    vi.stubGlobal("fetch", fetchMock);
+    const client = makeClient({
+      disarm: vi.fn().mockResolvedValue({ ok: true, code: "disarmed", effect: "changed" }),
+      getStatus: vi.fn()
+        .mockResolvedValueOnce(armedStatus())
+        .mockResolvedValueOnce(armedStatus({ entries_paused: true }))
+        .mockResolvedValue({ schema_version: "1", armed: false }),
+    });
+    render(<StatusPanel client={client} />);
+    const keep = await screen.findByRole("radio", { name: "Keep managed exits (default)" }) as HTMLInputElement;
+    const close = screen.getByRole("radio", { name: "Close position now" }) as HTMLInputElement;
+    const stop = screen.getByRole("button", { name: "Stop paper run" }) as HTMLButtonElement;
+    const confirm = screen.getByTestId("paper-close-position-confirm");
+    expect(keep.checked).toBe(true);
+    expect(stop.disabled).toBe(false);
+    fireEvent.click(close);
+    expect(close.checked).toBe(true);
+    expect(document.activeElement).toBe(confirm);
+    expect(stop.disabled).toBe(true);
+    expect(fetchMock).not.toHaveBeenCalled();
+    expect(client.disarm).not.toHaveBeenCalled();
+    fireEvent.change(confirm, { target: { value: "SUIUSD" } });
+    fireEvent.click(screen.getByRole("button", { name: "Close position" }));
+    expect((await screen.findByTestId("paper-close-position-ok")).textContent).toBe(CLOSED.message);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    expect(client.disarm).not.toHaveBeenCalled();
+    expect(keep.checked).toBe(true);
+    expect(stop.disabled).toBe(false);
+    fireEvent.click(stop);
+    await waitFor(() => expect(client.disarm).toHaveBeenCalledWith("kraken", "SUIUSD"));
+    expect(client.disarm).toHaveBeenCalledTimes(1);
+  });
+
+  it("does not disarm after a refused close, and clears confirmation when switching back", async () => {
+    const refusal = { schema_version: "1", code: "obligation_open", ok: false, effect: "refused", message: "refused" };
+    vi.stubGlobal("fetch", vi.fn().mockResolvedValue(jsonResponse(refusal)));
+    const client = makeClient();
+    render(<StatusPanel client={client} />);
+    fireEvent.click(await screen.findByRole("radio", { name: "Close position now" }));
+    const confirm = screen.getByTestId("paper-close-position-confirm") as HTMLInputElement;
+    const stop = screen.getByRole("button", { name: "Stop paper run" }) as HTMLButtonElement;
+    fireEvent.change(confirm, { target: { value: "SUIUSD" } });
+    fireEvent.click(screen.getByRole("button", { name: "Close position" }));
+    expect((await screen.findByTestId("paper-status-error")).textContent).toBe("refused");
+    expect(stop.disabled).toBe(true);
+    expect(client.disarm).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByRole("radio", { name: "Keep managed exits (default)" }));
+    expect(stop.disabled).toBe(false);
+    expect(confirm.value).toBe("");
+  });
+
   it("enables the close only when the typed text is exactly the pair", async () => {
     render(<StatusPanel client={makeClient()} />);
     const input = await screen.findByTestId("paper-close-position-confirm");
@@ -89,6 +142,9 @@ describe("StatusPanel Close position", () => {
     }
     fireEvent.change(input, { target: { value: "SUIUSD" } });
     expect(button.disabled).toBe(false);
+    const closeFirst = screen.getByRole("radio", { name: "Close position now" }) as HTMLInputElement;
+    expect(closeFirst.checked).toBe(true);
+    expect((screen.getByRole("button", { name: "Stop paper run" }) as HTMLButtonElement).disabled).toBe(true);
   });
 
   it("POSTs positions.close once with the typed pair, shows the backend's words and re-reads status", async () => {

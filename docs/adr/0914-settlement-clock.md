@@ -1,19 +1,62 @@
-# 0914. Verify public settlement evidence before paying a paper position
+# 0914 · Pay a paper position only from coherent settlement evidence
 
 Accepted for E-03b.
 
-## Context
+## Context and options
 
-A final response can identify a winner and also report a settlement time in the future. The public read and the later recording capture have distinct clocks. An open response can also include a result, a settlement value of zero or a settlement timestamp. Those fields contradict an open book. A preliminary result during a dispute can legitimately remain pending.
+A final read can name a winner with a settlement time after the
+observation that reports it. An open read can carry a result, a settlement
+value, zero included, or a settlement time. Each contradicts itself. A
+closed, determined, disputed or amended result is legitimate and waits for
+the final.
+
+Kalshi dates an observation by its HTTP Date header, rounded down to whole
+seconds, or by this computer's receipt time when that is earlier. Its
+settlement time keeps milliseconds. An honest final read in its settlement
+second is up to 999 ms early, and more when this computer's clock trails
+Kalshi's. Polymarket reports no settlement time.
+
+Research readers already refuse an open read with an outcome under their
+own codes: `settlement` for a paired leg, `market_unavailable` for a wallet
+copy and `outcome_known` for BTC events and studies. A check inside
+`trading_eligibility` would replace those codes. A strict time comparison
+would hold honest finals and refuse honest recordings. A tolerance of a
+minute would accept settlement times no one has reached.
 
 ## Decision
 
-Validate every recorded frame against the contract's observation clock in the shared preview and replay path. Preserve the raw provider fields for inspection. A contradictory frame prevents replay before any strategy step.
+`settlement_evidence_error` returns `future_settlement` for a final whose
+settlement time is more than five seconds after its observation, and
+`open_with_outcome` for an open read with any settlement field.
+`trading_eligibility` is unchanged. The paper ledger refuses an order on an
+open read with an outcome. It already refused a final as `not_open`. A run
+gives an eligibility reason first, then this one, and drops a retained
+signal. The Kalshi contract page lists the code among the reasons paper
+trading is unavailable. Discovery treats such a capture as `not_open` and
+ends a window at an older one, so it never offers a trial that a replay
+would refuse. Preview and replay check every observation and refuse the
+whole recording with a public message.
 
-For an observed paper position, keep the contradictory report as unresolved evidence, including its clock conflict. Preserve inventory, cost basis and any previous payout. The same contradiction cannot pay or reverse cash on retry or after restart. A different report at the same observation time remains disputed. A later valid final can reconcile the position once, including a correction to an earlier payout.
+A held position that observes such a read becomes unresolved. It keeps the
+report, the provider's status, inventory, cost basis and any earlier
+payout. Cash does not change on a retry or after a restart. A different
+report at the same observation time stays disputed. An open read with an
+outcome also marks the market not open at its observation time, which
+cancels older reservations on it. A later final within the tolerance
+reconciles once, including a correction and under an entry freeze.
 
-An open report with settlement fields also blocks exposure, supersedes older reservations for that market and discards a waiting signal. A later clean read requires a new decision. Genuine closed, determined, disputed and amended reports retain the existing pending behavior. A timestamp is optional where the provider does not supply one.
+## Consequences and reversal
 
-## Consequences
+A final read up to five seconds before its settlement time pays at once,
+and its recording replays with the same decisions, cash and digests as
+before. A final further ahead stays unresolved until a read within five
+seconds of its settlement time. A recording that holds one is refused.
+Capture a new window. A clock that trails the provider's by more than five
+seconds, where `krellbot doctor` warns of skew, delays settlement by the
+excess. Coherent recordings and homes keep their receipts and digests, and
+the ledger format is unchanged. No existing home changes without a further
+public read. As with any unresolved position, the strategy buys nothing
+more until that market's final arrives.
 
-A previously accepted contradictory recording now fails preview. Keep the original for diagnosis and use a fresh capture with consistent observations. Neither the ledger format nor the cash calculation changes for coherent evidence. There is no automatic correction to an existing home without a further public check.
+To reverse, remove the callers of `settlement_evidence_error`. Positions it
+left unresolved then settle at their next final read.

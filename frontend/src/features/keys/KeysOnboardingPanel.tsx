@@ -25,8 +25,7 @@ const VENUE_COPY: Record<KeysVenue, VenueCopy> = {
       "Could not read Kraken key status — check the workstation is running.",
     keyLabel: "Public key",
     secretLabel: "Private key",
-    absent:
-      "No Kraken key is stored on this machine yet. Enter trade-only key material below.",
+    absent: "Enter trade-only key material below.",
     secretMultiline: false,
   },
   coinbase: {
@@ -38,8 +37,7 @@ const VENUE_COPY: Record<KeysVenue, VenueCopy> = {
       "Could not read Coinbase key status — check the workstation is running.",
     keyLabel: "API key name",
     secretLabel: "Private key (PEM)",
-    absent:
-      "No Coinbase key is stored on this machine yet. Enter trade-only key material below.",
+    absent: "Enter trade-only key material below.",
     secretMultiline: true,
   },
 };
@@ -84,6 +82,11 @@ export type KeysOnboardingPanelProps = {
   venue?: KeysVenue;
   /** When false, skip network reads (session still starting or failed). */
   enabled?: boolean;
+  /**
+   * Shows the release's key note (`keysNote`). False where the screen around
+   * the panel says it once for every panel, as Settings → Exchange keys does.
+   */
+  showReleaseNote?: boolean;
 };
 
 function describeStatus(status: KeysStatus): string {
@@ -103,6 +106,7 @@ export function KeysOnboardingPanel({
   client,
   venue = KEYS_VENUE,
   enabled = true,
+  showReleaseNote = true,
 }: KeysOnboardingPanelProps): JSX.Element {
   const copy = VENUE_COPY[venue];
   const releaseText = useReleaseCopy();
@@ -244,9 +248,11 @@ export function KeysOnboardingPanel({
       </div>
 
       <p className="kbot-keys__helper">{copy.helper}</p>
-      <p className="kbot-keys__paper-only" data-testid={`keys-paper-only-${venue}`}>
-        {releaseText.keysNote}
-      </p>
+      {showReleaseNote ? (
+        <p className="kbot-keys__paper-only" data-testid={`keys-paper-only-${venue}`}>
+          {releaseText.keysNote}
+        </p>
+      ) : null}
 
       {!enabled ? (
         <p

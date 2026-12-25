@@ -1,10 +1,11 @@
-"""Bounded, strict UTF-8 reader for an options line and one v1 recording file."""
+"""Bounded, strict UTF-8 reader for one v1 recording file, after a replay's options line."""
 
 from __future__ import annotations
 
 import hashlib
 import io
 import json
+import re
 import tempfile
 from contextlib import contextmanager
 
@@ -13,22 +14,42 @@ MAX_FRAMES = 10_000
 MAX_TOKEN = 2 * 1024 * 1024
 _OPTIONS = 65536
 _BLOCK = 65536
+_SPACE = re.compile(r"[ \t\n\r]*")
 
 
 def _canonical(value):
     return json.dumps(value, allow_nan=False, sort_keys=True, separators=(",", ":")).encode()
 
 
+class Cancelled(Exception):
+    """The request ended. Not a ValueError, so no replay check can report it as a refusal."""
+
+
 class FrameStore:
     """Canonical lines in a request-private temporary file. Only offsets stay in memory."""
 
-    def __init__(self, stream):
+    def __init__(self, stream, stop=None, announce=None):
         self.stream = stream
+        self.stop = stop
+        self.announce = announce
         self.offsets = []
 
+    def check(self):
+        """Stop at the next observation once the request has ended."""
+        if self.stop is not None and self.stop.is_set():
+            raise Cancelled
+
+    def observe(self, index):
+        """Before each observation's check. Replay calls it only once every check of the recording has passed."""
+        self.check()
+        if not index and self.announce is not None:
+            self.announce()
+
     def append(self, row):
-        if len(self) >= MAX_FRAMES or not isinstance(row, dict):
-            raise ValueError("Invalid recording frame or count.")
+        self.check()
+        if len(self) >= MAX_FRAMES:
+            raise ValueError(f"Supply 2 to {MAX_FRAMES} observations.")
+        # Any JSON value is kept, so replay refuses a malformed observation exactly as it does for a small file.
         self.offsets.append(self.stream.tell())
         self.stream.write(_canonical(row) + b"\n")
 
@@ -36,6 +57,7 @@ class FrameStore:
         return len(self.offsets)
 
     def __getitem__(self, index):
+        self.check()
         self.stream.seek(self.offsets[index])
         return json.loads(self.stream.readline())
 
@@ -71,15 +93,13 @@ class _Reader:
 
     def peek(self):
         while True:
-            if self.offset == len(self.buffer):
-                self.buffer = self.stream.read(_BLOCK)
-                self.offset = 0
-                if not self.buffer:
-                    return ""
-            char = self.buffer[self.offset]
-            if char not in " \r\n\t":
-                return char
-            self.offset += 1
+            self.offset = _SPACE.match(self.buffer, self.offset).end()
+            if self.offset < len(self.buffer):
+                return self.buffer[self.offset]
+            self.buffer = self.stream.read(_BLOCK)
+            self.offset = 0
+            if not self.buffer:
+                return ""
 
     def expect(self, token):
         if self.peek() != token:
@@ -95,7 +115,8 @@ class _Reader:
                 remainder = self.buffer[self.offset :]
                 if len(remainder) >= MAX_TOKEN:
                     raise ValueError("Recording field too large.") from None
-                chunk = self.stream.read(_BLOCK)
+                # Read at least as much again, so a long token is parsed a few times, not once per block.
+                chunk = self.stream.read(max(_BLOCK, len(remainder)))
                 if not chunk:
                     raise ValueError("Incomplete recording.") from None
                 self.buffer = remainder + chunk
@@ -116,11 +137,13 @@ class _Reader:
             self.expect(":")
             if key == "observations":
                 self.expect("[")
-                while True:
+                # An empty array reaches replay, which names the observation count as it does for a small file.
+                more = self.peek() != "]"
+                while more:
                     rows.append(self.value())
-                    if self.peek() == "]":
-                        break
-                    self.expect(",")
+                    more = self.peek() != "]"
+                    if more:
+                        self.expect(",")
                 self.expect("]")
                 result[key] = rows
             else:
@@ -135,10 +158,11 @@ class _Reader:
 
 
 @contextmanager
-def read_import(upload, unique_keys, *, preview=False):
+def read_import(upload, unique_keys, stop=None, announce=None, *, preview=False):
     upload.seek(0)
     decoder = json.JSONDecoder(object_pairs_hook=unique_keys)
     options = {}
+    # A preview sends the recording file alone. A replay sends its options line first.
     if not preview:
         line = upload.readline(_OPTIONS + 1)
         if len(line) > _OPTIONS or not line.endswith(b"\n"):
@@ -146,6 +170,8 @@ def read_import(upload, unique_keys, *, preview=False):
         options = decoder.decode(line.decode("utf-8"))
         if not isinstance(options, dict) or "recording" in options:
             raise ValueError("Invalid replay options.")
-    with tempfile.TemporaryFile() as frames, io.TextIOWrapper(upload, encoding="utf-8") as text:
-        recording = _Reader(text, decoder).recording(FrameStore(frames))
+    # utf-8-sig drops one byte order mark at the start of the file, as a browser reading it does.
+    # No newline translation: the parser reads exactly the bytes that were sent.
+    with tempfile.TemporaryFile() as frames, io.TextIOWrapper(upload, encoding="utf-8-sig", newline="") as text:
+        recording = _Reader(text, decoder).recording(FrameStore(frames, stop, announce))
         yield {**options, "recording": recording}
