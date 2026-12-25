@@ -8,18 +8,21 @@ import json
 import math
 import os
 import re
+import subprocess
+import sys
 import tempfile
 from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
 from bench.runner import ROOT, digest, fingerprint
-from scripts.freeze import _clean_source_commit
 from tests import test_prediction_large_recording as source
 
 FORMAT = "krellbot.large-replay.v1"
 FRAMES = 10_000
 UNUSED = {"node": "unused", "browser": "unused"}  # No browser runs, as for the walk-forward pair.
+# Where each package must load from in this checkout. The receipt names this checkout's commit.
+PACKAGES = {"krellbot": ("src", "krellbot"), "bench": ("bench",), "tests": ("tests",), "scripts": ("scripts",)}
 
 # The line `python -m tests.test_prediction_large_recording` printed for 10,000 frames at 54b07ffb, less its seconds.
 # It lives here, so no data file can redefine it (ADR 1122). No Krellbot version enters any of these values.
@@ -41,14 +44,43 @@ RECEIPT |= {"final_ledger_sha256", "run"}
 
 
 def revision():
-    commit = _clean_source_commit(ROOT)
-    if commit is None:
+    """The commit, only when Git sees nothing that differs from it. Ignored files do not count."""
+
+    def git(*args):
+        return subprocess.check_output(["git", *args], cwd=ROOT)
+
+    try:
+        commit = git("rev-parse", "HEAD").decode().strip()
+        # Name the untracked files whatever status.showUntrackedFiles says. Lowercase tags are assume-unchanged
+        # files and S marks skip-worktree: Git stops comparing both with the working tree.
+        changed = git("status", "--porcelain", "--untracked-files=all") or any(
+            entry[:1].islower() or entry[:1] == b"S" for entry in git("ls-files", "-v", "-z").split(b"\0")
+        )
+    except (OSError, subprocess.CalledProcessError):
+        commit, changed = "", True
+    if changed or not re.fullmatch("[0-9a-f]{40}", commit):
         raise ValueError("Run from a clean Git checkout: the receipt names a commit, so nothing may differ from it")
     return commit
 
 
+def check_code(modules=None):
+    """Every loaded engine, workload, bench and script module must be a file of this checkout, the engine in src."""
+    root = Path(ROOT).resolve()
+    for name, module in list((sys.modules if modules is None else modules).items()):
+        top = name.partition(".")[0]
+        if top not in PACKAGES:
+            continue
+        file = getattr(module, "__file__", None)
+        if file is None and hasattr(module, "__path__"):
+            continue  # A namespace package such as tests. Each module loaded through it is checked here.
+        place = root.joinpath(*PACKAGES[top])
+        # Links count where they lead. Windows paths compare without case.
+        if file is None or not Path(file).resolve().is_relative_to(place):
+            raise ValueError(f"Run this checkout's own code: {name} loads from {file}, outside {place}")
+
+
 def capture(count):
-    """Run the source workload once in a new empty home, as its own command does, and read the line it prints."""
+    """Run the source workload once in a new empty home, with its command's arguments, and read the line it prints."""
     if not __debug__:
         raise RuntimeError("Run without -O: the workload checks its replay with assertions")
     output = io.StringIO()
@@ -93,7 +125,7 @@ def document(run, commit, machine):
 
 
 def validate(receipt):
-    """Check a saved receipt again: the same fields, run, links and machine fingerprint."""
+    """Check a saved receipt's fields, run, links and machine digest. Consistent edits still pass (ADR 1115)."""
     if not isinstance(receipt, dict) or set(receipt) != RECEIPT:
         raise ValueError("Not a large replay receipt")
     if digest(receipt) != digest(document(receipt["run"], receipt["revision"], receipt["machine"])):
@@ -101,8 +133,10 @@ def validate(receipt):
 
 
 def report():
+    check_code()
     commit, machine = revision(), fingerprint(UNUSED)
     run = capture(FRAMES)
+    check_code()
     if revision() != commit or fingerprint(UNUSED) != machine:
         raise ValueError("The checkout or machine changed during the replay")
     return document(run, commit, machine)
@@ -111,6 +145,8 @@ def report():
 def write(path):
     if path.exists() or path.is_symlink():
         raise FileExistsError("Choose an unused output path")
+    if not path.parent.is_dir():
+        raise FileNotFoundError("Create the output folder first")
     data = (json.dumps(report(), indent=2, allow_nan=False) + "\n").encode()
     with path.open("xb") as stream:
         stream.write(data)

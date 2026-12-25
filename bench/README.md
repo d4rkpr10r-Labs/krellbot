@@ -350,3 +350,10 @@ The CI test checks the recorded report's fields, its internal consistency
 and that it measured this workload, without rerunning the study. It also
 runs one serial fold of eight trials through the same observers. Timings
 from that smaller workload are incomparable.
+
+## Large recording replay
+
+[This command](large-replay.md) replays the synthetic 10,000-frame
+prediction recording once through the authenticated import route and
+writes a receipt that names the clean commit and the computer that ran
+it. It checks correctness and carries a timer. It is not a speed result.
