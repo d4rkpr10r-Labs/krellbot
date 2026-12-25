@@ -10,7 +10,7 @@ import type {
 import "./RestoredHomePanel.signal.css";
 
 /**
- * A restored home's hold on live runs (M46). Shown only while a restore
+ * A restored home's hold on live runs (M46). Shown while a restore
  * holds a venue: the account Krellbot reads, each live run's restored
  * records beside what the exchange reports now, and one confirmation per
  * venue once the exchange agrees. It reads once when it opens and again
@@ -32,6 +32,8 @@ const NOT_READ_IN_THIS_BUILD = "Krellbot does not read the exchange for this run
 
 export type RestoredHomePanelProps = {
   client: RestoredHomeClient;
+  /** Operations also warns when the hold status is still unknown. */
+  initialReadError?: string;
 };
 
 type Outcome = { ok: boolean; message: string };
@@ -189,7 +191,7 @@ function OutcomeLine({ venue, outcome }: { venue: string; outcome: Outcome }): J
   );
 }
 
-export function RestoredHomePanel({ client }: RestoredHomePanelProps): JSX.Element | null {
+export function RestoredHomePanel({ client, initialReadError }: RestoredHomePanelProps): JSX.Element | null {
   const [view, setView] = useState<RestoredHomeView | null>(null);
   const [reading, setReading] = useState(false);
   const [readFailed, setReadFailed] = useState(false);
@@ -205,10 +207,13 @@ export function RestoredHomePanel({ client }: RestoredHomePanelProps): JSX.Eleme
       (next) => {
         if (current) {
           setView(next);
+          setReadFailed(false);
         }
       },
       () => {
-        // Nothing is known about a hold: the panel stays out of the way.
+        if (current) {
+          setReadFailed(true);
+        }
       },
     );
     return () => {
@@ -264,7 +269,8 @@ export function RestoredHomePanel({ client }: RestoredHomePanelProps): JSX.Eleme
   const venues = view?.venues ?? [];
   const shown = new Set(venues.map((block) => block.venue));
   const settled = Object.keys(outcomes).filter((venue) => !shown.has(venue));
-  if (venues.length === 0 && settled.length === 0) {
+  const readError = readFailed ? (view === null ? initialReadError : READ_FAILED) : undefined;
+  if (venues.length === 0 && settled.length === 0 && !readError) {
     return null;
   }
 
@@ -350,16 +356,16 @@ export function RestoredHomePanel({ client }: RestoredHomePanelProps): JSX.Eleme
       {settled.map((venue) => (
         <OutcomeLine key={venue} venue={venue} outcome={outcomes[venue]} />
       ))}
-      {readFailed ? (
+      {readError ? (
         <p
           className="kbot-ops__restored-home-result kbot-ops__restored-home-result--refused"
           role="alert"
           data-testid="ops-restored-home-read-failed"
         >
-          {READ_FAILED}
+          {readError}
         </p>
       ) : null}
-      {venues.length > 0 ? (
+      {venues.length > 0 || readError ? (
         <button
           type="button"
           className="kbot-ops__restored-home-read"

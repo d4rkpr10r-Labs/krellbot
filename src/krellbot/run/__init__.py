@@ -1358,6 +1358,7 @@ def tick(
                     if candles
                     else None,
                     view=obligations_view,
+                    journal_ambiguous=ownership.ambiguous,
                     records_settled=not (
                         exits_held or attribution_held or ownership.ambiguous or cancel_state is not None
                     ),

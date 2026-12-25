@@ -1194,7 +1194,10 @@ export function OperationsView({
         </section>
         </div>
 
-        <RestoredHomePanel client={restoredHome} />
+        <RestoredHomePanel
+          client={restoredHome}
+          initialReadError="Krellbot could not check whether a restored home is holding live runs. Read again to check."
+        />
         <OperationsHealth />
 
         <h2 className="kbot-ops__group-heading">Advanced</h2>

@@ -48,6 +48,7 @@ from __future__ import annotations
 
 import functools
 import hashlib
+import http.client
 import json
 import os
 from collections.abc import Callable, Iterable
@@ -96,7 +97,7 @@ _KEY_SOURCE_WORDS = {
     "keychain": "saved in this computer's keychain",
     "key file": "in the key file this computer names",
 }
-_VENUE_ERRORS = (OSError, RuntimeError, ValueError, TypeError, KeyError)
+_VENUE_ERRORS = (http.client.HTTPException, OSError, RuntimeError, ValueError, TypeError, KeyError)
 
 
 def venue_label(venue: str) -> str:
@@ -251,6 +252,7 @@ class Evidence:
     unsettled: tuple[kb_obligations.Obligation, ...]
     records_settled: bool
     orders_on_pair: int = 0
+    journal_ambiguous: bool = False
 
 
 @dataclass(frozen=True)
@@ -399,6 +401,10 @@ def judge(baseline: Decimal | None, evidence: Evidence) -> Judgement:
             _unprotected_message(len(buys), bought, _amount(evidence.venue_base), evidence.orders_on_pair, named=named),
             CODE_UNPROTECTED,
         )
+    if evidence.journal_ambiguous:
+        return no(
+            "Krellbot cannot determine this run's position from the journal. Check the journal before confirming."
+        )
     if not evidence.records_settled:
         return no("Krellbot is still checking a sale or a stop of this run against the exchange's records.")
     if evidence.venue_base is None:
@@ -504,6 +510,7 @@ def tick_hold(
     view: kb_obligations.ObligationsView,
     records_settled: bool,
     now: float,
+    journal_ambiguous: bool = False,
 ) -> ArmHold:
     """Decide what ``hold`` lets the live arm ``armed`` do; the caller holds the venue's tick lock.
 
@@ -535,6 +542,7 @@ def tick_hold(
             stop_on_pair=_stop_on_pair(snap_orders, armed.pair),
             obligations_readable=readable,
             unsettled=unsettled or (),
+            journal_ambiguous=journal_ambiguous,
             records_settled=records_settled,
             orders_on_pair=sum(1 for o in snap_orders if getattr(o, "pair", None) == armed.pair),
         ),
@@ -623,25 +631,24 @@ def tick_reader(home: Path, venue: str) -> CandleReader:
     return kb_cli._build_fetch_reader(arms, fetch=kb_cli._default_fetch, transport=kb_cli._default_transport())
 
 
-def _own_coids(
-    home: Path,
-    armed: kb_config.ArmedPack,
-    identity: OwnershipIdentity,
-    view: kb_obligations.ObligationsView,
-    reader: CandleReader | None,
-) -> Callable[[], set[str]] | None:
-    """The arm's order coids as its tick derives them, from the candles it reads; ``None`` with no candle."""
+def _candles(armed: kb_config.ArmedPack, reader: CandleReader | None) -> list:
+    if reader is None:
+        return []
+    try:
+        return list(reader(armed.venue, armed.pair) or [])
+    except _VENUE_ERRORS:
+        return []
+
+
+def _balance_assets(armed: kb_config.ArmedPack, balances: dict) -> tuple[str, str]:
     from krellbot import run as kb_run
 
-    if reader is None:
-        return None
-    try:
-        candles = list(reader(armed.venue, armed.pair) or [])
-    except _VENUE_ERRORS:  # a feed failure (``cli.CandleFetchError`` is a RuntimeError)
-        return None
-    if not candles:
-        return None
-    return functools.partial(kb_run._own_order_coids, home, armed, armed.venue, identity, candles, view)
+    split = kb_run._base_quote(armed.pair)
+    if armed.venue == "kraken":
+        from krellbot.venues.kraken import balance_assets
+
+        return balance_assets(armed.pair, split, balances)
+    return split
 
 
 def _arm_row(
@@ -663,7 +670,7 @@ def _arm_row(
     ownership = project_ownership(home, identity)
     base_asset = kb_run._base_quote(armed.pair)[0]
     unsettled = unsettled_intents(view, identity)
-    restored_qty = _amount(expected_qty(baseline, ownership.attributable_qty))
+    restored_qty = None if ownership.ambiguous else _amount(expected_qty(baseline, ownership.attributable_qty))
     row: dict = {
         "pack_id": armed.pack_id,
         "pair": armed.pair,
@@ -682,11 +689,21 @@ def _arm_row(
     if snap is None:
         row["message"] = "The exchange account could not be read, so these records cannot be compared with it yet."
         return row
+    balances = kb_run._snapshot_balances(snap)
+    key, _quote = _balance_assets(armed, balances)
+    row["base"] = key
+    candles = _candles(armed, reader)
+    venue_base = balances.get(key, Decimal(0)) + kb_run._held_by_own_stops(
+        venue_obj, snap, home, armed, armed.venue, identity, candles, view
+    )
+    resolved = kb_run._stop_orders_for(venue_obj, kb_run._snapshot_orders(snap), armed.pair)
+    if resolved is None:
+        row["message"] = "The exchange could not say which market a stop rests on, so this run cannot be compared yet."
+        return row
+    orders = [o for o in resolved if getattr(o, "pair", None) == armed.pair]
     arm_fills, unresolved_sells = kb_run._fills_named_as(venue_obj, list(snap.recent_fills or []), armed.pair)
     pending = sum((Decimal(r["qty"]) for r in kb_run._stop_fill_rows(home, identity, arm_fills)), Decimal(0))
     current = max(ownership.attributable_qty - pending, Decimal(0))
-    venue_base = kb_run._snapshot_balances(snap).get(base_asset, Decimal(0))
-    orders = [o for o in kb_run._snapshot_orders(snap) if getattr(o, "pair", None) == armed.pair]
     records_settled = not (
         ownership.ambiguous
         or kb_run._stop_cancel_pending(home, identity)
@@ -696,7 +713,8 @@ def _arm_row(
     readable = unsettled is not None
     own_stops = None
     if readable and not unsettled and records_settled:
-        own_stops = _read_own_stops(venue_obj, armed.pair, _own_coids(home, armed, identity, view, reader))
+        own_fn = functools.partial(kb_run._own_order_coids, home, armed, armed.venue, identity, candles, view)
+        own_stops = _read_own_stops(venue_obj, armed.pair, own_fn if candles else None)
     verdict = judge(
         baseline,
         Evidence(
@@ -707,6 +725,7 @@ def _arm_row(
             obligations_readable=readable,
             unsettled=unsettled or (),
             records_settled=records_settled,
+            journal_ambiguous=ownership.ambiguous,
             orders_on_pair=len(orders),
         ),
     )
@@ -716,7 +735,9 @@ def _arm_row(
     own_ids = {getattr(o, "id", None) for o in own_stops or ()}
     row["agrees"] = verdict.agrees
     row["message"] = verdict.message
-    row["restored"]["position"] = row["restored"]["stop_qty"] = _amount(verdict.expected)
+    row["restored"]["position"] = row["restored"]["stop_qty"] = (
+        None if ownership.ambiguous else _amount(verdict.expected)
+    )
     row["venue"] = {
         "position": _amount(venue_base),
         "stops": None
@@ -783,7 +804,7 @@ def comparison(
     balances: list[dict] = []
     if snap is not None:
         held = kb_run._snapshot_balances(snap)
-        assets = sorted({asset for a in arms for asset in kb_run._base_quote(a.pair) if asset})
+        assets = sorted({asset for a in arms for asset in _balance_assets(a, held) if asset})
         balances = [{"asset": asset, "amount": _amount(held.get(asset, Decimal(0)))} for asset in assets]
     available = snap is not None
     if blocked is not None:
@@ -797,6 +818,8 @@ def comparison(
         )
     else:
         account_text = account_message or f"Krellbot reads this account with the key live runs on {label} use."
+    if balances and venue == "coinbase":
+        account_text += " These balances are available funds. Each run also counts funds held by its own stops."
     can_confirm = blocked is None and available and all(row["agrees"] for row in rows)
     if blocked is not None:
         message = blocked[1]
