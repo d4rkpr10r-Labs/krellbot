@@ -50,6 +50,36 @@ it("selecting trace rows and settling fills never rebuild the results dashboard"
   expect(metrics).not.toHaveBeenCalled();
 });
 
+it("typing in the setup form leaves the charts and trace as drawn", async () => {
+  let reads = 0;
+  const watched = { bar_ts: 2000, get input() { reads++; return { close: 13 }; }, target: { reason: "flat" } };
+  const client = fixedResult(() => ({}), undefined);
+  const result = { legacy_receipt: {}, trace: [fourBars()[0], watched] };
+  client.getResult = async () => result;
+  render(<ResearchView client={client} openedJob={{ id: "typing" }} />);
+  await screen.findByTestId("research-trace-scroll");
+  select("2000");
+  reads = 0;
+  const fee = screen.getByLabelText(/fee basis points/i) as HTMLInputElement;
+  fireEvent.change(fee, { target: { value: "12" } });
+  expect(fee.value).toBe("12");
+  expect(reads).toBe(0);
+  expect(screen.getByTestId("research-bar-detail").getAttribute("data-bar-ts")).toBe("2000");
+});
+
+it("a reload turns fill markers off, so no fill status outlives the read it described", async () => {
+  const getFills = vi.fn().mockResolvedValue(fills);
+  render(<ResearchView client={fixedResult(() => ({}), getFills)} openedJob={{ id: "markers" }} />);
+  await screen.findByTestId("research-trace-scroll");
+  select("2000");
+  fireEvent.click(screen.getByRole("button", { name: "Show fill markers" }));
+  await waitFor(() => expect(screen.getByTestId("research-price-fill-status").textContent).toContain("can be drawn"));
+  await act(async () => { fireEvent.click(screen.getByRole("button", { name: /^load result$/i })); });
+  expect(screen.getByTestId("research-price-fill-status").textContent).toBe("");
+  select("2000");
+  expect(screen.getByRole("button", { name: "Show fill markers" })).toBeDefined();
+});
+
 it("zooming keeps the selected row, and selecting another row keeps the zoom", async () => {
   render(<ResearchView client={fixedResult(() => ({}), undefined)} openedJob={{ id: "zoom" }} />);
   await screen.findByTestId("research-trace-scroll");

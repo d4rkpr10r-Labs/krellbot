@@ -905,17 +905,7 @@ export function ResearchView({
   // to recognize a cancelled job as stale without touching any other
   // guard.
   const liveJobIdRef = useRef<string | null>(null);
-  const [storedResult, showResult] = useState<StoredResult | null>(null);
-  // Each result shown or cleared is a new load, even when the client
-  // answers with the same object again: it starts with no bar selected and
-  // no fills read. A result read that settles after a newer load is stale.
-  const loads = useRef(0);
-  const [loadId, setLoadId] = useState(0);
-  const setStoredResult = useCallback((result: StoredResult | null): void => {
-    setLoadId(++loads.current);
-    showResult(result);
-  }, []);
-  const loadRequests = useRef(0);
+  const [storedResult, setStoredResult] = useState<StoredResult | null>(null);
   const [submitError, setSubmitError] = useState<string | null>(null);
   // Honest-state tracking for the result area. ``submitting`` covers only
   // the in-flight client.submitRun call; ``submitFailed`` is set only when
@@ -934,6 +924,24 @@ export function ResearchView({
   const [exportResultStatus, setExportResultStatus] = useState("");
   const [cancelError, setCancelError] = useState<string | null>(null);
   const [loadError, setLoadError] = useState<string | null>(null);
+  // Every result read and every clearing of the result takes the next
+  // number when it starts. An answer shows only if nothing that started
+  // after it is on screen, and a "no result yet" answer (null) never shows.
+  // Whatever shows next ends a Load result error. The number on screen keys
+  // the selected bar and its fills read, so each result shown starts with
+  // neither, even when the client answers with the same object again.
+  const reads = useRef(0);
+  const onScreen = useRef(0);
+  const [loadId, setLoadId] = useState(0);
+  const showResult = useCallback((read: number, result: StoredResult | null): void => {
+    if (read < onScreen.current) return;
+    onScreen.current = read;
+    setLoadId(read);
+    setStoredResult(result);
+    setLoadError(null);
+  }, []);
+  const clearResult = useCallback((): void => showResult(++reads.current, null), [showResult]);
+  const newestLoad = useRef(0);
   // Cost figures belong to the stored result on screen. Any change of that
   // result (a new run, another job, a reload) drops them; a late read for
   // a replaced result is ignored by its token.
@@ -1070,8 +1078,8 @@ export function ResearchView({
     jobIdRef.current = id;
     liveJobIdRef.current = id;
     setJobId(id);
-    setStoredResult(null);
-    const load = loads.current;
+    clearResult();
+    const read = ++reads.current;
     setJobError(null);
     setSubmitError(null);
     setSubmitFailed(false);
@@ -1079,7 +1087,7 @@ export function ResearchView({
     setCancelError(null);
     setExportError(null);
     void client.getResult(id).then((result) => {
-      if (current && liveJobIdRef.current === id && loads.current === load) setStoredResult(result);
+      if (current && liveJobIdRef.current === id && result !== null) showResult(read, result);
     }, (err: unknown) => {
       if (current && liveJobIdRef.current === id) {
         setJobError({
@@ -1230,7 +1238,7 @@ export function ResearchView({
     setSubmitError(null);
     setJobError(null);
     setExportError(null);
-    setStoredResult(null);
+    clearResult();
     try {
       const request: Parameters<ResearchClient["submitRun"]>[0] = {
         datasetPath: readStringField(datasetPath),
@@ -1275,6 +1283,9 @@ export function ResearchView({
         setJobId(summary.id);
         jobIdRef.current = summary.id;
         liveJobIdRef.current = summary.id;
+        // A result the previous job's Load result showed meanwhile is not
+        // this job's.
+        clearResult();
         // Poll for the result so the UI auto-populates when the job
         // succeeds. The brief's e2e path waits for ``research-result``
         // without a manual Load result click; the original Load button
@@ -1335,8 +1346,7 @@ export function ResearchView({
         // stale and no recovery instruction referencing the gone Load
         // result control is published after Cancel.
         let result: Awaited<ReturnType<ResearchClient["getResult"]>>;
-        // A result shown or cleared while this read is out, by Load result, is newer.
-        const load = loads.current;
+        const read = ++reads.current;
         try {
           result = await client.getResult(targetJobId);
         } catch (err) {
@@ -1352,10 +1362,10 @@ export function ResearchView({
           });
           return;
         }
-        if (jobIdRef.current !== targetJobId || loads.current !== load) {
+        if (jobIdRef.current !== targetJobId) {
           return;
         }
-        setStoredResult(result);
+        if (result !== null) showResult(read, result);
         return;
       }
       if (snap.state === "failed") {
@@ -1415,17 +1425,15 @@ export function ResearchView({
     if (!jobId) {
       return;
     }
-    // Only the newest Load result answers, and only while no other read has
-    // shown or cleared a result since it was asked.
-    const request = ++loadRequests.current;
-    const load = loads.current;
-    const stale = (): boolean => request !== loadRequests.current || load !== loads.current;
+    const read = ++reads.current;
+    newestLoad.current = read;
     try {
       const result = await client.getResult(jobId);
-      if (stale()) return;
-      setStoredResult(result);
+      if (result !== null && jobIdRef.current === jobId) showResult(read, result);
     } catch (err) {
-      if (stale()) return;
+      // Only the newest Load result's error shows, and never under a result
+      // that started after it.
+      if (read !== newestLoad.current || read < onScreen.current) return;
       setLoadError(
         `Load result failed: ${err instanceof Error ? err.message : String(err)} — outcome unknown: the command may not have been sent or applied — check state before retrying`,
       );
