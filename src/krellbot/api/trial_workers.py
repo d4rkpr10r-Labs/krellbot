@@ -94,13 +94,19 @@ def _end(processes: list, *, in_flight: bool) -> None:
 
     A shut pool ends its processes together once its trials in flight finish,
     at most one per process. So while a trial is in flight this first waits
-    for a process to end, however long that takes: a trial that never
-    finishes holds it here. A process that ends sooner died, and the pool
-    broke. Then, or at once when no trial is in flight, the other processes
-    get ``_GRACE_SECONDS``, then are terminated, then killed. That also ends
-    a process the executor started for a trial it then refused, which
-    nothing else would. A process still there after that fails the job,
-    which then selects nothing.
+    for a process to start ending, however long that takes: a trial that
+    never finishes holds it here. A process that does so sooner died, and the
+    pool broke. Then, or at once when no trial is in flight, the processes
+    get ``_GRACE_SECONDS`` to end, then are terminated, then killed. That
+    also ends a process the executor started for a trial it then refused,
+    which nothing else would. A process still there after that fails the
+    job, which then selects nothing.
+
+    A process has ended once it has an exit code. Its sentinel is ready a
+    moment sooner, when it closes its files, and a process can close them
+    itself and go on running, so a ready sentinel only says to look again.
+    The executor's own thread may reap a process at the same moment: until
+    that thread notes the exit code, the process reads as running.
     """
 
     from multiprocessing.connection import wait
@@ -109,14 +115,21 @@ def _end(processes: list, *, in_flight: bool) -> None:
 
     def wait_for_the_rest() -> None:
         deadline = time.monotonic() + _GRACE_SECONDS
-        while left and (ended := wait(list(left), max(0.0, deadline - time.monotonic()))):
+        while left:
+            remaining = deadline - time.monotonic()
+            closed = wait(list(left), max(0.0, remaining))
+            ended = [sentinel for sentinel, process in left.items() if process.exitcode is not None]
             for sentinel in ended:
                 del left[sentinel]
+            if not ended:
+                if not closed or remaining <= 0:
+                    return
+                # A process closed its files but has not ended yet: look again in a moment.
+                time.sleep(min(remaining, 0.01))
 
     if left and in_flight:
         # The trials in flight finish, however long they take, or a process dies.
-        for sentinel in wait(list(left)):
-            del left[sentinel]
+        wait(list(left))
     wait_for_the_rest()
     for process in left.values():
         process.terminate()
