@@ -62,6 +62,14 @@ selected bar starts with the panel closed. The panel makes no request of
 its own, and nothing in it is drawn until you open it.
 [ADR 1129](adr/1129-inspect-spot-bars.md) records the choices.
 
+### Batch over fixed dates
+
+Choosing another market in Research fills the batch's venue and pair from
+it at once; an unsupported venue stays blank for you to pick. You can then
+edit both, and windows already added keep their own values.
+[ADR 1178](adr/1178-research-render-work.md) records this and how Research
+avoids redrawing what has not changed.
+
 ## CLI
 
 ```
