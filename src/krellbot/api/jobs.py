@@ -3724,8 +3724,9 @@ class JobManager:
                     try:
                         outcome, windows = consume(trial)
                     except Exception:
-                        # Which bars it scored cannot be known, so no holdout is scored after it.
-                        scored[trial.trial_id] = None
+                        # Bars this thread's own run noted stand, as with one worker. Otherwise which bars the trial
+                        # scored cannot be known, so no holdout is scored after it.
+                        scored.setdefault(trial.trial_id, None)
                         raise
                     # The bars it scored join the record with the trial, in the planned order.
                     scored.update(windows)

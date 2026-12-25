@@ -451,9 +451,10 @@ performance (`src/krellbot/application/research_sweep.py`).
   that cannot start are handled as for an expanded walk-forward (see
   **Trial workers** under
   [Walk-forward evaluation](#walk-forward-evaluation)). Trials sent ahead
-  read the lock file sooner than one worker would, so a lock another
-  Krellbot sets while the sweep runs can refuse fewer of them; the holdout
-  check still reads the bars every trial scored. Each process holds its
+  read the dataset and the lock file sooner than one worker would, so a
+  dataset that changes, or a lock another Krellbot sets, while the sweep
+  runs can refuse fewer of them; the holdout check still reads the bars
+  every trial scored. Each process holds its
   own copy of the code and the bars it reads, so memory use grows with the
   workers. Starting the processes takes time, and no speed-up has been
   measured, so a small grid may not finish sooner. Without the setting,

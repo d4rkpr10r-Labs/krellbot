@@ -31,7 +31,17 @@ alone records the lock for declared holdout bounds. So both run in the job,
 one trial at a time, as does a grid of one trial. A frozen build, a lost
 process, a refused submission or a pool that cannot start leaves that trial
 and every later one to the job, as in ADR 0711. If anything else keeps a
-trial from coming back, its bars are unknown and the holdout is refused.
+trial from coming back, its bars count as unknown and the holdout is
+refused, unless the job scored that trial itself and noted them, as one
+worker does.
+
+A failure shuts the pool to new trials but never lets go of the trials in
+flight: the job's close waits for them, so every process has ended before
+the job selects. Python's early shutdown (`shutdown(wait=False)`) forgets
+its processes, so the pool takes no new trials instead and is shut only at
+that close. Until then its idle processes hold memory but no processor
+time, as they would had nothing failed. An expanded walk-forward's pool
+closes the same way; its results do not change.
 
 ## Consequences and reversal
 
@@ -40,11 +50,14 @@ A sweep that completes has the same trials, ledger, receipts, best trial
 and cost grids, in whatever order the processes finish. A cancel, the time
 limit and a lost process behave as ADR 0711 describes. A cancel once every
 trial is recorded meets the same code as with one worker. Tests compare the
-whole sweep on one worker and on several in each of these cases.
+whole sweep on one worker and on several in each of these cases, with each
+cancel at the matching point.
 
-Trials sent ahead read the lock file sooner than one worker would, so a lock
-another Krellbot sets mid-sweep can refuse fewer of them. The holdout check
-still reads every trial's bars and refuses the holdout as before.
+Trials sent ahead read the dataset and the lock file sooner than one worker
+would. So a dataset that changes, or a lock another Krellbot sets, while the
+sweep runs can refuse fewer of them (`dataset_changed`, `holdout_overlap`).
+The holdout check still reads every trial's bars and refuses the holdout as
+before.
 
 Each process holds its own copy of the code and reads the dataset itself, so
 memory grows with the workers. What goes to a process and back does not grow

@@ -4707,8 +4707,9 @@ const SWEEP_NOTE =
   `at most ${RESEARCH_SWEEP_MAX_TRIALS} trials and 15 minutes. The dataset, window, ` +
   "market and holdout come from the setup. The best trial is picked on the setup's window only; " +
   "a locked holdout is then scored once, for that trial, and recorded as a reveal. " +
-  "With more than one research worker, trials can run in separate processes. A completed sweep's results are the same. " +
-  "A holdout declared in the setup makes every trial run one at a time.";
+  "With more than one research worker, trials can run in separate processes. A completed sweep's results are the same, " +
+  "unless its dataset or holdout lock changes while it runs. A holdout declared in the setup makes every trial run " +
+  "one at a time.";
 const SWEEP_BASIS = "Backtest, simulated: never market performance.";
 const SWEEP_SEARCH_NOTE =
   "Runs only a budget of the declared variants, chosen one at a time from the development results " +

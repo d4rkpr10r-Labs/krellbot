@@ -17,6 +17,7 @@ import os
 import pickle
 import sys
 import threading
+import time
 from concurrent.futures import Future
 from concurrent.futures.process import BrokenProcessPool
 from pathlib import Path
@@ -36,6 +37,8 @@ from tests.test_research_walk_forward import _lock, _reveal_count
 
 # The folder where a spawned worker notes each trial it scores (``_score_and_note``). Spawned processes inherit it.
 _NOTES = "KRELLBOT_TEST_GRID_NOTES"
+# The file whose appearance lets a held worker go on (``_raise_or_hold``).
+_GATE = "KRELLBOT_TEST_GRID_GATE"
 # The real scorer. A test swaps it in its own process only; a spawned worker imports this module and calls it.
 _REAL_SCORE = trial_workers.score_with_windows
 # Two variants that score the same (neither stop is reached), so the earlier one must win.
@@ -233,6 +236,34 @@ def test_a_lock_set_mid_sweep_meets_the_bars_every_worker_scored(tmp_path, monke
     # The second trial was sent with the first and read the store before the lock; one worker meets the lock with it.
     assert [t["state"] for t in serial["trials"][:2]] == ["succeeded", "failed"]
     assert [t["state"] for t in parallel["trials"][:2]] == ["succeeded", "succeeded"]
+
+
+def test_the_bars_of_trials_the_job_scores_itself_after_a_lost_outcome_reach_the_holdout_check(
+    tmp_path, monkeypatch, studies
+):
+    real_persist = JobManager._persist_sweep
+    bars: dict = {}
+
+    def persist(self, job_id, ledger, results):
+        if len(ledger["records"]) == 1:
+            # Another run on this home locks bars t01 scored, once t01 is on record.
+            _lock(self._home, bars["stamps"][20], bars["stamps"][23])
+        return real_persist(self, job_id, ledger, results)
+
+    monkeypatch.setattr(JobManager, "_persist_sweep", persist)
+    views = []
+    for workers in (1, 2):
+        home = tmp_path / f"workers-{workers}"
+        csv, pack, bars["stamps"] = _inputs(home)
+        if workers == 2:
+            # The pool loses t01's outcome, so the job scores t01 and every later trial itself.
+            _stand_in(monkeypatch, lose=0)
+        views.append(studies(workers, _sweep(pack, csv, bars["stamps"], cost_scenarios=None), home=home))
+        assert _reveal_count(home) == 0
+    serial, parallel = views
+    assert parallel == serial
+    assert [t["state"] for t in serial["trials"]] == ["succeeded"] + ["failed"] * 8
+    assert (serial["holdout"]["status"], serial["holdout"]["code"]) == ("refused", "best_trial_scored_holdout")
 
 
 def test_a_trial_whose_bars_are_unknown_keeps_the_holdout_unscored_with_workers(tmp_path, monkeypatch, studies):
@@ -435,6 +466,31 @@ def test_a_trial_lost_with_its_pool_keeps_the_holdout_unscored(tmp_path, monkeyp
     assert "private" not in json.dumps(study) and _reveal_count(tmp_path) == 0
 
 
+def test_bars_the_job_noted_for_its_own_run_stand_when_keeping_that_run_fails(tmp_path, monkeypatch, studies):
+    csv, pack, stamps = _inputs(tmp_path)
+    _lock(tmp_path, stamps[22], stamps[23])
+    payload = _sweep(pack, csv, stamps, cost_scenarios=None)
+    real_keep = JobManager._keep_scored_run
+    keeps = []
+
+    def keep(self, *args):
+        # The job fails as it keeps t01's run, once that run has scored its bars.
+        keeps.append(1)
+        if len(keeps) == 1:
+            raise RuntimeError("private keep failure")
+        return real_keep(self, *args)
+
+    monkeypatch.setattr(JobManager, "_keep_scored_run", keep)
+    serial, serial_reveal = _apart_from_the_reveal(studies(1, payload))
+    keeps.clear()
+    # The pool loses t01's outcome, so the job scores and keeps t01 itself, as one worker does.
+    _stand_in(monkeypatch, lose=0)
+    parallel, parallel_reveal = _apart_from_the_reveal(studies(2, payload))
+    assert parallel == serial and (serial_reveal, parallel_reveal) == (1, 2)
+    assert (serial["trials"][0]["state"], serial["trials"][0]["code"]) == ("failed", "job_failed")
+    assert serial["holdout"]["status"] == "scored" and "private" not in json.dumps(serial)
+
+
 def test_a_search_declared_bounds_or_one_trial_never_start_a_pool(tmp_path, monkeypatch, studies):
     csv, pack, stamps = _inputs(tmp_path)
     opened = []
@@ -555,3 +611,50 @@ def test_spawned_workers_score_every_trial_write_nothing_and_leave_the_same_swee
     assert len(set(writers)) == 1 and threading.get_ident() not in writers
     # The pool shut before the job ended: no worker outlives it.
     assert multiprocessing.active_children() == []
+
+
+def _raise_or_hold(trial, **kwargs):
+    """The scorer in a spawned worker: t01 raises; t02 waits until the job starts to close the pool, then a moment more."""
+
+    if trial.index == 0:
+        raise RuntimeError("private worker failure")
+    if trial.index == 1:
+        gate, deadline = Path(os.environ[_GATE]), time.monotonic() + 60
+        while not gate.exists() and time.monotonic() < deadline:
+            time.sleep(0.05)
+        time.sleep(0.5)
+    return _REAL_SCORE(trial, **kwargs)
+
+
+def test_a_sweep_selects_only_once_every_worker_has_ended_even_after_one_raised(tmp_path, monkeypatch, studies):
+    csv, pack, stamps = _inputs(tmp_path)
+    _lock(tmp_path, stamps[22], stamps[23])
+    payload = _sweep(pack, csv, stamps, cost_scenarios=None)
+    alive_at_selection = []
+    real_select = jobs_module.select
+    # Only processes this test starts count, whatever an earlier test in this process left behind.
+    earlier = set(multiprocessing.active_children())
+
+    def select(results):
+        alive_at_selection.append([child.pid for child in multiprocessing.active_children() if child not in earlier])
+        return real_select(results)
+
+    monkeypatch.setattr(jobs_module, "select", select)
+    serial, serial_reveal = _apart_from_the_reveal(studies(1, payload))
+    gate = tmp_path / "gate"
+    monkeypatch.setenv(_GATE, str(gate))
+    monkeypatch.setattr(trial_workers, "score_with_windows", _raise_or_hold)
+    real_open = trial_workers.open_pool
+
+    def open_pool(stack, workers):
+        pool = real_open(stack, workers)
+        # Runs first as the job closes the pool: the held worker goes on only then.
+        stack.callback(gate.touch)
+        return pool
+
+    monkeypatch.setattr(trial_workers, "open_pool", open_pool)
+    parallel, parallel_reveal = _apart_from_the_reveal(studies(2, payload))
+    # Once t01's worker raised, the job scored every trial itself, while t02's worker was still busy.
+    assert parallel == serial and (serial_reveal, parallel_reveal) == (1, 2)
+    # Yet it chose the best trial and scored the holdout only once both workers had ended.
+    assert alive_at_selection == [[], []]
