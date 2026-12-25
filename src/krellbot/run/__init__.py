@@ -1334,6 +1334,7 @@ def tick(
             ensure_stop_entry = ""
             exit_qty = Decimal(0)
             modeled_px: str | None = None
+            stop_change: dict[str, str] | None = None
             # Stop holds this tick's exit committed (``_commit_unlisted_stop_holds``).
             unlisted_held: list[str] = []
             # The stop cancel marker this tick's exit left (``_commit_stop_cancel``).
@@ -2206,6 +2207,11 @@ def tick(
                 elif cur_stop is None or stop_to_raise > cur_stop:
                     try:
                         _raise_arm_stop(venue_obj, home, identity, armed.pair, stop_to_raise)
+                        if armed.mode == "paper" and isinstance(venue_obj, PaperVenue):
+                            # Reporting only: the stop the wallet now rests, never the level requested.
+                            stop_change = paper_tick_evidence.stop_change(
+                                snap_orders, armed.pair, venue_obj.order_by_coid
+                            )
                     except (RuntimeError, ValueError):
                         pass
 
@@ -2266,7 +2272,12 @@ def tick(
             )
             if recorded and armed.mode == "paper" and journal is kb_journal.append:
                 paper_tick_evidence.save(
-                    home, recorded, armed.pack_sha256, blocked=reconcile_blocked, reference=modeled_px
+                    home,
+                    recorded,
+                    armed.pack_sha256,
+                    blocked=reconcile_blocked,
+                    reference=modeled_px,
+                    stop_change=stop_change,
                 )
             if armed.mode == "paper":
                 live_gate.check_paper_loss(home)

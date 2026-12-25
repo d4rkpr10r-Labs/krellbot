@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { useSnapshot } from "../markets/useSnapshot";
 import { conditionSentence, explainPack } from "../strategies/explainPack";
+import { DecisionMarkers, type DecisionMarker } from "./DecisionMarkers";
 import "./ReplayComparePanel.signal.css";
 
 type Market = { venue: string; pair: string; pack: string };
@@ -12,6 +13,7 @@ type Tag = { index: number; bar_ts: number };
 type Fill = { kind: string; qty: string | null; price: string | null; bar_ts?: number };
 type Side = { signal: string; action: string | null; position: string | null; fill: Fill | null };
 type Bar = {
+  markers?: DecisionMarker[];
   bar_ts: number;
   class: string;
   reason: string;
@@ -196,6 +198,11 @@ function Window({ market, request, open, prefix, announce }: {
       {page.previous !== null && <button type="button" onClick={() => move(page.previous!)}>Earlier bars</button>}
       {page.next !== null && <button type="button" onClick={() => move(page.next!)}>Later bars</button>}
     </div>
+    <DecisionMarkers bars={data.bars} start={page.start} active={index} open={input => {
+      // A bar on this page is selected like the bar list does; one off it opens a page that starts there.
+      if (input < page.start || input >= page.start + data.bars.length) move(input);
+      else { clearLink(prefix); announce(""); select(input); }
+    }} />
     <label>Inspect bar
       <select value={index} onChange={event => { clearLink(prefix); announce(""); select(Number(event.target.value)); }}>
         {data.bars.map((row, offset) => <option key={row.bar_ts} value={page.start + offset}>

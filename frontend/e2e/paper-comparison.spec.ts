@@ -52,3 +52,77 @@ test("Run opens the first differing ETH decision with inspectable evidence", asy
   await expect(panel.getByRole("heading", { name: "Bar 10 · Decisions differ" })).toBeVisible();
   journey.assertGuards();
 });
+
+test("Decision markers trace the gap-open stop to its crossing bar and the raise that set it", async ({ journey }) => {
+  const { page, workstation } = journey;
+  const seed = runGuardedCli(["-c", [
+    "import os",
+    "from pathlib import Path",
+    "from tests.test_paper_vs_replay_attribution import J10_ROWS, _eth_engine_run, _store_dataset",
+    "home = Path(os.environ['KRELLBOT_HOME'])",
+    "_eth_engine_run(home)",
+    "_store_dataset(home, J10_ROWS)",
+  ].join("\n")], { home: workstation.homeDir, commandLog: workstation.commandLog });
+  expect(seed.status, seed.stderr).toBe(0);
+  await chooseAdvancedRunMode(page);
+  await page.goto(workstation.baseURL);
+  await journey.waitForSessionReady(page);
+  await clickNav(page, "Run");
+  await page.getByRole("button", { name: "Why different?" }).click();
+  const panel = page.getByRole("region", { name: "Paper and replay" });
+  await expect(panel.getByRole("heading", { name: "Bar 10 · Decisions differ" })).toBeVisible();
+  const markers = panel.getByRole("region", { name: "Decision markers" });
+  await expect(markers).toContainText("in this browser's time zone");
+  await expect(markers.getByRole("button", {
+    name: /^Paper · Fill · stop · .* at 3059\.98 · trigger 3403\.11 · Rule stop · Input bar 10$/,
+  })).toBeVisible();
+  await markers.getByRole("button", { name: "Stop set on bar 9" }).click();
+  await expect(panel.getByLabel("Inspect bar")).toHaveValue("9");
+  await expect(markers.getByRole("button", {
+    name: /^Paper · Stop change · raised from [0-9.]+ to 3403\.11 · Rule stop · Input bar 9$/,
+  })).toBeVisible();
+  await markers.getByRole("button", { name: /^Replay · Fill · entry · .* at 3051\.5650200 · Rule entry · Input bar 4$/ })
+    .click();
+  await expect(panel.getByLabel("Inspect bar")).toHaveValue("4");
+  // By keyboard, as by pointer.
+  await markers.getByRole("button", { name: "Stop crossed on bar 10" }).focus();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByRole("heading", { name: "Bar 10 · Decisions differ" })).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  // The bar track scrolls inside the panel: the page itself never scrolls sideways.
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
+  const target = await markers.getByRole("button", { name: "Stop set on bar 9" }).boundingBox();
+  expect(target!.height).toBeGreaterThanOrEqual(44);
+  journey.assertGuards();
+});
+
+test("Decision markers read a daily-loss hold as a refusal with its rule and input bar", async ({ journey }) => {
+  const { page, workstation } = journey;
+  // Paper ticks to the first entry signal, which the daily loss limit held, and the same bars as a stored dataset.
+  const seed = runGuardedCli(["-c", [
+    "import os",
+    "from pathlib import Path",
+    "from tests.test_paper_vs_replay_attribution import J10_ROWS, _arm_eth, _flat_until_entry, _journal, _store_dataset",
+    "home = Path(os.environ['KRELLBOT_HOME'])",
+    "arm = _arm_eth(home)",
+    "_store_dataset(home, J10_ROWS)",
+    "_journal(home, *_flat_until_entry(arm, intent_refused='daily_loss_limit'))",
+  ].join("\n")], { home: workstation.homeDir, commandLog: workstation.commandLog });
+  expect(seed.status, seed.stderr).toBe(0);
+  await chooseAdvancedRunMode(page);
+  await page.goto(workstation.baseURL);
+  await journey.waitForSessionReady(page);
+  await clickNav(page, "Run");
+  await page.getByRole("button", { name: "Why different?" }).click();
+  const panel = page.getByRole("region", { name: "Paper and replay" });
+  await expect(panel.getByRole("heading", { name: "Bar 4 · A gate held the signal" })).toBeVisible();
+  await panel.getByLabel("Inspect bar").selectOption("0");
+  const markers = panel.getByRole("region", { name: "Decision markers" });
+  await markers.getByRole("button", {
+    name: "Paper · Refusal · daily loss limit · The daily loss limit held new entries. · Rule daily loss · Input bar 4",
+  }).click();
+  await expect(panel.getByRole("heading", { name: "Bar 4 · A gate held the signal" })).toBeVisible();
+  // The hold is a refusal: no paper order or fill is claimed for it.
+  await expect(markers.getByRole("button", { name: /^Paper · (Intent|Fill) / })).toHaveCount(0);
+  journey.assertGuards();
+});

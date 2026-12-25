@@ -111,3 +111,67 @@ A reload or going back to a link opens it. When the run stops, or Run
 reads its panels again, the panel closes and stays closed until you ask.
 **All counts and model differences** includes the research run ID if one
 is available. Opening the panel never starts a run.
+
+## Read the decision markers
+
+Under the page buttons, **Decision markers** lists each bar on the page
+as **Bar N** with the time its candle opened, in this browser's time
+zone. Each marker is a button that names its source, kind, action, rule
+and input bar, the decision it answers. Open one with a click or Enter
+to inspect that bar. An input bar on another page opens a page that
+starts there.
+
+- **Signal** is the entry or exit condition the bar's close met. A
+  repeated entry signal while a position is open sends no order.
+- **Intent** is an order the decision sent: a paper market order whose
+  tick recorded its reference price, or a fill the replay queued at the
+  close, even one it could not fund.
+- **Fill** is the simulated execution. A paper fill sits on the tick
+  that accounted it. A replay fill sits on the bar the backtest executed
+  it, usually the bar after its decision, which can be on the page before.
+- **Stop change** is a paper tick raising its resting stop. It shows the
+  wallet's stop before and after, never the level requested.
+- **Refusal** is a gate that held what a side was due to do, with the
+  gate's rule and text. It reads that side's own record, so it stays
+  visible where the runs already hold different positions. A replay
+  refusal is a stop that held its decision or a buy it could not fund.
+
+A stop fill also offers **Stop crossed on bar N**, the candle that
+reached the trigger, and **Stop set on bar N**. For paper that is the
+latest recorded raise, and only if it left exactly that trigger. A tick
+that decided to exit, sold or not, ends the search: the paper exit
+cancels the stop before it sends, and the journal does not say whether
+that cancel ran. So does a tick that found the stop missing and put one
+back, or tried to: the journal records that order, never its level. For
+the replay it is the entry decision, since the replay keeps its entry
+stop. When the evidence cannot say, the marker reads "Bar that crossed
+the stop unavailable" or "Bar that set the stop unavailable". A tick
+that cannot be read as one evaluation has no paper markers. A bar with
+no marker recorded no event, which does not prove that nothing could
+have happened.
+
+In the synthetic ETH fixture the paper wallet raised the stop to 3403.11
+at index 9. The candle at index 10 opened at 3061.52, below the trigger,
+and the stop sold at 3059.98. Its marker sits on index 10, crossed on
+index 10 and set on index 9. The stop price was never a guaranteed fill.
+When the daily loss limit holds the first entry, index 4 shows a paper
+signal and a refusal, "The daily loss limit held new entries.", with
+rule daily loss and no paper intent or fill. The replay's intent is
+still marked.
+
+A paged response adds `markers` to each listed bar and
+`paper.stop_change`, `{"from", "to"}` or null. Each marker has `source`,
+`kind`, `action`, `rule` and `input_index`, the absolute index of the
+decision it answers. Fills add `price` and `qty`. Stop fills add
+`crossed_index` and `stop_set_index`, null when unknown, and paper stop
+fills `trigger` and `trigger_bar_ts`. A stop change adds `from` and
+`to`, and a refusal `text`. The newest-1,000 view carries neither.
+
+A raise is kept in the same local file as `paper.modeled_px`, as an
+optional `stop_change` in its version 1 record, when both levels fit in
+14 integer digits and 18 places, as every price a venue's price step
+gives does. A damaged wallet level keeps no stop change, and the tick
+and the record's other fields are unaffected. A reader without it, as
+after a rollback, still verifies the file and reads the other fields.
+Ticks written before raises were kept, and a missing or malformed file,
+show no stop change. The journal and the wallet are unchanged.
