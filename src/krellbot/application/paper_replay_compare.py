@@ -530,27 +530,30 @@ class _PaperBar:
     fill: dict | None = None
 
 
+def _run_tick(record: dict, armed: kb_config.ArmedPack) -> bool:
+    """Whether a journal record is a tick of this run of a closed bar: it names the run's venue, pack, pair and
+    paper mode, and was journaled at or after the arm."""
+    detail = record.get("detail")
+    if record.get("kind") != "tick" or record.get("venue") != armed.venue or record.get("pack") != armed.pack_id:
+        return False
+    if not isinstance(detail, dict) or detail.get("pair") != armed.pair or _tick_mode(detail) != MODE:
+        return False
+    ts, bar_ts = record.get("ts"), record.get("bar_ts")
+    return _is_int(ts) and ts >= armed.armed_at_ts and _is_int(bar_ts) and bar_ts > 0
+
+
 def _evaluation_ticks(records: list[dict], armed: kb_config.ArmedPack) -> dict[int, list[dict]]:
     """The run's tick records that evaluated a bar since it was armed, by ``bar_ts``.
 
     A tick counts when it names the run's venue, pack, pair and paper mode, was
     journaled at or after the arm, and carries a closed bar and one of the four
-    decisions. Reconciled outcomes, operator closes and refusals are not
-    evaluations of a bar.
+    decisions (``_run_tick``). Reconciled outcomes, operator closes and refusals
+    are not evaluations of a bar.
     """
     out: dict[int, list[dict]] = {}
     for record in records:
-        detail = record.get("detail")
-        if record.get("kind") != "tick" or record.get("venue") != armed.venue or record.get("pack") != armed.pack_id:
-            continue
-        if not isinstance(detail, dict) or detail.get("pair") != armed.pair or _tick_mode(detail) != MODE:
-            continue
-        ts, bar_ts = record.get("ts"), record.get("bar_ts")
-        if not _is_int(ts) or ts < armed.armed_at_ts or not _is_int(bar_ts) or bar_ts <= 0:
-            continue
-        if detail.get("reason") not in _DECISIONS:
-            continue
-        out.setdefault(bar_ts, []).append(record)
+        if _run_tick(record, armed) and record["detail"].get("reason") in _DECISIONS:
+            out.setdefault(record["bar_ts"], []).append(record)
     return out
 
 

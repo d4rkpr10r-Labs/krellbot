@@ -55,6 +55,7 @@ from krellbot.application.paper_replay_compare import (
     ComparisonPage,
     _exact,
     _exit_gate,
+    _run_tick,
     _settings,
 )
 from krellbot.data import TF_MS
@@ -370,23 +371,21 @@ def _bar(records: list[dict], late: list[dict], stamp: int, terms: _Terms) -> di
         return _unknown(stamp, "already_processed")
 
 
-def _recorded_late(records, arm_id: str) -> dict[int, list[dict]]:
+def _recorded_late(records, armed) -> dict[int, list[dict]]:
     """This arm's receipts the run journaled later because the record of the fill was lost, by bar.
 
-    An arm's number is never given twice in a home (``config.ArmedPack.arm_id``), so it names the market and pack.
+    A record counts when it is a tick of this run since the arm, as an evaluation is (``_run_tick``), and names
+    this arm. The number alone is not enough: a home that lost its arm count numbers arms from 1 again
+    (``config._last_arm_id``), so an older arm of another market or pack can carry the same one.
     """
     late: dict[int, list[dict]] = {}
     for record in records:
-        detail = record.get("detail")
-        slot = detail.get("installment") if isinstance(detail, dict) else None
-        stamp = record.get("bar_ts")
-        if (
-            isinstance(slot, dict)
-            and detail.get("reason") == RECONCILED_REASON
-            and slot.get("arm_id") == arm_id
-            and type(stamp) is int
-        ):
-            late.setdefault(stamp, []).append(detail)
+        if not _run_tick(record, armed):
+            continue
+        detail = record["detail"]
+        slot = detail.get("installment")
+        if isinstance(slot, dict) and detail.get("reason") == RECONCILED_REASON and slot.get("arm_id") == armed.arm_id:
+            late.setdefault(record["bar_ts"], []).append(detail)
     return late
 
 
@@ -418,7 +417,7 @@ def project(
         # As the tick records it for the rules it checked (``run.tick``).
         protection_ref(armed, rules) if rules is not None else None,
     )
-    late = _recorded_late(records, armed.arm_id) if armed.arm_id else {}
+    late = _recorded_late(records, armed) if armed.arm_id else {}
     rows = [
         {"index": index, **_bar(ticks.get(stamp, []), late.get(stamp, []), stamp, terms)}
         for index, stamp in enumerate(sorted({*ticks, *late}))

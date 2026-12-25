@@ -231,10 +231,13 @@ def _tick(stamp, reason, *, signal="entry", sold="0", owned="0", **detail):
         if reason == "limit_expired":
             slot["limit"]["expires_ms"] = stamp
     return {
+        "ts": stamp // 1000,
         "kind": "tick",
+        "venue": ARMED.venue,
+        "pack": ARMED.pack_id,
         "bar_ts": stamp,
         "detail": {
-            "pair": "SUIUSD",
+            "pair": ARMED.pair,
             "mode": "paper",
             "reason": signal,
             "entry_qty": "2.49" if bought else "0",
@@ -573,7 +576,10 @@ def test_a_lost_record_with_no_receipt_that_checks_out_reads_unknown(home, monke
 
 @pytest.mark.parametrize(
     "damage",
-    [None, "sale", "not_a_fill", "no_units", "debit_over_budget", "sale_with_a_debit", "another_arm", "twice", "none"],
+    [
+        *(None, "sale", "not_a_fill", "no_units", "debit_over_budget", "sale_with_a_debit", "another_arm", "twice"),
+        *("none", "wrong_bar", "wrong_period", "wrong_cap"),
+    ],
 )
 def test_a_bar_an_earlier_check_decided_reads_the_receipt_journaled_later_only_when_it_checks_out(damage):
     late = _journaled_late(2 * HOUR, "take_profit" if damage in ("sale", "sale_with_a_debit") else "filled")
@@ -589,6 +595,9 @@ def test_a_bar_an_earlier_check_decided_reads_the_receipt_journaled_later_only_w
     elif damage == "none":
         # A reconciled record of another kind: an order settled, with no receipt.
         del late["detail"]["installment"]
+    elif damage in ("wrong_bar", "wrong_period", "wrong_cap"):
+        wrong = {"wrong_bar": ("bar_ms", HOUR), "wrong_period": ("period_ms", 2 * HOUR), "wrong_cap": ("cap", "500")}
+        slot.update([wrong[damage]])
     # Records of other kinds, and one whose bar cannot be read, are never a bar.
     journal_rest = [{"kind": "note"}, {**late, "bar_ts": "later"}, *([deepcopy(late)] if damage == "twice" else [])]
     report = _project(_tick(HOUR, "filled"), _tick(2 * HOUR, "already_processed"), late=[late, *journal_rest])
@@ -600,6 +609,22 @@ def test_a_bar_an_earlier_check_decided_reads_the_receipt_journaled_later_only_w
     else:
         assert (bar["outcome"], bar["code"], bar["text"]) == ("unknown", "unknown", SCHEDULE_TEXT["already_processed"])
     assert report["bar_count"] == 2
+
+
+@pytest.mark.parametrize(
+    "other", [None, "venue", "pack", "pair", "mode", "before_the_arm", "same_bar_as_a_normal_record"]
+)
+def test_a_late_record_lists_a_bar_only_for_this_run_and_only_where_no_tick_was_journaled(other):
+    # This arm's number on a record of another market, pack or mode, or from before the arm, is an older arm's:
+    # a home that lost its arm count numbers arms from 1 again.
+    late = _journaled_late(HOUR if other == "same_bar_as_a_normal_record" else 2 * HOUR)
+    if other in ("venue", "pack", "before_the_arm"):
+        late.update({"venue": {"venue": "coinbase"}, "pack": {"pack": "another-pack"}}.get(other, {"ts": 0}))
+    elif other in ("pair", "mode"):
+        late["detail"][other] = "ETHUSD" if other == "pair" else "live"
+    report = _project(_tick(HOUR, "filled"), late=[late])
+    assert (report["bar_count"], report["counts"]["bought"]) == ((2, 2) if other is None else (1, 1))
+    assert report["bars"][0]["text"] == SCHEDULE_TEXT["filled"]
 
 
 def test_an_arm_with_no_number_cannot_tell_its_receipts_from_another_arms():
