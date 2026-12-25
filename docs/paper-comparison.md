@@ -100,9 +100,11 @@ observed difference and says an earlier difference cannot be ruled out.
 Choose a bar or page through the interval to investigate another
 decision. After a page change, focus moves to the bar it opens.
 
-- **Journal** shows the paper tick time and decision, then each hold
-  paper or the replay recorded on the bar with the rule its code stands
-  for, also on a bar that a different signal or position decides.
+- **Journal** shows the paper tick time and decision, then paper's hold
+  and the replay's hold on the bar, each with the rule its code stands
+  for, also on a bar that a different signal or position decides. When a
+  tick recorded several holds at once, it shows the first in a fixed
+  order, the kill switch first.
 - **Rule** reads the entry, exit and stop from the verified pack.
 - **Trigger** shows the replay candle and any recorded paper stop trigger.
 - **Fill** keeps the paper reference, wallet price and replay fill apart.
@@ -350,7 +352,8 @@ replay entry it could not fund. A missing fill with no recorded gate is
 not a block. Two holds on one bar are two blocks. Each bar counted as
 *A gate held the signal* has a block, and paper's own holds on bars
 where the runs already differ are listed too, and read in that bar's
-evidence beside the difference that decides it. Only this arm's paper ticks on this market are read.
+evidence beside the difference that decides it. Only this arm's paper
+ticks on this market are read.
 
 Every code this version of Krellbot can record as a hold has its own
 sentence. A test reads those codes from the engine's source, field by

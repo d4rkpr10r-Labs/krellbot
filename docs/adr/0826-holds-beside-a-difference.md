@@ -10,9 +10,8 @@ such a block showed the difference and not the hold. The bar's
 an older, newer or damaged record held where a code belongs reached
 both the paged answer and the newest-1,000 view, while its marker and
 block already read `unknown`. The `invalid_nonce` sentence told the
-reader to check the computer clock, a cause the record cannot show:
-only Kraken's refusal records the code, and a home's request numbers
-only rise.
+reader to check the computer clock. The clock is one possible cause,
+but the record keeps only the code, so it cannot show which cause it was.
 
 **Options** Add a second hold field to each bar; repeat the gate's
 words for every hold; or read the holds the bar's refusal markers
@@ -34,8 +33,9 @@ block and its evidence. The newest-1,000 view now changes for such a
 code, which ADR 0810 kept byte for byte; nothing else in it changes.
 The work stays one lookup per bar. The comparison still reads one gate
 per decision, the first in its fixed order (the kill switch first), so
-a bar shows at most one paper hold and one replay hold. Paper evidence and the replay are simulated on this machine,
-never live results or market performance.
+a bar shows at most one paper hold and one replay hold. Paper evidence
+and the replay are simulated on this machine, never live results or
+market performance.
 
 **Reversal** Show the gate line alone again, publish the recorded value
 in `gate.journaled`, and restore the earlier `invalid_nonce` sentence.

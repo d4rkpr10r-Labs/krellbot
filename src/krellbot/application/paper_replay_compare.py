@@ -285,7 +285,7 @@ CODE_TEXT: dict[str, str] = {
     "minimum_not_met": "The buy or its protective stop was below the market's minimum size or value, so nothing was sent.",
     "insufficient_funds": "There was not enough cash for the order at its price and fee, so it was refused.",
     "order_minimum_not_met": "The venue said the order was below its minimum, so it was refused.",
-    # Only Kraken's refusal records it, and a home's request numbers only rise, so the record cannot say why.
+    # Only Kraken's refusal records it. The clock is one possible cause, and the record keeps only the code.
     "invalid_nonce": "The venue rejected the request number, so the order was refused. The record does not show why.",
     # The market's instrument rules.
     "metadata_unavailable": "The market's instrument rules were not available, so nothing was bought.",

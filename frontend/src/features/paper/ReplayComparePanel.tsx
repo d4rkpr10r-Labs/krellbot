@@ -88,7 +88,7 @@ function fillText(fill: Fill | null | undefined) {
 
 function Evidence({ bar, anchor, rules }: { bar: Bar; anchor: string; rules: Answer["comparison"]["rules"] }) {
   const { paper, replay, gate } = bar;
-  // Every hold either side recorded on this bar, as its refusal markers read: also on a bar that a different signal
+  // The hold each side recorded on this bar, as its refusal markers read: also on a bar that a different signal
   // or position decides, which names no gate. They say what the gate says, so it shows only without them.
   const holds = bar.markers?.filter(marker => marker.kind === "refusal") ?? [];
   const explain = explainPack(JSON.stringify(rules), null);
