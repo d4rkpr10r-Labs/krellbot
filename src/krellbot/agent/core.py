@@ -104,7 +104,6 @@ from krellbot.agent.limits import (
 from krellbot.application import packs as packs_app
 from krellbot.application import user_policy
 from krellbot.application.paper import (
-    CODE_INVALID_PACK,
     CODE_KILL_SWITCH_ENGAGED,
     CODE_LOSS_LIMIT_ROLLBACK_FAILED,
     CODE_NOT_ARMED,
@@ -676,7 +675,7 @@ class AgentToolCore:
                 ts=ts,
                 actor=actor,
                 tool=sanitize.text(tool, max_len=len(tool)),
-                params=safe_params,
+                params=_recorded_params(tool, safe_params, result),
                 outcome=outcome,
                 code=str(result.get("code") or outcome),
                 venue=_venue_of(safe_params),
@@ -738,11 +737,23 @@ def _prepared_pack_sha256(ctx: ToolContext) -> str | None:
     bound to it is bound to the strategy, not to the path it was read from.
     """
     prepared = ctx.call_state.get(_PREPARED_ARM)
-    if isinstance(prepared, _ChangedDraft):
-        return prepared.digest
     if isinstance(prepared, _ArmRequest):
         return hashlib.sha256(prepared.pack_bytes).hexdigest()
     return None
+
+
+def _recorded_params(tool: str, params: dict, result: dict) -> dict:
+    """The params an audit record keeps: as sent, plus the revision a successful English draft saved.
+
+    The record masks the English sentence, so without the revision id it
+    would hold nothing of what that call saved. The id is the service's own
+    64-hex revision id, so it carries none of the sentence.
+    """
+    if tool != "draft" or result.get("ok") is not True or not _english_request(params):
+        return params
+    saved = result.get("result")
+    revision_id = saved.get("revision_id") if isinstance(saved, dict) else None
+    return {**params, "revision_id": revision_id} if is_revision_id(revision_id) else params
 
 
 def _venue_of(params: dict) -> str:
@@ -830,19 +841,20 @@ _KEY_RULE_KEYWORDS = frozenset({"$schema", "$id", "$defs", "additionalProperties
 # Plain-words notes for defs whose meaning the keywords alone do not carry.
 # A tuple def must have one: it is the only place its items' order is said.
 _PACK_DEF_NOTES: dict[str, str] = {
-    "leaf": "[left, op, right] compares fields, numbers or indicators.",
+    "leaf": "[left, op, right] compares price fields, numbers or indicator names.",
 }
 # Defs given one compact, permissive form instead of being inlined: recursive
 # ones, and ones whose inlined form would not fit the listing's byte budget.
+# A compact object still shows every key it takes, as ``_CLOSED_NOTE`` says.
 _PACK_COMPACT_DEFS: dict[str, str] = {
     "all_any": (
         'A group: {"all": [conditions]} or {"any": [conditions]}, exactly one key; groups nest at most two levels.'
     ),
     "protections": (
-        "Use version=1 and one or more rule objects. Values are integers. Each rule requires lock_bars 1..1000. "
-        "Except cooldown, each needs trades 1..100 plus its field. "
-        "stoploss_guard stops 1..trades, drawdown_lock max_drawdown_bps 1..10000, "
-        "low_profit_lock min_profit_bps -10000..10000."
+        "{version: 1} plus one or more of cooldown {lock_bars}, stoploss_guard {lock_bars, trades, stops}, "
+        "drawdown_lock {lock_bars, trades, max_drawdown_bps}, low_profit_lock {lock_bars, trades, min_profit_bps}. "
+        "Integers: lock_bars 1..1000, trades 1..100, stops 1..trades, max_drawdown_bps 1..10000, "
+        "min_profit_bps -10000..10000."
     ),
     "parameter": 'Sweep: {"path": "risk.stop.pct", "type": "number", "values": [2, 3]}',
 }
@@ -1095,8 +1107,24 @@ def _draft_strategy_id(service: StrategyDraftService, pack: dict, parent_revisio
     return service.claim_strategy_id(pack)
 
 
+def _english_request(params: dict) -> bool:
+    """True when a ``draft`` call asks for an English draft.
+
+    A null field counts as not sent. So does a blank ``english`` beside any
+    other field that was sent, so a client that fills every advertised field
+    keeps the pack path. A blank ``english`` alone is an English request, and
+    the English route refuses it with guidance. Only ``english`` is dropped
+    for the pack path: the other fields keep the meaning a null had before.
+    """
+    sent = {name: value for name, value in params.items() if value is not None}
+    if "english" not in sent:
+        return False
+    english = sent["english"]
+    return not (isinstance(english, str) and not english.strip() and len(sent) > 1)
+
+
 def _draft(ctx: ToolContext, params: dict) -> dict:
-    """Save a draft revision and validate it in the same call.
+    """Validate an explicit pack or save a bounded English request as draft-only.
 
     A pack with no non-empty ``id`` gets one here (the service still refuses
     an empty id for direct callers; see :func:`_draft_strategy_id`). Step 3
@@ -1105,7 +1133,22 @@ def _draft(ctx: ToolContext, params: dict) -> dict:
     ``errors`` are the validator's verdict; a validated or deployed revision
     already carries it and keeps its state. ``effect`` is ``changed`` when a
     revision was written or validation moved its state.
+
+    An English request (:func:`_english_request`) is saved, never validated,
+    and its result carries ``note``, which says so and names the next step.
     """
+    english = _english_request(params)
+    if english:
+        from krellbot.application.english_drafts import NOTE, draft_pack
+
+        if {name for name, value in params.items() if value is not None} != {"english"}:
+            return invalid_request("draft", "Supply only the English request.").to_dict()
+        try:
+            params = {"pack": draft_pack(params["english"])}
+        except ValueError as exc:
+            return invalid_request("draft", str(exc)).to_dict()
+    else:
+        params = {name: value for name, value in params.items() if name != "english"}
     if "pack" in params and "prediction_pack" in params:
         return invalid_request("draft", "Supply exactly one pack or prediction_pack.").to_dict()
     pack = params.get("prediction_pack", params.get("pack"))
@@ -1127,7 +1170,10 @@ def _draft(ctx: ToolContext, params: dict) -> dict:
             summary = service.edit(str(parent_revision_id), pack, origin=ctx.actor.label)
         else:
             summary = service.create(pack, origin=ctx.actor.label)
-        if summary.get("state") == STATE_DRAFT:
+        if english and summary.get("state") != STATE_DRAFT:
+            reviewed = f"Not saved. This strategy already has a reviewed revision: {summary['revision_id']}."
+            return invalid_request("draft", reviewed).to_dict()
+        if not english and summary.get("state") == STATE_DRAFT:
             outcome = summary.get("outcome")
             summary = service.validate(str(summary["revision_id"]))
             summary["outcome"] = outcome
@@ -1138,6 +1184,8 @@ def _draft(ctx: ToolContext, params: dict) -> dict:
         return invalid_request("draft", str(exc)).to_dict()
     except ValueError as exc:
         return invalid_request("draft", str(exc)).to_dict()
+    if english:
+        summary["note"] = NOTE
     return {
         "schema_version": SCHEMA_VERSION,
         "ok": True,
@@ -1163,13 +1211,6 @@ def _validate(ctx: ToolContext, params: dict) -> dict:
         "tool": "validate",
         "result": summary,
     }
-
-
-@dataclass(frozen=True)
-class _ChangedDraft:
-    """Display-only fingerprint for a single-use card. No executable snapshot."""
-
-    digest: str
 
 
 @dataclass(frozen=True)
@@ -1259,26 +1300,20 @@ def _arm_request(ctx: ToolContext, params: dict) -> _ArmRequest | dict:
     if revision_id:
         drafts = StrategyDraftService(ctx.home, clock=ctx.clock)
         try:
-            from krellbot.application.strategy import _canonical_bytes
-
             resolved_path, _pack = drafts.pack_for_arm(str(revision_id))
-            pack_bytes = _canonical_bytes(_pack)
         except RevisionNotFound as exc:
-            preview = drafts.changed_card_source(str(revision_id)) if ctx.actor.kind == "krell" else None
-            if preview is None:
-                return invalid_request("paper_arm", f"revision not found: {exc}").to_dict()
-            resolved_path, pack_bytes = preview
+            return invalid_request("paper_arm", f"revision not found: {exc}").to_dict()
         except DraftNotRunnable as exc:
             return invalid_request("paper_arm", str(exc)).to_dict()
     elif pack_path is not None:
         resolved_path = Path(pack_path)
-        pack_bytes = _read_pack_bytes(resolved_path)
     else:
         return invalid_request(
             "paper_arm",
             "paper_arm requires pack_path or revision_id",
         ).to_dict()
-    if pack_bytes is None or len(pack_bytes) > MAX_PACK_BYTES:
+    pack_bytes = _read_pack_bytes(resolved_path)
+    if pack_bytes is None:
         return invalid_request("paper_arm", MESSAGE_PACK_UNREADABLE).to_dict()
 
     paper_balance = params.get("paper_balance")
@@ -1316,7 +1351,7 @@ def _paper_arm_policy_denied(decision: PolicyDecision) -> dict:
     return body
 
 
-def _prepare_paper_arm(ctx: ToolContext, params: dict) -> _ArmRequest | _ChangedDraft | dict:
+def _prepare_paper_arm(ctx: ToolContext, params: dict) -> _ArmRequest | dict:
     """Check a ``paper_arm`` call and snapshot its pack; a refusal, or the prepared arm.
 
     Refuses, in the historic order and with the historic bodies: a live mode
@@ -1348,10 +1383,6 @@ def _prepare_paper_arm(ctx: ToolContext, params: dict) -> _ArmRequest | _Changed
     )
     if decision is not None:
         return limit_refused(limits.TOOL_PAPER_ARM, decision)
-    digest = hashlib.sha256(request.pack_bytes).hexdigest()
-    if request.revision_id and digest != request.revision_id:
-        # Keep the single-use ticket protocol without creating a runnable snapshot.
-        return _ChangedDraft(digest)
     return replace(request, snapshot=arm_registry.snapshot_pack(ctx.home, request.pack_bytes))
 
 
@@ -1492,7 +1523,7 @@ def _arm_result(result: Any) -> dict:
 
 def _paper_arm(ctx: ToolContext, params: dict) -> dict:
     prepared = ctx.call_state.pop(_PREPARED_ARM, None)
-    if isinstance(prepared, (_ArmRequest, _ChangedDraft)):
+    if isinstance(prepared, _ArmRequest):
         # A deny since the policy step still wins.
         decision = user_policy.ensure_allowed(ctx.home, user_policy.ACTION_PAPER_ARM)
         if not decision.ok:
@@ -1502,10 +1533,6 @@ def _paper_arm(ctx: ToolContext, params: dict) -> dict:
         prepared = _prepare_paper_arm(ctx, params)
         if isinstance(prepared, dict):
             return prepared
-    if isinstance(prepared, _ChangedDraft):
-        return ToolRefusal(
-            CODE_INVALID_PACK, "The saved strategy changed. Revalidate a new draft.", "paper_arm"
-        ).to_dict()
     correlation_id = params.get("correlation_id", "") or ""
 
     # An arm that must not stand is undone by this service; the undo's receipt names the agent whose arm it was.
@@ -1557,10 +1584,12 @@ def _builtin_specs() -> tuple[ToolSpec, ...]:
             name="draft",
             effect="research",
             cost="light",
+            # "english" has no description: the listing is at its byte budget. A refusal shows the two forms.
             input_schema={
                 "type": "object",
                 "properties": {
                     "pack": copy.deepcopy(DRAFT_PACK_SCHEMA),
+                    "english": {"type": "string"},
                     "prediction_pack": {"type": "object", "description": "See prediction_pack_schema."},
                     "parent_revision_id": {"type": "string", "description": "Revision to edit; keeps its strategy id."},
                 },

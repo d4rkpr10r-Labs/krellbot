@@ -1,22 +1,65 @@
-/** Reject duplicate fields before a UI import can collapse two different instructions.
- * In valid JSON every colon outside a string names exactly one object member.
- * A repeated key, even with different escapes, removes at least one member
- * from the parsed tree. Array indices never count as named fields.
+/** Read in place of JSON.parse where the owner's own strategy text comes in (ADR 0720). */
+
+/** Text that names one field twice in the same object, such as two `max_loss` values. */
+export class RepeatedField extends Error {
+  constructor() {
+    super("The same field appears twice");
+    this.name = "RepeatedField";
+  }
+}
+
+export const REPEATED_FIELD = "The same field appears twice. Keep one value for each field, then save.";
+export const REPEATED_FIELD_IN_FILE =
+  "The same field appears twice in this file. Keep one value for each field, then choose the file again.";
+
+/**
+ * `JSON.parse(text)`, except that text naming one field twice in an object throws
+ * {@link RepeatedField} instead of keeping only the last value, as the workstation's
+ * reader for strategy files does. An escaped spelling such as `"max_\u006coss"` is
+ * the same field. Separate objects may use the same names.
  */
 export function parsePackJson(text: string): unknown {
-  let members = 0;
-  const document: unknown = JSON.parse(text, (_key, value: unknown) => {
-    if (typeof value === "number" && !Number.isFinite(value)) throw new SyntaxError("Invalid number");
-    if (value && typeof value === "object" && !Array.isArray(value)) members += Object.keys(value).length;
-    return value;
-  });
+  const value: unknown = JSON.parse(text);
+  // Valid JSON writes one colon outside strings for each field. Parsing keeps one value
+  // per name in an object, so a repeated name leaves fewer fields than colons.
+  if (fieldCount(value) !== colonCount(text)) throw new RepeatedField();
+  return value;
+}
+
+/** Whether `text` is valid JSON that names one field twice in the same object. */
+export function repeatsAField(text: string): boolean {
+  try {
+    parsePackJson(text);
+    return false;
+  } catch (cause) {
+    return cause instanceof RepeatedField;
+  }
+}
+
+function colonCount(text: string): number {
+  let colons = 0;
   let quoted = false;
   for (let i = 0; i < text.length; i++) {
-    const char = text[i];
-    if (quoted && char === "\\") i++;
-    else if (char === '"') quoted = !quoted;
-    else if (!quoted && char === ":") members--;
+    const char = text.charCodeAt(i);
+    if (quoted) {
+      if (char === 0x5c) i++; // A backslash escapes the next character, a quote included.
+      else if (char === 0x22) quoted = false;
+    } else if (char === 0x22) quoted = true;
+    else if (char === 0x3a) colons++;
   }
-  if (members !== 0) throw new SyntaxError("Repeated field");
-  return document;
+  return colons;
+}
+
+/** The fields of every object in `value`, walked without recursion so any depth JSON.parse reads is counted. */
+function fieldCount(value: unknown): number {
+  let fields = 0;
+  const pending: unknown[] = [value];
+  while (pending.length > 0) {
+    const item = pending.pop();
+    if (typeof item !== "object" || item === null) continue;
+    const children = Array.isArray(item) ? item : Object.values(item);
+    if (!Array.isArray(item)) fields += children.length;
+    for (const child of children) pending.push(child);
+  }
+  return fields;
 }

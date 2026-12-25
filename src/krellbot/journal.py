@@ -12,6 +12,7 @@ filters classify records for the Operations journal panel (M20.5).
 
 from __future__ import annotations
 
+import dataclasses
 import datetime
 import hashlib
 import io
@@ -134,9 +135,14 @@ def summarize_record(record: dict, *, mode: str | None = None) -> str:
             price = limit.get("price") if isinstance(limit, dict) else None
             return f"{head} waiting for limit {price or 'unknown'}"
         if isinstance(slot, dict) and slot.get("reason") == "time_exit":
+            if qty("exit_qty") in ("0", "0.0"):
+                # The tick held the exit, for example while an earlier one is unsettled.
+                return f"{head} time exit due, holding {qty('owned_qty_after')}"
             return f"{head} time exit, sold {qty('exit_qty')}, remaining {qty('owned_qty_after')}"
         if isinstance(slot, dict) and slot.get("reason") == "take_profit":
-            return f"{head} take-profit sale {qty('exit_qty')}, remaining {qty('owned_qty_after')}"
+            # A sale reconciled from the wallet's receipt has no remaining quantity on record.
+            rest = f", remaining {qty('owned_qty_after')}" if "owned_qty_after" in detail else ""
+            return f"{head} take-profit sale {qty('exit_qty')}{rest}"
         if isinstance(slot, dict) and slot.get("outcome") == "filled":
             return f"{head} recurring buy {qty('entry_qty')}, spent {slot.get('debit', '?')}, allocated {slot.get('allocated', '?')} of {slot.get('cap', '?')}"
         if (
@@ -284,13 +290,26 @@ def drop_export_secret_fields(record: Any) -> Any:
     return record
 
 
-def read_records_lenient(home: Path) -> list[dict]:
+@dataclasses.dataclass
+class Skipped:
+    """What ``read_records_lenient`` skipped: lines that are not a JSON object, by file name, and files it could not read.
+
+    A blank line holds no record, so it is not counted.
+    """
+
+    lines: dict[str, int] = dataclasses.field(default_factory=dict)
+    files: list[str] = dataclasses.field(default_factory=list)
+
+
+def read_records_lenient(home: Path, skipped: Skipped | None = None) -> list[dict]:
     """Return valid dict journal records under ``home/journal``, oldest first.
 
     Malformed lines and unreadable files are skipped (API/history style),
     never fatal: a torn last line must not take the browse panel down.
-    Non-dict JSON values are skipped. For paper ticks, attach only a
-    verified model declaration. Never expose sidecar offsets or digests.
+    Non-dict JSON values are skipped. ``skipped``, when given, counts what
+    was skipped, for a reader that must say its records may be incomplete.
+    For paper ticks, attach only a verified model declaration. Never
+    expose sidecar offsets or digests.
     """
 
     journal_dir = Path(home) / "journal"
@@ -301,16 +320,20 @@ def read_records_lenient(home: Path) -> list[dict]:
         try:
             data = path.read_bytes()
         except OSError:
+            if skipped is not None:
+                skipped.files.append(path.name)
             continue
         models = _models(path)
         end = 0
-        for line in data.splitlines(keepends=True):
+        for line in io.BytesIO(data):
             end += len(line)
             try:
                 record = json.loads(line.decode("utf-8"))
             except (ValueError, RecursionError):
-                continue
+                record = None
             if not isinstance(record, dict):
+                if skipped is not None and line.strip():
+                    skipped.lines[path.name] = skipped.lines.get(path.name, 0) + 1
                 continue
             detail = record.get("detail")
             if record.get("kind") == "tick" and isinstance(detail, dict) and detail.get("mode") == "paper":
