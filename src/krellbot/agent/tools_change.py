@@ -123,7 +123,9 @@ def _handler(tool: str, command: Command) -> Callable[[ToolContext, dict], dict]
             return target
         venue, pair = target
         # The command's journal receipt names the agent it came through.
-        service = PaperService(ctx.home, clock=ctx.clock, actor=ctx.actor.label)
+        service = PaperService(
+            ctx.home, clock=ctx.clock, actor=ctx.actor.label, entry_generation=ctx.call_state.get("entry_generation")
+        )
         return _result(tool, venue, pair, command(service, venue, pair))
 
     return handler
@@ -177,7 +179,7 @@ def change_specs() -> tuple[ToolSpec, ...]:
         ),
         spec(
             TOOL_DISARM,
-            "Disarm a paper strategy so it stops trading. Nothing is sold: its paper holdings stay as they are.",
+            "Stop new paper trades. The remaining position keeps managed exits and stop protection on ticks.",
             lambda service, venue, pair: service.disarm(venue=venue, pair=pair),
         ),
     )
