@@ -7,6 +7,7 @@
     paper.pause_entries
     paper.resume_entries
     paper.raise_stop
+    paper.apply_revision (switch a paper run to another revision of its strategy)
     paper.export       (read the on-disk pack bytes for an armed paper record)
 
 Every method validates completely before mutating the armed-pack config and
@@ -43,6 +44,20 @@ Command contracts:
     never writes config: `armed.stop` keeps the pack's stop setting.
   * `set_daily_loss_limit` is the workstation's ``risk.set_daily_loss_limit``:
     it sets or clears an arm's daily loss limit under the paper command lock.
+  * `apply_revision` switches a paper run to another saved revision of the
+    same strategy on the same venue and pair: a stop and a start of the run,
+    made as one config write under the paper command lock and the venue's
+    tick lock. The run keeps the position, quantity and resting stop it owns
+    and its own settings, and the switch sends no order. It refuses, changing
+    no config byte and leaving no receipt, for a live run, when the run no
+    longer uses the revision it was compared with, when the arm's own checks
+    refuse the revision, when its markets or timeframe differ, while an
+    order on the venue has no known outcome, while the paper wallet holds a
+    position the run bought that its journal does not show (the tick would
+    lose it under another version), and while the check that sent the run's
+    last entry is not in the journal and no later check of the run is (the
+    next tick could decide that bar again and, under another version, buy
+    again).
   * Receipts: each stop, pause, resume, stop raise and loss-limit change that
     names a known venue leaves one `paper_command` record in the journal:
     who gave it (the person, ``krell`` or ``mcp:<client>``), the command,
@@ -52,28 +67,36 @@ Command contracts:
     the arm it ended, so the forward ledger keeps that arm's row and Paper
     runs dates the run's end at the stop. An agent's new arm that its limits
     refused and that was removed again is no stop: its one receipt is an
-    ``undo_arm`` (``agent_arm_undone``), never an arm row or an end time.
+    ``undo_arm`` (``agent_arm_undone``), never an arm row or an end time. An
+    applied revision leaves one ``apply_revision`` receipt naming the arm it
+    replaced and the new one: the ledger keeps the replaced arm's row, and
+    the run, which did not stop, gets no end time.
 """
 
 from __future__ import annotations
 
 import base64
+import dataclasses
 import datetime
 import hashlib
 import json
 import os
 import re
+import sqlite3
 import time
 from collections.abc import Callable
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from pathlib import Path
+from types import SimpleNamespace
 
 from krellbot import catalog as kb_catalog
 from krellbot import config as kb_config
 from krellbot import sanitize
 from krellbot import secrets as kb_secrets
+from krellbot.application.strategy import MAX_REVISION_BYTES, _read_regular_file
 from krellbot.data import TF_MS
+from krellbot.data.expanded_spot import Rules as PublicRules
 from krellbot.data.instruments import (
     METADATA_UNAVAILABLE,
     PAPER_WAVE_KRAKEN_BTC_USD,
@@ -82,7 +105,10 @@ from krellbot.data.instruments import (
     pairrules_from_instrument,
 )
 from krellbot.execution import reservations
+from krellbot.execution.paper_history import StrategyIntents, entry_history, unexplained_buys
 from krellbot.pack import lint as kb_pack_lint
+from krellbot.pack.venue_registry import PUBLIC_MARKETS, paper_venues
+from krellbot.venues.base import Truth
 
 SCHEMA_VERSION = "1"
 
@@ -122,6 +148,29 @@ CODE_LOSS_LIMIT_ROLLBACK_FAILED = "loss_limit_rollback_failed"
 CODE_NO_RESTING_STOP = "no_resting_stop"
 CODE_TICK_RUNNING = "tick_running"
 CODE_STOP_NOT_APPLIED = "stop_not_applied"
+# Applying a saved revision to a paper run: it went through; the run no longer
+# uses the revision it was compared with; the revision is another strategy's,
+# or the one the run uses; its markets or timeframe differ (a stop and a start
+# changes those); an order on the venue has no known outcome, or the Outbox
+# cannot be read; the revision the run uses cannot be read, or is no longer the
+# one its record names; the paper wallet holds a position the run bought that
+# its journal does not show; the check that sent the run's last entry is not in
+# the journal, and no later check of the run is; the paper wallet, or the
+# journal, cannot be read to check those.
+CODE_REVISION_APPLIED = "revision_applied"
+CODE_RUNNING_REVISION_CHANGED = "running_revision_changed"
+CODE_DIFFERENT_STRATEGY = "different_strategy"
+CODE_REVISION_ALREADY_RUNNING = "revision_already_running"
+CODE_MARKETS_CHANGED = "markets_changed"
+CODE_TIMEFRAME_CHANGED = "timeframe_changed"
+CODE_UNRESOLVED_ORDER = "unresolved_order"
+CODE_OBLIGATIONS_UNAVAILABLE = "obligations_unavailable"
+CODE_RUNNING_PACK_UNREADABLE = "running_pack_unreadable"
+CODE_POSITION_NOT_JOURNALED = "position_not_journaled"
+CODE_ENTRY_NOT_JOURNALED = "entry_not_journaled"
+CODE_PAPER_WALLET_UNREADABLE = "paper_wallet_unreadable"
+CODE_JOURNAL_UNREADABLE = "journal_unreadable"
+_TICK_RUNNING = "A check is running for this market right now. Try again in a moment."
 _NO_RESTING_STOP = "No resting stop to raise: this run holds nothing."
 _NOT_CHECKED_FIRST = (
     "Another run's stop on this market is checked first, so this raise wouldn't take effect. "
@@ -135,6 +184,8 @@ COMMAND_PAUSE_ENTRIES = "pause_entries"
 COMMAND_RESUME_ENTRIES = "resume_entries"
 COMMAND_RAISE_STOP = "raise_stop"
 COMMAND_SET_DAILY_LOSS_LIMIT = "set_daily_loss_limit"
+# A paper run switched to another revision: it names the arm it replaced, as a stop does, and the new one.
+COMMAND_APPLY_REVISION = "apply_revision"
 # An agent's new arm that its limits refused (or that could not be checked),
 # removed again: not a stop anyone gave, so never a run's end or arm row.
 COMMAND_UNDO_ARM = "undo_arm"
@@ -518,8 +569,8 @@ def _pnl_and_mark_series(
         fee = fill["fee"] if fill.get("fee") is not None else _paper_fee(notional, fee_bps, price_decimals)
         # Same order of operations as the venue's balance update.
         if fill["side"] == "buy":
-            cash = cash - notional - fee
-            qty += fill["qty"]
+            cash = cash - notional - (0 if venue == "hollaex" else fee)
+            qty += fill["qty"] - (fee if venue == "hollaex" else 0)
         else:
             cash = cash + notional - fee
             qty -= fill["qty"]
@@ -651,6 +702,9 @@ def project_paper_assumptions(home: Path, *, venue: str, pair: str | None = None
 
     * ``fee_bps`` — the venue's taker fee from ``_PAPER_TAKER_BPS``, charged
       on every buy and every sell fill (``fee_model``, the research label).
+      A registered public market charges its own: Hyperliquid 7, HollaEx
+      the tier fee its saved terms record, while it is a whole number of
+      basis points (else None, as without fresh terms).
     * ``slippage_bps`` — ``_PAPER_SLIPPAGE_BPS``, applied against each fill.
 
     Both are None for a venue the paper engine does not list. With ``pair``,
@@ -664,13 +718,21 @@ def project_paper_assumptions(home: Path, *, venue: str, pair: str | None = None
     """
     from krellbot.application.research import FEE_MODEL
 
-    known = venue in _PAPER_TAKER_BPS
+    known = venue in _PAPER_TAKER_BPS or venue in PUBLIC_MARKETS
+    rate = _PAPER_TAKER_BPS.get(venue)
+    if venue == "hyperliquid":
+        rate = 7
+    if venue == "hollaex":
+        # The observed tier fee from the saved terms, never a float: whole basis points, else unknown.
+        rules, _ = _pair_rules(Path(home), venue, pair or PUBLIC_MARKETS[venue])
+        bps = rules.fee_rate * 10000 if rules else None
+        rate = int(bps) if bps is not None and bps == bps.to_integral_value() else None
     body: dict = {
         "schema_version": SCHEMA_VERSION,
         "venue": venue,
         "pair": pair or None,
         "fee_model": FEE_MODEL if known else None,
-        "fee_bps": _PAPER_TAKER_BPS[venue] if known else None,
+        "fee_bps": rate,
         "slippage_bps": _PAPER_SLIPPAGE_BPS if known else None,
         "timeframe": None,
         "stop": None,
@@ -881,8 +943,8 @@ def project_left_in_place(home: Path) -> list[dict]:
     One ``{"venue", "pair", "pack_id", "left_in_place"}`` per run, where
     ``left_in_place`` is ``{"asset", "qty", "stop"}``: the strategy-owned
     quantity and the resting stop's price (``None`` when none rests) as exact
-    Decimal strings from ``<home>/run/paper-<venue>.json``. Stop paper run
-    leaves these unmanaged. Read-only: never constructs a venue or writes.
+    Decimal strings from ``<home>/run/paper-<venue>.json``. New stops retain
+    an exit-only manager until flat. Read-only: never constructs a venue or writes.
     """
     home = Path(home)
     try:
@@ -973,16 +1035,20 @@ def _capital_skipped_pack_id(pack_id: object) -> str | None:
 def _capital_config(home: Path) -> tuple[str, list[kb_config.ArmedPack], int]:
     """``(config state, loaded records in config order, entries config.load_config dropped)``.
 
-    The records are ``config.load_config``'s own, the list both ``run.tick`` and the arm-time check
-    read. A config it cannot load (it raises on a value that is not a number) or that is not a JSON
-    object with an ``armed`` list is ``unreadable``: nothing in it is counted.
+    The records are decoded as ``config.load_config`` decodes them, the list both ``run.tick`` and
+    the arm-time check read. A config it cannot load (it raises on a value that is not a number) or
+    that is not a JSON object with an ``armed`` list is ``unreadable``: nothing in it is counted. The
+    records and the entry count come from one read, so a stop saved between two reads never shows
+    as an unreadable entry, and a file removed after the existence check is ``unreadable``, never
+    an empty account.
     """
     path = kb_config.config_path(home)
     if not path.exists():
         return CAPITAL_CONFIG_MISSING, [], 0
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        loaded = kb_config.load_config(home).armed
+        snapshot = kb_config.read_existing_config(home)
+        raw = snapshot.loaded.raw if snapshot.loaded is not None else None
+        loaded = snapshot.armed
     except (OSError, ValueError, ArithmeticError, TypeError, RecursionError):
         return CAPITAL_CONFIG_UNREADABLE, [], 0
     entries = raw.get("armed", []) if isinstance(raw, dict) else None
@@ -1275,7 +1341,14 @@ def _append_paper_command_receipt(
 
 def _names_a_market(venue: object) -> bool:
     """True when a command's venue is one Krellbot knows, as a plain name: only then does it leave a receipt."""
-    return isinstance(venue, str) and venue in kb_secrets.VENUES and _PAPER_WALLET_VENUE.fullmatch(venue) is not None
+    # A known runtime venue still needs a plain wallet name and an
+    # independently qualified market. Public additions use no credentials.
+    return (
+        isinstance(venue, str)
+        and (venue in kb_secrets.VENUES or venue in PUBLIC_MARKETS)
+        and _PAPER_WALLET_VENUE.fullmatch(venue) is not None
+        and venue in paper_venues(2)
+    )
 
 
 def _percent_text(pct: Decimal | None) -> str | None:
@@ -1288,21 +1361,23 @@ def _percent_text(pct: Decimal | None) -> str | None:
     return (text.rstrip("0").rstrip(".") if "." in text else text) or "0"
 
 
-def _paper_stops(records: list[dict]) -> list[dict]:
+def _paper_stops(records: list[dict], *, commands: tuple[str, ...] = (COMMAND_DISARM,)) -> list[dict]:
     """The journal's applied paper stops, in journal order.
 
     One ``{"ts", "venue", "pack_id", "pair", "armed_at_ts", "pack_version"}``
     per ``disarm`` receipt whose outcome is ``applied`` and whose record was
     paper. ``armed_at_ts`` and ``pack_version`` are the arm the stop ended,
-    or ``None`` when the receipt does not carry them. Read-only.
+    or ``None`` when the receipt does not carry them. ``commands`` names the
+    receipts read: the forward ledger also reads ``apply_revision``, whose
+    arm was replaced by another of the same run, so the run did not stop.
+    Read-only.
     """
     stops: list[dict] = []
     for record in records:
         detail = record.get("detail")
         if record.get("kind") != PAPER_COMMAND_KIND or not isinstance(detail, dict):
             continue
-        if (detail.get("command"), detail.get("outcome"), detail.get("mode")) != (
-            COMMAND_DISARM,
+        if detail.get("command") not in commands or (detail.get("outcome"), detail.get("mode")) != (
             OUTCOME_APPLIED,
             "paper",
         ):
@@ -1366,6 +1441,16 @@ def _paper_rules_provider(home: Path, venue: str, *, clock: Callable[[], float])
     snapshot = InstrumentRulesSnapshot(home, clock=clock)
 
     def provider(pair: str):
+        if venue in PUBLIC_MARKETS:
+            from krellbot.data.expanded_spot import load
+            from krellbot.data.instruments import METADATA_UNAVAILABLE
+
+            try:
+                return load(home, venue, pair)
+            except ValueError as exc:
+                raise InstrumentMetadataError(
+                    METADATA_UNAVAILABLE, venue, pair, "Refresh public paper market terms."
+                ) from exc
         try:
             return pairrules_from_instrument(snapshot.read_pair(venue, pair, offline=True))
         except InstrumentMetadataError as exc:
@@ -1477,8 +1562,8 @@ def _account_equity_points(
         )
         held = qty_by_pair.get(pair, Decimal(0))
         if fill["side"] == "buy":
-            cash = cash - notional - fee
-            held += fill["qty"]
+            cash = cash - notional - (0 if venue == "hollaex" else fee)
+            held += fill["qty"] - (fee if venue == "hollaex" else 0)
         else:
             cash = cash + notional - fee
             held -= fill["qty"]
@@ -2161,7 +2246,7 @@ def project_asset_exposure(home: Path, *, venue: str | None = None) -> dict | No
     venues: list[str] = []
     for armed in config.armed:
         # Only a known venue names a paper wallet file under <home>/run.
-        if armed.mode == "paper" and armed.venue in kb_secrets.VENUES and armed.venue not in venues:
+        if armed.mode == "paper" and _names_a_market(armed.venue) and armed.venue not in venues:
             venues.append(armed.venue)
     if venue is not None:
         if venue not in venues:
@@ -2229,8 +2314,9 @@ def project_forward_paper_ledger(home: Path, *, max_events: int | None = FORWARD
 
     Projects journal-backed ticks and refusals, paper-state fills, and
     paper-mode arm records into a single chronological ``events`` list.
-    An arm is listed while it is armed and after it is stopped: a stop's
-    journal receipt names the arm it ended. Never fabricates live P&L: fill
+    An arm is listed while it is armed and after it is stopped or replaced by
+    an applied revision: the stop's or the apply's journal receipt names the
+    arm it ended. Never fabricates live P&L: fill
     qty/price and owned cash stay off the wire; the body is labeled ``mode:
     paper`` / ``presentation: local_evidence``. Read-only over
     ``<home>/journal`` + ``<home>/run/paper-*.json`` + paper armed config.
@@ -2266,8 +2352,8 @@ def project_forward_paper_ledger(home: Path, *, max_events: int | None = FORWARD
         events.append(
             arm_row(ts=ts, venue=armed.venue, pack_id=armed.pack_id, pair=armed.pair, pack_version=armed.pack_version)
         )
-    # A stopped run's arm: its stop's receipt names it. Each arm is listed once.
-    for stop in _paper_stops(records):
+    # A stopped run's arm, or an arm an applied revision replaced: the receipt names it. Each arm is listed once.
+    for stop in _paper_stops(records, commands=(COMMAND_DISARM, COMMAND_APPLY_REVISION)):
         if stop["armed_at_ts"] is None:
             continue
         key = (stop["armed_at_ts"], stop["venue"], stop["pack_id"], stop["pair"])
@@ -2413,10 +2499,17 @@ def project_paper_run_fills(home: Path, *, venue: str, pair: str, limit: int) ->
     oldest first. Each row carries:
 
     * ``qty`` and ``price`` — the wallet's exact Decimal strings.
-    * ``fee`` — what the wallet charged, in the quote asset: the fee the
-      venue recorded with the fill, or for a fill written before it did, the
-      fee priced as the venue charges it (``_paper_fee``). ``None`` when the
-      fill has none and the pair's instrument rules are unknown.
+    * ``fee`` — what the wallet charged: the fee the venue recorded with the
+      fill, or for a fill written before it did, the fee priced as the venue
+      charges it (``_paper_fee``). ``None`` when the fill has none and the
+      pair's instrument rules are unknown. In the quote asset, except as
+      ``fee_asset`` names.
+    * ``fee_asset`` — registry v2 markets only: the asset the fee was taken
+      in, by the ledger's rule (``pnl_fill_fee_asset``), and only when it is
+      the pair's base or quote (a HollaEx buy pays in the base). A fee the
+      wallet recorded in any other asset has no unit here, so ``fee`` and
+      ``fee_asset`` are both ``None``. Other venues' rows carry no
+      ``fee_asset``: their fees are in the quote.
     * ``kind`` — ``"stop"`` for a resting stop that fired, else ``"market"``.
     * ``trigger`` — a stop fill's trigger, the ``stop_price`` the venue
       records with it, else (an older stop fill) ``None``. Never guessed
@@ -2469,6 +2562,13 @@ def project_paper_run_fills(home: Path, *, venue: str, pair: str, limit: int) ->
         fee = _fill_decimal(item.get("fee"))
         if fee is None and qty is not None and price is not None and price_decimals is not None and fee_bps is not None:
             fee = _paper_fee(qty * price, Decimal(fee_bps), price_decimals)
+        named: dict = {}
+        if venue in PUBLIC_MARKETS:
+            # The ledger's rule (recorded, else the quote), and only this pair's own assets.
+            fee_asset: str | None = pnl_fill_fee_asset(item, quote=quote)
+            if fee_asset not in (base, quote):
+                fee, fee_asset = None, None
+            named = {"fee_asset": fee_asset}
         rows.append(
             {
                 "coid": str(item.get("coid", "")),
@@ -2477,6 +2577,7 @@ def project_paper_run_fills(home: Path, *, venue: str, pair: str, limit: int) ->
                 "qty": _exact(qty),
                 "price": _exact(price),
                 "fee": _exact(fee),
+                **named,
                 "trigger": _exact(_fill_decimal(item.get("stop_price"))) if stop else None,
                 "ts_ms": ts_ms,
             }
@@ -2545,6 +2646,10 @@ class _PnlFill:
     fee: Decimal | None
     fee_source: str
     fee_asset: str
+    dust: Decimal = Decimal(0)
+    base_fee: Decimal | None = None
+    # A fill whose fee came out of the base: the quantity it bought, as stored, before the fee.
+    gross_qty: Decimal | None = None
 
 
 def pnl_fill_fee(
@@ -2633,7 +2738,19 @@ def _pnl_fills(home: Path, venue: str, state: dict) -> tuple[list[_PnlFill], int
             source = "derived_unrounded"
         base, quote = base_quote(pair)
         fee_asset = pnl_fill_fee_asset(item, quote=quote)
-        if fee_asset != quote:
+        dust, base_fee, gross_qty = Decimal(0), None, None
+        if venue == "hollaex" and side == "buy" and fee_asset == base and fee is not None:
+            # Chart and ledger report quote value. Keep native units for exports.
+            managed = _fill_decimal(item.get("managed_qty"))
+            if fee < 0 or managed is None or not 0 < managed <= qty - fee:
+                skipped += 1
+                continue
+            gross_qty = qty
+            qty -= fee
+            base_fee = fee
+            fee *= price
+            dust = qty - managed
+        elif fee_asset != quote:
             # Every figure here is in the pair's quote: a fee taken in another asset can't be counted in it.
             fee, source = None, "unknown"
         fill_id, coid, order_coid = item.get("id"), item.get("coid"), item.get("order_coid")
@@ -2654,6 +2771,9 @@ def _pnl_fills(home: Path, venue: str, state: dict) -> tuple[list[_PnlFill], int
                 fee=fee,
                 fee_source=source,
                 fee_asset=fee_asset,
+                dust=dust,
+                base_fee=base_fee,
+                gross_qty=gross_qty,
             )
         )
     return fills, skipped
@@ -2751,6 +2871,7 @@ class _PnlRun:
         self.book = _PnlBook()
         # Its own stop fills that its journal has not recorded yet.
         self.unrecorded_stop_qty = Decimal(0)
+        self.unmanaged_dust = Decimal(0)
         # Wallet positions of the fills it took, so a later fill nobody links can be told apart.
         self.fill_indexes: set[int] = set()
         # Why its figures may leave a sale out (``partial``); filled in by the projector.
@@ -2768,6 +2889,7 @@ class _PnlRun:
 
     def take(self, fill: _PnlFill) -> None:
         self.book.apply(fill)
+        self.unmanaged_dust += fill.dust
         self.fill_indexes.add(fill.index)
         if fill.side == "sell" and fill.order_coid in self.order_coids and fill.fill_id not in self.accounted:
             self.unrecorded_stop_qty += fill.qty
@@ -2781,17 +2903,19 @@ class _PnlRun:
         when the wallet, and so its fills, cannot be read.
         """
         journal = max(self.ownership.attributable_qty - self.unrecorded_stop_qty, Decimal(0))
+        managed = self.book.qty - self.unmanaged_dust
         if self.ownership.ambiguous:
             status = "ambiguous"
         elif not wallet_readable:
             status = "unchecked"
         else:
-            status = "matches" if journal == self.book.qty else "mismatch"
+            status = "matches" if journal == managed else "mismatch"
         return {
             "status": status,
             "journal_qty": _pnl_text(journal),
-            "fills_qty": _pnl_text(self.book.qty),
-            "difference": _pnl_text(self.book.qty - journal),
+            "fills_qty": _pnl_text(managed),
+            "difference": _pnl_text(managed - journal),
+            **({"wallet_dust": _pnl_text(self.unmanaged_dust)} if self.unmanaged_dust else {}),
         }
 
 
@@ -2867,7 +2991,6 @@ def _pnl_exit_coids(home: Path, venue: str) -> dict[tuple[str, str], set[str]] |
     is never migrated or created. No store file: no exit intents. ``None``
     when no attempt can read it.
     """
-    import sqlite3
     from urllib.parse import quote
 
     path = Path(home) / "ops.sqlite"
@@ -3202,7 +3325,7 @@ def _pnl_run_row(
 
 
 def project_paper_pnl_ledger(
-    home: Path, *, venue: str, pair: str | None = None, state: dict | None = None
+    home: Path, *, venue: str, pair: str | None = None, state: dict | None = None, include_fill_prices: bool = False
 ) -> dict | None:
     """Paper P&L per ownership identity on one venue, checked against the paper wallet.
 
@@ -3353,6 +3476,18 @@ def project_paper_pnl_ledger(
             for run in runs
             if pair is None or run.pair == pair
         ]
+
+        if include_fill_prices:
+            # Weighted prices for pack evidence use the same unique fill ownership
+            # and wallet snapshot as the ledger, including signal exits.
+            by_index = {fill.index: fill for fill in fills}
+            for row, owner in zip(shown, (r for r in runs if pair is None or r.pair == pair)):
+                for side, qty in (("buy", owner.book.bought), ("sell", owner.book.sold)):
+                    value = sum(
+                        (f.qty * f.price for i in sorted(owner.fill_indexes) if (f := by_index[i]).side == side),
+                        Decimal(0),
+                    )
+                    row[f"average_{side}"] = _pnl_text((value / qty).quantize(_PNL_COST_STEP) if qty else None)
 
     # The worst of every check: a mismatch anywhere, else anything not checked or not
     # complete (a row, a run, a skipped record, an unreadable source), else matches.
@@ -3533,7 +3668,9 @@ def _export_venue_rows(
             item = raw[fill.index] if isinstance(raw, list) else None
             fee_asset, fee_asset_source = _export_fee_asset(fill, item)
             fee, fee_source = fill.fee, fill.fee_source
-            if fee_asset != fill.quote:
+            if fill.base_fee is not None:
+                fee = fill.base_fee
+            elif fee_asset != fill.quote:
                 # As the ledger (M30.2): its figures are in the quote, so a fee taken in another asset is unknown.
                 fee, fee_source = None, "unknown"
             source = _EXPORT_FEE_SOURCES.get(fee_source, "")
@@ -3548,7 +3685,7 @@ def _export_venue_rows(
                 quote_asset=fill.quote,
                 side=fill.side,
                 kind="stop" if fill.stop else "market",
-                qty=_export_number(fill.qty),
+                qty=_export_number(fill.qty if fill.gross_qty is None else fill.gross_qty),
                 price=_export_number(fill.price),
                 fee=_export_number(fee),
                 fee_source=source,
@@ -3614,7 +3751,7 @@ def project_paper_fills_export(home: Path) -> dict:
     notices: list[list[str]] = []
     keyed: list[tuple[tuple[int, str, str, int], list[str]]] = []
     skipped = 0
-    for venue in sorted(kb_secrets.VENUES):
+    for venue in sorted(paper_venues(2)):
         if not _names_a_market(venue) or not (home / "run" / f"paper-{venue}.json").is_file():
             continue
         seed_row, venue_notices, venue_rows, venue_skipped = _export_venue_rows(home, venue, config, records)
@@ -3642,7 +3779,7 @@ def _revision(home: Path) -> str | None:
     path = kb_config.config_path(home)
     if not path.exists():
         return None
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashlib.sha256(kb_config.read_config_bytes(home)).hexdigest()
 
 
 def _resolve_pair(pack_path: Path, venue: str) -> str:
@@ -3848,6 +3985,10 @@ def _classify_invalid_input(pack_path: Path, venue: str) -> tuple[str, str]:
         data = json.loads(pack_path.read_text(encoding="utf-8"))
     except json.JSONDecodeError:
         return CODE_INVALID_PACK, "pack JSON parse error"
+    return _classify_invalid_pack(data, venue)
+
+
+def _classify_invalid_pack(data: object, venue: str) -> tuple[str, str]:
     if not isinstance(data, dict):
         return CODE_INVALID_PACK, "pack must be a JSON object"
     if kb_pack_lint.is_legacy(data):
@@ -3855,14 +3996,401 @@ def _classify_invalid_input(pack_path: Path, venue: str) -> tuple[str, str]:
     errors = kb_pack_lint.check(data)
     if errors:
         return CODE_INVALID_PACK, "pack validation failed"
-    pair = _resolve_pair(pack_path, venue)
-    if not pair:
+    market = next((m for m in data.get("markets") or [] if m.get("venue") == venue), None)
+    if market is None or not str(market.get("pair", "")):
         return CODE_PACK_HAS_NO_MARKET, f"pack has no market for {venue}"
     return CODE_INVALID_REQUEST, "invalid input refused by paper service"
 
 
+def _running_pack(armed: kb_config.ArmedPack) -> dict | None:
+    """The armed JSON object, or ``None`` if unreadable or no longer the recorded revision.
+
+    The apply reads it while it holds the paper command lock and the venue's
+    tick lock, so only as a regular file of at most ``MAX_REVISION_BYTES``
+    (the bound the running-revision comparison reads the same file with): a
+    named pipe, a device or a directory is never opened to wait on, and a
+    larger file is never read whole. Such a file is ``None``, as an unreadable one is.
+    The path is read as a ``Path``, as the tick reads it (a trailing slash
+    names the same file).
+    """
+    try:
+        raw = _read_regular_file(Path(armed.pack_path), MAX_REVISION_BYTES)
+    except ValueError:  # a path no file can have
+        return None
+    if raw is None or hashlib.sha256(raw).hexdigest() != armed.pack_sha256:
+        return None
+    try:
+        data = json.loads(raw.decode("utf-8"))
+    except (ValueError, RecursionError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+# The paper wallet a tick loads whole (``venues.paper.PaperVenue``), read by
+# the apply only as a regular file of at most this many bytes, because the
+# apply holds both locks while it reads. Far above any wallet a run fills:
+# at a quarter of a kilobyte per fill, about a quarter of a million fills.
+_MAX_PAPER_WALLET_BYTES = 64 * 1024 * 1024
+
+
+def _strategy_intents(home: Path, *, pack_id: str, pair: str, venue: str) -> StrategyIntents | None:
+    """The Outbox's intents of ``pack_id`` on ``pair``, or ``None`` when the Outbox cannot be read.
+
+    The engine commits every order it places to the Outbox before the send,
+    with the bar it decided it on (``run._intent_identity``), so an entry or
+    a repaired stop of the strategy rests under a client order id of one of
+    ``bars`` (as candles name them, ``ts_ms``): the tick's own candles name
+    no other bar such an order could have. ``last_entry_bar`` is the latest
+    bar an entry of the strategy on the pair was decided on, on ``venue`` or
+    on no named venue. ``coids`` covers paper orders on this market and
+    orders whose scope cannot be ruled out, across strategies;
+    ``attributed``, the entries among them whose bodies name a strategy and
+    a bar. Bodies written before v0.9.9 name neither
+    (``_apply_finds_a_buy_its_history_misses``).
+    """
+    return entry_history(home, pack_id=pack_id, pair=pair, venue=venue)
+
+
+# Apply needs stricter evidence than a tick when changing order IDs.
+# An unreadable record or unusable bar must not authorize a version switch.
+_JOURNAL_READ_ERRORS = (ValueError, TypeError, AttributeError, KeyError, ArithmeticError, RecursionError)
+_JOURNAL_UNREADABLE = (CODE_JOURNAL_UNREADABLE, "the journal cannot be read to check the run")
+
+
+def _finite_amounts(items: list) -> bool:
+    """True when every amount of ``items`` (the paper wallet's balances, orders and fills) is a finite number.
+
+    The position check compares them as the tick does, and a NaN or an
+    infinity there is no quantity or price the check can compare.
+    """
+    for item in items:
+        for spec in dataclasses.fields(item):
+            value = getattr(item, spec.name)
+            if isinstance(value, Decimal) and not value.is_finite():
+                return False
+    return True
+
+
+def _paper_wallet_truth(home: Path, venue: str) -> Truth | tuple[str, str] | None:
+    """The paper wallet of ``venue`` as the venue loads it; ``None`` when there is none; else a refusal.
+
+    ``paper_wallet_unreadable`` when the wallet is not a regular file of at
+    most ``_MAX_PAPER_WALLET_BYTES``, holds what the tick cannot read, or
+    holds an amount that is not a finite number. A wallet that is not JSON is
+    an empty one, as the venue loads it.
+    """
+    from krellbot.venues import paper as kb_paper_venue
+
+    unreadable = (CODE_PAPER_WALLET_UNREADABLE, "the paper wallet cannot be read to check what the run holds")
+    path = kb_paper_venue._state_path(home, venue)
+    if not path.exists():
+        return None
+    raw = _read_regular_file(path, _MAX_PAPER_WALLET_BYTES)
+    if raw is None:
+        return unreadable
+    try:
+        text = raw.decode("utf-8")
+    except UnicodeDecodeError:
+        return unreadable
+    try:
+        state = json.loads(text)
+    except json.JSONDecodeError:
+        state = {}
+    except RecursionError:
+        return unreadable
+    try:
+        truth = kb_paper_venue._to_truth(state if isinstance(state, dict) else {})
+    except (AttributeError, TypeError, ValueError, ArithmeticError, KeyError):
+        return unreadable
+    if not _finite_amounts([*truth.balances, *truth.open_orders, *truth.recent_fills]):
+        return unreadable
+    return truth
+
+
+def _run_started_at(home: Path, armed: kb_config.ArmedPack, *, venue: str) -> int:
+    """When the run ``armed`` started, in seconds: its arm time, or that of the arm an applied revision replaced.
+
+    An apply gives the run a new arm time, and its receipt names the arm time
+    it replaced (``armed_at_ts``) and the new one (``to_armed_at_ts``), so the
+    run's first arm time is found back through its apply receipts. A stop and
+    a start begins another run.
+    """
+    from krellbot import journal as kb_journal
+
+    replaced: dict[int, int] = {}
+    for record in kb_journal.read_records_lenient(home):
+        detail = record.get("detail") if isinstance(record, dict) else None
+        if record.get("kind") != PAPER_COMMAND_KIND or not isinstance(detail, dict):
+            continue
+        if (detail.get("command"), detail.get("outcome"), detail.get("mode")) != (
+            COMMAND_APPLY_REVISION,
+            OUTCOME_APPLIED,
+            "paper",
+        ):
+            continue
+        if (record.get("venue"), detail.get("pack_id"), detail.get("pair")) != (venue, armed.pack_id, armed.pair):
+            continue
+        before, after = detail.get("armed_at_ts"), detail.get("to_armed_at_ts")
+        if type(before) is int and type(after) is int:
+            replaced[after] = min(before, replaced.get(after, before))
+    started = int(armed.armed_at_ts)
+    while started in replaced and replaced[started] < started:
+        started = replaced[started]
+    return started
+
+
+def _apply_finds_a_buy_its_history_misses(
+    home: Path, armed: kb_config.ArmedPack, *, venue: str, intents: StrategyIntents
+) -> tuple[str, str] | None:
+    """A refusal while the paper wallet holds a buy of the run that neither its Outbox nor its journal names.
+
+    Every buy the run made is in the paper wallet, made after the run started
+    (``_run_started_at``), and this build commits each one to the Outbox
+    with the strategy and the bar it was decided on before the send. A buy
+    on the pair made since then, or at no known time, that the Outbox does
+    not attribute so (``paper_history.unexplained_buys``: its row was lost
+    or damaged, or a build before v0.9.9 wrote it) and whose order id the
+    run's journal does not name (``run.reconcile.stop_fill_history``) is a
+    buy whose bar no record shows, so the next tick could decide that bar
+    again under the new version's ids. It is refused with
+    ``obligations_unavailable``, as the tick holds the entry. Buys made
+    before the run started, and orders a build before v0.9.9 committed for
+    them, are not this run's. Errors as
+    ``_paper_wallet_truth``; ``journal_unreadable`` when the journal holds
+    what the tick cannot read either.
+    """
+    from krellbot import run as kb_run
+    from krellbot.run.reconcile import stop_fill_history
+
+    truth = _paper_wallet_truth(home, venue)
+    if truth is None or isinstance(truth, tuple):
+        return truth
+    try:
+        started = _run_started_at(home, armed, venue=venue)
+        missing = unexplained_buys(intents, truth.recent_fills, pair=armed.pair, since_ms=started * 1000)
+        if not missing or missing <= stop_fill_history(home, kb_run._ownership_identity(armed, venue))[0]:
+            return None
+    except _JOURNAL_READ_ERRORS:
+        return _JOURNAL_UNREADABLE
+    return (
+        CODE_OBLIGATIONS_UNAVAILABLE,
+        "the paper wallet holds a buy of this run that neither its order history nor its journal shows",
+    )
+
+
+def _apply_would_lose_a_position(
+    home: Path, armed: kb_config.ArmedPack, record: kb_config.ArmedPack, *, venue: str, bars: list[SimpleNamespace]
+) -> tuple[str, str] | None:
+    """A refusal when the tick would own less of the paper wallet under ``record`` than under ``armed``; else ``None``.
+
+    The tick owns ``min(venue_base, max(journal, recognized))`` (``run.tick``).
+    ``recognized`` is ``run._recognized_open_qty``: a stop resting under one of
+    the run's own client order ids, which hash its version and the bar of the
+    intent. It is how a tick still holds a position whose tick record was
+    lost after its entry was sent: no later tick journals a signal entry's
+    position, and the run's next check journals a scheduled buy's only from
+    the paper wallet's receipt (``run._journal_unrecorded_installment``). A
+    record of another version finds none of the old ids, so after such an
+    apply the tick would own nothing, could buy again and would leave the
+    first position to no run. That is refused with ``position_not_journaled``
+    while the paper wallet holds such a position. A revision of the same
+    version finds the same ids and applies.
+
+    Both quantities are computed as the tick computes them, from the venue's
+    paper wallet as it is on disk (stops it would fill at its next snapshot
+    still rest), the journal and its stop fills, but over ``bars``: the bars
+    of every Outbox intent of the strategy on the pair. Every bar of the
+    tick's candles that names an order of the run is among them, and so are
+    bars that have left its candles: once the bar of such an entry has left
+    them, the tick finds its stop under neither version, and this still
+    refuses until the stop no longer rests or the wallet no longer holds the
+    position. Errors as ``_paper_wallet_truth``; ``journal_unreadable`` when
+    the journal holds what the tick cannot read either. A wallet that is
+    missing is an empty one, as the venue loads it.
+    """
+    from krellbot import run as kb_run
+    from krellbot.run.reconcile import project_ownership
+
+    if not bars:
+        return None  # nothing was ever placed for the strategy on the pair: no order id to find
+    truth = _paper_wallet_truth(home, venue)
+    if truth is None or isinstance(truth, tuple):
+        return truth
+
+    orders = kb_run._snapshot_orders(truth)
+    base, _quote = kb_run._base_quote(armed.pair)
+    venue_base = kb_run._snapshot_balances(truth).get(base, Decimal(0))
+    identity = kb_run._ownership_identity(armed, venue)
+    try:
+        _ids, stop_fill_qty = kb_run._stop_fills_for(home, identity, list(truth.recent_fills))
+        attributable = project_ownership(home, identity).attributable_qty
+    except _JOURNAL_READ_ERRORS:
+        return _JOURNAL_UNREADABLE
+    journal_qty = max(attributable - stop_fill_qty, Decimal(0))
+    owned_now = min(venue_base, max(journal_qty, kb_run._recognized_open_qty(armed, venue, bars, orders)))
+    owned_after = min(venue_base, max(journal_qty, kb_run._recognized_open_qty(record, venue, bars, orders)))
+    if owned_after < owned_now:
+        return (
+            CODE_POSITION_NOT_JOURNALED,
+            (
+                "the paper wallet holds a position the run bought that its journal does not show; "
+                "try again once that position is gone"
+            ),
+        )
+    return None
+
+
+def _apply_would_buy_again(
+    home: Path, armed: kb_config.ArmedPack, record: kb_config.ArmedPack, *, venue: str, intents: StrategyIntents
+) -> tuple[str, str] | None:
+    """A refusal when the next tick could decide the bar of the run's last entry again under ``record``; else ``None``.
+
+    The tick decides the latest bar of its candles unless the journal holds
+    its own decision of that bar (``run._already_journaled``, which counts
+    neither a reconciled outcome nor Close position's record), and the client
+    order id of an entry hashes the version and the bar (``run.coid_for``).
+    When the tick record of an entry is lost after the entry was sent, its
+    bar has no decision on record, and once the position is gone without one
+    (Close position records none, nor does a check whose own record is lost
+    too), the next tick decides that bar again while it is still the latest
+    of its candles. Under the version that bought on it, the Outbox holds
+    that entry's id and sends no second order. Under another version the id
+    is new, and the tick can buy again. So, checked after
+    ``_apply_would_lose_a_position``, this refuses with
+    ``entry_not_journaled`` while the Outbox does not hold ``record``'s
+    entry id for that bar, the journal holds no decision of the bar, and it
+    holds no decision of the run on a later bar
+    (``_a_later_bar_is_journaled``). A revision of the same version applies.
+    ``journal_unreadable`` when the journal holds what the tick cannot read
+    either.
+
+    A recurring plan's installment is such an entry: its order id hashes the
+    version and the bar the same way. The switch gives the run a new arm
+    number, which buys no installment while the run holds a position
+    (``execution.recurring.inherits_position``), so, as for a v1 run, the
+    bar could be bought again only once the position is gone.
+    """
+    from krellbot import run as kb_run
+
+    bar = intents.last_entry_bar
+    if bar is None:
+        return None
+    entry_coid = kb_run.coid_for(
+        pack_id=record.pack_id,
+        pack_version=record.pack_version,
+        venue=venue,
+        pair=record.pair,
+        bar_ts=bar,
+        intent="entry",
+    )
+    if entry_coid in intents.coids:
+        return None
+    try:
+        if kb_run._already_journaled(home, armed.pack_id, bar, venue=venue, pair=armed.pair, require_readable=True):
+            return None
+        if _a_later_bar_is_journaled(home, armed.pack_id, bar, venue=venue, pair=armed.pair):
+            return None
+    except _JOURNAL_READ_ERRORS:
+        return _JOURNAL_UNREADABLE
+    return (
+        CODE_ENTRY_NOT_JOURNALED,
+        (
+            "the check that sent the run's last entry is not in the journal, and under another version the next "
+            "check could buy again on its bar; try again after the run's next check"
+        ),
+    )
+
+
+def _a_later_bar_is_journaled(home: Path, pack_id: str, bar_ts: int, *, venue: str, pair: str) -> bool:
+    """True when the journal holds the tick's decision of a bar after ``bar_ts`` for this run.
+
+    Only a tick record of exactly this strategy, venue and pair counts, and
+    only one ``run._already_journaled`` would count: neither a reconciled
+    outcome, which names the bar of its intent, nor Close position's record.
+    """
+    from krellbot import journal as kb_journal
+    from krellbot import run as kb_run
+
+    for rec in kb_journal.read_records_lenient(home):
+        if rec.get("kind") != "tick" or rec.get("pack") != pack_id or rec.get("venue") != venue:
+            continue
+        detail = rec.get("detail")
+        if not isinstance(detail, dict) or detail.get("pair") != pair:
+            continue
+        if detail.get("reason") in (kb_run.RECONCILED_REASON, kb_run.CLOSE_REASON):
+            continue
+        recorded = rec.get("bar_ts")
+        if isinstance(recorded, int) and not isinstance(recorded, bool) and recorded > bar_ts:
+            return True
+    return False
+
+
+def _over_reserved_replacing(home: Path, armed: kb_config.ArmedPack, *, cap: Decimal) -> bool:
+    """``reservations.would_over_reserve`` for an arm that replaces ``armed`` at its paper balance with ``cap``.
+
+    The arm-time check's own terms and pool, with the replaced arm's own term
+    (``_capital_commitment``, written as ``reserved_cash`` writes it) taken out,
+    so the run's reservation is counted once: what a stop and a start of the
+    run would check at the start.
+    """
+    cash = Decimal(str(armed.starting_cash))
+    new_reservation = cash * Decimal(str(cap)) / Decimal(100)
+    pool = reservations.paper_account_cash(home, new_starting_cash=cash)
+    replaced = _capital_commitment(armed) or Decimal(0)
+    return reservations.reserved_cash(home) - replaced + new_reservation > pool
+
+
 def _now_seconds_default() -> float:
     return time.time()
+
+
+def paper_entry_generation(home: Path) -> int | None:
+    """Bind an entry request to the current unfrozen home generation."""
+    from krellbot.application import live_gate
+
+    state = live_gate.freeze_state(home)
+    return None if state.engaged or live_gate.kill_state(home).engaged else state.generation
+
+
+def venue_mode_refusal(home: Path, venue: str, mode: str) -> str | None:
+    """Use the same set of runs as the tick, including managed paper exits."""
+    other = "live" if mode == "paper" else "paper"
+    unread = (
+        "Krellbot cannot read the saved runs to verify paper and live modes. Check config.json before starting a run."
+    )
+    try:
+        config = kb_config.load_config(home)
+        if config.loaded is None or not isinstance(config.loaded.raw.get("armed", []), list):
+            return unread
+        if kb_config.unread_mode_conflict(config, venue, mode):
+            return f"Krellbot cannot read a saved run that may conflict on {venue}. Check the saved runs or use another exchange."
+        records = kb_config._tick_records(home, config)
+    except (ArithmeticError, OSError, TypeError, ValueError, RecursionError):
+        return unread
+    for arm in records:
+        if arm.venue == venue and arm.mode == other:
+            name = arm.pack_id or "without a pack ID"
+            if arm.mode == "paper" and arm.entries_paused and kb_config.find_armed(config, venue, arm.pair) is None:
+                return f"Wait for the managed paper exits for {name} on {venue} {arm.pair} to finish before starting a live run."
+            return f"Stop the {other} run {name} on {venue} {arm.pair} before starting a {mode} run on this exchange, or use another exchange."
+    return None
+
+
+def _unread_market_pair(home: Path, pack_path: Path, venue: str) -> str | None:
+    """The pack's pair on ``venue`` if an unread saved run holds that market, else None.
+
+    ``reservations.would_over_reserve`` cannot value an unread paper run, so it
+    refuses every new paper arm while one is saved. On the run's own market
+    that refusal becomes ``already_armed``, as ``run.arm_pack`` answers there.
+    An unread run in another mode never gets here: ``venue_mode_refusal``
+    answers first.
+    """
+    try:
+        pair = _resolve_pair(pack_path, venue)
+        config = kb_config.load_config(home)
+    except (ArithmeticError, AttributeError, OSError, TypeError, ValueError, RecursionError):
+        return None
+    return pair if pair and kb_config.unread_market(config, venue, pair) else None
 
 
 class PaperService:
@@ -3876,6 +4404,7 @@ class PaperService:
         last_close: Callable[[str, str], Decimal | None] | None = None,
         actor: str = ACTOR_PERSON,
         undoing_arm: str | None = None,
+        entry_generation: int | None = None,
     ) -> None:
         """``last_close(venue, pair)`` is the last closed bar's close, or None when unknown.
 
@@ -3896,6 +4425,13 @@ class PaperService:
         self._last_close = last_close
         self._actor = actor
         self._undoing_arm = undoing_arm
+        self._entry_generation = entry_generation
+
+    def _request_generation(self) -> int | None:
+        current = paper_entry_generation(self._home)
+        if self._entry_generation is not None and current != self._entry_generation:
+            return None
+        return current
 
     def for_undoing_arm(self, refusal_code: str) -> PaperService:
         """This service for undoing an agent's new arm that ``refusal_code`` refused.
@@ -3975,9 +4511,8 @@ class PaperService:
                 rev_before,
             )
 
-        from krellbot.application import live_gate as kb_live_gate
-
-        if kb_live_gate.kill_state(self._home).engaged:
+        generation = self._request_generation()
+        if generation is None:
             return self._refusal(
                 CODE_KILL_SWITCH_ENGAGED,
                 "kill switch engaged; paper arm refused",
@@ -3985,7 +4520,7 @@ class PaperService:
                 rev_before,
             )
 
-        if venue not in kb_secrets.VENUES:
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -4017,6 +4552,10 @@ class PaperService:
                 rev_before,
             )
 
+        conflict = venue_mode_refusal(self._home, venue, mode)
+        if conflict:
+            return self._refusal(CODE_ALREADY_ARMED, conflict, correlation_id, rev_before)
+
         try:
             cap = _resolve_cap(pack_path)
         except (OSError, json.JSONDecodeError, KeyError, ValueError, TypeError):
@@ -4031,6 +4570,9 @@ class PaperService:
                 new_cap=cap,
             )
         ):
+            held = _unread_market_pair(self._home, pack_path, venue)
+            if held is not None:
+                return self._refusal(CODE_ALREADY_ARMED, f"already armed: {venue} {held}", correlation_id, rev_before)
             return self._refusal(
                 CODE_OVER_RESERVED,
                 "combined paper reservation would exceed account cash",
@@ -4051,15 +4593,25 @@ class PaperService:
             # exactly as run.arm_pack would decide for the source path.
             requires_license = pack_requires_license(self._home, source_path)
 
+        gate_refused = False
+
         def arm_pack() -> int:
-            return kb_run.arm_pack(
-                pack_path,
-                venue=venue,
-                mode=mode,
-                paper_balance=paper_balance,
-                requires_license=requires_license,
-                home=self._home,
-            )
+            from krellbot.application import live_gate
+
+            nonlocal gate_refused
+            try:
+                return kb_run.arm_pack(
+                    pack_path,
+                    venue=venue,
+                    mode=mode,
+                    paper_balance=paper_balance,
+                    requires_license=requires_license,
+                    freeze_generation=generation,
+                    home=self._home,
+                )
+            except live_gate.EntryFrozen:
+                gate_refused = True
+                return 1
 
         if daily_loss_limit_pct is None:
             rc = arm_pack()
@@ -4117,16 +4669,28 @@ class PaperService:
                 revision_after=rev_after,
             )
         if rc == 1:
+            if gate_refused:
+                return self._refusal(CODE_KILL_SWITCH_ENGAGED, "entry freeze changed", correlation_id, rev_before)
+            conflict = venue_mode_refusal(self._home, venue, mode)
+            if conflict:
+                return self._refusal(CODE_ALREADY_ARMED, conflict, correlation_id, rev_before)
             # State refusal. Distinguish already-armed from costmin by
             # inspecting the current config (costmin leaves no record;
             # already-armed leaves the record unchanged).
             pair = _resolve_pair(pack_path, venue)
             config = kb_config.load_config(self._home)
             armed = kb_config.find_armed(config, venue, pair)
-            if armed is not None:
+            if armed is not None or kb_config.unread_market(config, venue, pair):
                 return self._refusal(
                     CODE_ALREADY_ARMED,
                     f"already armed: {venue} {pair}",
+                    correlation_id,
+                    rev_before,
+                )
+            if any(a.venue == venue and a.pair == pair for a in kb_config.tick_records(self._home)):
+                return self._refusal(
+                    CODE_ALREADY_ARMED,
+                    f"{venue} {pair} still has managed paper exits. Start the original strategy or wait until flat.",
                     correlation_id,
                     rev_before,
                 )
@@ -4207,12 +4771,287 @@ class PaperService:
             revision_after=_revision(self._home),
         )
 
+    # ---- apply a revision ------------------------------------------------
+
+    def apply_revision(
+        self,
+        pack_path: Path,
+        *,
+        venue: str,
+        pair: str,
+        running_revision_id: str,
+        expected_revision_id: str | None = None,
+        correlation_id: str = "",
+    ) -> CommandResultV1:
+        """Switch the paper run on ``venue`` ``pair`` to the revision at ``pack_path``, in one step.
+
+        A stop of the run and a start of the same venue and pair with the new
+        revision, saved as one config write while this service holds the
+        paper command lock and then the venue's tick lock: no other paper
+        command and no tick on the venue runs meanwhile, and ``config.json``
+        holds the run that was or the new one, never neither or both. The
+        lock order is ``raise_stop``'s, and the tick lock is never waited for.
+
+        The workstation supplies ``expected_revision_id``, the digest of the
+        target it showed. Check it again under the locks and use those same
+        bytes for both the arm terms and the recorded hash.
+
+        ``running_revision_id`` is the revision the person compared the new
+        one with (the ``pack_sha256`` the run's record held then). Only that
+        revision is replaced: a run switched to another one since then (by
+        another tab, an agent or a stop and a start) is refused, so a
+        confirmed diff is never applied over a revision nobody compared.
+
+        The new record is the one an arm of ``pack_path`` makes
+        (``run.armed_record``: path, hash, version, cap and stop, a new arm
+        time from the clock and a new arm number), carrying the run's own
+        state: the quantity it owns, its paper balance, a pause on new buys,
+        an operator close's hold and its daily loss limit. A version waiting
+        on the old record is dropped, as a stop drops it. The position, the
+        owned quantity and the resting stop the journal records belong to the
+        strategy, venue, pair and mode (``run.reconcile.OwnershipIdentity``),
+        never to a version, so they stay the run's. A position the journal
+        does not record (its tick record was lost after the entry was sent)
+        is found by the tick only through its stop's client order id, which
+        hashes the version: an apply that would lose it is refused
+        (``_apply_would_lose_a_position``). So is one while no check of the
+        run is on record for the bar of its last entry or a later bar: the
+        next tick could decide that bar again under the new version's order
+        ids (``_apply_would_buy_again``). The switch sends, places and
+        cancels no order and changes no wallet: the next tick does what a
+        re-armed run does, and never lowers a resting stop. A recurring
+        plan's installment budget belongs to the arm number, so it is not
+        carried: the new arm starts a new budget, and only from a flat
+        position. While the run holds what it bought before the switch, it
+        buys no installment (``execution.recurring.inherits_position``), as a
+        re-armed run holding a position buys nothing, and its exits and stop
+        run as before. The next check journals a last installment whose tick
+        record was lost from the old arm's receipt
+        (``run._journal_unrecorded_installment``).
+
+        Refuses, changing no config byte and leaving no receipt: with
+        ``unknown_venue`` before any lock; ``config_busy`` and
+        ``tick_running`` when a lock is held; then ``not_armed``,
+        ``stored_mode_not_paper`` (a live run keeps its human arm),
+        ``running_revision_changed`` (the run no longer uses the revision
+        it was compared with), the arm's own checks
+        (``user_policy_denied``, whose own refusal record the policy
+        journals; ``kill_switch_engaged``; the pack checks of
+        ``run.arm_terms_from_pack`` on the bytes read from the revision's
+        file, as ``arm`` classifies them: ``invalid_request`` for a file that
+        cannot be read as a regular file of at most ``MAX_REVISION_BYTES``,
+        ``invalid_pack`` (also when the bytes do not hash to
+        ``expected_revision_id`` or change before the save),
+        ``legacy_pack_not_runnable``, ``pack_has_no_market``),
+        ``different_strategy``, ``running_pack_unreadable`` (the revision the
+        run uses cannot be read, or is no longer the one its record names),
+        ``revision_already_running``,
+        ``markets_changed`` and ``timeframe_changed`` (those take a stop and
+        a start), ``obligations_unavailable`` and ``unresolved_order`` (an
+        order on the venue whose outcome is not known holds entries until
+        the person resolves it in Operations: the apply never resolves,
+        retires or resends it), ``position_not_journaled`` (while the paper
+        wallet holds a position the run bought that its journal does not
+        show; no tick journals such a position, except a scheduled buy's,
+        which the run's next check journals from the paper wallet's receipt),
+        ``paper_wallet_unreadable``,
+        ``journal_unreadable``, ``entry_not_journaled`` (until the journal
+        holds a check of the run on the bar of its last entry or on a later
+        one), and the arm's cash checks
+        (``invalid_balance``; ``over_reserved``, counting the replaced run's
+        reservation once; ``minimum_not_met``). A save another writer's arm
+        conflicts with is ``config_busy``. An applied revision leaves one
+        ``apply_revision`` receipt naming the arm it replaced and the new one.
+        """
+        if not _names_a_market(venue):
+            # The venue names the tick lock's file, so nothing is opened for an unknown one.
+            return self._refusal(CODE_UNKNOWN_VENUE, f"unknown venue: {venue}", correlation_id, _revision(self._home))
+        with kb_config._paper_command_transaction(self._home) as acquired:
+            if not acquired:
+                return self._refusal(CODE_CONFIG_BUSY, _BUSY_MESSAGE, correlation_id, _revision(self._home))
+            from krellbot.run.lock import TickLock
+
+            lock = TickLock(self._home, venue)
+            if not lock.acquire():
+                return self._refusal(CODE_TICK_RUNNING, _TICK_RUNNING, correlation_id, _revision(self._home))
+            try:
+                return self._apply_revision_locked(
+                    Path(pack_path),
+                    venue=venue,
+                    pair=pair,
+                    running_revision_id=running_revision_id,
+                    expected_revision_id=expected_revision_id,
+                    correlation_id=correlation_id,
+                )
+            finally:
+                lock.release()
+
+    def _apply_revision_locked(
+        self,
+        pack_path: Path,
+        *,
+        venue: str,
+        pair: str,
+        running_revision_id: str,
+        expected_revision_id: str | None,
+        correlation_id: str,
+    ) -> CommandResultV1:
+        """``apply_revision`` under the paper command lock and the venue's tick lock: check, then one save."""
+        from krellbot import run as kb_run
+        from krellbot.application import live_gate as kb_live_gate
+        from krellbot.application import user_policy as kb_user_policy
+        from krellbot.execution import obligations as kb_obligations
+
+        rev_before = _revision(self._home)
+
+        def refuse(code: str, message: str) -> CommandResultV1:
+            return self._refusal(code, message, correlation_id, rev_before)
+
+        config = kb_config.load_config(self._home)
+        armed = kb_config.find_armed(config, venue, pair)
+        if armed is None:
+            return refuse(CODE_NOT_ARMED, f"not armed: {venue} {pair}")
+        # F01: the stored record's mode decides. Live authority stays with the human arm.
+        if armed.mode != "paper":
+            return refuse(
+                CODE_STORED_MODE_NOT_PAPER,
+                f"stored mode is {armed.mode!r}; paper service only mutates paper targets",
+            )
+        # Only the revision the person compared with is replaced, never one the run switched to since.
+        if armed.pack_sha256 != running_revision_id:
+            return refuse(
+                CODE_RUNNING_REVISION_CHANGED,
+                "the run no longer uses the revision it was compared with; nothing was applied",
+            )
+
+        # The arm's own checks, as ``arm`` and ``run.arm_pack`` make them.
+        policy = kb_user_policy.ensure_allowed(self._home, kb_user_policy.ACTION_PAPER_ARM, clock=self._clock)
+        if not policy.ok:
+            return refuse(CODE_USER_POLICY_DENIED, policy.message)
+        if kb_live_gate.kill_state(self._home).engaged:
+            return refuse(CODE_KILL_SWITCH_ENGAGED, "kill switch engaged; paper arm refused")
+        raw = _read_regular_file(pack_path, MAX_REVISION_BYTES)
+        if raw is None:
+            return refuse(CODE_INVALID_REQUEST, "the saved revision cannot be read")
+        if expected_revision_id is not None and hashlib.sha256(raw).hexdigest() != expected_revision_id:
+            return refuse(CODE_INVALID_PACK, "the saved revision has changed")
+        try:
+            pack = json.loads(raw.decode("utf-8"))
+        except (ValueError, RecursionError):
+            return refuse(CODE_INVALID_PACK, "pack JSON parse error")
+        terms = kb_run.arm_terms_from_pack(pack, venue=venue, mode="paper")
+        if isinstance(terms, int):
+            return refuse(*_classify_invalid_pack(pack, venue))
+        record = kb_run.armed_record(
+            pack_path,
+            terms,
+            venue=armed.venue,
+            mode="paper",
+            paper_balance=armed.starting_cash,
+            requires_license=kb_catalog.requires_license_for(pack_path, self._home),
+            armed_at_ts=int(self._clock()),
+            pack_bytes=raw,
+        )
+
+        # What the run is: its strategy (the ownership identity), the revision it
+        # uses, and the markets and timeframe its ticks read.
+        if record.pack_id != armed.pack_id:
+            return refuse(CODE_DIFFERENT_STRATEGY, "the revision is another strategy's; a run keeps its strategy")
+        running = _running_pack(armed)
+        if running is None:
+            return refuse(CODE_RUNNING_PACK_UNREADABLE, "the revision this run uses cannot be read or verified")
+        if record.pack_sha256 == armed.pack_sha256:
+            return refuse(CODE_REVISION_ALREADY_RUNNING, "this run already uses that revision")
+        if terms.pack.get("markets") != running.get("markets") or record.pair != armed.pair:
+            return refuse(CODE_MARKETS_CHANGED, "the revision changes the markets; stop the run and start it again")
+        if terms.pack.get("timeframe") != running.get("timeframe"):
+            return refuse(CODE_TIMEFRAME_CHANGED, "the revision changes the timeframe; stop the run and start it again")
+
+        # An order on the venue whose outcome is not known holds new entries,
+        # as the tick holds them. Only the person resolves it, in Operations.
+        obligations = kb_obligations.read_obligations(self._home)
+        if not obligations.available:
+            return refuse(CODE_OBLIGATIONS_UNAVAILABLE, "unresolved orders cannot be read right now")
+        if obligations.blocks_entries(venue=venue, mode="paper"):
+            return refuse(CODE_UNRESOLVED_ORDER, "an order on this venue has no known outcome; resolve it first")
+        intents = _strategy_intents(self._home, pack_id=armed.pack_id, pair=armed.pair, venue=venue)
+        if intents is None:
+            return refuse(CODE_OBLIGATIONS_UNAVAILABLE, "unresolved orders cannot be read right now")
+        # A buy of the run whose bar no record shows could be bought again under the new version's ids.
+        missing = _apply_finds_a_buy_its_history_misses(self._home, armed, venue=venue, intents=intents)
+        if missing is not None:
+            return refuse(*missing)
+        # A position only the running version's order ids find stays with that version.
+        lost = _apply_would_lose_a_position(self._home, armed, record, venue=venue, bars=intents.bars)
+        if lost is not None:
+            return refuse(*lost)
+        # A bar the next tick would decide again under the new version's order ids is not switched.
+        again = _apply_would_buy_again(self._home, armed, record, venue=venue, intents=intents)
+        if again is not None:
+            return refuse(*again)
+
+        cash = armed.starting_cash
+        if cash is None or not cash.is_finite() or cash <= 0:
+            return refuse(CODE_INVALID_BALANCE, "this run records no positive paper balance")
+        if terms.cap > 0 and _over_reserved_replacing(self._home, armed, cap=terms.cap):
+            return refuse(CODE_OVER_RESERVED, "combined paper reservation would exceed account cash")
+        short = kb_run.paper_cash_refusal(cash, terms.cap)
+        if short is not None:
+            if short == 1:
+                return refuse(CODE_MINIMUM_NOT_MET, "cap cannot meet the pair minimum")
+            return refuse(CODE_INVALID_BALANCE, "this run records no positive paper balance")
+
+        # The run's own state carries over; the run identity (arm time and number) is new.
+        record = dataclasses.replace(
+            record,
+            owned_qty=armed.owned_qty,
+            entries_paused=armed.entries_paused,
+            closed_by_operator_at=armed.closed_by_operator_at,
+            daily_loss_limit_pct=armed.daily_loss_limit_pct,
+        )
+        # The ownership and reservation checks can take time. A file changed
+        # in the meantime would make the next tick read a different strategy.
+        if _running_pack(armed) is None:
+            return refuse(CODE_RUNNING_PACK_UNREADABLE, "the revision this run uses cannot be verified")
+        if _read_regular_file(pack_path, MAX_REVISION_BYTES) != raw:
+            return refuse(CODE_INVALID_PACK, "the saved revision has changed")
+        config.armed = [record if a is armed else a for a in config.armed]
+        try:
+            kb_config.save_config(self._home, config)
+        except kb_config.ConfigConflict:
+            return refuse(CODE_CONFIG_BUSY, "another writer changed this run meanwhile; nothing was applied")
+        # Inside the locks, as the stop's: receipts land in the order the changes did.
+        self._command_receipt(
+            COMMAND_APPLY_REVISION,
+            venue,
+            pair,
+            armed,
+            outcome=OUTCOME_APPLIED,
+            code=CODE_REVISION_APPLIED,
+            values={
+                "armed_at_ts": int(armed.armed_at_ts),
+                "pack_version": armed.pack_version or None,
+                "to_armed_at_ts": int(record.armed_at_ts),
+                "to_pack_version": record.pack_version or None,
+            },
+        )
+        return CommandResultV1(
+            schema_version=SCHEMA_VERSION,
+            correlation_id=correlation_id,
+            code=CODE_REVISION_APPLIED,
+            ok=True,
+            message=f"applied {record.pack_id} {record.pack_version} on {venue} {record.pair}",
+            effect="changed",
+            revision_before=rev_before,
+            revision_after=_revision(self._home),
+        )
+
     # ---- disarm ----------------------------------------------------------
 
     def disarm(self, *, venue: str, pair: str, correlation_id: str = "") -> CommandResultV1:
         rev_before = _revision(self._home)
 
-        if venue not in kb_secrets.VENUES:
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -4250,8 +5089,12 @@ class PaperService:
                 )
 
             disarmed_pack_id = armed.pack_id
+            config.retiring = armed
             config.armed = [a for a in config.armed if not (a.venue == venue and a.pair == pair)]
-            kb_config.save_config(self._home, config)
+            try:
+                kb_config.save_config(self._home, config)
+            except kb_config.ConfigConflict as exc:
+                return refuse(CODE_INVALID_REQUEST, str(exc), armed)
             # Receipts land inside the lock, in the order the changes did.
             if self._undoing_arm is not None:
                 # Not a stop: an agent's arm that must not stand, removed again. Never an arm row or an end time.
@@ -4312,6 +5155,7 @@ class PaperService:
 
     def _set_entries_paused(self, *, venue: str, pair: str, paused: bool, correlation_id: str) -> CommandResultV1:
         command = COMMAND_PAUSE_ENTRIES if paused else COMMAND_RESUME_ENTRIES
+        generation = None if paused else self._request_generation()
         with kb_config._paper_command_transaction(self._home) as acquired:
             if not acquired:
                 stored = self._stored(venue, pair)
@@ -4322,15 +5166,19 @@ class PaperService:
                     correlation_id,
                     _revision(self._home),
                 )
-            return self._set_entries_paused_locked(venue=venue, pair=pair, paused=paused, correlation_id=correlation_id)
+            return self._set_entries_paused_locked(
+                venue=venue, pair=pair, paused=paused, correlation_id=correlation_id, generation=generation
+            )
 
     def _set_entries_paused_locked(
-        self, *, venue: str, pair: str, paused: bool, correlation_id: str
+        self, *, venue: str, pair: str, paused: bool, correlation_id: str, generation: int | None
     ) -> CommandResultV1:
+        from krellbot.application import live_gate
+
         rev_before = _revision(self._home)
         command = COMMAND_PAUSE_ENTRIES if paused else COMMAND_RESUME_ENTRIES
 
-        if venue not in kb_secrets.VENUES:
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -4356,6 +5204,11 @@ class PaperService:
                 armed,
             )
 
+        from krellbot.domain.paper_actions import spot_state, transition
+
+        if transition(spot_state(armed), "pause" if paused else "resume", frozen=generation is None) is None:
+            return refuse(CODE_KILL_SWITCH_ENGAGED, "new entries are frozen", armed)
+
         # Resume also lifts an operator close's entry hold
         # (``closed_by_operator_at``, ``run.close_position``): on a paper arm
         # it is the same operator hold as a pause. Pause leaves it as it is.
@@ -4379,9 +5232,21 @@ class PaperService:
             )
 
         armed.entries_paused = paused
-        if not paused:
-            armed.closed_by_operator_at = None
-        kb_config.save_config(self._home, config)
+        if paused:
+            config.holding_entries = True
+            try:
+                kb_config.save_config(self._home, config)
+            except kb_config.ConfigConflict as exc:
+                return refuse(CODE_INVALID_REQUEST, str(exc), armed)
+        else:
+            try:
+                with live_gate.entry_commit(self._home, generation):
+                    # Releasing a pause or close permits fresh decisions only.
+                    armed.hold_generation += 1
+                    armed.closed_by_operator_at = None
+                    kb_config.save_config(self._home, config)
+            except live_gate.EntryFrozen:
+                return refuse(CODE_KILL_SWITCH_ENGAGED, "entry freeze changed", armed)
         rev_after = _revision(self._home)
 
         if paused:
@@ -4448,7 +5313,7 @@ class PaperService:
         """
         rev_before = _revision(self._home)
 
-        if venue not in kb_secrets.VENUES:
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -4497,11 +5362,7 @@ class PaperService:
 
         lock = TickLock(self._home, armed.venue)
         if not lock.acquire():
-            return refuse(
-                CODE_TICK_RUNNING,
-                "A check is running for this market right now. Try again in a moment.",
-                to=requested,
-            )
+            return refuse(CODE_TICK_RUNNING, _TICK_RUNNING, to=requested)
         try:
             return self._raise_run_stop(armed, new_stop, refuse=refuse, correlation_id=correlation_id, rev=rev_before)
         finally:
@@ -4539,13 +5400,20 @@ class PaperService:
 
         provider = _paper_rules_provider(self._home, venue, clock=self._clock)
         try:
-            decimals = provider(pair).price_decimals
+            rules = provider(pair)
+            decimals = rules.price_decimals
         except (InstrumentMetadataError, ValueError):
             return refuse(CODE_STOP_NOT_APPLIED, not_moved, current=current_text, to=requested)
-        # Rounded down to the pair's price step, as the venue rests a stop.
+        # Rounded down to the pair's price step, as the venue rests a stop: a
+        # registered public market's own step, which no decimal count gives.
         try:
-            price = new_stop.quantize(Decimal(1).scaleb(-decimals), rounding=ROUND_DOWN) if decimals >= 0 else new_stop
-        except InvalidOperation:
+            if isinstance(rules, PublicRules):
+                price = rules.price(new_stop)
+            else:
+                price = (
+                    new_stop.quantize(Decimal(1).scaleb(-decimals), rounding=ROUND_DOWN) if decimals >= 0 else new_stop
+                )
+        except (InvalidOperation, ValueError):
             return refuse(CODE_INVALID_STOP, "The new stop is too large.", current=current_text, to=requested)
         to = format(price, "f")
         if price <= current:
@@ -4722,7 +5590,7 @@ class PaperService:
 
         rev = _revision(self._home)
 
-        if venue not in kb_secrets.VENUES:
+        if not _names_a_market(venue):
             return self._refusal(
                 CODE_UNKNOWN_VENUE,
                 f"unknown venue: {venue}",
@@ -4836,6 +5704,16 @@ def build_paper_rules_provider(home, venue: str):
     snap = InstrumentRulesSnapshot(home=home)
 
     def provider(pair: str):
+        if venue in PUBLIC_MARKETS:
+            from krellbot.data.expanded_spot import load
+            from krellbot.data.instruments import METADATA_UNAVAILABLE
+
+            try:
+                return load(home, venue, pair)
+            except ValueError as exc:
+                raise InstrumentMetadataError(
+                    METADATA_UNAVAILABLE, venue, pair, "Refresh public paper market terms."
+                ) from exc
         try:
             record = snap.read_pair(venue, pair, offline=True)
         except InstrumentMetadataError as exc:
@@ -4850,7 +5728,10 @@ def build_paper_rules_provider(home, venue: str):
 # What the preview could say. ``sized`` carries a size; the others say why not.
 SIZE_PREVIEW_SIZED = "sized"
 # The run holds a position: the tick buys nothing until it sells (``owned == 0``).
+# A scheduled run holding what its own installments bought is ``scheduled``.
 SIZE_PREVIEW_HOLDING = "holding"
+# A recurring plan, flat or holding only what its own installments bought: it can add to that position.
+SIZE_PREVIEW_SCHEDULED = "scheduled"
 SIZE_PREVIEW_NO_PRICE = "no_price"
 SIZE_PREVIEW_NO_RULES = "no_rules"
 # The saved instrument rules are past ``usable_until``; a scheduled tick refreshes them first.
@@ -4890,7 +5771,10 @@ class _PreviewRun:
     """One paper run on a venue as the next tick sizes it.
 
     ``entries_held``: the arm's ``entries_paused`` or ``closed_by_operator_at``,
-    which the tick reads to suppress the run's new entries.
+    which the tick reads to suppress the run's new entries. ``arm_id``: the
+    arm's number, which names its installment budget; ``None`` for a pack
+    not armed yet. ``pack``: the pack as read, for its stop rule; empty when
+    unreadable.
     """
 
     pack_id: str
@@ -4898,6 +5782,10 @@ class _PreviewRun:
     timeframe: object
     cap: Decimal
     entries_held: bool = False
+    scheduled: bool = False
+    scheduled_budget: Decimal | None = None
+    arm_id: str | None = None
+    pack: dict = dataclasses.field(default_factory=dict, compare=False, hash=False, repr=False)
 
 
 def _plain(value: Decimal | None) -> str | None:
@@ -4912,12 +5800,21 @@ def _preview_run(armed: kb_config.ArmedPack) -> _PreviewRun:
     except (OSError, ValueError):
         pack = {}
     timeframe = pack.get("timeframe") if isinstance(pack, dict) else None
+    schedule = isinstance(pack, dict) and pack.get("schema_version") == 1.1
+    try:
+        amount = Decimal(pack["execution"]["budget_schedule"]["installment_quote"]) if schedule else None
+    except (KeyError, TypeError, InvalidOperation):
+        amount = None
     return _PreviewRun(
         pack_id=armed.pack_id,
         pair=armed.pair,
         timeframe=timeframe,
         cap=armed.cap,
         entries_held=bool(armed.entries_paused) or armed.closed_by_operator_at is not None,
+        scheduled=schedule,
+        scheduled_budget=_finite_positive(amount),
+        arm_id=armed.arm_id,
+        pack=pack if isinstance(pack, dict) else {},
     )
 
 
@@ -5040,8 +5937,52 @@ def _pair_rules(home: Path, venue: str, pair: str):
         return None, METADATA_UNAVAILABLE
 
 
-def _tick_entry(budget: Decimal, close: Decimal, rules, venue: str):
-    """``(qty, notional, would_skip)`` exactly as ``run.tick``'s entry block sizes and gates it."""
+def _entry_stop(run: _PreviewRun, bars: list | None, now_ms: int) -> Decimal | None:
+    """The stop the tick gives an entry on the newest closed bar: the pack's rule (``evaluate.stop_price``), or None."""
+    from krellbot.data.candles import drop_forming
+    from krellbot.pack.evaluate import stop_price
+
+    if not bars or not isinstance(run.timeframe, str) or run.timeframe not in TF_MS:
+        return None
+    return stop_price(run.pack, drop_forming(bars, run.timeframe, now_ms))
+
+
+def _registry_v2_entry(rules, qty: Decimal, fill_close: Decimal, stop: Decimal | None):
+    """``(buy price, quote fee)`` a registry v2 wallet takes this entry at, or None when its own rule refuses it.
+
+    The wallet's rule (``Rules.entry``) also checks the protective stop at
+    ``stop`` and the lot it protects; with no stop, only the order's own
+    limits are known.
+    """
+    from krellbot.venues.paper import SLIPPAGE_BPS
+
+    slip = Decimal(SLIPPAGE_BPS) / Decimal(10_000)
+    try:
+        if stop is None:
+            price = rules.price(fill_close * (1 + slip))
+            rules.check(qty, price)
+            return price, (price * qty * rules.fee_rate if rules.venue == "hyperliquid" else Decimal(0))
+        price, _lot, _trigger, _base_fee, quote_fee = rules.entry(qty, fill_close, slip, stop)
+    except (ValueError, ArithmeticError):
+        return None
+    return price, quote_fee
+
+
+def _tick_entry(
+    budget: Decimal,
+    close: Decimal,
+    rules,
+    venue: str,
+    *,
+    fill_close: Decimal | None = None,
+    stop: Decimal | None = None,
+):
+    """``(qty, notional, would_skip)`` exactly as ``run.tick``'s entry block sizes and gates it.
+
+    For a registry v2 market with a known fill close and stop, the wallet's
+    own rule is asked as the tick asks it before any commit: a buy it refuses
+    is ``minimum_not_met``.
+    """
     from krellbot import run as kb_run
 
     if not budget >= rules.costmin:
@@ -5055,17 +5996,34 @@ def _tick_entry(budget: Decimal, close: Decimal, rules, venue: str):
     notional = qty * close
     if not (qty >= rules.ordermin and notional >= rules.costmin):
         return qty, notional, SIZE_SKIP_MINIMUM_NOT_MET
+    if (
+        isinstance(rules, PublicRules)
+        and fill_close is not None
+        and stop is not None
+        and _registry_v2_entry(rules, qty, fill_close, stop) is None
+    ):
+        return qty, notional, SIZE_SKIP_MINIMUM_NOT_MET
     return qty, notional, None
 
 
-def _wallet_entry_debit(venue: str, qty: Decimal, fill_close: Decimal, rules, cash: Decimal) -> Decimal:
+def _wallet_entry_debit(
+    venue: str, qty: Decimal, fill_close: Decimal, rules, cash: Decimal, *, stop: Decimal | None = None
+) -> Decimal:
     """What ``PaperVenue.place_entry_with_stop`` takes from quote cash for this entry; 0 when it refuses it.
 
     The same buy price (close plus slippage, rounded down to the price step),
-    fee (rounded down to the price step) and refusals as the paper wallet.
+    fee (rounded down to the price step) and refusals as the paper wallet. A
+    registry v2 market's own rule also checks the protective stop at ``stop``.
     """
     from krellbot.venues.paper import SLIPPAGE_BPS, _fee_bps_for
 
+    if venue in PUBLIC_MARKETS:
+        terms = _registry_v2_entry(rules, qty, fill_close, stop)
+        if terms is None:
+            return Decimal(0)
+        price, quote_fee = terms
+        cost = price * qty + quote_fee
+        return cost if 0 < cost <= cash else Decimal(0)
     step = Decimal(1).scaleb(-rules.price_decimals)
     buy_price = (fill_close * (Decimal(1) + Decimal(SLIPPAGE_BPS) / Decimal(10_000))).quantize(
         step, rounding=ROUND_DOWN
@@ -5088,6 +6046,22 @@ def _held_qty(home: Path, venue: str, run: _PreviewRun, balances: dict[str, Deci
     return reconcile_owned_qty(home, identity, venue_owned_qty=_positive(balances.get(base)))
 
 
+def _scheduled_run_inherits(home: Path, venue: str, run: _PreviewRun, held: Decimal) -> bool:
+    """True when a scheduled run holds what none of its own installments bought: the tick then buys it nothing.
+
+    ``execution.recurring.inherits_position`` over ``held`` (``_held_qty``)
+    and what the run's budget has allocated, read from the paper wallet's
+    receipt for its arm number as the tick reads it. A pack not armed yet has
+    no arm number, so it has allocated nothing.
+    """
+    from krellbot.execution.recurring import inherits_position
+
+    receipts = _read_paper_wallet(home, venue).get("installments") if run.arm_id else None
+    receipt = receipts.get(run.arm_id) if isinstance(receipts, dict) else None
+    allocated = _wallet_decimal(receipt.get("allocated")) if isinstance(receipt, dict) else None
+    return inherits_position(held, allocated if allocated is not None else Decimal(0))
+
+
 def _earlier_runs_buy_first(
     home: Path, venue: str, earlier: list[_PreviewRun], balances: dict[str, Decimal], now_ms: int
 ) -> tuple[list[dict], dict[str, Decimal]]:
@@ -5099,7 +6073,10 @@ def _earlier_runs_buy_first(
     wallet takes for that entry, at the price the wallet fills it (a bar
     still forming, when the cache holds one). A run that holds a position,
     or whose new buys are paused or held after Close position, cannot buy
-    and spends nothing, as the tick suppresses it. A run with no usable saved
+    and spends nothing, as the tick suppresses it. A scheduled run that is
+    flat, or holds only what its own installments bought, can add to it and
+    counts at one whole installment; one holding anything else buys nothing
+    until it is flat (``_scheduled_run_inherits``). A run with no usable saved
     close or rules counts at its whole budget at its last saved close; that
     is an estimate, not a bound, since a fill on a rising bar can take a
     little more. Returns one row per earlier run, with the quote it spends,
@@ -5113,7 +6090,13 @@ def _earlier_runs_buy_first(
         _base, quote = base_quote(run.pair)
         cash = _positive(after.get(quote))
         spend = Decimal(0)
-        if _held_qty(home, venue, run, balances) > 0:
+        held = _held_qty(home, venue, run, balances)
+        if run.scheduled and not run.entries_held and not _scheduled_run_inherits(home, venue, run, held):
+            # The exact remaining allocation belongs to the wallet at tick
+            # time. Reserve a full installment in this worst-case projection.
+            sizing = EARLIER_RUN_UNPRICED
+            spend = min(cash, run.scheduled_budget or cash)
+        elif held > 0:
             sizing = EARLIER_RUN_HOLDS
         elif run.entries_held:
             sizing = EARLIER_RUN_PAUSED
@@ -5127,9 +6110,10 @@ def _earlier_runs_buy_first(
                 sizing = EARLIER_RUN_UNPRICED
                 spend = max(budget, Decimal(0))
             else:
-                qty, _notional, skip = _tick_entry(budget, latest[1], rules, venue)
+                stop = _entry_stop(run, bars, now_ms) if isinstance(rules, PublicRules) else None
+                qty, _notional, skip = _tick_entry(budget, latest[1], rules, venue, fill_close=fill_close, stop=stop)
                 if skip is None and qty is not None:
-                    spend = _wallet_entry_debit(venue, qty, fill_close, rules, cash)
+                    spend = _wallet_entry_debit(venue, qty, fill_close, rules, cash, stop=stop)
                 sizing = EARLIER_RUN_BUYS if spend > 0 else EARLIER_RUN_SKIPS
         after[quote] = after.get(quote, Decimal(0)) - spend
         rows.append({"pack_id": run.pack_id, "pair": run.pair, "quote": quote, "sizing": sizing, "spend": spend})
@@ -5163,14 +6147,27 @@ def _size_preview(
     if balances is None:
         body["state"] = SIZE_PREVIEW_WALLET_UNREADABLE
         return body
+    if run.scheduled:
+        # Its installments add to what its own installments bought. Holding
+        # anything else, it buys nothing until it sells, as a v1 run does.
+        inherits = _scheduled_run_inherits(home, venue, run, _held_qty(home, venue, run, balances))
+        body["state"] = SIZE_PREVIEW_HOLDING if inherits else SIZE_PREVIEW_SCHEDULED
+        return body
 
     rules, rules_code = _pair_rules(home, venue, run.pair)
-    if rules is not None:
+    if isinstance(rules, PublicRules):
+        body["min_quantity"] = _plain(rules.ordermin)
+        body["min_notional"] = _plain(rules.costmin)
+        # A registered public market's own steps. Hyperliquid's price step follows the price.
+        body["quantity_increment"] = _plain(rules.size_increment)
+        body["price_increment"] = _plain(rules.price_increment) if venue == "hollaex" else None
+    elif rules is not None:
         body["min_quantity"] = _plain(rules.ordermin)
         body["min_notional"] = _plain(rules.costmin)
         body["quantity_increment"] = _plain(Decimal(1).scaleb(-rules.lot_decimals))
         body["price_increment"] = _plain(Decimal(1).scaleb(-rules.price_decimals))
-    latest = _closed_close(_cached_bars(home, venue, run.pair, run.timeframe), run.timeframe, now_ms)
+    bars = _cached_bars(home, venue, run.pair, run.timeframe)
+    latest = _closed_close(bars, run.timeframe, now_ms)
     if latest is not None:
         body["close"] = _plain(latest[1])
         body["close_ts_ms"] = int(latest[0].ts_ms)
@@ -5203,14 +6200,23 @@ def _size_preview(
         body["state"] = SIZE_PREVIEW_RULES_STALE if rules_code == METADATA_STALE else SIZE_PREVIEW_NO_RULES
         return body
 
-    qty, notional, skip = _tick_entry(budget, latest[1], rules, venue)
+    # A registry v2 wallet's own rule also checks the protective stop, priced as the wallet prices the buy.
+    wallet_rule: dict = {}
+    if isinstance(rules, PublicRules):
+        from krellbot.data.candles import pricing_close
+
+        wallet_rule = {
+            "fill_close": _finite_positive(pricing_close(bars, str(run.timeframe), now_ms)),
+            "stop": _entry_stop(run, bars, now_ms),
+        }
+    qty, notional, skip = _tick_entry(budget, latest[1], rules, venue, **wallet_rule)
     body["qty"] = _plain(qty)
     body["notional"] = _plain(notional)
     body["would_skip"] = skip
     if takers:
         cash_after = _positive(after.get(quote))
         budget_after = cash_after * run.cap / Decimal(100)
-        qty_after, notional_after, skip_after = _tick_entry(budget_after, latest[1], rules, venue)
+        qty_after, notional_after, skip_after = _tick_entry(budget_after, latest[1], rules, venue, **wallet_rule)
         body["if_earlier_runs_buy"] = {
             "free_cash": _plain(cash_after),
             "budget": _plain(budget_after),
@@ -5300,7 +6306,14 @@ def project_pack_size_preview(
     return _size_preview(
         home,
         venue=venue,
-        run=_PreviewRun(pack_id=pack_id, pair=pair, timeframe=pack.get("timeframe"), cap=cap),
+        run=_PreviewRun(
+            pack_id=pack_id,
+            pair=pair,
+            timeframe=pack.get("timeframe"),
+            cap=cap,
+            scheduled=pack.get("schema_version") == 1.1,
+            pack=pack,
+        ),
         earlier=[_preview_run(a) for a in _paper_arms_on(config, venue)],
         seed=paper_balance if seed is None else seed,
         now=now,

@@ -1,0 +1,1600 @@
+{
+  "frozen": {
+    "body": {
+      "books": [
+        {
+          "best_ask": "101",
+          "best_bid": "99",
+          "book_sha256": "92e345e7fd347255a2ac8b8cc52944a6ee9896de5f0d32ed5cce25c724719256",
+          "observed_ms": 1810000000000,
+          "sequence": 1,
+          "source_sequence": "1000"
+        },
+        {
+          "best_ask": "100",
+          "best_bid": "99",
+          "book_sha256": "53e195e0b20da55ac4ee062f0a658daf7dee8ef751a33d1356574342bff6cc44",
+          "observed_ms": 1810000015000,
+          "sequence": 2,
+          "source_sequence": "1001"
+        },
+        {
+          "best_ask": "99",
+          "best_bid": "98",
+          "book_sha256": "d91a93cc93429084579d79e55500c2cfdad22ea6ec71d4e9b989dcbd2ea548cc",
+          "observed_ms": 1810000030000,
+          "sequence": 3,
+          "source_sequence": "1002"
+        },
+        {
+          "best_ask": "99",
+          "best_bid": "98",
+          "book_sha256": "606da52fd5ac2046bc56e19a2c86b3ea5408736b2996a12189304dc8ea40f5d7",
+          "observed_ms": 1810000045000,
+          "sequence": 4,
+          "source_sequence": "1003"
+        },
+        {
+          "best_ask": "99",
+          "best_bid": "98",
+          "book_sha256": "f4ec858570710cb56118a810ac2d935d64e72984d5c3f40c633ec95e3e8f0b14",
+          "observed_ms": 1810000060000,
+          "sequence": 5,
+          "source_sequence": "1004"
+        },
+        {
+          "best_ask": "101",
+          "best_bid": "100",
+          "book_sha256": "100f7c0cc0e904951080604e902270a0602456e7c02bedfd82c380f28df5d308",
+          "observed_ms": 1810000075000,
+          "sequence": 6,
+          "source_sequence": "1005"
+        },
+        {
+          "best_ask": "101",
+          "best_bid": "100",
+          "book_sha256": "8e6f0c0fd8a31339517d7778d67282346c877f6caf2fb400a4a7adc6d4b67b0c",
+          "observed_ms": 1810000090000,
+          "sequence": 7,
+          "source_sequence": "1006"
+        }
+      ],
+      "books_sha256": "fa6873fc20412b7d63de630d4bb170aaae2e98588174150ad0602e972a347efe",
+      "cash": "1095.43600000",
+      "events": [
+        {
+          "order": 1,
+          "price": "99",
+          "queue_ahead": "3",
+          "reason": null,
+          "remaining": "2",
+          "sequence": 1,
+          "side": "buy",
+          "status": "placed"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "2",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 1,
+          "side": "sell",
+          "status": "placed"
+        },
+        {
+          "order": 1,
+          "price": "99",
+          "queue_ahead": "1",
+          "reason": null,
+          "remaining": "2",
+          "sequence": 2,
+          "side": "buy",
+          "status": "queued"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "2",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 2,
+          "side": "sell",
+          "status": "queued"
+        },
+        {
+          "order": 1,
+          "price": "99",
+          "queue_ahead": "0",
+          "reason": null,
+          "remaining": "1.00000000",
+          "sequence": 3,
+          "side": "buy",
+          "status": "partially_filled"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "2",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 3,
+          "side": "sell",
+          "status": "queued"
+        },
+        {
+          "order": 1,
+          "price": "99",
+          "queue_ahead": "0",
+          "reason": null,
+          "remaining": "1.00000000",
+          "sequence": 4,
+          "side": "buy",
+          "status": "queued"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "2",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 4,
+          "side": "sell",
+          "status": "queued"
+        },
+        {
+          "order": 1,
+          "price": "99",
+          "queue_ahead": "0",
+          "reason": "frozen",
+          "remaining": "1.00000000",
+          "sequence": 5,
+          "side": "buy",
+          "status": "cancelled"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "2",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 5,
+          "side": "sell",
+          "status": "queued"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "2",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 5,
+          "side": "sell",
+          "status": "expired"
+        },
+        {
+          "order": 3,
+          "price": "99",
+          "queue_ahead": "2.5",
+          "reason": null,
+          "remaining": "2",
+          "sequence": 5,
+          "side": "sell",
+          "status": "placed"
+        },
+        {
+          "order": 3,
+          "price": "99",
+          "queue_ahead": "0",
+          "reason": null,
+          "remaining": "0.00000000",
+          "sequence": 6,
+          "side": "sell",
+          "status": "filled"
+        }
+      ],
+      "fee_bps": 120,
+      "fill_model": {
+        "assumptions": "Requires an unbroken run of recorded books. A quote joins the best price of one book and fills only from later books, at its own price, from opposing size shown at or beyond that price once no recorded size can be ahead of it. Size shown at its price bounds the queue ahead. Size taken stays spent while its price is shown. Trades between books are unknown and never fill a quote.",
+        "id": "maker_book",
+        "resolution": "order_book",
+        "size": "observed_depth_only",
+        "timeframe": "unknown",
+        "version": 1
+      },
+      "fills": [
+        {
+          "book_sha256": "d91a93cc93429084579d79e55500c2cfdad22ea6ec71d4e9b989dcbd2ea548cc",
+          "cash": "899.81200000",
+          "fee": "1.18800000",
+          "inventory": "2.00000000",
+          "levels": [
+            [
+              "99",
+              "1.00000000"
+            ]
+          ],
+          "order": 1,
+          "price": "99",
+          "quantity": "1.00000000",
+          "sequence": 3,
+          "side": "buy"
+        },
+        {
+          "book_sha256": "100f7c0cc0e904951080604e902270a0602456e7c02bedfd82c380f28df5d308",
+          "cash": "1095.43600000",
+          "fee": "2.37600000",
+          "inventory": "0.00000000",
+          "levels": [
+            [
+              "100",
+              "1.50000000"
+            ],
+            [
+              "99",
+              "0.50000000"
+            ]
+          ],
+          "order": 3,
+          "price": "99",
+          "quantity": "2.00000000",
+          "sequence": 6,
+          "side": "sell"
+        }
+      ],
+      "inventory": "0.00000000",
+      "ledger": [
+        {
+          "cash": "1000",
+          "frozen": false,
+          "inventory": "1",
+          "observed_ms": 1810000000000,
+          "reserved_cash": "200.376",
+          "reserved_units": "1",
+          "sequence": 1
+        },
+        {
+          "cash": "1000",
+          "frozen": false,
+          "inventory": "1",
+          "observed_ms": 1810000015000,
+          "reserved_cash": "200.376",
+          "reserved_units": "1",
+          "sequence": 2
+        },
+        {
+          "cash": "899.81200000",
+          "frozen": false,
+          "inventory": "2.00000000",
+          "observed_ms": 1810000030000,
+          "reserved_cash": "100.18800000000",
+          "reserved_units": "1",
+          "sequence": 3
+        },
+        {
+          "cash": "899.81200000",
+          "frozen": false,
+          "inventory": "2.00000000",
+          "observed_ms": 1810000045000,
+          "reserved_cash": "100.18800000000",
+          "reserved_units": "1",
+          "sequence": 4
+        },
+        {
+          "cash": "899.81200000",
+          "frozen": true,
+          "inventory": "2.00000000",
+          "observed_ms": 1810000060000,
+          "reserved_cash": "0",
+          "reserved_units": "2",
+          "sequence": 5
+        },
+        {
+          "cash": "1095.43600000",
+          "frozen": true,
+          "inventory": "0.00000000",
+          "observed_ms": 1810000075000,
+          "reserved_cash": "0",
+          "reserved_units": "0",
+          "sequence": 6
+        },
+        {
+          "cash": "1095.43600000",
+          "frozen": false,
+          "inventory": "0.00000000",
+          "observed_ms": 1810000090000,
+          "reserved_cash": "0",
+          "reserved_units": "0",
+          "sequence": 7
+        }
+      ],
+      "ledger_sha256": "bc6406161b6dc9a188d4df4a5650f9ae5abaca6c9b5b8319182ea60bc15d6340",
+      "mode": "paper_replay",
+      "ordered_events_sha256": "c0e3cf50a56b1f2c8d73cdfe67df103b9132a7b8f52efb8722a96d4924801134",
+      "ordered_fill_sha256": "39f31d7a5f5b82343c60fba9faa51b47131f2924de26322df248b43d0fba9bfc",
+      "pair": "ETH-USD",
+      "plan": {
+        "cash": "1000",
+        "first": 1,
+        "frozen": [
+          5,
+          6
+        ],
+        "inventory": "1",
+        "last": 7,
+        "lifetime": 4,
+        "max_inventory": "3",
+        "pair": "ETH-USD",
+        "quantity": "2",
+        "reprice_bps": 1000,
+        "venue": "coinbase"
+      },
+      "receipt_sha256": "8beddf6783202c572a53c385518eaa8b91261d0a2ea2c9251290ca59f4430d55",
+      "schema_version": "1",
+      "venue": "coinbase"
+    },
+    "request": {
+      "cash": "1000",
+      "first": 1,
+      "frozen": [
+        5,
+        6
+      ],
+      "inventory": "1",
+      "last": 7,
+      "lifetime": 4,
+      "max_inventory": "3",
+      "pair": "ETH-USD",
+      "quantity": "2",
+      "reprice_bps": 1000,
+      "venue": "coinbase"
+    },
+    "status": 200
+  },
+  "gap": {
+    "body": {
+      "code": "maker_books_unavailable"
+    },
+    "request": {
+      "cash": "1000",
+      "first": 1,
+      "frozen": [],
+      "inventory": "1",
+      "last": 3,
+      "lifetime": 4,
+      "max_inventory": "3",
+      "pair": "SOL-USD",
+      "quantity": "2",
+      "reprice_bps": 1000,
+      "venue": "coinbase"
+    },
+    "status": 409
+  },
+  "invalid": {
+    "body": {
+      "code": "invalid_maker_scenario"
+    },
+    "request": {
+      "cash": "1000",
+      "first": 1,
+      "frozen": [],
+      "inventory": "1",
+      "last": 7,
+      "lifetime": 4,
+      "max_inventory": "3",
+      "pair": "ETH-USD",
+      "quantity": "0",
+      "reprice_bps": 1000,
+      "venue": "coinbase"
+    },
+    "status": 400
+  },
+  "kraken": {
+    "body": {
+      "books": [
+        {
+          "best_ask": "101",
+          "best_bid": "99",
+          "book_sha256": "a7c78dbd2a5bb0843b8245b47d45d8b7caad98cb25d813ee5f5d4f3e8e0cb738",
+          "observed_ms": 1810000000000,
+          "sequence": 1,
+          "source_sequence": null
+        },
+        {
+          "best_ask": "100",
+          "best_bid": "99",
+          "book_sha256": "99ad75bc63bd9fcd98554c142d5d33d5b0a42f5bb2a49945b2e2a9d822401780",
+          "observed_ms": 1810000015000,
+          "sequence": 2,
+          "source_sequence": null
+        },
+        {
+          "best_ask": "99",
+          "best_bid": "98",
+          "book_sha256": "f9268c932e0646346f93dedaf15e2e5210da5d20ece132e36103ef12fb06b7fc",
+          "observed_ms": 1810000030000,
+          "sequence": 3,
+          "source_sequence": null
+        }
+      ],
+      "books_sha256": "ef25cb6e532b3cbfd5fbfee7a5ed7e06cfe99b87e36734433a0a00c3fa2245ab",
+      "cash": "900.60400000",
+      "events": [
+        {
+          "order": 1,
+          "price": "99",
+          "queue_ahead": "3",
+          "reason": null,
+          "remaining": "2",
+          "sequence": 1,
+          "side": "buy",
+          "status": "placed"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "2",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 1,
+          "side": "sell",
+          "status": "placed"
+        },
+        {
+          "order": 1,
+          "price": "99",
+          "queue_ahead": "1",
+          "reason": null,
+          "remaining": "2",
+          "sequence": 2,
+          "side": "buy",
+          "status": "queued"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "2",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 2,
+          "side": "sell",
+          "status": "queued"
+        },
+        {
+          "order": 1,
+          "price": "99",
+          "queue_ahead": "0",
+          "reason": null,
+          "remaining": "1.00000000",
+          "sequence": 3,
+          "side": "buy",
+          "status": "partially_filled"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "2",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 3,
+          "side": "sell",
+          "status": "queued"
+        },
+        {
+          "order": 1,
+          "price": "99",
+          "queue_ahead": "0",
+          "reason": "end_of_window",
+          "remaining": "1.00000000",
+          "sequence": 3,
+          "side": "buy",
+          "status": "cancelled"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "2",
+          "reason": "end_of_window",
+          "remaining": "1",
+          "sequence": 3,
+          "side": "sell",
+          "status": "cancelled"
+        }
+      ],
+      "fee_bps": 40,
+      "fill_model": {
+        "assumptions": "Requires an unbroken run of recorded books. A quote joins the best price of one book and fills only from later books, at its own price, from opposing size shown at or beyond that price once no recorded size can be ahead of it. Size shown at its price bounds the queue ahead. Size taken stays spent while its price is shown. Trades between books are unknown and never fill a quote.",
+        "id": "maker_book",
+        "resolution": "order_book",
+        "size": "observed_depth_only",
+        "timeframe": "unknown",
+        "version": 1
+      },
+      "fills": [
+        {
+          "book_sha256": "f9268c932e0646346f93dedaf15e2e5210da5d20ece132e36103ef12fb06b7fc",
+          "cash": "900.60400000",
+          "fee": "0.39600000",
+          "inventory": "2.00000000",
+          "levels": [
+            [
+              "99",
+              "1.00000000"
+            ]
+          ],
+          "order": 1,
+          "price": "99",
+          "quantity": "1.00000000",
+          "sequence": 3,
+          "side": "buy"
+        }
+      ],
+      "inventory": "2.00000000",
+      "ledger": [
+        {
+          "cash": "1000",
+          "frozen": false,
+          "inventory": "1",
+          "observed_ms": 1810000000000,
+          "reserved_cash": "198.792",
+          "reserved_units": "1",
+          "sequence": 1
+        },
+        {
+          "cash": "1000",
+          "frozen": false,
+          "inventory": "1",
+          "observed_ms": 1810000015000,
+          "reserved_cash": "198.792",
+          "reserved_units": "1",
+          "sequence": 2
+        },
+        {
+          "cash": "900.60400000",
+          "frozen": false,
+          "inventory": "2.00000000",
+          "observed_ms": 1810000030000,
+          "reserved_cash": "0",
+          "reserved_units": "0",
+          "sequence": 3
+        }
+      ],
+      "ledger_sha256": "5b70bb44c91e20e4e7989e15756c932cb2d1196c1613c1801ff22f04fdb4c015",
+      "mode": "paper_replay",
+      "ordered_events_sha256": "2a45f6b19e1578fa7046ea7918c3a82495c9e58ad684f72d5671e7dd45123103",
+      "ordered_fill_sha256": "4d675d0d37d120031e681c71cf3ba18d0c664350a0852f7112e6f2e38cfc8cd8",
+      "pair": "XBTUSD",
+      "plan": {
+        "cash": "1000",
+        "first": 1,
+        "frozen": [],
+        "inventory": "1",
+        "last": 3,
+        "lifetime": 4,
+        "max_inventory": "3",
+        "pair": "XBTUSD",
+        "quantity": "2",
+        "reprice_bps": 1000,
+        "venue": "kraken"
+      },
+      "receipt_sha256": "8f81382c776ed4bc47b80439b68d8fc17811fdbea51b75e7fc191edc81aeeecd",
+      "schema_version": "1",
+      "venue": "kraken"
+    },
+    "request": {
+      "cash": "1000",
+      "first": 1,
+      "frozen": [],
+      "inventory": "1",
+      "last": 3,
+      "lifetime": 4,
+      "max_inventory": "3",
+      "pair": "XBTUSD",
+      "quantity": "2",
+      "reprice_bps": 1000,
+      "venue": "kraken"
+    },
+    "status": 200
+  },
+  "partial_fill": {
+    "body": {
+      "books": [
+        {
+          "best_ask": "101",
+          "best_bid": "99",
+          "book_sha256": "92e345e7fd347255a2ac8b8cc52944a6ee9896de5f0d32ed5cce25c724719256",
+          "observed_ms": 1810000000000,
+          "sequence": 1,
+          "source_sequence": "1000"
+        },
+        {
+          "best_ask": "100",
+          "best_bid": "99",
+          "book_sha256": "53e195e0b20da55ac4ee062f0a658daf7dee8ef751a33d1356574342bff6cc44",
+          "observed_ms": 1810000015000,
+          "sequence": 2,
+          "source_sequence": "1001"
+        },
+        {
+          "best_ask": "99",
+          "best_bid": "98",
+          "book_sha256": "d91a93cc93429084579d79e55500c2cfdad22ea6ec71d4e9b989dcbd2ea548cc",
+          "observed_ms": 1810000030000,
+          "sequence": 3,
+          "source_sequence": "1002"
+        },
+        {
+          "best_ask": "99",
+          "best_bid": "98",
+          "book_sha256": "606da52fd5ac2046bc56e19a2c86b3ea5408736b2996a12189304dc8ea40f5d7",
+          "observed_ms": 1810000045000,
+          "sequence": 4,
+          "source_sequence": "1003"
+        },
+        {
+          "best_ask": "99",
+          "best_bid": "98",
+          "book_sha256": "f4ec858570710cb56118a810ac2d935d64e72984d5c3f40c633ec95e3e8f0b14",
+          "observed_ms": 1810000060000,
+          "sequence": 5,
+          "source_sequence": "1004"
+        },
+        {
+          "best_ask": "101",
+          "best_bid": "100",
+          "book_sha256": "100f7c0cc0e904951080604e902270a0602456e7c02bedfd82c380f28df5d308",
+          "observed_ms": 1810000075000,
+          "sequence": 6,
+          "source_sequence": "1005"
+        },
+        {
+          "best_ask": "101",
+          "best_bid": "100",
+          "book_sha256": "8e6f0c0fd8a31339517d7778d67282346c877f6caf2fb400a4a7adc6d4b67b0c",
+          "observed_ms": 1810000090000,
+          "sequence": 7,
+          "source_sequence": "1006"
+        }
+      ],
+      "books_sha256": "fa6873fc20412b7d63de630d4bb170aaae2e98588174150ad0602e972a347efe",
+      "cash": "995.24800000",
+      "events": [
+        {
+          "order": 1,
+          "price": "99",
+          "queue_ahead": "3",
+          "reason": null,
+          "remaining": "2",
+          "sequence": 1,
+          "side": "buy",
+          "status": "placed"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "2",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 1,
+          "side": "sell",
+          "status": "placed"
+        },
+        {
+          "order": 1,
+          "price": "99",
+          "queue_ahead": "1",
+          "reason": null,
+          "remaining": "2",
+          "sequence": 2,
+          "side": "buy",
+          "status": "queued"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "2",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 2,
+          "side": "sell",
+          "status": "queued"
+        },
+        {
+          "order": 1,
+          "price": "99",
+          "queue_ahead": "0",
+          "reason": null,
+          "remaining": "1.00000000",
+          "sequence": 3,
+          "side": "buy",
+          "status": "partially_filled"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "2",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 3,
+          "side": "sell",
+          "status": "queued"
+        },
+        {
+          "order": 1,
+          "price": "99",
+          "queue_ahead": "0",
+          "reason": null,
+          "remaining": "1.00000000",
+          "sequence": 4,
+          "side": "buy",
+          "status": "queued"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "2",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 4,
+          "side": "sell",
+          "status": "queued"
+        },
+        {
+          "order": 1,
+          "price": "99",
+          "queue_ahead": "0",
+          "reason": null,
+          "remaining": "0.00000000",
+          "sequence": 5,
+          "side": "buy",
+          "status": "filled"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "2",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 5,
+          "side": "sell",
+          "status": "queued"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "2",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 5,
+          "side": "sell",
+          "status": "expired"
+        },
+        {
+          "order": 3,
+          "price": "99",
+          "queue_ahead": "2.5",
+          "reason": null,
+          "remaining": "2",
+          "sequence": 5,
+          "side": "sell",
+          "status": "placed"
+        },
+        {
+          "order": 3,
+          "price": "99",
+          "queue_ahead": "0",
+          "reason": null,
+          "remaining": "0.00000000",
+          "sequence": 6,
+          "side": "sell",
+          "status": "filled"
+        },
+        {
+          "order": 4,
+          "price": "100",
+          "queue_ahead": "1.5",
+          "reason": null,
+          "remaining": "2",
+          "sequence": 6,
+          "side": "buy",
+          "status": "placed"
+        },
+        {
+          "order": 5,
+          "price": "101",
+          "queue_ahead": "2",
+          "reason": null,
+          "remaining": "1.00000000",
+          "sequence": 6,
+          "side": "sell",
+          "status": "placed"
+        },
+        {
+          "order": 4,
+          "price": "100",
+          "queue_ahead": "1",
+          "reason": null,
+          "remaining": "2",
+          "sequence": 7,
+          "side": "buy",
+          "status": "queued"
+        },
+        {
+          "order": 5,
+          "price": "101",
+          "queue_ahead": "1",
+          "reason": null,
+          "remaining": "1.00000000",
+          "sequence": 7,
+          "side": "sell",
+          "status": "queued"
+        },
+        {
+          "order": 4,
+          "price": "100",
+          "queue_ahead": "1",
+          "reason": "end_of_window",
+          "remaining": "2",
+          "sequence": 7,
+          "side": "buy",
+          "status": "cancelled"
+        },
+        {
+          "order": 5,
+          "price": "101",
+          "queue_ahead": "1",
+          "reason": "end_of_window",
+          "remaining": "1.00000000",
+          "sequence": 7,
+          "side": "sell",
+          "status": "cancelled"
+        }
+      ],
+      "fee_bps": 120,
+      "fill_model": {
+        "assumptions": "Requires an unbroken run of recorded books. A quote joins the best price of one book and fills only from later books, at its own price, from opposing size shown at or beyond that price once no recorded size can be ahead of it. Size shown at its price bounds the queue ahead. Size taken stays spent while its price is shown. Trades between books are unknown and never fill a quote.",
+        "id": "maker_book",
+        "resolution": "order_book",
+        "size": "observed_depth_only",
+        "timeframe": "unknown",
+        "version": 1
+      },
+      "fills": [
+        {
+          "book_sha256": "d91a93cc93429084579d79e55500c2cfdad22ea6ec71d4e9b989dcbd2ea548cc",
+          "cash": "899.81200000",
+          "fee": "1.18800000",
+          "inventory": "2.00000000",
+          "levels": [
+            [
+              "99",
+              "1.00000000"
+            ]
+          ],
+          "order": 1,
+          "price": "99",
+          "quantity": "1.00000000",
+          "sequence": 3,
+          "side": "buy"
+        },
+        {
+          "book_sha256": "f4ec858570710cb56118a810ac2d935d64e72984d5c3f40c633ec95e3e8f0b14",
+          "cash": "799.62400000",
+          "fee": "1.18800000",
+          "inventory": "3.00000000",
+          "levels": [
+            [
+              "99",
+              "1.00000000"
+            ]
+          ],
+          "order": 1,
+          "price": "99",
+          "quantity": "1.00000000",
+          "sequence": 5,
+          "side": "buy"
+        },
+        {
+          "book_sha256": "100f7c0cc0e904951080604e902270a0602456e7c02bedfd82c380f28df5d308",
+          "cash": "995.24800000",
+          "fee": "2.37600000",
+          "inventory": "1.00000000",
+          "levels": [
+            [
+              "100",
+              "1.50000000"
+            ],
+            [
+              "99",
+              "0.50000000"
+            ]
+          ],
+          "order": 3,
+          "price": "99",
+          "quantity": "2.00000000",
+          "sequence": 6,
+          "side": "sell"
+        }
+      ],
+      "inventory": "1.00000000",
+      "ledger": [
+        {
+          "cash": "1000",
+          "frozen": false,
+          "inventory": "1",
+          "observed_ms": 1810000000000,
+          "reserved_cash": "200.376",
+          "reserved_units": "1",
+          "sequence": 1
+        },
+        {
+          "cash": "1000",
+          "frozen": false,
+          "inventory": "1",
+          "observed_ms": 1810000015000,
+          "reserved_cash": "200.376",
+          "reserved_units": "1",
+          "sequence": 2
+        },
+        {
+          "cash": "899.81200000",
+          "frozen": false,
+          "inventory": "2.00000000",
+          "observed_ms": 1810000030000,
+          "reserved_cash": "100.18800000000",
+          "reserved_units": "1",
+          "sequence": 3
+        },
+        {
+          "cash": "899.81200000",
+          "frozen": false,
+          "inventory": "2.00000000",
+          "observed_ms": 1810000045000,
+          "reserved_cash": "100.18800000000",
+          "reserved_units": "1",
+          "sequence": 4
+        },
+        {
+          "cash": "799.62400000",
+          "frozen": false,
+          "inventory": "3.00000000",
+          "observed_ms": 1810000060000,
+          "reserved_cash": "0",
+          "reserved_units": "2",
+          "sequence": 5
+        },
+        {
+          "cash": "995.24800000",
+          "frozen": false,
+          "inventory": "1.00000000",
+          "observed_ms": 1810000075000,
+          "reserved_cash": "202.400",
+          "reserved_units": "1.00000000",
+          "sequence": 6
+        },
+        {
+          "cash": "995.24800000",
+          "frozen": false,
+          "inventory": "1.00000000",
+          "observed_ms": 1810000090000,
+          "reserved_cash": "0",
+          "reserved_units": "0",
+          "sequence": 7
+        }
+      ],
+      "ledger_sha256": "1b30c3d99ca790c1f5ec8e43bee2fb10df4580d332efdd188ceeb0c3cab90d6c",
+      "mode": "paper_replay",
+      "ordered_events_sha256": "f8d3b7bfd0774ff8c1f08c31ab64ce6299e6bde925d3c177f7c5cddee2b651e5",
+      "ordered_fill_sha256": "d931e49d9b10ac06a3dbde8d2d5c0a440243901f646a37c9c0c8ab414ea96c41",
+      "pair": "ETH-USD",
+      "plan": {
+        "cash": "1000",
+        "first": 1,
+        "frozen": [],
+        "inventory": "1",
+        "last": 7,
+        "lifetime": 4,
+        "max_inventory": "3",
+        "pair": "ETH-USD",
+        "quantity": "2",
+        "reprice_bps": 1000,
+        "venue": "coinbase"
+      },
+      "receipt_sha256": "491a889f9450fb259346b5ab7f0563cb99eec43ee7031f7592ecd0ba5c3eaa8b",
+      "schema_version": "1",
+      "venue": "coinbase"
+    },
+    "request": {
+      "cash": "1000",
+      "first": 1,
+      "frozen": [],
+      "inventory": "1",
+      "last": 7,
+      "lifetime": 4,
+      "max_inventory": "3",
+      "pair": "ETH-USD",
+      "quantity": "2",
+      "reprice_bps": 1000,
+      "venue": "coinbase"
+    },
+    "status": 200
+  },
+  "reprice": {
+    "body": {
+      "books": [
+        {
+          "best_ask": "101",
+          "best_bid": "99",
+          "book_sha256": "5264c0599972e8f3ed84666a1f7e41f28c52ffc09963f123ee21d48b0a0d7722",
+          "observed_ms": 1810000000000,
+          "sequence": 1,
+          "source_sequence": "1000"
+        },
+        {
+          "best_ask": "102",
+          "best_bid": "100",
+          "book_sha256": "7872fa7aa6cb7c170d787350972a66ae55b46c7a75e2588cb71c3462ec60c1ad",
+          "observed_ms": 1810000015000,
+          "sequence": 2,
+          "source_sequence": "1001"
+        },
+        {
+          "best_ask": "103",
+          "best_bid": "101",
+          "book_sha256": "d6ae5fb07b3d4a62ecd8de3e90e2e83b774f654c4a1e79f05ce8525664ecfea0",
+          "observed_ms": 1810000030000,
+          "sequence": 3,
+          "source_sequence": "1002"
+        },
+        {
+          "best_ask": "104",
+          "best_bid": "102",
+          "book_sha256": "0c4adabe1895ae0dabf3599ad2f932ef6e96954a3ca3b0bef131546214ec6dc5",
+          "observed_ms": 1810000045000,
+          "sequence": 4,
+          "source_sequence": "1003"
+        },
+        {
+          "best_ask": "105",
+          "best_bid": "103",
+          "book_sha256": "fe57b6201b11bb55f6c0be9c4f25ca4f78e7dd4d7a8c1c345227ec220f84f11e",
+          "observed_ms": 1810000060000,
+          "sequence": 5,
+          "source_sequence": "1004"
+        }
+      ],
+      "books_sha256": "a4af3c50883014421c4e04e2a1bf03b3ffff2f2d0bd29cc7a4efdbb8357e6e7e",
+      "cash": "1000",
+      "events": [
+        {
+          "order": 1,
+          "price": "99",
+          "queue_ahead": "1",
+          "reason": null,
+          "remaining": "2",
+          "sequence": 1,
+          "side": "buy",
+          "status": "placed"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "1",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 1,
+          "side": "sell",
+          "status": "placed"
+        },
+        {
+          "order": 1,
+          "price": "99",
+          "queue_ahead": "1",
+          "reason": null,
+          "remaining": "2",
+          "sequence": 2,
+          "side": "buy",
+          "status": "queued"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "0",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 2,
+          "side": "sell",
+          "status": "queued"
+        },
+        {
+          "order": 1,
+          "price": "99",
+          "queue_ahead": "1",
+          "reason": "reprice",
+          "remaining": "2",
+          "sequence": 2,
+          "side": "buy",
+          "status": "cancelled"
+        },
+        {
+          "order": 2,
+          "price": "101",
+          "queue_ahead": "0",
+          "reason": "reprice",
+          "remaining": "1",
+          "sequence": 2,
+          "side": "sell",
+          "status": "cancelled"
+        },
+        {
+          "order": 3,
+          "price": "100",
+          "queue_ahead": "1",
+          "reason": null,
+          "remaining": "2",
+          "sequence": 2,
+          "side": "buy",
+          "status": "placed"
+        },
+        {
+          "order": 4,
+          "price": "102",
+          "queue_ahead": "1",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 2,
+          "side": "sell",
+          "status": "placed"
+        },
+        {
+          "order": 3,
+          "price": "100",
+          "queue_ahead": "1",
+          "reason": null,
+          "remaining": "2",
+          "sequence": 3,
+          "side": "buy",
+          "status": "queued"
+        },
+        {
+          "order": 4,
+          "price": "102",
+          "queue_ahead": "0",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 3,
+          "side": "sell",
+          "status": "queued"
+        },
+        {
+          "order": 3,
+          "price": "100",
+          "queue_ahead": "1",
+          "reason": "reprice",
+          "remaining": "2",
+          "sequence": 3,
+          "side": "buy",
+          "status": "cancelled"
+        },
+        {
+          "order": 4,
+          "price": "102",
+          "queue_ahead": "0",
+          "reason": "reprice",
+          "remaining": "1",
+          "sequence": 3,
+          "side": "sell",
+          "status": "cancelled"
+        },
+        {
+          "order": 5,
+          "price": "101",
+          "queue_ahead": "1",
+          "reason": null,
+          "remaining": "2",
+          "sequence": 3,
+          "side": "buy",
+          "status": "placed"
+        },
+        {
+          "order": 6,
+          "price": "103",
+          "queue_ahead": "1",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 3,
+          "side": "sell",
+          "status": "placed"
+        },
+        {
+          "order": 5,
+          "price": "101",
+          "queue_ahead": "1",
+          "reason": null,
+          "remaining": "2",
+          "sequence": 4,
+          "side": "buy",
+          "status": "queued"
+        },
+        {
+          "order": 6,
+          "price": "103",
+          "queue_ahead": "0",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 4,
+          "side": "sell",
+          "status": "queued"
+        },
+        {
+          "order": 5,
+          "price": "101",
+          "queue_ahead": "1",
+          "reason": "reprice",
+          "remaining": "2",
+          "sequence": 4,
+          "side": "buy",
+          "status": "cancelled"
+        },
+        {
+          "order": 6,
+          "price": "103",
+          "queue_ahead": "0",
+          "reason": "reprice",
+          "remaining": "1",
+          "sequence": 4,
+          "side": "sell",
+          "status": "cancelled"
+        },
+        {
+          "order": 7,
+          "price": "102",
+          "queue_ahead": "1",
+          "reason": null,
+          "remaining": "2",
+          "sequence": 4,
+          "side": "buy",
+          "status": "placed"
+        },
+        {
+          "order": 8,
+          "price": "104",
+          "queue_ahead": "1",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 4,
+          "side": "sell",
+          "status": "placed"
+        },
+        {
+          "order": 7,
+          "price": "102",
+          "queue_ahead": "1",
+          "reason": null,
+          "remaining": "2",
+          "sequence": 5,
+          "side": "buy",
+          "status": "queued"
+        },
+        {
+          "order": 8,
+          "price": "104",
+          "queue_ahead": "0",
+          "reason": null,
+          "remaining": "1",
+          "sequence": 5,
+          "side": "sell",
+          "status": "queued"
+        },
+        {
+          "order": 7,
+          "price": "102",
+          "queue_ahead": "1",
+          "reason": "end_of_window",
+          "remaining": "2",
+          "sequence": 5,
+          "side": "buy",
+          "status": "cancelled"
+        },
+        {
+          "order": 8,
+          "price": "104",
+          "queue_ahead": "0",
+          "reason": "end_of_window",
+          "remaining": "1",
+          "sequence": 5,
+          "side": "sell",
+          "status": "cancelled"
+        }
+      ],
+      "fee_bps": 120,
+      "fill_model": {
+        "assumptions": "Requires an unbroken run of recorded books. A quote joins the best price of one book and fills only from later books, at its own price, from opposing size shown at or beyond that price once no recorded size can be ahead of it. Size shown at its price bounds the queue ahead. Size taken stays spent while its price is shown. Trades between books are unknown and never fill a quote.",
+        "id": "maker_book",
+        "resolution": "order_book",
+        "size": "observed_depth_only",
+        "timeframe": "unknown",
+        "version": 1
+      },
+      "fills": [],
+      "inventory": "1",
+      "ledger": [
+        {
+          "cash": "1000",
+          "frozen": false,
+          "inventory": "1",
+          "observed_ms": 1810000000000,
+          "reserved_cash": "200.376",
+          "reserved_units": "1",
+          "sequence": 1
+        },
+        {
+          "cash": "1000",
+          "frozen": false,
+          "inventory": "1",
+          "observed_ms": 1810000015000,
+          "reserved_cash": "202.400",
+          "reserved_units": "1",
+          "sequence": 2
+        },
+        {
+          "cash": "1000",
+          "frozen": false,
+          "inventory": "1",
+          "observed_ms": 1810000030000,
+          "reserved_cash": "204.424",
+          "reserved_units": "1",
+          "sequence": 3
+        },
+        {
+          "cash": "1000",
+          "frozen": false,
+          "inventory": "1",
+          "observed_ms": 1810000045000,
+          "reserved_cash": "206.448",
+          "reserved_units": "1",
+          "sequence": 4
+        },
+        {
+          "cash": "1000",
+          "frozen": false,
+          "inventory": "1",
+          "observed_ms": 1810000060000,
+          "reserved_cash": "0",
+          "reserved_units": "0",
+          "sequence": 5
+        }
+      ],
+      "ledger_sha256": "4fb4bfe3e6bbfd359db768bc83af7807792deea0511eeaf4fb9f63d6f3dc0484",
+      "mode": "paper_replay",
+      "ordered_events_sha256": "289db7cd6073dfd2d38f9bf1a1c35067788d883fc630ab256a65a5ffe7f7fd0f",
+      "ordered_fill_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "pair": "BTC-USD",
+      "plan": {
+        "cash": "1000",
+        "first": 1,
+        "frozen": [],
+        "inventory": "1",
+        "last": 5,
+        "lifetime": 4,
+        "max_inventory": "3",
+        "pair": "BTC-USD",
+        "quantity": "2",
+        "reprice_bps": 10,
+        "venue": "coinbase"
+      },
+      "receipt_sha256": "f063289f5b74aa7186490b3eed6715fd54462d80ee89b9b54ce3df60df51f44e",
+      "schema_version": "1",
+      "venue": "coinbase"
+    },
+    "request": {
+      "cash": "1000",
+      "first": 1,
+      "frozen": [],
+      "inventory": "1",
+      "last": 5,
+      "lifetime": 4,
+      "max_inventory": "3",
+      "pair": "BTC-USD",
+      "quantity": "2",
+      "reprice_bps": 10,
+      "venue": "coinbase"
+    },
+    "status": 200
+  },
+  "too_large": {
+    "body": {
+      "code": "maker_request_too_large"
+    },
+    "request": {
+      "cash": "1111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111111",
+      "first": 1,
+      "frozen": [],
+      "inventory": "1",
+      "last": 7,
+      "lifetime": 4,
+      "max_inventory": "3",
+      "pair": "ETH-USD",
+      "quantity": "2",
+      "reprice_bps": 1000,
+      "venue": "coinbase"
+    },
+    "status": 413
+  },
+  "unfunded": {
+    "body": {
+      "books": [
+        {
+          "best_ask": "101",
+          "best_bid": "99",
+          "book_sha256": "92e345e7fd347255a2ac8b8cc52944a6ee9896de5f0d32ed5cce25c724719256",
+          "observed_ms": 1810000000000,
+          "sequence": 1,
+          "source_sequence": "1000"
+        },
+        {
+          "best_ask": "100",
+          "best_bid": "99",
+          "book_sha256": "53e195e0b20da55ac4ee062f0a658daf7dee8ef751a33d1356574342bff6cc44",
+          "observed_ms": 1810000015000,
+          "sequence": 2,
+          "source_sequence": "1001"
+        },
+        {
+          "best_ask": "99",
+          "best_bid": "98",
+          "book_sha256": "d91a93cc93429084579d79e55500c2cfdad22ea6ec71d4e9b989dcbd2ea548cc",
+          "observed_ms": 1810000030000,
+          "sequence": 3,
+          "source_sequence": "1002"
+        },
+        {
+          "best_ask": "99",
+          "best_bid": "98",
+          "book_sha256": "606da52fd5ac2046bc56e19a2c86b3ea5408736b2996a12189304dc8ea40f5d7",
+          "observed_ms": 1810000045000,
+          "sequence": 4,
+          "source_sequence": "1003"
+        },
+        {
+          "best_ask": "99",
+          "best_bid": "98",
+          "book_sha256": "f4ec858570710cb56118a810ac2d935d64e72984d5c3f40c633ec95e3e8f0b14",
+          "observed_ms": 1810000060000,
+          "sequence": 5,
+          "source_sequence": "1004"
+        },
+        {
+          "best_ask": "101",
+          "best_bid": "100",
+          "book_sha256": "100f7c0cc0e904951080604e902270a0602456e7c02bedfd82c380f28df5d308",
+          "observed_ms": 1810000075000,
+          "sequence": 6,
+          "source_sequence": "1005"
+        },
+        {
+          "best_ask": "101",
+          "best_bid": "100",
+          "book_sha256": "8e6f0c0fd8a31339517d7778d67282346c877f6caf2fb400a4a7adc6d4b67b0c",
+          "observed_ms": 1810000090000,
+          "sequence": 7,
+          "source_sequence": "1006"
+        }
+      ],
+      "books_sha256": "fa6873fc20412b7d63de630d4bb170aaae2e98588174150ad0602e972a347efe",
+      "cash": "198.351",
+      "events": [],
+      "fee_bps": 120,
+      "fill_model": {
+        "assumptions": "Requires an unbroken run of recorded books. A quote joins the best price of one book and fills only from later books, at its own price, from opposing size shown at or beyond that price once no recorded size can be ahead of it. Size shown at its price bounds the queue ahead. Size taken stays spent while its price is shown. Trades between books are unknown and never fill a quote.",
+        "id": "maker_book",
+        "resolution": "order_book",
+        "size": "observed_depth_only",
+        "timeframe": "unknown",
+        "version": 1
+      },
+      "fills": [],
+      "inventory": "0",
+      "ledger": [
+        {
+          "cash": "198.351",
+          "frozen": false,
+          "inventory": "0",
+          "observed_ms": 1810000000000,
+          "reserved_cash": "0",
+          "reserved_units": "0",
+          "sequence": 1
+        },
+        {
+          "cash": "198.351",
+          "frozen": false,
+          "inventory": "0",
+          "observed_ms": 1810000015000,
+          "reserved_cash": "0",
+          "reserved_units": "0",
+          "sequence": 2
+        },
+        {
+          "cash": "198.351",
+          "frozen": false,
+          "inventory": "0",
+          "observed_ms": 1810000030000,
+          "reserved_cash": "0",
+          "reserved_units": "0",
+          "sequence": 3
+        },
+        {
+          "cash": "198.351",
+          "frozen": false,
+          "inventory": "0",
+          "observed_ms": 1810000045000,
+          "reserved_cash": "0",
+          "reserved_units": "0",
+          "sequence": 4
+        },
+        {
+          "cash": "198.351",
+          "frozen": false,
+          "inventory": "0",
+          "observed_ms": 1810000060000,
+          "reserved_cash": "0",
+          "reserved_units": "0",
+          "sequence": 5
+        },
+        {
+          "cash": "198.351",
+          "frozen": false,
+          "inventory": "0",
+          "observed_ms": 1810000075000,
+          "reserved_cash": "0",
+          "reserved_units": "0",
+          "sequence": 6
+        },
+        {
+          "cash": "198.351",
+          "frozen": false,
+          "inventory": "0",
+          "observed_ms": 1810000090000,
+          "reserved_cash": "0",
+          "reserved_units": "0",
+          "sequence": 7
+        }
+      ],
+      "ledger_sha256": "681116e4280a77ecea8e9289869ffac522eb662fa0a8f3d18551e3c819c62394",
+      "mode": "paper_replay",
+      "ordered_events_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "ordered_fill_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+      "pair": "ETH-USD",
+      "plan": {
+        "cash": "198.351",
+        "first": 1,
+        "frozen": [],
+        "inventory": "0",
+        "last": 7,
+        "lifetime": 4,
+        "max_inventory": "3",
+        "pair": "ETH-USD",
+        "quantity": "2",
+        "reprice_bps": 1000,
+        "venue": "coinbase"
+      },
+      "receipt_sha256": "ffea645131c4ae7ba342fe58620e3fdbe85d7a8efe9451476d7c472c83255888",
+      "schema_version": "1",
+      "venue": "coinbase"
+    },
+    "request": {
+      "cash": "198.351",
+      "first": 1,
+      "frozen": [],
+      "inventory": "0",
+      "last": 7,
+      "lifetime": 4,
+      "max_inventory": "3",
+      "pair": "ETH-USD",
+      "quantity": "2",
+      "reprice_bps": 1000,
+      "venue": "coinbase"
+    },
+    "status": 200
+  }
+}
