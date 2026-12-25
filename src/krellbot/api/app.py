@@ -1706,6 +1706,10 @@ def create_app(
             dist_dir=_resolve_dist_dir(dist_dir),
             home=state.home,
         )
+    else:
+        from krellbot.api import tradingview
+
+        tradingview.register(app)
 
     @app.post("/api/v1/session/bootstrap")
     async def bootstrap(request: Request) -> Response:
