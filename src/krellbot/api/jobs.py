@@ -3646,6 +3646,15 @@ class JobManager:
         with ``sweep_not_saved``. A sweep that recorded every trial reads
         ``succeeded`` even when every trial was refused: its trials say what
         scored. Messages are fixed text chosen by code.
+
+        With more than one research worker, a grid of more than one trial
+        that is no search and declares no holdout bounds is scored in a few
+        processes (``trial_workers``, ADR 1159), as an expanded walk-forward's
+        in-sample trials are (ADR 0711). Each hands back its outcome and the
+        bars it scored. This thread still records every trial in the planned
+        order, and only once the processes have ended does it select and score
+        the holdout. So a sweep that completes writes and answers the same as
+        with one worker.
         """
 
         from krellbot.application.research import ResearchService, holdout_lock_key
@@ -3722,20 +3731,69 @@ class JobManager:
             if control is not None:
                 control.report(done, total, SWEEP_PROGRESS_UNIT)
 
-        started = _sweep_clock()
-        sweep = execute(
-            trials,
-            ledger=ledger,
-            results=results,
-            run_trial=lambda trial: self._run_sweep_trial(
+        def score_here(trial: SweepTrial) -> TrialOutcome:
+            return self._run_sweep_trial(
                 trial, base_request, base_identity, base_payload, sweep_digest, service, control, reached, scored
-            ),
-            not_reached=not_reached,
-            stop_requested=control.cancel_requested if control is not None else None,
-            deadline_passed=lambda: _sweep_clock() - started >= SWEEP_WALL_TIME_LIMIT_S,
-            report=report,
-            on_trial=record,
-        )
+            )
+
+        started = _sweep_clock()
+
+        def deadline_passed() -> bool:
+            return _sweep_clock() - started >= SWEEP_WALL_TIME_LIMIT_S
+
+        run_trial: Callable[[SweepTrial], TrialOutcome] = score_here
+        with ExitStack() as resources:
+            # A grid's trials do not depend on each other, so with research workers a few processes score them
+            # (``trial_workers``, ADR 1159). A search picks each variant from the scores so far, and declared holdout
+            # bounds are locked by this thread alone, so those trials run here. So does a grid of one trial.
+            workers = min(len(trials), trial_workers.width(self._limit))
+            grid = optimizer is None and base_request.holdout_from_ms is None and base_request.holdout_to_ms is None
+            pool = trial_workers.open_pool(resources, workers) if grid and workers > 1 else None
+            if pool is not None:
+                consume = trial_workers.ordered(
+                    pool,
+                    workers,
+                    trials,
+                    partial(
+                        trial_workers.score_with_windows,
+                        home=self._home,
+                        request=base_request,
+                        identity=base_identity,
+                        payload=base_payload,
+                        digest=sweep_digest,
+                    ),
+                    # This thread's own run notes its bars itself.
+                    lambda trial: (score_here(trial), {}),
+                    control.cancel_requested if control is not None else lambda: False,
+                    deadline_passed,
+                    lambda handed_back: (self._cancelled_once_scored(handed_back[0]), handed_back[1]),
+                )
+
+                def from_workers(trial: SweepTrial) -> TrialOutcome:
+                    try:
+                        outcome, windows = consume(trial)
+                    except Exception:
+                        # Bars this thread's own run noted stand, as with one worker. Otherwise which bars the trial
+                        # scored cannot be known, so no holdout is scored after it.
+                        scored.setdefault(trial.trial_id, None)
+                        raise
+                    # The bars it scored join the record with the trial, in the planned order.
+                    scored.update(windows)
+                    return outcome
+
+                run_trial = from_workers
+            sweep = execute(
+                trials,
+                ledger=ledger,
+                results=results,
+                run_trial=run_trial,
+                not_reached=not_reached,
+                stop_requested=control.cancel_requested if control is not None else None,
+                deadline_passed=deadline_passed,
+                report=report,
+                on_trial=record,
+            )
+        # Every process has ended here: the selection and the holdout run are this thread's alone.
         coverage = results.get("coverage")
         stopped: dict = {} if not isinstance(coverage, dict) else {"coverage": coverage}
         if sweep.stopped is not None:

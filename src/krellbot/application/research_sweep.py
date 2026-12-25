@@ -20,7 +20,10 @@ The caps:
     (``sweep_size_refusal``), and again before its first trial if the pack
     grew in between.
   * One trial at a time, inside the one running job: a sweep is one job, so
-    the job queue's limits are unchanged.
+    the job queue's limits are unchanged. With research workers the job
+    layer scores a grid's trials in a few processes, ahead of the one it
+    records (``krellbot.api.trial_workers``, ADR 1159), and still records
+    them here one at a time, in order, as one worker does.
   * ``SWEEP_WALL_TIME_LIMIT_S`` (15 minutes) of wall time, checked before
     each trial starts. A trial that has started runs to its end, because a
     backtest is never cut short, and the holdout run follows a sweep that
