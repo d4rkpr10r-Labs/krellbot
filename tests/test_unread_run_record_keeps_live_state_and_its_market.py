@@ -155,3 +155,40 @@ def test_paper_service_names_the_market_reserved_by_an_unread_live_run(tmp_path)
     assert not result.ok
     assert result.code == "already_armed"
     assert config.config_path(tmp_path).read_bytes() == before
+
+
+@pytest.mark.parametrize("venue", ["hyperliquid", "hollaex"])
+def test_public_paper_market_is_a_known_other_venue(tmp_path, venue):
+    _store(tmp_path, {**UNREAD, "venue": venue, "mode": "paper"})
+    assert not run._may_have_live_arm(tmp_path, "kraken")
+
+
+@pytest.mark.parametrize("raw", ["{", '{"armed": {}}'])
+def test_corrupt_config_cannot_free_a_market_or_cash(tmp_path, raw):
+    config.config_path(tmp_path).write_text(raw, encoding="utf-8")
+    assert run._may_have_live_arm(tmp_path, "kraken")
+    assert would_over_reserve(tmp_path, new_starting_cash=Decimal(100), new_cap=Decimal(1))
+    assert config.config_path(tmp_path).read_text(encoding="utf-8") == raw
+
+
+def test_config_load_error_keeps_marker_and_holds_cash(tmp_path, monkeypatch):
+    def failed_load(_home):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(config, "load_config", failed_load)
+    assert run._may_have_live_arm(tmp_path, "kraken")
+    assert would_over_reserve(tmp_path, new_starting_cash=Decimal(100), new_cap=Decimal(1))
+
+
+def test_readable_live_cash_is_excluded_from_the_paper_pool(tmp_path):
+    _store(tmp_path, {**PAPER, "mode": "live", "starting_cash": "1000"})
+    assert not would_over_reserve(tmp_path, new_starting_cash=Decimal(100), new_cap=Decimal(100))
+    assert would_over_reserve(tmp_path, new_starting_cash=Decimal(100), new_cap=Decimal(101))
+
+
+def test_unread_market_matches_both_exchange_and_pair(tmp_path):
+    _store(tmp_path, UNREAD)
+    cfg = config.load_config(tmp_path)
+    assert config.unread_market(cfg, "kraken", "SUIUSD")
+    assert not config.unread_market(cfg, "kraken", "ETHUSD")
+    assert not config.unread_market(cfg, "coinbase", "SUIUSD")

@@ -4138,7 +4138,7 @@ def _may_have_live_arm(home: Path, venue: str) -> bool:
         return True
     for entry in config.unread:
         name = entry.get("venue") if isinstance(entry, dict) else None
-        if not isinstance(name, str) or name not in kb_secrets.VENUES:
+        if not isinstance(name, str) or (name not in kb_secrets.VENUES and name not in PUBLIC_MARKETS):
             return True
         if name == venue and entry.get("mode") != "paper":
             return True
