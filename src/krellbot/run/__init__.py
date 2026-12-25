@@ -3263,14 +3263,21 @@ def _close_locked(
 
 
 def _default_close_venue(home: Path) -> Callable[[list[kb_config.ArmedPack]], Any]:
-    """The scheduler's own venue setup (``cli.venue_for_tick``) with its default fetch and transport."""
+    """The scheduler's own venue setup (``cli.venue_for_tick``) with its default fetch and transport.
+
+    When every arm given is a paper arm on a public market (Hyperliquid,
+    HollaEx), candles come from that venue's own public feed, as its scheduled
+    tick reads them (``cli._public_tick_fetch``): the execution transport
+    cannot read Hyperliquid's spot candles. Any other list, and so every live
+    arm, keeps the default fetch.
+    """
 
     def open_venue(armed_list: list[kb_config.ArmedPack]) -> Any:
         from krellbot import cli as kb_cli
 
-        return kb_cli.venue_for_tick(
-            home, armed_list, transport=kb_cli._default_transport(), fetch=kb_cli._default_fetch
-        )
+        public = bool(armed_list) and all(a.mode == "paper" and a.venue in PUBLIC_MARKETS for a in armed_list)
+        fetch = kb_cli._public_tick_fetch if public else kb_cli._default_fetch
+        return kb_cli.venue_for_tick(home, armed_list, transport=kb_cli._default_transport(), fetch=fetch)
 
     return open_venue
 

@@ -268,13 +268,38 @@ class ArmCountUntrusted(OSError):
 _MISSING = object()
 
 
+# On Windows a read handle open on config.json denies its atomic replacement
+# (Python opens files without delete sharing), so a status read could fail a
+# Stop. In this process, reads and the one replacement of a save take turns
+# under this lock (ADR 0629). A status read takes no writer or entry lock, and
+# nothing is decoded, projected or hashed under it. POSIX needs no lock.
+_CONFIG_IO = threading.RLock() if os.name == "nt" else nullcontext()
+
+
+def read_config_bytes(home: Path) -> bytes:
+    """config.json's bytes, read through one handle that is closed again before this returns."""
+    with _CONFIG_IO:
+        return config_path(home).read_bytes()
+
+
+def _publish_config(path: Path, data: bytes) -> None:
+    """Replace config.json once (``paths.atomic_write``), under the save lock the caller holds."""
+    with _CONFIG_IO:
+        paths.atomic_write(path, data)
+
+
 def load_config(home: Path) -> Config:
     """Load the armed-pack config. Returns an empty Config if the file is missing."""
     path = config_path(home)
     if not path.exists():
         return Config(loaded=LoadedFile(raw={}, keys=frozenset()))
+    return read_existing_config(home)
+
+
+def read_existing_config(home: Path) -> Config:
+    """``load_config`` from one read of a file the caller saw: it raises ``FileNotFoundError`` once that file is gone."""
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(read_config_bytes(home).decode("utf-8"))
     except json.JSONDecodeError:
         return Config()
     if not isinstance(raw, dict):
@@ -390,7 +415,7 @@ def save_config(home: Path, config: Config) -> None:
                 exact = False
             if config.retiring is not None or numbered:
                 _transfer_paper_exits(home, payload, config.retiring, numbered)
-            paths.atomic_write(path, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
+            _publish_config(path, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
         except BaseException:
             for record in numbered:
                 record.arm_id = NEW_ARM_ID  # the numbers stay used: a gap, never a repeat

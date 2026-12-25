@@ -209,8 +209,10 @@ This is what the engine does today.
   `closed_by_operator_at` until you resume new buys, or stop the run and arm
   it again. It refuses, writing nothing, while ownership is ambiguous, an
   order on the venue is unresolved, a tick is running, or nothing is owned.
-  It runs under the kill switch. On live it is settled from the venue's
-  record (see [live.md](live.md#close-position)).
+  It runs under the kill switch. On Hyperliquid and HollaEx it prices the
+  sale from the venue's own public candles, the ones the run's tick reads.
+  On live it is settled from the venue's record (see
+  [live.md](live.md#close-position)).
 - **Kill switch, paper.** New paper arms are refused with
   `kill_switch_engaged`. Every paper tick suppresses entries and journals
   `kill_switch: true`, while exits, stop repair and `raise_stop` run.

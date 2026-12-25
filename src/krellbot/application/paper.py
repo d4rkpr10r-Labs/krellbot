@@ -1035,16 +1035,20 @@ def _capital_skipped_pack_id(pack_id: object) -> str | None:
 def _capital_config(home: Path) -> tuple[str, list[kb_config.ArmedPack], int]:
     """``(config state, loaded records in config order, entries config.load_config dropped)``.
 
-    The records are ``config.load_config``'s own, the list both ``run.tick`` and the arm-time check
-    read. A config it cannot load (it raises on a value that is not a number) or that is not a JSON
-    object with an ``armed`` list is ``unreadable``: nothing in it is counted.
+    The records are decoded as ``config.load_config`` decodes them, the list both ``run.tick`` and
+    the arm-time check read. A config it cannot load (it raises on a value that is not a number) or
+    that is not a JSON object with an ``armed`` list is ``unreadable``: nothing in it is counted. The
+    records and the entry count come from one read, so a stop saved between two reads never shows
+    as an unreadable entry, and a file removed after the existence check is ``unreadable``, never
+    an empty account.
     """
     path = kb_config.config_path(home)
     if not path.exists():
         return CAPITAL_CONFIG_MISSING, [], 0
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
-        loaded = kb_config.load_config(home).armed
+        snapshot = kb_config.read_existing_config(home)
+        raw = snapshot.loaded.raw if snapshot.loaded is not None else None
+        loaded = snapshot.armed
     except (OSError, ValueError, ArithmeticError, TypeError, RecursionError):
         return CAPITAL_CONFIG_UNREADABLE, [], 0
     entries = raw.get("armed", []) if isinstance(raw, dict) else None
@@ -3775,7 +3779,7 @@ def _revision(home: Path) -> str | None:
     path = kb_config.config_path(home)
     if not path.exists():
         return None
-    return hashlib.sha256(path.read_bytes()).hexdigest()
+    return hashlib.sha256(kb_config.read_config_bytes(home)).hexdigest()
 
 
 def _resolve_pair(pack_path: Path, venue: str) -> str:
