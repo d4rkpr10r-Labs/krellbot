@@ -365,6 +365,91 @@ def test_a_revision_whose_newest_run_fails_a_check_is_shown_from_an_older_run_th
     assert body["left_out"] == [{"revision_id": revisions[1], "job_id": ids[1], "reason": "not_checked"}]
 
 
+def test_a_revision_a_holdout_covers_is_listed_at_once_and_spends_one_check(home: Path, monkeypatch) -> None:
+    bench = _Bench(home, monkeypatch)
+    ids, revisions = bench.seed()
+    # Every run of a revision on these conditions meets the same lock over the same bars: one check finds it.
+    four_hour = bench.revision(5, timeframe="4h")
+    covered = [bench.run(four_hour, timeframe="1h") for _ in range(4)]
+    _lock(home, "4h")
+
+    status, _headers, body = bench.compare(ids[0])
+
+    assert status == 200, body
+    assert _job_ids(body) == [ids[0], ids[4], ids[3], ids[2], ids[1]]
+    assert body["left_out"] == [{"revision_id": four_hour, "job_id": covered[-1], "reason": "holdout_overlap"}]
+
+    # When the checks run out, its reason is still the holdout, never "not checked".
+    monkeypatch.setattr(revision_comparison, "MAX_COLUMNS", 4)
+    status, _headers, body = bench.compare(ids[0])
+
+    assert status == 200, body
+    assert _job_ids(body) == [ids[0], ids[4], ids[3]]
+    assert body["left_out"] == [
+        {"revision_id": four_hour, "job_id": covered[-1], "reason": "holdout_overlap"},
+        {"revision_id": revisions[2], "job_id": ids[2], "reason": "not_checked"},
+        {"revision_id": revisions[1], "job_id": ids[1], "reason": "not_checked"},
+    ]
+
+
+def test_a_revision_whose_saved_file_is_gone_is_listed_at_once_and_spends_one_check(home: Path, monkeypatch) -> None:
+    bench = _Bench(home, monkeypatch)
+    ids, _revisions = bench.seed()
+    gone = bench.revision(5)
+    runs = [bench.run(gone) for _ in range(7)]
+    bench.service.revision_path(gone).unlink()
+
+    status, _headers, body = bench.compare(ids[0])
+
+    assert status == 200, body
+    assert _job_ids(body) == [ids[0], ids[4], ids[3], ids[2], ids[1]]
+    assert body["left_out"] == [{"revision_id": gone, "job_id": runs[-1], "reason": "revision_unverified"}]
+
+    # A newer run that fails a check of its own does not hide why no run of the revision can pass.
+    bench.jobs._jobs[runs[-1]].result["legacy_receipt"]["metrics"]["trade_count"] = 999
+    status, _headers, body = bench.compare(ids[0])
+
+    assert status == 200, body
+    assert _job_ids(body) == [ids[0], ids[4], ids[3], ids[2], ids[1]]
+    assert body["left_out"] == [{"revision_id": gone, "job_id": runs[-2], "reason": "revision_unverified"}]
+
+
+def test_runs_naming_a_saved_revision_of_another_strategy_spend_one_check(home: Path, monkeypatch) -> None:
+    bench = _Bench(home, monkeypatch)
+    ids, _revisions = bench.seed()
+    elsewhere = bench.revision(6, id="another-strategy")
+    extra = bench.revision(5)
+    runs = [bench.run(extra) for _ in range(7)]
+    # Every run listed names the open result's strategy, so none of them can be a run of another strategy's pack.
+    for job_id in runs:
+        bench.jobs._jobs[job_id].run["request"]["revision_id"] = elsewhere
+
+    status, _headers, body = bench.compare(ids[0])
+
+    assert status == 200, body
+    assert _job_ids(body) == [ids[0], ids[4], ids[3], ids[2], ids[1]]
+    assert body["left_out"] == [{"revision_id": elsewhere, "job_id": runs[-1], "reason": "revision_unverified"}]
+
+
+def test_a_receipt_sealed_again_with_a_negative_trade_count_is_left_out(home: Path, monkeypatch) -> None:
+    bench = _Bench(home, monkeypatch)
+    ids, revisions = bench.seed(2)
+    job = bench.jobs._jobs[ids[1]]
+    receipt = job.result["legacy_receipt"]
+    receipt["metrics"]["trade_count"] = -1
+    # Its run record and costs record name the new digest: only the count itself is wrong.
+    digest = jobs_module.receipt_canonical_sha256(receipt)
+    job.run["receipt_canonical_sha256"] = digest
+    costs = json.loads(bench.costs(ids[1]).read_text(encoding="utf-8"))
+    bench.costs(ids[1]).write_text(json.dumps({**costs, "receipt_canonical_sha256": digest}), encoding="utf-8")
+
+    status, _headers, body = bench.compare(ids[0])
+
+    assert status == 200, body
+    assert _job_ids(body) == [ids[0]]
+    assert body["left_out"] == [{"revision_id": revisions[1], "job_id": ids[1], "reason": "run_unverified"}]
+
+
 def test_left_out_revisions_are_listed_by_their_newest_run_newest_first(home: Path, monkeypatch) -> None:
     bench = _Bench(home, monkeypatch)
     ids, _revisions = bench.seed(1)

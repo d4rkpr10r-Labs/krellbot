@@ -26,17 +26,21 @@ Serve `GET /api/v1/jobs/{job_id}/revision-comparison` from what finished
 jobs stored, without starting a run or writing a file. The open result sets
 the conditions. Each other saved revision of its strategy with a run on
 exactly those conditions that passes every check gets one column, from its
-newest such run. Every other revision with a run is listed once, with the
-reason its newest run gives, or as not checked when a run of it on those
-conditions is past the bound below. A revision never run is not listed. A
-column needs all of these: the saved revision's bytes hash to its id and
-are the pack the run scored; the run id and receipt digest recompute; the
-receipt states the record's inputs; the stored bar times match the open
-result's, bar for bar; no holdout lock covers a bar the run scored; and its
-costs record names its receipt and states the open result's starting cash.
-Confirmation runs are never compared. A lock file that cannot be read
-refuses the whole comparison. The locks are read again after the last
-column, so a lock taken meanwhile hides what it covers too.
+newest such run. Every other revision with a run is listed once. When a run
+of it on those conditions finds its saved revision gone, changed or another
+strategy's, or a holdout lock over the bars, every run of it would fail the
+same way, so it is listed with that reason at once and spends no more
+checks. Otherwise it is listed as not checked when a run of it on those
+conditions is past the bound below, or else with the reason its newest run
+gives. A revision never run is not listed. A column needs all of these: the
+saved revision's bytes hash to its id and are the pack the run scored; the
+run id and receipt digest recompute; the receipt states the record's
+inputs; the stored bar times match the open result's, bar for bar; no
+holdout lock covers a bar the run scored; and its costs record names its
+receipt and states the open result's starting cash. Confirmation runs are
+never compared. A lock file that cannot be read refuses the whole
+comparison. The locks are read again after the last column, so a lock taken
+meanwhile hides what it covers too.
 
 Read the starting cash from the costs record, not the per-bar file, and do
 not add it to the run id, which would change every existing run id. The

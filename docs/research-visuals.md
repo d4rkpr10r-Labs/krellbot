@@ -230,10 +230,13 @@ fields where its strategy differs from the open result's, with both exact
 values, and counts the rest. **Run identities** lists each column's
 revision, job, run id and receipt digest.
 
-A saved revision that has a run but no column is listed once, with the
-reason its newest run gives, or as `not_checked` when a run of it on these
-conditions is past the limit on checks. A saved revision never run is not
-listed.
+A saved revision that has a run but no column is listed once. When a run of
+it on these conditions finds its saved revision changed, gone or another
+strategy's, or a locked holdout over the bars, every run of it would fail
+the same way, so it is listed with that reason at once. Otherwise it is
+listed as `not_checked` when a run of it on these conditions is past the
+limit on checks, or else with the reason its newest run gives. A saved
+revision never run is not listed.
 
 | Reason | Meaning |
 | --- | --- |
@@ -243,7 +246,7 @@ listed.
 | `other_market`, `other_dataset`, `other_window`, `other_costs`, `other_engine` | It ran on other conditions. |
 | `other_bars` | Its bar times differ from the open result's. |
 | `other_starting_cash` | It started with other cash. |
-| `revision_unverified` | Its saved revision has changed or is gone. |
+| `revision_unverified` | Its saved revision has changed or is gone, or is not the pack its run scored. |
 | `run_unverified` | Its run record or receipt is missing or does not check out. |
 | `costs_unavailable` | It has no readable costs record, as for runs made before M31.7, so its starting cash cannot be checked. |
 | `costs_unverified` | Its costs record names another receipt or states no usable starting cash. |

@@ -8,18 +8,22 @@ The result the comparison is asked for sets the conditions: its market and
 timeframe, dataset bytes, window and holdout bounds, costs, engine, bar
 times and starting cash. Each other saved revision of its strategy with a
 run on exactly those conditions that passes every check gets one column,
-from its newest such run. Every other revision with a run is left out with
-the reason its newest run gives, or as not checked when a run of it on
-those conditions is past the cap below. A column is shown only when
-its run record still hashes to its run id and names its receipt, the
-receipt states the record's inputs, the saved revision's bytes still hash
-to its id and are the pack the run scored, no holdout lock covers a bar it
-scored, and its costs side-car names its receipt and states its starting
-cash. The holdout locks are read once more after the last column, so a
-lock taken meanwhile hides what it covers too. A confirmation run is never
-a column. Columns follow the second each run was created, newest first
-after the open result (``JobManager.revision_runs``): nothing is ranked, and
-these are backtest figures, not market performance.
+from its newest such run. Every other revision with a run is left out once.
+A run of it on those conditions that finds its saved revision gone, changed
+or another strategy's, or a holdout lock over the bars, leaves it out with
+that reason at once, since every run of it would fail the same way.
+Otherwise it is left out as not checked when a run of it on those
+conditions is past the cap below, or else with the reason its newest run
+gives. A column is shown only when its run record still hashes to its run
+id and names its receipt, the receipt states the record's inputs, the saved
+revision's bytes still hash to its id and are the pack the run scored, no
+holdout lock covers a bar it scored, and its costs side-car names its
+receipt and states its starting cash. The holdout locks are read once more
+after the last column, so a lock taken meanwhile hides what it covers too.
+A confirmation run is never a column. Columns follow the second each run
+was created, newest first after the open result
+(``JobManager.revision_runs``): nothing is ranked, and these are backtest
+figures, not market performance.
 
 Each column names its revision by when its meta says it was saved and by
 where its pack differs from the open result's, field by field: at most
@@ -195,10 +199,13 @@ def _covered(locks: dict, key: HoldoutLockKey | None, window: tuple[int, int]) -
 
 
 def _checked(home: Path, jobs: JobManager, service: StrategyDraftService, row: dict, window: tuple[int, int]):
-    """``(_Checked, None)`` for a run every check passes, else ``(None, reason)``.
+    """``(_Checked, None, False)`` for a run every check passes, else ``(None, reason, shared)``.
 
-    Raises ``_Refused`` when the holdout locks cannot be read: then no run
-    may be shown.
+    ``shared`` is true when every run of the revision on these conditions
+    fails the same way: its saved revision is gone, changed or another
+    strategy's, or a holdout lock covers the bars, which have the same pack,
+    market and window for all of them. Raises ``_Refused`` when the holdout
+    locks cannot be read: then no run may be shown.
     """
     run, receipt = row["run"], row["receipt"]
     try:
@@ -215,30 +222,32 @@ def _checked(home: Path, jobs: JobManager, service: StrategyDraftService, row: d
     except (TypeError, ValueError, KeyError, RecursionError, ArithmeticError):
         bound = False
     if not bound or None in figures.values() or type(trades) is not int or trades < 0:
-        return None, RUN_UNVERIFIED
+        return None, RUN_UNVERIFIED, False
     # The run id checks out, so ``inputs`` holds all 13 inputs, each of its own type.
     saved = service.saved_revision(row["revision_id"])
     try:
         pack = strip_editor(saved[0]) if saved is not None else None
-        matches = (
-            pack is not None
-            and pack.get("id") == run["request"]["strategy_id"]
-            and pack_sha256(pack) == inputs["pack_sha256"]
-        )
+        # Every run listed names the open result's strategy (JobManager.revision_runs): this turns on the pack alone.
+        ours = pack is not None and pack.get("id") == run["request"]["strategy_id"]
+        digest = pack_sha256(pack) if ours else None
     except (TypeError, ValueError, KeyError, RecursionError):
-        matches = False
-    if not matches:
-        return None, REVISION_UNVERIFIED
+        digest = None
+    if digest is None:
+        # Gone, changed or another strategy's: no run of this revision can be checked against it.
+        return None, REVISION_UNVERIFIED, True
+    if digest != inputs["pack_sha256"]:
+        # This run scored other bytes than the revision its record names: another run of it may not have.
+        return None, REVISION_UNVERIFIED, False
     key = holdout_lock_key(pack, venue=inputs["venue"], pair=inputs["pair"], timeframe=inputs["tf"])
     if _covered(_locks(home), key, window):
-        return None, HOLDOUT_OVERLAP
+        return None, HOLDOUT_OVERLAP, True
     costs = jobs.costs_side_car(row["job_id"])
     if costs is None:
-        return None, COSTS_UNAVAILABLE
+        return None, COSTS_UNAVAILABLE, False
     # Only a costs side-car that names this run's receipt states its starting cash, as comparison history reads it.
     cash, _legs = costs_of_receipt(costs, run["receipt_canonical_sha256"])
     if cash is None:
-        return None, COSTS_UNVERIFIED
+        return None, COSTS_UNVERIFIED, False
     column = {
         "job_id": row["job_id"],
         "revision_id": row["revision_id"],
@@ -248,7 +257,7 @@ def _checked(home: Path, jobs: JobManager, service: StrategyDraftService, row: d
         **figures,
         "trade_count": trades,
     }
-    return _Checked(column, cash, key, pack), None
+    return _Checked(column, cash, key, pack), None, False
 
 
 def _same(mine: object, theirs: object) -> bool:
@@ -356,7 +365,7 @@ def compare(home: Path, jobs: JobManager, job_id: str) -> tuple[dict | None, str
         return None, RUN_UNVERIFIED
     service = StrategyDraftService(home=home)
     try:
-        first, reason = _checked(home, jobs, service, anchor, window)
+        first, reason, _shared = _checked(home, jobs, service, anchor, window)
         if first is None:
             return None, reason
         cash = Decimal(first.starting_cash)
@@ -387,16 +396,20 @@ def compare(home: Path, jobs: JobManager, job_id: str) -> tuple[dict | None, str
                 # The newest run's reason stands unless an older run of the revision gets a column.
                 left.setdefault(revision, (row["job_id"], reason))
                 continue
-            checked, reason = _checked(home, jobs, service, row, window)
+            checked, reason, shared = _checked(home, jobs, service, row, window)
             if checked is not None and Decimal(checked.starting_cash) != cash:
                 checked, reason = None, OTHER_STARTING_CASH
-            if checked is None:
+            if checked is None and not shared:
                 # As above: an older run of the revision on these conditions may still pass every check.
                 left.setdefault(revision, (row["job_id"], reason))
                 continue
             placed.add(revision)
-            left.pop(revision, None)
-            passed.append(checked)
+            if checked is None:
+                # Every run of it on these conditions fails this way, so none of them spends another check.
+                left[revision] = (row["job_id"], reason)
+            else:
+                left.pop(revision, None)
+                passed.append(checked)
         # Once more after the last column: a lock taken while the columns were read hides what it covers.
         locks = _locks(home)
         if _covered(locks, first.lock_key, window):
