@@ -132,9 +132,10 @@ starts there.
 - **Stop change** is a paper tick raising its resting stop. It shows the
   wallet's stop before and after, never the level requested.
 - **Refusal** is a gate that held what a side was due to do, with the
-  gate's rule and text. It reads that side's own record, so it stays
-  visible where the runs already hold different positions. A replay
-  refusal is a stop that held its decision or a buy it could not fund.
+  gate's rule and the sentence for its code. It reads that side's own
+  record, so it stays visible where the runs already hold different
+  positions. A replay refusal is a stop that held its decision or a buy
+  it could not fund.
 
 A stop fill also offers **Stop crossed on bar N**, the candle that
 reached the trigger, and **Stop set on bar N**. For paper that is the
@@ -316,6 +317,67 @@ then the larger job id, so of two jobs created in one second the larger
 id is read, before and after a restart. The job's fills and costs files
 are each read once, bounded, and nothing is written. The newest-1,000
 view carries neither field.
+
+## Find blocked entries and exits
+
+Under the bar's evidence, **Blocked entries and exits** lists every
+entry or exit that paper or the replay was due to make and a rule held,
+across the whole comparison, not only the bars on the page. Filter by
+**Source** (paper or replay), **Decision** (entries or exits) and
+**Reason**, the code the run recorded, in plain words. Each block names
+its source, decision and reason, the rule that reason stands for, its
+input bar with the time its candle opened, and how the comparison
+counted that bar. Times in the list are UTC; the markers and bars above
+it use this browser's time zone. **Open bar N** shows that bar's
+evidence, on this page or on a page that starts there; each button also
+names its source and decision, so two blocks on one bar keep two names.
+The list shows 20 blocks at a time; **Earlier blocks** and **Later
+blocks** move through them. A new filter starts again from the first
+block. The filters and the page stay while you move between bars, and
+reset when **Why different?** closes.
+
+The list reads the holds the decision markers show, so a refusal marker
+and its block read the same code, rule and words, and on a paged read
+the held bar's own reason says them too. A block is a decision a side
+recorded as held: a paper tick's gate on an entry or exit it was due to
+send and did not, the replay taking no entry on the bar its stop filled,
+or a replay entry it could not fund. A missing fill with no recorded
+gate is not a block. Two holds on one bar are two blocks. Each bar
+counted as *A gate held the signal* has a block, and paper's own holds
+on bars where the runs already differ are listed too. Only this arm's
+paper ticks on this market are read.
+
+Every code this version of Krellbot can record as a hold has its own
+sentence. A test reads those codes from the engine's source, field by
+field, and fails when a new one has none. A code reads its rule only
+from the field that can record it: one from an older or newer version,
+or in a field that cannot record it, reads **Unknown code** and says
+the rule is unknown, never another rule. When part of the journal could
+not be read, the list says how many lines and files, since a block
+recorded there may be missing. A reconciliation hold is read from its
+tick's evidence file: when that file is missing or damaged, the block
+is not listed and that note does not count it, and the bar's own reason
+says its gate is unknown.
+
+A paged read adds `comparison.refusals`: `version`, `total`, `bars`,
+`facets` (counts by `source`, `signal` and `code`, unknown codes as
+`unknown`), `filter`, `matching`, `page` (`start`, `limit` 20,
+`previous`, `next`), up to 20 `items`, and `journal` (`lines` and
+`files` that could not be read, in months since the arm). Each item has
+`index`, `bar_ts`, `class`, `source`, `signal`, `code`, `rule` and
+`text`. Filter with `refusal_source` (`paper` or `replay`),
+`refusal_signal` (`entry` or `exit`), `refusal_code` (1 to 64 lowercase
+letters, digits and underscores) and `refusal_start`, each at most once
+and only on a paged read; anything else is a 400
+`invalid_refusal_filter` before any paper evidence is read. Other
+`refusal_` names are ignored. The answer stays the same size however
+long the run has been armed. A refusal marker's `action` and `text` are
+its block's `code` and sentence, and on a paged read a held bar's
+`reason` and `gate.text` are that sentence too, so
+`loss_limit_unavailable` no longer reads as the daily loss limit, and an
+unknown code no longer reads as its gate's reasons. The replay's holds
+say "the replay", since on this panel "backtest" names the linked
+research run. The newest-1,000 view is unchanged.
 
 ## Strategy review log
 
