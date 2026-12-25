@@ -49,46 +49,58 @@ def _start_worker() -> None:
     threading.Thread(target=_end_with_parent, name="trial-worker-parent", daemon=True).start()
 
 
-# How long, once one process has ended, the others may take to end before they are stopped.
+# How long, once one process has ended or when no trial is in flight, the processes may take to end before they are
+# stopped.
 _GRACE_SECONDS = 2.0
 
 
 class _Trials:
-    """A process pool whose close waits on the processes themselves, so it always ends.
+    """A process pool whose close waits on the processes themselves, never on Python's own cleanup.
 
     Python's own waiting close joins the executor's manager thread, which can
     wait forever on Python 3.10 (gh-94777): a process dies while a trial larger
     than the pipe's buffer is on its way to the pool. And shut early, the
     executor forgets its processes. So this pool keeps the processes it starts
-    and never asks Python to wait: its close returns once every one has ended
-    (``_end``).
+    and the trials it has in flight, and never asks Python to wait: its close
+    returns once every process has ended (``_end``). A trial in flight that
+    never finishes holds it, as it would hold one worker.
     """
 
     def __init__(self, pool: Any) -> None:
-        self._pool, self._processes = pool, {}
+        self._pool, self._processes, self._in_flight = pool, {}, set()
 
     def submit(self, fn: Callable[..., Any], *args: Any) -> Any:
-        future = self._pool.submit(fn, *args)
-        # The executor starts its processes within submit and keeps them only in its private ``_processes``, which
-        # it drops once shut. ``open_pool`` gives no pool at all where that is missing.
-        self._processes.update(self._pool._processes or {})
+        try:
+            future = self._pool.submit(fn, *args)
+        finally:
+            # The executor starts its processes within submit, even one for a trial it then refuses because it
+            # cannot start its own thread, and keeps them only in its private ``_processes``, which it drops once
+            # shut. ``open_pool`` gives no pool at all where that is missing.
+            self._processes.update(self._pool._processes or {})
+        # Until it is done, the close waits for it, however long it takes (``_end``).
+        self._in_flight.add(future)
+        future.add_done_callback(self._in_flight.discard)
         return future
 
     def shutdown(self, wait: bool = True, cancel_futures: bool = False) -> None:
         # Shut, the pool takes no new trials, and its processes end once their trials in flight finish.
         self._pool.shutdown(wait=False, cancel_futures=cancel_futures)
         if wait:
-            _end(list(self._processes.values()))
+            _end(list(self._processes.values()), in_flight=bool(self._in_flight))
 
 
-def _end(processes: list) -> None:
-    """Return once every process has ended, whatever state Python's executor is in.
+def _end(processes: list, *, in_flight: bool) -> None:
+    """Return once every process has ended, even when Python's own cleanup is stuck.
 
-    A shut pool ends its processes together once the trials in flight finish,
-    at most one per process. A process that ends sooner means the pool broke.
-    Either way the others get ``_GRACE_SECONDS``, then are terminated, then
-    killed. A process still there after that fails the job, which then
-    selects nothing.
+    A shut pool ends its processes together once its trials in flight finish,
+    at most one per process. So while a trial is in flight this first waits
+    for a process to end, however long that takes: a trial that never
+    finishes holds it here. A process that ends sooner died, and the pool
+    broke. Then, or at once when no trial is in flight, the other processes
+    get ``_GRACE_SECONDS``, then are terminated, then killed. That also ends
+    a process the executor started for a trial it then refused, which
+    nothing else would. A process still there after that fails the job,
+    which then selects nothing.
     """
 
     from multiprocessing.connection import wait
@@ -101,8 +113,8 @@ def _end(processes: list) -> None:
             for sentinel in ended:
                 del left[sentinel]
 
-    if left:
-        # The trials in flight finish, or a process dies.
+    if left and in_flight:
+        # The trials in flight finish, however long they take, or a process dies.
         for sentinel in wait(list(left)):
             del left[sentinel]
     wait_for_the_rest()

@@ -696,10 +696,69 @@ def test_a_process_left_once_another_has_ended_is_stopped_before_the_close_retur
     for process in (ends, stays):
         process.start()
     try:
-        trial_workers._end([ends, stays])
+        trial_workers._end([ends, stays], in_flight=True)
         assert len(wait([ends.sentinel, stays.sentinel], 0)) == 2
     finally:
         for process in (ends, stays):
+            if process.is_alive():
+                process.kill()
+            process.join()
+
+
+def test_a_trial_in_flight_at_the_close_hands_back_its_outcome_however_long_it_takes(monkeypatch):
+    # Once a process has ended, the others get only a moment; a trial in flight gets as long as it takes.
+    monkeypatch.setattr(trial_workers, "_GRACE_SECONDS", 0.1)
+    earlier = set(multiprocessing.active_children())
+    with ExitStack() as stack:
+        pool = trial_workers.open_pool(stack, 2)
+        assert pool is not None
+        # Ten moments long, and already on its way to a process, so the close cannot cancel it.
+        trial = pool.submit(time.sleep, 1.0)
+        deadline = time.monotonic() + 60
+        while not trial.running():
+            assert time.monotonic() < deadline, "the trial never left for a process"
+            time.sleep(0.01)
+    # It came back (``time.sleep`` gives ``None``) rather than being lost with a stopped process, and nothing is left.
+    assert trial.result(timeout=0) is None and _running(earlier) == []
+
+
+def test_a_process_started_for_a_trial_the_pool_refused_is_stopped_by_the_close(monkeypatch):
+    import concurrent.futures
+
+    started: list = []
+
+    class StartsAProcessThenRaises:
+        """Python's executor when it cannot start its own thread: submit starts a process for the trial, then raises."""
+
+        def __init__(self, **options):
+            self._processes = {}
+
+        def submit(self, fn, *args):
+            # Left to itself, it ends only after a minute: long after a close that stops it.
+            process = multiprocessing.get_context("spawn").Process(target=time.sleep, args=(60,))
+            process.start()
+            started.append(process)
+            self._processes[process.pid] = process
+            raise RuntimeError("can't start new thread")
+
+        def shutdown(self, wait=True, *, cancel_futures=False):
+            self._processes = None
+
+    monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", StartsAProcessThenRaises)
+    monkeypatch.setattr(trial_workers, "_GRACE_SECONDS", 0.1)
+    earlier = set(multiprocessing.active_children())
+    try:
+        with ExitStack() as stack:
+            pool = trial_workers.open_pool(stack, 2)
+            with pytest.raises(RuntimeError):
+                pool.submit(os.getpid)
+        assert _running(earlier) == []
+        # No trial was in flight, so the close did not wait for the process to end by itself: it stopped it.
+        (process,) = started
+        process.join()
+        assert process.exitcode != 0
+    finally:
+        for process in started:
             if process.is_alive():
                 process.kill()
             process.join()
@@ -757,7 +816,7 @@ def size(trial):
 
 
 if __name__ == "__main__":
-    folder = Path(sys.argv[1])
+    folder, close = Path(sys.argv[1]), sys.argv[2]
     with ExitStack() as stack:
         pool = trial_workers.open_pool(stack, 2)
         pool.submit(busy, str(folder), "dies")
@@ -766,8 +825,10 @@ if __name__ == "__main__":
         # Far larger than any pipe buffer, and no worker is free to read it: it is still on its way when one dies.
         large = pool.submit(size, b"x" * (4 << 20))
         wait_for(large.running, "the large trial on its way")
-        # As after a worker raised: the pool takes no new trials.
-        pool.shutdown(wait=False, cancel_futures=True)
+        if close == "after_an_early_shut":
+            # As after a worker raised: the pool takes no new trials. Otherwise, as after a cancel, the job's close
+            # is the pool's first shutdown.
+            pool.shutdown(wait=False, cancel_futures=True)
         # A worker dies as the job closes the pool, and nothing ever asked the pool for an outcome.
         stack.callback(threading.Thread(target=(folder / "die").touch).start)
     alive = [child.pid for child in active_children() if not wait([child.sentinel], 0)]
@@ -778,7 +839,8 @@ if __name__ == "__main__":
 '''
 
 
-def test_a_pool_whose_worker_dies_while_a_large_trial_is_on_its_way_still_closes(tmp_path):
+@pytest.mark.parametrize("close", ["after_an_early_shut", "as_the_first_shutdown"])
+def test_a_pool_whose_worker_dies_while_a_large_trial_is_on_its_way_still_closes(tmp_path, close):
     """Python 3.10's own close waits forever then (gh-94777): the pool's close must end, with every process ended."""
 
     import krellbot
@@ -793,7 +855,7 @@ def test_a_pool_whose_worker_dies_while_a_large_trial_is_on_its_way_still_closes
     log = tmp_path / "close_pool.log"
     with log.open("w", encoding="utf-8") as output:
         job = subprocess.Popen(
-            [sys.executable, str(script), str(folder)], stdout=output, stderr=subprocess.STDOUT, env=env
+            [sys.executable, str(script), str(folder), close], stdout=output, stderr=subprocess.STDOUT, env=env
         )
     try:
         deadline = time.monotonic() + 120

@@ -37,13 +37,17 @@ worker does.
 
 The pool notes each process it starts, since Python's executor forgets them
 once shut, and its close waits on them itself. It waits for the trials in
-flight, at most one per process, then a moment for the other processes,
-which it terminates if they are still there. So every process has ended
-before the job selects, and the close never waits on Python's own cleanup.
-On Python 3.10 that cleanup can wait forever when a process dies while a
-large trial is on its way to the pool (gh-94777). A failure still shuts the
-pool early, and its processes end once their trials in flight finish. An
-expanded walk-forward's pool closes the same way; its results do not change.
+flight, at most one per process, however long they take, then a moment for
+the other processes, which it terminates if they are still there. A trial
+that never finishes holds the close, as it would hold one worker. With no
+trial in flight the processes get only that moment, which also stops one
+the executor started for a trial it then refused. So every process has
+ended before the job selects, and the close never waits on Python's own
+cleanup. On Python 3.10 that cleanup can wait forever when a process dies
+while a large trial is on its way to the pool (gh-94777). A failure still
+shuts the pool early, and its processes end once their trials in flight
+finish. An expanded walk-forward's pool closes the same way; its results do
+not change.
 
 ## Consequences and reversal
 
@@ -66,8 +70,9 @@ memory grows with the workers. What goes to a process and back does not grow
 with the bars. No speed-up has been measured. Starting processes takes time,
 so a small grid may not finish sooner. On Python 3.10, if a process dies
 while a large trial is on its way to the pool, the job still ends, but
-quitting the app then waits forever on Python's stuck cleanup (gh-94777). An
-expanded walk-forward already behaves this way.
+quitting the app then waits forever on Python's stuck cleanup (gh-94777).
+Until this decision the pool's own close waited on that cleanup, so an
+expanded walk-forward's job could itself wait forever. It now ends too.
 
 Set `KRELLBOT_RESEARCH_WORKERS` to 1 to score one trial at a time as before.
 No stored format, scoring or selection rule changes.
