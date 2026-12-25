@@ -462,7 +462,8 @@ function describe(verdict: Verdict, claims: Claims, replay?: number): { title: s
       const title = rest.length === 0 ? "Not verified · no decision can be checked"
         : one ? `Not verified · decision ${verdict.index + 1} cannot be checked`
         : `Not verified · ${marked.length} decisions cannot be checked`;
-      const named = rest.length === 0 && !one ? `all ${marked.length} decisions` : decisions(marked);
+      const named = rest.length > 0 || one ? decisions(marked)
+        : marked.length === 2 ? "both decisions" : `all ${marked.length} decisions`;
       const claim = `The home that made the study file says it blocked ${named} `
         + (one ? `(${reason}). The file carries nothing about it that any home can check, and nothing here checked that claim. `
           : `(decision ${verdict.index + 1}: ${reason}). The file carries nothing about them that any home can check, and `

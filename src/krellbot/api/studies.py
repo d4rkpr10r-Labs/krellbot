@@ -4,10 +4,11 @@ The four loopback routes of the Markets panel. They call `study_transfer` as it 
 returns. Each checks the session, CSRF token, origin and host before it reads the body. Like the large
 recording import, the four share one place, taken before a body is read and held until its worker thread
 ends, and give up an upload that stops sending or a workstation that is stopping. The body is one JSON
-object in UTF-8 with no repeated keys and no NaN or Infinity, read a key and a value at a time, and each
-file in it is a JSON string: the study file reaches the library as its own bytes, and each file has its own
-limit. A cases file's objects and lists are counted before it is parsed. Parsing the body, the study and
-rendering the answer all happen in the worker thread. A refusal carries fixed words only.
+object in UTF-8 with no repeated keys and no NaN or Infinity, read a key and a value at a time and refused
+at the first key it should not hold, and each file in it is a JSON string: the study file reaches the
+library as its own bytes, and each file has its own limit. A cases file's objects and lists are counted
+before it is parsed. Parsing the body, the study and rendering the answer all happen in the worker thread.
+A refusal carries fixed words only.
 
 Nothing is written to the home: a study reads only the forecast registry's masked list and the holdout
 locks, and each replay runs in a temporary ledger outside the home. Nothing is saved, armed or deployed,
@@ -42,8 +43,10 @@ CASES_BYTES = 24 * 1024 * 1024
 # The request's own fields around the files.
 _ENVELOPE = 256
 # The most objects and lists a cases file can hold: one per 16 bytes of its limit. Parsed, each costs 64 bytes
-# or more, so a cases file of nothing else could take over a gigabyte to read. The densest a real case gets is
-# a recorded book level, 28 bytes even as `{"price":"1","quantity":"1"}`, so this refuses no real cases file.
+# or more, so a cases file of nothing else could take over a gigabyte to read. They are counted by their brackets,
+# and brackets inside the file's strings count too. The densest a real case gets is a recorded book level, 28 bytes
+# even as `{"price":"1","quantity":"1"}`, so a real cases file of at most 24 MiB holds fewer than 900,000 objects
+# and lists, and reaches the bound only if the text in its strings holds more than about 670,000 brackets.
 CASES_CONTAINERS = CASES_BYTES // 16
 # JSON whitespace.
 _SPACE = re.compile(r"[ \t\n\r]*")
@@ -97,9 +100,10 @@ def _json(text: str):
     return json.loads(text, object_pairs_hook=predictions._unique_keys, parse_constant=_constant)
 
 
-def _object(text: str) -> dict:
-    """One JSON object of strings and numbers, read a key and a value at a time. Anything else in it, such as an
-    object or a list, is refused where it starts, before any of it is built. Raises ValueError."""
+def _object(text: str, fields: tuple[str, ...]) -> dict:
+    """One JSON object of strings and numbers, read a key and a value at a time. A key that is not one of
+    ``fields``, or that comes again, is refused as soon as it is read, before its value. Any other value, such as
+    an object or a list, is refused where it starts, before any of it is built. Raises ValueError."""
     decoder = json.JSONDecoder(parse_constant=_constant)
     found: dict = {}
 
@@ -116,9 +120,11 @@ def _object(text: str) -> dict:
         if text[at] == "}":
             break
         key, at = decoder.raw_decode(text, at)
-        value, at = decoder.raw_decode(text, next_at(next_at(at, ":") + 1, '"-0123456789'))
+        if key not in fields:
+            raise ValueError("Not a field of this request.")
         if key in found:
             raise ValueError("Repeated key.")
+        value, at = decoder.raw_decode(text, next_at(next_at(at, ":") + 1, '"-0123456789'))
         found[key] = value
         at = next_at(at, ",}")
         if text[at] == "}":
@@ -132,10 +138,12 @@ def _object(text: str) -> dict:
 def _request(raw: bytearray, fields: tuple[str, ...]) -> dict:
     """The body as one JSON object with exactly ``fields``. Raises `_Refusal`."""
     try:
+        # Text takes 1, 2 or 4 bytes a character, and each value is read into text again, briefly at up to 6 while
+        # it widens, so a body can take about nine times its own size while it is read (docs/btc-event-study.md).
         text = raw.decode("utf-8")
         # The thread owns the body from here. Clearing it gives back its memory before the study runs.
         raw.clear()
-        body = _object(text)
+        body = _object(text, fields)
     except (ValueError, RecursionError):
         raise _Refusal(400, "invalid_study_request", _INVALID_REQUEST) from None
     if (
@@ -172,7 +180,7 @@ def _draft(text: str) -> tuple[bytes, dict]:
 def _cases(text: str):
     """The cases file as JSON. The library checks every case."""
     _sized(text, CASES_BYTES, "invalid_study_cases", _INVALID_CASES)
-    # Each object and list starts with a bracket. Counting the brackets in strings too counts at least as many.
+    # Each object and list starts with a bracket, so counting every bracket, in strings too, counts at least as many.
     if text.count("{") + text.count("[") > CASES_CONTAINERS:
         raise _Refusal(400, "invalid_study_cases", _INVALID_CASES)
     try:

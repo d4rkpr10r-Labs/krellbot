@@ -327,6 +327,15 @@ const UNVERIFIABLE = [
     + "nothing about them that any home can check, and nothing here checked those claims. The cases match the file's "
     + "case digests, but no decision was compared, and neither were the effect counts, the coverage, the common scores "
     + "or the study digest."],
+  // The engine's answer for a file that marks every decision blocked, read against claims of two decisions.
+  ["both decisions", { ...examples.inspected_all_blocked, count: 2, inputs: examples.inspected_all_blocked.inputs.slice(0, 2),
+    blocked: [0, 1] }, examples.unverifiable_all_blocked, "decisions 1 and 2",
+    ["Decision 1 · blocked where it was made", "Decision 2 · blocked where it was made"],
+    "Not verified · no decision can be checked",
+    "The home that made the study file says it blocked both decisions (decision 1: holdout overlap). The file carries "
+    + "nothing about them that any home can check, and nothing here checked those claims. The cases match the file's "
+    + "case digests, but no decision was compared, and neither were the effect counts, the coverage, the common scores "
+    + "or the study digest."],
 ] as const;
 
 it.each(UNVERIFIABLE)("says which decisions were compared when the home that made the study file blocked %s",
@@ -445,6 +454,8 @@ const MISMATCHED: [string, Route, unknown, unknown?][] = [
   ["a new study file with a field it does not expect", "export", { ...created, performance: "+12%" }],
   ["claims with too few cases", "inspect", { ...examples.inspected, count: 2 }],
   ["claims of a blocked decision it does not hold", "inspect", { ...examples.inspected, blocked: [3] }],
+  ["claims of blocked decisions out of order", "inspect", { ...examples.inspected_two_blocked, blocked: [2, 0] }],
+  ["claims of one blocked decision twice", "inspect", { ...examples.inspected_two_blocked, blocked: [0, 0] }],
   ["claims with a repeated case", "inspect", { ...examples.inspected, inputs: [created.inputs[0], created.inputs[0], created.inputs[2]] }],
   ["a new study file whose decisions are of other cases", "export",
     { ...created, inputs: [created.inputs[1], created.inputs[0], created.inputs[2]] }],
@@ -456,6 +467,8 @@ const MISMATCHED: [string, Route, unknown, unknown?][] = [
     { ...examples.verified, study_sha256: BLOCKED_CLAIMS.study_sha256 }, BLOCKED_CLAIMS],
   ["a decision this home blocks that the file marks blocked", "verify", examples.blocked, BLOCKED_CLAIMS],
   ["an unverifiable decision the file does not mark blocked", "verify", examples.unverifiable],
+  ["an unverifiable decision after the first the file marks blocked", "verify",
+    { ...examples.unverifiable_two_blocked, index: 2 }, examples.inspected_two_blocked],
   ["a refusal for a reason it does not know", "verify", { ...examples.refused, reason: "elsewhere" }],
   ["a clock difference in one alternative", "verify", { ...examples.clock_mismatch, alternative: "spot" }],
   ["a difference with nothing different", "verify", { ...examples.fill_mismatch, expected: examples.fill_mismatch.actual }],

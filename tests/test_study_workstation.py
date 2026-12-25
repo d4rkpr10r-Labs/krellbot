@@ -248,6 +248,7 @@ def test_malformed_requests_files_and_cases_are_refused_with_fixed_words(worksta
         first = next(iter(good))
         for name, body in {
             "a repeated field": b'{"CANARY": 1, "CANARY": 2, ' + raw[1:],
+            "a field of the request given twice": b'{"' + first.encode() + b'": "", ' + raw[1:],
             "a byte that is not UTF-8": raw.replace(b'": "', b'": "\xffCANARY', 1),
             "NaN": raw.replace(b": ", b': NaN, "CANARY": ', 1),
             "deep nesting": b"[" * 60_000,
@@ -369,6 +370,66 @@ def test_a_body_that_is_not_one_object_of_strings_and_numbers_is_refused_before_
     finally:
         tracemalloc.stop()
     assert peak < 2 * size
+
+
+def test_a_key_that_is_not_a_field_of_the_request_is_refused_before_its_value_is_read(monkeypatch, tmp_path):
+    # The reader calls this when it reads the value -Infinity, which it then refuses.
+    read = []
+
+    def constant(name):
+        read.append(name)
+        raise ValueError(name)
+
+    monkeypatch.setattr(studies, "_constant", constant)
+    for raw, fields in (
+        (b'{"cases": "[]", "more": -Infinity}', ("cases",)),
+        (b'{"more": -Infinity, "cases": "[]"}', ("cases",)),
+        # A field of another route is no field of this one.
+        (b'{"draft": "d", "index": -Infinity}', ("draft",)),
+        # A field given twice is refused when it comes again, as before, and now before its value too.
+        (b'{"cases": "[]", "cases": -Infinity}', ("cases",)),
+        (b'{"cases": "[]", "cases": "[]"}', ("cases",)),
+    ):
+        with pytest.raises(studies._Refusal) as refusal:
+            studies._request(bytearray(raw), fields)
+        assert (refusal.value.status, refusal.value.code, refusal.value.message) == (
+            400,
+            "invalid_study_request",
+            INVALID_REQUEST,
+        )
+    assert read == []
+    # The value of a field of the request is read, and refused when it is -Infinity.
+    with pytest.raises(studies._Refusal):
+        studies._request(bytearray(b'{"draft": "d", "cases": "[]", "index": -Infinity}'), studies._FIELDS["rerun"])
+    assert read == ["-Infinity"]
+    # The request's fields are checked before its files, so a file over its limit does not change the refusal.
+    monkeypatch.setattr(studies, "DRAFT_BYTES", 4)
+    for raw in (b'{"draft": "too large", "more": 1}', b'{"more": 1, "draft": "too large"}'):
+        result = studies._work("inspect", tmp_path, bytearray(raw))
+        assert (result.status_code, json.loads(result.body)["error"]["code"]) == (400, "invalid_study_request")
+    result = studies._work("inspect", tmp_path, bytearray(b'{"draft": "too large"}'))
+    assert (result.status_code, json.loads(result.body)["error"]["code"]) == (413, "payload_too_large")
+
+
+def test_a_body_holds_only_json_whitespace_and_no_raw_control_character_or_byte_order_mark():
+    def outcome(raw):
+        try:
+            return studies._request(bytearray(raw.encode()), ("cases",))
+        except studies._Refusal as refusal:
+            return refusal.status, refusal.code
+
+    refused = (400, "invalid_study_request")
+    # Space, tab, line feed and carriage return may come between any two parts of the object.
+    assert outcome(' \t\n\r{ \t\n\r"cases" \t\n\r: \t\n\r"[]" \t\n\r} \t\n\r') == {"cases": "[]"}
+    # No other space does, wherever it is, and neither does a byte order mark, at the start or anywhere else.
+    parts = ["{", '"cases"', ":", '"[]"', "}"]
+    for space in ("\x0b", "\x0c", "\x1c", "\x85", "\xa0", "\u2028", "\u3000", "\ufeff"):
+        for at in range(len(parts) + 1):
+            assert outcome("".join([*parts[:at], space, *parts[at:]])) == refused, (repr(space), at)
+    # A string holds no raw control character: it must be escaped, and escaped it is read.
+    for raw in ("\x00", "\x01", "\t", "\n", "\r", "\x1f"):
+        assert outcome('{"cases": "[' + raw + ']"}') == refused, repr(raw)
+    assert outcome('{"cases": "[\\t\\n\\u0001]"}') == {"cases": "[\t\n\x01]"}
 
 
 def test_cases_with_more_objects_and_lists_than_the_bound_are_refused_before_they_are_parsed(workstation, monkeypatch):
