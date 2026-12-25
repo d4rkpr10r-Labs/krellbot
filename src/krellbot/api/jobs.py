@@ -2930,7 +2930,7 @@ class JobManager:
                 outcome = self._default_runner(request_payload, resolved, control=JobControl(self, job_id))
             # Hash the original outcome outside the manager lock, before writing any sidecar.
             study_inputs = completed_inputs(outcome)
-            # The per-bar marks too: only their file is written under the lock (ADR 0814).
+            # The per-bar marks too, which never fail the job: only their file is written under the lock (ADR 0814).
             encoded_marks = timed_equity.encode(outcome.get("timed_equity")) if isinstance(outcome, dict) else None
         except Exception:  # noqa: BLE001 — coerced to a closed JobV1 error code
             runner_error = RuntimeError("runner raised")

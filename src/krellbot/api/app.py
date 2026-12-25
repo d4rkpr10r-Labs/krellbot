@@ -2941,9 +2941,13 @@ def create_app(
 
     # One per-bar equity read and render at a time: at the 1,000,000-row cap
     # each holds about 0.5 to 0.8 GB in a worker of the default thread pool.
-    # Other requests wait for their turn on the event loop, in no worker. A
-    # turn ends when its worker is done, whether it answered or raised, even
-    # if its client has gone; a client that goes while waiting takes no turn.
+    # Other equity reads wait for their turn on the event loop, in no worker;
+    # no other route waits for it. A turn ends when its worker is done,
+    # whether it answered or raised. The server does not cancel a request
+    # whose client has gone, so an abandoned read still waits, takes its turn
+    # and finishes. Only a cancelled request takes none: cancelled while it
+    # waits, it never reads; cancelled while it reads, it keeps its turn until
+    # its worker is done.
     equity_turn = asyncio.Semaphore(1)
 
     @app.get("/api/v1/jobs/{job_id}/equity")
@@ -2980,13 +2984,20 @@ def create_app(
                 return JSONResponse({"code": code, "message": message}, status_code=404, headers=no_store)
             return JSONResponse(series, headers=no_store)
 
+        def end_turn(done: asyncio.Future) -> None:
+            equity_turn.release()
+            # Mark a failure seen: the request may have been cancelled and no
+            # longer await it, which would log "exception was never retrieved".
+            if not done.cancelled():
+                done.exception()
+
         await equity_turn.acquire()
         try:
             work = asyncio.ensure_future(asyncio.to_thread(read_and_render))
         except BaseException:
             equity_turn.release()
             raise
-        work.add_done_callback(lambda _work: equity_turn.release())
+        work.add_done_callback(end_turn)
         # Shielded: a request cancelled while its read runs keeps the turn until the worker is done.
         return await asyncio.shield(work)
 

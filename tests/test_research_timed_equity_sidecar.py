@@ -14,6 +14,7 @@ All data here is synthetic. None of it is market data or market performance.
 from __future__ import annotations
 
 import asyncio
+import gc
 import hashlib
 import json
 import math
@@ -645,6 +646,7 @@ def test_equity_reads_take_turns_and_end_their_turn_when_their_worker_ends(home:
                 signal["reading"]()
                 if not release.wait(60):
                     raise RuntimeError("the first read was never released")
+                raise RuntimeError("the read of a cancelled request failed")
             if number == 3:
                 raise RuntimeError("the read failed")
             return real_read(job_id)
@@ -664,22 +666,24 @@ def test_equity_reads_take_turns_and_end_their_turn_when_their_worker_ends(home:
 
     async def scenario() -> None:
         loop = asyncio.get_running_loop()
+        loop.set_exception_handler(lambda _loop, context: seen.setdefault("unhandled", []).append(context["message"]))
         reading, waiting = asyncio.Event(), {2: asyncio.Event(), 3: asyncio.Event()}
         signal["reading"] = lambda: loop.call_soon_threadsafe(reading.set)
         signal["lookup"] = lambda number: waiting[number].set() if number in waiting else None
         first = asyncio.ensure_future(_get_now(app, path, headers))
         try:
             await asyncio.wait_for(reading.wait(), 30)
-            # The first client goes while its read runs: its turn lasts until its worker is done.
+            # The first request is cancelled while its read runs: its turn lasts until its worker is done.
             first.cancel()
             await asyncio.wait([first], timeout=30)
             second = asyncio.ensure_future(_get_now(app, path, headers))
             await asyncio.wait_for(waiting[2].wait(), 30)
-            # A client that goes while it waits for its turn never reads.
-            gone = asyncio.ensure_future(_get_now(app, path, headers))
+            # A request cancelled while it waits for its turn never reads. The server does not
+            # cancel a request whose client has gone: that one still waits, reads in its turn and finishes.
+            cancelled_while_waiting = asyncio.ensure_future(_get_now(app, path, headers))
             await asyncio.wait_for(waiting[3].wait(), 30)
-            gone.cancel()
-            await asyncio.wait([gone], timeout=30)
+            cancelled_while_waiting.cancel()
+            await asyncio.wait([cancelled_while_waiting], timeout=30)
             seen["reads while the first worker runs"] = count["reads"]
             seen["second waiting"] = not second.done()
         finally:
@@ -690,16 +694,58 @@ def test_equity_reads_take_turns_and_end_their_turn_when_their_worker_ends(home:
         with pytest.raises(RuntimeError, match="the read failed"):
             await asyncio.wait_for(_get_now(app, path, headers), 30)
         seen["next"] = await asyncio.wait_for(_get_now(app, path, headers), 30)
+        # The cancelled request's failed read was seen, so nothing reports it unretrieved.
+        gc.collect()
+        await asyncio.sleep(0)
 
     asyncio.run(scenario())
 
     assert seen["first cancelled"]
+    assert "unhandled" not in seen, seen.get("unhandled")
     assert seen["reads while the first worker runs"] == 1
     assert seen["second waiting"]
     for status, answer_headers, raw in (seen["second"], seen["next"]):
         assert (status, json.loads(raw), answer_headers["cache-control"]) == (200, expected[1], "no-store")
-    # Four reads for five requests: the client that went while it waited read nothing, and no two reads overlapped.
+    # Four reads for five requests: the request cancelled while it waited read nothing, and no two reads overlapped.
     assert (count["reads"], count["most"]) == (4, 1)
+
+
+class _OutOfMemoryForLists:
+    """``json`` for the series module, out of memory for any list it is asked to encode: the rows."""
+
+    loads = staticmethod(json.loads)
+
+    @staticmethod
+    def dumps(value, **options):
+        text = json.dumps(value, **options)
+        if text.startswith("["):
+            raise MemoryError("encoding the rows")
+        return text
+
+
+def _out_of_memory(*_args, **_kwargs):
+    raise MemoryError("writing the file")
+
+
+@pytest.mark.parametrize("short_of_memory", ["encoding the rows", "writing the file"])
+def test_a_series_that_runs_out_of_memory_never_decides_its_job(home: Path, monkeypatch, short_of_memory: str) -> None:
+    inputs = _inputs(home / "inputs", _bars(_hours("2024-01-30 00:00", 120)))
+    app = _build_app(home)
+    auth = _bootstrap_session(app)
+    jobs = app.state.krellbot.jobs
+    kept = _run(app, auth, inputs)
+    if short_of_memory == "encoding the rows":
+        monkeypatch.setattr(timed_equity, "json", _OutOfMemoryForLists)
+    else:
+        monkeypatch.setattr(timed_equity, "atomic_write", _out_of_memory)
+    job = _run(app, auth, inputs)
+    # It succeeds with the result of the run that kept its series, and the manager finishes it as usual:
+    # its fill models, recorded after the series, are there too.
+    assert jobs.result_for(job) == jobs.result_for(kept)
+    assert jobs.fill_models_for(kept) is not None
+    assert jobs.fill_models_for(job) == jobs.fill_models_for(kept)
+    assert _equity(app, auth[1], job) == (404, UNAVAILABLE)
+    assert not _side_car(home, job).exists()
 
 
 @pytest.mark.parametrize("job_id", ["..%2F..%2Fdatasets", "a.b", "%2e%2e"])

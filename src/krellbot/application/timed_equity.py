@@ -92,25 +92,28 @@ def encode(rows: object) -> tuple[bytes, object] | None:
     """``marks`` as the series file's rows and the running SHA-256 of the body so far.
 
     The slow part of keeping a series, done before the job manager takes its
-    lock. ``None`` for no rows or more than ``MAX_ROWS``; ``write`` then
-    keeps nothing.
+    lock. ``None`` for no rows, more than ``MAX_ROWS``, or any failure,
+    running out of memory included; ``write`` then keeps nothing. The series
+    never decides its job, so this never raises.
     """
     if not isinstance(rows, list) or not rows or len(rows) > MAX_ROWS:
         return None
     try:
         encoded = json.dumps(rows, separators=(",", ":"), allow_nan=False).encode("ascii")
-    except (TypeError, ValueError, RecursionError):
+        running = hashlib.sha256(_ROWS)
+        running.update(encoded)
+    except Exception:  # noqa: BLE001 — without its marks only the series is withheld
         return None
-    running = hashlib.sha256(_ROWS)
-    running.update(encoded)
     return encoded, running
 
 
 def write(home: Path, job_id: str, run: dict | None, encoded: tuple[bytes, object] | None) -> bool:
     """Keep a succeeded job's ``encode``d marks under its id, run id and receipt digest; whether they were written.
 
-    The job's result never depends on it: a failed write leaves nothing at
-    the final path, and the route then says no series was recorded.
+    The job never depends on it: this never raises, so the job manager
+    finishes the job as it would without a series, whatever fails here,
+    running out of memory included. The atomic replace leaves the file whole
+    or absent; with no file, the route says no series was recorded.
     """
     path = _path(home, job_id)
     if path is None or encoded is None or not isinstance(run, dict):
@@ -131,7 +134,7 @@ def write(home: Path, job_id: str, run: dict | None, encoded: tuple[bytes, objec
         sealed.update(rest)
         path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
         atomic_write(path, b"".join((_HEAD, sealed.hexdigest().encode("ascii"), _MIDDLE, _ROWS, rows, rest, b"}")))
-    except (OSError, TypeError, ValueError, KeyError, AttributeError):
+    except Exception:  # noqa: BLE001 — runs under the manager lock: a failure keeps only the series
         return False
     return True
 

@@ -86,7 +86,9 @@ with an amount longer than 64 digits before or 128 after the point, keeps
 no file. The file takes about 67 bytes a bar: about 6.7 MB at 100,000
 hourly bars, with a response of about 10 MB. One read at the 1,000,000-bar
 limit takes about 0.5 to 0.8 GB of memory while it runs, so the
-workstation reads one series at a time and other requests wait their turn.
+workstation reads one series at a time. Other series reads wait their
+turn; nothing else waits. A read abandoned by closing the page still runs
+to the end.
 
 A home backup or export includes the file, like the other research
 side-cars, so a restored home keeps each series with its job. A strategy
