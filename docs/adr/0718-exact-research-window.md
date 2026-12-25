@@ -28,8 +28,8 @@ record's digest and states its inputs; the coverage record names the same
 market and data, and the trace's first bar, last bar and bar count; the
 receipt's dates are those bars' dates; and the bars lie inside the range
 the run asked for. Otherwise it refuses with `export_window_unavailable`. A
-result saved before jobs kept run and coverage records (Krellbot 0.9.7 and
-earlier) is refused with `export_window_unrecorded`. A job with no backtest
+result saved before jobs kept run and coverage records (before the v0.9.9
+release) is refused with `export_window_unrecorded`. A job with no backtest
 result, of any kind, is `result_unavailable`, as the canonical download
 answers it.
 

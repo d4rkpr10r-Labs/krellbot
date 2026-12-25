@@ -30,6 +30,29 @@ to, so it gets no square. The status beside the button counts fills not
 drawn, and says a run has no simulated fills only when it has none. A row
 without a time is never matched to a fill or receipt row by its position.
 
+### Inspect one bar
+
+In **Jobs**, open a saved Research backtest and select a time under
+**Trace**. Then press Enter on, or tap, **Inspect bar and fills**. The panel
+shows the bar's start in UTC, its open and close as the trace recorded
+them, the stop the decision names when there is one, and each simulated
+fill's side, quantity, price and fee, with every digit the run recorded,
+including the digits the summary above rounds. Quantities are in the pair's
+base currency; prices, stops and fees in its quote. A pair written without
+a separator that reads more than one way, such as ETHTUSD (ETHT in USD, or
+ETH in TUSD), shows its units as unknown. So does a value that is not a
+number.
+
+A fill is listed on the bar the run recorded it on, so the buy after an
+entry signal appears on a later bar. The record does not link a fill to a
+rule. The panel says when this run's fills are still being read, when they
+are unavailable, when no fill is recorded on the bar, and when a row has no
+time, or another row has the same time, so fills cannot be matched to it.
+Each newly
+selected bar starts with the panel closed. The panel makes no request of
+its own, and nothing in it is drawn until you open it.
+[ADR 1129](adr/1129-inspect-spot-bars.md) records the choices.
+
 ## CLI
 
 ```
@@ -314,7 +337,7 @@ Windows before 1970 export like any other.
 
 The times come only from the job's saved records, and only when they agree;
 otherwise the route refuses with `export_window_unavailable`. A result saved
-by Krellbot 0.9.7 or earlier kept no run record to confirm its window
+before the v0.9.9 release (3 December 2026) kept no run record to confirm its window
 (`export_window_unrecorded`): run the backtest again to export it. A run that
 scored bars of a holdout, such as a confirmation run, is refused with
 `export_window_holdout`. **Export result** still saves the exact stored

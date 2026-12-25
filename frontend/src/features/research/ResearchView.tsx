@@ -101,6 +101,7 @@ import {
   formatQuantity,
   roundHalfEven,
 } from "../../components/format/decimalFormat";
+import { BarAndFills } from "./BarAndFills";
 import { msToUtcFieldValue, ResearchDateWindow, utcFieldValueToMs } from "./ResearchDateWindow";
 import { TraceCsvExport } from "./TraceCsvExport";
 import { summarizeResearchJobError } from "./researchJobErrorLabel";
@@ -3026,6 +3027,10 @@ const TraceExplorer = memo(function TraceExplorer({
         />
         {selectedBar ? (
           <SelectedBarDetail
+            selection={`${loadId}/${selectedIndex}`}
+            receipt={receipt}
+            trace={trace}
+            index={selectedIndex}
             bar={selectedBar}
             decision={describeBarDecision(
               trace,
@@ -3048,6 +3053,11 @@ const TraceExplorer = memo(function TraceExplorer({
 });
 
 type SelectedBarDetailProps = {
+  /** The load and row shown: a new one starts the bar's inspection closed. */
+  selection: string;
+  receipt: Record<string, unknown>;
+  trace: TraceBar[];
+  index: number;
   bar: TraceBar;
   decision: BarDecision;
   /** The same decision's stop line with every digit, for a `title` when rounded. */
@@ -3057,6 +3067,10 @@ type SelectedBarDetailProps = {
 };
 
 function SelectedBarDetail({
+  selection,
+  receipt,
+  trace,
+  index,
   bar,
   decision,
   exactStop,
@@ -3145,6 +3159,15 @@ function SelectedBarDetail({
           </ul>
         )}
       </div>
+      <BarAndFills
+        key={selection}
+        receipt={receipt}
+        trace={trace}
+        index={index}
+        legs={legs}
+        loading={fills.status === "loading"}
+        stop={exactStop}
+      />
     </div>
   );
 }

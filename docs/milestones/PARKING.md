@@ -651,6 +651,7 @@ One line per item. Nothing here is work until the owner moves it into a mileston
 - A damaged daily-loss ledger has no documented recovery outside packs with protections, and recovery restarts the day's open.
 - run/protections.py: if the clock steps back across a month, closes in the later journal file are dated at the newest record's bar, so a protection keeps holding buys and its resume time keeps moving until the clock passes the boundary again.
 - `paper_replay_compare._replay` labels a bar whose entry a protection held as `dataset_ends`.
+- Resolved by #1041: the `paper_replay_compare._replay` `dataset_ends` line just above. The replay now reads the engine's own protection report for each bar, so `replay.held_by` names the rule that held its entry (a stop on that bar and the dataset's last bar still come first), and a bar only the replay's protections held is a gate difference on the replay with the gate `protections`, no longer `unknown` with `dataset_ends`; `tests/test_comparison_protection_rules.py` pins it.
 - `refusalWords.ts` has no plain words for `closed_trade_unverified`, `protection_state_unreadable` and `protection_unavailable`, and shows no resume time.
 - A paper arm from an old config without `starting_cash` holds every entry as `protection_unavailable`, even with a cooldown alone; docs/pack-format.md does not say so.
 - A stop that fills in the bar still forming is dated at the bar being decided, so paper lets go one bar before the backtest.

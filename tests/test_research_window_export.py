@@ -373,6 +373,12 @@ INPUTS = ("run", "inputs")
 
 DISAGREEMENTS = {
     "the first bar moved": _edit((FIRST_BAR, 0)),
+    "bars in reverse order": _edit(
+        (FIRST_BAR, 14_400_000),
+        (LAST_BAR, 3_600_000),
+        (("coverage", "first_bar_ms"), 14_400_000),
+        (("coverage", "last_bar_ms"), 3_600_000),
+    ),
     "a bar time that is not an integer": _edit((FIRST_BAR, 3_600_000.0)),
     "no bars": _edit((("result", "trace"), [])),
     "no trace": _edit((("result", "trace"), _DROP)),

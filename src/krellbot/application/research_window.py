@@ -128,7 +128,7 @@ def exact_window(home: Path, result: object, run: object, coverage: object) -> t
     its event loop.
     """
     if run is None or coverage is None:
-        # Results saved by v0.9.7 and earlier keep neither record.
+        # Results saved before the v0.9.9 release keep neither record.
         return None, CODE_WINDOW_UNRECORDED
     receipt = result.get("legacy_receipt") if type(result) is dict else None
     trace = result.get("trace") if type(result) is dict else None
