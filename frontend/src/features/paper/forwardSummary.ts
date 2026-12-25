@@ -117,29 +117,37 @@ function list(words: string[]): string {
 }
 
 // `application/forward.start` and `advance`: what lets a bar of an account buy.
-const ACCOUNT = "A forward paper account moves only when you send it the next closed bar. " +
-  "The bars you start it with never buy, nor does the bar that is open when you start (unless you start at its very " +
-  "first millisecond). After that a bar can buy only if it is still the latest closed bar when you send it, entries " +
-  "were not frozen when you last sent bars before it opened, no freeze has started or ended since, no close was " +
-  "requested, and every paper loss limit stays clear. With a limit in the account's currency, the bar must also have " +
-  "closed within the price age. A bar that cannot buy still sells. Near its engine limits on bars, book rows or " +
-  "fills, the account closes itself: that bar buys nothing and from the next bar it sells everything.";
+const ACCOUNT = "The account moves only when you send it the next closed bar. The bars you start it with never buy, " +
+  "nor does a bar that opened before you started. A later bar buys only if it is still the latest closed bar when " +
+  "you send it, entries were not frozen when you last sent bars before it opened, no freeze has started or ended " +
+  "since, no close was requested and every paper loss limit is clear. With a limit in the account's currency, it " +
+  "must also have closed within the price age. A bar that cannot buy still sells.";
+// `advance`: within 1% of an engine bound this bar buys nothing and the next one sells; past it no bar is taken.
+const CLOSES = "Near its engine limits the account closes itself: that bar buys nothing and the next sells everything " +
+  "at its open.";
+const DEPTH_CLOSES = "Near its engine limits the account closes itself: that bar buys nothing, later bars sell only " +
+  "into recorded bids, and what they have not sold when the limits are reached stays held for good.";
 // `pack/evaluate._decide`: a bar where an indicator the rules use has no value is warm-up, whatever the exit rule says.
-const COUNTS = "A closed bar counts only when every indicator in the rules has a value on it.";
-const COSTS = "Each buy and sale pays the fee rate set when the account starts. No other cost is charged.";
-const WHOLE_CASH = "Across repeated trades the account's whole cash can be lost.";
+// The next bar acts on it, so that bar itself still trades on the bar before it.
+const NO_VALUE = "A bar where an indicator in the rules has no value counts for neither rule: after it";
+const COSTS = "Each buy and sale pays only the fee rate set when the account starts.";
+const WHOLE_CASH = "Repeated trades can lose nearly all the account's cash.";
 
 /** The stop the grid sets when a level buys, or null for one the engine does not read. */
-function gridStop(stop: unknown): { words: string; atr: boolean } | null {
+function gridStop(stop: unknown): { words: string; zero: boolean; atr: boolean } | null {
   if (shape(stop, ["type", "pct"]) && stop.type === "pct") {
     const pct = number(stop.pct, 100);
-    return pct === null ? null : { words: `${plain(pct)}% below its buy price`, atr: false };
+    if (pct === null) return null;
+    return pct === HUNDRED
+      ? { words: "Each level's stop is set at zero, so it never sells.", zero: true, atr: false }
+      : { words: `Each level's stop is set once, when it buys, ${plain(pct)}% below its buy price.`, zero: false, atr: false };
   }
   if (shape(stop, ["type", "len", "mult"]) && stop.type === "atr" && count(stop.len, 2, 600)) {
     const mult = number(stop.mult, 20);
     return mult === null ? null : {
-      words: `its buy price minus ${plain(mult)} × the ${stop.len}-bar average true range of the last closed bar, ` +
-        "never below zero",
+      words: `Each level's stop is set once, when it buys, at its buy price minus ${plain(mult)} × the ${stop.len}-bar ` +
+        "average true range of the last closed bar; one that would be below zero sits at zero and never sells.",
+      zero: false,
       atr: true,
     };
   }
@@ -186,39 +194,38 @@ function gridSummary(pack: Fields, inputs: ForwardInputs): Summary | null {
     ? `One market you choose when you start: ${names} · ${inputs.timeframe}`
     : `${names} · ${inputs.timeframe}`;
 
-  const trigger = "Each level that holds nothing tries to buy on the next bar when its price is under the last closed " +
-    `bar's close and the entry rule held on that bar: ${inputs.entryRule} ` +
+  const trigger = "After a closed bar where the entry rule held, each empty level whose price is under that bar's " +
+    `close tries to buy on the next bar: ${inputs.entryRule} ` +
     (depth
-      ? "A buy fills at its price against recorded asks at or under it. A level that holds units when a bar opens " +
-        "sells them at its target against recorded bids at or over it. Each fills only up to the size those books show. "
-      : "A buy fills at its price on a bar whose low goes below it. A level that holds units when a bar opens sells " +
-        "them at its target if that bar's high goes above it. Touching a price is not enough. ") +
-    "When the exit rule holds on a closed bar, every level holding units sells " +
-    `${depth ? "into the next recorded bids" : "at the next open"}: ${inputs.exitRule} If both rules hold, the exit rule wins. ` +
-    `${COUNTS} After any other bar nothing buys and the exit rule cannot sell, but stops and targets still sell. ` +
-    "A level never sells more than it holds, so the grid cannot go short.";
+      ? "It fills at its price against recorded asks at or under it, and sells at its target on a later bar against " +
+        "recorded bids at or over it, each only up to the size shown. "
+      : "It fills at its price if that bar's low goes below it, and sells at its target on a later bar whose high " +
+        "goes above it. ") +
+    "After a closed bar where the exit rule holds, every level holding units sells " +
+    `${depth ? "into the next recorded bids" : "at the next open"}: ${inputs.exitRule} The exit rule wins if both hold. ` +
+    `${NO_VALUE} nothing buys and the exit rule cannot start a sale, but stops and targets still sell. ` +
+    "The grid cannot go short.";
 
-  const size = `The grid's cash is ${pct}% of the cash the account starts with, split across the levels by weight. ` +
-    `Buy → target (share): ${levels.join(", ")}. A level's share pays for its buy and the buy fee, in whole ${LOT} ` +
-    `units, and stays the same after gains or losses. ${COSTS}`;
+  const size = `The grid's cash is ${pct}% of the starting cash. ` +
+    `Buy → target (share): ${levels.join(", ")}. A level's share pays for its buy and fee in whole ${LOT} units ` +
+    `and stays the same after gains or losses. ${COSTS}`;
 
-  const loss = `At most ${pct}% of the starting cash is in the grid at once, buy fees included. ` +
-    `Each level's stop is set once, when it buys: ${stop.words}. ` +
-    (depth
-      ? "A bar whose low reaches it, or whose closing best bid is at or under it, sells the level into recorded bids " +
-        "at no more than the stop, the bar that buys included. Bids too thin leave units unsold until later bids. "
-      : "A bar whose low reaches it sells the level at the stop, or at the open if that is lower, the bar that buys " +
-        "included. ") +
-    `If one bar reaches both a level's stop and its target, the stop sells. ${WHOLE_CASH}`;
+  const loss = `${stop.words} ` +
+    (stop.zero
+      ? ""
+      : depth
+        ? "A bar whose low reaches it, or whose closing best bid is at or under it, the buying bar included, sells " +
+          "the level into recorded bids at no more than the stop; bids too thin leave units for later bids. " +
+          "If a bar reaches both a level's stop and its target, the stop sells. "
+        : "A bar whose low reaches it, the buying bar included, sells the level at the stop, or at the open if that " +
+          "is lower. If a bar reaches both a level's stop and its target, the stop sells. ") +
+    WHOLE_CASH;
 
-  const blocks = `${ACCOUNT} Warm-up bars, and any bar where an indicator in the rules has no value (flat prices or ` +
-    "zero volume can do this), buy nothing. " +
-    (stop.atr ? "A level buys only once the stop's average true range has a value. " : "") +
-    "A level buys again only after it has sold, low cash shrinks or skips its buy, and a level whose share cannot pay " +
-    `for ${LOT} units never buys. ` +
-    (depth
-      ? "While any level still has stop or exit units to sell, no level buys. Missing depth leaves orders unfilled."
-      : "Candles cannot show how much was available.");
+  const blocks = `${ACCOUNT} ${depth ? DEPTH_CLOSES : CLOSES} ` +
+    (stop.atr ? "No level buys after a bar where the stop's average true range has no value. " : "") +
+    "A level buys again only after it has sold; low cash shrinks or skips a buy, and a level whose share cannot pay " +
+    `for ${LOT} units never buys.` +
+    (depth ? " While any level still has stop or exit units to sell, no level buys." : "");
   return { market, trigger, size, loss, blocks };
 }
 
@@ -272,24 +279,24 @@ function basketSummary(pack: Fields, inputs: ForwardInputs): Summary | null {
       invested > BigInt(risk.max_account_pct as number) * 10n ** BigInt(SCALE)) return null;
 
   const name = humanPair(signal) ?? signal.pair;
-  const band = plain(threshold);
   const market = `${inputs.markets.map(formatMarket).join(", ")} · ${inputs.timeframe}`;
-  const trigger = `Signals come from ${name}'s closed bars. At the open after a bar where the entry rule held, when ` +
-    `any weight, cash included, is more than ${band} percentage points from its target, the basket sells what is over ` +
-    `its target, then buys what is under it, at that open. Entry rule: ${inputs.entryRule} At the open after a bar ` +
-    `where the exit rule holds, every asset sells: ${inputs.exitRule} If both rules hold, the exit rule wins; ` +
-    `otherwise the basket keeps what it holds. ${COUNTS} After any other bar nothing rebalances and the exit rule ` +
-    "cannot sell, but stops still sell. The basket never sells more than it holds, so it cannot go short.";
+  const trigger = `Signals come from ${name}'s closed bars. At the open after a bar where the entry rule held, if ` +
+    `any weight, cash included, is more than ${plain(threshold)} percentage points from its target, the basket sells ` +
+    `what is over target, then buys what is under: ${inputs.entryRule} At the open after a bar where the exit rule ` +
+    `holds, every asset sells: ${inputs.exitRule} The exit rule wins if both hold. ${NO_VALUE} nothing rebalances ` +
+    "and the exit rule cannot start a sale, but stops still sell. The basket cannot go short.";
   const size = `One cash balance for every market. Targets: ${list(labels)}. A rebalance aims each weight at its ` +
-    "target share of the basket's value at that open, after the rebalance's own fees, selling first and buying only " +
-    `with the cash on hand, in whole ${LOT} units. ${COSTS}`;
-  const loss = `A rebalance aims for ${plain(invested)}% of the basket's value in assets, and their share can ` +
-    `grow between rebalances. Each asset's stop sits ${plain(stop)}% below the highest price paid for it since it ` +
-    "last held none, and never moves down. A bar whose low reaches the stop sells all of that asset there, the bar " +
-    `that buys included, or at the open if it opens at or below it. ${WHOLE_CASH}`;
-  const blocks = `${ACCOUNT} Every market needs a bar at the same time. Warm-up bars of ${name}, and any where an ` +
-    `indicator in the rules has no value, rebalance nothing. No rebalance happens within the ${band}-point band, or ` +
-    "on a bar whose open sold an asset at its stop. Too little cash shrinks a buy.";
+    `target share of the basket's value at that open, after its own fees, in whole ${LOT} units. ${COSTS}`;
+  const loss = `A rebalance aims for ${plain(invested)}% of the basket's value in assets; their share can grow ` +
+    "between rebalances. " +
+    (stop === HUNDRED
+      ? "Each asset's stop sits at zero, so it never sells. "
+      : `Each asset's stop sits ${plain(stop)}% below the highest price paid for it since it last held none. ` +
+        "A bar whose low reaches it, the buying bar included, sells all of that asset at the stop, or at the open " +
+        "if that is lower. ") +
+    WHOLE_CASH;
+  const blocks = `${ACCOUNT} ${CLOSES} Every market needs a bar at the same time. A bar whose open sold an asset at ` +
+    "its stop does not rebalance.";
   return { market, trigger, size, loss, blocks };
 }
 

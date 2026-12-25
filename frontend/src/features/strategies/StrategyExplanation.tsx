@@ -99,12 +99,7 @@ function TriggerKindList({
 
 // A grid or basket buys and sells at its own levels, targets and stops: the single-order limits do not apply.
 const PLAN_TERMS_NOTE =
-  "Entry and exit rules are checked only after a bar closes, and only on bars where every indicator they use has a " +
-  "value. Orders then follow the plan's own terms, as Before this paper run states. The plan cannot go short.";
-// Its review states the one cost a forward account charges.
-const PLAN_PERFORMANCE_NOTE =
-  "Research results and performance are not provided by this revision and are not stated here. Its only cost is " +
-  "the fee rate set when an account starts.";
+  "Entry and exit rules are checked only after a bar closes. Orders then follow the plan's own terms, as Before this paper run states.";
 
 /**
  * When the rules fire and what the format cannot do: a block of its own,
@@ -312,21 +307,26 @@ export function StrategyExplanation({
             <SpotContract key={index} venue={market.venue} pair={market.pair} timeframe={explanation.timeframe.interval ?? ""} />
           ) : null)}
 
-          <h4 className="kbot-feature__strategy-explanation-section">
-            Allocation and protection
-          </h4>
-          <p
-            className="kbot-feature__strategy-explanation-detail"
-            data-testid="strategy-explanation-allocation"
-          >
-            {plan ? plan.size : explanation.allocation.text}
-          </p>
-          <p
-            className="kbot-feature__strategy-explanation-detail"
-            data-testid="strategy-explanation-stop"
-          >
-            {plan ? plan.loss : explanation.stop.text}
-          </p>
+          {/* A grid or basket's size and stop are the review's own rows above: shown once. */}
+          {plan ? null : (
+            <>
+              <h4 className="kbot-feature__strategy-explanation-section">
+                Allocation and protection
+              </h4>
+              <p
+                className="kbot-feature__strategy-explanation-detail"
+                data-testid="strategy-explanation-allocation"
+              >
+                {explanation.allocation.text}
+              </p>
+              <p
+                className="kbot-feature__strategy-explanation-detail"
+                data-testid="strategy-explanation-stop"
+              >
+                {explanation.stop.text}
+              </p>
+            </>
+          )}
           {!plan && explanation.stop.semantics !== undefined &&
           explanation.stop.semantics.length > 0 ? (
             <p
@@ -342,7 +342,7 @@ export function StrategyExplanation({
             data-testid="strategy-explanation-performance"
           >
             {plan && plan.size !== "Unknown"
-              ? PLAN_PERFORMANCE_NOTE
+              ? "Research results and performance are not provided by this revision and are not stated here."
               : "Costs, research results and performance are not provided by this revision and are not stated here."}
           </p>
 

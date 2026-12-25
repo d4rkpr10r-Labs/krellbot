@@ -23,13 +23,20 @@ that cash, the candle or depth fill rule, the stop set once below each
 buy price that wins its purchase bar, and the exit rule selling every
 level. A basket states its shared cash, targets as written
 (a missing quote target is 0%), the drift band, its stops at the highest
-price paid and the exit selling everything at the next open. Both say the
-fee is the only cost, that the whole cash can be lost over repeated
-trades, and when an account bar may buy. Both say that a bar where an
-indicator in the rules has no value buys nothing and cannot sell by the
-exit rule (`pack/evaluate` calls it warm-up and never reads the exit),
-while stops still sell; that neither kind goes short; and that the
-account closes itself near its engine limits.
+price paid and the exit selling everything at the next open. A 100%
+stop, or an average true range stop below zero, sits at zero and is
+stated as never selling. Both state the fee, that repeated trades can
+lose nearly all the cash, and when an account bar may buy.
+
+Both engines act on the bar before: a bar's buys, rebalances and exit
+sales follow the decision on the previous closed bar. So a bar where an
+indicator in the rules has no value (`pack/evaluate` calls it warm-up
+and never reads the exit) can still trade, and only the bar after it
+buys nothing and cannot start an exit sale; stops, targets and an exit
+already queued on a depth grid still sell. Near its engine limits the
+account closes itself: candle grids and baskets sell everything at the
+next open, while a depth grid sells only into recorded bids and can keep
+units for good, because no bar past the limit is taken.
 
 Only exact plans are read: the schema's key sets and limits, prices
 compared as exact decimals, weights summing to exactly 100 and asset
@@ -37,14 +44,18 @@ targets within the account cap. Basket pairs are read as
 `research_portfolio.market_identity` reads them; a reading the mirror
 cannot be sure of shows **Unknown**. The detail panel uses the review's
 size and loss rows for these plans, drops the single-order notes and
-hides the scheduled market's costs.
+hides the scheduled market's costs. Its single-order allocation and
+stop rows are not shown for these plans, so the size and loss appear once.
 
-`forwardPlanExamples.json` holds the examples and the five rows the
-review shows for each, which the frontend tests pin to the reader.
-`tests/test_forward_plan_review_matches_the_engine.py` replays the
-examples for each claim and finds the sentence it proves in those rows. The account rules are pinned by
-`tests/test_forward_grid.py`, `tests/test_forward_basket.py` and
-`tests/test_forward_commit_clock.py`.
+`forwardPlanExamples.json` lists every sentence the examples' reviews
+show, once, as a claim with an id; the frontend test checks that each
+example's rows are exactly its claims, in order.
+`tests/test_forward_plan_review_matches_the_engine.py` proves each claim
+by id with the engines, or names the forward account test in
+`tests/test_forward_grid.py`, `tests/test_forward_basket.py` or
+`tests/test_forward_commit_clock.py` that pins it, and fails on any claim
+it does not prove. A copy edit changes one place, and a false sentence
+breaks a test.
 
 ## Consequences
 

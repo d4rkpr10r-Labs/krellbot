@@ -212,10 +212,20 @@ export function scheduledSummary(plan: unknown, protections: unknown, inputs: Sc
   // A position the run takes over has no buy price or first buy of its own
   // (`execution.recurring.inherits_position`): no target or holding time sells it.
   const untimed = [saleText ? "profit sales" : "", holding !== undefined ? "time exit" : ""].filter(Boolean);
+  // `pack/evaluate`: a bar where an indicator the rules use has no value is warm-up, even mid-run. The tick then
+  // places no buy, cancels a waiting limit and raises the stop only by its trail; its own sales go on.
+  const selling = ["the stop", saleText ? "profit sales" : "", holding !== undefined ? "the time exit" : ""]
+    .filter(Boolean);
+  const noValue = " On a closed bar where an indicator in the rules has no value, no buy is placed, " +
+    (resting ? "a waiting limit is cancelled, " : "") +
+    (trail !== undefined ? "the stop rises only by its trail" : "the stop is not raised") +
+    ` and the exit rule cannot sell; ${selling.length > 1 ? `${selling.slice(0, -1).join(", ")} and ` : ""}` +
+    `${selling[selling.length - 1]} can still sell.`;
   const trigger = `Buy due ${due} from the first closed bar the run checks, placed only while the entry rule holds: ` +
     inputs.entryRule + placed +
     (limit ? " A limit buys only when a closed bar's price and the simulated fill price are both at or under it." : "") +
     (resting ? " While a limit waits, due bars place no other, and it can still buy after the rule stops holding." : "") +
+    noValue +
     ` Sell when ${inputs.exitRule}` + (saleText ? ` ${saleText}` : "") +
     (holding !== undefined
       ? ` The position is sold ${bars(holding as number)} after its first buy, even while new buys are paused or frozen.`
@@ -252,10 +262,7 @@ export function scheduledSummary(plan: unknown, protections: unknown, inputs: Sc
     "an amount under the exchange's minimum order or a used-up cap can skip a due buy. " +
     "A skipped or missed buy is never placed late: the same amount comes due at the next due bar, " +
     "so an amount that stays under the minimum is never bought. " +
-    "A run started while this strategy holds a position buys nothing until it sells. " +
-    // `pack/evaluate`: a bar where an indicator the rules use has no value is warm-up, even mid-run.
-    "On a closed bar where an indicator in the rules has no value, no buy is placed and the exit rule cannot sell; " +
-    "the stop still can." +
+    "A run started while this strategy holds a position buys nothing until it sells." +
     (saleText ? " After a partial profit sale, no buys follow until the position is sold." : "") +
     (trail !== undefined ? " A due buy waits while the stop is at or above the close." : "") +
     (resting ? " An exit, stop, pause, freeze or loss limit cancels a waiting limit." : "") +

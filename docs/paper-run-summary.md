@@ -44,6 +44,11 @@ where the plan has one and it is higher. It never moves down. A waiting
 limit can fill after the rule stops holding, so a late fill sets its stop
 from its own bar.
 
+On a closed bar where an indicator in the rules has no value, the run
+places no buy, cancels a waiting limit and raises the stop only by its
+trail, if it has one. The exit rule cannot sell on that bar. The stop,
+profit sales and a holding time still sell.
+
 A position the strategy already holds at Start is not part of the cap.
 The run buys nothing until it is sold. No profit target or holding time
 sells it, because the run has no buy price or first buy for it. Only the
@@ -57,25 +62,27 @@ through the API ([Forward paper accounts](forward-paper.md)). Read the
 plan's review first, beside the saved plan in **Strategies**.
 
 A grid's cash is its `max_account_pct` of the starting cash. The review
-lists each level as buy → target with its share of the grid's cash. Each
-share pays for its buy and the buy fee and stays the same after gains or
-losses. A level buys when its price is under the last closed bar's close
-and the entry rule held. On candles a price must be crossed, not touched.
-A depth grid fills only against the recorded book. Each level's stop is
-set once, when it buys, below its own buy price. It can sell on the bar
-that buys, and it wins over the target on the same bar.
+lists each level as buy → target with its share of the grid's cash. A
+level buys on the bar after one whose close is over its price and where
+the entry rule held. On candles a price must be crossed, not touched. A
+depth grid fills only against the recorded book. Each level's stop is set
+once, when it buys, below its own buy price. It can sell on the bar that
+buys, and it wins over the target on the same bar. A 100% stop, or an
+average true range stop that would go below zero, sits at zero and never
+sells.
 
 A basket shows one cash balance, its targets with the quote cash (0%
-when the plan names none), and the drift band in percentage points. A
-rebalance sells first and buys with the cash left, after its own fees.
-Each asset's stop follows the highest price paid since it last held none.
-For both kinds a closed bar counts only when every indicator in the rules
-has a value on it: after any other bar nothing buys and the exit rule
-cannot sell, but stops (and a grid's targets) still sell. Neither kind
-can go short. Near its engine limits the account closes itself. The fee
-set at the start is the only cost, and repeated trades can lose the
-whole cash. A margin plan shows **Unknown**: there is
-no forward margin account to start.
+when the plan names none), and the drift band in percentage points. Each
+asset's stop follows the highest price paid since it last held none.
+
+Both kinds act on the bar before. A bar where an indicator in the rules
+has no value can still trade on the one before it, but after it nothing
+buys or rebalances and the exit rule cannot start a sale; stops (and a
+grid's targets) still sell. Near its engine limits the account closes
+itself. A depth grid then sells only into recorded bids, so units the
+bids never take stay held. Repeated trades can lose nearly all the cash.
+A margin plan shows **Unknown**: there is no forward margin account to
+start.
 
 ## Kalshi and Polymarket
 
