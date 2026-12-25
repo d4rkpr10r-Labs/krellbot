@@ -3390,7 +3390,7 @@ def _cancel_own_stops(
 def _repair_stops(venue_obj: Any, pair: str, stops: list, own: set[str]) -> list:
     """Which sell stops in the snapshot protect this arm? Never cancel a manual stop."""
     from krellbot.venues.coinbase import STOP_COID_SUFFIX, CoinbaseVenue
-    from krellbot.venues.kraken import KrakenVenue
+    from krellbot.venues.kraken import KrakenVenue, resolve_repair_stops
 
     if isinstance(venue_obj, CoinbaseVenue):
         own = own | {client + STOP_COID_SUFFIX for client in own}
@@ -3406,16 +3406,7 @@ def _repair_stops(venue_obj: Any, pair: str, stops: list, own: set[str]) -> list
     if linked or not isinstance(venue_obj, KrakenVenue):
         return linked
 
-    # Kraken conditional children can carry only a refid. Use the
-    # adapter's parent walk, requiring the candidate still be on the
-    # book: a disappeared child could have filled since the snapshot.
-    children = {order.id for order in sells if not order.coid.strip()}
-    if not children:
-        return []
-    mine, open_ids = venue_obj._own_stops(pair, own)
-    if not children <= open_ids:
-        raise RuntimeError("stop disappeared while checking its parent")
-    return [order for order, _client in mine if order.side == "sell"]
+    return resolve_repair_stops(venue_obj, pair, sells, own)
 
 
 def _stop_orders_for(venue_obj: Any, orders: list, pair: str) -> list | None:

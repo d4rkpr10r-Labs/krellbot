@@ -471,6 +471,21 @@ def balance_assets(pair: str, split: tuple[str, str], balances: Collection[str])
     return key(base), key(quote)
 
 
+def resolve_repair_stops(venue: KrakenVenue, pair: str, candidates: list[OpenOrder], own: set[str]) -> list[OpenOrder]:
+    """Resolve conditional children before repairing a missing stop.
+
+    The snapshot omits refid. Reuse the checked parent walk and its open
+    IDs from the same read. A disappeared child could have filled since
+    the snapshot, so its absence cannot justify another stop.
+    """
+    if not candidates:
+        return []
+    mine, open_ids = venue._own_stops(pair, own)
+    if any(not order.id or order.id not in open_ids for order in candidates):
+        raise RuntimeError("stop disappeared while checking its parent")
+    return [order for order, _client in mine if order.side == "sell"]
+
+
 def resolve_stop_pairs(venue: KrakenVenue, orders: list[OpenOrder], pair: str) -> list[OpenOrder] | None:
     """Read Kraken pair identity only. Never change the snapshot or infer a missing stop."""
     resolved = []
