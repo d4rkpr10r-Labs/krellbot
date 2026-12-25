@@ -510,6 +510,14 @@
   overflow-wrap: normal;
 }
 
+/* A maker replay's words (a quote's side, an event, open or frozen bids)
+   read whole too, so "Placed" never breaks on a phone: its tables scroll
+   inside their own regions instead. */
+.kbot-paper-runs .kbot-paper-runs__fills .kbot-paper-runs__word {
+  white-space: nowrap;
+  overflow-wrap: normal;
+}
+
 /* An amount's number reads whole, "under 0.01" included; only the asset may
    move to the next line on a phone. */
 .kbot-paper-runs .kbot-paper-runs__amount-number {
