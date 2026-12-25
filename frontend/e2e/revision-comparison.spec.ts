@@ -143,6 +143,10 @@ for (const width of [1440, 390]) {
     // The page never scrolls sideways; the table does, inside its own frame.
     const frame = section.getByRole("region", { name: "Revision comparison table, scrolls sideways" });
     await expect.poll(() => sidewaysOverflow(page)).toBeLessThanOrEqual(0);
+    if (width > 640) {
+      // On a desktop all five columns are in view at once.
+      expect(await frame.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeLessThanOrEqual(1);
+    }
     if (width <= 640) {
       expect(await frame.evaluate((node) => node.scrollWidth - node.clientWidth)).toBeGreaterThan(1);
       await frame.focus();

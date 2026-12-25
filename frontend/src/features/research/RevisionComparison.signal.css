@@ -77,6 +77,12 @@
   font-weight: 400;
 }
 
+/* Saved times and differences wrap, so five revisions fit a desktop card. */
+.kbot-revision-comparison :is(.kbot-revision-comparison__saved, .kbot-revision-comparison__differences) {
+  max-width: 22ch;
+  white-space: normal;
+}
+
 /* Where a revision differs is words: they start at the top left and wrap within the column. */
 .kbot-revision-comparison__difference-row > * {
   vertical-align: top;
