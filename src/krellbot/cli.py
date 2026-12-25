@@ -1874,9 +1874,9 @@ def _tick_one_venue(
 
 def _tick_summary_line(rec: dict, mode: str) -> str | None:
     """One plain line for a tick journal record, or None if it is not a tick."""
-    if rec.get("kind") != "tick":
-        return None
     d = rec.get("detail") or {}
+    if rec.get("kind") != "tick" or not isinstance(d, dict):
+        return None
     pair = d.get("pair") or ""
     head = f"{rec.get('venue')} {pair} {rec.get('pack')} ({mode}):"
     reason = d.get("reason")
@@ -1905,19 +1905,78 @@ def _tick_summary_line(rec: dict, mode: str) -> str | None:
 def _tick_and_summarize(home, venue, venue_obj, reader, mode, *, on_pack_completed=None, tick_lock=None) -> int:
     """Run the tick, then print one line per journal record it wrote.
 
-    ``tick_lock`` is the venue's ``TickLock`` when the caller already holds it.
+    Those are the records appended to the journal while the tick ran
+    (``_journal_records_since``), so a journal line it cannot read neither
+    stops nor fails the tick. ``tick_lock`` is the venue's ``TickLock`` when
+    the caller already holds it.
     """
     from krellbot.run import tick as run_tick
 
-    before = len(_read_journal_records(home))
+    ends = _journal_ends(home)
     rc = run_tick(
         venue=venue, venue_obj=venue_obj, reader=reader, on_pack_completed=on_pack_completed, tick_lock=tick_lock
     )
-    for rec in _read_journal_records(home)[before:]:
+    for rec in _journal_records_since(home, ends):
         line = _tick_summary_line(rec, mode)
         if line:
             print(kb_sanitize.text(line, max_len=200), flush=True)
     return rc
+
+
+def _journal_ends(home: Path) -> dict[Path, tuple[int, int, int] | None]:
+    """Each journal file's device, inode and size, or None when they cannot be read.
+
+    Only file metadata is read: nothing is opened or decoded, and the cost
+    does not grow with the journal.
+    """
+    ends: dict[Path, tuple[int, int, int] | None] = {}
+    for path in Path(home, "journal").glob("*.jsonl"):
+        try:
+            stat = path.stat()
+        except OSError:
+            ends[path] = None
+        else:
+            ends[path] = (stat.st_dev, stat.st_ino, stat.st_size)
+    return ends
+
+
+def _journal_records_since(home: Path, ends: dict[Path, tuple[int, int, int] | None]) -> list[dict]:
+    """The journal objects appended since ``ends`` (``_journal_ends``), in journal order.
+
+    A new file is read whole, and one that grew is read from its old end, so
+    a record that was in the journal before is not read again unless an edit
+    in place moved it past that end. Records are framed on byte LF only, as
+    the writer frames them, and a line that is not UTF-8, not JSON or not an
+    object is skipped, as the engine's reader skips it
+    (``run.reconcile._tick_records``). A file that cannot be read, whose old
+    end is unknown, or that was replaced since adds nothing: what is new in
+    it cannot be told.
+    """
+    records: list[dict] = []
+    for path in sorted(Path(home, "journal").glob("*.jsonl")):
+        try:
+            stat = path.stat()
+            start = 0
+            if path in ends:
+                end = ends[path]
+                if end is None or end[:2] != (stat.st_dev, stat.st_ino):
+                    continue
+                start = end[2]
+            if stat.st_size <= start:
+                continue
+            with path.open("rb") as stream:
+                stream.seek(start)
+                data = stream.read()
+        except OSError:
+            continue
+        for line in data.split(b"\n"):
+            try:
+                record = json.loads(line.decode("utf-8"))
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(record, dict):
+                records.append(record)
+    return records
 
 
 def cmd_status(args):
