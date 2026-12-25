@@ -4047,10 +4047,8 @@ def _strategy_intents(home: Path, *, pack_id: str, pair: str, venue: str) -> Str
     return entry_history(home, pack_id=pack_id, pair=pair, venue=venue)
 
 
-# What reading the journal raises on lines the tick cannot read either
-# (``run._already_journaled``, ``run.reconcile.project_ownership``), for
-# example bytes that are not UTF-8, JSON nested too deep, a record that is no
-# object, or a bar that is no number.
+# Apply needs stricter evidence than a tick when changing order IDs.
+# An unreadable record or unusable bar must not authorize a version switch.
 _JOURNAL_READ_ERRORS = (ValueError, TypeError, AttributeError, KeyError, ArithmeticError, RecursionError)
 _JOURNAL_UNREADABLE = (CODE_JOURNAL_UNREADABLE, "the journal cannot be read to check the run")
 
@@ -4284,7 +4282,7 @@ def _apply_would_buy_again(
     if entry_coid in intents.coids:
         return None
     try:
-        if kb_run._already_journaled(home, armed.pack_id, bar, venue=venue, pair=armed.pair):
+        if kb_run._already_journaled(home, armed.pack_id, bar, venue=venue, pair=armed.pair, require_readable=True):
             return None
         if _a_later_bar_is_journaled(home, armed.pack_id, bar, venue=venue, pair=armed.pair):
             return None

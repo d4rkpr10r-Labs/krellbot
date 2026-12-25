@@ -478,11 +478,18 @@ def test_a_journal_file_that_cannot_be_read_holds_new_buys_until_it_can(home, pr
     unreadable.mkdir()  # Read as a journal month, and no read of it succeeds.
     fixture._Paper(home).tick(*FLIP[:4], at=fixture.T0 + 3 * 3600)
     held = fixture._bar_record(home, 3)
-    if not protected:
-        assert Decimal(held["entry_qty"]) > 0 and _no_protection_code_ran(home)
-        return
-    assert (held["intent_refused"], held["protections"]["reason"]) == (UNREADABLE, UNREADABLE)
+    assert Decimal(held["entry_qty"]) == 0
+    assert held["intent_refused"] == "ownership_ambiguous"
+    if protected:
+        assert held["protections"]["reason"] == UNREADABLE
+    else:
+        assert _no_protection_code_ran(home)
     unreadable.rmdir()
+    if not protected:
+        fixture._Paper(home).tick(*FLIP[:5], at=fixture.T0 + 4 * 3600)
+        assert _bought(home, (3, 4)) == [4]
+        assert _no_protection_code_ran(home)
+        return
     for i in (4, 5):
         fixture._Paper(home).tick(*FLIP[: i + 1], at=fixture.T0 + i * 3600)
     assert fixture._bar_record(home, 4)["intent_refused"] == "cooldown"
