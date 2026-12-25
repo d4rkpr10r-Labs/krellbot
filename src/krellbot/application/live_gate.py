@@ -1277,7 +1277,7 @@ def _restore_kill_released(home: Path, venue: str) -> bool:
     The freeze record keeps the generation the restore's kill switch engaged
     at and that of the latest release (:func:`_advance`); generations only
     grow. False whenever that cannot be shown: no hold on the venue (a
-    restore by an older build records none), a hold that cannot be read, or
+    build from before restore holds records none), a hold that cannot be read, or
     a freeze record that cannot be read or does not keep both generations
     (one written by a build that did not keep them).
     """

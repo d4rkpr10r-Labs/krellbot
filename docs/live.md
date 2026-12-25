@@ -137,7 +137,7 @@ After that release, a kill switch whose reason starts with `home restored`
 brings the fence back. Any other kill switch stops new entries only, as in
 a home never restored, unless an arm whose entries the restore still
 pauses cannot show the release: its venue has no restore hold (as after a
-restore by an older build), the hold cannot be read, or the freeze record
+restore by a build from before restore holds), the hold cannot be read, or the freeze record
 cannot be read or does not keep the generations of the restore's kill
 switch and of the release. Then the fence comes back. Confirming a venue in
 Operations clears the restore's pause on its live arms, so there any other
