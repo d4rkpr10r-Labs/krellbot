@@ -2,7 +2,7 @@
 
 Look for the summary on the starter review, in Run and in the prediction
 market setup. The same five rows cover the market, trigger, order size,
-maximum loss and reasons a trade may be blocked.
+the most you can lose and reasons a trade may be blocked.
 
 ## Spot
 
@@ -11,31 +11,31 @@ you picked. Its original example file names SUI/USD. The review reads
 the saved version after the market choice, including any changed rules.
 Returning to an unsaved starter first opens **Review paper setup**.
 
-On a single-order plan the percentage per buy limits the size of a position. A stop uses the
-signal bar’s close. A price gap or trading costs can make the eventual
-loss larger than the stop distance suggests. Repeated trades can consume
-the whole simulated balance. A daily loss limit pauses new buys.
+On a single-order plan, the percentage per buy limits the size of a
+position. A stop uses the signal bar’s close. A price gap or trading
+costs can make the eventual loss larger than the stop distance suggests.
+Repeated trades can consume the whole simulated balance. A daily loss
+limit pauses new buys.
 
 If the summary says **Unknown**, check the saved rules and venue. A
 file-only market needs a replay. A scheduled market still needs enough
 closed bars, available paper cash and permission to buy.
 
-### Scheduled buys, scaled sales and timed orders
+### Scheduled plans
 
-Select a paper plan in **Strategies**, save it as a draft and validate it.
-Open it in **Run**. Review the terms above the start button. A recurring
-plan with 1,000 starting units, a 10% account cap and a plan cap of 60
-can allocate at most 60 in total. A cycle of 25 can spend 25, 25, then
-10, including fees, if all three orders qualify. Missed slots do not stack.
+A recurring, scaled or timed plan (format 1.1) is reviewed the same way:
+save and validate it in **Strategies**, then choose **Open in Run**. The
+review lists when a buy comes due, what each buy spends with fees
+included, the plan's cap, the stop and what can skip a buy. Type the paper
+balance and the review shows the cap the engine will use: the plan's cap,
+or the account percentage of that balance if it is less.
 
-A scaled plan can split one cycle into successive buys. Its profit targets
-refer to the average purchase price. A trailing stop starts from the entry
-close and can tighten as later bars make new highs.
-
-In the timed example a buy check is due every five bars. A resting bid can
-still fill on a later close at a modeled price of 10 or less, through the
-second bar after placement. An unfilled bid then expires. The six-bar exit
-clock begins at the first fill, independently of the bid deadline.
+For a plan that buys 25 every two bars with a cap of 60 and a 10% account
+limit, a balance of 1,000 gives a cap of 60: buys of 25, 25, then 10.
+With 500 the cap is 50: 25, then 25. With 333.33 it is 33.333: 25, then
+8.333. A skipped buy is never placed late. If the last 10 is under the
+market's minimum order, it is skipped at every due bar. A new start or
+applied revision starts a new cap.
 
 ## Kalshi and Polymarket
 
