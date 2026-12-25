@@ -1,8 +1,9 @@
 """Share a v1 experiment as a draft without its private inputs, and reattach them by digest (ADR 0953).
 
-Library only: no route, page, run or command calls it yet. A draft is the sealed experiment without its
-pack, provider, market or input data. Only their digests link the draft to them. One exception carries
-the shipped synthetic rehearsal pack and its 50 bars, when both match their pinned digests.
+Research's experiment panel calls it through `krellbot.api.experiments`. No run or command does. A draft is
+the sealed experiment without its pack, provider, market or input data. Only their digests link the draft to
+them. One exception carries the shipped synthetic rehearsal pack and its 50 bars, when both match their pinned
+digests.
 
 Reading a draft never runs a strategy, reads a path, writes to a home, uses the network or arms anything.
 Reattaching needs the exact pack and input the draft names by digest, then passes the manifest's full

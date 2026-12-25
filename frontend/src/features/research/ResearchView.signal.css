@@ -44,6 +44,21 @@
   color: var(--text);
 }
 
+.kbot-research__disclosure > :is(.kbot-research__panel, .kbot-research__panel-note) + .kbot-research__panel {
+  margin-top: var(--space-3);
+}
+
+/* A busy button stays focusable, so it takes the disabled look without the disabled attribute. */
+.kbot-research button[aria-disabled="true"] {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+.kbot-shell .kbot-research button[aria-disabled="true"]:is(:hover, :active) {
+  border-color: var(--line);
+  transform: none;
+  filter: none;
+}
+
 .kbot-research__result > button,
 .kbot-research > button,
 .kbot-research__source-action {
