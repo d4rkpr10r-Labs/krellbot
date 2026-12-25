@@ -23,6 +23,7 @@ from krellbot.domain.event_contract import (
     PRODUCTION,
     EventContractId,
     EventContractMarket,
+    settlement_evidence_error,
     trading_eligibility,
 )
 from krellbot.domain.event_prices import MAX_PLACES, EventContractBook, parse_fixed_point
@@ -42,6 +43,9 @@ LEVELS = 20
 MAX_LEVELS = 50
 MAX_BYTES = 2 * 1024 * 1024
 SIDES = ("yes_bids", "yes_asks", "no_bids", "no_asks")
+SETTLEMENT_CONTRADICTION = (
+    "Recorded settlement evidence contradicts the market state or observation time. Capture a new recording."
+)
 
 
 def _digest(data):
@@ -393,6 +397,8 @@ def _validated_recording(recording, recording_sha256, *, minimum):
     books = 0
     for index, row in enumerate(rows):
         frame = _frame(row, identity, MAX_LEVELS)
+        if settlement_evidence_error(frame.market):
+            raise ValueError(SETTLEMENT_CONTRADICTION)
         books += frame.book is not None
         if isinstance(rows, FrameStore):
             # Retain the verified identity and fee terms. Load the original depth only when used.

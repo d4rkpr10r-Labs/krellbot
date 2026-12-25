@@ -19,6 +19,7 @@ from krellbot.domain.event_contract import (
     AccountRef,
     EventContractId,
     OrderProvenance,
+    settlement_evidence_error,
     strategy_owner,
     trading_eligibility,
 )
@@ -390,8 +391,17 @@ class PredictionRuns:
             run.pop("signal", None)
             return {"status": "refused", "reason": live_gate.CODE_KILL_SWITCH}
         eligible = trading_eligibility(market, now_ms=self.now())
+        problem = settlement_evidence_error(market)
+        if problem:
+            # This run's retained decision never fills after this run reads a contradiction. Another
+            # run's retained decision on the market is not dropped here: the ledger refuses it against
+            # any read observed at or before this one, so it fills only on a strictly newer coherent
+            # open read, as after any other run's non-open read.
+            run.pop("signal", None)
         if not eligible.eligible:
             return {"status": "refused", "reason": eligible.reasons[0]}
+        if problem:
+            return {"status": "refused", "reason": problem}
         if not run["as_of_ms"] <= self.now() < run["expires_at_ms"]:
             return {"status": "refused", "reason": "forecast_expired"}
         fees = client.get_paper_fees(run["market_id"])

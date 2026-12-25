@@ -66,6 +66,7 @@ _PUBLIC_MESSAGES = (
     "The recording does not match the strategy pack market.",
     "Polymarket token identity unavailable. Capture a new recording.",
     "Polymarket condition or outcome token mismatch.",
+    "Recorded settlement evidence contradicts the market state or observation time. Capture a new recording.",
     "Market identity changed during the recording.",
     "Recording SHA-256 does not match. Check the selected file.",
     "Unknown paper action.",
