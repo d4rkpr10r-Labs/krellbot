@@ -734,6 +734,12 @@ export function explainPack(bytes: string, revisionId: string | null): ExplainRe
   const allocation = isRecord(pack.risk)
     ? describeAllocation(pack.risk.max_account_pct)
     : { supported: false, text: `an unsupported risk block (${safelyStringify(pack.risk)})` };
+  // A scheduled plan's percent caps what all its buys spend from the balance it
+  // starts with (`execution.recurring.installment`), never one entry's size.
+  if (allocation.supported && pack.schema_version === 1.1 && isRecord(pack.risk) &&
+      isRecord(pack.execution) && isRecord(pack.execution.budget_schedule)) {
+    allocation.text = `at most ${pack.risk.max_account_pct}% of the paper balance at start, across all of this plan's buys`;
+  }
   const stop: StopExplanation = isRecord(pack.risk)
     ? describeStop(pack.risk.stop)
     : {
