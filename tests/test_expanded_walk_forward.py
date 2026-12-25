@@ -763,6 +763,10 @@ def test_a_read_racing_a_full_save_never_shows_fewer_trials_than_one_before_it(
         real_discard(paths)
         if out["releasing"]:
             saved.set()
+            # The read must race the selected full save, but not the next
+            # fold's trials. Otherwise trial 41 can legitimately be visible.
+            out["racer"].join(30)
+            assert not out["racer"].is_alive(), "the racing read did not finish after the save"
 
     monkeypatch.setattr(JobManager, "_persist_walk_forward", persist)
     monkeypatch.setattr(fold_progress, "discard", discard)
