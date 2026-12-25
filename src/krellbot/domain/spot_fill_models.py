@@ -56,6 +56,20 @@ GRID_MODELS = MappingProxyType(
 )
 
 
+# Only the maker quote replay (``krellbot.application.market_maker``) declares this.
+MAKER_MODELS = MappingProxyType(
+    {
+        "maker_book": FillModel(
+            "order_book",
+            "Requires an unbroken run of recorded books. A quote joins the best price of one book and fills "
+            "only from later books, at its own price, from opposing size shown at or beyond that price once "
+            "no recorded size can be ahead of it. Size shown at its price bounds the queue ahead. Size taken "
+            "stays spent while its price is shown. Trades between books are unknown and never fill a quote.",
+        ),
+    }
+)
+
+
 def declaration(name: str, timeframe: str | None, models: Mapping[str, FillModel] = REGISTRY) -> dict:
     """Describe evidence requirements. No declaration alone proves available size."""
     if name not in models:

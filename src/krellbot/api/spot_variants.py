@@ -10,7 +10,7 @@ from functools import partial
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from krellbot.application import spot_depth
+from krellbot.application import market_maker, spot_depth
 from krellbot.application.intrabar_detail import LEVEL, NUMBER, inspect_bar
 from krellbot.application.paper_replay_compare import REPLAY_VENUES, project_replay_compare
 from krellbot.application.spot_capture import (
@@ -68,6 +68,30 @@ def register(app: FastAPI) -> None:
             return JSONResponse(body, headers=headers)
         except (ValueError, ArithmeticError, OSError, TypeError, KeyError, sqlite3.Error, RecursionError):
             return JSONResponse({"code": "recorded_depth_unavailable"}, status_code=409, headers=headers)
+
+    @app.post("/api/v1/paper/maker-replay")
+    async def maker_replay(request: Request):
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > 4096:
+                return JSONResponse({"code": "maker_request_too_large"}, status_code=413, headers=headers)
+            raw.extend(chunk)
+        try:
+            plan = json.loads(raw, object_pairs_hook=_unique)
+            if request.query_params or request.headers.get("content-type", "").split(";")[0] != "application/json":
+                raise ValueError
+            market_maker.validate(plan)
+        except (ValueError, TypeError, RecursionError):
+            return JSONResponse({"code": "invalid_maker_scenario"}, status_code=400, headers=headers)
+        try:
+            body = await asyncio.to_thread(market_maker.simulate, state.home, plan)
+            return JSONResponse(body, headers=headers)
+        except (ValueError, ArithmeticError, LookupError, OSError, TypeError, sqlite3.Error, RecursionError):
+            return JSONResponse({"code": "maker_books_unavailable"}, status_code=409, headers=headers)
 
     @app.get("/api/v1/paper/spot-books")
     @app.post("/api/v1/paper/spot-books")

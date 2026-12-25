@@ -207,6 +207,9 @@ than the pair's latest 64 observations. Only the chosen snapshot is read,
 so an unreadable one elsewhere does not block it. The estimate never
 changes a paper wallet, run or order.
 
+For a bid and an offer that rest through later books, see [Replay two-sided
+quotes](maker-replay.md). That replay needs consecutive recorded books.
+
 ### Share depth in arrival order
 
 In **Simulate against recorded depth**, turn on **Share depth in arrival
