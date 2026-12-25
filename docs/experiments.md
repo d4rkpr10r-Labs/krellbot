@@ -48,7 +48,7 @@ A spot attachment holds at most 100,000 bars. Before a strategy runs, the verifi
 
 ## Sharing safely
 
-`krellbot.application.experiment_transfer` turns a sealed experiment into a draft and back. It is a library: no route, screen or command calls it yet. The draft format is `krellbot.experiment-transfer.v1`.
+`krellbot.application.experiment_transfer` turns a sealed experiment into a draft and back. Research calls it through the workstation steps below. No run or command does. The draft format is `krellbot.experiment-transfer.v1`.
 
 `export` writes the draft as canonical bytes. A draft is the experiment without its pack, its provider and market names and its input data. Only their SHA-256 digests link the draft to them. The pack's id, label, author, notes, forecast source and any other text stay behind. So do the candles or the recording, with its source label. One exception travels whole: the built-in rehearsal pack and its 50 synthetic hourly bars, when both match the digests pinned in the module. These are simulated data, not market data.
 
@@ -99,3 +99,27 @@ A `no_violation_found` result means only that these changes moved no earlier dec
 * a step that reads its own bar's later prices, such as the high before the low. That is intrabar order, not a later bar.
 
 Everything runs in the manifest's fixed Decimal settings, so the caller's settings cannot change a result. Nothing is written to the home, the experiment and its attachment do not change, and no network is used. The result carries the original input's digest and the corrected attachment's digest. The boundaries, the prices and volume of each copy (`above` and `below`) and the corrected candle it names define every copy.
+
+## Workstation steps
+
+Open **Research** and expand **Share or verify an experiment**. Nothing there is saved on the workstation.
+
+To make a draft, choose the experiment:
+
+* **Synthetic rehearsal**: the built-in pack and its 50 made-up hourly bars, with 10,000 starting cash, a fee of 40 basis points per side and 5 basis points of slippage at 1x, research's defaults for Kraken. The draft carries both, so it verifies without files.
+* **Spot pack and candles**: a pack file, a candles file in the shape above, the starting cash, the fee and slippage in whole basis points, and the slippage multiplier. Write amounts as plain decimals without thousands separators, such as `10000` or `1.5`. The panel drops spaces and trailing zeros, and names any setting `record` would refuse and what to type there.
+* **Prediction pack and recording**: an event pack and its prediction recording. The contract runs without a queue assumption.
+
+**Make draft** records the experiment on this workstation, as `record` does. Only a spot draft under the locked pack's id meets this home's holdout lock, and data that overlaps the holdout is refused. A copy of the pack under another id is not checked, and neither is any prediction draft. **Download draft** saves it. Review what a draft discloses, above, before you share it.
+
+To check a draft, choose its file and press **Read draft**. Reading runs nothing. It shows the kind, the step count, the SHA-256 of the file, the pack and the data, and whether the draft carries the rehearsal. Any other draft needs its original pack and data, matched by digest. Krellbot never searches the disk for them. **Verify draft** reruns the experiment here, as `verify` does, and shows a match, the first mismatch or a refusal:
+
+* A step mismatch names the step, counted from zero as above, the group that differs and both values.
+* An engine, input, costs, starting state or ledger mismatch names no step.
+* A refusal by this home's holdout lock or the numeric range is not a verification. Nothing is compared.
+
+A draft that was read and a verification each name the SHA-256 of the bytes the workstation read, and the panel shows them only when that matches the file you chose. A refusal names no digest. Changing a file or a setting clears the answers, and an answer that arrives after a change is dropped. This screen does not run the future-read checks above.
+
+One experiment command runs at a time on a workstation. A draft or data file holds at most 24 MiB and a pack at most 1 MiB. Larger ones are refused before they are parsed. A verification cannot be stopped once it starts, and a large draft can take minutes. Changing a file or a setting, or closing the panel, does not stop a command either: the panel drops its answer and says that an earlier command may still be finishing, until the workstation answers a new one. If the workstation stops, the request ends at once, and the next command can start when the work ends. A read-only Tailscale session cannot use these commands.
+
+The routes are `POST /api/v1/experiments/export`, `/inspect` and `/verify`, behind the workstation's host, origin, session and CSRF checks. Each takes one JSON object of text fields and answers in fixed words that are never cached.
