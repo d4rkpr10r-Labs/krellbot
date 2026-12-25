@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
-import { ReleasePolicyScope } from "../../release/ReleasePolicyProvider";
+import { ReleasePolicyScope, ReleasePolicyProvider, useReleasePolicy } from "../../release/ReleasePolicyProvider";
 import { StatusPanel } from "./StatusPanel";
 import type { PaperClient, PaperStatus } from "./client";
 
@@ -41,7 +41,11 @@ it("shows the run and real-sale disclosure without paper information or other ac
   expect(region.textContent).toContain("trend-follow · kraken · SUIUSD");
   expect(region.textContent).toContain("New buys on this run are off.");
   expect(region.textContent).not.toMatch(/paper|daily loss|position age|size preview|profit|P&L|resting stop/i);
-  expect(screen.getAllByRole("button")).toEqual([button]);
+  expect(screen.getAllByRole("button")).toEqual([
+    button,
+    screen.getByRole("button", { name: /Synthetic paper rehearsal/ }),
+    screen.getByRole("button", { name: /TradingView alert/ }),
+  ]);
   expect(button.className).toContain("action--caution");
   const disclosure = document.getElementById(button.getAttribute("aria-describedby")!)!.textContent;
   expect(disclosure).toContain("Close position sells real coins at your exchange.");
@@ -137,4 +141,85 @@ it.each(["network", "http", "malformed"])("never repeats a close after %s failur
   expect(input.value).toBe("");
   expect(button.disabled).toBe(true);
   expect(post).toHaveBeenCalledTimes(1);
+});
+
+function deferredResponse() {
+  let resolve!: (value: Response) => void;
+  const promise = new Promise<Response>((done) => { resolve = done; });
+  return { promise, resolve };
+}
+
+it("clears exact confirmation on renewal and keeps the same market locked until the answer", async () => {
+  const { client, post } = setup();
+  const trust = { getTrust: vi.fn().mockResolvedValue({ paper_only_release: false }) };
+  function Renew() {
+    const { renewSession } = useReleasePolicy();
+    return <button onClick={renewSession}>Renew</button>;
+  }
+  const response = deferredResponse();
+  post.mockReturnValue(response.promise);
+  render(<ReleasePolicyProvider sessionReady={Promise.resolve(true)} client={trust}><Renew /><StatusPanel client={client} /></ReleasePolicyProvider>);
+  const first = await controls();
+  first.type(" SUIUSD ");
+  expect(first.button.disabled).toBe(true);
+  first.type("SUIUSD");
+  fireEvent.click(first.button);
+  fireEvent.click(screen.getByText("Renew"));
+  const pending = await screen.findByRole<HTMLButtonElement>("button", { name: "Closing…" });
+  expect(pending.disabled).toBe(true);
+  expect(screen.getByRole<HTMLInputElement>("textbox").value).toBe("");
+  fireEvent.click(pending);
+  response.resolve(Response.json({ ok: false, code: "venue_rejected", message: "Rejected.", effect: "changed" }));
+  expect((await screen.findByRole("alert")).textContent).toContain("Rejected. Until then this position has no stop");
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it("keeps the answer through navigation and hides controls for a mismatched selection", async () => {
+  const { client, panel, post } = setup();
+  const response = deferredResponse();
+  post.mockReturnValue(response.promise);
+  const view = render(panel());
+  const first = await controls();
+  first.type("SUIUSD");
+  fireEvent.click(first.button);
+  view.rerender(<ReleasePolicyScope paperOnly={false}>
+    <StatusPanel client={client} select={{ venue: "kraken", pair: "ETHUSD" }} />
+  </ReleasePolicyScope>);
+  expect(await screen.findByText("Controls unavailable")).toBeDefined();
+  expect(screen.queryByRole("textbox")).toBeNull();
+  view.unmount();
+  response.resolve(Response.json({ ok: false, code: "outcome_unknown", message: "Lost reply.", effect: "changed" }));
+  render(panel());
+  expect((await screen.findByRole("alert")).textContent).toContain("Lost reply.");
+  expect((await controls()).input.value).toBe("");
+  expect(post).toHaveBeenCalledTimes(1);
+});
+
+it("does not transfer confirmation or a pending answer to another run", async () => {
+  const { client, panel, post } = setup();
+  const other = { getStatus: vi.fn().mockResolvedValue({
+    schema_version: "1", mode: "live", armed: true, venue: "coinbase",
+    pair: "SUIUSD", pack_id: "other",
+  }) } as unknown as PaperClient;
+  const alternate = <ReleasePolicyScope paperOnly={false}><StatusPanel client={other} /></ReleasePolicyScope>;
+  const view = render(panel());
+  (await controls()).type("SUIUSD");
+  view.rerender(alternate);
+  await screen.findByText("other · coinbase · SUIUSD");
+  expect((await controls()).input.value).toBe("");
+  const response = deferredResponse();
+  post.mockReturnValue(response.promise);
+  const second = await controls();
+  second.type("SUIUSD");
+  fireEvent.click(second.button);
+  view.rerender(panel());
+  await screen.findByText("trend-follow · kraken · SUIUSD");
+  expect((await controls()).input.disabled).toBe(false);
+  response.resolve(Response.json({ ok: false, code: "close_held", message: "Coinbase held.", effect: "changed" }));
+  await response.promise;
+  expect(screen.queryByText(/Coinbase held/)).toBeNull();
+  view.rerender(alternate);
+  expect(await screen.findByText(/Coinbase held/)).toBeDefined();
+  expect(post).toHaveBeenCalledTimes(1);
+  expect(client.getStatus).toHaveBeenCalled();
 });

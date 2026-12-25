@@ -1,5 +1,5 @@
 import { SpotStartContract } from "./PaperContract";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, type JSX } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useReducer, useRef, useState, useSyncExternalStore, type JSX } from "react";
 import { DisclosureSection } from "../../components/disclosure/DisclosureSection";
 import { formatMarket, formatVenueName } from "../../components/format/marketName";
 import { SavedRunSummary } from "./RunSummary";
@@ -537,6 +537,22 @@ function liveCloseMessage(code: string, message: string): string {
   }
 }
 
+// Navigation can unmount even StatusPanel. Keep only the last operation per
+// market in this tab. A typed confirmation never leaves its session and run.
+type CloseState = { pending: true } | { pending: false; text: string; ok: boolean };
+const liveCloses = new Map<string, CloseState>();
+const closeListeners = new Set<() => void>();
+
+function subscribeClose(listener: () => void) {
+  closeListeners.add(listener);
+  return () => { closeListeners.delete(listener); };
+}
+
+function publishClose(market: string, state: CloseState) {
+  liveCloses.set(market, state);
+  closeListeners.forEach((notify) => notify());
+}
+
 function LiveClosePanel({ venue, pair, pack, paused, onChanged }: {
   venue: string;
   pair: string;
@@ -546,9 +562,10 @@ function LiveClosePanel({ venue, pair, pack, paused, onChanged }: {
 }) {
   const disclosure = useId();
   const [typed, setTyped] = useState("");
-  const [pending, setPending] = useState(false);
-  const [answer, setAnswer] = useState<{ text: string; ok: boolean } | null>(null);
-  const sending = useRef(false);
+  const market = JSON.stringify([venue, pair]);
+  const operation = useSyncExternalStore(subscribeClose, () => liveCloses.get(market));
+  const pending = operation?.pending === true;
+  const answer = operation && !operation.pending ? operation : null;
   const mounted = useRef(false);
   useLayoutEffect(() => {
     mounted.current = true;
@@ -556,19 +573,15 @@ function LiveClosePanel({ venue, pair, pack, paused, onChanged }: {
   }, []);
 
   async function close() {
-    if (sending.current || typed !== pair) return;
-    sending.current = true;
-    setPending(true);
-    setAnswer(null);
+    if (liveCloses.get(market)?.pending || typed !== pair) return;
+    publishClose(market, { pending: true });
     let result: PaperCommandResult | null;
     try {
       result = await postClosePosition(venue, pair, typed);
     } catch {
       result = null;
     }
-    if (!mounted.current) return;
-    sending.current = false;
-    setPending(false);
+
     if (
       typeof result?.ok !== "boolean" ||
       typeof result.code !== "string" || !result.code ||
@@ -576,12 +589,12 @@ function LiveClosePanel({ venue, pair, pack, paused, onChanged }: {
       (result.effect !== "changed" && result.effect !== "refused") ||
       (result.ok && result.effect !== "changed")
     ) {
-      setTyped("");
-      setAnswer({ text: LIVE_CLOSE_UNKNOWN, ok: false });
+      if (mounted.current) setTyped("");
+      publishClose(market, { pending: false, text: LIVE_CLOSE_UNKNOWN, ok: false });
       return;
     }
-    setAnswer({ text: liveCloseMessage(result.code, result.message), ok: result.ok });
-    if (result.effect === "changed") {
+    publishClose(market, { pending: false, text: liveCloseMessage(result.code, result.message), ok: result.ok });
+    if (mounted.current && result.effect === "changed") {
       setTyped("");
       onChanged();
     }
@@ -2863,12 +2876,11 @@ function ClientStatusPanel({
 
   const release = useReleasePolicy();
   const live = state.status;
-  if (
+  const liveControls = (
     live?.armed && live.mode === "live" && live.venue && live.pair && live.pack_id &&
     (!statusSelect || (live.venue === statusSelect.venue && live.pair === statusSelect.pair)) &&
     liveSectionPosture(null, release) === "live_allowed"
-  ) {
-    return (
+  ) ? (
       <LiveClosePanel
         key={JSON.stringify([release.session, live.venue, live.pair, live.pack_id])}
         venue={live.venue}
@@ -2880,8 +2892,7 @@ function ClientStatusPanel({
           void refreshStatus("auto");
         }}
       />
-    );
-  }
+  ) : null;
 
   const paperControls =
     state.status?.armed === true &&
@@ -2937,11 +2948,12 @@ function ClientStatusPanel({
     <section
       className="kbot-paper-status"
       role="region"
-      aria-label="Paper controls"
+      aria-label={liveControls ? "Run controls" : "Paper controls"}
       data-testid="paper-status-panel"
       data-pending={state.pending ?? ""}
     >
       {rehearsalFirst ? rehearsal : null}
+      {!liveControls && (
       <header className="kbot-paper-status__head">
         <h2 ref={titleRef} tabIndex={-1} className="kbot-paper-status__title">
           Paper status
@@ -2953,6 +2965,7 @@ function ClientStatusPanel({
           {nextActionLabel}
         </p>
       </header>
+      )}
       {stoppedNote !== null ? (
         <StoppedNote text={stoppedNote.text} title={stoppedNote.title} focusFrom={stoppedNote.focusFrom} />
       ) : null}
@@ -2965,7 +2978,7 @@ function ClientStatusPanel({
           className="kbot-paper-status__first-viewport"
           data-testid="paper-workstation-first-viewport"
         >
-        {paperControls ? (
+        {liveControls ?? (paperControls ? (
           <>
             <div className="kbot-paper-status__identity" data-testid="paper-status-identity">
               <details>
@@ -3446,7 +3459,7 @@ function ClientStatusPanel({
               </div>
             </DisclosureSection>
           </div>
-        )}
+        ))}
         </div>
         {rehearsalFirst ? null : rehearsal}
         <DisclosureSection
