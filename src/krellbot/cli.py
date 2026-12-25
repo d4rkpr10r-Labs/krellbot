@@ -1263,23 +1263,36 @@ def _public_candle_transport(venue: str, transport):
 class _PaperPriceFetch:
     """Fetch wrapper: request forming bars when the callable supports it.
 
-    Monkeypatched four-arg fakes that reject ``include_forming`` fall back to
-    the closed-only call and leave ``keeps_forming`` False so the signal
-    reader does not drop bars the fake already treats as actionable.
+    Whether it does is read from its signature before the first call (for the
+    scheduler's ``_public_tick_fetch``, from the ``_default_fetch`` it calls),
+    so a TypeError raised inside a read fails that read: it is never sent
+    again as a closed-only read. Four-argument fakes that take no
+    ``include_forming`` get the closed-only call and leave ``keeps_forming``
+    False, so the signal reader does not drop bars the fake already treats as
+    actionable.
     """
 
     def __init__(self, fetch) -> None:
+        from inspect import signature
+
         self._fetch = fetch
-        self.keeps_forming = False
+        self.keeps_forming = True
+        try:
+            parameters = signature(_default_fetch if fetch is _public_tick_fetch else fetch)
+        except (TypeError, ValueError):
+            return  # Unknown signature: require the normal public contract.
+        try:
+            parameters.bind(None, None, None, None, include_forming=True)
+        except TypeError:
+            # One that takes neither call keeps the public call and fails as a read.
+            with contextlib.suppress(TypeError):
+                parameters.bind(None, None, None, None)
+                self.keeps_forming = False
 
     def __call__(self, venue: str, pair: str, tf: str, transport):
-        try:
-            candles = self._fetch(venue, pair, tf, transport, include_forming=True)
-            self.keeps_forming = True
-            return candles
-        except TypeError:
-            self.keeps_forming = False
-            return self._fetch(venue, pair, tf, transport)
+        if self.keeps_forming:
+            return self._fetch(venue, pair, tf, transport, include_forming=True)
+        return self._fetch(venue, pair, tf, transport)
 
 
 def _public_tick_fetch(venue: str, pair: str, tf: str, _execution_transport, **options):
@@ -1375,26 +1388,44 @@ def _build_fetch_reader(armed_list, *, fetch, transport):
 def _closed_signal_reader(price_reader, armed_list, *, clock, keeps_forming=None):
     """Wrap a price reader so strategy evaluation sees only closed bars.
 
+    A bar counts as closed only if it had closed at the earlier of the clock
+    readings taken just before and just after the read, so a clock that steps
+    back during the read moves the cut back with it. A candle that closes
+    while its prices are being read can still carry a provisional close: the
+    strategy does not decide on it in this check, and the tick says so. A
+    check decides only the newest closed candle, so the next check decides it
+    unless a newer candle has closed by then.
+
     When ``keeps_forming`` is provided and returns False (fetch did not retain
     a forming bar), return the price series unchanged — fakes that already
-    emit closed-only / last-bar series stay compatible.
+    emit closed-only / last-bar series stay compatible. When it returns True
+    and the pack's interval cannot be read, refuse the read
+    (``UnknownCandleTimeframe``) rather than pass a forming bar on.
     """
     from krellbot.data.candles import TF_MS, drop_forming
 
     by_pair = {a.pair: a for a in armed_list}
 
     def reader(venue: str, pair: str):
+        started_ms = int(clock() * 1000)
         candles = list(price_reader(venue, pair) or [])
         if keeps_forming is not None and not keeps_forming():
             return candles
         armed = by_pair.get(pair)
-        if armed is None:
-            return candles
-        tf = _pack_timeframe(armed)
+        tf = _pack_timeframe(armed) if armed is not None else None
         if tf not in TF_MS:
-            return candles
-        now_ms = int(clock() * 1000)
-        return drop_forming(candles, tf, now_ms)
+            if keeps_forming is None:
+                return candles
+            raise CandleFetchError("UnknownCandleTimeframe", pair=pair)
+        ended_ms = int(clock() * 1000)
+        closed = drop_forming(candles, tf, min(started_ms, ended_ms))
+        if len(closed) < len(drop_forming(candles, tf, max(started_ms, ended_ms))):
+            line = (
+                f"{venue} {pair}: skipped a candle that closed during the price read;"
+                " the next check uses it unless a newer candle has closed by then"
+            )
+            print(kb_sanitize.text(line, max_len=200), flush=True)
+        return closed
 
     return reader
 
