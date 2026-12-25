@@ -19,11 +19,16 @@ The caps:
     with 400 ``sweep_too_large`` before any job exists
     (``sweep_size_refusal``), and again before its first trial if the pack
     grew in between.
-  * One exclusive job, one ordered writer. The job layer may dispatch
-    bounded read-only trials ahead of this module's serial consumption.
+  * One trial at a time, inside the one running job: a sweep is one job, so
+    the job queue's limits are unchanged. With research workers the job
+    layer scores a grid's trials in a few processes, ahead of the one it
+    records (``krellbot.api.trial_workers``, ADR 1159), and still records
+    them here one at a time, in order, as one worker does.
   * ``SWEEP_WALL_TIME_LIMIT_S`` (15 minutes) of wall time, checked before
-    admitting each trial. Dispatched backtests can finish after the
-    deadline. A sweep that reaches the limit records every trial it
+    each trial starts. A trial that has started runs to its end, because a
+    backtest is never cut short, and the holdout run follows a sweep that
+    ran every trial, so a sweep can pass the limit by at most one trial plus
+    its holdout run. A sweep that reaches the limit records every trial it
     did not reach as cancelled (``sweep_time_limit``), chooses no best
     trial, scores no holdout, and fails with ``sweep_time_limit``.
 
@@ -91,6 +96,12 @@ came after the holdout was scored (``sweep_view``'s ``note``).
 
 Every figure is a backtest, never market performance: the files say so in
 ``basis`` and ``labels``.
+
+Bayesian search: a request with ``optimizer`` (``optimizer_refusal``) runs at
+most its budget of variants, chosen one at a time from the development
+results so far (``application.bayesian_sweep``), each at every cost scenario.
+Only proposed variants are trials, in run order; ``results.json`` adds the
+search's record under ``optimizer``. It never scores the locked holdout.
 """
 
 from __future__ import annotations
@@ -193,6 +204,19 @@ SELECTION_METRIC_MESSAGE = (
     "Name the selection metric before the run: one of the receipt's metrics " + ", ".join(SELECTION_METRICS) + "."
 )
 
+# Bayesian search, an optional research.sweep field (``optimizer_refusal``, ``application.bayesian_sweep``).
+SWEEP_KIND = "research.sweep"
+OPTIMIZER_MODEL = "gp_ucb_v1"
+CODE_INVALID_OPTIMIZER = "invalid_optimizer"
+OPTIMIZER_SWEEP_ONLY_MESSAGE = "Bayesian search (optimizer) runs on research.sweep only. Remove optimizer to run this."
+OPTIMIZER_SHAPE_MESSAGE = "optimizer must be an object with exactly two fields: model and budget."
+OPTIMIZER_MODEL_MESSAGE = f"The only optimizer model is {OPTIMIZER_MODEL}."
+OPTIMIZER_BUDGET_MESSAGE = f"The optimizer budget must be a whole number of variants from 1 to {MAX_SWEEP_TRIALS}."
+# A full sweep scores the locked holdout itself (``SWEEP_CONFIRMATION_MESSAGE``); a search never scores one.
+SEARCH_CONFIRMATION_MESSAGE = (
+    "Bayesian search never scores a holdout, so it takes no confirmation. Send it without confirmation."
+)
+
 HOLDOUT_SCORED = "scored"
 HOLDOUT_REFUSED = "refused"
 HOLDOUT_NO_LOCK = "no_lock"
@@ -290,6 +314,32 @@ def _scenario_refusal(number: int, scenario: Any) -> dict | None:
     return None
 
 
+def optimizer_refusal(payload: Any) -> dict | None:
+    """Why ``payload``'s ``optimizer`` cannot run, as ``{"code", "message"}``; ``None`` when it sends none.
+
+    Bayesian search (``application.bayesian_sweep``) is a ``research.sweep``
+    option only. Any other kind that carries the key, a value that is not
+    an object of exactly ``model`` and ``budget`` (``null`` included), an
+    unknown model and a budget that is not a whole number from 1 to
+    ``MAX_SWEEP_TRIALS`` are refused ``invalid_optimizer`` before any job
+    exists, so a request is never run without the search it asked for.
+    """
+
+    if not isinstance(payload, dict) or "optimizer" not in payload:
+        return None
+    optimizer = payload["optimizer"]
+    if payload.get("kind") != SWEEP_KIND:
+        return _refusal(OPTIMIZER_SWEEP_ONLY_MESSAGE, CODE_INVALID_OPTIMIZER)
+    if not isinstance(optimizer, dict) or set(optimizer) != {"model", "budget"}:
+        return _refusal(OPTIMIZER_SHAPE_MESSAGE, CODE_INVALID_OPTIMIZER)
+    if optimizer["model"] != OPTIMIZER_MODEL:
+        return _refusal(OPTIMIZER_MODEL_MESSAGE, CODE_INVALID_OPTIMIZER)
+    budget = optimizer["budget"]
+    if type(budget) is not int or not 1 <= budget <= MAX_SWEEP_TRIALS:
+        return _refusal(OPTIMIZER_BUDGET_MESSAGE, CODE_INVALID_OPTIMIZER)
+    return None
+
+
 def sweep_request_refusal(payload: Any) -> dict | None:
     """Why ``payload`` is not a sweep that can run, as ``{"code", "message"}``, or ``None``.
 
@@ -301,21 +351,14 @@ def sweep_request_refusal(payload: Any) -> dict | None:
 
     if not isinstance(payload, dict):
         return _refusal(SWEEP_STRATEGY_MESSAGE)
-    if "optimizer" in payload:
-        optimizer = payload["optimizer"]
-        if (
-            payload.get("kind") != "research.sweep"
-            or not isinstance(optimizer, dict)
-            or set(optimizer) != {"model", "budget"}
-            or optimizer["model"] != "gp_ucb_v1"
-            or type(optimizer["budget"]) is not int
-            or not 1 <= optimizer["budget"] <= MAX_SWEEP_TRIALS
-        ):
-            return _refusal("Use gp_ucb_v1 with a variant budget from 1 to 64 on research.sweep only.")
+    refusal = optimizer_refusal(payload)
+    if refusal is not None:
+        return refusal
     if payload.get("pin_id") is not None:
         return _refusal(SWEEP_PIN_MESSAGE)
     if payload.get("confirmation") is True:
-        return _refusal(SWEEP_CONFIRMATION_MESSAGE)
+        # A well-formed optimizer is a Bayesian search here (``optimizer_refusal`` passed it).
+        return _refusal(SEARCH_CONFIRMATION_MESSAGE if "optimizer" in payload else SWEEP_CONFIRMATION_MESSAGE)
     if sum(_is_text(payload.get(key)) for key in ("pack_path", "revision_id")) != 1:
         return _refusal(SWEEP_STRATEGY_MESSAGE)
     metric = payload.get("selection_metric")
@@ -391,14 +434,37 @@ def declared_grid_size(pack: Any) -> int | None:
 
 
 def sweep_size_refusal(pack: Any, payload: dict) -> dict | None:
-    """``sweep_too_large`` when the grid times the cost scenarios passes ``MAX_SWEEP_TRIALS``; else ``None``."""
+    """``sweep_too_large`` when the grid times the cost scenarios passes ``MAX_SWEEP_TRIALS``; else ``None``.
+
+    A Bayesian search counts the variants it can run, the smaller of the grid
+    and its budget, and is refused a grid lint would refuse (over
+    ``MAX_VARIANTS``) whatever its budget.
+    """
 
     grid = declared_grid_size(pack)
     if grid is None:
         return None
     scenarios = len(cost_scenarios(payload))
-    if "optimizer" in payload:
-        grid = min(grid, payload["optimizer"]["budget"])
+    optimizer = payload.get("optimizer")
+    if isinstance(optimizer, dict):
+        if grid > pack_parameters.MAX_VARIANTS:
+            # Lint refuses such a pack when the job runs; a full sweep's size check refuses it here.
+            return _refusal(
+                f"This pack declares {grid} parameter combinations; at most {pack_parameters.MAX_VARIANTS} are "
+                "allowed, with or without Bayesian search. Declare fewer values.",
+                CODE_SWEEP_TOO_LARGE,
+            )
+        # Bayesian search runs at most its budget of variants, each at every scenario.
+        variants = min(grid, optimizer["budget"])
+        total = variants * scenarios
+        if total <= MAX_SWEEP_TRIALS:
+            return None
+        return _refusal(
+            f"This Bayesian search could run {total} trials ({variants} variants times {scenarios} cost "
+            f"scenarios); at most {MAX_SWEEP_TRIALS} are allowed. Choose a smaller variant budget or list fewer "
+            "cost scenarios.",
+            CODE_SWEEP_TOO_LARGE,
+        )
     total = grid * scenarios
     if total <= MAX_SWEEP_TRIALS:
         return None
@@ -595,13 +661,13 @@ def run_sweep(
     report: Callable[[int, int], Any] | None = None,
     on_trial: Callable[[SweepRun], Any] | None = None,
 ) -> SweepRun:
-    """Consume ``trials`` in order, one at a time, and record every one.
+    """Run ``trials`` in order, one at a time, and record every one.
 
     ``run_trial`` runs one trial and returns its ``TrialOutcome``; one that
     raises is recorded ``failed`` with ``CODE_TRIAL_FAILED``. Before each
     trial ``stop_requested`` (a cancel) and then ``deadline_passed`` (the
-    wall-time limit) are checked. Once either is true no further score
-    is consumed. A trial ``run_trial`` reports ``cancelled`` (the cancel came
+    wall-time limit) are checked; once either is true no further trial
+    starts. A trial ``run_trial`` reports ``cancelled`` (the cancel came
     while it ran) stops the sweep there too. Every trial not reached is then
     recorded ``cancelled``, with ``not_reached(trial)`` as its run record,
     with code ``cancelled`` or ``sweep_time_limit``. ``report(done, total)``
@@ -921,6 +987,7 @@ __all__ = [
     "CANCELLED_AFTER_HOLDOUT_NOTE",
     "CODE_BEST_TRIAL_SCORED_HOLDOUT",
     "CODE_DATASET_CHANGED",
+    "CODE_INVALID_OPTIMIZER",
     "CODE_INVALID_SELECTION_METRIC",
     "CODE_INVALID_SWEEP",
     "CODE_NO_BEST_TRIAL",
@@ -951,6 +1018,7 @@ __all__ = [
     "holdout_entry",
     "new_ledger_document",
     "new_results_document",
+    "optimizer_refusal",
     "plan_trials",
     "run_records",
     "run_sweep",

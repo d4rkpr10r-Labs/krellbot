@@ -326,6 +326,7 @@ def test_cmd_keys_check_trade_only_keeps_canonical_line(isolated_home, fresh_key
                 "query-open-trades",
                 "modify-trades",
                 "close-trades",
+                "query-closed-trades",
             ]
         }
     )

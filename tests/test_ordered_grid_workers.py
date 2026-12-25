@@ -1,326 +1,557 @@
-"""Standalone parameter and cost sweeps. All data are local synthetic bars."""
+"""A sweep's grid scored by trial workers leaves what one worker leaves (ADR 1159).
 
+With research workers, a parameter and cost grid is scored in a few processes and still recorded by the job, in the
+planned order (``trial_workers``, ADR 0711). Each test runs a sweep on one worker and again with workers, and
+compares the two. Most stand in for the processes with ``_Pool``: it scores a trial in the job's own thread only when
+the job waits for its outcome, and every later trial already sent first, so later trials finish first, with no clock
+and no race. One test starts real spawned processes. Every candle is synthetic local data and every figure a
+simulated backtest, never market performance.
+"""
+
+from __future__ import annotations
+
+import copy
+import json
+import multiprocessing
+import os
+import pickle
+import sys
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import Future
+from concurrent.futures.process import BrokenProcessPool
+from pathlib import Path
 
 import pytest
 
-from krellbot.api import jobs, trial_workers
+from krellbot.api import jobs as jobs_module
+from krellbot.api import trial_workers
+from krellbot.api.jobs import JobManager
 from krellbot.application.research import ResearchService
+from krellbot.research import holdout_locks
 from tests.test_ns06_jobs import _bootstrap_session, _build_app
+from tests.test_ordered_trial_workers import _count_pools
 from tests.test_research_coverage_manifest import _determinism_inputs
-from tests.test_research_sweep_trial_ledger import (
-    _holdout,
-    _inputs,
-    _run,
-    _sweep,
-)
+from tests.test_research_sweep_trial_ledger import _cancel_every_job, _holdout, _inputs, _run, _sweep
 from tests.test_research_walk_forward import _lock, _reveal_count
+
+# The folder where a spawned worker notes each trial it scores (``_score_and_note``). Spawned processes inherit it.
+_NOTES = "KRELLBOT_TEST_GRID_NOTES"
+# The real scorer. A test swaps it in its own process only; a spawned worker imports this module and calls it.
+_REAL_SCORE = trial_workers.score_with_windows
+# Two variants that score the same (neither stop is reached), so the earlier one must win.
+TIE = [{"path": "risk.stop.pct", "type": "number", "values": [5, 50]}]
+
+
+class _Studies:
+    """Run each sweep on a fresh workstation; ``manager`` is the latest one's job manager."""
+
+    def __init__(self, home: Path, monkeypatch) -> None:
+        self.home, self.monkeypatch, self.managers = home, monkeypatch, []
+
+    @property
+    def manager(self) -> JobManager:
+        return self.managers[-1]
+
+    def __call__(self, workers: int, payload: dict, expect: str = "succeeded", *, home: Path | None = None) -> dict:
+        self.monkeypatch.setenv("KRELLBOT_RESEARCH_WORKERS", str(workers))
+        app = _build_app(home or self.home)
+        self.managers.append(app.state.krellbot.jobs)
+        key = _run(app, *_bootstrap_session(app), payload, expect=expect)
+        view = self.manager.sweep_for(key)["sweep"]
+        for row in view["ledger"]:
+            assert row.pop("experiment_id") == key
+        return view
+
+    def cancel(self) -> None:
+        _cancel_every_job(self.manager)
 
 
 @pytest.fixture
-def launch(tmp_path, monkeypatch):
-    managers = []
-
-    def start(workers=2):
-        monkeypatch.setenv("KRELLBOT_RESEARCH_WORKERS", str(workers))
-        app = _build_app(tmp_path)
-        auth = _bootstrap_session(app)
-        manager = app.state.krellbot.jobs
-        managers.append(manager)
-
-        def run(payload, expect="succeeded"):
-            key = _run(app, *auth, payload, expect=expect)
-            study = manager.sweep_for(key)["sweep"]
-            for row in study["ledger"]:
-                assert row.pop("experiment_id") == key
-            return study
-
-        return manager, run
-
-    yield start
-    for manager in managers:
+def studies(tmp_path, monkeypatch):
+    # The pool's width must not depend on the test machine's processors.
+    monkeypatch.setattr(trial_workers.os, "cpu_count", lambda: 4)
+    runs = _Studies(tmp_path, monkeypatch)
+    yield runs
+    for manager in runs.managers:
         manager._stop.set()
         manager._wake.set()
         for worker in manager._workers:
             worker.join(timeout=5)
 
 
-def test_spawned_grid_preserves_receipt_ids_ties_costs_and_order(tmp_path, monkeypatch, launch):
-    csv, pack, stamps = _inputs(tmp_path)
+class _Pool:
+    """The trial processes, stood in for in the job's own thread: later trials finish first.
+
+    A trial is scored only when the job waits for its outcome, and every later trial already sent is scored before
+    it, newest first. ``sent`` and ``finished`` list trial indices, and ``sizes`` what each trial's work and outcome
+    take as bytes between processes. ``refuse``: the trial whose submission fails. ``lose``: the trial whose outcome
+    never comes back, as from a process that died. ``on_wait(index)`` runs each time the job waits for a trial,
+    ``on_close()`` as the job closes the pool, and ``close_error`` is raised when a failure shuts it early.
+    """
+
+    def __init__(self, workers, *, refuse=None, lose=None, on_wait=None, on_close=None, close_error=None) -> None:
+        self.workers, self.refuse, self.lose = workers, refuse, lose
+        self.on_wait, self.on_close, self.close_error = on_wait, on_close, close_error
+        self.sent: list[int] = []
+        self.finished: list[int] = []
+        self.sizes: list[int] = []
+        self.closed = False
+        self.in_flight: list[_Outcome] = []
+
+    def submit(self, fn, trial):
+        if self.closed:
+            raise RuntimeError("cannot schedule new futures after shutdown")
+        if trial.index == self.refuse:
+            raise RuntimeError("private submission failure")
+        self.sent.append(trial.index)
+        self.sizes.append(len(pickle.dumps((fn, trial))))
+        future = _Outcome(self, fn, trial)
+        self.in_flight.append(future)
+        return future
+
+    def shutdown(self, wait=True, cancel_futures=False) -> None:
+        self.closed = True
+        if not wait and self.close_error is not None:
+            raise self.close_error
+        if wait and self.on_close is not None:
+            self.on_close()
+
+    def wait_for(self, future: _Outcome) -> None:
+        if self.on_wait is not None:
+            self.on_wait(future.trial.index)
+        if future.done():
+            return
+        for outcome in sorted(self.in_flight, key=lambda item: item.trial.index, reverse=True):
+            if outcome.trial.index >= future.trial.index:
+                outcome.score()
+
+
+class _Outcome(Future):
+    def __init__(self, pool: _Pool, fn, trial) -> None:
+        super().__init__()
+        self.pool, self.fn, self.trial = pool, fn, trial
+
+    def score(self) -> None:
+        self.pool.in_flight.remove(self)
+        self.pool.finished.append(self.trial.index)
+        if self.trial.index == self.pool.lose:
+            self.set_exception(BrokenProcessPool("private process failure"))
+            return
+        outcome = self.fn(self.trial)
+        self.pool.sizes.append(len(pickle.dumps(outcome)))
+        self.set_result(outcome)
+
+    def result(self, timeout=None):
+        self.pool.wait_for(self)
+        return super().result(timeout)
+
+
+def _stand_in(monkeypatch, **behaviour) -> list[_Pool]:
+    """Open a ``_Pool`` wherever the job would start processes; returns the pools it opened."""
+
+    opened: list[_Pool] = []
+
+    def open_pool(stack, workers):
+        pool = _Pool(workers, **behaviour)
+        opened.append(pool)
+        stack.callback(pool.shutdown, wait=True, cancel_futures=True)
+        return pool
+
+    monkeypatch.setattr(trial_workers, "open_pool", open_pool)
+    return opened
+
+
+def _apart_from_the_reveal(view: dict) -> tuple[dict, int | None]:
+    """``view`` without what each reveal of one lock adds (its running count and time, and their label); the count."""
+
+    view = copy.deepcopy(view)
+    holdout = view["holdout"]
+    reveal = holdout.pop("reveal")
+    if reveal is None:
+        return view, None
+    holdout.pop("label")
+    holdout["run"].pop("holdout_reveal")
+    return view, reveal["count"]
+
+
+def _is_variant(request, stop, account) -> bool:
+    pack = request.pack
+    return (
+        not request.confirmation
+        and isinstance(pack, dict)
+        and (pack["risk"]["stop"]["pct"], pack["risk"]["max_account_pct"]) == (stop, account)
+    )
+
+
+@pytest.mark.parametrize("grid", ["parameters_and_costs", "parameters", "costs", "tie"])
+def test_workers_finishing_out_of_order_leave_the_same_sweep_as_one_worker(tmp_path, monkeypatch, studies, grid):
+    csv, pack, stamps = _inputs(tmp_path, TIE if grid == "tie" else None)
+    if grid == "costs":
+        # The pack itself, which declares no parameters: one variant at three cost scenarios.
+        pack = _determinism_inputs(tmp_path)[2]
     payload = _sweep(pack, csv, stamps)
-    pools = []
-    real = trial_workers.open_pool
-
-    def counted(stack, workers):
-        pools.append(workers)
-        return real(stack, workers)
-
-    monkeypatch.setattr(trial_workers, "open_pool", counted)
-    _, serial = launch(1)
-    reference = serial(payload)
-    assert pools == []
-    assert reference["best"]["trial_id"] == "t16"
-    assert len(reference["ledger"]) == 27
-    assert all(row["state"] == "succeeded" for row in reference["ledger"])
-    _, parallel = launch()
-    assert parallel(payload) == reference
-    assert pools == [2]
-
-
-def test_writers_adaptive_search_and_single_trial_never_speculate(tmp_path, monkeypatch, launch):
-    csv, pack, stamps = _inputs(tmp_path)
-    _, run = launch()
-    pools = []
-    monkeypatch.setattr(trial_workers, "open_pool", lambda *_: pools.append("opened"))
-    adaptive = run(_sweep(pack, csv, stamps, optimizer={"model": "gp_ucb_v1", "budget": 3}))
-    assert len(adaptive["optimizer"]["proposals"]) == 3
-    assert adaptive["holdout"]["status"] == "not_scored"
-    declared = run(_sweep(pack, csv, stamps, **_holdout(stamps)))
-    assert declared["holdout"]["status"] == "scored" and _reveal_count(tmp_path) == 1
-    csv, _, pack = _determinism_inputs(tmp_path)
-    single = run(_sweep(pack, csv, stamps, cost_scenarios=None))
-    assert single["trial_count"] == 1 and single["complete"]
-    assert pools == []
+    if grid in {"parameters", "tie"}:
+        del payload["cost_scenarios"]
+    _lock(tmp_path, stamps[22], stamps[23])
+    serial, serial_reveal = _apart_from_the_reveal(studies(1, payload))
+    pools = _stand_in(monkeypatch)
+    parallel, parallel_reveal = _apart_from_the_reveal(studies(4, payload))
+    assert parallel == serial
+    # Each sweep scored the holdout once, for the same trial, and recorded one reveal of the lock.
+    assert serial["holdout"]["status"] == "scored" and (serial_reveal, parallel_reveal) == (1, 2)
+    (pool,) = pools
+    count = serial["trial_count"]
+    assert pool.workers == min(4, count) and pool.sent == list(range(count))
+    assert sorted(pool.finished) == pool.sent and pool.finished != pool.sent
+    if grid == "tie":
+        # The later of two equal trials finished first; the earlier still wins.
+        assert pool.finished == [1, 0] and serial["best"]["trial_id"] == "t01"
 
 
-@pytest.mark.parametrize("action", ["complete", "cancel", "deadline", "late_lock"])
-def test_out_of_order_grid_has_one_writer_and_discards_uncommitted_work(tmp_path, monkeypatch, launch, action):
-    csv, pack, stamps = _inputs(tmp_path)
-    if action != "late_lock":
-        _lock(tmp_path, stamps[22], stamps[23])
-    manager, run = launch()
-    submissions, writers, reveals = [], set(), []
-    second_finished = threading.Event()
-    elapsed = [0]
-    monkeypatch.setattr(jobs, "_sweep_clock", lambda: elapsed[0])
-    persist = manager._persist_sweep
-    reveal = jobs.record_holdout_reveal
+def test_a_lock_set_mid_sweep_meets_the_bars_every_worker_scored(tmp_path, monkeypatch, studies):
+    real_persist = JobManager._persist_sweep
+    bars: dict = {}
 
-    def save(key, ledger, results):
-        writers.add(threading.get_ident())
-        saved = persist(key, ledger, results)
+    def persist(self, job_id, ledger, results):
         if len(ledger["records"]) == 1:
-            if action == "cancel":
-                manager.cancel(key)
-            elif action == "deadline":
-                elapsed[0] = jobs.SWEEP_WALL_TIME_LIMIT_S
-            elif action == "late_lock":
-                _lock(tmp_path, stamps[20], stamps[23])
-        return saved
+            # Another run on this home locks the window's last bars once the first trial is on record.
+            _lock(self._home, bars["stamps"][20], bars["stamps"][23])
+        return real_persist(self, job_id, ledger, results)
 
-    def record(*args, **kwargs):
-        reveals.append(threading.get_ident())
-        return reveal(*args, **kwargs)
+    monkeypatch.setattr(JobManager, "_persist_sweep", persist)
+    views = []
+    for workers in (1, 2):
+        home = tmp_path / f"workers-{workers}"
+        csv, pack, bars["stamps"] = _inputs(home)
+        if workers == 2:
+            _stand_in(monkeypatch)
+        views.append(studies(workers, _sweep(pack, csv, bars["stamps"], cost_scenarios=None), home=home))
+        assert _reveal_count(home) == 0
+    serial, parallel = views
+    assert parallel["holdout"] == serial["holdout"]
+    assert (serial["holdout"]["status"], serial["holdout"]["code"]) == ("refused", "best_trial_scored_holdout")
+    # The second trial was sent with the first and read the store before the lock; one worker meets the lock with it.
+    assert [t["state"] for t in serial["trials"][:2]] == ["succeeded", "failed"]
+    assert [t["state"] for t in parallel["trials"][:2]] == ["succeeded", "succeeded"]
 
-    class Reversed(ThreadPoolExecutor):
-        def submit(self, evaluate, trial):
-            submissions.append(trial.index)
 
-            def overlap():
-                result = evaluate(trial)
-                if trial.index == 0:
-                    assert second_finished.wait(5)
-                elif trial.index == 1:
-                    second_finished.set()
-                return result
+def test_a_trial_whose_bars_are_unknown_keeps_the_holdout_unscored_with_workers(tmp_path, monkeypatch, studies):
+    csv, pack, stamps = _inputs(tmp_path)
+    _lock(tmp_path, stamps[22], stamps[23])
+    real_run = ResearchService.run
 
-            return super().submit(overlap)
+    def run(self, request, **kwargs):
+        if _is_variant(request, 50, 25):
+            raise RuntimeError("private failure")
+        return real_run(self, request, **kwargs)
 
-    monkeypatch.setattr(manager, "_persist_sweep", save)
-    monkeypatch.setattr(jobs, "record_holdout_reveal", record)
-    monkeypatch.setattr(trial_workers, "open_pool", lambda stack, n: stack.enter_context(Reversed(n)))
-    state = {"cancel": "cancelled", "deadline": "failed"}.get(action, "succeeded")
-    study = run(_sweep(pack, csv, stamps, cost_scenarios=None), expect=state)
-    assert second_finished.is_set()
-    assert len(writers) == 1
-    assert [row["trial_id"] for row in study["ledger"]] == [f"t{i:02}" for i in range(1, 10)]
-    assert study["trials"][0]["state"] == "succeeded"
-    if action in {"cancel", "deadline"}:
-        assert submissions == [0, 1]
-        assert not study["complete"]
-        assert all(row["state"] == "cancelled" for row in study["ledger"][1:])
-        assert study["holdout"]["code"] == ("cancelled" if action == "cancel" else "sweep_time_limit")
-    elif action == "late_lock":
-        assert study["holdout"]["code"] == "best_trial_scored_holdout"
+    monkeypatch.setattr(ResearchService, "run", run)
+    payload = _sweep(pack, csv, stamps, cost_scenarios=None)
+    serial = studies(1, payload)
+    _stand_in(monkeypatch)
+    assert studies(2, payload) == serial
+    assert serial["trials"][6]["code"] == "job_failed" and serial["best"]["trial_id"] == "t06"
+    assert (serial["holdout"]["status"], serial["holdout"]["code"]) == ("refused", "best_trial_scored_holdout")
+    assert "private failure" not in json.dumps(serial) and _reveal_count(tmp_path) == 0
+
+
+@pytest.mark.parametrize("stop", ["cancel", "time_limit"])
+def test_a_cancel_or_the_time_limit_after_the_first_trial_leaves_what_one_worker_leaves(
+    tmp_path, monkeypatch, studies, stop
+):
+    csv, pack, stamps = _inputs(tmp_path)
+    _lock(tmp_path, stamps[22], stamps[23])
+    expired = {"now": False}
+    monkeypatch.setattr(jobs_module, "_sweep_clock", lambda: 10**9 if expired["now"] else 0.0)
+    real_persist = JobManager._persist_sweep
+
+    def persist(self, job_id, ledger, results):
+        if len(ledger["records"]) == 1:
+            if stop == "cancel":
+                self.cancel(job_id)
+            else:
+                expired["now"] = True
+        return real_persist(self, job_id, ledger, results)
+
+    monkeypatch.setattr(JobManager, "_persist_sweep", persist)
+    payload = _sweep(pack, csv, stamps, cost_scenarios=None)
+    expect = "cancelled" if stop == "cancel" else "failed"
+    serial = studies(1, payload, expect)
+    expired["now"] = False
+    pools = _stand_in(monkeypatch)
+    assert studies(2, payload, expect) == serial
+    # The second trial went out with the first and was not kept; nothing went out after.
+    assert pools[0].sent == [0, 1]
+    assert [t["state"] for t in serial["trials"]] == ["succeeded"] + ["cancelled"] * 8
+    assert serial["best"] is None and serial["holdout"]["status"] == "not_scored"
+    assert _reveal_count(tmp_path) == 0
+
+
+@pytest.mark.parametrize("last", ["scored", "lost"])
+def test_a_cancel_while_the_job_waits_for_the_last_trial_selects_nothing(tmp_path, monkeypatch, studies, last):
+    csv, pack, stamps = _inputs(tmp_path)
+    _lock(tmp_path, stamps[22], stamps[23])
+    payload = _sweep(pack, csv, stamps, cost_scenarios=None)
+    if last == "scored":
+        # One worker meets the cancel as it keeps the last trial, once that trial has scored. With workers it comes
+        # as the job waits for that trial's outcome.
+        real_keep = JobManager._keep_scored_run
+        keeps = []
+
+        def keep(self, *args):
+            keeps.append(1)
+            if len(keeps) == 9:
+                _cancel_every_job(self)
+            return real_keep(self, *args)
+
+        monkeypatch.setattr(JobManager, "_keep_scored_run", keep)
+        serial = studies(1, payload, "cancelled")
+        _stand_in(monkeypatch, on_wait=lambda index: index == 8 and studies.cancel())
     else:
-        assert submissions == list(range(9))
-        assert study["complete"] and study["holdout"]["status"] == "scored"
-        assert reveals == list(writers)
-    assert _reveal_count(tmp_path) == (1 if action == "complete" else 0)
+        # The cancel comes as the last trial's run starts in the job: on one worker, and once its process is lost.
+        real_run = ResearchService.run
 
+        def run(self, request, **kwargs):
+            if _is_variant(request, 50, 100):
+                studies.cancel()
+            return real_run(self, request, **kwargs)
 
-@pytest.mark.parametrize("failure", ["score", "future", "submit"])
-def test_unknown_worker_window_never_confirms_a_successful_neighbour(tmp_path, monkeypatch, launch, failure):
-    csv, pack, stamps = _inputs(tmp_path)
-    _lock(tmp_path, stamps[22], stamps[23])
-    _, run = launch()
-    dispatched = []
-    service_run = ResearchService.run
-
-    def score(self, request, **kwargs):
-        if failure == "score" and not request.confirmation and request.pack["risk"]["stop"]["pct"] == 50:
-            raise RuntimeError("private failure")
-        return service_run(self, request, **kwargs)
-
-    class Fault(ThreadPoolExecutor):
-        def submit(self, evaluate, trial):
-            dispatched.append(trial.index)
-            if trial.index == 1:
-                if failure == "submit":
-                    raise RuntimeError("private failure")
-                if failure == "future":
-                    return super().submit(int, "private failure")
-            return super().submit(evaluate, trial)
-
-    monkeypatch.setattr(ResearchService, "run", score)
-    monkeypatch.setattr(trial_workers, "open_pool", lambda stack, n: stack.enter_context(Fault(n)))
-    study = run(_sweep(pack, csv, stamps, cost_scenarios=None))
-    assert dispatched == list(range(9))
-    assert study["best"] and study["complete"]
-    assert study["holdout"]["code"] == "best_trial_scored_holdout"
-    assert any(row["state"] == "failed" for row in study["ledger"])
-    assert "private failure" not in str(study)
+        monkeypatch.setattr(ResearchService, "run", run)
+        serial = studies(1, payload, "cancelled")
+        _stand_in(monkeypatch, lose=8)
+    assert studies(2, payload, "cancelled") == serial
+    assert [t["state"] for t in serial["trials"]] == ["succeeded"] * 8 + ["cancelled"]
+    assert not serial["complete"] and serial["best"] is None
+    assert (serial["holdout"]["status"], serial["holdout"]["code"]) == ("not_scored", "cancelled")
     assert _reveal_count(tmp_path) == 0
 
 
-def test_locked_window_is_refused_before_worker_backtests(tmp_path, monkeypatch, launch):
-    from krellbot.application.research import Backtester
-
+@pytest.mark.parametrize("moment", ["pool_close", "selection", "manager_lock"])
+def test_a_cancel_once_every_trial_is_recorded_leaves_what_one_worker_leaves(tmp_path, monkeypatch, studies, moment):
     csv, pack, stamps = _inputs(tmp_path)
-    _lock(tmp_path, stamps[18], stamps[23])
-    _, run = launch()
-    scored = []
-    monkeypatch.setattr(Backtester, "run", lambda *_: scored.append("unexpected"))
-    monkeypatch.setattr(trial_workers, "open_pool", lambda stack, n: stack.enter_context(ThreadPoolExecutor(n)))
-    study = run(_sweep(pack, csv, stamps))
-    assert not scored and not study["best"]
-    assert all(row["code"] == "holdout_overlap" for row in study["trials"])
-    assert _reveal_count(tmp_path) == 0
+    _lock(tmp_path, stamps[22], stamps[23])
+    payload = _sweep(pack, csv, stamps, cost_scenarios=None)
+    if moment == "selection":
+        real_select = jobs_module.select
+
+        def select(results):
+            chosen = real_select(results)
+            studies.cancel()
+            return chosen
+
+        monkeypatch.setattr(jobs_module, "select", select)
+        serial = studies(1, payload, "cancelled")
+        _stand_in(monkeypatch)
+    elif moment == "manager_lock":
+        # The cancel lands once the sweep has returned, before the job takes the manager's lock to finish.
+        real_sweep = JobManager._run_sweep
+
+        def run_sweep(self, *args):
+            finished = real_sweep(self, *args)
+            studies.cancel()
+            return finished
+
+        monkeypatch.setattr(JobManager, "_run_sweep", run_sweep)
+        serial = studies(1, payload, "cancelled")
+        _stand_in(monkeypatch)
+    else:
+        # One worker: the cancel comes as the last trial is saved. With workers: as the job closes their pool.
+        real_persist = JobManager._persist_sweep
+
+        def persist(self, job_id, ledger, results):
+            saved = real_persist(self, job_id, ledger, results)
+            if len(ledger["records"]) == 9 and not self._jobs[job_id].cancel_event.is_set():
+                self.cancel(job_id)
+            return saved
+
+        monkeypatch.setattr(JobManager, "_persist_sweep", persist)
+        serial = studies(1, payload, "cancelled")
+        monkeypatch.setattr(JobManager, "_persist_sweep", real_persist)
+        _stand_in(monkeypatch, on_close=studies.cancel)
+    serial, serial_reveal = _apart_from_the_reveal(serial)
+    parallel, parallel_reveal = _apart_from_the_reveal(studies(2, payload, "cancelled"))
+    assert parallel == serial
+    if moment == "manager_lock":
+        # Each sweep had scored the holdout, and recorded its one reveal, before the cancel.
+        assert serial["holdout"]["status"] == "scored" and (serial_reveal, parallel_reveal) == (1, 2)
+    else:
+        assert (serial["holdout"]["status"], serial["holdout"]["code"]) == ("not_scored", "cancelled")
+        assert serial["holdout"]["run"] is None and _reveal_count(tmp_path) == 0
 
 
-def test_cancelling_during_lost_final_score_cannot_publish_a_winner(tmp_path, monkeypatch, launch):
-    from concurrent.futures import Future
+@pytest.mark.parametrize("failure", ["cannot_start", "submission_refused", "outcome_lost"])
+def test_a_pool_that_fails_leaves_the_trials_to_the_job_and_the_same_sweep(tmp_path, monkeypatch, studies, failure):
+    import concurrent.futures
 
     csv, pack, stamps = _inputs(tmp_path)
     _lock(tmp_path, stamps[22], stamps[23])
-    manager, run = launch()
-    active = []
-    persist = manager._persist_sweep
+    payload = _sweep(pack, csv, stamps, cost_scenarios=None)
+    in_job: list[int] = []
+    real_trial = JobManager._run_sweep_trial
 
-    def save(key, ledger, results):
-        active.append(key)
-        return persist(key, ledger, results)
+    def run_sweep_trial(self, trial, *args):
+        in_job.append(trial.index)
+        return real_trial(self, trial, *args)
 
-    class Lost(Future):
-        def result(self, timeout=None):
-            manager.cancel(active[-1])
-            raise RuntimeError("private failure")
+    monkeypatch.setattr(JobManager, "_run_sweep_trial", run_sweep_trial)
+    serial, serial_reveal = _apart_from_the_reveal(studies(1, payload))
+    in_job.clear()
+    tries: list[int] = []
+    pools: list[_Pool] = []
+    if failure == "cannot_start":
 
-    class BrokenFinal(ThreadPoolExecutor):
-        def submit(self, evaluate, trial):
-            if trial.index == 8:
-                return Lost()
-            return super().submit(evaluate, trial)
+        def cannot_start(**kwargs):
+            # What Python raises on a system with no named semaphores.
+            tries.append(kwargs["max_workers"])
+            raise NotImplementedError("This Python has no working sem_open")
 
-    monkeypatch.setattr(manager, "_persist_sweep", save)
-    monkeypatch.setattr(trial_workers, "open_pool", lambda stack, n: stack.enter_context(BrokenFinal(n)))
-    study = run(_sweep(pack, csv, stamps, cost_scenarios=None), expect="cancelled")
-    assert not study["complete"] and study["best"] is None
-    assert [row["state"] for row in study["ledger"]] == ["succeeded"] * 8 + ["cancelled"]
-    assert study["holdout"]["code"] == "cancelled" and _reveal_count(tmp_path) == 0
-
-
-@pytest.mark.parametrize("locked", [False, True])
-def test_cancellation_during_grid_shutdown_keeps_trials_without_selecting(tmp_path, monkeypatch, launch, locked):
-    csv, pack, stamps = _inputs(tmp_path)
-    if locked:
-        _lock(tmp_path, stamps[22], stamps[23])
-    manager, run = launch()
-    active = []
-    persist = manager._persist_sweep
-
-    def save(key, ledger, results):
-        active.append(key)
-        return persist(key, ledger, results)
-
-    class StopOnExit(ThreadPoolExecutor):
-        def __exit__(self, *args):
-            result = super().__exit__(*args)
-            manager.cancel(active[-1])
-            return result
-
-    monkeypatch.setattr(manager, "_persist_sweep", save)
-    monkeypatch.setattr(trial_workers, "open_pool", lambda stack, n: stack.enter_context(StopOnExit(n)))
-    study = run(_sweep(pack, csv, stamps, cost_scenarios=None), expect="cancelled")
-    assert [row["state"] for row in study["ledger"]] == ["succeeded"] * 9
-    assert not study["complete"] and study["best"] is None
-    assert not study["neighbours"] and not study["best_by_cost_scenario"]
-    assert study["holdout"]["code"] == "cancelled" and _reveal_count(tmp_path) == 0
+        monkeypatch.setattr(concurrent.futures, "ProcessPoolExecutor", cannot_start)
+    else:
+        refused = failure == "submission_refused"
+        pools = _stand_in(monkeypatch, refuse=1 if refused else None, lose=None if refused else 1)
+    parallel, parallel_reveal = _apart_from_the_reveal(studies(2, payload))
+    assert parallel == serial and (serial_reveal, parallel_reveal) == (1, 2)
+    if failure == "cannot_start":
+        assert tries == [2] and in_job == list(range(9))
+    elif failure == "submission_refused":
+        # Nothing more is sent, and the job scores every trial, the one already sent included.
+        assert pools[0].sent == [0] and in_job == list(range(9))
+    else:
+        # The job scores the trial whose outcome was lost and every later one; nothing more is sent.
+        assert pools[0].sent == [0, 1, 2] and in_job == list(range(1, 9))
 
 
-def test_pool_open_failure_records_the_whole_grid_without_retry_or_reveal(tmp_path, monkeypatch, launch):
+def test_a_trial_lost_with_its_pool_keeps_the_holdout_unscored(tmp_path, monkeypatch, studies):
     csv, pack, stamps = _inputs(tmp_path)
     _lock(tmp_path, stamps[22], stamps[23])
-    _, run = launch()
-    attempts = []
-
-    def unavailable(stack, width):
-        attempts.append(width)
-        raise OSError("private host detail")
-
-    monkeypatch.setattr(trial_workers, "open_pool", unavailable)
-    study = run(_sweep(pack, csv, stamps, cost_scenarios=None), expect="failed")
-    assert attempts == [2]
-    assert [row["state"] for row in study["ledger"]] == ["failed"] * 9
-    assert all(t["code"] == "job_failed" and t["run"]["state"] == "failed" for t in study["trials"])
-    assert not study["complete"] and study["best"] is None
-    assert study["holdout"]["status"] == "not_scored" and _reveal_count(tmp_path) == 0
-    assert "private host detail" not in str(study)
+    # The pool loses the second trial's outcome and then fails as it is shut, so that trial is never scored again.
+    _stand_in(monkeypatch, lose=1, close_error=OSError("private pool failure"))
+    study = studies(2, _sweep(pack, csv, stamps, cost_scenarios=None))
+    lost = study["trials"][1]
+    assert (lost["state"], lost["code"], lost["run"]) == ("failed", "job_failed", None)
+    assert [t["state"] for t in study["trials"]] == ["succeeded", "failed"] + ["succeeded"] * 7
+    # Which bars it scored cannot be known, so the holdout is not scored after it.
+    assert (study["holdout"]["status"], study["holdout"]["code"]) == ("refused", "best_trial_scored_holdout")
+    assert "private" not in json.dumps(study) and _reveal_count(tmp_path) == 0
 
 
-def test_cancel_during_grid_selection_drops_unpublished_rankings(tmp_path, monkeypatch, launch):
+def test_a_search_declared_bounds_or_one_trial_never_start_a_pool(tmp_path, monkeypatch, studies):
     csv, pack, stamps = _inputs(tmp_path)
-    manager, run = launch()
-    choose = jobs.select
-
-    def select_and_cancel(results):
-        choice = choose(results)
-        manager.cancel(results["job_id"])
-        return choice
-
-    monkeypatch.setattr(jobs, "select", select_and_cancel)
-    monkeypatch.setattr(trial_workers, "open_pool", lambda stack, n: stack.enter_context(ThreadPoolExecutor(n)))
-    study = run(_sweep(pack, csv, stamps, cost_scenarios=None), expect="cancelled")
-    assert [row["state"] for row in study["ledger"]] == ["succeeded"] * 9
-    assert not study["complete"] and study["best"] is None
-    assert not study["neighbours"] and not study["best_by_cost_scenario"]
-    assert study["holdout"]["code"] == "cancelled"
+    opened = []
+    monkeypatch.setattr(trial_workers, "open_pool", lambda *args: opened.append(args))
+    search = studies(4, _sweep(pack, csv, stamps, optimizer={"model": "gp_ucb_v1", "budget": 3}))
+    assert len(search["optimizer"]["proposals"]) == 3 and search["complete"]
+    declared = studies(4, _sweep(pack, csv, stamps, **_holdout(stamps)))
+    assert declared["holdout"]["status"] == "scored" and _reveal_count(tmp_path) == 1
+    single = studies(4, _sweep(_determinism_inputs(tmp_path)[2], csv, stamps, cost_scenarios=None))
+    assert single["trial_count"] == 1 and single["complete"]
+    assert opened == []
 
 
-@pytest.mark.parametrize("stage", ["submit", "result"])
-def test_lazy_process_startup_failure_cannot_complete_the_grid(tmp_path, monkeypatch, launch, stage):
-    from concurrent.futures import Future
-    from concurrent.futures.process import BrokenProcessPool
+def test_the_pool_never_outgrows_the_workers_the_processors_or_the_grid_and_runs_alone(tmp_path, monkeypatch, studies):
+    csv, pack, stamps = _inputs(tmp_path)
+    costs_only = _sweep(_determinism_inputs(tmp_path)[2], csv, stamps)
+    seen = []
+    pools = _stand_in(monkeypatch, on_wait=lambda index: index == 0 and seen.append(studies.manager.capacity()))
+    nine = _sweep(pack, csv, stamps, cost_scenarios=None)
+    for workers, processors, payload in ((4, 2, nine), (4, 8, costs_only), (3, 8, nine)):
+        monkeypatch.setattr(trial_workers.os, "cpu_count", lambda processors=processors: processors)
+        studies(workers, payload)
+    assert [pool.workers for pool in pools] == [2, 3, 3]
+    # While trials are in flight the sweep holds the job queue alone, so no other job adds processes.
+    assert [(c["running"], c["exclusive"]) for c in seen] == [(1, True)] * 3
 
+
+def _long_candles(home: Path, count: int) -> tuple[Path, list[int]]:
+    """``count`` hourly synthetic candles that climb and fall by turns, so the strategy keeps trading."""
+
+    rows, stamps, close = ["ts_ms,open,high,low,close,volume"], [], 150.0
+    for i in range(count):
+        stamp = 1772409600000 + i * 3_600_000
+        opened, close = close, close + (0.6 if (i // 12) % 2 == 0 else -0.55)
+        high, low = max(opened, close) + 0.3, min(opened, close) - 0.3
+        rows.append(f"{stamp},{opened:.2f},{high:.2f},{low:.2f},{close:.2f},120")
+        stamps.append(stamp)
+    path = home / "inputs" / "long.csv"
+    # Bytes, so the lines end in LF on every system, as the fixture's do.
+    path.write_bytes(("\n".join(rows) + "\n").encode("utf-8"))
+    return path, stamps
+
+
+def test_what_goes_to_a_worker_and_back_does_not_grow_with_the_bars(tmp_path, monkeypatch, studies):
+    csv, pack, stamps = _inputs(tmp_path, TIE)
+    long_csv, long_stamps = _long_candles(tmp_path, 2000)
+    pools = _stand_in(monkeypatch)
+    studies(2, _sweep(pack, csv, stamps, cost_scenarios=None))
+    window = {"from_ms": long_stamps[0], "to_ms": long_stamps[-1], "cost_scenarios": None}
+    long = studies(2, _sweep(pack, long_csv, long_stamps, **window))
+    assert long["coverage"]["bar_count"] == 2000 and long["trials"][0]["metrics"]["trade_count"] > 10
+    # A worker gets the request and reads the bars itself; it hands back the outcome, never the bars or a trace.
+    short_bytes, long_bytes = (max(pool.sizes) for pool in pools)
+    assert abs(long_bytes - short_bytes) < 512 and long_bytes * 20 < long_csv.stat().st_size
+
+
+def _score_and_note(trial, **kwargs):
+    """The scorer in a spawned worker: every store writer there raises first, then it notes the trial and process."""
+
+    assert multiprocessing.parent_process() is not None, "a worker's scorer ran in the job's own process"
+    wrote: list[str] = []
+
+    def tripwire(name):
+        def write(*_args, **_kwargs):
+            wrote.append(name)
+            raise AssertionError(f"a trial worker called {name}")
+
+        return write
+
+    for module in list(sys.modules.values()):
+        if getattr(module, "__name__", "").startswith("krellbot.") and callable(getattr(module, "atomic_write", None)):
+            module.atomic_write = tripwire(f"{module.__name__}.atomic_write")
+    writers = [(holdout_locks, "record_holdout_lock"), (holdout_locks, "record_holdout_reveal")]
+    writers += [(jobs_module, "record_holdout_lock"), (jobs_module, "record_holdout_reveal")]
+    writers += [(jobs_module, "record_window_pin"), (JobManager, "_persist_sweep"), (JobManager, "_keep_scored_run")]
+    for owner, name in writers:
+        setattr(owner, name, tripwire(name))
+    outcome = _REAL_SCORE(trial, **kwargs)
+    note = {"trial_id": trial.trial_id, "pid": os.getpid(), "wrote": wrote}
+    Path(os.environ[_NOTES], f"{trial.trial_id}-{os.getpid()}.json").write_text(json.dumps(note), encoding="utf-8")
+    return outcome
+
+
+def test_spawned_workers_score_every_trial_write_nothing_and_leave_the_same_sweep(tmp_path, monkeypatch, studies):
     csv, pack, stamps = _inputs(tmp_path)
     _lock(tmp_path, stamps[22], stamps[23])
-    _, run = launch()
-    submitted = []
+    payload = _sweep(pack, csv, stamps)
+    pools = _count_pools(monkeypatch)
+    writers: list[int] = []
+    real_persist, real_reveal = JobManager._persist_sweep, jobs_module.record_holdout_reveal
 
-    class Unavailable:
-        def submit(self, evaluate, trial):
-            submitted.append(trial.index)
-            if stage == "submit":
-                raise OSError("private process failure")
-            future = Future()
-            future.set_exception(BrokenProcessPool("private process failure"))
-            return future
+    def persist(self, *args):
+        writers.append(threading.get_ident())
+        return real_persist(self, *args)
 
-    monkeypatch.setattr(trial_workers, "open_pool", lambda *_: Unavailable())
-    study = run(_sweep(pack, csv, stamps, cost_scenarios=None), expect="failed")
-    assert submitted == list(range(9))
-    assert [row["state"] for row in study["ledger"]] == ["failed"] * 9
-    assert not study["complete"] and study["best"] is None
-    assert study["holdout"]["status"] == "not_scored" and _reveal_count(tmp_path) == 0
-    assert "private process failure" not in str(study)
+    def reveal(*args, **kwargs):
+        writers.append(threading.get_ident())
+        return real_reveal(*args, **kwargs)
+
+    monkeypatch.setattr(JobManager, "_persist_sweep", persist)
+    monkeypatch.setattr(jobs_module, "record_holdout_reveal", reveal)
+    serial, serial_reveal = _apart_from_the_reveal(studies(1, payload))
+    assert pools == []
+    writers.clear()
+    folder = tmp_path / "trial-notes"
+    folder.mkdir()
+    monkeypatch.setenv(_NOTES, str(folder))
+    monkeypatch.setattr(trial_workers, "score_with_windows", _score_and_note)
+    parallel, parallel_reveal = _apart_from_the_reveal(studies(2, payload))
+    assert parallel == serial and (serial_reveal, parallel_reveal) == (1, 2)
+    # Spawned, never forked: a fork of a threaded server can copy a lock another thread holds.
+    assert pools == [(2, "spawn")]
+    notes = [json.loads(path.read_text(encoding="utf-8")) for path in sorted(folder.iterdir())]
+    # Two processes scored every trial once each and wrote nothing; the job alone saved and revealed, on one thread.
+    assert sorted(note["trial_id"] for note in notes) == sorted(row["trial_id"] for row in serial["ledger"])
+    pids = {note["pid"] for note in notes}
+    assert os.getpid() not in pids and len(pids) <= 2 and all(note["wrote"] == [] for note in notes)
+    assert len(set(writers)) == 1 and threading.get_ident() not in writers
+    # The pool shut before the job ended: no worker outlives it.
+    assert multiprocessing.active_children() == []
