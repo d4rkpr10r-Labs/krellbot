@@ -380,6 +380,11 @@ function describeTimeframe(value: Json): ExplainResult["timeframe"] {
   return { supported: true, interval: value, text: `${value} (one bar per ${perBar})` };
 }
 
+// JSON.parse reads 2.0, 2e0 or 20e-1 as 2, but the engine refuses a registry
+// number written with a fraction or exponent. Any such spelling of the key in
+// the bytes counts as a value no registry admits.
+const NON_INTEGER_REGISTRY = /"venue_registry_version"\s*:\s*-?\d+[.eE]/;
+
 /**
  * Which markets the pack's registry admits. Without `venue_registry_version`
  * the original venues; with the integer 2 exactly one public market
@@ -724,7 +729,8 @@ export function explainPack(bytes: string, revisionId: string | null): ExplainRe
   const timeframe = describeTimeframe(pack.timeframe);
   const entry = describeCondition(pack.entry, 1);
   const exit = describeCondition(pack.exit, 1);
-  const markets = describeMarkets(pack.markets, pack.venue_registry_version);
+  const registry = NON_INTEGER_REGISTRY.test(bytes) ? "not an integer" : pack.venue_registry_version;
+  const markets = describeMarkets(pack.markets, registry);
   const allocation = isRecord(pack.risk)
     ? describeAllocation(pack.risk.max_account_pct)
     : { supported: false, text: `an unsupported risk block (${safelyStringify(pack.risk)})` };

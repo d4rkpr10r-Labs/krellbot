@@ -172,6 +172,8 @@ const TEXT_FIELD_HINTS: Partial<Record<TextFieldName, string>> = {
   exitConfirmThreshold: "numeric close threshold paired with the exit nesting",
 };
 
+const PUBLIC_PAIR_HINT = "Set by this venue: its only paper pair. Choose an original venue to enter another pair.";
+
 const VALIDATED_FIELDS: OwnedStrategyField[] = [
   "name",
   "id",
@@ -302,6 +304,10 @@ export function OwnedStrategyForm({
     }
   }, [hasSecondPair]);
 
+  // A public venue's pair is filled in and read-only: say why, and how to type another.
+  const hintFor = (field: TextFieldName): string | undefined =>
+    field === "pair" && selectedPublic ? PUBLIC_PAIR_HINT : TEXT_FIELD_HINTS[field];
+
   const renderTextField = (field: TextFieldName): JSX.Element => (
     <label
       key={field}
@@ -322,9 +328,12 @@ export function OwnedStrategyForm({
         autoComplete="off"
         spellCheck={false}
       />
-      {TEXT_FIELD_HINTS[field] ? (
-        <span className="kbot-owned-strategy-form__field-hint">
-          {TEXT_FIELD_HINTS[field]}
+      {hintFor(field) ? (
+        <span
+          className="kbot-owned-strategy-form__field-hint"
+          data-testid={field === "pair" ? "owned-strategy-pair-hint" : undefined}
+        >
+          {hintFor(field)}
         </span>
       ) : null}
     </label>
@@ -358,9 +367,11 @@ export function OwnedStrategyForm({
           </label>
           {expanded ? (
             <div className="kbot-owned-strategy-form__public" data-testid="owned-strategy-public-markets">
-              <p>
-                Paper only: public prices and simulated fills. No keys, no account and no live trading.
-                Fees are Krellbot&apos;s paper assumption, not your account&apos;s terms.
+              {/* No keys or account is said of the two public venues only, which have no live
+                  path in any release. It is never said of Coinbase's added pairs. */}
+              <p data-testid="owned-strategy-public-access">
+                Hyperliquid and HollaEx run in paper trading with public prices and simulated fills, and need
+                no keys or account. Paper fees are estimates, not your account&apos;s terms.
               </p>
               <ul>
                 {EXTRA_VENUES.map((venue) => (

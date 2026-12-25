@@ -61,8 +61,14 @@ the bar cursor after settlement. A mismatched order cannot consume it.
 
 Strategies lists the two markets only after an explicit opt-in, which
 also shows each one's single pair, the one-market rule and its paper fee.
-The opt-in is not stored: a draft, arm or holding on either market keeps
-working without it. The workstation's copy of the coverage holds exactly
-the rows registry 2 adds or changes, and a test compares it with the
-server's registry. Run lists either venue only beside a revision that
-names it.
+It says the two run in paper trading with public prices and simulated
+fills and need no keys or account, which holds in any release because
+neither has a live path. It says nothing of keys or accounts for
+Coinbase's added pairs: Coinbase can trade live in a release that allows
+it. The opt-in is not stored: a draft, arm or holding on either market
+keeps working without it. The workstation's copy of the coverage holds
+exactly the rows registry 2 adds or changes, and a test compares it with
+the server's registry. Guided and Advanced Run list either venue only
+beside a revision that names it. HollaEx's start contract names its fee
+basis and says no figure is known in advance, because the run reads the
+rate from the public tiers response.

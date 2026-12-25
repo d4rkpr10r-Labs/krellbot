@@ -8,7 +8,7 @@ import coverage from "./paperCoverage.json" with { type: "json" };
 // Explicit JSON import attributes keep this module loadable from plain
 // Node ESM, which the strategy builder's Python tests use.
 export type SpotCoverage = Omit<(typeof coverage.spot)[keyof typeof coverage.spot], "fee_bps" | "instruments"> & {
-  /** A whole bps rate, or null when the rate has none (HollaEx's hosted tier one). */
+  /** A whole bps rate, or null when the run reads the rate from the venue's public terms (HollaEx's hosted tier one). */
   fee_bps: number | null;
   instruments: Record<string, readonly string[]>;
 };

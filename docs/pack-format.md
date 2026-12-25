@@ -601,23 +601,26 @@ In **Strategies**, tick **Additional public paper markets** to see what
 registry v2 adds before choosing anything: Hyperliquid UBTC-USDC and
 HollaEx BTC-USDT, each only as a strategy's one market, with the paper
 fee and slippage from the capability registry, and Coinbase's SOL-USD
-and LINK-USD suggestions. These markets are paper only: public prices,
-simulated fills, no keys, no account and no live trading. Their fees
-are Krellbot's paper assumption, not an account's terms. Until the box
-is ticked, the venue list and pair suggestions stay the original ones.
+and LINK-USD suggestions. Hyperliquid and HollaEx run in paper trading
+with public prices and simulated fills, and need no keys or account:
+neither venue has a live path. Paper fees are estimates, not an
+account's terms. Until the box is ticked, the venue list and pair
+suggestions stay the original ones.
 
-Choosing Hyperliquid or HollaEx writes its one pair and
-`"venue_registry_version": 2`, and the form says so. Choose an original
-venue to return the draft to the default document. Coinbase SOL-USD and
+Choosing Hyperliquid or HollaEx fills in its one pair, read-only, and
+writes `"venue_registry_version": 2`, and the form says so. Choose an
+original venue to return the draft to the default document. Coinbase SOL-USD and
 LINK-USD drafts keep the default document. A saved registry v2 draft
 opens with its market whether or not the box is ticked.
 
-Save and validate before selecting the revision in Run. Run offers
-Hyperliquid or HollaEx only beside a revision whose market is on it.
-Check the quote currency, budget and fee basis in the start contract.
-HollaEx's tier-one rate has no whole number of basis points, so the
-contract names its basis instead of a rate. Paper runs shows each
-fill's fee in the coin it was paid in.
+Save and validate before selecting the revision in Run. Guided and
+Advanced Run offer Hyperliquid or HollaEx only beside a revision whose
+market is on it, and arm that venue on paper. Check the quote currency,
+budget and fee basis in the start contract. The run reads HollaEx's
+tier-one rate from its public terms, so the contract names its basis and
+says no figure is known in advance. Paper runs shows each fill's fee in
+the coin it was paid in. The strategy explainer, like the engine, refuses
+a registry number written with a fraction or exponent, such as `2.0`.
 
 In Guided Run, the additional Coinbase pairs keep the optional manual price
 history load alongside scheduled prices. Changing markets stops following

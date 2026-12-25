@@ -1,7 +1,9 @@
 /**
  * A saved pack's markets are explained against the registry it selects:
  * registry v2 admits exactly one Hyperliquid UBTC-USDC or HollaEx BTC-USDT
- * market, and the original registry admits neither.
+ * market, and the original registry admits neither. The engine refuses a
+ * registry number written with a fraction or exponent (2.0, 2e0), which
+ * JSON.parse alone reads as 2.
  */
 import { expect, it } from "vitest";
 import { explainPack } from "./explainPack";
@@ -48,5 +50,22 @@ it.each([
 it("explains an original venue as before when no registry is selected", () => {
   expect(markets({ markets: [{ venue: "kraken", pair: "XXBTZUSD" }] })).toEqual([
     { venue: "kraken", pair: "XXBTZUSD", supported: true, text: "kraken: XXBTZUSD" },
+  ]);
+});
+
+it.each(["2.0", "2e0", "2E0", "20e-1"])("reports a registry written as %s as unsupported, as the engine refuses it", (literal) => {
+  const doc = JSON.stringify({ ...BASE, venue_registry_version: 2, markets: [{ venue: "hollaex", pair: "BTC-USDT" }] });
+  const bytes = doc.replace('"venue_registry_version":2', `"venue_registry_version": ${literal}`);
+  expect(bytes).toContain(`"venue_registry_version": ${literal}`);
+  const explained = explainPack(bytes, "rev");
+  expect(explained.markets.every((market) => !market.supported)).toBe(true);
+  expect(explained.hasUnknowns).toBe(true);
+});
+
+it("reads a registry written as the integer 2 with spacing as supported", () => {
+  const doc = JSON.stringify({ ...BASE, venue_registry_version: 2, markets: [{ venue: "hollaex", pair: "BTC-USDT" }] }, null, 2);
+  expect(doc).toContain('"venue_registry_version": 2,');
+  expect(explainPack(doc, "rev").markets).toEqual([
+    { venue: "hollaex", pair: "BTC-USDT", supported: true, text: "hollaex: BTC-USDT" },
   ]);
 });

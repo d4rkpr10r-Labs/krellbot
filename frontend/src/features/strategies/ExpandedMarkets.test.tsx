@@ -53,11 +53,20 @@ it("shows each additional market's only pair, the one-market rule and its paper 
   const { venue } = setup({ ...seedOwnedStrategyForm(), venue: "coinbase", pair: "BTC-USD" });
   fireEvent.click(optIn());
 
-  const note = screen.getByTestId("owned-strategy-public-markets").textContent ?? "";
-  expect(note).toMatch(/paper only/i);
-  expect(note).toMatch(/no keys/i);
-  expect(note).toMatch(/not your account's terms/i);
-  expect(note).not.toMatch(/live trading is available|qualified for live/i);
+  const box = screen.getByTestId("owned-strategy-public-markets");
+  const note = box.textContent ?? "";
+  // No keys or account: said of the two public venues only, which have no
+  // live path in any release, and true whichever release is installed.
+  const access = screen.getByTestId("owned-strategy-public-access").textContent ?? "";
+  expect(access).toMatch(/^Hyperliquid and HollaEx run in paper trading with public prices and simulated fills/);
+  expect(access).toMatch(/no keys or account/i);
+  expect(access).not.toMatch(/coinbase/i);
+  expect(note).toMatch(/paper fees are estimates, not your account's terms/i);
+  const coinbase = Array.from(box.querySelectorAll("li"), (item) => item.textContent ?? "").filter((line) => /coinbase/i.test(line));
+  expect(coinbase).toHaveLength(1);
+  expect(coinbase[0]).not.toMatch(/keys|account|live/i);
+  // The screens' release words live in frontend/src/release/ only.
+  expect(note).not.toMatch(/paper[- ]only|this release|live trading/i);
   for (const name of ["hyperliquid", "hollaex"] as const) {
     const row = expanded[name];
     for (const pair of Object.keys(row.instruments)) expect(note).toContain(`${pair} only`);
@@ -84,6 +93,10 @@ it.each([
   expect(screen.getByTestId("owned-strategy-public-markets").textContent).toMatch(/registry v2/i);
   expect((screen.getByLabelText(/^market pair/i) as HTMLInputElement).value).toBe(pair);
   expect((screen.getByLabelText(/^market pair/i) as HTMLInputElement).readOnly).toBe(true);
+  // The read-only pair says why it can't be typed, and how to type another.
+  expect(screen.getByTestId("owned-strategy-pair-hint").textContent).toBe(
+    "Set by this venue: its only paper pair. Choose an original venue to enter another pair.",
+  );
   expect(optIn().disabled).toBe(true);
   const restored = readOwnedStrategy(doc)!;
   expect(restored).toMatchObject({ venue: name, pair });
@@ -129,6 +142,8 @@ it("returns to the default registry when an original venue is chosen", () => {
   expect(doc).not.toHaveProperty("venue_registry_version");
   expect(doc.markets).toEqual([{ venue: "coinbase", pair: "BTC-USD" }]);
   expect(optIn().disabled).toBe(false);
+  expect((screen.getByLabelText(/^market pair/i) as HTMLInputElement).readOnly).toBe(false);
+  expect(screen.getByTestId("owned-strategy-pair-hint").textContent).toBe("Use the exchange symbol, such as XXBTZUSD or BTC-USD.");
 });
 
 it.each(["SOL-USD", "LINK-USD"])("keeps the additional Coinbase pair %s in the default pack format", (pair) => {
