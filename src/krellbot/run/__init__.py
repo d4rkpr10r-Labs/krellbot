@@ -4026,6 +4026,8 @@ def _resolve_obligations(
         stop_resting = outcome.status == "open" and intent.kind == "stop" and outcome.authoritative
         needs_accounting = outcome.status in ("filled", "partial") or stop_resting
         fills = _intent_fills(venue_obj, snap, intent) if intent.kind == "stop" else []
+        if fills:
+            _journal_live_fills(home, venue, fills, journal, now, mode)
         if needs_accounting and not _account_intent(
             home, intent, outcome, venue=venue, journal=journal, now=now, fills=fills
         ):

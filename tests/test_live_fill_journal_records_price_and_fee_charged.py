@@ -163,3 +163,30 @@ def test_journaling_never_uses_up_a_failed_market_check_before_exit(arm):
     assert stop["fill_id"] == "TSTOP0-AAAAA-BBBBBB"
     assert Decimal(stop["qty"]) == qty
     assert not arm.sells()
+
+
+def test_reconcile_only_uses_the_confirmed_stop_alias_without_a_second_lookup(home):
+    from krellbot.storage.outbox import audit_needs_reconcile
+    from krellbot.venues.base import OrderOutcome
+
+    store = OperationalStore(home / "ops.sqlite")
+    body = json.dumps({"kind": "stop", "pair": "XBTUSD", "qty": "0.05", "pack_id": "strategy", "bar_ts": 12})
+    Outbox(store).dispatch("repair", body, lambda *_: None, mode="live", venue="kraken")
+    audit_needs_reconcile(store, coid="repair")
+    calls = []
+
+    def same_pair(a, b):
+        calls.append((a, b))
+        return True
+
+    venue = SimpleNamespace(
+        same_pair=same_pair, stop_outcome=lambda *_a, **_kw: OrderOutcome("filled", Decimal("0.05"), ("one",), True)
+    )
+    snap = SimpleNamespace(recent_fills=[_fill("repair", "sell", pair="XXBTZUSD")])
+    run._resolve_obligations(
+        home, venue="kraken", venue_obj=venue, snap=snap, journal=journal.append, now=124, mode="live"
+    )
+    assert calls == [("XXBTZUSD", "XBTUSD")]
+    [row] = _records(home)
+    assert row["intent"] == "stop"
+    assert row["pair"] == "XBTUSD"
