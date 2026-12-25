@@ -1,11 +1,13 @@
 """Session-gated read and append routes for the strategy review log (``application.strategy_review``).
 
-``GET /api/v1/paper/strategy-review?venue=&pair=`` takes the read gate.
+``GET /api/v1/paper/strategy-review?venue=&pair=`` takes the read gate. It
+answers 200 whenever a paper run is armed there, with the history and, when
+the comparison cannot run, ``evidence`` null and the comparison's own reason.
 ``POST`` takes the state-change gate (loopback origin, session, CSRF) before
 its body is read, then at most ``BODY_MAX`` bytes of JSON with exactly
-``venue``, ``pair``, ``review_key``, ``decision`` and ``reason``. Every answer
-is ``no-store``; a refusal is ``{schema_version, code, message}`` with a fixed
-message that never repeats the request.
+``venue``, ``pair``, ``review_key``, ``decision`` and ``reason``; it needs
+evidence. Every answer is ``no-store``; a refusal is ``{schema_version, code,
+message}`` whose message never repeats the request.
 """
 
 from __future__ import annotations

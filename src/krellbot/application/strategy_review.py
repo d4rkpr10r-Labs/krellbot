@@ -1,40 +1,49 @@
 """The strategy review log: the decisions an operator records about one paper strategy.
 
 The operator reads what the comparison of a paper run shows
-(``project_replay_compare``: the counts since the arm, and the linked research
-run's stored backtest) and records keep, pause entries or retire, with a
+(``project_replay_compare``) and records keep, pause entries or retire, with a
 reason. Each decision is one line in a private, append-only log under
 ``<home>/strategy-reviews/``: one file per armed venue, pair and pack revision,
-the canonical pack digest recomputed from the armed pack file. A line holds
-the time, the decision, the reason and what the comparison showed: the arm,
-the replayed dataset, the linked run and its receipt digest, the backtest's
-summary and window when one is stored, and the counts and window since the
-arm. ``review_key`` is the digest of that evidence.
+the canonical pack digest recomputed from the armed pack file. A line holds the
+time, the decision, the reason and ``evidence``, what the comparison showed:
+the arm, the replayed dataset, the linked run, its stored backtest's summary
+(``expected``) when one can be read, and the counts and window since the arm
+(``observed``). ``review_key`` is the digest of that evidence.
 
 Recording a decision writes that line and nothing else. It never pauses,
-retires, arms or changes a paper run, a pack, the journal or a research
-record. Pause entries and retire point to the existing commands
-(``paper.pause_entries``, ``paper.disarm``); the operator runs those apart.
+retires, arms or changes a paper run, a pack, the journal or a research record.
+Pause entries and retire point to the existing commands (``paper.pause_entries``,
+``paper.disarm``); the operator runs those apart.
 
 Rules:
 
-* The evidence is recomputed before a decision is written. A decision is
-  refused unless the evidence still has the key the operator was shown, so a
-  new tick, a new backtest or another arm in between asks for a fresh look.
+* The review shows the history whenever the armed pack file still has its arm's
+  bytes, even when the comparison cannot run; the evidence is then ``None`` and
+  the comparison's own reason is given. Recording needs evidence, so it is
+  refused then.
+* The evidence is recomputed before a decision is written, and a decision is
+  refused unless it still has the key the operator was shown.
+* ``expected`` comes from the linked run's newest stored job
+  (``JobManager.stored_backtest``), the job the Backtest lane reads when the run
+  used the replayed dataset. When it cannot be read, ``expected`` is ``None``
+  and ``expected_reason`` uses the lane's reasons. The run id is kept whenever a
+  stored record of it recomputes from its inputs.
 * Lines are appended and fsynced one at a time under the ``strategy-review``
   lock, never the venue's tick lock: a paper tick and a decision never wait on
   each other. The same decision sent again on the same evidence adds nothing.
-* A last line without its newline was cut off before the write returned, so
-  it was never acknowledged: it is not shown, and the next decision drops it
-  before appending. Any other line that does not read back, or a file over
-  ``LOG_MAX_BYTES``, makes the history unreadable: nothing is shown and
-  nothing is written until it is repaired.
-* Times are the clock's own, kept as they are. A clock set back can give a
-  later line an earlier time; the order of the lines is the order of record.
+* A last line without its newline was cut off before the write returned, so it
+  was never acknowledged: it is not shown, and the next decision drops it. Other
+  lines that do not read back leave only the lines that do shown, marked
+  damaged. A file that cannot be read at all, or within ``LINE_MAX_BYTES`` of
+  ``LOG_MAX_BYTES``, is shown as unreadable or full. In all three cases no
+  decision is added until the file is moved aside, and the file is left as it is.
+* Times are the clock's own, kept as they are when they fit the range the log
+  reads back. A clock set back can give a later line an earlier time; the order
+  of the lines is the order of record.
 * The reason stays in this log. It is never echoed in an error, and no journal
   line, diagnostic report or pack export carries it. A home backup copies the
-  log with the rest of the home, so a reason that looks like a private key or
-  a license key is refused instead of stored, as a backup would refuse it.
+  log with the rest of the home, so a reason that looks like a private key or a
+  license key is refused instead of stored, as a backup would refuse it.
 """
 
 from __future__ import annotations
@@ -44,12 +53,22 @@ import json
 import math
 import os
 import re
+import stat
 import time
+import unicodedata
 from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 from krellbot import config as kb_config
-from krellbot.api.jobs import receipt_canonical_sha256
+from krellbot.api.jobs import compute_run_id, receipt_canonical_sha256
+from krellbot.application.comparison_history import (
+    REASON_NO_RESEARCH_RUN,
+    REASON_NO_STORED_TRACE,
+    REASON_RUNS_NOT_READ,
+    REASON_UNREADABLE,
+    REASON_UNVERIFIED,
+)
 from krellbot.application.paper_replay_compare import (
     BASIS,
     LABEL,
@@ -60,8 +79,10 @@ from krellbot.application.paper_replay_compare import (
     project_replay_compare,
 )
 from krellbot.application.strategy import _read_regular_file
+from krellbot.backtest.receipt import pack_sha256 as receipt_pack_sha256
 from krellbot.run.lock import TickLock
 from krellbot.storage.home_backup import _detect_secret
+from krellbot.strategy_ir.v1 import strip_editor
 
 DECISIONS = ("keep", "pause_entries", "retire")
 COMMANDS = {"pause_entries": "paper.pause_entries", "retire": "paper.disarm"}
@@ -69,14 +90,24 @@ EFFECT = "Recording a decision only adds it to this log. It does not pause, reti
 REASON_MAX = 600
 LOG_DIR = "strategy-reviews"
 LOG_MAX_BYTES = 4 * 1024 * 1024
+# Room kept for one more line. The longest line, a 600-character reason of escaped emoji with its evidence, is under 9 KiB.
+LINE_MAX_BYTES = 16 * 1024
 LOCK_NAME = "strategy-review"
 ENTRY_VERSION = 1
+
+HISTORY_COMPLETE = "complete"
+HISTORY_FULL = "full"
+HISTORY_DAMAGED = "damaged"
+HISTORY_UNREADABLE = "unreadable"
+HISTORY_UNAVAILABLE = "unavailable"
 
 _IS_WINDOWS = os.name == "nt"
 _SHA = re.compile(r"[0-9a-f]{64}")
 _DAY = re.compile(r"\d{4}-\d\d-\d\d")
 # The card shows times as dates; a JavaScript date reaches 8.64e15 ms either side of 1970.
 _MS_MAX = 8_640_000_000_000_000
+# Soft hyphen and the zero-width joiners that emoji and some scripts need; other formatting characters are refused.
+_FORMAT_KEPT = frozenset({"\u00ad", "\u200c", "\u200d"})
 _EVIDENCE_KEYS = frozenset(
     {
         "venue",
@@ -89,24 +120,45 @@ _EVIDENCE_KEYS = frozenset(
         "run_id",
         "receipt_sha256",
         "expected",
+        "expected_reason",
         "observed",
         "window",
     }
 )
-_ENTRY_KEYS = _EVIDENCE_KEYS | {"version", "recorded_ms", "decision", "reason", "review_key"}
+_ENTRY_KEYS = frozenset({"version", "recorded_ms", "decision", "reason", "review_key", "evidence"})
 
 RunsReader = Callable[..., list]
 HistoryReader = Callable[[str], "dict | None"]
 
 
 class ReviewRefused(Exception):
-    """A read or a decision that cannot go ahead: an HTTP status, a code and a fixed message."""
+    """A read or a decision that cannot go ahead: an HTTP status, a code and a message."""
 
     def __init__(self, status: int, code: str, message: str) -> None:
         super().__init__(code)
         self.status = status
         self.code = code
         self.message = message
+
+
+@dataclass
+class _Review:
+    armed: kb_config.ArmedPack
+    revision: str | None
+    status: str
+    unavailable: dict | None
+    evidence: dict | None
+
+
+@dataclass
+class _Log:
+    file: str | None
+    path: Path | None
+    data: bytes
+    complete: int
+    entries: list[dict] | None
+    status: str
+    problem: dict | None
 
 
 def _now_ms() -> int:
@@ -146,26 +198,48 @@ def _summary(receipt: dict, same_dataset: bool) -> dict | None:
     }
 
 
+def _recomputes(row: dict, run_id: str) -> bool:
+    """Whether this stored run record names ``run_id`` and its inputs recompute it."""
+    run = row.get("run")
+    try:
+        return run.get("run_id") == run_id and compute_run_id(**run["inputs"]) == run_id
+    except Exception:  # noqa: BLE001 — a damaged record never vouches for a run id
+        return False
+
+
 def _expected(
     link: dict | None, identity: str, read_runs: RunsReader | None, read_history: HistoryReader | None
-) -> tuple[str | None, str | None, dict | None]:
-    """The linked run, its receipt digest and its summary, read from the job the comparison's backtest lane reads.
+) -> tuple[str | None, str | None, dict | None, str | None]:
+    """The linked run, its receipt digest, its summary, and why the summary is unknown.
 
-    That job is ``read_history``'s (``JobManager.stored_backtest``): it verifies
-    the run id and the receipt digest. Its receipt is the stored one with that
-    digest. With no linked run, no verified job or no readable receipt, all
-    three are ``None``: the backtest is unknown.
+    The summary comes from the linked run's newest stored job
+    (``read_history``, ``JobManager.stored_backtest``, which verifies its run id
+    and receipt digest): the stored receipt with that digest. Without it the
+    summary is ``None`` with the Backtest lane's reason. The run id is kept
+    whenever a stored record of it recomputes from its inputs, as a run only a
+    batch holds does.
     """
-    if link is None or read_runs is None or read_history is None:
-        return None, None, None
+    if read_runs is None or read_history is None:
+        return None, None, None, REASON_RUNS_NOT_READ
+    if link is None:
+        return None, None, None, REASON_NO_RESEARCH_RUN
     run_id = link["run_id"]
-    stored = read_history(run_id)
+    try:
+        rows = [row for row in read_runs(pack_sha256=identity) if isinstance(row, dict)]
+    except Exception:  # noqa: BLE001 — unreadable records leave the backtest unknown, never the review down
+        return None, None, None, REASON_UNREADABLE
+    known = run_id if any(_recomputes(row, run_id) for row in rows) else None
+    try:
+        stored = read_history(run_id)
+    except Exception:  # noqa: BLE001 — as the Backtest lane reads a stored job that cannot be read
+        return known, None, None, REASON_UNREADABLE
+    if stored is None:
+        return known, None, None, REASON_NO_STORED_TRACE
     if not isinstance(stored, dict) or stored.get("verified") is not True:
-        return None, None, None
+        return known, None, None, REASON_UNVERIFIED
     digest = stored.get("receipt_canonical_sha256")
-    for row in read_runs(pack_sha256=identity):
-        run = row.get("run") if isinstance(row, dict) else None
-        receipt = row.get("receipt") if isinstance(row, dict) else None
+    for row in rows:
+        run, receipt = row.get("run"), row.get("receipt")
         if not isinstance(run, dict) or not isinstance(receipt, dict):
             continue
         if run.get("run_id") != run_id or run.get("receipt_canonical_sha256") != digest:
@@ -174,34 +248,51 @@ def _expected(
             continue
         summary = _summary(receipt, link.get("same_dataset") is True)
         if summary is not None:
-            return run_id, digest, summary
-    return None, None, None
+            return run_id, digest, summary, None
+    return run_id, None, None, REASON_UNREADABLE
 
 
 def _arm(armed: kb_config.ArmedPack) -> tuple:
     return (armed.arm_id, armed.armed_at_ts, armed.pack_path, armed.pack_sha256, armed.starting_cash)
 
 
-def _evidence(
+def _revision(armed: kb_config.ArmedPack) -> str | None:
+    """The canonical digest of the armed pack file, as the comparison computes it; ``None`` if it changed or is unreadable."""
+    try:
+        raw = Path(armed.pack_path).read_bytes()
+    except OSError:
+        return None
+    if hashlib.sha256(raw).hexdigest() != armed.pack_sha256:
+        return None
+    try:
+        pack = json.loads(raw.decode("utf-8"))
+        return receipt_pack_sha256(strip_editor(pack)) if isinstance(pack, dict) else None
+    except (UnicodeDecodeError, ValueError, TypeError, RecursionError):
+        return None
+
+
+def _review_state(
     home: Path, venue: str, pair: str, read_runs: RunsReader | None, read_history: HistoryReader | None
-) -> dict:
+) -> _Review:
     """What the comparison of the paper run on ``venue``/``pair`` shows now, bound to its arm and digests."""
     before = _paper_arm(home, venue, pair)
     body = project_replay_compare(home, venue=venue, pair=pair, read_runs=read_runs, read_history=read_history)
     if before is None or body is None:
         raise ReviewRefused(404, "no_paper_arm", "No paper run is armed on this market.")
-    if body["status"] != STATUS_COMPARED:
-        unavailable = body["unavailable"]
-        raise ReviewRefused(409, unavailable["code"], unavailable["message"])
+    revision = _revision(before)
     after = _paper_arm(home, venue, pair)
     if after is None or _arm(after) != _arm(before):
         raise ReviewRefused(409, "review_changed", "The paper run changed while it was read. Read the review again.")
+    if body["status"] != STATUS_COMPARED:
+        return _Review(before, revision, body["status"], dict(body["unavailable"]), None)
     replay = body["replay"]
-    run_id, receipt, expected = _expected(body["research_run"], replay["pack_sha256"], read_runs, read_history)
-    return {
+    if replay["pack_sha256"] != revision:
+        raise ReviewRefused(409, "review_changed", "The pack file changed while it was read. Read the review again.")
+    run_id, receipt, expected, reason = _expected(body["research_run"], revision, read_runs, read_history)
+    evidence = {
         "venue": before.venue,
         "pair": before.pair,
-        "pack_sha256": replay["pack_sha256"],
+        "pack_sha256": revision,
         "pack_file_sha256": before.pack_sha256,
         "arm_id": before.arm_id,
         "armed_at_ts": before.armed_at_ts,
@@ -209,9 +300,11 @@ def _evidence(
         "run_id": run_id,
         "receipt_sha256": receipt,
         "expected": expected,
+        "expected_reason": reason,
         "observed": dict(body["counts"]),
         "window": dict(body["window"]),
     }
+    return _Review(before, revision, STATUS_COMPARED, None, evidence)
 
 
 def log_path(home: Path, venue: str, pair: str, pack_sha256: str) -> Path:
@@ -219,10 +312,23 @@ def log_path(home: Path, venue: str, pair: str, pack_sha256: str) -> Path:
     return Path(home) / LOG_DIR / f"{venue}-{pair}-{pack_sha256}.jsonl"
 
 
-def _unreadable() -> ReviewRefused:
-    return ReviewRefused(
-        409, "review_log_unreadable", "The review log of this strategy cannot be read. It was left as it is."
-    )
+def _problem(code: str, place: str, lines: int = 0) -> dict:
+    """What is wrong with a log and how to start a new one.
+
+    ``place`` is what to move, relative to the Krellbot home: the log, or its
+    folder when that is not a plain folder. A full path is never given.
+    """
+    move = f"To start a new log, move {place} in your Krellbot home folder somewhere else."
+    messages = {
+        HISTORY_UNREADABLE: "The review log cannot be read, so it is not shown and no decision can be added. "
+        f"{move} The moved copy keeps its decisions, but this review no longer shows them.",
+        HISTORY_DAMAGED: f"{lines} line(s) of the review log cannot be read. Only the lines that check out are "
+        f"shown, and no decision can be added. {move} The moved copy keeps every line, including the ones "
+        "that cannot be read, but this review no longer shows them.",
+        HISTORY_FULL: f"The review log is full, so no decision can be added. {move} "
+        "The moved copy keeps its decisions, but this review no longer shows them.",
+    }
+    return {"code": "review_log_" + code, "message": messages[code], "path": place}
 
 
 def _no_constant(_name: str) -> None:
@@ -245,7 +351,7 @@ def _stored_reason(value: object) -> bool:
     )
 
 
-def _entry(line: bytes, evidence: dict) -> dict | None:
+def _entry(line: bytes, identity: tuple[str, str, str]) -> dict | None:
     """One complete line read back, or ``None`` when it is not a decision this log can show."""
     try:
         entry = json.loads(line.decode("ascii"), object_pairs_hook=_unique, parse_constant=_no_constant)
@@ -253,8 +359,11 @@ def _entry(line: bytes, evidence: dict) -> dict | None:
         return None
     if not isinstance(entry, dict) or set(entry) != _ENTRY_KEYS:
         return None
+    evidence = entry["evidence"]
+    if not isinstance(evidence, dict) or set(evidence) != _EVIDENCE_KEYS:
+        return None
     recorded = entry["recorded_ms"]
-    run_id = entry["run_id"]
+    run_id = evidence["run_id"]
     if (
         entry["version"] != ENTRY_VERSION
         or type(entry["version"]) is not int
@@ -263,66 +372,108 @@ def _entry(line: bytes, evidence: dict) -> dict | None:
         or entry["decision"] not in DECISIONS
         or not _stored_reason(entry["reason"])
         or not (run_id is None or (isinstance(run_id, str) and _SHA.fullmatch(run_id)))
-        or any(entry[name] != evidence[name] for name in ("venue", "pair", "pack_sha256"))
+        or (evidence["venue"], evidence["pair"], evidence["pack_sha256"]) != identity
     ):
         return None
-    if entry["review_key"] != _key({name: entry[name] for name in _EVIDENCE_KEYS}):
+    if entry["review_key"] != _key(evidence):
         return None
     return entry
 
 
-def _read_log(path: Path, evidence: dict) -> tuple[bytes, int, list[dict]]:
-    """The log's bytes, the length of its acknowledged lines, and its decisions, oldest first."""
-    try:
-        os.lstat(path)
-    except FileNotFoundError:
-        return b"", 0, []
-    except OSError as exc:
-        raise _unreadable() from exc
+def _status(complete: int, bad: int) -> str:
+    if bad:
+        return HISTORY_DAMAGED
+    return HISTORY_FULL if complete + LINE_MAX_BYTES > LOG_MAX_BYTES else HISTORY_COMPLETE
+
+
+def _read_log(home: Path, venue: str, pair: str, revision: str | None) -> _Log:
+    """The decisions recorded on this revision, oldest first, and the state of its log."""
+    if revision is None:
+        problem = {
+            "code": "review_revision_unknown",
+            "message": "The armed pack file changed or cannot be read, so the decisions recorded on its revision "
+            "cannot be found. They stay in the review log: put the pack file back as it was armed to see them again.",
+            "path": None,
+        }
+        return _Log(None, None, b"", 0, None, HISTORY_UNAVAILABLE, problem)
+    path = log_path(home, venue, pair, revision)
+    file = f"{LOG_DIR}/{path.name}"
+    for place, name, kind in ((path.parent, LOG_DIR, stat.S_ISDIR), (path, file, stat.S_ISREG)):
+        try:
+            info = os.lstat(place)
+        except FileNotFoundError:
+            return _Log(file, path, b"", 0, [], HISTORY_COMPLETE, None)
+        except OSError:
+            info = None
+        # A link is never followed: not to read, and not to change another file's permissions.
+        if info is None or not kind(info.st_mode):
+            return _Log(file, path, b"", 0, None, HISTORY_UNREADABLE, _problem(HISTORY_UNREADABLE, name))
     data = _read_regular_file(path, LOG_MAX_BYTES)
     if data is None:
-        raise _unreadable()
+        return _Log(file, path, b"", 0, None, HISTORY_UNREADABLE, _problem(HISTORY_UNREADABLE, file))
     complete = data.rfind(b"\n") + 1
     entries = []
+    bad = 0
     for line in data[:complete].split(b"\n")[:-1]:
-        entry = _entry(line, evidence)
+        entry = _entry(line, (venue, pair, revision))
         if entry is None:
-            raise _unreadable()
-        entries.append(entry)
-    return data, complete, entries
+            bad += 1
+        else:
+            entries.append(entry)
+    status = _status(complete, bad)
+    problem = None if status == HISTORY_COMPLETE else _problem(status, file, bad)
+    return _Log(file, path, data, complete, entries, status, problem)
 
 
-def _append(path: Path, data: bytes, complete: int, line: bytes) -> None:
+def _append(log: _Log, line: bytes) -> None:
     """Append one line and fsync it, first dropping a cut-off last line that was never acknowledged."""
+    path = log.path
     folder = path.parent
-    folder.mkdir(parents=True, exist_ok=True)
+    folder.mkdir(mode=0o700, exist_ok=True)
+    if not stat.S_ISDIR(os.lstat(folder).st_mode):
+        raise ReviewRefused(409, "review_log_unreadable", _problem(HISTORY_UNREADABLE, LOG_DIR)["message"])
     if not _IS_WINDOWS:
         os.chmod(folder, 0o700)
-    fd = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0), 0o600)
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
-        if complete < len(data):
-            os.ftruncate(fd, complete)
+        fd = os.open(str(path), flags, 0o600)
+    except OSError:
+        if path.is_symlink():
+            raise ReviewRefused(
+                409, "review_log_unreadable", _problem(HISTORY_UNREADABLE, log.file)["message"]
+            ) from None
+        raise
+    try:
+        if not _IS_WINDOWS:
+            os.fchmod(fd, 0o600)
+        if log.complete < len(log.data):
+            os.ftruncate(fd, log.complete)
         if os.write(fd, line) != len(line):
             raise OSError("the review line was not written whole")
         os.fsync(fd)
     finally:
         os.close(fd)
-    if not _IS_WINDOWS:
-        os.chmod(path, 0o600)
 
 
-def _answer(evidence: dict, entries: list[dict]) -> dict:
+def _answer(state: _Review, log: _Log) -> dict:
     return {
         "schema_version": SCHEMA_VERSION,
         "mode": MODE,
         "basis": BASIS,
         "label": LABEL,
-        **evidence,
-        "review_key": _key(evidence),
+        "venue": state.armed.venue,
+        "pair": state.armed.pair,
+        "status": state.status,
+        "unavailable": state.unavailable,
+        "pack_sha256": state.revision,
+        "evidence": state.evidence,
+        "review_key": None if state.evidence is None else _key(state.evidence),
         "decisions": list(DECISIONS),
         "commands": dict(COMMANDS),
         "effect": EFFECT,
-        "history": entries,
+        "history": log.entries,
+        "history_status": log.status,
+        "history_problem": log.problem,
     }
 
 
@@ -334,20 +485,26 @@ def review(
     read_runs: RunsReader | None = None,
     read_history: HistoryReader | None = None,
 ) -> dict:
-    """The evidence now, its ``review_key``, and the decisions recorded on this revision. Writes nothing."""
+    """The evidence now (``None`` when the comparison cannot run), its ``review_key``, and the history. Writes nothing."""
     home = Path(home)
-    evidence = _evidence(home, venue, pair, read_runs, read_history)
-    _data, _complete, entries = _read_log(log_path(home, venue, pair, evidence["pack_sha256"]), evidence)
-    return _answer(evidence, entries)
+    state = _review_state(home, venue, pair, read_runs, read_history)
+    return _answer(state, _read_log(home, venue, pair, state.revision))
+
+
+def _shown(character: str) -> bool:
+    return character.isprintable() or character in _FORMAT_KEPT or unicodedata.category(character) == "Zs"
 
 
 def _reason(value: object) -> str:
     reason = value.strip() if isinstance(value, str) else ""
-    if not 1 <= len(reason) <= REASON_MAX or not reason.isprintable():
+    # A soft hyphen or a joiner alone shows nothing, so it is no reason.
+    shows = any(not c.isspace() and c not in _FORMAT_KEPT for c in reason)
+    if not shows or not 1 <= len(reason) <= REASON_MAX or not all(_shown(c) for c in reason):
         raise ReviewRefused(
             400,
             "invalid_review_reason",
-            "Give a reason of 1 to 600 characters on one line, without control characters.",
+            "Give a reason of 1 to 600 characters on one line. Line breaks, tabs, control characters, "
+            "direction marks and other hidden formatting characters are not accepted.",
         )
     if _detect_secret(json.dumps(reason).encode("ascii")):
         raise ReviewRefused(
@@ -371,8 +528,9 @@ def record(
 ) -> dict:
     """Append one decision on the evidence ``review_key`` names; the review afterwards, with ``appended``.
 
-    ``appended`` is false when the last decision already is this one, on this
-    evidence, with this reason: a repeated submit adds nothing.
+    Recording needs evidence: when the comparison cannot run, the decision is
+    refused with its reason. ``appended`` is false when the last decision
+    already is this one, on this evidence, with this reason.
     """
     home = Path(home)
     if not isinstance(review_key, str) or not _SHA.fullmatch(review_key) or decision not in DECISIONS:
@@ -383,35 +541,46 @@ def record(
     with TickLock(home, LOCK_NAME) as locked:
         if not locked:
             raise ReviewRefused(409, "review_busy", "Another decision is being recorded. Try again in a moment.")
-        evidence = _evidence(home, venue, pair, read_runs, read_history)
-        if _key(evidence) != review_key:
+        state = _review_state(home, venue, pair, read_runs, read_history)
+        if state.evidence is None:
+            raise ReviewRefused(409, state.unavailable["code"], state.unavailable["message"])
+        if _key(state.evidence) != review_key:
             raise ReviewRefused(
                 409,
                 "review_changed",
                 "What the comparison shows changed since the review was read. Read it again before deciding.",
             )
-        path = log_path(home, venue, pair, evidence["pack_sha256"])
-        data, complete, entries = _read_log(path, evidence)
-        last = entries[-1] if entries else None
+        log = _read_log(home, venue, pair, state.revision)
+        if log.problem is not None:
+            raise ReviewRefused(409, log.problem["code"], log.problem["message"])
+        last = log.entries[-1] if log.entries else None
         appended = last is None or (last["review_key"], last["decision"], last["reason"]) != (
             review_key,
             decision,
             reason,
         )
         if appended:
+            now = _now_ms()
+            if type(now) is not int or not -_MS_MAX <= now <= _MS_MAX:
+                raise ReviewRefused(
+                    409,
+                    "review_clock_invalid",
+                    "The computer's clock is outside the dates a decision can record. Set the clock, then try again.",
+                )
             entry = {
                 "version": ENTRY_VERSION,
-                "recorded_ms": _now_ms(),
+                "recorded_ms": now,
                 "decision": decision,
                 "reason": reason,
                 "review_key": review_key,
-                **evidence,
+                "evidence": state.evidence,
             }
             line = _canonical(entry) + b"\n"
-            if complete + len(line) > LOG_MAX_BYTES:
-                raise ReviewRefused(
-                    409, "review_log_full", "The review log of this strategy is full. It was left as it is."
-                )
-            _append(path, data, complete, line)
-            entries.append(entry)
-    return {**_answer(evidence, entries), "appended": appended}
+            if log.complete + len(line) > LOG_MAX_BYTES:
+                raise ReviewRefused(409, "review_log_full", _problem(HISTORY_FULL, log.file)["message"])
+            _append(log, line)
+            log.entries.append(entry)
+            log.complete += len(line)
+            log.status = _status(log.complete, 0)
+            log.problem = None if log.status == HISTORY_COMPLETE else _problem(log.status, log.file)
+    return {**_answer(state, log), "appended": appended}
