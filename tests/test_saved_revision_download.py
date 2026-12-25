@@ -1,10 +1,12 @@
 """One saved revision downloads as its exact stored bytes, and only through the read gate.
 
 ``GET /api/v1/strategies/drafts/{revision_id}/download`` answers with the bytes the draft store holds for that
-revision, unchanged, so their SHA-256 is the revision id the browser asked for and checks again. A file that no
-longer hashes to its id, an id that names no saved revision, and a revision that holds a local path, a credential or
-a private note are refused with fixed words that repeat neither the id nor the file. Every pack below is a synthetic
-fixture or the documented joint example: no market data, credentials or orders.
+revision, unchanged, so their SHA-256 is the revision id the browser asked for and checks again. A file that cannot
+be read as a saved revision, a file that no longer hashes to its id, an id that names no saved revision, and a
+revision that holds a local path, a credential, a private note, a private key or a license token are refused with
+words that repeat neither the id nor the file; a refusal for private text names the pack format's own field that
+holds it, when it can. Every pack below is a synthetic fixture or the documented joint example: no market data,
+credentials or orders.
 """
 
 from __future__ import annotations
@@ -26,11 +28,16 @@ from tests.test_strategy_bundle_round_trip import EXPECTED_DETAIL, _call, _fixtu
 
 DOWNLOAD = "/api/v1/strategies/drafts/{}/download"
 NOT_FOUND = "No saved revision has this id."
+UNREADABLE = "This saved revision's file is too large or cannot be read, so it is not downloaded."
 CHANGED = "This saved revision's file no longer matches its id, so it is not downloaded."
-PRIVATE = (
-    "This saved revision holds a local path, credential or private note, so it is not downloaded. "
-    "Remove it, save, then export again."
-)
+
+
+def _private(field: str | None = None) -> str:
+    where = f" in its {field} field" if field else ""
+    return (
+        f"This saved revision holds a local path, credential or private note{where}, so it is not downloaded. "
+        "Remove the path, credential or note in the editor, save, then export again."
+    )
 
 
 def _packs() -> dict[str, dict]:
@@ -71,20 +78,15 @@ def test_a_saved_revision_downloads_as_its_exact_stored_bytes(home: Path, kind: 
     assert (status, again) == (200, body)
 
 
-@pytest.mark.parametrize("change", ["appended", "rewritten", "folder", "too_large"])
+@pytest.mark.parametrize("change", ["appended", "rewritten"])
 def test_a_revision_file_that_no_longer_hashes_to_its_id_is_refused_and_never_sent(home: Path, change: str) -> None:
     store, revision_id, app, auth = _saved(home, _fixture_pack())
     path = store.revision_path(revision_id)
     original = path.read_bytes()
     if change == "appended":
         path.write_bytes(original + b" ")
-    elif change == "rewritten":
-        path.write_bytes(original.replace(b"SMA cross", b"SMA EDITED"))
-    elif change == "folder":
-        path.unlink()
-        path.mkdir()
     else:
-        path.write_bytes(original + b" " * (1024 * 1024))
+        path.write_bytes(original.replace(b"SMA cross", b"SMA EDITED"))
 
     status, headers, body = _download(app, auth, revision_id)
 
@@ -92,6 +94,26 @@ def test_a_revision_file_that_no_longer_hashes_to_its_id_is_refused_and_never_se
     assert json.loads(body) == _refusal("revision_changed", CHANGED)
     assert headers["cache-control"] == "no-store"
     assert b"EDITED" not in body and b"sma" not in body.lower()
+
+
+@pytest.mark.parametrize("change", ["folder", "too_large"])
+def test_a_revision_file_too_large_or_not_a_file_is_refused_as_unreadable_not_as_changed(
+    home: Path, change: str
+) -> None:
+    store, revision_id, app, auth = _saved(home, _fixture_pack())
+    path = store.revision_path(revision_id)
+    if change == "folder":
+        path.unlink()
+        path.mkdir()
+    else:
+        path.write_bytes(path.read_bytes() + b" " * (1024 * 1024))
+
+    status, headers, body = _download(app, auth, revision_id)
+
+    assert status == 409, body
+    assert json.loads(body) == _refusal("revision_unreadable", UNREADABLE)
+    assert headers["cache-control"] == "no-store"
+    assert b"sma" not in body.lower()
 
 
 def test_a_well_formed_id_that_names_no_saved_revision_is_not_found(home: Path) -> None:
@@ -122,24 +144,44 @@ def test_an_id_that_is_not_a_revision_digest_is_refused_before_the_store_is_read
 
 
 @pytest.mark.parametrize(
-    "field, value",
+    "field, value, named",
     [
-        ("origin", "/home/demo/notes.txt"),
-        ("author", "C:\\Users\\demo"),
-        ("label", "SMA token=demo"),
-        ("private_notes", "call the demo desk"),
-        ("api_key", "demo"),
+        ("origin", "/home/demo/notes.txt", "origin"),
+        ("author", "C:\\Users\\demo", "author"),
+        ("label", "SMA client_secret=demo", "label"),
+        ("label", "Bearer demo0123456789abcdefghij", "label"),
+        ("private_notes", "call the demo desk", None),
+        ("api_key", "demo", None),
+        ("kraken_api_secret", "demo", None),
     ],
 )
-def test_a_revision_holding_private_text_is_refused_without_repeating_it(home: Path, field: str, value: str) -> None:
+def test_a_revision_holding_private_text_is_refused_without_repeating_it(
+    home: Path, field: str, value: str, named: str | None
+) -> None:
     _store, revision_id, app, auth = _saved(home, {**_fixture_pack(), field: value})
 
     status, headers, body = _download(app, auth, revision_id)
 
     assert status == 409, body
-    assert json.loads(body) == _refusal("revision_holds_private_text", PRIVATE)
+    assert json.loads(body) == _refusal("revision_holds_private_text", _private(named))
     assert headers["cache-control"] == "no-store"
     assert b"demo" not in body.lower()
+
+
+@pytest.mark.parametrize("label", ["Pro kb_live_" + "demo" * 5, "-----BEGIN PRIVATE KEY-----demo"])
+def test_a_revision_holding_a_license_token_or_private_key_is_refused_by_the_home_export_check(
+    home: Path, label: str
+) -> None:
+    # Neither label has a path, a labelled credential or an address, so only the home export's own check refuses
+    # it, and that check names no field.
+    _store, revision_id, app, auth = _saved(home, {**_fixture_pack(), "label": label})
+
+    status, headers, body = _download(app, auth, revision_id)
+
+    assert status == 409, body
+    assert json.loads(body) == _refusal("revision_holds_private_text", _private())
+    assert headers["cache-control"] == "no-store"
+    assert b"demo" not in body.lower() and b"kb_live" not in body and b"BEGIN" not in body
 
 
 def test_stored_bytes_that_are_not_json_are_still_checked_for_private_text(home: Path) -> None:
@@ -154,7 +196,7 @@ def test_stored_bytes_that_are_not_json_are_still_checked_for_private_text(home:
     assert (status, body) == (200, readable)
     status, _headers_out, body = _download(app, auth, hashlib.sha256(holding).hexdigest())
     assert status == 409, body
-    assert json.loads(body) == _refusal("revision_holds_private_text", PRIVATE)
+    assert json.loads(body) == _refusal("revision_holds_private_text", _private())
 
 
 def test_a_draft_store_that_cannot_be_read_answers_with_fixed_words(home: Path, monkeypatch) -> None:

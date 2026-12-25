@@ -1,8 +1,8 @@
 /**
  * The Strategies screen sends a saved revision only to what its kind supports. A validated v1 pack and a
  * runnable 1.1 plan open in Run; event and joint packs never do, and are never offered for a backtest: the hint
- * names where they go in Prediction markets. A revision that is not validated claims nothing. A plan reopened
- * from the library keeps the eligibility the library listed.
+ * names where they go in Prediction markets, while the editor shows the validated revision unchanged. A revision
+ * that is not validated claims nothing. A plan reopened from the library keeps the eligibility the library listed.
  */
 import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
@@ -25,7 +25,7 @@ const event = { schema_version: 2, asset_class: "event_contract", id: "forecast-
 const joint = { schema_version: 3, asset_class: "joint", id: "joint-demo", event_contract: event };
 const EVENT_HINT =
   "Prediction market pack. It cannot open in Run or be backtested. Export it, open its contract in " +
-  "Prediction markets, choose “Paper trade this market” and import the file.";
+  "Prediction markets, choose “Paper trade this market”, then Strategy setup → Import a strategy pack.";
 const JOINT_HINT =
   "Joint pack. It cannot open in Run or be backtested. Export it and inspect it under " +
   "Joint BTC paper experiment in Prediction markets.";
@@ -57,6 +57,21 @@ it.each([
   expect(openInRun).not.toHaveBeenCalled();
   expect(research).toBeNull();
   expect(screen.getByText(hint)).toBeDefined();
+});
+
+it.each([
+  ["an event pack", event, EVENT_HINT],
+  ["a joint pack", joint, JOINT_HINT],
+])("stops naming Prediction markets for %s once the editor holds unsaved edits", (_kind, pack, hint) => {
+  const { run } = open(pack, "validated", false);
+
+  fireEvent.change(screen.getByLabelText(/raw json/i), {
+    target: { value: JSON.stringify({ ...pack, id: "edited-demo" }, null, 2) },
+  });
+
+  expect(run.disabled).toBe(true);
+  expect(screen.queryByText(hint)).toBeNull();
+  expect(screen.getByText("Needs a validated revision")).toBeDefined();
 });
 
 it.each([

@@ -80,7 +80,7 @@ const JSON_ONLY_LINE =
 const MARKETS_HINT = {
   event:
     "Prediction market pack. It cannot open in Run or be backtested. Export it, open its contract in " +
-    "Prediction markets, choose “Paper trade this market” and import the file.",
+    "Prediction markets, choose “Paper trade this market”, then Strategy setup → Import a strategy pack.",
   joint:
     "Joint pack. It cannot open in Run or be backtested. Export it and inspect it under " +
     "Joint BTC paper experiment in Prediction markets.",
@@ -807,7 +807,7 @@ export function Editor({
         aria-live="polite"
         aria-atomic="true"
       >
-        {saving ? "Saving…" : importError !== null ? (
+        {saving ? "Saving…" : exporting ? "Exporting…" : importError !== null ? (
           <>Invalid <span>JSON</span>; save blocked</>
         ) : saveError !== null ? `Save failed: ${saveError}` : saveOutcome !== null ? "Saved" : ""}
       </div>
@@ -979,8 +979,7 @@ export function Editor({
                 <button
                   type="button"
                   className="kbot-strategy-editor__action"
-                  aria-busy={exporting || undefined}
-                  disabled={exporting}
+                  aria-busy={exporting}
                   onClick={handleExport}
                 >
                   Export pack
@@ -1126,7 +1125,7 @@ export function Editor({
                   ? "Replay this saved grid against closed bars or a recorded book."
                   : replayKind === "basket"
                   ? "Replay this saved basket on recorded bars of all its markets. A basket cannot open in Run or be backtested."
-                  : marketsPack !== null && lastSummary?.state === "validated"
+                  : marketsPack !== null && lastSummary?.state === "validated" && !editedSinceSave
                   ? MARKETS_HINT[marketsPack]
                   : planOnly
                   ? lastSummary?.state === "validated" && lastSummary.runnable === false && !editedSinceSave
