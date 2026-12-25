@@ -61,14 +61,16 @@ uv run python -m tests.test_eth_stop_example_matches_the_engine
 In the first-run wizard or Workspace's starter chooser, choose **See an
 example run** on a starter. Every starter the catalogue ships has one:
 Dual moving average, Mean reversion and Range breakout. Opening one
-makes no request and changes no strategy, paper run, balance, order or
-setting, nor the market or starter you choose.
+makes no API request and changes no strategy, paper run, balance, order
+or setting, nor the market or starter you choose. The first one you
+open loads its code from the local app.
 
 All three use the same 84 synthetic hourly SUI/USD candles for Kraken,
 the starters' own market, whatever market you choose for your run. They
-are made up: not market data, a forecast or a result. Bars count from 0.
-On them each starter makes two trades: the exit rule sells one at a
-gain and a stop sells the other at a loss.
+are not market data, a forecast or a result. They were made up so that
+each starter makes one gain and one loss: the exit rule sells one trade
+at a gain and a stop sells the other at a loss. The totals do not show
+which starter is better. Bars count from 0.
 
 The trade-off is buy size, the share of the balance each buy may spend,
 fees included. Choose 5%, 10% or the starter's own share to see the
@@ -103,7 +105,7 @@ differ, the example says it is unavailable and shows no numbers.
 `tests/test_starter_run_examples_match_the_engine.py` runs every starter
 the catalogue lists at each buy size through the backtest engine and the
 trade list Research shows, on synthetic candles it builds in code. It
-keeps only what the example shows and fails when
+keeps only what the example shows or checks and fails when
 `frontend/src/features/onboarding/starterRuns.json` differs, so a
 changed engine answer, a changed starter or a starter added without an
 example fails there. After an intended change, rewrite that file, then

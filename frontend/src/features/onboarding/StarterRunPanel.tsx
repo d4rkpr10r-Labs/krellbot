@@ -17,7 +17,8 @@ import saved from "./starterRuns.json";
  * cannot describe is not shown, and neither is a starter whose rules are not the ones its run used.
  */
 
-type Sale = { index: number; price: string; stop: string | null; gap: boolean };
+// `gap` is the bar's open when it opened below the stop, so the stop sold at that open.
+type Sale = { index: number; price: string; stop: string | null; gap: string | null };
 type Trade = { buy: { index: number; price: string }; sell: Sale };
 type Size = { percent: number; qty: string[]; net: string[]; final: string; gain: number };
 type Starter = { id: string; digest: string; original: number; trades: Trade[]; sizes: Size[] };
@@ -41,19 +42,16 @@ const LAST_PLACES = 10n ** 10n;
 const positive = (value: unknown) => (units(value) ?? 0n) > 0n;
 
 /**
- * One sale, only in the three ways the example explains: by the exit rule; by the stop at its own price
- * less slippage; or, on a bar that opened below the stop, at that open less slippage.
+ * One sale, only in the ways the example explains: by the exit rule; or by a stop, at the lower of its
+ * price and the bar's saved open, less slippage, as the engine fills a stop.
  */
 function readSale(raw: Raw, after: number, bars: number, kept: bigint): Sale | null {
-  const [price, stop] = [units(raw?.price), units(raw?.stop)];
+  const [price, stop, open] = [units(raw?.price), units(raw?.stop), units(raw?.open)];
   const index = raw?.index;
   if (!isCount(index) || index < after || index >= bars || price === null || price <= 0n) return null;
-  if (raw?.stop === null) return { index, price: raw.price as string, stop: null, gap: false };
-  if (stop === null) return null;
-  // Only an open below the stop sells below the stop less slippage.
-  const [sold, atStop] = [price * 10_000n, stop * kept];
-  if (sold > atStop) return null;
-  return { index, price: raw!.price as string, stop: raw!.stop as string, gap: sold < atStop };
+  if (raw?.stop === null && raw.open === null) return { index, price: raw.price as string, stop: null, gap: null };
+  if (stop === null || open === null || price * 10_000n !== (open < stop ? open : stop) * kept) return null;
+  return { index, price: raw!.price as string, stop: raw!.stop as string, gap: open < stop ? raw!.open as string : null };
 }
 
 /** One buy size: every amount positive but the results, one gain and one loss, which leave the final cash. */
@@ -158,9 +156,10 @@ function Sold({ runs, sale }: { runs: Runs; sale: Sale }) {
   const price = <Exact value={sale.price} shown={formatPrice(sale.price, runs.quote)} code={runs.quote} />;
   if (sale.stop === null) return <p>Bar {sale.index}: the exit rule sold at {price}.</p>;
   const stop = <Exact value={sale.stop} shown={formatPrice(sale.stop, runs.quote)} code={runs.quote} />;
-  return sale.gap
-    ? <p>Bar {sale.index} opened below the stop at {stop}, so the stop sold at that open, less slippage: {price}.</p>
-    : <p>Bar {sale.index}: the stop at {stop} sold at that price, less slippage: {price}.</p>;
+  if (sale.gap === null) return <p>Bar {sale.index}: the stop at {stop} sold at that price, less slippage: {price}.</p>;
+  const open = <Exact value={sale.gap} shown={formatPrice(sale.gap, runs.quote)} code={runs.quote} />;
+  return <p>Bar {sale.index} opened at {open}, below the stop at {stop}, so the stop sold at that open, less
+    slippage: {price}.</p>;
 }
 
 function Explore({ runs, starter }: { runs: Runs; starter: Starter }) {
@@ -171,9 +170,10 @@ function Explore({ runs, starter }: { runs: Runs; starter: Starter }) {
   const money = (value: string) => formatMoney(magnitude(value), quote);
   const loss = size.net[1 - size.gain];
   return <>
-    <p>Synthetic example: {runs.bars} made-up hourly candles for {formatPair(runs)} on {formatVenueName(runs.venue)},
-      not market data, a forecast or a result. Every starter&apos;s example uses these candles and the
-      starter&apos;s own market, whatever market you choose for your run. Bars count from 0.</p>
+    <p>Synthetic example: {runs.bars} hourly candles for {formatPair(runs)} on {formatVenueName(runs.venue)}, made
+      up so that each starter makes one gain and one loss. They are not market data, a forecast or a result, and
+      the totals do not show which starter is better. The example keeps the starter&apos;s own market, whatever
+      market you choose for your run. Bars count from 0.</p>
     <p>Each buy spends up to a share of the balance, fees included. A bigger share gains more when a trade rises
       and loses more when it falls. Each share shows a simulation saved from the backtest engine. Choosing one
       recalculates nothing and changes no strategy, paper run, balance or order.</p>

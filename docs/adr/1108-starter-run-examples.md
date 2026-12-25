@@ -20,8 +20,10 @@ synthetic hourly Kraken SUI/USD candles built in code, with 1,000 USD,
 the Kraken paper fee and paper slippage. The trade-off is buy size: 5%,
 10% and the pack's own share. The tape gives every starter one gain sold
 by its exit rule and one loss sold by a stop, on the same bars at every
-size, so a bigger share gains more and loses more. The test keeps only
-what the screen shows: per starter the two trades, per size the
+size, so a bigger share gains more and loses more. Because the tape was
+made for that, the panel and the docs say the totals do not show which
+starter is better. The test keeps only what the screen shows or checks:
+per starter the two trades, with each stop sale's bar open, per size the
 quantities, results after fees and final cash, and the pack's
 `pack_sha256`. It fails when the shipped file differs, so a starter
 added without an example or a changed pack fails there, and
@@ -30,10 +32,11 @@ it. The numbers keep the starter's own market whatever the wizard
 picks, and the panel says so.
 
 The example loads only when opened and keeps which starter is open and
-the size in memory. It has no client, request or storage. The screen
-checks the file before showing it, down to each stop sale being exactly
-its stop or a lower open, less slippage, and each final cash being the
-starting cash plus the two results. In the chooser it digests the
+the size in memory. It makes no API request and stores nothing. The
+screen checks the file before showing it, down to each stop sale being
+exactly the lower of its stop and its bar's saved open, less slippage,
+and each final cash being the starting cash plus the two results, to
+within the engine's last digits. In the chooser it digests the
 served pack as `pack_sha256` does and shows numbers only when the
 digests match; the test checks that every shipped pack spells its
 numbers so a browser can match it. Otherwise, or for a starter with no

@@ -56,8 +56,9 @@ async function exploreAndClose(page: Page, toggle: Locator, title: string, scrol
   const example = page.getByRole("region", { name: `${title}: what buy size changes` });
   await expect(example.getByRole("heading", { name: `${title}: what buy size changes` })).toBeFocused();
   await expect(example).toContainText(
-    "84 made-up hourly candles for SUI/USD on Kraken, not market data, a forecast or a result.",
+    "84 hourly candles for SUI/USD on Kraken, made up so that each starter makes one gain and one loss.",
   );
+  await expect(example).toContainText("the totals do not show which starter is better.");
   await expect(example).toContainText("A stop price is never a guaranteed fill.");
 
   const size = example.getByLabel("Buy size");
@@ -89,8 +90,11 @@ for (const viewport of VIEWPORTS) {
     await page.goto(workstation.baseURL);
     await journey.waitForSessionReady(page);
     await page.getByTestId("app-home-cta-paper").click();
-    const card = page.getByTestId("starter-picker-item-starter-range-breakout");
+    // A card is its list row: the starter with its one button, Use, then the example link and example.
+    const item = page.getByTestId("starter-picker-item-starter-range-breakout");
+    const card = page.locator("li.kbot-starter-picker__row", { has: item });
     await expect(card).toBeVisible();
+    await expect(item.getByRole("button")).toHaveCount(1);
     const calls = watchCalls(page);
 
     // Its name follows its state ("See …" or "Close example run of Range breakout").

@@ -3,7 +3,7 @@
 ``examples()`` runs every starter the shipped catalogue lists (``list_examples``), changed only in its
 buy size, over one synthetic tape through the backtest engine and the trade list Research shows
 (``Backtester`` and ``round_trips``): at 5% and 10% of the balance and at the pack's own size. It keeps
-only what the example shows. The shipped file must equal it, so a changed engine answer, a changed
+only what the example shows or checks. The shipped file must equal it, so a changed engine answer, a changed
 starter pack or a starter added without an example fails here before the screen can show it. After an
 intended change, rewrite the file, then review the diff and the sentences in docs/offline-examples.md:
 
@@ -105,6 +105,23 @@ def _run(pack: dict, candles: list[Candle], fee_bps: int) -> tuple[list[dict], s
     return trade_list_to_json(trades)["trades"], format(records[-1].equity, "f")
 
 
+def _trade(trip: dict, bar: dict[int, int], candles: list[Candle]) -> dict:
+    """One round trip as the example tells it. A stop sale keeps its bar's open, which the screen checks."""
+    sold = bar[trip["exit_ts_ms"]]
+    stopped = trip["exit_kind"] == "stop"
+    sell = {
+        "index": sold,
+        "price": trip["exit_price"],
+        "stop": trip["planned_stop"] if stopped else None,
+        "open": format(candles[sold].open, "f") if stopped else None,
+    }
+    if stopped:
+        # As the example says: a stop sells at the lower of its price and the bar's open, less slippage.
+        kept = 1 - Decimal(SLIPPAGE_BPS) / 10_000
+        assert Decimal(sell["price"]) == min(Decimal(sell["stop"]), candles[sold].open) * kept
+    return {"buy": {"index": bar[trip["entry_ts_ms"]], "price": trip["entry_price"]}, "sell": sell}
+
+
 def examples() -> dict:
     """Every shipped starter at each buy size, on the synthetic tape: what the example shows."""
     candles = tape()
@@ -127,17 +144,7 @@ def examples() -> dict:
             pack["risk"]["max_account_pct"] = percent
             assert not check(pack)
             trips, final = _run(pack, candles, fee_bps)
-            trades = [
-                {
-                    "buy": {"index": bar[trip["entry_ts_ms"]], "price": trip["entry_price"]},
-                    "sell": {
-                        "index": bar[trip["exit_ts_ms"]],
-                        "price": trip["exit_price"],
-                        "stop": trip["planned_stop"] if trip["exit_kind"] == "stop" else None,
-                    },
-                }
-                for trip in trips
-            ]
+            trades = [_trade(trip, bar, candles) for trip in trips]
             # The example says buy size changes only the amounts: the same bars, prices and stops.
             assert shared is None or trades == shared
             shared = trades
@@ -262,6 +269,10 @@ def test_each_example_shows_a_rule_exit_and_a_stop_and_the_figures_the_docs_quot
         "starter-mean-reversion-band": ["997.85", "995.62", "990.95"],
         "starter-range-breakout": ["1004.72", "1009.39", "1018.60"],
     }
+    # The candles were made for one gain and one loss each, so the docs say the totals rank nothing.
+    docs = " ".join((Path(__file__).resolve().parents[1] / "docs" / "offline-examples.md").read_text("utf-8").split())
+    assert "They were made up so that each starter makes one gain and one loss" in docs
+    assert "The totals do not show which starter is better." in docs
 
 
 if __name__ == "__main__":

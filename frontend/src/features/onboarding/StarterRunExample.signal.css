@@ -54,14 +54,9 @@
   width: 100%;
 }
 
-/* In a chooser card: across the card, under its name and Use. */
-.kbot-starter-picker__item > :is(.starter-run-toggle, .starter-run-slot) {
-  grid-column: 1 / -1;
+/* In a chooser card: under its name and Use. */
+.kbot-starter-picker__row > .starter-run-toggle {
   justify-self: start;
-}
-
-.kbot-starter-picker__item > .starter-run-slot {
-  justify-self: stretch;
 }
 
 .starter-run-slot {

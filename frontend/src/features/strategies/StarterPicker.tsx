@@ -199,6 +199,8 @@ export function StarterPicker({
       {state.kind === "loaded" && visibleExamples.length > 0 ? (
         <ul className="kbot-starter-picker__list">
           {visibleExamples.map((example) => {
+            // In a consumer card the starter sits in its row; elsewhere it is the row.
+            const Item = consumer ? "div" : "li";
             const card = consumer
               ? consumerCardForExample(example)
               : {
@@ -214,8 +216,8 @@ export function StarterPicker({
                   description: card.description,
                 }
               : example;
-            return (
-              <li
+            const item = (
+              <Item
                 key={example.id}
                 className="kbot-starter-picker__item"
                 data-testid={`starter-picker-item-${example.id}`}
@@ -239,22 +241,23 @@ export function StarterPicker({
                 >
                   {compact ? card.title : "Use"}
                 </button>
-                {consumer ? (
-                  <StarterRunToggle
-                    title={card.title}
-                    open={exampleId === example.id}
-                    controls={`starter-picker-example-${example.id}`}
-                    onToggle={() => setExampleId(exampleId === example.id ? null : example.id)}
-                  />
-                ) : null}
-                {consumer && exampleId === example.id ? (
-                  <StarterRunSlot
-                    domId={`starter-picker-example-${example.id}`}
-                    id={example.id}
-                    title={card.title}
-                    pack={example.pack}
-                    level={3}
-                  />
+              </Item>
+            );
+            if (!consumer) return item;
+            // A consumer card is its list row: the starter with its one Use, then its example run.
+            const open = exampleId === example.id;
+            const slot = `starter-picker-example-${example.id}`;
+            return (
+              <li key={example.id} className="kbot-starter-picker__row">
+                {item}
+                <StarterRunToggle
+                  title={card.title}
+                  open={open}
+                  controls={slot}
+                  onToggle={() => setExampleId(open ? null : example.id)}
+                />
+                {open ? (
+                  <StarterRunSlot domId={slot} id={example.id} title={card.title} pack={example.pack} level={3} />
                 ) : null}
               </li>
             );
