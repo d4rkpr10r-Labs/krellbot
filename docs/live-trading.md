@@ -149,9 +149,17 @@ stricter than the kill switch:
 - Only **Release kill switch** lifts the fence. Releasing it is not a live
   grant: the run still needs `KRELLBOT_ENABLE_LIVE=1` and an unexpired grant
   for that exchange and pair, or every order stays refused.
-- After the release, exits and stops run again, but the run's new buys stay
-  paused, and the workstation cannot resume a live run. A kill switch you
-  turn on after that release stops new buys only, as it does anywhere else.
+- After the release, the run's exits and stops wait until the exchange
+  agrees with the restored records, and its new buys stay paused until you
+  confirm the account and the records in More → Operations → **Restored
+  home**. Confirming is the only way to resume a restored live run's buys.
+- A kill switch you turn on after that release stops new buys only, as it
+  does anywhere else, with two exceptions. One whose reason starts with
+  "home restored" brings the fence back. And for a run whose buys the
+  restore still pauses, the fence comes back when Krellbot cannot show from
+  its records that the restore's kill switch was released: for example, an
+  older Krellbot restored the home or released its kill switch, or the
+  record of the restore cannot be read.
 
 **Pause new buys** works on paper runs only. It refuses a live run. To stop
 a live run's buys, use the kill switch.

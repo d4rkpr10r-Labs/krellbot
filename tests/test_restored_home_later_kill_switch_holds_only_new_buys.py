@@ -14,7 +14,9 @@ Nothing is loosened while the restore's own kill switch stands (even under
 another reason), for a live arm whose entries are paused but whose venue
 records no restore hold (as a restore by an older build left it), while the
 hold cannot be read, or while the freeze record cannot show a release since
-the restore: then the fence still sends nothing.
+the restore (a generation the record cannot have kept shows none): then the
+fence still sends nothing. A kill switch with the restore's reason keeps the
+fence even beside a release on record.
 
 In-memory venues and an isolated home; ``PAPER_ONLY_RELEASE`` stays True in
 source and the live release is simulated in-process (``live_capable_release``).
@@ -233,3 +235,103 @@ def test_the_freeze_record_keeps_the_generation_of_the_restore_and_of_each_relea
     assert (later["engaged"], later["restored"], later["released"]) == (True, fenced["restored"], released["released"])
     assert later["generation"] == released["generation"] + 1
     assert live_gate.freeze_state(restored) == live_gate.FreezeState(later["generation"], True)
+
+
+def _release_leaving_the_kill_switch_file(home: Path, monkeypatch) -> None:
+    """The release records itself, but the restore's kill switch file cannot be removed."""
+    unlink = Path.unlink
+    kill_file = live_gate.kill_path(home)
+
+    def refusing(path: Path, *args, **kwargs) -> None:
+        if path == kill_file:
+            raise PermissionError("the kill switch file is in use")
+        unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as failing:
+        failing.setattr(Path, "unlink", refusing)
+        with pytest.raises(OSError):
+            live_gate.release_kill(home)
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "the release could not remove the restore's kill switch",
+        "a kill switch engaged with the restore's words after the release",
+    ],
+)
+def test_the_restores_own_reason_keeps_the_fence_beside_a_release_on_record(case, tmp_path_factory, monkeypatch):
+    source = restore._saved_home(
+        tmp_path_factory,
+        monkeypatch,
+        arms=[lambda d: restore._arm(d, venue=KRAKEN)],
+        records=[restore._entry_record(venue=KRAKEN)],
+    )
+    restored = restore._restore(source, tmp_path_factory, monkeypatch)
+    restore._live(restored, monkeypatch, venue=KRAKEN)
+    if case.startswith("the release could not"):
+        _release_leaving_the_kill_switch_file(restored, monkeypatch)
+    else:
+        live_gate.release_kill(restored)
+        live_gate.engage_kill(restored, reason=live_gate.RESTORE_FENCE_REASON, now=restore.NOW)
+    assert live_gate.kill_state(restored).reason == live_gate.RESTORE_FENCE_REASON
+    record = _freeze_record(restored)
+    assert record["released"] > record["restored"], "the freeze record shows a release since the restore"
+    assert restore._hold(restored, KRAKEN) is not None
+    assert [a.entries_paused for a in load_config(restored).armed] == [True]
+
+    assert restore._tick(restored, KRAKEN, restore._Untouchable(), restore.EXIT) == 0
+
+    assert _fenced(restored), "the restore fence sends nothing and touches no exchange"
+    closed = _close(restored)
+    assert (closed.ok, closed.code) == (False, "restore_fence")
+
+
+@pytest.mark.parametrize(
+    "case",
+    [
+        "a release after the record's own generation",
+        "the restore at generation 0",
+        "the restore at a negative generation",
+    ],
+)
+def test_a_generation_the_freeze_record_cannot_have_kept_shows_no_release(case, tmp_path_factory, monkeypatch):
+    restored = _restored(tmp_path_factory, monkeypatch)
+    _kill_later(restored, "by hand")
+    record = _freeze_record(restored)
+    if case.startswith("a release after"):
+        record["released"] = record["generation"] + 1
+    else:
+        record["restored"] = 0 if "generation 0" in case else -1
+    (restored / "run" / "entry-freeze.json").write_text(json.dumps(record, sort_keys=True), encoding="utf-8")
+    assert record["released"] > record["restored"]
+
+    assert restore._tick(restored, KRAKEN, restore._Untouchable(), restore.EXIT) == 0
+
+    assert _fenced(restored), "the restore fence sends nothing and touches no exchange"
+    closed = _close(restored)
+    assert (closed.ok, closed.code) == (False, "restore_fence")
+
+
+def test_a_later_kill_switch_whose_freeze_record_could_not_be_written_is_still_only_a_kill_switch(
+    tmp_path_factory, monkeypatch
+):
+    restored = _restored(tmp_path_factory, monkeypatch)
+    exchange = restore._Exchange(pair=KRAKEN_PAIR, base=OWNED, stops=[restore._own_stop()])
+    assert restore._tick(restored, KRAKEN, exchange, restore.HOLD) == 0
+    assert restore._held(restored, restore.HOLD) == [("unconfirmed", "restore_unconfirmed")], "the exchange agreed"
+
+    with monkeypatch.context() as failing:
+        restore._refuse_writes(failing, "entry-freeze.json")
+        with pytest.raises(OSError):
+            live_gate.engage_kill(restored, reason="operator halt", now=restore.NOW)
+    assert live_gate.kill_state(restored).reason == "operator halt", "the kill switch file was written first"
+    record = _freeze_record(restored)
+    assert (record["engaged"], record["released"]) == (False, record["generation"]), "the release is its latest"
+    exchange.calls.clear()
+
+    assert restore._tick(restored, KRAKEN, exchange, restore.EXIT) == 0
+
+    exit_coid = restore._coid("exit", restore._bar_ts(restore.EXIT), venue=KRAKEN, pair=KRAKEN_PAIR)
+    assert exchange.sent() == [("cancel_stops",), ("exit", exit_coid, OWNED)], "the exit runs, as in any home"
+    assert not _fenced(restored)

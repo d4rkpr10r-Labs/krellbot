@@ -20,17 +20,21 @@ refuses under it, so live arm, web live arm and promotion stay refused.
 ``check_live_tick`` lets a killed live tick run its exits, stop repair,
 ``raise_stop`` and reconcile once the paper-only release, the environment
 variable and the grant allow it. The restore fence (a home restore's kill
-switch and entries pause) still refuses every send until the restore's own
-kill switch is released; a later kill switch is a kill switch only on a
-venue its restore hold holds.
+switch and entries pause, :func:`restore_fence_engaged`) still refuses every
+send until the restore's own kill switch is released. After that, a kill
+switch whose reason is the restore's brings the fence back. Any other is a
+kill switch only, unless an arm whose entries are still paused cannot show
+the release (:func:`_restore_kill_released`): no restore hold on its venue,
+one that cannot be read, or a freeze record without both generations. A
+venue the person confirmed has no paused live arm left.
 
 A home restore fences the home through :func:`engage_restore_fence`, and
 nothing else does: the kill switch, a restore hold for each venue with a
 live arm (``<home>/run/restore-hold-<venue>.json``, :func:`restore_hold`),
 which keeps each restored journal file as the restore left it, and no live
 grant from the archive. A kill switch engaged through :func:`engage_kill`
-is a kill switch only, whatever its reason says. Until the person confirms
-the venue account and the restored records in Operations
+writes no hold and removes no grant, whatever its reason says. Until the
+person confirms the venue account and the restored records in Operations
 (``run.restored_home``), the hold refuses every new live arm and promotion
 on that venue here, with ``CODE_RESTORE_UNCONFIRMED``, and the tick holds
 the venue's live entries. A hold that cannot be read holds just the same.
@@ -507,7 +511,8 @@ def _generation_path(home: Path) -> Path:
 
 # What the freeze record keeps of its history (:func:`_advance`), each as a generation: ``restored`` that of
 # the kill switch the latest home restore engaged (:func:`engage_restore_fence`), ``released`` that of the
-# latest release (:func:`release_kill`).
+# latest release (:func:`release_kill`). A restored home keeps none of the saved home's
+# (:func:`drop_saved_freeze_history`).
 _FREEZE_HISTORY = ("restored", "released")
 
 
@@ -538,6 +543,32 @@ def _freeze_record(home: Path) -> tuple[FreezeState, dict[str, int]]:
     except (OSError, ValueError, RecursionError):
         pass
     return FreezeState(None, True), {}
+
+
+def drop_saved_freeze_history(staged: Path) -> None:
+    """Drop the history (``_FREEZE_HISTORY``) from the freeze record of a home backup staged for a restore.
+
+    ``storage.home_backup.restore`` calls this on the archive's files before
+    any of them moves into the home. The history is the saved home's: its
+    restore and its releases. A restore that stopped before it recorded its
+    own kill switch would leave it in the restored home, and
+    :func:`_restore_kill_released` would read the saved home's release as
+    this home's. Every other key is kept as read. A record that is missing,
+    cannot be read, is not a JSON object or keeps no history is left as it
+    is (:func:`_freeze_record` reads no history from one it cannot read).
+    Nothing else uses the staged files, so the write is neither atomic nor
+    locked. ``OSError`` from it propagates.
+    """
+    path = _generation_path(staged)
+    try:
+        record = json.loads(path.read_bytes())  # read as :func:`_freeze_record` reads it
+    except (OSError, ValueError, RecursionError):
+        return
+    if type(record) is not dict or not any(key in record for key in _FREEZE_HISTORY):
+        return
+    for key in _FREEZE_HISTORY:
+        record.pop(key, None)
+    path.write_bytes(json.dumps(record, sort_keys=True).encode("utf-8"))
 
 
 def _generation(home: Path) -> FreezeState:
@@ -1280,10 +1311,12 @@ def check_live_tick(
     release, ``KRELLBOT_ENABLE_LIVE`` and the operator grant still refuse
     every send. The restore fence (:func:`restore_fence_engaged`) refuses
     with ``kill_switch_engaged``: it sends nothing. Once the restore's own
-    kill switch has been released, a later one is a kill switch only on a
-    venue whose restore hold stands, as in a home never restored: the
-    hold keeps the arm's exits and stops until the venue agrees with the
-    restored records, and its entries until the person confirms.
+    kill switch has been released, a later one without the restore's reason
+    is a kill switch only, as in a home never restored, unless the arm's
+    entries are still paused and the release cannot be shown
+    (:func:`_restore_kill_released`). A restore hold that stands still keeps
+    the arm's exits and stops until the venue agrees with the restored
+    records, and its entries until the person confirms (``run.restored_home``).
 
     Live state this build cannot manage refuses first, with
     ``CODE_LIVE_READ_ONLY``, before the caller touches any venue.

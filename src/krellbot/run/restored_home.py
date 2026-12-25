@@ -23,8 +23,9 @@ While a venue's hold stands:
   and an ``intent_refused`` code that Operations raises as an alert);
 * an intent the restored outbox left unresolved is reconciled by the live
   tick from the venue's own record (``run._resolve_obligations``, only while
-  live ticks run on the venue: never while the restore's kill switch is
-  engaged, nor while a live arm there has no live grant), never sent again,
+  live ticks run on the venue: never behind the restore fence
+  (``live_gate.restore_fence_engaged``), nor while a live arm there has no
+  live grant), never sent again,
   and holds its arm until it is settled. A buy that record says
   filled is settled only once a stop rests on its pair, and the hold places
   no stop: until the person protects or sells what it bought at the venue,
@@ -35,9 +36,10 @@ The first tick that finds the venue agreeing with an arm's records records it
 entries wait. The person reads the comparison (:func:`read_view`: the venue
 account the tick uses, and the restored positions, stops and orders beside
 what the venue reports now) and confirms it (:func:`confirm`). Confirming
-needs the venue to agree, as the person saw it; it clears the restore's
-entries pause on each live arm of the venue and removes the hold. It never
-releases the kill switch.
+needs a comparison that covers every live run on the venue, and the venue
+to agree, as the person saw it; it clears the restore's entries pause on
+each live arm of the venue and removes the hold. It never releases the kill
+switch.
 
 Only live arms read the hold. Paper arms, and live arms in a home that was
 never restored, never see one. A hold that cannot be read holds every live
@@ -83,6 +85,8 @@ CODE_UNPROTECTED = "restore_unprotected"
 # ``confirm`` codes.
 CODE_CONFIRMED = "restore_confirmed"
 CODE_NOT_HELD = "restore_not_held"
+# The comparison could not cover every live run on the venue (:func:`comparison`).
+CODE_NOT_COMPARED = "restore_not_compared"
 CODE_CHANGED = "restore_changed"
 CODE_ACCOUNT_UNAVAILABLE = "restore_account_unavailable"
 CODE_NOT_SAVED = "restore_not_saved"
@@ -243,7 +247,9 @@ class Evidence:
     ambiguous history).
     ``unsettled`` are the unresolved intents that may be the arm's
     (:func:`unsettled_intents`), and ``orders_on_pair`` counts every order
-    resting on the arm's pair at the venue.
+    resting on the arm's pair at the venue. ``ticks_run_under_kill`` says
+    that the kill switch is on and the venue's live ticks still run under it
+    (:func:`_ticks_run_under_kill`).
     """
 
     current: Decimal
@@ -255,6 +261,7 @@ class Evidence:
     records_settled: bool
     orders_on_pair: int = 0
     journal_ambiguous: bool = False
+    ticks_run_under_kill: bool = False
 
 
 @dataclass(frozen=True)
@@ -286,16 +293,24 @@ def _remaining(order: Any) -> Decimal:
     return left if left > 0 else Decimal(0)
 
 
-# The tick asks the venue and settles only while live ticks run on it (``live_gate.check_live_tick``): the kill
-# switch released, ``KRELLBOT_ENABLE_LIVE`` set, a build that runs live ticks, and a live grant in force for every
-# live arm on the venue, because one refused arm stops the venue's whole tick. The restore's fence removes any grant
-# before a live tick can run, unless the restore can neither record its progress nor remove the grant
-# (``live_gate.engage_restore_fence``). The person can read these texts before then, so they say when, and name the
-# grant only as something live ticks need.
+# The tick asks the venue and settles only while live ticks run on it (``live_gate.check_live_tick``):
+# ``KRELLBOT_ENABLE_LIVE`` set, a build that runs live ticks, a live grant in force for every live arm on the venue,
+# and no arm there behind the restore fence, because one refused arm stops the venue's whole tick. The fence stands
+# until the restore's own kill switch is released. After that, a kill switch stops a held venue's ticks only where
+# the fence comes back (``live_gate.restore_fence_engaged``); elsewhere they run under it and send no new buy
+# (``Evidence.ticks_run_under_kill``). The restore's fence removes any grant before a live tick can run, unless the
+# restore can neither record its progress nor remove the grant (``live_gate.engage_restore_fence``). The person can
+# read these texts before then, so they say when, and name the grant only as something live ticks need.
 _UNKNOWN_OUTCOME_MESSAGE = (
     "An order in the restored records has an unknown outcome. Krellbot never sends it again. When the kill switch "
     "is released and live ticks run on this exchange again (they need a live grant for this market), each live "
     "tick asks the exchange for that order's own record, and the comparison runs again once the exchange answers."
+)
+_UNKNOWN_OUTCOME_UNDER_KILL_MESSAGE = (
+    "An order in the restored records has an unknown outcome. Krellbot never sends it again. The kill switch is on, "
+    "but here it stops only new buys, so while live ticks run on this exchange (they need a live grant for this "
+    "market), each live tick asks the exchange for that order's own record, and the comparison runs again once the "
+    "exchange answers."
 )
 
 
@@ -317,20 +332,27 @@ def _bought_message(buys: int, bought: str, *, named: bool) -> str:
     return f"The exchange has answered: {which}, not yet settled in the restored records, filled {bought} in all."
 
 
-def _settling_message(buys: int, bought: str, *, named: bool) -> str:
-    """The buys filled and a stop rests on the pair: the tick settles them, then compares."""
+def _settling_message(buys: int, bought: str, *, named: bool, under_kill: bool = False) -> str:
+    """The buys filled and a stop rests on the pair: the tick settles them, then compares.
+
+    ``under_kill``: the kill switch is on and the venue's live ticks run under it.
+    """
+    when = (
+        "A stop rests on this market now. The kill switch is on, but here it stops only new buys, so while live "
+        "ticks run on this exchange (they need a live grant for this market),"
+        if under_kill
+        else "A stop rests on this market now, so when the kill switch is released and live ticks run on this "
+        "exchange again (they need a live grant for this market),"
+    )
     if buys == 1:
         rest = (
-            "A stop rests on this market now, so when the kill switch is released and live ticks run on this "
-            "exchange again (they need a live grant for this market), the next live tick settles the buy from the "
-            "exchange's record. Krellbot never sends it again, and the comparison runs again once it is settled."
+            f"{when} the next live tick settles the buy from the exchange's record. Krellbot never sends it again, "
+            "and the comparison runs again once it is settled."
         )
     else:
         rest = (
-            "A stop rests on this market now, so when the kill switch is released and live ticks run on this "
-            "exchange again (they need a live grant for this market), the next live tick settles the buys from the "
-            "exchange's records. Krellbot never sends them again, and the comparison runs again once they are "
-            "settled."
+            f"{when} the next live tick settles the buys from the exchange's records. Krellbot never sends them "
+            "again, and the comparison runs again once they are settled."
         )
     return f"{_bought_message(buys, bought, named=named)} {rest}"
 
@@ -390,13 +412,15 @@ def judge(baseline: Decimal | None, evidence: Evidence) -> Judgement:
     if evidence.unsettled:
         buys = [o for o in evidence.unsettled if filled_buy(o)]
         if len(buys) < len(evidence.unsettled):
-            return no(_UNKNOWN_OUTCOME_MESSAGE)
+            return no(
+                _UNKNOWN_OUTCOME_UNDER_KILL_MESSAGE if evidence.ticks_run_under_kill else _UNKNOWN_OUTCOME_MESSAGE
+            )
         bought = _amount(sum((o.observed_qty or Decimal(0) for o in buys), Decimal(0)))
         named = all(_names_run(o) for o in buys)
         if evidence.venue_base is None:
             return no("The exchange account could not be read.")
         if evidence.stop_on_pair:
-            return no(_settling_message(len(buys), bought, named=named))
+            return no(_settling_message(len(buys), bought, named=named, under_kill=evidence.ticks_run_under_kill))
         return Judgement(
             False,
             expected,
@@ -553,6 +577,8 @@ def tick_hold(
             journal_ambiguous=journal_ambiguous,
             records_settled=records_settled,
             orders_on_pair=sum(1 for o in snap_orders if getattr(o, "pair", None) == armed.pair),
+            # This tick passed the gate, so a kill switch on now is one the venue's live ticks run under.
+            ticks_run_under_kill=live_gate.kill_state(home).engaged,
         ),
     )
     if not verdict.agrees:
@@ -616,6 +642,22 @@ def _pack_label(home: Path, armed: kb_config.ArmedPack) -> str:
     return label if isinstance(label, str) and label.strip() else armed.pack_id
 
 
+def _ticks_run_under_kill(home: Path, venue: str, arms: Iterable[kb_config.ArmedPack]) -> bool:
+    """True when the kill switch is on and ``venue``'s live ticks still run under it.
+
+    They do unless an arm of the venue is behind the restore fence: then
+    ``live_gate.check_live_tick`` refuses it with ``kill_switch_engaged``,
+    and one refused arm stops the venue's whole tick.
+    """
+    if not live_gate.kill_state(home).engaged:
+        return False
+    for armed in arms:
+        gate = live_gate.check_live_tick(home, venue=venue, pair=armed.pair, entries_paused=armed.entries_paused)
+        if not gate.ok and gate.code == live_gate.CODE_KILL_SWITCH:
+            return False
+    return True
+
+
 def _token(block: dict) -> str:
     material = {
         "venue": block["venue"],
@@ -669,6 +711,7 @@ def _arm_row(
     snap: Any,
     view: kb_obligations.ObligationsView,
     blocked: str | None,
+    ticks_run_under_kill: bool = False,
 ) -> dict:
     """One live arm's restored records beside what the venue reports now."""
     from krellbot import run as kb_run
@@ -739,6 +782,7 @@ def _arm_row(
             records_settled=records_settled,
             journal_ambiguous=ownership.ambiguous,
             orders_on_pair=len(orders),
+            ticks_run_under_kill=ticks_run_under_kill,
         ),
     )
     if verdict.code == CODE_UNPROTECTED:
@@ -781,17 +825,52 @@ def comparison(
     they are not all known, so an arm whose answer depends on them does not
     agree. While this build cannot manage the home's live state, or is
     paper-only, nothing is read at all and nothing can be confirmed.
+    Nothing can be confirmed either when the comparison cannot cover every
+    live run on the venue: the config does not read entry by entry
+    (``live_gate._config_arms``), so a run it hides could be one, or no
+    live run on the venue is saved, so there is nothing to compare.
     ``confirm_token`` names exactly what was shown. Every sentence for the
     person is under a ``label`` or ``message`` key.
     """
+    return _comparison(
+        home,
+        venue,
+        venue_obj=venue_obj,
+        reader=reader,
+        key_source=key_source,
+        account_message=account_message,
+    )[0]
+
+
+def _comparison(
+    home: Path,
+    venue: str,
+    *,
+    venue_obj: Any,
+    reader: CandleReader | None,
+    key_source: str | None = None,
+    account_message: str | None = None,
+) -> tuple[dict | None, str | None]:
+    """:func:`comparison`, and why it cannot cover every live run on the venue (``None`` when it can)."""
     home = Path(home)
     hold = live_gate.restore_hold(home, venue)
     if hold is None:
-        return None
+        return None, None
     from krellbot import run as kb_run
 
     label = venue_label(venue)
-    arms = [a for a in kb_config.load_config(home).armed if a.venue == venue and a.mode == "live"]
+    every = live_gate._config_arms(home)
+    saved = every if every is not None else kb_config.load_config(home).armed
+    arms = [a for a in saved if a.venue == venue and a.mode == "live"]
+    if every is None:
+        uncovered: str | None = (
+            f"Krellbot cannot read every run saved in this home, so it cannot compare each live run on {label} "
+            "with the exchange."
+        )
+    elif not arms:
+        uncovered = f"No live run on {label} is saved in this home, so there is nothing to compare with the exchange."
+    else:
+        uncovered = None
     blocked = _blocked(home, venue)
     snap = None
     if blocked is None and venue_obj is not None:
@@ -800,6 +879,7 @@ def comparison(
         except _VENUE_ERRORS:
             snap = None
     view = kb_obligations.read_obligations(home)
+    under_kill = blocked is None and _ticks_run_under_kill(home, venue, arms)
     rows = [
         _arm_row(
             home,
@@ -810,6 +890,7 @@ def comparison(
             snap=snap,
             view=view,
             blocked=blocked and blocked[1],
+            ticks_run_under_kill=under_kill,
         )
         for armed in arms
     ]
@@ -832,9 +913,19 @@ def comparison(
         account_text = account_message or f"Krellbot reads this account with the key live runs on {label} use."
     if balances and venue == "coinbase":
         account_text += " These balances are available funds. Each run also counts funds held by its own stops."
-    can_confirm = blocked is None and available and all(row["agrees"] for row in rows)
+    can_confirm = blocked is None and available and uncovered is None and all(row["agrees"] for row in rows)
     if blocked is not None:
         message = blocked[1]
+    elif every is None:
+        message = (
+            f"This home was restored from a backup. {uncovered} The restore cannot be confirmed until Krellbot "
+            f"can read them all, and new live buys on {label} wait until then."
+        )
+    elif not arms:
+        message = (
+            f"This home was restored from a backup. {uncovered} The restore cannot be confirmed, and no live run "
+            f"can be armed on {label} while it holds."
+        )
     elif hold.unreadable:
         message = (
             f"This home was restored from a backup, and the record of what it restored cannot be read. Every live "
@@ -866,7 +957,7 @@ def comparison(
         "can_confirm": can_confirm,
     }
     block["confirm_token"] = _token(block)
-    return block
+    return block, uncovered
 
 
 @dataclass(frozen=True)
@@ -1025,10 +1116,12 @@ def confirm(
     """Confirm ``venue``'s restored home, exactly as the comparison named by ``token`` showed it.
 
     Under the venue's tick lock the venue and its candles are read again
-    (:func:`comparison`); the comparison must be the one the person saw, and
-    agree. Then the restore's entries pause is cleared on each live arm of
-    the venue, and the hold is removed. The kill switch is left as it is. A
-    failed hold removal can leave the pause cleared, but the hold still blocks entries.
+    (:func:`comparison`); the comparison must be the one the person saw,
+    cover every live run on the venue, and agree. Then the restore's
+    entries pause is cleared on each live arm of the venue, and the hold is
+    removed, both only while the config still reads entry by entry. The kill
+    switch is left as it is. A failed hold removal can leave the pause
+    cleared, but the hold still blocks entries.
     """
     if type(venue) is not str or not venue or not _utf8(venue) or type(token) is not str or not token:
         return ConfirmResult(CODE_BAD_INPUT, False, "The confirmation is not well formed. Nothing changed.")
@@ -1043,7 +1136,7 @@ def confirm(
             CODE_TICK_RUNNING, False, f"A tick for {label} is running. Try again in a moment. Nothing changed."
         )
     try:
-        block = comparison(home, venue, venue_obj=venue_obj, reader=reader, key_source=key_source)
+        block, uncovered = _comparison(home, venue, venue_obj=venue_obj, reader=reader, key_source=key_source)
         if block is None:
             return ConfirmResult(CODE_NOT_HELD, False, f"Nothing on {label} waits for confirmation.")
         if block["confirm_token"] != token:
@@ -1053,6 +1146,8 @@ def confirm(
                 "What the exchange reports changed since you looked. Read the comparison again before you "
                 "confirm. Nothing changed.",
             )
+        if uncovered is not None:
+            return ConfirmResult(CODE_NOT_COMPARED, False, f"{uncovered} Nothing was confirmed.")
         if not block["can_confirm"]:
             return ConfirmResult(
                 CODE_UNMATCHED,
@@ -1063,6 +1158,14 @@ def confirm(
             if not acquired:
                 return ConfirmResult(
                     CODE_CONFIG_BUSY, False, "Another change to the runs is being saved. Try again. Nothing changed."
+                )
+            if live_gate._config_arms(home) is None:
+                # Changed since the comparison: a run the config now hides could be one it paused.
+                return ConfirmResult(
+                    CODE_NOT_COMPARED,
+                    False,
+                    f"Krellbot cannot read every run saved in this home, so it cannot compare each live run on "
+                    f"{label} with the exchange. Nothing was confirmed.",
                 )
             config = kb_config.load_config(home)
             paused = [a for a in config.armed if a.venue == venue and a.mode == "live" and a.entries_paused]

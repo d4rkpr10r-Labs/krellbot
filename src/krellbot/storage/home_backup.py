@@ -28,6 +28,9 @@ Restore is fail-closed:
   a ``kb_live_<20+alnum>`` token (``secret_detected``)
 - after restore, verifies the ledger rows sha matches the manifest,
   removing the restored home on mismatch (``archive_corrupt``).
+- the saved home's kill switch history (the generations of its restore and
+  its releases) leaves the freeze record before anything moves into the
+  home (``live_gate.drop_saved_freeze_history``).
 - after a successful restore, every live arm is marked ``entries_paused``
   and the kill switch is engaged so nothing sends until the operator
   releases both.
@@ -458,6 +461,12 @@ def restore(archive: Path, home: Path) -> dict:
                 raise BackupError("archive_corrupt", f"ops.sqlite could not be opened: {exc}") from exc
             finally:
                 _release_store_handle(store)
+
+        # The saved home's restore and releases are not this home's: they leave the staged freeze record
+        # before anything moves into the home, so no stop of this restore can leave them there.
+        from krellbot.application.live_gate import drop_saved_freeze_history
+
+        drop_saved_freeze_history(staged)
 
         if home.exists() and not list(home.iterdir()) and (staged.exists()):
             home.rmdir()
