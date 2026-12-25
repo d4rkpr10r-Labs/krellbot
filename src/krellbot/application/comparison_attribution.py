@@ -46,7 +46,7 @@ def _categories(row: dict) -> dict[str, str]:
     evidence = {
         # Paired refers only to the timestamp. Legacy ticks did not preserve full input candles.
         "data": "paired",
-        "gate": "different" if row["gate"] is not None else "not_applicable",
+        "gate": "not_applicable" if row["gate"] is None else "same" if cls == "match" else "different",
         "decision": "same" if cls == "match" else "different",
         "size": _fills(row, "qty"),
         "price": _fills(row, "price"),

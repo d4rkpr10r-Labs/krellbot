@@ -6,12 +6,15 @@ then lines each bar up with the run's journal tick and names what happened:
 
   * ``match``: paper and the backtest made the same decision. When both
     traded, the paper fill price is set beside the backtest's modelled fill
-    price, as exact Decimal strings.
+    price, as exact Decimal strings. An entry both held under the same rule
+    (one of the pack's four protection locks, or no entry on a stop's bar)
+    is a match too, and keeps paper's gate.
   * ``signal_gated``: both read a signal the other side acted on, and a gate
     held one side. On paper the gate is what the tick journaled (the kill
     switch, ``entries_paused``, the license gate, the daily loss limit, an
     ``intent_refused`` or ``metadata_refusal`` code, ``entry_skipped``, or a
-    held exit); in the backtest it is its own rule of no entry on a stop bar.
+    held exit); in the backtest it is its own rule of no entry on a stop bar,
+    or the pack's entry protections.
   * ``signal_without_fill``: one side acted on the signal but no fill came of
     it (paper sent an entry the wallet did not fill, an exit sold nothing, or
     the backtest could not fund its entry).
@@ -99,9 +102,10 @@ from krellbot.pack.model import Candle
 from krellbot.research.holdout_locks import HoldoutLockRefusal, check_holdout_lock
 
 # Read-only imports from risk paths: the coid the tick gives an intent, its journaled codes,
-# and the paper venue's slippage.
+# the digest it records for the protection rules it checked, and the paper venue's slippage.
 from krellbot.run import OWNERSHIP_AMBIGUOUS, coid_for
 from krellbot.run.daily_loss import CODE_DAILY_LOSS_LIMIT, CODE_LOSS_LIMIT_UNAVAILABLE
+from krellbot.run.protections import protection_ref
 from krellbot.storage import paper_tick_evidence
 from krellbot.strategy_ir.v1 import strip_editor
 from krellbot.venues.paper import SLIPPAGE_BPS
@@ -189,6 +193,7 @@ GATE_TEXT: dict[str, str] = {
     "exits_held": "A sale on this market is not linked to an order, so exits were held until it is resolved.",
     "exit_pending": "An earlier exit's outcome was not settled, so exits were held.",
     "stop_bar": "The backtest takes no new entry on the bar its stop fills.",
+    "protections": "The pack's entry protections held the backtest's new entry.",
 }
 
 REASON_TEXT: dict[str, str] = {
@@ -327,6 +332,16 @@ _GATE_FIELDS = {
     "instrument_metadata": "metadata_refusal",
     "entry_skipped": "entry_skipped",
 }
+# The pack's four protection rules, in the order the engine checks them (``domain.protections``).
+_PROTECTION_RULES = ("cooldown", "stoploss_guard", "drawdown_lock", "low_profit_lock")
+# Holds on protection evidence that could not be checked: every configured rule stands behind them.
+_PROTECTION_EVIDENCE = frozenset({"protection_unavailable", "closed_trade_unverified", "protection_state_unreadable"})
+# The paper code and the replay hold that name one rule, so an entry both held under it is one decision. Evidence
+# the rules could not be checked never agrees with a lock.
+_SAME_RULE = {**{name: name for name in _PROTECTION_RULES}, "same_bar_stop": "stop_bar"}
+SETTINGS_UNKNOWN = (
+    "Paper's record for this bar does not show that it checked these settings, so the settings it used are unknown."
+)
 _POSITIONS_PAPER_STOP = "Paper's stop filled on this bar and the backtest's did not, so they hold different positions."
 _POSITIONS_EARLIER_STOP = (
     "Paper's stop filled on an earlier bar that no tick evaluated, and the backtest's did not, "
@@ -441,6 +456,19 @@ MODEL_DIFFERENCES: list[dict[str, str]] = [
         "backtest_source": "src/krellbot/backtest/engine.py Backtester.prepare_targets (pack/evaluate.py run_series)",
     },
 ]
+
+# The entry gates of a pack with protections: both sides hold entries under them, each counting its own history.
+# Paper reads every paper tick of this pack on this market (``run.protections``); the replay starts with none.
+_PROTECTED_ENTRY_GATES = {
+    "paper": (
+        " The pack's entry protections hold entries too. They count every closed paper trade of this pack on this "
+        "market, earlier runs included."
+    ),
+    "backtest": (
+        "Only the pack's entry protections hold an entry. They count only the replay's own closed trades, and the "
+        "replay starts with none at the arm."
+    ),
+}
 
 RunReader = Callable[..., Iterable[dict]]
 
@@ -699,7 +727,8 @@ class _ReplayBar:
     # A stop that filled on this bar on its own, not as the fill of an exit queued the bar before.
     stop: dict | None
     action: str = "none"
-    # Why an actionable signal was not queued: ``stop_bar`` or ``dataset_ends``.
+    # Why an actionable signal was not queued: ``stop_bar``, ``dataset_ends``, or the code of the pack
+    # protection that held an entry (the engine's report for the bar names it).
     held_by: str | None = None
     # The modelled fill of this bar's decision, on the next bar.
     fill: dict | None = None
@@ -775,6 +804,9 @@ def _replay(
                 bar.held_by = "stop_bar"
             elif t + 1 >= len(candles):
                 bar.held_by = "dataset_ends"
+            elif signal == "entry" and engine.protections and engine.protections[-1]["status"] != "clear":
+                # A pack with protections gets one report per stepped bar: this bar's names the rule that held it.
+                bar.held_by = engine.protections[-1]["reason"]
         out[bar_ts] = bar
     return out
 
@@ -1026,7 +1058,7 @@ def _replay_view(bar: _ReplayBar) -> dict:
         "signal": bar.signal,
         "position": bar.position,
         "action": bar.action,
-        # Why an actionable signal was not queued: ``stop_bar`` or ``dataset_ends``; else ``None``.
+        # Why an actionable signal was not queued: ``stop_bar``, ``dataset_ends`` or a protection's code; else ``None``.
         "held_by": bar.held_by,
         "stop": copy.deepcopy(bar.stop),
         "fill": copy.deepcopy(bar.fill),
@@ -1092,6 +1124,11 @@ def _comparisons(paper: _PaperBar, replay: _ReplayBar, bar_ts: int) -> list[dict
     return out
 
 
+def _replay_protection(replay: _ReplayBar) -> str | None:
+    """The code of the pack protection that held the replay's entry on this bar; ``None`` for any other hold."""
+    return None if replay.held_by in (None, "stop_bar", "dataset_ends") else replay.held_by
+
+
 def _classify(bar_ts: int, paper: _PaperBar | None, replay: _ReplayBar | None, *, tf_ms: int) -> dict:
     """One bar's class, the side it applies to, and why."""
     if paper is None:
@@ -1142,8 +1179,17 @@ def _classify(bar_ts: int, paper: _PaperBar | None, replay: _ReplayBar | None, *
     if not paper_acted:
         gate = _entry_gate(paper.detail) if paper.signal == "entry" else _exit_gate(paper.detail)
         if gate is not None:
+            # Both held the entry under one rule: one decision, with paper's gate. Both holds stay listed.
+            same = gate[0] == "intent_refused" and replay.held_by is not None
+            same = same and _SAME_RULE.get(gate[1]) == replay.held_by
             return _row(
-                bar_ts, CLASS_SIGNAL_GATED, "gated", side=SIDE_PAPER, gate=gate, comparisons=comparisons, **both
+                bar_ts,
+                CLASS_MATCH if same else CLASS_SIGNAL_GATED,
+                "gated",
+                side=SIDE_PAPER,
+                gate=gate,
+                comparisons=comparisons,
+                **both,
             )
         if paper.signal == "exit":
             code, cls = "paper_exit_not_filled", CLASS_SIGNAL_WITHOUT_FILL
@@ -1160,6 +1206,16 @@ def _classify(bar_ts: int, paper: _PaperBar | None, replay: _ReplayBar | None, *
             "gated",
             side=SIDE_REPLAY,
             gate=("stop_bar", None),
+            comparisons=comparisons,
+            **both,
+        )
+    if _replay_protection(replay) is not None:
+        return _row(
+            bar_ts,
+            CLASS_SIGNAL_GATED,
+            "gated",
+            side=SIDE_REPLAY,
+            gate=("protections", None),
             comparisons=comparisons,
             **both,
         )
@@ -1187,16 +1243,122 @@ def _hold(source: str, signal: str, code: str, rule: str, known: bool = True) ->
     }
 
 
-def _refusals(paper: _PaperBar | None, replay: _ReplayBar | None) -> list[dict]:
-    """What each side was due to do on this bar and recorded as held or unfunded, each from its own evidence."""
+@dataclass(frozen=True)
+class _ArmedRules:
+    """The armed pack's entry protections, and the digest a paper tick that checked exactly them recorded.
+
+    The pack is the armed bytes (the arm's sha256 is checked first), so these are the rules the replay ran. A tick
+    reads the pack file as it finds it, so only its recorded ``protection_ref`` shows that it checked these.
+    """
+
+    rules: dict
+    ref: str | None
+
+
+def _whole(value: object) -> int | None:
+    """A setting's whole number (the schema's integers, written ``2`` or ``2.0``); ``None`` for anything else."""
+    if type(value) is float and value.is_integer():
+        value = int(value)
+    return value if type(value) is int else None
+
+
+def _capital(bps: int | None) -> str | None:
+    """Basis points of starting capital, exactly: ``10% of starting capital (1000 basis points)``."""
+    if bps is None:
+        return None
+    whole, part = divmod(abs(bps), 100)
+    percent = ("-" if bps < 0 else "") + str(whole) + (f".{part:02d}".rstrip("0") if part else "")
+    return f"{percent}% of starting capital ({bps} basis point{'' if abs(bps) == 1 else 's'})"
+
+
+def _setting(name: str, rule: object) -> str | None:
+    """One configured protection in words, with the armed pack's own numbers; ``None`` when one cannot be read.
+
+    Each says what ``domain.protections.assess`` does: a rule that triggers holds new entries on the bar of the
+    last close and the next ``lock_bars`` bars. Money is fee-inclusive and measured against starting capital.
+    """
+    if not isinstance(rule, dict):
+        return None
+    lock, trades = _whole(rule.get("lock_bars")), _whole(rule.get("trades"))
+    if lock is None:
+        return None
+    after = "the next bar" if lock == 1 else f"the next {lock} bars"
+    if name == "cooldown":
+        return f"holds new entries on the bar each trade closed on and {after}"
+    if name == "stoploss_guard":
+        stops = _whole(rule.get("stops"))
+        if None in (trades, stops):
+            return None
+        when = (
+            "the last trade ended at a stop"
+            if trades == stops == 1
+            else f"at least {stops} of the last {trades} trades ended at a stop"
+        )
+    elif name == "drawdown_lock":
+        limit = _capital(_whole(rule.get("max_drawdown_bps")))
+        if None in (trades, limit):
+            return None
+        # The window's running total starts at zero, so one trade is a drawdown only when it lost.
+        when = (
+            f"the net result on the last trade is a loss of at least {limit}"
+            if trades == 1
+            else f"the last {trades} trades' net results, added up in order from zero, end at least {limit} below "
+            "their highest running total"
+        )
+    elif name == "low_profit_lock":
+        floor = _capital(_whole(rule.get("min_profit_bps")))
+        if None in (trades, floor):
+            return None
+        # Only a full window counts.
+        when = (
+            f"the net result on the last trade is below {floor}"
+            if trades == 1
+            else f"{trades} trades or more have closed and the net results of the last {trades} add up to less "
+            f"than {floor}"
+        )
+    else:
+        return None
+    return f"holds new entries on the bar the last trade closed on and {after} when {when}"
+
+
+def _settings(rules: dict, code: str) -> str | None:
+    """The armed pack's settings behind a protection hold's ``code``, in words; ``None`` when none stands behind it.
+
+    A lock names its own rule. A hold on evidence the rules could not check names every configured rule.
+    """
+    names = (code,) if code in _PROTECTION_RULES else _PROTECTION_RULES if code in _PROTECTION_EVIDENCE else ()
+    parts = [_setting(name, rules[name]) for name in names if name in rules]
+    if not parts or None in parts:
+        return None
+    return "As armed, this strategy " + "; ".join(parts) + "."
+
+
+def _refusals(paper: _PaperBar | None, replay: _ReplayBar | None, armed: _ArmedRules | None = None) -> list[dict]:
+    """What each side was due to do on this bar and recorded as held or unfunded, each from its own evidence.
+
+    With the armed pack's protections (``armed``), a protection hold adds the settings behind it: the replay's
+    always, since it ran the armed bytes; a paper tick's only when its record shows it checked those, and
+    otherwise a sentence that says they are unknown.
+    """
     out = []
     hold = _paper_hold(paper) if paper is not None else None
     if paper is not None and hold is not None:
         gate, code = hold
         field = _GATE_FIELDS.get(gate)
-        out.append(_hold(SIDE_PAPER, paper.signal, code, gate, known=field is None or code in FIELD_CODES[field]))
+        held = _hold(SIDE_PAPER, paper.signal, code, gate, known=field is None or code in FIELD_CODES[field])
+        if armed is not None and held["action"] in (*_PROTECTION_RULES, *_PROTECTION_EVIDENCE):
+            checked = armed.ref is not None and paper.detail.get("protection_ref") == armed.ref
+            held["text"] += " " + ((_settings(armed.rules, code) if checked else None) or SETTINGS_UNKNOWN)
+        out.append(held)
     if replay is not None and replay.held_by == "stop_bar":
         out.append(_hold(SIDE_REPLAY, replay.signal, "stop_bar", "stop_bar"))
+    protection = _replay_protection(replay) if replay is not None else None
+    if protection is not None:
+        held = _hold(SIDE_REPLAY, "entry", protection, "protections", known=protection in CODE_TEXT)
+        settings = _settings(armed.rules, protection) if armed is not None and protection in CODE_TEXT else None
+        if settings is not None:
+            held["text"] += " " + settings
+        out.append(held)
     if replay is not None and replay.action == "entry_not_funded":
         out.append(_hold(SIDE_REPLAY, "entry", "entry_not_funded", "entry"))
     return out
@@ -1402,6 +1564,14 @@ def project_replay_compare(
     refusal = _pack_refusal(pack, armed)
     if refusal is not None:
         return _unavailable(body, CODE_REPLAY_REFUSED, refusal_code=refusal)
+    rules = pack.get("risk", {}).get("protections")
+    armed_rules = _ArmedRules(rules, protection_ref(armed, rules)) if rules else None
+    if armed_rules is not None:
+        # Both sides hold entries under the pack's protections, so the backtest's entry gates are not none.
+        for item in body["model_differences"]:
+            if item["id"] == "entry_gates":
+                item["paper"] += _PROTECTED_ENTRY_GATES["paper"]
+                item["backtest"] = _PROTECTED_ENTRY_GATES["backtest"]
 
     identity = receipt_pack_sha256(strip_editor(pack))
     runs = _market_runs(read_runs(), armed, tf) if read_runs is not None else []
@@ -1503,7 +1673,7 @@ def project_replay_compare(
             row["paper"]["modeled_px"] = _exact(price) if price is not None and price > 0 else None
             row["paper"]["stop_change"] = detail.get("stop_change")
         if page is not None:
-            refusals.append(_refusals(paper, replay))
+            refusals.append(_refusals(paper, replay, armed_rules))
             missing.append(_stop_missing(paper))
         rows.append(row)
     _publish_rows(body, rows, page)

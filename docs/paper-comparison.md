@@ -53,7 +53,7 @@ is null only when `coverage.unobserved_rows` is 0.
 | Category | What it measures |
 | --- | --- |
 | Data | Paired timestamps or a missing side. A timestamp cannot verify identical candle values. |
-| Gate | A restriction on one side that explains the difference. |
+| Gate | A restriction on one side that explains the difference, or the same rule holding both (same). |
 | Decision | What the two strategies did on that bar. |
 | Size | Exact quantities of all paired fills, including stops. |
 | Price | Exact fill prices of those same legs. |
@@ -134,8 +134,8 @@ starts there.
 - **Refusal** is a gate that held what a side was due to do, with the
   gate's rule and the sentence for its code. It reads that side's own
   record, so it stays visible where the runs already hold different
-  positions. A replay refusal is a stop that held its decision or a buy
-  it could not fund.
+  positions. A replay refusal is a stop that held its decision, one of
+  the pack's entry protections, or a buy it could not fund.
 
 A stop fill also offers **Stop crossed on bar N**, the candle that
 reached the trigger, and **Stop set on bar N**. For paper that is the
@@ -337,27 +337,65 @@ block. The filters and the page stay while you move between bars, and
 reset when **Why different?** closes.
 
 The list reads the holds the decision markers show, so a refusal marker
-and its block read the same code, rule and words, and on a paged read
-the held bar's own reason says them too. A block is a decision a side
-recorded as held: a paper tick's gate on an entry or exit it was due to
-send and did not, the replay taking no entry on the bar its stop filled,
-or a replay entry it could not fund. A missing fill with no recorded
-gate is not a block. Two holds on one bar are two blocks. Each bar
-counted as *A gate held the signal* has a block, and paper's own holds
-on bars where the runs already differ are listed too. Only this arm's
-paper ticks on this market are read.
+and its block read the same code, rule and words. On a paged read the
+held bar's own reason says them too, but only for the side its
+classification names; the other side's hold is in its marker and its
+block. A block is a decision a side recorded as held: a paper tick's
+gate on an entry or exit it was due to send and did not, the replay
+taking no entry on the bar its stop filled or while one of the pack's
+entry protections held it, or a replay entry it could not fund. A
+missing fill with no recorded gate is not a block. Two holds on one bar
+are two blocks. Each bar counted as *A gate held the signal* has a
+block, and paper's own holds on bars where the runs already differ are
+listed too. Only this arm's paper ticks on this market are read.
 
 Every code this version of Krellbot can record as a hold has its own
 sentence. A test reads those codes from the engine's source, field by
-field, and fails when a new one has none. A code reads its rule only
-from the field that can record it: one from an older or newer version,
-or in a field that cannot record it, reads **Unknown code** and says
-the rule is unknown, never another rule. When part of the journal could
+field, following the values, tables and functions that feed each field,
+and fails when a code it finds has none. It does not follow a code
+through a closure, another name for a function, or a helper that fills
+a table handed to it. A code reads its rule only from the field that
+can record it: one from an older or newer version, or in a field that
+cannot record it, reads **Unknown code** and says the rule is unknown,
+never another rule. When part of the journal could
 not be read, the list says how many lines and files, since a block
 recorded there may be missing. A reconciliation hold is read from its
 tick's evidence file: when that file is missing or damaged, the block
 is not listed and that note does not count it, and the bar's own reason
 says its gate is unknown.
+
+For a pack with entry protections, look for **cooldown**, **stoploss
+guard**, **drawdown lock** and **low profit lock**, and for the holds
+on protection evidence that could not be checked: **protection
+unavailable**, **closed trade unverified** and **protection state
+unreadable**. Each side names the rule that held its entry, and each
+block says what the armed pack set for it, for example "As armed, this
+strategy holds new entries on the bar each trade closed on and the next
+2 bars." Money limits read as a share of starting capital, exactly, with
+the basis points the pack gave. A hold on evidence that could not be
+checked names every rule the pack set. These are the armed pack's
+numbers: the comparison reads only the exact pack bytes the run was
+armed with, and the replay runs those bytes. A paper tick reads the pack
+file as it finds it, so a paper block shows those numbers only when its
+tick recorded that it checked exactly them. Otherwise, for example after
+the file was edited and put back, or for a tick from before Krellbot
+recorded this, the block says the settings paper used are unknown.
+
+The two sides count different trades. Paper counts every closed paper
+trade of this pack on this market, earlier runs included, while the
+replay counts only its own and starts with none at the arm. So the same
+rule with the same numbers can hold an entry on one side and not the
+other.
+
+When paper and the replay both held an entry under the same lock, or
+both took no entry on the bar their stops filled, the bar counts as the
+same decision: its gate reads *same*, and both blocks stay listed. Two
+different rules, a hold on evidence that could not be checked, or a hold
+on one side only stay a gate difference. On the bar its stop filled the
+replay names its stop rule first, as the backtest checks the stop
+first, while paper names a protection lock first, so a stop bar under a
+lock stays a gate difference. See
+[ADR 0816](adr/0816-protection-inspection.md).
 
 A paged read adds `comparison.refusals`: `version`, `total`, `bars`,
 `facets` (counts by `source`, `signal` and `code`, unknown codes as
@@ -365,7 +403,10 @@ A paged read adds `comparison.refusals`: `version`, `total`, `bars`,
 `previous`, `next`), up to 20 `items`, and `journal` (`lines` and
 `files` that could not be read, in months since the arm). Each item has
 `index`, `bar_ts`, `class`, `source`, `signal`, `code`, `rule` and
-`text`. Filter with `refusal_source` (`paper` or `replay`),
+`text`. A replay protection hold has the `rule` `protections`, and
+`replay.held_by` on its bar is the protection's code. Where only the
+replay's protections held the entry, the bar's `gate.code` is
+`protections` too. Filter with `refusal_source` (`paper` or `replay`),
 `refusal_signal` (`entry` or `exit`), `refusal_code` (1 to 64 lowercase
 letters, digits and underscores) and `refusal_start`, each at most once
 and only on a paged read; anything else is a 400
