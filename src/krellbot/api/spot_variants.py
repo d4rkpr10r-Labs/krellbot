@@ -202,8 +202,11 @@ def register(app: FastAPI) -> None:
             return denied
         q = request.query_params
         venue, pair, model = q.get("venue", ""), q.get("pair", ""), q.get("stop_model", "")
+        # A stop replay may also report one compared bar, named by the time its candle opened.
+        selected = q.get("selected_ms")
         if (
-            len(q.multi_items()) != 3
+            len(q.multi_items()) != (4 if selected is not None else 3)
+            or (selected is not None and (calculation is not stop_variant or not re.fullmatch("[0-9]{1,16}", selected)))
             or venue not in REPLAY_VENUES
             or not _PAPER_FILLS_PAIR.fullmatch(pair)
             or model not in STOP_MODELS
@@ -213,6 +216,8 @@ def register(app: FastAPI) -> None:
                 status_code=400,
                 headers=headers,
             )
+        if selected is not None:
+            calculation = partial(calculation, selected_ms=int(selected))
         return project(state, venue, pair, partial(calculation, stop_model=model))
 
     def project(state, venue: str, pair: str, calculation):

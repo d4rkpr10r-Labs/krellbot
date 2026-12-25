@@ -175,3 +175,65 @@ and the record's other fields are unaffected. A reader without it, as
 after a rollback, still verifies the file and reads the other fields.
 Ticks written before raises were kept, and a missing or malformed file,
 show no stop change. The journal and the wallet are unchanged.
+
+## Rerun the other stop rule
+
+On a bar the replay has, choose **Rerun the other rule** under the
+evidence. The workstation simulates both versioned stop rules, as
+**Replay a stop rule** does, and shows what each did on that bar.
+**Static v1** keeps the entry stop, and is the rule of the replay above.
+**Ratcheted v1** raises the stop after a continuing entry signal. Both
+start from the comparison's verified history, pack, dataset, cash and
+costs, with next-open fills. Only the stop rule differs. Executable size
+stays unknown. Nothing is written: the paper run, its journal and the
+evidence above stay as recorded.
+
+Each rule shows the bar's signal, its position and resting stop at the
+open and at the close, any fill with its trigger, and the order queued
+for the next open. Its first stop gives the time its candle opened, in
+this browser's time zone, and its bar number when this page lists that
+bar. **Reproduction hashes** hold the rule's scenario, ordered-decision
+and final-ledger hashes.
+
+In the synthetic ETH fixture, at index 10 the static rule is still long
+at the close with its exit queued, and its stop fires on bar 11. The
+ratcheted rule raised its stop to 3403.11301269531268, and it fires on
+bar 10 at 3059.9892400. The paper wallet sold at 3059.98. The same stop
+bar does not make the fill prices equal.
+
+The pair appears only when both rules start from the comparison's
+replay. A changed pack, dataset, engine version, window, starting cash,
+fee or slippage asks you to reopen the comparison. Starting cash counts
+as changed only when its value differs, however each side writes it
+(`1000` or `1E+3`). A bar the replay has no candle for reads
+unavailable, never another bar. Choosing another bar closes the pair,
+and an answer for the earlier bar is dropped. Each choice of
+**Rerun the other rule** costs two stop replays.
+
+The stop-variant route takes an optional `selected_ms`, the time the
+bar's candle opened:
+
+```text
+GET /api/v1/paper/stop-variant?venue=coinbase&pair=ETH-USD&stop_model=ratcheted_v1&selected_ms=1772445600000
+```
+
+The answer then adds `selected`: the bar's `bar_ts`, `index`, `signal`,
+`position_before`, `position_after`, `stop_before`, `stop_after`,
+`fills`, `queued` and `unfunded`. Each fill has a `kind` of `entry`,
+`exit` or `stop`, with `qty`, `price` and a stop's `trigger`, in the
+order the bar filled them. A buy the replay could not fund lists no
+fill and sets `unfunded`. `queued` is the `entry` or `exit` queued at
+the close, or null. `selected` writes its amounts in fixed point, as
+the comparison does, so `0.00000010` never reads `1.0E-7`; `first_stop`
+keeps the stop replay's own text. `stop_before` is null on the bar an
+entry fills, even though the queued entry already carries its stop,
+because nothing rests until a position exists. Every other field and
+hash is as without it.
+
+`index` counts from the first traded candle, as `first_stop.index`
+does. Where the replay lacks a bar the comparison lists, it is lower
+than the comparison's index. A time with no replay candle in the
+compared interval answers `selected_bar_unavailable`. So does the bar
+after the interval: the replay steps it to fill and stop the last
+decision, so a first stop can land on it, but it decides nothing. The
+bar-sensitivity route takes no `selected_ms`.
