@@ -172,20 +172,18 @@ export function ScheduledDecisions({ served, message, notice, read, market, anno
       <p>{list.label}</p>
       {lost && <p className="kbot-refusals__damage">Part of the journal could not be read ({lost}), so this list
         may be missing bars.</p>}
-      {list.bar_count === 0 ? <p>No bars were recorded since this run was armed.</p> : <>
-        <p>{plural(list.bar_count, "bar")} evaluated since this run was armed: {list.counts.bought} bought,
-          {" "}{list.counts.sold} sold, {list.counts.waited} waited, {list.counts.blocked} blocked,
-          {" "}{list.counts.unknown} unknown. Bars count from zero. Times are UTC.</p>
-        <label>Reason
-          <select value={view.code} onChange={event => choose(event.target.value)}>
-            <option value="">All reasons</option>
-            {codes.map(([code, count]) => <option key={code} value={code}>{capital(words(code))} ({count})</option>)}
-          </select>
-        </label>
-        {same ? show(list)
-          : <Read key={view.code + "-" + view.start} path={read(view)} view={view} market={market}
-            evidence={list.evidence} after={after}>{show}</Read>}
-      </>}
+      <p>{plural(list.bar_count, "bar")} evaluated since this run was armed: {list.counts.bought} bought,
+        {" "}{list.counts.sold} sold, {list.counts.waited} waited, {list.counts.blocked} blocked,
+        {" "}{list.counts.unknown} unknown. Bars count from zero. Times are UTC.</p>
+      <label>Reason
+        <select value={view.code} onChange={event => choose(event.target.value)}>
+          <option value="">All reasons</option>
+          {codes.map(([code, count]) => <option key={code} value={code}>{capital(words(code))} ({count})</option>)}
+        </select>
+      </label>
+      {same ? show(list)
+        : <Read key={view.code + "-" + view.start} path={read(view)} view={view} market={market}
+          evidence={list.evidence} after={after}>{show}</Read>}
     </>}
   </section>;
 }

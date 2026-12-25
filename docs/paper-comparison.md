@@ -439,14 +439,28 @@ sentence is used wherever a code means the same for a scheduled buy. A
 protection block adds the armed settings only when that bar's record
 shows it checked them. A bar also lists what it bought, spent, sold or
 sold by the stop, the plan's budget used out of its cap, scheduled buys
-missed before it, and a limit buy's last bar. A bar reads **Unknown**
-when the journal has more than one tick for it, no receipt, another
-arm's receipt, a receipt that cannot be read or does not add up, or a
-reason this version does not know; also when a buy or sale was due and
-the record shows it neither made nor held. Nothing is guessed from a
-code it does not know. Filter by **Reason**; the list shows 25 bars at a
-time, from the first block, with **First block**, **Earlier bars** and
-**Later bars**. A page read from changed evidence is not shown.
+missed before it, and a limit buy's last bar. A bar that sold, by the
+stop too, reads **Sold**. A sale counts as due only where the record
+shows it: on the strategy's exit, when the plan's holding time ran out,
+or at a profit target on a bar a buy was due. A profit sale decided and
+then held on a bar no buy was due leaves no trace in the receipt, so
+that bar reads **Waited** · Not due. A bar reads **Unknown** when the
+journal has more than one tick for it, no receipt, another arm's
+receipt, a receipt that cannot be read or does not add up, or a reason
+this version does not know; also when a buy or sale was due and the
+record shows it neither made nor held. Nothing is guessed from a code it
+does not know. Filter by **Reason**: its **Unknown** lists exactly the
+bars counted unknown. The list shows 25 bars at a time, centred on the
+first block, with **First block**, **Earlier bars** and **Later bars**.
+A page read from changed evidence is not shown.
+
+A tick that finds its bar already decided shows that an earlier check of
+the bar bought or sold and its record was lost. The run journals that
+fill later from the paper wallet's receipt, as a reconciled record. The
+bar then reads **Bought** or **Sold** from that receipt and says it was
+recorded late, when exactly one such receipt of this run checks out;
+otherwise it reads **Unknown**. A bar with only such a record, because
+the next tick was of a later bar, is listed from it too.
 
 A paged read adds `scheduled`: `version`, `label`, `evidence` (a digest
 of the arm and every bar), `bar_count`, `counts` by outcome, `codes`,
@@ -454,9 +468,7 @@ of the arm and every bar), `bar_count`, `counts` by outcome, `codes`,
 `previous`, `next`) and up to `limit` `bars`, and `journal`. Filter with
 `refusal_code` and page with `start`; the other `refusal_` fields are
 ignored. The answer stays the same size however long the run has been
-armed. A fill whose tick record was never written is journaled later
-as a reconciled record, not a bar the run evaluated, so it is not
-listed. An unpaged read has no `scheduled`.
+armed. An unpaged read has no `scheduled`.
 
 ## Strategy review log
 

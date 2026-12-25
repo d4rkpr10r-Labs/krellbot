@@ -36,7 +36,6 @@ from tests.test_paper_vs_replay_attribution import (
     _arm_eth,
     _get,
     _seed_rules,
-    _session,
     _tick_engine,
     _tree,
 )
@@ -248,30 +247,39 @@ def _tick(stamp, reason, *, signal="entry", sold="0", owned="0", **detail):
     }
 
 
-def _project(*records, code=None, limit=25, start=None, pack=None):
+def _project(*records, code=None, limit=25, start=None, pack=None, armed=ARMED, late=()):
+    """``records`` as the run's evaluation ticks, in a journal that also holds ``late``."""
     ticks = {}
     for record in records:
         ticks.setdefault(record["bar_ts"], []).append(record)
-    plan = pack or paper.plan(every=1)
-    return scheduled_decisions.project(ticks, ARMED, plan, ComparisonPage(start, limit), code, {"lines": 0, "files": 0})
+    plan, page, journal = pack or paper.plan(every=1), ComparisonPage(start, limit), {"lines": 0, "files": 0}
+    return scheduled_decisions.project(ticks, armed, plan, page, code, journal, [*records, *late])
+
+
+def _journaled_late(stamp, reason="filled"):
+    """The record the run journals from the wallet's receipt of a fill whose own tick record was lost."""
+    record = _tick(stamp, reason, sold="1" if reason == "take_profit" else "0")
+    del record["detail"]["owned_qty_after"]
+    record["detail"].update(reason="reconciled", resolved_coid="coid-1")
+    return record
 
 
 @pytest.mark.parametrize("reason", sorted(_engine_reasons() - {"due"}))
-def test_each_reason_reads_as_its_own_code_and_rule_on_its_bar(reason):
+def test_each_reason_reads_as_its_rule_and_outcome_on_its_bar(reason):
     sold = "1" if reason in ("take_profit", "time_exit") else "0"
     (bar,) = _project(_tick(HOUR, reason, sold=sold))["bars"]
-    assert (bar["code"], bar["index"], bar["bar_ts"]) == (reason, 0, HOUR)
+    outcome = {
+        "filled": "bought",
+        "take_profit": "sold",
+        "time_exit": "sold",
+        **dict.fromkeys(("not_due", "flat", "warmup", "exit", "limit_waiting"), "waited"),
+        # A bar an earlier check decided reads unknown without the receipt the run journaled later.
+        **dict.fromkeys(("not_filled", "profit_pending", "already_processed"), "unknown"),
+    }.get(reason, "blocked")
+    # A row is unknown exactly when its code is, so the reason filter's Unknown selects the summary's unknown bars.
+    code = "unknown" if outcome == "unknown" else reason
+    assert (bar["outcome"], bar["code"], bar["index"], bar["bar_ts"]) == (outcome, code, 0, HOUR)
     assert bar["text"].startswith(SCHEDULE_TEXT.get(reason) or CODE_TEXT[reason])
-    if reason in ("filled",):
-        assert bar["outcome"] == "bought"
-    elif reason in ("take_profit", "time_exit"):
-        assert bar["outcome"] == "sold"
-    elif reason in ("not_due", "already_processed", "flat", "warmup", "exit", "limit_waiting"):
-        assert bar["outcome"] == "waited"
-    elif reason in ("not_filled", "profit_pending"):
-        assert bar["outcome"] == "unknown"
-    else:
-        assert bar["outcome"] == "blocked"
 
 
 def test_a_scheduled_buy_short_of_cash_names_its_budget_not_the_market_minimum():
@@ -299,6 +307,17 @@ def test_a_scheduled_buy_short_of_cash_names_its_budget_not_the_market_minimum()
         "waiting_past_its_deadline",
         "limit_missing",
         "profit_pending_with_a_sale",
+        "wrong_period",
+        "budget_over_cap",
+        "unknown_signal",
+        "another_version",
+        "take_profit_without_a_sale",
+        "missed_below_zero",
+        "missed_past_a_safe_integer",
+        "expiry_past_a_browser_date",
+        "limit_not_a_dict",
+        "negative_amount",
+        "positive_exponent_over_nine",
     ],
 )
 def test_a_receipt_that_cannot_be_read_as_this_arms_reads_unknown_and_is_still_listed(issue):
@@ -309,6 +328,12 @@ def test_a_receipt_that_cannot_be_read_as_this_arms_reads_unknown_and_is_still_l
         "waiting_past_its_deadline": "limit_waiting",
         "limit_missing": "limit_cancelled",
         "profit_pending_with_a_sale": "profit_pending",
+        "budget_over_cap": "not_due",
+        "take_profit_without_a_sale": "take_profit",
+        "expiry_past_a_browser_date": "limit_waiting",
+        "limit_not_a_dict": "limit_cancelled",
+        "negative_amount": "not_due",
+        "positive_exponent_over_nine": "not_due",
     }.get(issue, "filled")
     records = [
         _tick(HOUR, "not_due"),
@@ -346,6 +371,22 @@ def test_a_receipt_that_cannot_be_read_as_this_arms_reads_unknown_and_is_still_l
         slot["limit"]["expires_ms"] = slot["bar_ms"]
     elif issue == "limit_missing":
         del slot["limit"]
+    elif issue == "wrong_period":
+        slot["period_ms"] = 2 * HOUR
+    elif issue == "budget_over_cap":
+        slot["budget"] = "60.01"
+    elif issue == "unknown_signal":
+        slot["signal"] = "maybe"
+    elif issue == "another_version":
+        slot["version"] = 2
+    elif issue in ("missed_below_zero", "missed_past_a_safe_integer"):
+        slot["missed_slots"] = -1 if issue == "missed_below_zero" else 2**53
+    elif issue == "expiry_past_a_browser_date":
+        slot["limit"]["expires_ms"] = 8_640_000_000_000_001
+    elif issue == "limit_not_a_dict":
+        slot["limit"] = "gtd"
+    elif issue in ("negative_amount", "positive_exponent_over_nine"):
+        detail["stop_qty"] = "-1" if issue == "negative_amount" else "1E+99"
     report = _project(*records)
     first, second = report["bars"]
     assert (first["index"], first["outcome"]) == (0, "waited")
@@ -376,13 +417,17 @@ def test_a_sale_that_was_due_reads_the_hold_its_tick_recorded_or_unknown():
     timed = _tick(4 * HOUR, "time_exit", owned="5")
     flat = _tick(5 * HOUR, "not_due", signal="exit", owned="0")
     sold = _tick(6 * HOUR, "not_due", signal="exit", sold="5", owned="0")
-    bars = _project(held, refused, silent, timed, flat, sold)["bars"]
+    profit = _tick(7 * HOUR, "profit_pending", owned="5", exits_pending=["private-id"])
+    stopped = _tick(8 * HOUR, "not_due", owned="0", stop_qty="5")
+    bars = _project(held, refused, silent, timed, flat, sold, profit, stopped)["bars"]
     assert [(bar["outcome"], bar["code"]) for bar in bars] == [
         ("blocked", "exits_pending"),
-        ("blocked", "unknown"),
-        ("unknown", "not_due"),
-        ("unknown", "time_exit"),
+        ("unknown", "unknown"),
+        ("unknown", "unknown"),
+        ("unknown", "unknown"),
         ("waited", "not_due"),
+        ("sold", "not_due"),
+        ("blocked", "exits_pending"),
         ("sold", "not_due"),
     ]
     assert bars[0]["text"] == CODE_TEXT["exits_pending"]
@@ -401,17 +446,21 @@ def test_a_long_arm_answers_one_page_and_one_count_per_reason():
     assert len(report["bars"]) == 25 and len(report["codes"]) == len(reasons)
     assert report["first_blocked"]["index"] == 2 and report["page"]["start"] == 0
     assert len(json.dumps(report)) < 20_000
+    # The digest covers what each row says, not only how many rows there are.
+    assert _project(_tick(HOUR, "frozen"))["evidence"] != _project(_tick(HOUR, "paused"))["evidence"]
     # Every bar is reachable by paging, and the last page ends on the last bar.
     last = _project(*records, limit=25, start=4975)
     assert [bar["index"] for bar in last["bars"]] == list(range(4975, 5000)) and last["page"]["next"] is None
 
 
 def test_pages_and_the_reason_filter_count_only_the_bars_they_select(home, monkeypatch):
-    paper.arm(home, paper.plan(every=2))
+    # The plan's cap is the run's 10% risk cap of its 1000 starting cash, under the plan's own 600.
+    paper.arm(home, paper.plan(every=2, cap="600", risk="10"))
     for n in range(1, 7):
         paper.step(home, monkeypatch, *(["10"] * n))
     everything = read(home, limit=4)
     assert everything["codes"] == {"filled": 3, "not_due": 3}
+    assert {bar["cap"] for bar in everything["bars"]} == {"100"}
     # No block: the page shows the latest bars.
     assert [bar["index"] for bar in everything["bars"]] == [2, 3, 4, 5]
     assert everything["page"] == {"start": 2, "limit": 4, "previous": 0, "next": None}
@@ -459,8 +508,107 @@ def test_a_profit_sale_and_a_stop_sale_are_never_read_as_skipped_buys(home, monk
     bought, profit, stopped = read(home)["bars"]
     assert (bought["outcome"], bought["code"]) == ("bought", "filled")
     assert (profit["outcome"], profit["code"]) == ("sold", "take_profit") and Decimal(profit["sold"]) > 0
-    assert (stopped["outcome"], stopped["code"]) == ("blocked", "protection") and Decimal(stopped["stop_sold"]) > 0
+    assert (stopped["outcome"], stopped["code"]) == ("sold", "protection") and Decimal(stopped["stop_sold"]) > 0
     assert stopped["text"] == SCHEDULE_TEXT["protection"]
+
+
+def _lose_the_record(monkeypatch, home, closes, reason):
+    """Tick ``closes`` with the journal failing to write the record of a receipt that reads ``reason``."""
+    append = journal.append
+
+    def lose(entry):
+        slot = entry["detail"].get("installment")
+        if isinstance(slot, dict) and slot.get("reason") == reason and entry["detail"]["reason"] != "reconciled":
+            raise OSError("journal write failed after the wallet filled")
+        return append(entry)
+
+    monkeypatch.setattr(journal, "append", lose)
+    with pytest.raises(OSError):
+        paper.step(home, monkeypatch, *closes)
+    monkeypatch.setattr(journal, "append", append)
+
+
+@pytest.mark.parametrize("again", [True, False], ids=["same_bar_again", "next_bar"])
+@pytest.mark.parametrize(
+    ("pack", "closes", "lost", "outcome"),
+    [
+        pytest.param(lambda: paper.plan(every=1), ("10", "10"), "filled", "bought", id="buy"),
+        pytest.param(ladder_plan, ("10", "10.6"), "take_profit", "sold", id="profit_sale"),
+    ],
+)
+def test_a_fill_whose_record_was_lost_reads_from_the_receipt_the_run_recorded_later(
+    home, monkeypatch, pack, closes, lost, outcome, again
+):
+    paper.arm(home, pack())
+    paper.step(home, monkeypatch, "10")
+    _lose_the_record(monkeypatch, home, closes, lost)
+    if again:
+        paper.step(home, monkeypatch, *closes)
+    paper.step(home, monkeypatch, *closes, closes[-1])
+    fills = [fill["side"] for fill in paper.fixture._wallet(home, "kraken")["recent_fills"]]
+    report = read(home)
+    late = report["bars"][1]
+    assert (late["index"], late["outcome"], late["code"]) == (1, outcome, lost)
+    assert late["text"] == f"{SCHEDULE_TEXT[lost]} {scheduled_decisions.RECORDED_LATE}"
+    assert Decimal(late["bought" if lost == "filled" else "sold"]) > 0
+    assert report["counts"]["bought"] == fills.count("buy") and report["counts"]["sold"] == (lost == "take_profit")
+    assert report["bar_count"] == 3
+
+
+def test_a_lost_record_with_no_receipt_that_checks_out_reads_unknown(home, monkeypatch):
+    paper.arm(home, paper.plan(every=1))
+    paper.step(home, monkeypatch, "10")
+    _lose_the_record(monkeypatch, home, ("10", "10"), "filled")
+    paper.step(home, monkeypatch, "10", "10")
+
+    def damage_the_late_receipt(records):
+        (late,) = [record for record in records if record["detail"]["reason"] == "reconciled"]
+        late["detail"]["installment"]["debit"] = "1000"
+
+    tamper(monkeypatch, home, damage_the_late_receipt)
+    bar = read(home)["bars"][1]
+    assert (bar["outcome"], bar["code"], bar["text"]) == ("unknown", "unknown", SCHEDULE_TEXT["already_processed"])
+    assert "record was lost" in bar["text"]
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [None, "sale", "not_a_fill", "no_units", "debit_over_budget", "sale_with_a_debit", "another_arm", "twice", "none"],
+)
+def test_a_bar_an_earlier_check_decided_reads_the_receipt_journaled_later_only_when_it_checks_out(damage):
+    late = _journaled_late(2 * HOUR, "take_profit" if damage in ("sale", "sale_with_a_debit") else "filled")
+    slot = late["detail"]["installment"]
+    if damage == "not_a_fill":
+        slot["reason"] = "not_due"
+    elif damage == "no_units":
+        late["detail"]["entry_qty"] = "0"
+    elif damage in ("debit_over_budget", "sale_with_a_debit"):
+        slot["debit"] = "25.01" if damage == "debit_over_budget" else "1"
+    elif damage == "another_arm":
+        slot["arm_id"] = "arm-0"
+    elif damage == "none":
+        # A reconciled record of another kind: an order settled, with no receipt.
+        del late["detail"]["installment"]
+    # Records of other kinds, and one whose bar cannot be read, are never a bar.
+    journal_rest = [{"kind": "note"}, {**late, "bar_ts": "later"}, *([deepcopy(late)] if damage == "twice" else [])]
+    report = _project(_tick(HOUR, "filled"), _tick(2 * HOUR, "already_processed"), late=[late, *journal_rest])
+    bar = report["bars"][1]
+    if damage in (None, "sale"):
+        lost = "filled" if damage is None else "take_profit"
+        assert (bar["outcome"], bar["code"]) == ("bought" if damage is None else "sold", lost)
+        assert bar["text"] == f"{SCHEDULE_TEXT[lost]} {scheduled_decisions.RECORDED_LATE}"
+    else:
+        assert (bar["outcome"], bar["code"], bar["text"]) == ("unknown", "unknown", SCHEDULE_TEXT["already_processed"])
+    assert report["bar_count"] == 2
+
+
+def test_an_arm_with_no_number_cannot_tell_its_receipts_from_another_arms():
+    unnumbered = SimpleNamespace(**{**vars(ARMED), "arm_id": None})
+    bought, late = _tick(HOUR, "filled"), _journaled_late(2 * HOUR)
+    for record in (bought, late):
+        record["detail"]["installment"]["arm_id"] = None
+    report = _project(bought, armed=unnumbered, late=[late])
+    assert [(bar["outcome"], bar["text"]) for bar in report["bars"]] == [("unknown", UNKNOWN_TEXT["other_arm"])]
 
 
 def test_a_protection_hold_names_the_armed_settings_only_when_its_tick_checked_them(home, monkeypatch):
@@ -514,7 +662,7 @@ def test_the_j10_schedule_reads_its_buys_its_pause_and_its_stop_bar_by_bar(home,
     body = project_replay_compare(home, venue="coinbase", pair="ETH-USD", page=ComparisonPage(None, 25))
     assert body["unavailable"]["code"] == "scheduled_plan" and body["window"]["paper_ticks"] == 24
     report = body["scheduled"]
-    assert report["counts"] == {"bought": 2, "sold": 0, "waited": 20, "blocked": 2, "unknown": 0}
+    assert report["counts"] == {"bought": 2, "sold": 1, "waited": 20, "blocked": 1, "unknown": 0}
     assert report["codes"] == {
         "exit": 3,
         "filled": 2,
@@ -529,7 +677,7 @@ def test_the_j10_schedule_reads_its_buys_its_pause_and_its_stop_bar_by_bar(home,
         ("bought", "filled"),
         ("blocked", "paused"),
         ("bought", "filled"),
-        ("blocked", "protection"),
+        ("sold", "protection"),
     ]
     assert bars[6]["text"] == SCHEDULE_TEXT["paused"] and Decimal(bars[10]["stop_sold"]) > 0
     assert (bars[10]["allocated"], bars[10]["cap"]) == ("100", "200")
@@ -578,15 +726,17 @@ def test_another_venue_still_reads_venue_not_supported_when_its_pack_cannot_be_r
         assert body["unavailable"]["code"] == "venue_not_supported_for_replay"
 
 
-def test_the_schedule_stays_behind_the_workstation_session(home, monkeypatch):
-    from tests.test_ns06_api import _build_app
+def test_the_schedule_and_its_review_stay_behind_the_workstation_session(home, monkeypatch):
+    from tests.test_ns06_api import _bootstrap_and_get_csrf, _build_app
+    from tests.test_strategy_review_decision_log import _post
 
     paper.arm(home, paper.plan(every=1, amount="0.001"))
     paper.step(home, monkeypatch, "10")
     app = _build_app(home)
     path = "/api/v1/paper/replay-compare?venue=kraken&pair=SUIUSD&start=first&limit=1&refusal_code=minimum_not_met"
     assert _get(app, path, session=None)[0] == 403
-    auth = _session(app)
+    csrf = _bootstrap_and_get_csrf(app, "boot-test-token")
+    auth = next(iter(app.state.krellbot.sessions))
     before = _tree(home)
     status, body = _get(app, path, session=auth)
     assert status == 200 and body["unavailable"]["code"] == "scheduled_plan"
@@ -596,3 +746,13 @@ def test_the_schedule_stays_behind_the_workstation_session(home, monkeypatch):
     # A filter needs a paged read, as for any comparison.
     status, body = _get(app, "/api/v1/paper/replay-compare?venue=kraken&pair=SUIUSD&refusal_code=x", session=auth)
     assert (status, body["code"]) == (400, "invalid_refusal_filter")
+    # A strategy review has no comparison to decide on: it reads the same reason, and refuses a decision with it.
+    status, review = _get(app, "/api/v1/paper/strategy-review?venue=kraken&pair=SUIUSD", session=auth)
+    assert (status, review["evidence"], review["unavailable"]["code"]) == (200, None, "scheduled_plan")
+    keep = {"venue": "kraken", "pair": "SUIUSD", "review_key": "0" * 64, "decision": "keep", "reason": "Keep it."}
+    status, refused = _post(app, csrf, auth, keep)
+    assert (status, refused["code"], refused["message"]) == (
+        409,
+        "scheduled_plan",
+        UNAVAILABLE_MESSAGES["scheduled_plan"],
+    )

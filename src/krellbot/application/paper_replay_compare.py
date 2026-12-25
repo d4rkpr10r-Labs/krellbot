@@ -1587,7 +1587,8 @@ def project_replay_compare(
     body["timeframe"] = tf if isinstance(tf, str) else None
 
     skipped = kb_journal.Skipped()
-    ticks = _evaluation_ticks(kb_journal.read_records_lenient(home, skipped), armed)
+    records = kb_journal.read_records_lenient(home, skipped)
+    ticks = _evaluation_ticks(records, armed)
     if not ticks:
         return _unavailable(body, CODE_NO_TICKS)
     if not isinstance(tf, str) or tf not in TF_MS:
@@ -1604,7 +1605,7 @@ def project_replay_compare(
 
             code = refusal_query.code if refusal_query is not None else None
             journal = unreadable_since(skipped, armed.armed_at_ts)
-            body["scheduled"] = project_schedule(ticks, armed, pack, page, code, journal)
+            body["scheduled"] = project_schedule(ticks, armed, pack, page, code, journal, records)
         return body
     refusal = _pack_refusal(pack, armed)
     if refusal is not None:

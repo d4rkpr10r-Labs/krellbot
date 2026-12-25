@@ -20,15 +20,15 @@ test("Why different? on a recurring-buy plan lists what each bar's receipt says,
   await expect(panel.getByRole("heading", { name: "Scheduled buys, bar by bar" })).toBeVisible();
   await expect(panel).toContainText("A replay comparison is not available for a scheduled (recurring-buy) plan");
   await expect(panel).toContainText("simulated on this machine: not live results and not market performance");
-  await expect(panel).toContainText("24 bars evaluated since this run was armed: 2 bought, 0 sold, 20 waited, 2 blocked, 0 unknown.");
+  await expect(panel).toContainText("24 bars evaluated since this run was armed: 2 bought, 1 sold, 20 waited, 1 blocked, 0 unknown.");
   // No replay is claimed: no decision is compared and no strategy is called invalid.
   await expect(page.getByRole("region", { name: "Paper and replay" })).toHaveCount(0);
   await expect(panel).not.toContainText(/invalid/i);
   const bars = panel.getByRole("list", { name: "Bars on this page" });
   await expect(bars.getByRole("listitem").filter({ hasText: "Bar 6 · Blocked · Paused" }))
-    .toContainText("New buys were paused, or a pause changed while this bar was decided, so the plan bought nothing.");
+    .toContainText("New buys were paused (Pause new buys, or the hold after Close position), or a pause changed");
   await expect(bars.getByRole("listitem").filter({ hasText: "Bar 4 · Bought · Filled" })).toContainText("Plan budget used 50 of 200");
-  await expect(bars.getByRole("listitem").filter({ hasText: "Bar 10 · Blocked · Protection" })).toContainText("Sold by the stop");
+  await expect(bars.getByRole("listitem").filter({ hasText: "Bar 10 · Sold · Protection" })).toContainText("Sold by the stop");
   const reason = panel.getByLabel("Reason");
   await reason.selectOption("paused");
   await expect(panel).toContainText("Showing bars 1–1 of 1 with this reason, of 24.");

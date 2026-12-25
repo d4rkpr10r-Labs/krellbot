@@ -9,6 +9,7 @@ const market = { venue: "kraken", pair: "SUIUSD", pack: "scheduled-sui" };
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  window.history.replaceState(null, "", "/");
 });
 
 const HOUR = 3_600_000;
@@ -18,14 +19,19 @@ const LABEL = "This run's own paper records, simulated on this machine: not live
 const FROZEN = "New buys were frozen (the kill switch, or a loss limit that engages it), so the plan bought nothing.";
 const MISMATCH = "The waiting limit buy on record is not the one the plan places, so it was cancelled.";
 const NO_RECEIPT = "This tick recorded no schedule receipt, so what the plan did on this bar is unknown.";
+const PROFIT = "A profit target was reached, so the plan sold part or all of what the run held.";
+const CHANGED = "The evidence changed. Close and reopen the comparison.";
+const CANNOT_VERIFY = "Cannot verify this comparison. Refresh the run and try again.";
 
 type Row = { outcome: string; code: string; text: string };
-// Thirty bars: buys, then a freeze from bar 26, a limit the plan did not place on bar 28 and an unreadable bar 29.
+// Thirty bars: buys, a profit sale on bar 25, a freeze from bar 26, a limit the plan did not place on bar 28 and an
+// unreadable bar 29.
 const ROWS: Row[] = Array.from({ length: 30 }, (_, index) =>
   index >= 26 && index < 28 ? { outcome: "blocked", code: "frozen", text: FROZEN }
     : index === 28 ? { outcome: "blocked", code: "limit_mismatch", text: MISMATCH }
       : index === 29 ? { outcome: "unknown", code: "unknown", text: NO_RECEIPT }
-        : { outcome: "bought", code: "filled", text: "The scheduled buy filled." });
+        : index === 25 ? { outcome: "sold", code: "take_profit", text: PROFIT }
+          : { outcome: "bought", code: "filled", text: "The scheduled buy filled." });
 
 function bar(index: number) {
   const row = ROWS[index];
@@ -33,9 +39,10 @@ function bar(index: number) {
   const bought = row.outcome === "bought";
   return {
     index, bar_ts: T0 + index * HOUR, ...row,
-    bought: known ? (bought ? "2.490" : "0") : null, sold: known ? "0" : null, stop_sold: known ? "0" : null,
-    spent: known ? (bought ? "24.99000" : "0") : null, allocated: known ? "50" : null, cap: known ? "60" : null,
-    missed_slots: known ? (index === 27 ? 2 : 0) : null, limit_expires_ms: null,
+    bought: known ? (bought ? "2.490" : "0") : null, sold: known ? (row.outcome === "sold" ? "1.5" : "0") : null,
+    stop_sold: known ? "0" : null, spent: known ? (bought ? "24.99000" : "0") : null, allocated: known ? "50" : null,
+    cap: known ? "60" : null, missed_slots: known ? (index === 27 ? 2 : 0) : null,
+    limit_expires_ms: index === 28 ? T0 + 30 * HOUR : null,
   };
 }
 
@@ -51,7 +58,7 @@ function schedule(query: URLSearchParams, evidence: string) {
   for (const row of ROWS) codes[row.code] = (codes[row.code] ?? 0) + 1;
   return {
     version: "1", label: LABEL, evidence, bar_count: ROWS.length,
-    counts: { bought: 26, sold: 0, waited: 0, blocked: 3, unknown: 1 }, codes, filter: { code }, matching: matching.length,
+    counts: { bought: 25, sold: 1, waited: 0, blocked: 3, unknown: 1 }, codes, filter: { code }, matching: matching.length,
     first_blocked: focus >= 0 ? { index: matching[focus], bar_ts: T0 + matching[focus] * HOUR, code: ROWS[matching[focus]].code } : null,
     page: { start, limit: 25, previous: start ? Math.max(0, start - 25) : null, next: start + 25 < matching.length ? start + 25 : null },
     bars: matching.slice(start, start + 25).map(bar),
@@ -59,22 +66,31 @@ function schedule(query: URLSearchParams, evidence: string) {
   };
 }
 
-function serve({ changed = false, malformed = false } = {}) {
+type Change = (answer: any) => void;
+
+/** Serves the comparison: `first` changes the panel's own read, `later` every read after it. */
+function serve({ first, later, link = false }: { first?: Change; later?: Change; link?: boolean } = {}) {
+  if (link) {
+    // A link to a replay bar's evidence, as an earlier comparison of this market gave one.
+    const bar = "3-" + (T0 + 3 * HOUR) + "-" + "c".repeat(64) + "-" + "d".repeat(64) + "-Journal";
+    window.history.replaceState(null, "", "/?view=workstation#paper-kraken-SUIUSD-" + bar);
+  }
   const fetch = vi.fn(async (input: string) => {
     const query = new URLSearchParams(input.split("?")[1]);
-    const first = fetch.mock.calls.length === 1;
-    const scheduled = schedule(query, (changed && !first ? "b" : "a").repeat(64));
-    if (malformed) scheduled.bars[0].outcome = "filled";
-    return Response.json({
+    const answer = {
       schema_version: "1", mode: "paper", venue: market.venue, pair: market.pair, pack_id: market.pack,
       label: "Paper evidence beside a backtest replay.", status: "unavailable",
       unavailable: { code: "scheduled_plan", message: MESSAGE, refusal_code: null },
-      window: { from_bar_ms: T0, to_bar_ms: T0 + 29 * HOUR, paper_ticks: 30 }, replay: null, bars: [], scheduled,
-    });
+      window: { from_bar_ms: T0, to_bar_ms: T0 + 29 * HOUR, paper_ticks: 30 }, replay: null, bars: [],
+      scheduled: schedule(query, "a".repeat(64)),
+    };
+    (fetch.mock.calls.length === 1 ? first : later)?.(answer);
+    return Response.json(answer);
   });
   vi.stubGlobal("fetch", fetch);
   render(<ReplayComparePanel {...market} />);
-  fireEvent.click(screen.getByRole("button", { name: "Why different?" }));
+  // A link opens the comparison itself.
+  if (!link) fireEvent.click(screen.getByRole("button", { name: "Why different?" }));
   return fetch;
 }
 
@@ -88,13 +104,17 @@ it("says no replay is compared and lists what the schedule did on each bar, with
   expect(await screen.findByRole("heading", { name: "Scheduled buys, bar by bar" })).toBeTruthy();
   expect(view().getByText(MESSAGE)).toBeTruthy();
   expect(view().getByText(LABEL)).toBeTruthy();
-  expect(screen.getByText(/30 bars evaluated since this run was armed: 26 bought, 0 sold, 0 waited, 3 blocked, 1 unknown\./))
+  expect(screen.getByText(/30 bars evaluated since this run was armed: 25 bought, 1 sold, 0 waited, 3 blocked, 1 unknown\./))
     .toBeTruthy();
   expect(screen.getByText(/Part of the journal could not be read \(1 line\)/)).toBeTruthy();
   // The first page is centred on the first block: bars 5 to 29.
   expect(view().getByText("Showing bars 6–30 of 30.")).toBeTruthy();
   const items = within(list()).getAllByRole("listitem");
   expect(items[0].textContent).toContain("Bar 5 · Bought · Filled");
+  expect(items[0].textContent).toContain("Bought 2.490 · Spent 24.99000 · Plan budget used 50 of 60");
+  expect(items[20].textContent).toContain("Bar 25 · Sold · Take profit");
+  expect(items[20].textContent).toContain("Sold 1.5 · Plan budget used");
+  expect(items[20].textContent).not.toContain("Spent");
   const frozen = items[21];
   expect(frozen.getAttribute("data-outcome")).toBe("blocked");
   expect(frozen.textContent).toContain("Bar 26 · Blocked · Frozen");
@@ -104,6 +124,9 @@ it("says no replay is compared and lists what the schedule did on each bar, with
   // A code with no words of its own on this screen still shows the rule the engine gives it.
   expect(items[23].textContent).toContain("Bar 28 · Blocked · Limit mismatch");
   expect(items[23].textContent).toContain(MISMATCH);
+  expect(items[23].textContent).toContain("Limit buy's last bar");
+  expect([...items[23].querySelectorAll("time")].map(time => time.getAttribute("dateTime")))
+    .toEqual([new Date(T0 + 28 * HOUR).toISOString(), new Date(T0 + 30 * HOUR).toISOString()]);
   // A record that cannot be read is unknown, never a code, and has no amounts.
   expect(items[24].textContent).toContain("Bar 29 · Unknown · Unknown");
   expect(items[24].textContent).not.toContain("budget");
@@ -131,21 +154,45 @@ it("filters by reason with one read of the same evidence, and pages from the fir
   const range = await view().findByText("Showing bars 1–25 of 30.");
   expect(document.activeElement).toBe(range);
   expect(asked(fetch, 2).get("start")).toBe("0");
+  fireEvent.click(screen.getByRole("button", { name: "Later bars" }));
+  expect(await view().findByText("Showing bars 26–30 of 30.")).toBeTruthy();
+  expect(asked(fetch, 3).get("start")).toBe("25");
   fireEvent.click(screen.getByRole("button", { name: "First block" }));
   expect(await view().findByText("Showing bars 6–30 of 30.")).toBeTruthy();
   expect(screen.queryByRole("button", { name: "First block" })).toBeNull();
 });
 
-it("never shows another page or reason read from changed evidence", async () => {
-  serve({ changed: true });
+it.each<[string, Change, string]>([
+  ["changed evidence", answer => { answer.scheduled.evidence = "b".repeat(64); }, CHANGED],
+  ["a replay", answer => { answer.status = "compared"; }, CHANGED],
+  ["another reason it is unavailable", answer => { answer.unavailable.code = "no_ticks_since_arm"; }, CHANGED],
+  ["another pack", answer => { answer.pack_id = "another-pack"; }, CHANGED],
+  ["another venue", answer => { answer.venue = "coinbase"; }, CHANGED],
+  ["another pair", answer => { answer.pair = "ETHUSD"; }, CHANGED],
+  ["another schema", answer => { answer.schema_version = "2"; }, CHANGED],
+  ["a live answer", answer => { answer.mode = "live"; }, CHANGED],
+  ["another reason's list", answer => { answer.scheduled.filter.code = "frozen"; }, CANNOT_VERIFY],
+])("never shows another page read from %s", async (_name, later, alert) => {
+  serve({ later });
   fireEvent.click(await screen.findByRole("button", { name: "Earlier bars" }));
-  expect((await screen.findByRole("alert")).textContent).toBe("The evidence changed. Close and reopen the comparison.");
+  expect((await screen.findByRole("alert")).textContent).toBe(alert);
   expect(screen.queryByText(/Showing bars 1–25/)).toBeNull();
 });
 
-it("shows no bars from an answer this screen cannot read", async () => {
-  serve({ malformed: true });
-  expect((await screen.findByRole("alert")).textContent).toBe("Cannot verify this comparison. Refresh the run and try again.");
+it.each<[string, Change]>([
+  ["a bar's outcome", answer => { answer.scheduled.bars[0].outcome = "filled"; }],
+  ["its evidence", answer => { answer.scheduled.evidence = "A".repeat(64); }],
+  ["a count", answer => { delete answer.scheduled.counts.unknown; }],
+])("shows no bars from an answer when %s cannot be read", async (_name, first) => {
+  serve({ first });
+  expect((await screen.findByRole("alert")).textContent).toBe(CANNOT_VERIFY);
   expect(view().getByText(MESSAGE)).toBeTruthy();
   expect(screen.queryByText(/Bar 26/)).toBeNull();
+});
+
+it("answers a link to a replay bar with why no replay is compared, not a page of the schedule", async () => {
+  const fetch = serve({ link: true });
+  expect(await screen.findByText("Unavailable · " + MESSAGE)).toBeTruthy();
+  expect(screen.queryByRole("region", { name: "Scheduled buys" })).toBeNull();
+  expect(asked(fetch, 0).get("start")).toBe("3");
 });
