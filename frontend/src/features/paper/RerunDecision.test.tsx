@@ -130,6 +130,41 @@ it.each([
   expect(screen.queryByRole("region")).toBeNull();
 });
 
+/** Both rules answer with `cash` as their starting cash. */
+const cashOf = (cash: unknown) => ({ static_v1: { starting_cash: cash }, ratcheted_v1: { starting_cash: cash } });
+
+// The comparison writes cash in fixed point, a stop replay as Python's Decimal does: 1E+3 for a budget armed as 1E+3.
+it.each(["1E+3", "1.000E+3", "1000.00", "10000e-1"])("holds a stop replay's cash %s to the comparison's 1000 exactly", async cash => {
+  vi.stubGlobal("fetch", async (url: string) => variant(url, cashOf(cash)));
+  show();
+  fireEvent.click(screen.getByRole("button", { name: OPEN }));
+  expect(await screen.findByRole("region", { name: "Both stop rules on bar 10, simulated" })).toBeDefined();
+});
+
+it.each([
+  // More than 1000 by 10^-17, which a float rounds away.
+  ["1000.00000000000000001", "The evidence changed. Close and reopen the comparison."],
+  ["1E+4", "The evidence changed. Close and reopen the comparison."],
+  ["1,000", "Cannot verify the stop rules. Refresh the run and try again."],
+  ["Infinity", "Cannot verify the stop rules. Refresh the run and try again."],
+  ["1e3.5", "Cannot verify the stop rules. Refresh the run and try again."],
+  [" 1000", "Cannot verify the stop rules. Refresh the run and try again."],
+  [1000, "Cannot verify the stop rules. Refresh the run and try again."],
+])("refuses a stop replay's cash %o", async (cash, refusal) => {
+  vi.stubGlobal("fetch", async (url: string) => variant(url, cashOf(cash)));
+  show();
+  fireEvent.click(screen.getByRole("button", { name: OPEN }));
+  expect((await screen.findByRole("alert")).textContent).toBe(refusal);
+  expect(screen.queryByRole("region")).toBeNull();
+});
+
+it("never takes text that is not a decimal for cash, even when both sides say the same", async () => {
+  vi.stubGlobal("fetch", async (url: string) => variant(url, cashOf("NaN")));
+  show({ replay: { ...replay, starting_cash: "NaN" } });
+  fireEvent.click(screen.getByRole("button", { name: OPEN }));
+  expect((await screen.findByRole("alert")).textContent).toBe("Cannot verify the stop rules. Refresh the run and try again.");
+});
+
 it.each([
   { static_v1: { schema_version: "2" } },
   { ratcheted_v1: { pack_id: "another" } },

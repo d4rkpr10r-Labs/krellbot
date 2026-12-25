@@ -72,6 +72,25 @@ const isText = (value: unknown): value is string => typeof value === "string";
 const isLevel = (value: unknown) => value === null || isText(value);
 const isPosition = (value: unknown) => value === "long" || value === "flat";
 
+/**
+ * Plain or exponent decimal text as its significant digits and a power of ten, so equal values
+ * read alike ("1000", "1000.00", "1E+3"), and never through a float. Any other text is null.
+ */
+function decimal(value: unknown): string | null {
+  const match = isText(value) ? /^(-?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$/.exec(value) : null;
+  if (!match) return null;
+  const [, sign, whole, fraction = "", power = "0"] = match;
+  const digits = (whole + fraction).replace(/^0+/, "");
+  const significant = digits.replace(/0+$/, "");
+  if (!significant) return "0";
+  const scale = BigInt(power) - BigInt(fraction.length) + BigInt(digits.length - significant.length);
+  return sign + significant + "e" + scale;
+}
+
+// The comparison writes cash in fixed point, a stop replay as Python's Decimal does ("1E+3"): compare values.
+const same = (key: keyof ReplayReference, a: unknown, b: unknown) =>
+  key === "starting_cash" ? decimal(a) === decimal(b) : a === b;
+
 function wellFormed(row: Variant | undefined, rule: string, market: Props["market"]) {
   const bar = row?.selected;
   const first = row?.first_stop;
@@ -80,7 +99,7 @@ function wellFormed(row: Variant | undefined, rule: string, market: Props["marke
     row.stop_model?.id === rule && isText(row.stop_model.assumptions) &&
     row.fill_model?.id === "next_open" && row.fill_model.version === 1 && row.fill_model.size === "unknown" &&
     [row.scenario_sha256, row.ordered_decision_sha256, row.cash_sha256].every(hash => isText(hash) && HASH.test(hash)) &&
-    SAME.every(key => row[key] != null) &&
+    SAME.every(key => row[key] != null) && decimal(row.starting_cash) !== null &&
     !!bar && Number.isSafeInteger(bar.bar_ts) && isText(bar.signal) && isLevel(bar.queued) &&
     isPosition(bar.position_before) && isPosition(bar.position_after) &&
     isLevel(bar.stop_before) && isLevel(bar.stop_after) && typeof bar.unfunded === "boolean" &&
@@ -135,11 +154,11 @@ function judge(reads: ReturnType<typeof useSnapshot<Variant>>[], { market, repla
       : { kind: "alert", text: "Cannot verify the stop rules. Refresh the run and try again." };
   }
   if (!rows.every((row, i) => wellFormed(row, RULES[i].id, market) && row!.selected.bar_ts === stamp) ||
-      SAME.some(key => replay[key] == null)) {
+      SAME.some(key => replay[key] == null) || decimal(replay.starting_cash) === null) {
     return { kind: "alert", text: "Cannot verify the stop rules. Refresh the run and try again." };
   }
   // A rule that no longer starts from the comparison's replay (pack, data, engine, window, cash or costs).
-  if (rows.some(row => SAME.some(key => row![key] !== replay[key]))) {
+  if (rows.some(row => SAME.some(key => !same(key, row![key], replay[key])))) {
     return { kind: "alert", text: "The evidence changed. Close and reopen the comparison." };
   }
   return { kind: "shown", rows: rows as Variant[] };

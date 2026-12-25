@@ -17,24 +17,29 @@ pack, data and holdout checks. An optional `selected_ms` names the
 compared bar by the time its candle opened. The replay then also reports
 that bar: its signal, positions and resting stops at the open and the
 close, its fills with their triggers, and the order queued, named entry
-or exit as the comparison names them. Each rule is still one replay, and
-the field feeds no hash, so every other field stays byte for byte as
-without it. A time with no replay candle in the compared interval is
-unavailable, never another bar. That includes the bar after the
-interval, which the replay steps only to fill the last decision. Only
-the stop-variant route takes the field, behind the same session, origin
-and host checks and the same strict keys.
+or exit as the comparison names them, with amounts in the comparison's
+fixed-point form. Each rule is still one replay, and the field feeds no
+hash, so every other field stays byte for byte as without it. A time
+with no replay candle in the compared interval is unavailable, never
+another bar. That includes the bar after the interval, which the replay
+steps to fill and stop the last decision: a first stop can land on it,
+but it decides nothing. Only the stop-variant route takes the field,
+behind the same session, origin and host checks and the same strict
+keys.
 
 The screen holds each answer to the comparison's replay: pack, dataset,
-engine version, history, window, starting cash, fee and slippage. Any
-difference asks the person to reopen the comparison instead of showing
-a pair. Bars are named by the comparison's numbering and by when their
-candle opened, because the replay's own count skips bars it lacks.
+engine version, history, window, starting cash, fee and slippage. Cash
+is held to its exact value, never through a float, since the comparison
+writes it in fixed point and a stop replay as Python's `Decimal` does.
+Any difference asks the person to reopen the comparison instead of
+showing a pair. Bars are named by the comparison's numbering and by
+when their candle opened, because the replay's own count skips bars it
+lacks.
 
-**Consequences** Each request costs two replays, as two stop replays
-do, and writes nothing. Choosing another bar closes the pair and drops
-late answers. The stop replay, its hashes and all recorded history are
-unchanged.
+**Consequences** One request is one replay and writes nothing. A click
+asks for both rules, so it costs two. Choosing another bar closes the
+pair and drops late answers. The stop replay, its hashes and all
+recorded history are unchanged.
 
 **Reversal** Remove the control and the field. Nothing stored depends on
 them.

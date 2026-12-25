@@ -203,10 +203,12 @@ bar does not make the fill prices equal.
 
 The pair appears only when both rules start from the comparison's
 replay. A changed pack, dataset, engine version, window, starting cash,
-fee or slippage asks you to reopen the comparison. A bar the replay has
-no candle for reads unavailable, never another bar. Choosing another bar
-closes the pair, and an answer for the earlier bar is dropped. Each
-choice of **Rerun the other rule** costs two stop replays.
+fee or slippage asks you to reopen the comparison. Starting cash counts
+as changed only when its value differs, however each side writes it
+(`1000` or `1E+3`). A bar the replay has no candle for reads
+unavailable, never another bar. Choosing another bar closes the pair,
+and an answer for the earlier bar is dropped. Each choice of
+**Rerun the other rule** costs two stop replays.
 
 The stop-variant route takes an optional `selected_ms`, the time the
 bar's candle opened:
@@ -218,13 +220,20 @@ GET /api/v1/paper/stop-variant?venue=coinbase&pair=ETH-USD&stop_model=ratcheted_
 The answer then adds `selected`: the bar's `bar_ts`, `index`, `signal`,
 `position_before`, `position_after`, `stop_before`, `stop_after`,
 `fills`, `queued` and `unfunded`. Each fill has a `kind` of `entry`,
-`exit` or `stop`, with `qty`, `price` and a stop's `trigger`. `queued`
-is the `entry` or `exit` queued at the close, or null. Every other field
-and hash is as without it.
+`exit` or `stop`, with `qty`, `price` and a stop's `trigger`, in the
+order the bar filled them. A buy the replay could not fund lists no
+fill and sets `unfunded`. `queued` is the `entry` or `exit` queued at
+the close, or null. `selected` writes its amounts in fixed point, as
+the comparison does, so `0.00000010` never reads `1.0E-7`; `first_stop`
+keeps the stop replay's own text. `stop_before` is null on the bar an
+entry fills, even though the queued entry already carries its stop,
+because nothing rests until a position exists. Every other field and
+hash is as without it.
 
 `index` counts from the first traded candle, as `first_stop.index`
 does. Where the replay lacks a bar the comparison lists, it is lower
 than the comparison's index. A time with no replay candle in the
 compared interval answers `selected_bar_unavailable`. So does the bar
-after the interval, which the replay steps only to fill the last
-decision. The bar-sensitivity route takes no `selected_ms`.
+after the interval: the replay steps it to fill and stop the last
+decision, so a first stop can land on it, but it decides nothing. The
+bar-sensitivity route takes no `selected_ms`.

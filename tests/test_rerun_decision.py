@@ -7,10 +7,14 @@ is a live result or market performance.
 """
 
 import json
+from decimal import Decimal
 
 import pytest
 
+from krellbot.application.paper_replay_compare import ReplayInputs, _replay
+from krellbot.application.spot_variants import stop_variant
 from krellbot.backtest.engine import Backtester
+from krellbot.pack.model import Candle, Target
 from krellbot.research.holdout_locks import HoldoutLockKey, record_holdout_lock
 from tests.test_ns06_api import asgi_call
 from tests.test_paper_vs_replay_attribution import (
@@ -56,6 +60,22 @@ UNAVAILABLE = {
 }
 
 
+ENTRY, FLAT = Target(True, Decimal(90), "entry"), Target(False, None, "flat")
+
+
+def _candle(index: int, open_: str, low: str, close: str) -> Candle:
+    return Candle(
+        index * HOUR_MS, Decimal(open_), max(Decimal(open_), Decimal(close)), Decimal(low), Decimal(close), Decimal(200)
+    )
+
+
+def _bar(monkeypatch, model: str, candles: list[Candle], targets: list[Target], cash: str, index: int) -> dict:
+    """Bar ``index`` of a hand-made replay that decides ``targets``, as ``selected`` reports it."""
+    monkeypatch.setattr(Backtester, "prepare_targets", lambda self: targets)
+    replay = ReplayInputs("coinbase", "ETH-USD", ETH_BREAKOUT, "p", "d", candles, 0, Decimal(cash), 0)
+    return stop_variant(replay, model, selected_ms=candles[index].ts_ms)["selected"]
+
+
 def _steps(monkeypatch) -> list[int]:
     """Every bar the backtest engine steps from now on."""
     stepped: list[int] = []
@@ -79,6 +99,7 @@ def test_both_stop_rules_at_the_eth_divergence_add_only_that_bar_to_each_scenari
     divergence = original["comparison"]["first_divergence"]
     assert (divergence["index"], divergence["bar_ts"]) == (10, J10_BARS[10])
     stepped = _steps(monkeypatch)
+    firsts = {}
     for model in ("static_v1", "ratcheted_v1"):
         status, summary = _get(app, URL + model, session=session)
         assert status == 200 and len(stepped) == summary["bar_count"] == 24
@@ -93,7 +114,7 @@ def test_both_stop_rules_at_the_eth_divergence_add_only_that_bar_to_each_scenari
         assert {key: result[key] for key in SETTINGS} == {key: original["replay"][key] for key in SETTINGS}
         assert (selected["bar_ts"], selected["index"], selected["signal"]) == (J10_BARS[10], 10, "exit")
         assert selected["position_before"] == "long" and selected["unfunded"] is False
-        first = result["first_stop"]
+        first = firsts[model] = result["first_stop"]
         if model == "static_v1":
             # The replay's rule: still long at the close with its exit queued, its entry stop fires on bar 11.
             assert selected["fills"] == [] and selected["queued"] == "exit"
@@ -107,7 +128,11 @@ def test_both_stop_rules_at_the_eth_divergence_add_only_that_bar_to_each_scenari
             assert (first["index"], first["trigger"], first["price"]) == (10, "3403.11301269531268", "3059.9892400")
             assert selected["stop_before"] == "3403.11301269531268"
             assert (selected["position_after"], selected["stop_after"], selected["queued"]) == ("flat", None, None)
-    # Static v1 is the replay's own rule: its entry is the comparison's modelled entry fill, exactly.
+    # Static v1 is the replay's own rule and reproduces it: the comparison's replay sells on bar 11, at that price.
+    sold = original["bars"][10]["replay"]["fill"]
+    assert (sold["kind"], sold["bar_ts"], sold["price"]) == ("stop", J10_BARS[11], firsts["static_v1"]["price"])
+    assert firsts["static_v1"]["bar_ts"] == J10_BARS[11]
+    # Its entry is the comparison's modelled entry fill, exactly.
     entry = _get(app, URL + f"static_v1&selected_ms={J10_BARS[5]}", session=session)[1]["selected"]
     modelled = original["bars"][4]["replay"]["fill"]
     assert (modelled["kind"], modelled["bar_ts"]) == ("entry", J10_BARS[5])
@@ -135,8 +160,8 @@ def test_a_time_outside_the_compared_interval_is_unavailable_never_another_bar(h
     # The entry is queued for the next open: no position yet, so no resting stop either.
     assert (last["selected"]["signal"], last["selected"]["queued"], last["selected"]["fills"]) == ("entry", "entry", [])
     assert last["selected"]["stop_before"] is None and last["selected"]["stop_after"] is None
-    # Bar 5 is stepped only to fill bar 4's decision, history bars are only evaluated,
-    # and no candle opens between two bars.
+    # Bar 5 is stepped to fill and stop bar 4's decision but decides nothing, history
+    # bars are only evaluated, and no candle opens between two bars.
     for stamp in (J10_BARS[5], J10_BARS[0] - HOUR_MS, J10_BARS[0] + 1):
         assert _get(app, url + str(stamp), session=session) == (200, UNAVAILABLE)
     assert _tree(home) == before
@@ -191,3 +216,58 @@ def test_the_new_field_cannot_get_round_the_route_checks(home):
     status, body = _get(app, other + str(J10_BARS[4]), session=session)
     assert (status, body["code"]) == (404, "no_paper_arm")
     assert _get(app, good, session=session)[0] == 200
+
+
+@pytest.mark.parametrize("model", ["static_v1", "ratcheted_v1"])
+def test_an_unfunded_entry_is_flagged_and_lists_no_empty_fill(model, monkeypatch):
+    # 0.00000001 of cash cannot buy the smallest quantity, 0.00000001, at 100.
+    candles = [_candle(index, "100", "100", "100") for index in range(3)]
+    decided = _bar(monkeypatch, model, candles, [ENTRY, FLAT, FLAT], "0.00000001", 0)
+    assert (decided["queued"], decided["fills"], decided["unfunded"]) == ("entry", [], False)
+    # The engine records the buy it could not fund as a leg of quantity 0 on the next open.
+    refused = _bar(monkeypatch, model, candles, [ENTRY, FLAT, FLAT], "0.00000001", 1)
+    assert (refused["fills"], refused["unfunded"]) == ([], True)
+    assert (refused["position_before"], refused["position_after"], refused["stop_after"]) == ("flat", "flat", None)
+
+
+@pytest.mark.parametrize("model", ["static_v1", "ratcheted_v1"])
+def test_an_entry_stopped_on_its_own_candle_lists_the_entry_then_the_stop(model, monkeypatch):
+    # The entry queued at bar 0's close fills at bar 1's open, and bar 1's low reaches its stop at 90.
+    candles = [_candle(0, "100", "100", "100"), _candle(1, "100", "80", "85"), _candle(2, "85", "85", "85")]
+    bar = _bar(monkeypatch, model, candles, [ENTRY, FLAT, FLAT], "1000", 1)
+    assert bar["fills"] == [
+        {"kind": "entry", "trigger": None, "price": "100.05000", "qty": "3.29835082"},
+        {"kind": "stop", "trigger": "90", "price": "89.95500", "qty": "3.29835082"},
+    ]
+    # Flat at the open and at the close, so no stop rested on either side of the trade.
+    assert (bar["position_before"], bar["stop_before"], bar["position_after"], bar["stop_after"]) == (
+        "flat",
+        None,
+        "flat",
+        None,
+    )
+
+
+@pytest.mark.parametrize(
+    ("prices", "stop", "cash", "qty"),
+    [
+        # Prices under a millionth, which Decimal's own text writes as 2.00100E-7.
+        (("0.0000002", "0.00000019", "0.00000017"), "0.00000018", "1000", "1649175412.29385307"),
+        # A quantity Decimal's own text writes as 1.0E-7.
+        (("100", "95", "80"), "90", "0.0000310", "0.00000010"),
+    ],
+)
+def test_selected_amounts_read_as_the_comparisons_own_fixed_point_text(prices, stop, cash, qty, monkeypatch):
+    first, held, crossed = prices
+    candles = [_candle(0, first, first, first), _candle(1, first, held, first), _candle(2, first, crossed, crossed)]
+    targets = [Target(True, Decimal(stop), "entry"), FLAT, FLAT]
+    entered = _bar(monkeypatch, "static_v1", candles, targets, cash, 1)
+    stopped = _bar(monkeypatch, "static_v1", candles, targets, cash, 2)
+    # The comparison's own replay of the same bars: the entry its bar 0 decided, and bar 2's stop.
+    rows = list(_replay(ETH_BREAKOUT, candles, 0, starting_cash=Decimal(cash), fee_bps=0).values())
+    fill, own = rows[0].fill, rows[2].stop
+    assert entered["fills"] == [{"kind": "entry", "trigger": None, "price": fill["price"], "qty": qty}]
+    assert stopped["fills"] == [{"kind": "stop", "trigger": stop, "price": own["price"], "qty": qty}]
+    assert fill["qty"] == own["qty"] == qty
+    assert entered["stop_after"] == stopped["stop_before"] == stop
+    assert "E" not in fill["price"] + own["price"]

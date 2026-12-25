@@ -6,7 +6,7 @@ from decimal import Decimal
 from itertools import pairwise
 
 from krellbot import __version__
-from krellbot.application.paper_replay_compare import ReplayInputs
+from krellbot.application.paper_replay_compare import ReplayInputs, _exact
 from krellbot.backtest.engine import MAX_MONEY, RATCHETED_STOP, STOP_MODELS, Backtester, LoopState, NumericRangeExceeded
 from krellbot.backtest.ledger import Ledger
 from krellbot.data.candles import TF_MS
@@ -29,9 +29,10 @@ def stop_variant(replay: ReplayInputs, stop_model: str, *, selected_ms: int | No
     """Step the same pack and fee model on a new ledger. Only the stop rule varies.
 
     ``selected_ms`` names a compared bar by the time its candle opened. The same replay then also
-    reports that bar under ``selected``, and every other field and hash is as without it. A time
-    with no candle in the compared interval is unavailable, the bar after it included: that bar
-    is stepped only to fill the interval's last decision.
+    reports that bar under ``selected``, its amounts in the comparison's fixed-point form, and every
+    other field and hash is as without it. A time with no candle in the compared interval is
+    unavailable, the bar after it included: that bar is stepped to fill and stop the interval's
+    last decision, so a first stop can land on it, but it decides nothing.
     """
     return _simulate(replay, stop_model, "next_open", replay.fee_bps, SLIPPAGE_BPS, selected_ms=selected_ms)
 
@@ -121,8 +122,8 @@ def _simulate(
                         "price": str(leg["price"]),
                     }
         if t < end and candle.ts_ms == selected_ms:
-            # The bar as this replay stepped it. A queued entry already carries its
-            # stop, but nothing rests until a position exists.
+            # The bar as this replay stepped it, in the comparison's own fixed-point form. A
+            # queued entry already carries its stop, but nothing rests until a position exists.
             selected = {
                 "bar_ts": candle.ts_ms,
                 "index": t - replay.start,
@@ -130,14 +131,14 @@ def _simulate(
                 "queued": _ACTION[state.pending.side] if state.pending else None,
                 "position_before": "long" if held_at_open else "flat",
                 "position_after": "long" if ledger.qty > 0 else "flat",
-                "stop_before": str(before) if held_at_open and before is not None else None,
-                "stop_after": str(state.stop_price) if ledger.qty > 0 and state.stop_price is not None else None,
+                "stop_before": _exact(before) if held_at_open else None,
+                "stop_after": _exact(state.stop_price) if ledger.qty > 0 else None,
                 "fills": [
                     {
                         "kind": "stop" if leg["is_stop"] else _ACTION[leg["side"]],
-                        "trigger": str(before) if leg["is_stop"] and before is not None else None,
-                        "price": str(leg["price"]),
-                        "qty": str(leg["qty"]),
+                        "trigger": _exact(before) if leg["is_stop"] else None,
+                        "price": _exact(leg["price"]),
+                        "qty": _exact(leg["qty"]),
                     }
                     for leg in legs
                     if leg["qty"] > 0
