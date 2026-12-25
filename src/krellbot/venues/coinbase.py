@@ -425,6 +425,19 @@ class CoinbaseVenue:
         self._latest_unread = unread
         return Truth(balances=balances, open_orders=open_orders, recent_fills=recent_fills, unread=unread)
 
+    def preview_entry(self, qty: Decimal, *, pair: str, rules: PairRules) -> dict:
+        """Preview only the initial market buy. Its stop depends on the actual fill."""
+        lot = _quantize_qty(qty, rules.lot_decimals)
+        _reject_size(lot, rules, self._prices.get(pair))
+        return self._post(
+            "/api/v3/brokerage/orders/preview",
+            {
+                "product_id": pair,
+                "side": "BUY",
+                "order_configuration": {"market_market_ioc": {"base_size": format(lot, "f")}},
+            },
+        )
+
     def place_entry_with_stop(self, coid: str, qty: Decimal, stop: Decimal, *, pair: str) -> OrderRef:
         release_policy.ensure_live_orders_allowed()
         if coid in self._recent:
