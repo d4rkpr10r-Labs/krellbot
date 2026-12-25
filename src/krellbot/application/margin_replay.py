@@ -265,13 +265,14 @@ def _simulate(pack, tape, inputs, targets):
         return "entry"
 
     def close(index, price, reason):
-        """Return what the collateral holds after fees. A shortfall is uncovered and never taken from cash."""
+        """Fees take no more than the collateral holds at the price. Only a loss beyond it is uncovered."""
         nonlocal cash, position, uncovered, liquidations
         value = position.value(price)
-        charged = position.qty * price * ((fee + penalty) if reason == "liquidation" else fee)
-        left = value - charged
-        returned = left if left > 0 else ZERO
-        shortfall = ZERO - left if left < 0 else ZERO
+        due = position.qty * price * ((fee + penalty) if reason == "liquidation" else fee)
+        held = value if value > 0 else ZERO
+        charged = min(held, due)
+        returned = held - charged
+        shortfall = ZERO - value if value < 0 else ZERO  # Never taken from cash.
         cash += returned
         uncovered += shortfall
         if reason == "liquidation":

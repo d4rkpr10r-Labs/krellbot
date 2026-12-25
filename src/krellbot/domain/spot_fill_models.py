@@ -80,16 +80,19 @@ MARGIN_MODELS = MappingProxyType(
     {
         "isolated_mark": FillModel(
             "bar",
-            "Signals from the closed bar act at the next trade open. One isolated position posts the notional "
-            "divided by the leverage, rounded up to 12 decimals, and the account cap holds that margin and the fee. "
-            "Each bar runs in time order, its open first. Carry due at the open settles on the opening mark for a "
-            "position held before it: positive funding moves from long to short, and borrow interest from the "
-            "short. Then an opening mark at or past the liquidation price liquidates there, a trade open at or past "
-            "the stop closes there, and an exit signal closes at the trade open. An entry is refused on a frozen "
-            "bar or when the opening mark already puts it at or below maintenance. During the bar, a mark extreme "
-            "at or past the liquidation price liquidates at that price before a trade extreme at or past the stop "
-            "closes at the stop. Every fill pays the recording's fee, and a liquidation also pays the liquidation "
-            "fee. Losses and fees beyond the collateral are uncovered and never taken from cash. Size is unknown.",
+            "Signals from the closed bar act at the next trade open. One isolated position takes the most whole "
+            "lots whose margin, the notional divided by the leverage, and fee fit the account cap. It posts that "
+            "margin rounded up to 12 decimals, or the cap less the fee when rounding up would exceed it. Each bar "
+            "runs in time order, its open first. Carry due at the open settles on the opening mark for a position "
+            "held before it: positive funding moves from long to short, and borrow interest from the short. Then "
+            "an opening mark at or past the liquidation price liquidates there, a trade open at or past the stop "
+            "closes there, and an exit signal closes at the trade open. An entry is refused on a frozen bar or when "
+            "the opening mark already puts it at or below maintenance. During the bar, a mark extreme at or past "
+            "the liquidation price liquidates at that price before a trade extreme at or past the stop closes at "
+            "the stop. Every fill pays the recording's fee, and a liquidation also pays the liquidation fee, but a "
+            "close never charges more than its collateral holds at the fill price. A liquidation fee of at least "
+            "the maintenance rate takes all that is left. Only a loss beyond the collateral is uncovered, and it is "
+            "never taken from cash. Size is unknown.",
         ),
     }
 )

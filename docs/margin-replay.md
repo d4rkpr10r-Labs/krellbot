@@ -64,7 +64,10 @@ documentation:
   maintenance. For a spot margin short, use the liquidation margin level
   minus one: a level of 1.1 is 1,000.
 - `liquidation_fee_bps` is the liquidation fee on notional, from 0 to
-  9,999.
+  9,999. For a venue that keeps all the collateral left at liquidation,
+  set it to at least `maintenance_bps`, which this range always allows.
+  A liquidation fills where the collateral is at most quantity × price ×
+  maintenance rate, so that fee takes all of it.
 - `rate_period_bars` counts the bars between carry times, from 1 to
   1,000,000.
 - `first_rate_ms` is the first carry time: the opening time of a bar in
@@ -78,10 +81,12 @@ verify where they came from, or that the venue offers you the product.
 bar, in order, such as `{"ts_ms": 0, "rate": "0.0001"}`. A rate is a
 decimal string with at most 12 decimals, and its size is below 1. A
 perpetual's funding rate may start with `-`. A borrow rate is never
-negative. When no carry time falls inside the recording, the list is
-empty. Every frame, mark, term and rate is checked before the replay
-starts. Warm-up is not checked: until the indicators have values, each
-bar reads `warmup` and trades nothing.
+negative. Carry settles at most once per bar. When the venue charges more
+often, such as hourly interest on 4h bars, sum the rates due in each bar
+into one rate for that bar. When no carry time falls inside the
+recording, the list is empty. Every frame, mark, term and rate is checked
+before the replay starts. Warm-up is not checked: until the indicators
+have values, each bar reads `warmup` and trades nothing.
 
 This recording matches the plan above. Its terms are illustrative, not any
 venue's. It shows the format only, and two bars give only one decision.
@@ -136,10 +141,11 @@ open.
    first. It liquidates.
 
 An entry spends at most `risk.max_account_pct` of the cash on margin and
-fee. It takes the most whole lots whose margin, the notional divided by
-the leverage, and whose fee fit within that. The margin rounds up to 12
-decimals, within the cap. The stop sits the pack's percentage from the
-entry price, rounded to 12 decimals away from it.
+fee. It takes the most whole lots whose exact margin, the notional
+divided by the leverage, and whose fee fit within that. It posts that
+margin rounded up to 12 decimals, or the cap less the fee when rounding
+up would pass the cap. The stop sits the pack's percentage from the entry
+price, rounded to 12 decimals away from it.
 
 The liquidation price is the mark at which the collateral equals
 maintenance. For a long it is (quantity × entry − collateral) ÷
@@ -151,28 +157,32 @@ as one at 1× that has paid no carry, has none.
 
 A close values the collateral at the fill price, charges the fee on the
 notional there and returns the rest to cash. A liquidation also charges
-the liquidation fee. When the collateral cannot cover the loss and fees,
-cash gains nothing and the shortfall is added to `uncovered`. Isolated
-collateral never draws on the cash held apart from it. A liquidated
-strategy can enter again on a later entry signal. The last bar's close
-values the position. Its signal is never traded.
+the liquidation fee. A stop, an exit and a liquidation follow one rule:
+fees never take more than the collateral holds at the fill price. When the
+fees due are more, the close charges all that is left and returns nothing.
+When the price has gone past the whole collateral, the close charges no
+fee, cash gains nothing and the loss beyond the collateral is added to
+`uncovered`. Isolated collateral never draws on the cash held apart from
+it. A liquidated strategy can enter again on a later entry signal. The
+last bar's close values the position. Its signal is never traded.
 
 ## Read the result
 
-Each `fills` row names the zero-based bar, the side, quantity, price, fee,
-reason (`entry`, `signal_exit`, `stop` or `liquidation`) and the cash
-after it. `collateral` is the margin an entry posted, or the collateral a
-close valued at its price before fees. `cash_change` is what the fill took
-from or returned to cash, and `uncovered` is the shortfall it left. Each
-`carry` row gives the bar, rate, opening mark and change in collateral.
-Each `decisions` row, from bar 1, gives the signal and the bar's outcome:
-`warmup`, `flat`, `exit` (an exit signal while flat), `entry`, `hold`,
-`frozen`, `below_lot`, `below_maintenance`, `signal_exit`, `stop` or
-`liquidation`. A bar that opened a position and closed it during the bar
-reads `stop` or `liquidation`, and its fills show both. At the close it
-gives the cash, the collateral at the closing mark, the maintenance
-margin, the equity (cash and that collateral), the signed quantity,
-negative for a short, and the stop and liquidation price, or null.
+Each `fills` row names the zero-based bar, the side, quantity, price, fee
+charged, reason (`entry`, `signal_exit`, `stop` or `liquidation`) and the
+cash after it. `collateral` is the margin an entry posted, or the
+collateral a close valued at its price before fees. `cash_change` is what
+the fill took from or returned to cash, and `uncovered` is the loss beyond
+the collateral it left. Each `carry` row gives the bar, rate, opening mark
+and change in collateral. Each `decisions` row, from bar 1, gives the
+signal and the bar's outcome: `warmup`, `flat`, `exit` (an exit signal
+while flat), `entry`, `hold`, `frozen`, `below_lot`, `below_maintenance`,
+`signal_exit`, `stop` or `liquidation`. A bar that opened a position and
+closed it during the bar reads `stop` or `liquidation`, and its fills show
+both. At the close it gives the cash, the collateral at the closing mark,
+the maintenance margin, the equity (cash and that collateral), the signed
+quantity, negative for a short, and the stop and liquidation price, or
+null.
 
 The ledger gives `starting_cash`, `quote`, `product`, `side`, `leverage`,
 `cash`, `equity`, `collateral`, `signed_quantity`, `entry_price`, `stop`,
@@ -199,9 +209,9 @@ with one fixed message that never repeats the input.
   the closing fee in maintenance, or adds the opening loss against the
   mark to the initial margin, liquidates sooner or asks for more margin.
 - A liquidation closes the whole position at once and returns what is
-  left after fees. A venue that keeps the remaining collateral, draws on
-  an insurance fund or reduces positions automatically gives other
-  results.
+  left after fees, unless the liquidation fee takes it all. A venue that
+  draws on an insurance fund or reduces positions automatically gives
+  other results.
 - Stops follow trade prices, as in the grid and basket replays. A venue
   stop that triggers on the mark gives other results. A bar that reaches
   both the stop and the liquidation price liquidates, even when the stop

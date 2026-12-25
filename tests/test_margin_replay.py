@@ -109,7 +109,7 @@ def texts(value):
 
 
 def check_cash(result):
-    """Free cash rebuilds exactly from the fills, and a close never takes more than its collateral holds."""
+    """Free cash rebuilds exactly from the fills. A close pays fees only from what its collateral still holds."""
     with localcontext() as context:
         context.prec = 200  # Far beyond any amount a replay can record, so nothing here rounds.
         cash = Decimal(result["starting_cash"])
@@ -118,7 +118,10 @@ def check_cash(result):
             if fill["reason"] == "entry":
                 assert change == -(collateral + fee) and Decimal(fill["uncovered"]) == 0
             else:
-                assert change == max(collateral - fee, 0) and Decimal(fill["uncovered"]) == max(fee - collateral, 0)
+                held = max(collateral, Decimal(0))
+                assert 0 <= fee <= held and change == held - fee
+                # Only a loss beyond the collateral is uncovered, never a fee.
+                assert Decimal(fill["uncovered"]) == max(-collateral, Decimal(0))
             cash += change
             assert cash == Decimal(fill["cash"]) and cash >= 0
         assert cash == Decimal(result["cash"])
@@ -223,7 +226,7 @@ def test_a_mark_extreme_liquidates_at_the_liquidation_price_while_the_trade_cand
 
 
 @pytest.mark.parametrize(
-    ("side", "mark", "uncovered"), [("short", 130, Decimal("101.9")), ("long", 70, Decimal("106.9"))]
+    ("side", "mark", "uncovered"), [("short", 130, Decimal("95.4")), ("long", 70, Decimal("103.4"))]
 )
 def test_a_mark_gap_past_the_collateral_reports_the_uncovered_deficit_apart_from_cash(side, mark, uncovered):
     tape = recording()
@@ -233,7 +236,9 @@ def test_a_mark_gap_past_the_collateral_reports_the_uncovered_deficit_apart_from
     assert carried(result)[-1] == (4, mark, Decimal(20 * mark) / 1000 * (1 if side == "short" else -1))
     assert trades(result)[-1] == (4, "buy" if side == "short" else "sell", "liquidation", mark)
     closing = result["fills"][-1]
-    assert Decimal(closing["collateral"]) < 0 and Decimal(closing["cash_change"]) == 0
+    # Short: 502 + 2.6 of collateral less a 600 loss. Long: 498 - 1.4 less a 600 loss. Nothing is left for fees.
+    assert Decimal(closing["collateral"]) == -uncovered and Decimal(closing["fee"]) == 0
+    assert Decimal(closing["cash_change"]) == 0
     assert Decimal(closing["uncovered"]) == uncovered == Decimal(result["uncovered"])
     # Isolated collateral never draws on the cash held apart from it.
     assert Decimal(result["cash"]) == 500 == Decimal(result["equity"])
@@ -244,8 +249,11 @@ def test_carry_that_exhausts_the_collateral_liquidates_at_the_same_open():
     result = run(plan("long"), recording(rate="0.3"))
     assert carried(result) == [(3, 100, -600)]
     assert trades(result)[:2] == [(2, "buy", "entry", 100), (3, "sell", "liquidation", 100)]
-    assert Decimal(result["fills"][1]["uncovered"]) == 105 == Decimal(result["uncovered"])
-    assert Decimal(result["fills"][1]["cash"]) == 500
+    # 500 of collateral less 600 of funding is -100: no fee can be paid, and only the 100 is uncovered.
+    closing = result["fills"][1]
+    assert (Decimal(closing["collateral"]), Decimal(closing["fee"])) == (-100, 0)
+    assert Decimal(closing["uncovered"]) == 100 == Decimal(result["uncovered"])
+    assert Decimal(closing["cash"]) == 500
 
 
 def test_a_bar_that_reaches_both_the_liquidation_price_and_the_stop_liquidates():
@@ -266,7 +274,10 @@ def test_at_the_open_a_mark_past_the_liquidation_price_wins_over_a_trade_gap_thr
     set_bar(tape["marks"], 4, open=125, high=125, low=125, close=125)
     result = run(plan(stop=10), tape)
     assert trades(result)[-1] == (4, "buy", "liquidation", 125)
-    assert Decimal(result["uncovered"]) == Decimal("1.75") and Decimal(result["cash"]) == 500
+    # 504.5 of collateral less a 500 loss leaves 4.5, less than the 6.25 fee due: the fee takes all of it.
+    closing = result["fills"][-1]
+    assert (Decimal(closing["collateral"]), Decimal(closing["fee"])) == (Decimal("4.5"), Decimal("4.5"))
+    assert Decimal(result["uncovered"]) == 0 and Decimal(result["cash"]) == 500
     set_bar(tape["marks"], 4, open=112, high=112, low=112, close=112)
     result = run(plan(stop=10), tape)
     assert trades(result)[-1] == (4, "buy", "stop", 112)  # A trade gap through the stop closes at the open.
@@ -343,6 +354,147 @@ def test_a_liquidation_pays_the_trading_fee_and_the_liquidation_fee():
     check_cash(result)
 
 
+def test_a_liquidation_charges_no_more_fees_than_its_collateral_holds_and_leaves_nothing_uncovered():
+    tape = recording(rate="0")
+    tape["fee_bps"] = 5
+    tape["instrument"].update(maintenance_bps=50, liquidation_fee_bps=125)
+    tape["marks"][4]["high"] = "130"
+    result = run(plan(), tape)
+    entry, closing = result["fills"]
+    # 19,960 lots of 0.001: 499 of margin and 0.998 of fee fit the 500 cap, and 19,961 would not.
+    assert (Decimal(entry["qty"]), Decimal(entry["collateral"])) == (Decimal("19.96"), 499)
+    assert Decimal(entry["fee"]) == Decimal("0.998") and Decimal(entry["cash"]) == Decimal("500.002")
+    # (1996 + 499) / (19.96 x 1.005), rounded up.
+    assert trades(result)[-1] == (4, "buy", "liquidation", Decimal("124.378109452737"))
+    # 499 - 19.96 x 24.378109452737 is left. The fees due, 1.3% of 2482.58706467663052, are 32.27.
+    assert Decimal(closing["collateral"]) == Decimal("12.41293532336948") == Decimal(closing["fee"])
+    assert Decimal(closing["cash_change"]) == 0 == Decimal(closing["uncovered"]) == Decimal(result["uncovered"])
+    assert Decimal(result["cash"]) == Decimal("500.002") and result["liquidations"] == 1
+    check_cash(result)
+
+
+@pytest.mark.parametrize(
+    ("marks", "price", "left"),
+    [
+        ({"high": 130}, Decimal("119.238095238096"), Decimal("119.23809523808")),  # During the bar.
+        ({"open": 125, "high": 125, "low": 125, "close": 125}, 125, Decimal("4.5")),  # At the open.
+    ],
+)
+def test_a_liquidation_fee_at_the_maintenance_rate_leaves_the_venue_all_that_is_left(marks, price, left):
+    tape = recording()
+    tape["instrument"]["liquidation_fee_bps"] = 500  # The same as maintenance_bps.
+    set_bar(tape["marks"], 4, **marks)
+    result = run(plan(), tape)
+    closing = result["fills"][-1]
+    assert (closing["reason"], Decimal(closing["price"])) == ("liquidation", price)
+    # 504 + 20 x (100 - price) is left, or 504.5 - 500 at the open. 5% of the notional is at least that.
+    assert Decimal(closing["collateral"]) == left == Decimal(closing["fee"])
+    assert Decimal(closing["cash_change"]) == 0 == Decimal(result["uncovered"]) and Decimal(result["cash"]) == 500
+    check_cash(result)
+
+
+@pytest.mark.parametrize(
+    ("reason", "price", "left", "fee", "uncovered"),
+    [
+        ("stop", Decimal("125.1"), Decimal("1.992"), Decimal("1.992"), 0),  # The 2.491992 due takes what is left.
+        ("stop", 200, Decimal("-1490.016"), 0, Decimal("1490.016")),  # Nothing is left: no fee, the loss is uncovered.
+        ("signal_exit", Decimal("125.1"), Decimal("1.992"), Decimal("1.992"), 0),
+        ("signal_exit", 140, Decimal("-294.816"), 0, Decimal("294.816")),
+    ],
+)
+def test_a_stop_or_exit_past_the_collateral_follows_the_fee_rule_of_a_liquidation(reason, price, left, fee, uncovered):
+    tape = recording()
+    tape["fee_bps"] = 10  # A 19.92 short posts 498 and a 1.992 fee, then receives 1.992 of funding at bars 3 and 4.
+    set_bar(tape["frames"], 4, open=price, high=price, low=price, close=price)  # The marks stay at 100.
+    if reason == "signal_exit":
+        tape["frames"][3]["volume"] = "10"  # Bar 3 closes on an exit signal, and the stop at 150 is never reached.
+    result = run(plan(stop=10 if reason == "stop" else 50), tape)
+    closing = result["fills"][-1]
+    assert (closing["reason"], Decimal(closing["price"])) == (reason, price)
+    # 501.984 of collateral less 19.92 x (price - 100).
+    assert Decimal(closing["collateral"]) == left and Decimal(closing["fee"]) == fee
+    assert Decimal(closing["cash_change"]) == 0 and Decimal(closing["uncovered"]) == uncovered
+    assert Decimal(result["cash"]) == Decimal("500.008")
+    check_cash(result)
+
+
+def test_an_entry_posts_the_cap_less_the_fee_when_the_rounded_margin_would_exceed_it():
+    tape = recording(rate="0")
+    tape["cash"] = "100.000000000001"
+    tape["instrument"]["lot"] = "1"
+    set_bar(tape["frames"], 2, open="100.000000000001", high="100.000000000001")
+    result = run(plan(leverage=2), tape)
+    entry = result["fills"][0]
+    # One lot's exact margin, 100.000000000001 / 2, is the whole 50% cap. Rounded up it would exceed the cap.
+    assert Decimal(entry["qty"]) == 1 and Decimal(entry["collateral"]) == Decimal("50.0000000000005")
+    assert Decimal(entry["cash"]) == Decimal("50.0000000000005")
+
+
+def test_an_opening_mark_exactly_at_maintenance_refuses_the_entry_and_one_tick_better_opens_it():
+    tape = recording(rate="0")
+    tape["instrument"]["maintenance_bps"] = 2500
+    # A 2x short of 10 posts 500. At a mark of 120 it holds 500 - 200 = 300, which is 25% of 10 x 120.
+    set_bar(tape["marks"], 2, open=120, high=120)
+    assert reasons(run(plan(leverage=2), tape)) == ["warmup", "below_maintenance", "entry", "hold"]
+    set_bar(tape["marks"], 2, open="119.999999999999", high="119.999999999999")
+    result = run(plan(leverage=2), tape)
+    assert reasons(result) == ["warmup", "entry", "hold", "hold"] and trades(result) == [(2, "sell", "entry", 100)]
+    assert Decimal(result["fills"][0]["qty"]) == 10
+
+
+def test_a_stop_at_the_open_follows_the_trade_open_and_never_the_mark():
+    tape = recording()
+    set_bar(tape["frames"], 4, open=112, high=112, low=112, close=112)  # The marks stay at 100.
+    assert trades(run(plan(stop=10), tape))[-1] == (4, "buy", "stop", 112)
+    tape = recording()
+    set_bar(tape["marks"], 4, open=112, high=112, low=112, close=112)  # The trades stay at 100.
+    result = run(plan(stop=10), tape)
+    assert reasons(result)[-1] == "hold" and len(result["fills"]) == 1
+
+
+def test_a_trade_open_through_the_stop_on_an_exit_bar_closes_as_a_stop():
+    tape = recording()
+    tape["frames"][3]["volume"] = "10"  # Bar 3 closes on an exit signal.
+    set_bar(tape["frames"], 4, open=112, high=112, low=112, close=112)
+    result = run(plan(stop=10), tape)
+    assert trades(result)[-1] == (4, "buy", "stop", 112) and reasons(result)[-1] == "stop"
+
+
+def test_a_decision_values_the_position_and_its_maintenance_at_the_closing_mark():
+    tape = recording()
+    set_bar(tape["marks"], 3, high=110, close=110)  # The trades close at 100.
+    row = run(plan(), tape)["decisions"][2]
+    # 502 of collateral less 20 x (110 - 100). Maintenance is 5% of 20 x 110. Cash is 500.
+    assert (row["bar"], row["reason"]) == (3, "hold")
+    assert (Decimal(row["collateral"]), Decimal(row["maintenance"]), Decimal(row["equity"])) == (302, 110, 802)
+
+
+def test_marks_without_volume_replay_like_marks_with_it():
+    tape = recording()
+    tape["marks"][4]["high"] = "130"
+    expected = run(plan(), tape)
+    for row in tape["marks"]:
+        row["volume"] = "0"
+    result = run(plan(), tape)
+    assert [result[key] for key in ("fills", "carry", "decisions")] == [
+        expected[key] for key in ("fills", "carry", "decisions")
+    ]
+
+
+def test_a_ledger_amount_beyond_sixty_significant_digits_is_refused():
+    tape = recording(rate="0.999999999999")
+    tape["cash"] = "999999999999.999999999999"
+    tape["instrument"]["lot"] = "0.000000000007"
+    set_bar(tape["frames"], 2, open="0.000000000001", low="0.000000000001")
+    set_bar(tape["marks"], 3, open="999999999999.999999999999", high="999999999999.999999999999")
+    # The long buys 1999999999999999999999998 at bar 2. Bar 3's funding, that quantity x the 24-digit mark x the
+    # 12-digit rate, has 61 significant digits.
+    with pytest.raises(ValueError, match="^amounts exceed exact decimal precision$"):
+        run(plan("long"), tape)
+    tape["rates"] = [{"ts_ms": row["ts_ms"], "rate": "0"} for row in tape["rates"]]
+    assert Decimal(run(plan("long"), tape)["fills"][0]["qty"]) == 1999999999999999999999998
+
+
 @pytest.mark.parametrize(("side", "stop"), [("long", "95"), ("short", "105.000000000002")])
 def test_a_stop_rounds_away_from_the_entry_to_twelve_decimals(side, stop):
     tape = recording()
@@ -375,13 +527,17 @@ def test_a_liquidated_strategy_can_enter_again_on_a_later_signal():
 def test_the_callers_decimal_context_never_changes_a_replay():
     tape = recording()
     tape.update(fee_bps=7)
+    for row in tape["frames"] + tape["marks"]:
+        row.update(open="100.123456789", high="100.123456789", low="100.123456789", close="100.123456789")
     tape["marks"][4]["high"] = "130"
-    expected = run(plan(leverage=3), tape)
+    expected = run(plan(leverage=3, stop=3.3), tape)
+    # The entry signal's stop, 100.123456789 x 0.967, needs more than five digits.
     with localcontext() as context:
         context.rounding = ROUND_FLOOR
         context.prec = 5
         context.traps[Inexact] = True
-        assert run(plan(leverage=3), tape) == expected
+        assert run(plan(leverage=3, stop=3.3), tape) == expected
+    assert [fill["reason"] for fill in expected["fills"]] == ["entry", "liquidation"]
 
 
 @pytest.mark.parametrize("rate", ["0", "-0", "-0.000"])
