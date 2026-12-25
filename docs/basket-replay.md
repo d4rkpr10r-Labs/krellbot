@@ -139,7 +139,9 @@ size is unknown. Its results describe your recordings under these rules.
 They are not market performance.
 
 The simulation starts from the recording's cash. It saves nothing, never
-arms a run and never reads or writes a paper wallet.
+arms a run and never reads or writes a paper wallet. To carry a validated
+basket forward on paper one closed bar at a time, see
+[Forward paper accounts](forward-paper.md).
 
 ## Replay in the workstation
 

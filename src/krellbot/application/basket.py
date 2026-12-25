@@ -1,6 +1,7 @@
 """Replay a target-weight paper basket over local recordings with one spendable cash balance.
 
-Only the local basket-replay route calls it (`api/grid.py`). It reads no wallet, arms nothing and sends nothing.
+The local basket-replay route (`api/grid.py`) and forward paper accounts (`application.forward`) call it. It reads
+no wallet, arms nothing and sends nothing.
 """
 
 from __future__ import annotations
@@ -32,11 +33,15 @@ EXACT.traps[Inexact] = True
 TOO_PRECISE = "amounts exceed exact decimal precision"
 
 
-def replay_basket(pack: dict, tape: dict) -> dict:
-    """Replay a validated 1.1 basket over one recording per market. Malformed input raises ValueError."""
+def replay_basket(pack: dict, tape: dict, *, close_ms: int | None = None) -> dict:
+    """Replay a validated 1.1 basket over one recording per market. Malformed input raises ValueError.
+
+    Only a forward paper account passes ``close_ms``. From the first bar opening at or after it nothing buys, and
+    every holding that a stop has not sold at the open sells there as a manual exit.
+    """
     try:
         with localcontext(CONTEXT):
-            return _replay(pack, tape)
+            return _replay(pack, tape, close_ms)
     except RecursionError:
         raise ValueError("plan or recording nests too deeply") from None
     except Inexact:
@@ -48,8 +53,14 @@ def _lots(amount: Fraction) -> Decimal:
     return Decimal(f"{math.floor(amount * 100_000_000)}E-8")
 
 
-def _prepare(pack, tape):
-    """Check the plan and every frame before any bar is replayed."""
+def check_plan(pack: dict) -> None:
+    """Refuse a basket whose markets, targets and account cap cannot run together, whatever its recording."""
+    with localcontext(CONTEXT):
+        _terms(pack)
+
+
+def _terms(pack):
+    """The plan's own checks: one quote, an asset for each market, targets for exactly those, within the cap."""
     try:
         invalid = pack_format(pack) != "spot_plan" or check_document(pack) or "basket" not in pack["execution"]
     except OverflowError:  # The mode rules read numbers as floats, so a huge integer cannot be checked.
@@ -60,14 +71,8 @@ def _prepare(pack, tape):
         identity = digest(pack)
     except (TypeError, ValueError):  # Only JSON values have a digest.
         raise ValueError("expected a validated basket") from None
-    if not isinstance(tape, dict) or not TAPE_KEYS <= set(tape) <= TAPE_KEYS | {"frozen_ms"}:
-        raise ValueError("invalid basket recording")
-    markets = pack["markets"]
-    series = tape["series"]
-    if not isinstance(series, dict) or set(series) != {market["pair"] for market in markets}:
-        raise ValueError("expected one series per market")
     quote, assets = None, {}
-    for market in markets:
+    for market in pack["markets"]:
         pair = market_identity(market["venue"], market["pair"])
         if pair is None:
             raise ValueError("unreadable market pair")
@@ -75,6 +80,23 @@ def _prepare(pack, tape):
         if asset in assets or asset == currency or quote not in (None, currency):
             raise ValueError("use distinct assets from one quote pool")
         quote, assets[asset] = currency, market["pair"]
+    written = {row["symbol"]: Decimal(str(row["weight_pct"])) for row in pack["mode"]["targets"]}
+    written.setdefault(quote, ZERO)
+    if set(written) != {*assets, quote}:
+        raise ValueError("targets must name every market asset and nothing but the quote")
+    if 100 - written[quote] > int(pack["risk"]["max_account_pct"]):
+        raise ValueError("asset weights exceed the account cap")
+    return identity, quote, assets, written
+
+
+def _prepare(pack, tape):
+    """Check the plan and every frame before any bar is replayed."""
+    identity, quote, assets, written = _terms(pack)
+    if not isinstance(tape, dict) or not TAPE_KEYS <= set(tape) <= TAPE_KEYS | {"frozen_ms"}:
+        raise ValueError("invalid basket recording")
+    series = tape["series"]
+    if not isinstance(series, dict) or set(series) != {market["pair"] for market in pack["markets"]}:
+        raise ValueError("expected one series per market")
     bars, stamps = {}, None
     for asset, name in assets.items():
         one = {key: tape[key] for key in ("venue", "timeframe", "cash", "fee_bps")}
@@ -85,12 +107,6 @@ def _prepare(pack, tape):
         stamps = times
     if fee >= 1:  # A sale would return nothing, and the funding solve needs a positive slope.
         raise ValueError("invalid fee")
-    written = {row["symbol"]: Decimal(str(row["weight_pct"])) for row in pack["mode"]["targets"]}
-    written.setdefault(quote, ZERO)
-    if set(written) != {*assets, quote}:
-        raise ValueError("targets must name every market asset and nothing but the quote")
-    if 100 - written[quote] > int(pack["risk"]["max_account_pct"]):
-        raise ValueError("asset weights exceed the account cap")
     frozen = tape.get("frozen_ms", [])
     if (
         not isinstance(frozen, list)
@@ -126,7 +142,7 @@ def _net(equity, values, goals, fee):
     return low + (equity - cost(low)) / slope
 
 
-def _replay(pack, tape):
+def _replay(pack, tape, close_ms=None):
     """Signals come from the signal pair's preceding closed bar. Each bar runs in time order: its open, then its low."""
     identity, cash, fee, bars, quote, written, frozen, signal = _prepare(pack, tape)
     starting_cash = cash
@@ -217,7 +233,11 @@ def _replay(pack, tape):
         gapped = [asset for asset in assets if holdings[asset] and opens[asset] <= stops[asset]]
         for asset in gapped:
             trade(i, asset, "sell", holdings[asset], opens[asset], "stop")
-        if signal == "exit":
+        if close_ms is not None and frame[assets[0]].ts_ms >= close_ms:
+            for asset in assets:
+                trade(i, asset, "sell", holdings[asset], opens[asset], "manual_exit")
+            reason = "close"
+        elif signal == "exit":
             for asset in assets:
                 trade(i, asset, "sell", holdings[asset], opens[asset], "signal_exit")
         elif gapped:

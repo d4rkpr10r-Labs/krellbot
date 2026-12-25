@@ -3471,9 +3471,11 @@ async function getTimedEquity(jobId: string, signal?: AbortSignal): Promise<Time
   });
 }
 
-// A comparison reads eight small files and compares up to eight stored traces
-// bar by bar: under a second at the 1,000,000-bar cap on a 4-core machine
-// (docs/research-visuals.md). It never waits for another read.
+// A comparison checks at most eight stored runs, comparing their bar times and
+// reading each one's saved revision, saved time and costs record. Eight runs
+// of 1,000,000 bars each took 0.46 s on a shared four-processor machine
+// (docs/research-visuals.md). The server answers a second comparison at once
+// with 429 rather than queue it, so a read never waits behind another.
 const COMPARISON_READ_DEADLINE_MS = 30000;
 
 /**

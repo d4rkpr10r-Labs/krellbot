@@ -1,9 +1,11 @@
-"""Forward paper accounts: one validated grid revision, advanced one closed observation at a time.
+"""Forward paper accounts: one validated grid or basket revision, advanced one closed observation at a time.
 
 An account is one file, ``run/forward-v1/<revision_id>.json``. Its first line is a small head: the account's
 pool, as paper risk reads it, and the size and SHA-256 of the second line. The second line holds what every step
 replays from the first bar: the plan, the bars, the bars that placed no new buy, the close, the freeze snapshots a
 later bar may rely on and the earlier fills' digest. The head's own digest is the receipt the next step must present.
+A basket's observation holds the next bar of every market, and its bars with the ones that placed no new buy are the
+recording its one-shot replay takes.
 
 A step replays in a worker thread with no lock held and writes its candidate files beside the account. Only then
 does it take the entry-freeze lock, check that the account still holds the receipt and rename the candidate in which
@@ -21,18 +23,20 @@ import re
 import secrets
 import stat
 import time
+from collections import deque
 from contextlib import suppress
 from decimal import Decimal, Inexact, localcontext
 
-from krellbot.application import global_loss, live_gate
+from krellbot.application import basket, global_loss, live_gate
 from krellbot.application.research_portfolio import market_identity
 from krellbot.backtest.receipt import pack_sha256 as digest
 from krellbot.data.candles import TF_MS
 from krellbot.execution import grid
 
 MAX_WARMUP = 2048
-MAX_BARS = 100_000  # The engine refuses a longer recording.
-# The engine's bounds keep the largest account near 85 MB: 100,000 bars and 1,000,000 book rows.
+MAX_BARS = 100_000  # The engines refuse a longer recording of any market.
+# The engines' bounds keep the largest account near 85 MB: a grid's 100,000 bars and 1,000,000 book rows. A basket's
+# four markets of 100,000 bars each came to 62 MB.
 MAX_FILE_BYTES = 128 * 1024 * 1024
 MAX_HEAD_BYTES = 64 * 1024
 _NAME = re.compile(r"[0-9a-f]{64}\.json")
@@ -43,6 +47,9 @@ _POOL = {"pool_id", "venue", "currency", "status", "positions", *_AMOUNTS}
 _POSITION = {"market", "owner", "side", "quantity", "cost_basis", "status", "mark"}
 _AMOUNT = re.compile(r"-?(?:0|[1-9][0-9]{0,127})(?:\.[0-9]{1,128})?")
 _OBSERVATION = {"venue", "pair", "timeframe", "frames"}
+_BASKET_OBSERVATION = {"venue", "timeframe", "series"}
+_POSITIONS = {"grid": 1, "basket": 4}  # A basket plan names at most four markets, each its own asset.
+_MAX_FILLS = {"grid": grid.MAX_FILLS, "basket": basket.MAX_FILLS}
 
 
 class Refusal(Exception):
@@ -73,16 +80,16 @@ def _amount(value, *, signed=False) -> bool:
     return isinstance(value, str) and _AMOUNT.fullmatch(value) is not None and (signed or value[0] != "-")
 
 
-def _check_pool(pool, revision_id):
-    """Fields paper risk reads, with the types it reads them as."""
+def _check_pool(pool, revision_id, kind):
+    """Fields paper risk reads, with the types it reads them as. A market is held once, so counted once."""
     if (
         set(pool) != _POOL
-        or pool["pool_id"] != "forward:grid:" + revision_id
+        or pool["pool_id"] != f"forward:{kind}:{revision_id}"
         or pool["status"] != "recorded"
         or not all(isinstance(pool[key], str) for key in ("venue", "currency"))
         or not all(_amount(pool[key], signed=key == "realized_after_fees") for key in _AMOUNTS)
         or not isinstance(pool["positions"], list)
-        or len(pool["positions"]) > 1
+        or len(pool["positions"]) > _POSITIONS[kind]
     ):
         raise ValueError("invalid pool")
     for position in pool["positions"]:
@@ -97,6 +104,8 @@ def _check_pool(pool, revision_id):
             or type(mark["observed_ms"]) is not int
         ):
             raise ValueError("invalid position")
+    if len({position["market"] for position in pool["positions"]}) != len(pool["positions"]):
+        raise ValueError("a market held twice")
 
 
 def _check_head(revision_id, line: bytes, size: int) -> dict:
@@ -111,14 +120,14 @@ def _check_head(revision_id, line: bytes, size: int) -> dict:
     if (
         head["receipt"] != digest({key: value for key, value in head.items() if key != "receipt"})
         or head["version"] != 1
-        or head["kind"] != "grid"
+        or head["kind"] not in ("grid", "basket")
         or head["revision_id"] != revision_id
         or set(body) != {"bytes", "sha256"}
         or type(body["bytes"]) is not int
         or size != len(line) + body["bytes"] + 1
     ):
         raise ValueError("invalid head")
-    _check_pool(head["pool"], revision_id)
+    _check_pool(head["pool"], revision_id, head["kind"])
     return head
 
 
@@ -201,6 +210,7 @@ def _load(home, revision_id):
         if (
             set(body) != _BODY
             or digest(body["pack"]) != revision_id
+            or _kind(body["pack"]) != head["kind"]
             or not isinstance(frozen, list)
             or any(type(ts) is not int for ts in frozen)
             or frozen != sorted(set(frozen))
@@ -253,17 +263,45 @@ def _snapshot(rows, taken, generation, next_open):
     return rows[first:]
 
 
+def _kind(pack) -> str:
+    """The engine that replays this plan. A validated plan names exactly one."""
+    if "basket" in pack["execution"]:
+        return "basket"
+    if "grid" in pack["execution"]:
+        return "grid"
+    raise ValueError("neither a grid nor a basket")
+
+
+def _markets(tape) -> dict:
+    """Each market's bars by pair: a grid's one market or every market of a basket. All end with the same bar."""
+    return tape["series"] if "series" in tape else {tape["pair"]: tape["frames"]}
+
+
+def _last(tape) -> int:
+    """When the account's newest bar opened."""
+    return next(iter(_markets(tape).values()))[-1]["ts_ms"]
+
+
 def _run(pack, tape, frozen, close_ms):
+    if _kind(pack) == "basket":
+        # A basket's frozen bars are part of its recording, so its answer is the one-shot replay's.
+        return basket.replay_basket(pack, {**tape, "frozen_ms": sorted(frozen)}, close_ms=close_ms)
     return grid.replay_grid(pack, tape, frozen=frozenset(frozen), close_ms=close_ms)
 
 
-def _replay(pack, tape, frozen, close_ms):
-    """Replay committed inputs. A refusal means this build no longer replays them, or they reached a bound."""
+def _replay(pack, tape, frozen, close_ms, *, new=False):
+    """Replay committed inputs. A refusal means this build no longer replays them, or they reached a bound.
+
+    ``new`` inputs end with the bar a step adds. A bar whose amounts an exact basket ledger cannot hold is refused.
+    """
     try:
         return _run(pack, tape, frozen, close_ms)
     except ValueError as exc:
-        full = str(exc) == f"expected at most {grid.MAX_FILLS} fills"
-        raise Refusal("forward_history_full" if full else "forward_replay_changed") from None
+        if str(exc) == f"expected at most {_MAX_FILLS[_kind(pack)]} fills":
+            raise Refusal("forward_history_full") from None
+        if new and str(exc) == basket.TOO_PRECISE:
+            raise Refusal("invalid_forward_observation") from None
+        raise Refusal("forward_replay_changed") from None
     except (TypeError, KeyError, ArithmeticError):
         raise Refusal("forward_replay_changed") from None
 
@@ -273,42 +311,88 @@ def _kept(record, fills) -> bool:
     return len(fills) >= record["count"] and digest(fills[: record["count"]]) == record["sha256"]
 
 
-def _pool(revision_id, pack, tape, result) -> dict:
-    """The account as paper risk sees it. Open cost leaves out fees; the result after fees includes them all."""
+def _grid_holdings(tape, result):
+    """The quote currency, the one market's holding, its open cost, and the cash its resting buys hold back."""
     market = market_identity(tape["venue"], tape["pair"])
     if market is None:
         raise ValueError("unknown market")
-    last = tape["frames"][-1]
+    fee = Decimal(tape["fee_bps"]) / 10000
+    held = cost = reserved = Decimal(0)
+    for level in result["levels"]:
+        # Each level holds units from buys at its own limit.
+        held += Decimal(level["held"])
+        cost += Decimal(level["held"]) * Decimal(level["buy"])
+        resting = level["resting"]
+        if resting and resting["side"] == "buy":
+            reserved += Decimal(resting["qty"]) * Decimal(resting["price"]) * (1 + fee)
+    return market[1], [(tape["pair"], market[0], held, cost)] if held else [], cost, reserved
+
+
+def _basket_holdings(pack, result):
+    """The quote currency, each asset held with what its units cost, the open cost, and nothing held back.
+
+    Sales take the oldest units first, so a cost is a sum of exact purchase amounts and never rounds. Its orders
+    fill at the next open, so no cash waits on a resting order.
+    """
+    pairs = {}
+    for row in pack["markets"]:
+        market = market_identity(row["venue"], row["pair"])
+        if market is None:
+            raise ValueError("unknown market")
+        pairs[market[0]] = row["pair"]
+    lots = {asset: deque() for asset in pairs}
+    for fill in result["fills"]:
+        held, qty = lots[fill["symbol"]], Decimal(fill["qty"])
+        if fill["side"] == "buy":
+            held.append([qty, Decimal(fill["price"])])
+            continue
+        while qty:  # The engine never sells more than it holds.
+            taken = min(qty, held[0][0])
+            held[0][0] -= taken
+            qty -= taken
+            if not held[0][0]:
+                held.popleft()
+    rows, cost = [], Decimal(0)
+    for weight in result["weights"]:
+        if weight["symbol"] == result["quote"]:
+            continue
+        quantity, held = Decimal(weight["quantity"]), lots[weight["symbol"]]
+        if quantity:
+            basis = sum((lot[0] * lot[1] for lot in held), Decimal(0))
+            rows.append((pairs[weight["symbol"]], weight["symbol"], quantity, basis))
+            cost += basis
+    return result["quote"], rows, cost, Decimal(0)
+
+
+def _pool(revision_id, pack, tape, result) -> dict:
+    """The account as paper risk sees it. Open cost leaves out fees; the result after fees includes them all."""
+    kind = _kind(pack)
     with localcontext() as context:
         context.prec = 128
         context.traps[Inexact] = True
-        fee = Decimal(tape["fee_bps"]) / 10000
-        held = cost = reserved = Decimal(0)
-        for level in result["levels"]:
-            # Each level holds units from buys at its own limit.
-            held += Decimal(level["held"])
-            cost += Decimal(level["held"]) * Decimal(level["buy"])
-            resting = level["resting"]
-            if resting and resting["side"] == "buy":
-                reserved += Decimal(resting["qty"]) * Decimal(resting["price"]) * (1 + fee)
+        if kind == "grid":
+            currency, held, cost, reserved = _grid_holdings(tape, result)
+        else:
+            currency, held, cost, reserved = _basket_holdings(pack, result)
         cash = Decimal(result["cash"])
         positions = []
-        if held:
+        for market, asset, quantity, basis in held:
+            last = _markets(tape)[market][-1]  # Each asset is marked at its own market's last close.
             positions.append(
                 {
-                    "market": tape["pair"],
+                    "market": market,
                     "owner": pack["id"],
-                    "side": market[0],
-                    "quantity": _text(held),
-                    "cost_basis": _text(cost),
+                    "side": asset,
+                    "quantity": _text(quantity),
+                    "cost_basis": _text(basis),
                     "status": "open",
                     "mark": {"price": last["close"], "observed_ms": last["ts_ms"] + TF_MS[tape["timeframe"]]},
                 }
             )
         return {
-            "pool_id": "forward:grid:" + revision_id,
+            "pool_id": f"forward:{kind}:{revision_id}",
             "venue": tape["venue"],
-            "currency": market[1],
+            "currency": currency,
             "cash": _text(cash),
             "reserved": _text(reserved),
             "available": _text(cash - reserved),
@@ -324,7 +408,7 @@ def _encode(revision_id, body, pool):
     raw = _line(body)
     head = {
         "version": 1,
-        "kind": "grid",
+        "kind": _kind(body["pack"]),
         "revision_id": revision_id,
         "body": {"bytes": len(raw), "sha256": hashlib.sha256(raw).hexdigest()},
         "pool": pool,
@@ -344,7 +428,7 @@ def _status(body, pool) -> str:
 
 def _view(head, body, result):
     tape = body["tape"]
-    last = tape["frames"][-1]["ts_ms"]
+    last = _last(tape)
     return {
         "revision_id": head["revision_id"],
         "status": _status(body, head["pool"]),
@@ -380,8 +464,8 @@ def _rename(tmp, path):
 def _admitted(upgrade) -> bool:
     try:
         return upgrade()
-    except Exception as exc:  # noqa: BLE001 — the step without its buys is saved; a failed check is a denial.
-        logging.getLogger(__name__).warning("forward entry check failed: %s", type(exc).__name__)
+    except Exception as exc:  # The step without its buys is saved, and a failed check is a denial.
+        logging.getLogger(__name__).warning("forward entry check failed: %s", type(exc).__name__, exc_info=True)
         return False
 
 
@@ -441,31 +525,43 @@ def _commit(home, path, base, candidates, *, guard=None, upgrade=None) -> int:
 def _check_loss(home):
     """Freeze entries now if the saved step breaches a loss limit.
 
-    Every entry's admission checks the limits again under the lock, so a failure here only delays the freeze. It
-    never admits an entry, and the step stays saved and answered.
+    Every paper entry's admission checks the limits again under the lock, so a failure here only delays the freeze.
+    It never admits an entry, and the step stays saved and answered.
     """
     try:
         live_gate.check_paper_loss(home)
-    except Exception as exc:  # noqa: BLE001 — the step is saved, and its answer must say so.
-        logging.getLogger(__name__).warning("paper loss check after a forward step failed: %s", type(exc).__name__)
+    except Exception as exc:  # The step is saved, and its answer must say so.
+        logging.getLogger(__name__).warning(
+            "paper loss check after a forward step failed: %s", type(exc).__name__, exc_info=True
+        )
 
 
 def start(home, revision_id, pack, observation):
-    """Open an account on a validated grid. Its warm-up bars, and the bar open now, never buy."""
+    """Open an account on a validated grid or basket. Its warm-up bars never buy.
+
+    Nor does the bar open now, unless the start falls in that bar's first millisecond.
+    """
     path = _path(home, revision_id)
     if os.path.lexists(path):
         raise Refusal("forward_account_exists")
+    if _kind(pack) == "basket":
+        try:
+            basket.check_plan(pack)  # Lint passes some baskets the engine refuses whatever their bars.
+        except (ValueError, TypeError, KeyError, ArithmeticError):
+            raise Refusal("forward_plan_refused") from None
     now = _now()
     try:
-        frames = observation["frames"]
-        if not isinstance(frames, list) or len(frames) > MAX_WARMUP:
+        if "frozen_ms" in observation:
+            raise ValueError("the account decides which bars are frozen")
+        markets = _markets(observation).values()
+        if not all(isinstance(frames, list) and len(frames) <= MAX_WARMUP for frames in markets):
             raise ValueError("too many bars")
-        frozen = sorted({frame["ts_ms"] for frame in frames})
+        frozen = sorted({frame["ts_ms"] for frames in markets for frame in frames})
         result = _run(pack, observation, frozen, None)
         pool = _pool(revision_id, pack, observation, result)
         period = TF_MS[observation["timeframe"]]
-        close = frames[-1]["ts_ms"] + period
-    except (ValueError, TypeError, KeyError, IndexError, ArithmeticError):
+        close = _last(observation) + period
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError):
         raise Refusal("invalid_forward_observation") from None
     if not close <= now < close + period:
         raise Refusal("invalid_forward_observation")  # The last bar must be the latest closed one.
@@ -522,7 +618,7 @@ def close(home, revision_id, receipt):
     if body["close_ms"] is not None:
         raise Refusal("forward_close_requested")
     period = TF_MS[body["tape"]["timeframe"]]
-    opens = body["tape"]["frames"][-1]["ts_ms"] + period
+    opens = _last(body["tape"]) + period
     # A sale cannot happen at an opening price already in the past.
     body = {**body, "close_ms": opens + max(0, -(-(_now() - opens) // period)) * period}
     result = _same(body)
@@ -543,6 +639,31 @@ def _fresh(home, currency, closed_ms) -> bool:
     return currency not in policy["limits"] or _now() - closed_ms <= policy["max_age_seconds"] * 1000
 
 
+def _extend(pack, tape, observation):
+    """The account's bars with the observation's next bar of every market, and when that bar opened.
+
+    The engine checks each new bar against its market's last one: fields, prices, book and the next time. A
+    basket's check also needs every market's bar at that time. It freezes both bars and starts with no holding, so
+    it trades nothing and refuses only the bars.
+    """
+    if "series" not in tape:
+        if set(observation) != _OBSERVATION or any(observation[key] != tape[key] for key in _OBSERVATION - {"frames"}):
+            raise ValueError("another market")
+        (bar,) = observation["frames"]
+        _run(pack, {**tape, "frames": [tape["frames"][-1], bar]}, (), None)
+        return {**tape, "frames": [*tape["frames"], bar]}, bar["ts_ms"]
+    if set(observation) != _BASKET_OBSERVATION or any(observation[key] != tape[key] for key in ("venue", "timeframe")):
+        raise ValueError("another basket")
+    bars = {}
+    for pair, rows in observation["series"].items():
+        (bars[pair],) = rows
+    # Another market has no last bar here, and the engine refuses a missing one.
+    pairs = {pair: [tape["series"][pair][-1], bar] for pair, bar in bars.items()}
+    opened = sorted({row["ts_ms"] for rows in pairs.values() for row in rows})
+    _run(pack, {**tape, "series": pairs}, opened, None)
+    return {**tape, "series": {pair: [*rows, bars[pair]] for pair, rows in tape["series"].items()}}, opened[-1]
+
+
 def advance(home, revision_id, receipt, observation):
     """Add the next closed bar. It may buy only if the freeze has not changed since a step before the bar opened."""
     head, body = _load(home, revision_id)
@@ -553,31 +674,28 @@ def advance(home, revision_id, receipt, observation):
     pack, tape = body["pack"], body["tape"]
     period = TF_MS[tape["timeframe"]]
     try:
-        if set(observation) != _OBSERVATION or any(observation[key] != tape[key] for key in _OBSERVATION - {"frames"}):
-            raise ValueError("another market")
-        (bar,) = observation["frames"]
-        # The engine checks the bar against the last committed one: fields, prices, book and the next time.
-        _run(pack, {**tape, "frames": [tape["frames"][-1], bar]}, (), None)
+        candidate, opened = _extend(pack, tape, observation)
     except (ValueError, TypeError, KeyError, AttributeError, ArithmeticError):
         raise Refusal("invalid_forward_observation") from None
     now = _now()
-    closed_ms = bar["ts_ms"] + period
+    closed_ms = opened + period
     if closed_ms > now:
         raise Refusal("invalid_forward_observation")  # Not closed yet, by this computer's clock.
-    frames = [*tape["frames"], bar]
-    rows = sum(len(frame["book"]["asks"]) + len(frame["book"]["bids"]) for frame in frames if "book" in frame)
-    if len(frames) > MAX_BARS or rows > grid.MAX_BOOK_ROWS:
+    markets = _markets(candidate).values()
+    count = len(next(iter(markets)))
+    rows = sum(len(bar["book"]["asks"]) + len(bar["book"]["bids"]) for bars in markets for bar in bars if "book" in bar)
+    if count > MAX_BARS or rows > grid.MAX_BOOK_ROWS:
         raise Refusal("forward_history_full")
     # Within 1% of an engine bound the account closes itself: this bar buys nothing and the next one sells.
     near = (
-        len(frames) >= MAX_BARS * 99 // 100
+        count >= MAX_BARS * 99 // 100
         or rows >= grid.MAX_BOOK_ROWS * 99 // 100
-        or body["fills"]["count"] >= grid.MAX_FILLS * 99 // 100
+        or body["fills"]["count"] >= _MAX_FILLS[_kind(pack)] * 99 // 100
     )
     close_ms = closed_ms if near and body["close_ms"] is None else body["close_ms"]
     # The bar's buys rest from its open. A freeze engaged and released since then leaves a new generation, so
     # the bar may buy only if the generation is still the one a snapshot taken at or before its open saw.
-    basis = _basis(body["snapshots"], bar["ts_ms"])
+    basis = _basis(body["snapshots"], opened)
     freeze = live_gate.freeze_state(home)
     snapshots = _snapshot(body["snapshots"], _now(), None if freeze.engaged else freeze.generation, closed_ms)
     eligible = (
@@ -587,15 +705,18 @@ def advance(home, revision_id, receipt, observation):
         and not freeze.engaged
         and freeze.generation == basis
     )
-    candidate = {**tape, "frames": frames}
-    index = len(frames) - 1
+    index = count - 1
     results = {}
     if eligible:
-        results["entries"] = _replay(pack, candidate, body["frozen_ms"], None)
-        if not any(fill["bar"] == index and fill["side"] == "buy" for fill in results["entries"]["fills"]):
-            results["reductions"] = results["entries"]  # Nothing buys on this bar, so freezing it changes nothing.
+        results["entries"] = _replay(pack, candidate, body["frozen_ms"], None, new=True)
+        # A grid's frozen bars stay out of its answer, so freezing a bar that buys nothing changes nothing. A
+        # basket's recording holds them, so each candidate needs its own replay.
+        if "frames" in candidate and not any(
+            fill["bar"] == index and fill["side"] == "buy" for fill in results["entries"]["fills"]
+        ):
+            results["reductions"] = results["entries"]
     if "reductions" not in results:
-        results["reductions"] = _replay(pack, candidate, [*body["frozen_ms"], bar["ts_ms"]], close_ms)
+        results["reductions"] = _replay(pack, candidate, [*body["frozen_ms"], opened], close_ms, new=True)
     if not _kept(body["fills"], results["reductions"]["fills"]):
         raise Refusal("forward_replay_changed")
     accounts = {}
@@ -603,7 +724,7 @@ def advance(home, revision_id, receipt, observation):
         new = {
             **body,
             "tape": candidate,
-            "frozen_ms": body["frozen_ms"] + ([bar["ts_ms"]] if name == "reductions" else []),
+            "frozen_ms": body["frozen_ms"] + ([opened] if name == "reductions" else []),
             "close_ms": close_ms,
             "snapshots": snapshots,
             "fills": {"count": len(result["fills"]), "sha256": digest(result["fills"])},

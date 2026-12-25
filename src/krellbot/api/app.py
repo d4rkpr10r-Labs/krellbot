@@ -8211,6 +8211,31 @@ def create_app(
             body.extend(chunk)
         return bytes(body)
 
+    @app.get("/api/v1/strategies/drafts/{revision_id}/download")
+    async def download_saved_revision(request: Request, revision_id: str) -> Response:
+        """One saved revision's exact stored bytes, as a file; read-only (ADR 1010).
+
+        Their SHA-256 is ``revision_id``, which the browser checks before it saves them.
+        """
+
+        from krellbot.application import strategy_bundle as bundle_app
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+        try:
+            body = await asyncio.to_thread(bundle_app.revision_download, s.home, revision_id)
+        except bundle_app.BundleRefused as refused:
+            return _bundle_refusal(refused)
+        except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
+            return _bundle_failed("revision_unavailable", "Krellbot could not read this saved revision.")
+        return Response(
+            content=body,
+            media_type="application/json",
+            headers={"Cache-Control": "no-store", "Content-Disposition": 'attachment; filename="pack.json"'},
+        )
+
     @app.get("/api/v1/strategies/bundles/{strategy_id}")
     async def export_strategy_bundle(request: Request, strategy_id: str) -> Response:
         """Download one owned strategy as a bundle file (schema ``"1"``); read-only."""

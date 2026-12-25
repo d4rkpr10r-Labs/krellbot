@@ -19,8 +19,9 @@ Rules:
 
 * The review shows the history whenever the armed pack file still has its arm's
   bytes, even when the comparison cannot run; the evidence is then ``None`` and
-  the comparison's own reason is given. Recording needs evidence, so it is
-  refused then.
+  the comparison's own reason is given. When the comparison fails outright,
+  the reason is ``replay_compare_unavailable`` and the failure is logged by its
+  type, never its text. Recording needs evidence, so it is refused then.
 * The evidence is recomputed before a decision is written, and a decision is
   refused unless it still has the key the operator was shown.
 * ``expected`` comes from the linked run's newest stored job
@@ -30,13 +31,18 @@ Rules:
   stored record of it recomputes from its inputs.
 * Lines are appended and fsynced one at a time under the ``strategy-review``
   lock, never the venue's tick lock: a paper tick and a decision never wait on
-  each other. The same decision sent again on the same evidence adds nothing.
-* A last line without its newline was cut off before the write returned, so it
-  was never acknowledged: it is not shown, and the next decision drops it. Other
-  lines that do not read back leave only the lines that do shown, marked
-  damaged. A file that cannot be read at all, or within ``LINE_MAX_BYTES`` of
-  ``LOG_MAX_BYTES``, is shown as unreadable or full. In all three cases no
-  decision is added until the file is moved aside, and the file is left as it is.
+  each other. The same decision sent again on the same evidence adds nothing,
+  even once the log is full, though not while it is damaged.
+* A last line without its newline that does not parse was cut off before the
+  write returned, so it was never acknowledged: it is not shown, and the next
+  decision drops it. A cut-off write never parses. A last line that reads back
+  whole lost only its line break: it is shown, and the next decision adds the
+  line break before its own line. Any other line that does not read back,
+  including a last line that parses but is not a decision this log can show,
+  leaves only the lines that do shown, marked damaged. A file that cannot be
+  read at all, or within ``LINE_MAX_BYTES`` of ``LOG_MAX_BYTES``, is shown as
+  unreadable or full. In all three cases no new decision is added until the
+  file is moved aside, and the file is left as it is.
 * Times are the clock's own, kept as they are when they fit the range the log
   reads back. A clock set back can give a later line an earlier time; the order
   of the lines is the order of record.
@@ -50,6 +56,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import math
 import os
 import re
@@ -75,6 +82,7 @@ from krellbot.application.paper_replay_compare import (
     MODE,
     SCHEMA_VERSION,
     STATUS_COMPARED,
+    STATUS_UNAVAILABLE,
     _paper_arm,
     project_replay_compare,
 )
@@ -94,6 +102,12 @@ LOG_MAX_BYTES = 4 * 1024 * 1024
 LINE_MAX_BYTES = 16 * 1024
 LOCK_NAME = "strategy-review"
 ENTRY_VERSION = 1
+# The comparison failed outright: the code and words the comparison's own route answers then.
+COMPARISON_FAILED = {
+    "code": "replay_compare_unavailable",
+    "message": "Krellbot could not compare this paper run.",
+    "refusal_code": None,
+}
 
 HISTORY_COMPLETE = "complete"
 HISTORY_FULL = "full"
@@ -276,7 +290,11 @@ def _review_state(
 ) -> _Review:
     """What the comparison of the paper run on ``venue``/``pair`` shows now, bound to its arm and digests."""
     before = _paper_arm(home, venue, pair)
-    body = project_replay_compare(home, venue=venue, pair=pair, read_runs=read_runs, read_history=read_history)
+    try:
+        body = project_replay_compare(home, venue=venue, pair=pair, read_runs=read_runs, read_history=read_history)
+    except Exception as exc:  # noqa: BLE001 — the history stays shown; the failure's text can hold private paths
+        logging.getLogger(__name__).warning("strategy review comparison failed: %s", type(exc).__name__)
+        body = {"status": STATUS_UNAVAILABLE, "unavailable": COMPARISON_FAILED}
     if before is None or body is None:
         raise ReviewRefused(404, "no_paper_arm", "No paper run is armed on this market.")
     revision = _revision(before)
@@ -380,6 +398,17 @@ def _entry(line: bytes, identity: tuple[str, str, str]) -> dict | None:
     return entry
 
 
+def _parses(data: bytes) -> bool:
+    """Whether ``data`` is a whole JSON document, whatever it holds. A line cut off while written never is."""
+    try:
+        json.loads(data)
+    except RecursionError:
+        return True  # Nested too deep to read to its end: no line Krellbot writes is, so it is never dropped.
+    except ValueError:
+        return False
+    return True
+
+
 def _status(complete: int, bad: int) -> str:
     if bad:
         return HISTORY_DAMAGED
@@ -420,13 +449,27 @@ def _read_log(home: Path, venue: str, pair: str, revision: str | None) -> _Log:
             bad += 1
         else:
             entries.append(entry)
+    if complete < len(data):
+        # A write cut off before its line break never parses: only that is dropped. A last line that
+        # lost only its line break is shown, and one that parses but is not a decision is damage.
+        tail = data[complete:]
+        entry = _entry(tail, (venue, pair, revision))
+        if entry is not None:
+            entries.append(entry)
+            complete = len(data)
+        elif _parses(tail):
+            bad += 1
+            complete = len(data)
     status = _status(complete, bad)
     problem = None if status == HISTORY_COMPLETE else _problem(status, file, bad)
     return _Log(file, path, data, complete, entries, status, problem)
 
 
 def _append(log: _Log, line: bytes) -> None:
-    """Append one line and fsync it, first dropping a cut-off last line that was never acknowledged."""
+    """Append ``line`` and fsync it, first dropping a cut-off last line that was never acknowledged.
+
+    A last line shown without its line break is kept: ``line`` then starts with that line break.
+    """
     path = log.path
     folder = path.parent
     folder.mkdir(mode=0o700, exist_ok=True)
@@ -530,7 +573,8 @@ def record(
 
     Recording needs evidence: when the comparison cannot run, the decision is
     refused with its reason. ``appended`` is false when the last decision
-    already is this one, on this evidence, with this reason.
+    already is this one, on this evidence, with this reason, also once the
+    log is full, so a retry after an interrupted answer reads as recorded.
     """
     home = Path(home)
     if not isinstance(review_key, str) or not _SHA.fullmatch(review_key) or decision not in DECISIONS:
@@ -551,14 +595,16 @@ def record(
                 "What the comparison shows changed since the review was read. Read it again before deciding.",
             )
         log = _read_log(home, venue, pair, state.revision)
-        if log.problem is not None:
-            raise ReviewRefused(409, log.problem["code"], log.problem["message"])
         last = log.entries[-1] if log.entries else None
         appended = last is None or (last["review_key"], last["decision"], last["reason"]) != (
             review_key,
             decision,
             reason,
         )
+        # Every line of a full log read back, so its last decision is the last one recorded. In a damaged
+        # log, a line after the last one that reads back may be a later decision.
+        if log.problem is not None and (appended or log.status != HISTORY_FULL):
+            raise ReviewRefused(409, log.problem["code"], log.problem["message"])
         if appended:
             now = _now_ms()
             if type(now) is not int or not -_MS_MAX <= now <= _MS_MAX:
@@ -576,6 +622,9 @@ def record(
                 "evidence": state.evidence,
             }
             line = _canonical(entry) + b"\n"
+            kept = log.data[: log.complete]
+            if kept and not kept.endswith(b"\n"):
+                line = b"\n" + line
             if log.complete + len(line) > LOG_MAX_BYTES:
                 raise ReviewRefused(409, "review_log_full", _problem(HISTORY_FULL, log.file)["message"])
             _append(log, line)

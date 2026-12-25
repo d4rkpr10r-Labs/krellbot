@@ -139,13 +139,41 @@ function plural(count: number, one: string): string {
   return `${count} ${one}${count === 1 ? "" : "s"}`;
 }
 
-/** "risk.stop.pct: 3 (this result: 10)": a field's exact JSON values, "not set" where a pack lacks it. */
-function differenceWords(difference: RevisionComparisonDifference): string {
+/**
+ * "risk.stop.pct: 3 (this result: 10)": a field's exact JSON values, "not set" where a pack lacks it. The path
+ * and each value sit in their own `<bdi>`, so text-direction characters in one cannot reorder the line.
+ */
+function DifferenceWords({ difference }: { difference: RevisionComparisonDifference }): JSX.Element {
+  const path = <bdi>{difference.path}</bdi>;
   if (difference.value === undefined || difference.this_result === undefined) {
-    return `${difference.path} (values not shown)`;
+    return (
+      <>
+        {path}
+        {" (values not shown)"}
+      </>
+    );
   }
-  const shown = (text: string | null): string => (text === null ? "not set" : text);
-  return `${difference.path}: ${shown(difference.value)} (this result: ${shown(difference.this_result)})`;
+  const shown = (text: string | null): JSX.Element => (text === null ? <>not set</> : <bdi>{text}</bdi>);
+  return (
+    <>
+      {path}
+      {": "}
+      {shown(difference.value)}
+      {" (this result: "}
+      {shown(difference.this_result)}
+      {")"}
+    </>
+  );
+}
+
+/** The status line for an answer: how many revisions sit side by side, and how many are left out. */
+function comparedWords({ columns, left_out: leftOut, unlisted }: Comparison): string {
+  const left = leftOut.length + unlisted;
+  if (columns.length > 1) {
+    return `${plural(columns.length, "saved revision")} side by side${left > 0 ? `, ${left} left out.` : "."}`;
+  }
+  // A revision left out may have run on exactly these conditions and failed a check.
+  return left > 0 ? `No other saved revision can be shown beside this result: ${left} left out.` : EMPTY_COPY;
 }
 
 /** A network failure or a deadline that passed: the workstation did not answer. */
@@ -224,12 +252,7 @@ export function RevisionComparison({ jobId, read, refusal = null }: RevisionComp
     load.status === "loading"
       ? WAIT_COPY
       : comparison !== null
-        ? comparison.columns.length > 1
-          ? `${plural(comparison.columns.length, "saved revision")} side by side` +
-            (comparison.left_out.length + comparison.unlisted > 0
-              ? `, ${comparison.left_out.length + comparison.unlisted} left out.`
-              : ".")
-          : EMPTY_COPY
+        ? comparedWords(comparison)
         : load.status === "refused"
           ? `This result cannot be compared. ${refusalWords(load.reason)}`
           : load.status === "busy"
@@ -290,7 +313,9 @@ function Differences({ column }: { column: RevisionComparisonColumn }): JSX.Elem
   return (
     <ul className="kbot-revision-comparison__differences">
       {differences.map((difference, index) => (
-        <li key={index}>{differenceWords(difference)}</li>
+        <li key={index}>
+          <DifferenceWords difference={difference} />
+        </li>
       ))}
       {more > 0 ? <li>{`and ${plural(more, "more field")}`}</li> : null}
     </ul>

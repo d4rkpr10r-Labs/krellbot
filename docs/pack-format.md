@@ -10,6 +10,59 @@ Spot packs use numeric schema version 1 or 1.1. Event contracts use their
 binds one BTC/USD spot input to one event contract and replays only in isolated
 paper. Nothing can arm it, and pack discovery skips it.
 
+## Using and sharing a saved pack
+
+Strategies offers a validated pack only what its kind supports. Spot packs and
+plans follow [where each behaviour runs](trading-modes.md#where-each-behaviour-runs).
+An event contract pack 2 or a joint pack 3 never opens in Run and is never
+backtested. Export an event pack, open its contract in **Prediction markets**,
+choose **Paper trade this market**, then **Strategy setup** → **Import a
+strategy pack**, and choose the file. Inspect a joint pack under **Joint BTC
+paper experiment** in Prediction markets. Until a revision is validated, none
+of these is offered, and the Prediction markets hint shows only while the
+editor holds the validated revision unchanged.
+
+**Export pack** in Strategies downloads the saved revision on screen as its
+exact stored bytes, through a read-only route that needs the workstation
+session. The browser checks that their SHA-256 is the revision id before it
+saves `pack.json`. While the editor has unsaved edits, it downloads the text as
+typed instead, and that text is not checked. A saved file that is too large or
+cannot be read, one that no longer hashes to its id, and one that holds a local
+path, a credential or a private note are refused and not sent. To share such a
+revision, remove the text in the editor, save, and export again.
+
+**Export** in the library writes a whole strategy as one strategy file. It is
+refused when the strategy is too large for one file, and when any revision
+saved under that id, its saved date or a research result holds a local path, a
+credential or a private note. The refusal names the newest revision that does,
+and the field, when it is one of the pack's own, such as `label` or `origin`.
+To share the strategy, copy its newest spot revision as new, remove any path,
+credential or note from the copy, save it and export the copy. Importing a
+strategy file creates drafts of its spot revisions only, leaves event and joint
+revisions out, and changes nothing already on this computer.
+
+This check looks for known shapes; it is not a guarantee. Read a file before
+you share it. It refuses:
+
+- local paths: `C:\…` or `C:/…`, `\\server\…`, `//server/share`, `smb://…`,
+  `/home/you/…`, `~/…`, `$HOME/…`, `%USERPROFILE%\…` and `file:/…`;
+- credentials: a password in an address (`https://user:password@…`), Slack,
+  Discord and Telegram webhook addresses, a label named for a credential such
+  as `client_secret=`, `api key:`, `Password:` or `seed phrase:`, and a long
+  key-like value after `Bearer`, a name ending in `token` or `key`, or a name
+  holding `secret` or `credential`;
+- private notes: a label such as `private notes:`.
+
+An ordinary word after `token`, `secret` or `Bearer` ("Token = SOL", "My
+secret: patience"), a slash between words or numbers ("SMA 10 / 30") and a
+Reddit name such as `/r/algotrading/` still export. It still lets through, for
+example, an ordinary-looking password after a bare label (`secret: hunter2`), a
+relative path (`../data/x.csv`), a key far from its label and a label of more
+than two words (`API key (read only): …`), and it refuses by mistake, for
+example, "Password: none needed" and words between slashes ("Plan B: /buy/
+dips"). [ADR 1010](adr/1010-pack-export-and-routing.md) gives the full rule and
+more examples of both; neither list is complete.
+
 ## Spot execution plans (1.1)
 
 In **Strategies → Technical JSON**, start with a v1 document, change

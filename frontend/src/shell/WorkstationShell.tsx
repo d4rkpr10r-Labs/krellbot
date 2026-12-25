@@ -726,6 +726,7 @@ export function WorkstationShell({
       setSavedRevision({
         revision_id: summary.revision_id,
         state: summary.state,
+        runnable: summary.runnable,
         bytes,
       });
       setEditedPack(null);

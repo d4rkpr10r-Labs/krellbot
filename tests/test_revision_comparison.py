@@ -295,6 +295,28 @@ def test_a_revision_run_on_any_other_condition_is_left_out_with_that_reason(
     assert body["left_out"] == [{"revision_id": revision, "job_id": job.id, "reason": reason}]
 
 
+def test_starting_cash_written_with_other_trailing_zeros_is_the_same_cash(home: Path, monkeypatch) -> None:
+    bench = _Bench(home, monkeypatch)
+    ids, _revisions = bench.seed(1)
+    tenths = bench.run(bench.revision(1), starting_cash="10000.0")
+    cents = bench.run(bench.revision(2), starting_cash="10000.00")
+    written = [
+        json.loads(bench.costs(job_id).read_text(encoding="utf-8"))["starting_cash"] for job_id in (tenths, cents)
+    ]
+    assert written == ["10000.0", "10000.00"]
+
+    for opened, columns, text in (
+        (ids[0], [ids[0], cents, tenths], "10000"),
+        (cents, [cents, tenths, ids[0]], "10000.00"),
+    ):
+        status, _headers, body = bench.compare(opened)
+
+        assert status == 200, body
+        assert _job_ids(body) == columns
+        # The condition is stated as the open result's own costs record writes it.
+        assert body["conditions"]["starting_cash"] == text
+
+
 def test_a_revision_run_more_than_once_gets_one_column_from_its_newest_matching_run(home: Path, monkeypatch) -> None:
     bench = _Bench(home, monkeypatch)
     ids, revisions = bench.seed(3)
@@ -310,6 +332,105 @@ def test_a_revision_run_more_than_once_gets_one_column_from_its_newest_matching_
     assert status == 200, body
     assert _job_ids(body) == [ids[0], again, ids[2]]
     assert body["left_out"] == []
+
+
+def test_a_revision_whose_newest_run_fails_a_check_is_shown_from_an_older_run_that_passes(
+    home: Path, monkeypatch
+) -> None:
+    bench = _Bench(home, monkeypatch)
+    ids, revisions = bench.seed(2)
+    newest = bench.run(revisions[1])
+    # Its newest run on these conditions kept no costs record; the run before it did.
+    bench.costs(newest).unlink()
+
+    status, _headers, body = bench.compare(ids[0])
+
+    assert status == 200, body
+    assert _job_ids(body) == [ids[0], ids[1]]
+    assert body["left_out"] == []
+
+    # With no run of it that passes, the reason its newest run gives stands.
+    bench.costs(ids[1]).write_bytes(b"{}")
+    status, _headers, body = bench.compare(ids[0])
+
+    assert status == 200, body
+    assert _job_ids(body) == [ids[0]]
+    assert body["left_out"] == [{"revision_id": revisions[1], "job_id": newest, "reason": "costs_unavailable"}]
+
+    # Unless the checks run out before that older run: it might have passed, so the revision is not checked.
+    monkeypatch.setattr(revision_comparison, "MAX_COLUMNS", 2)
+    status, _headers, body = bench.compare(ids[0])
+
+    assert status == 200, body
+    assert body["left_out"] == [{"revision_id": revisions[1], "job_id": ids[1], "reason": "not_checked"}]
+
+
+def test_left_out_revisions_are_listed_by_their_newest_run_newest_first(home: Path, monkeypatch) -> None:
+    bench = _Bench(home, monkeypatch)
+    ids, _revisions = bench.seed(1)
+    window, costs, locked, cash = (
+        bench.revision(1),
+        bench.revision(2),
+        bench.revision(3, timeframe="4h"),
+        bench.revision(4),
+    )
+    bench.run(window, to_ms=4 * HOUR_MS)
+    other_costs = bench.run(costs, fee_bps=30)
+    # The newest run of a revision gives its reason, not an older run on other conditions still.
+    newest = bench.run(window, fee_bps=30)
+    covered = bench.run(locked, timeframe="1h")
+    other_cash = bench.run(cash, starting_cash=50000)
+    real_costs = bench.jobs.costs_side_car
+
+    def costs_side_car(job_id):
+        # Taken after this run's own lock check: only the last read of the locks hides it.
+        if job_id == covered:
+            _lock(home, "4h")
+        return real_costs(job_id)
+
+    monkeypatch.setattr(bench.jobs, "costs_side_car", costs_side_car)
+
+    status, _headers, body = bench.compare(ids[0])
+
+    assert status == 200, body
+    assert _job_ids(body) == [ids[0]]
+    assert body["left_out"] == [
+        {"revision_id": cash, "job_id": other_cash, "reason": "other_starting_cash"},
+        {"revision_id": locked, "job_id": covered, "reason": "holdout_overlap"},
+        {"revision_id": window, "job_id": newest, "reason": "other_costs"},
+        {"revision_id": costs, "job_id": other_costs, "reason": "other_costs"},
+    ]
+
+
+def test_a_run_whose_record_names_another_revision_is_never_shown_as_that_revision(home: Path, monkeypatch) -> None:
+    bench = _Bench(home, monkeypatch)
+    ids, revisions = bench.seed(3)
+    jobs = bench.jobs
+    record = jobs._jobs[ids[2]].run
+    figure = revision_comparison._decimal_text(
+        jobs._jobs[ids[2]].result["legacy_receipt"]["metrics"]["total_return_pct"]
+    )
+    never_run = bench.revision(5)
+    # The run id does not cover the request: only the pack the run scored ties it to the revision its record names.
+    record["request"]["revision_id"] = never_run
+
+    status, _headers, body = bench.compare(ids[0])
+
+    assert status == 200, body
+    assert _job_ids(body) == [ids[0], ids[1]]
+    assert body["left_out"] == [{"revision_id": never_run, "job_id": ids[2], "reason": "revision_unverified"}]
+    assert record["run_id"] not in json.dumps(body)
+    assert figure not in [column["total_return_pct"] for column in body["columns"]]
+
+    # Named as a revision with a run of its own, that revision is shown from its own run.
+    record["request"]["revision_id"] = revisions[1]
+    status, _headers, body = bench.compare(ids[0])
+
+    assert status == 200, body
+    assert _job_ids(body) == [ids[0], ids[1]]
+    assert body["left_out"] == []
+    assert record["run_id"] not in json.dumps(body)
+    assert figure not in [column["total_return_pct"] for column in body["columns"]]
 
 
 def test_a_revision_whose_stored_files_no_longer_check_out_is_left_out(home: Path, monkeypatch) -> None:
@@ -360,6 +481,29 @@ def test_a_revision_whose_meta_is_damaged_keeps_its_column_without_a_saved_time(
     assert status == 200, body
     assert [column["saved_at"] for column in body["columns"]][1:] == [None]
     assert body["columns"][0]["saved_at"] is not None
+
+
+def test_a_saved_time_in_any_other_form_than_the_store_writes_is_not_shown(home: Path, monkeypatch) -> None:
+    bench = _Bench(home, monkeypatch)
+    ids, revisions = bench.seed(2)
+    meta_file = bench.meta(revisions[1])
+    meta = json.loads(meta_file.read_text(encoding="utf-8"))
+    # Nothing seals the meta, and the screen reads a saved time only in the form the store writes.
+    for created_at in (
+        "2026-12-01 00:00:05",
+        "2026-12-01T00:00:05+00:00",
+        "2026-12-01T00:00:05.5Z",
+        "2026-12-01T00:00:05Z and more",
+        1764547205,
+    ):
+        meta_file.write_text(json.dumps({**meta, "created_at": created_at}), encoding="utf-8")
+
+        status, _headers, body = bench.compare(ids[0])
+
+        assert status == 200, body
+        assert [column["saved_at"] for column in body["columns"]][1:] == [None], created_at
+    meta_file.write_text(json.dumps(meta), encoding="utf-8")
+    assert bench.compare(ids[0])[2]["columns"][1]["saved_at"] == meta["created_at"]
 
 
 def test_a_pack_value_that_cannot_be_served_as_text_is_listed_by_its_path_alone(home: Path, monkeypatch) -> None:
@@ -420,6 +564,26 @@ def test_runs_still_going_are_compared_only_once_they_finish(home: Path, monkeyp
     assert _wait_terminal(bench.app, *bench.auth, job["id"])["state"] == "succeeded"
     finished = bench.compare(ids[0])[2]
     assert _job_ids(finished) == [ids[0], job["id"], ids[1]]
+
+
+def test_a_run_still_going_for_another_strategy_is_never_listed(home: Path, monkeypatch) -> None:
+    bench = _Bench(home, monkeypatch)
+    ids, _revisions = bench.seed(2)
+    other = bench.revision(5, id="synthetic-other-strategy")
+    entered, release = _block_runs_for(monkeypatch, bench.service.revision_path(other))
+    try:
+        status, job = _submit_job(bench.app, *bench.auth, _request(None, bench.csv, revision_id=other))
+        assert status == 200, job
+        assert entered.wait(10)
+        _wait_state(bench.app, *bench.auth, job["id"], "running")
+        status, _headers, running = bench.compare(ids[0])
+    finally:
+        release.set()
+
+    assert status == 200, running
+    assert (_job_ids(running), running["left_out"]) == ([ids[0], ids[1]], [])
+    assert _wait_terminal(bench.app, *bench.auth, job["id"])["state"] == "succeeded"
+    assert bench.compare(ids[0])[2] == running
 
 
 def test_a_later_holdout_lock_or_a_confirmation_run_keeps_every_figure_of_its_run_out(home: Path, monkeypatch) -> None:

@@ -6,9 +6,11 @@ revisions they ran. It never starts a run and never writes.
 
 The result the comparison is asked for sets the conditions: its market and
 timeframe, dataset bytes, window and holdout bounds, costs, engine, bar
-times and starting cash. Every other saved revision of its strategy with a
-run on exactly those conditions gets one column, from its newest such run;
-every other revision is left out with a reason. A column is shown only when
+times and starting cash. Each other saved revision of its strategy with a
+run on exactly those conditions that passes every check gets one column,
+from its newest such run. Every other revision with a run is left out with
+the reason its newest run gives, or as not checked when a run of it on
+those conditions is past the cap below. A column is shown only when
 its run record still hashes to its run id and names its receipt, the
 receipt states the record's inputs, the saved revision's bytes still hash
 to its id and are the pack the run scored, no holdout lock covers a bar it
@@ -42,6 +44,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from krellbot.api.jobs import (
+    _RECEIPT_RUN_INPUT_KEYS,
     JOB_KIND_RESEARCH_BACKTEST,
     JOB_STATE_SUCCEEDED,
     JOB_STATES_TERMINAL,
@@ -92,18 +95,6 @@ _SHARED_INPUTS = (
     (OTHER_WINDOW, ("from_ms", "to_ms", "holdout_from_ms", "holdout_to_ms")),
     (OTHER_COSTS, ("fee_bps", "slippage_bps", "slippage_mult")),
     (OTHER_ENGINE, ("engine_version",)),
-)
-# The run inputs a receipt states itself (``jobs._RECEIPT_RUN_INPUT_KEYS``).
-_RECEIPT_INPUTS = (
-    "pack_sha256",
-    "data_manifest_sha256",
-    "engine_version",
-    "fee_bps",
-    "slippage_bps",
-    "slippage_mult",
-    "venue",
-    "pair",
-    "tf",
 )
 _PERCENTS = ("total_return_pct", "max_drawdown_pct", "exposure_pct")
 _REVISION_ID = re.compile(r"[0-9a-f]{64}")
@@ -215,7 +206,8 @@ def _checked(home: Path, jobs: JobManager, service: StrategyDraftService, row: d
         bound = (
             compute_run_id(**inputs) == run["run_id"]
             and receipt_canonical_sha256(receipt) == run["receipt_canonical_sha256"]
-            and all(receipt[name] == inputs[name] for name in _RECEIPT_INPUTS if name in receipt)
+            # The run inputs a receipt states itself must be the record's.
+            and all(receipt[name] == inputs[name] for name in _RECEIPT_RUN_INPUT_KEYS if name in receipt)
         )
         metrics = receipt["metrics"]
         figures = {name: _decimal_text(metrics[name]) for name in _PERCENTS}
@@ -378,10 +370,11 @@ def compare(home: Path, jobs: JobManager, job_id: str) -> tuple[dict | None, str
                 _REVISION_ID.fullmatch(revision) is None or service.strategy_id_of(revision) != strategy_id
             ):
                 continue
-            # Left-out revisions are listed by their newest run, newest first.
+            # Left-out revisions are listed newest first, by where their newest run comes.
             seen.setdefault(revision, position)
             reason = _difference(row, anchor)
             if reason is None and checks >= MAX_COLUMNS:
+                # A run past the cap might have passed: its revision is listed as not checked, by this run.
                 placed.add(revision)
                 left[revision] = (row["job_id"], NOT_CHECKED)
                 continue
@@ -391,20 +384,19 @@ def compare(home: Path, jobs: JobManager, job_id: str) -> tuple[dict | None, str
                 if not _same_bars(row["trace"], anchor["trace"]):
                     reason = OTHER_BARS
             if reason is not None:
-                # The newest run's reason stands unless an older run of the revision matches.
+                # The newest run's reason stands unless an older run of the revision gets a column.
                 left.setdefault(revision, (row["job_id"], reason))
                 continue
             checked, reason = _checked(home, jobs, service, row, window)
             if checked is not None and Decimal(checked.starting_cash) != cash:
-                # Starting cash is one of the conditions: an older run of the revision may still match.
-                left.setdefault(revision, (row["job_id"], OTHER_STARTING_CASH))
+                checked, reason = None, OTHER_STARTING_CASH
+            if checked is None:
+                # As above: an older run of the revision on these conditions may still pass every check.
+                left.setdefault(revision, (row["job_id"], reason))
                 continue
             placed.add(revision)
-            if checked is None:
-                left[revision] = (row["job_id"], reason)
-            else:
-                left.pop(revision, None)
-                passed.append(checked)
+            left.pop(revision, None)
+            passed.append(checked)
         # Once more after the last column: a lock taken while the columns were read hides what it covers.
         locks = _locks(home)
         if _covered(locks, first.lock_key, window):

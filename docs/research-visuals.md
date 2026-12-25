@@ -194,13 +194,13 @@ Columns, in order: `entry_ts_ms`, `exit_ts_ms`, `bars_held`, `qty`,
 Open a finished backtest of a saved revision and choose **Compare saved
 revisions**, under per-bar equity. Nothing is read until you do. The open
 result comes first, then every other saved revision of the same strategy
-that has a run on exactly its conditions: one column per revision, from
-its newest such run. Columns follow the second each run was made, newest
-first; runs made in the same second follow their job ids, so the order
-stays the same after a restart, though it is not the order they ran.
-Nothing is ranked, and nothing is run or written. A run you made in this
-session from a strategy file, or as a confirmation run, is not offered a
-comparison at all.
+that has a run on exactly its conditions passing every check below: one
+column per revision, from its newest such run. Columns follow the second
+each run was made, newest first; runs made in the same second follow their
+job ids, so the order stays the same after a restart, though it is not the
+order they ran. Nothing is ranked, and nothing is run or written. A run you
+made in this session from a strategy file, or as a confirmation run, is not
+offered a comparison at all.
 
 The conditions are the market and timeframe, the dataset bytes
 (`data_manifest_sha256`), the window and holdout asked for, the bar times
@@ -209,6 +209,13 @@ starting cash. Starting cash is in neither the run id nor the receipt, so
 it is read from the run's costs record (`research-costs/<job_id>.json`),
 which every backtest that has succeeded since M31.7 keeps, and only when
 that record names the run's receipt. A run without one cannot be compared.
+Cash is compared as a number, so `10000` and `10000.00` are the same.
+Neither the costs record nor a revision's saved time carries a seal. A
+damaged costs record leaves its run out, and a saved time in any other
+form than the draft store writes is not shown. An edited costs record that
+still names the receipt is trusted, so it could admit a run made with other
+cash; that run's figures then differ from what the stated cash would give
+only through the rounding of order sizes.
 
 A column is shown only when every check passes: the saved revision's
 bytes still hash to its id and are the pack the run scored, the run record
@@ -223,7 +230,10 @@ fields where its strategy differs from the open result's, with both exact
 values, and counts the rest. **Run identities** lists each column's
 revision, job, run id and receipt digest.
 
-A saved revision without a column is listed with its reason:
+A saved revision that has a run but no column is listed once, with the
+reason its newest run gives, or as `not_checked` when a run of it on these
+conditions is past the limit on checks. A saved revision never run is not
+listed.
 
 | Reason | Meaning |
 | --- | --- |

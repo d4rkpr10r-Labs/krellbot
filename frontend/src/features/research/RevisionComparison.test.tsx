@@ -173,6 +173,25 @@ describe("Saved revisions side by side", () => {
     );
   });
 
+  it("keeps text-direction characters in a difference inside their own field", async () => {
+    const value = comparison(2);
+    value.columns[1].differences = [
+      { path: "label", value: '"\u202Eabc"', this_result: '"Synthetic run identity"' },
+      { path: "extra", value: null, this_result: '"\u2067x"' },
+    ];
+    await compare(async () => loaded(value));
+    const items = within(screen.getByRole("table")).getAllByRole("listitem");
+    // Each path and value is isolated, so a right-to-left override cannot reorder the words around it.
+    expect(items.map((item) => Array.from(item.querySelectorAll("bdi"), (part) => part.textContent))).toEqual([
+      ["label", '"\u202Eabc"', '"Synthetic run identity"'],
+      ["extra", '"\u2067x"'],
+    ]);
+    expect(items.map((item) => item.textContent)).toEqual([
+      'label: "\u202Eabc" (this result: "Synthetic run identity")',
+      'extra: not set (this result: "\u2067x")',
+    ]);
+  });
+
   it("shows a window bound past the calendar's range as its raw value instead of failing", async () => {
     const value = comparison(2);
     value.conditions.from_ms = -9007199254740991;
@@ -229,12 +248,23 @@ describe("Saved revisions side by side", () => {
   });
 
   it("says so when no other saved revision ran on these conditions", async () => {
-    const value = comparison(1);
-    value.left_out = [{ revision_id: revision(5), job_id: "job-5", reason: "other_dataset" }];
-    await compare(async () => loaded(value));
+    await compare(async () => loaded(comparison(1)));
     expect(screen.queryByRole("table")).toBeNull();
     expect(screen.queryByRole("checkbox")).toBeNull();
     expect(status()).toMatch(/^No other saved revision of this strategy has a run on exactly these conditions yet/);
+  });
+
+  it("never says no other revision ran on these conditions while one is left out", async () => {
+    const value = comparison(1);
+    // A run on exactly these conditions whose costs record is gone is left out, not missing.
+    value.left_out = [
+      { revision_id: revision(5), job_id: "job-5", reason: "costs_unavailable" },
+      { revision_id: revision(6), job_id: "job-6", reason: "other_dataset" },
+    ];
+    value.unlisted = 1;
+    await compare(async () => loaded(value));
+    expect(screen.queryByRole("table")).toBeNull();
+    expect(status()).toBe("No other saved revision can be shown beside this result: 3 left out.");
     expect(screen.getByText(/It ran on other data\./)).toBeTruthy();
   });
 
@@ -448,6 +478,20 @@ describe("In a research result", () => {
         "compare it with.",
     );
     expect(client.getRevisionComparison).not.toHaveBeenCalled();
+  });
+
+  it("drops what it knew of the run made here once another result is opened", async () => {
+    const client = researchClient();
+    const view = render(<ResearchView client={client} />);
+    runFromTheForm();
+    const refused = await screen.findByTestId("research-revision-comparison");
+    expect(within(refused).queryByRole("button")).toBeNull();
+
+    view.rerender(<ResearchView client={client} openedJob={{ id: "job-stored" }} />);
+    fireEvent.click(await screen.findByRole("button", { name: "Compare saved revisions" }));
+    await act(async () => {});
+    expect(client.getRevisionComparison).toHaveBeenCalledTimes(1);
+    expect(client.getRevisionComparison).toHaveBeenCalledWith("job-stored", expect.anything());
   });
 
   it("offers to compare a run made here from a saved revision", async () => {
