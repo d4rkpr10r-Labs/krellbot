@@ -85,6 +85,7 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal, DecimalException
 from pathlib import Path
 
+from krellbot.application.timed_equity import marks as equity_marks
 from krellbot.backtest import engine as backtest_engine
 from krellbot.backtest.engine import Backtester, BarRecord
 from krellbot.backtest.metrics import (
@@ -92,6 +93,7 @@ from krellbot.backtest.metrics import (
     INTERVAL_MIN_ROUND_TRIPS,
     INTERVAL_Z,
     ReturnUncertainty,
+    buy_and_hold_curve,
     longest_drawdown,
     return_risk,
     round_trip_return_uncertainty,
@@ -271,6 +273,9 @@ class ResearchResult:
     holdout_check: HoldoutCheck | None = None
     # Attached to the result without changing the canonical receipt or trace.
     fill_model: dict | None = None
+    # Each bar's (time, equity mark, buy-and-hold mark) as exact text, for the
+    # research charts only; never in the receipt, detail or stored result.
+    timed_equity: list | None = None
 
 
 @dataclass
@@ -774,6 +779,19 @@ class ResearchService:
             except ArithmeticError:
                 # As for costs: the receipt stands and the analytics read unavailable.
                 analytics = None
+        # Each bar's exact equity and buy-and-hold marks, for the research
+        # charts only (ADR 0814): the receipt's own curves, recomputed in the
+        # receipt's context, and never part of the receipt or the trace.
+        timed_equity = None
+        if with_analytics and _runs_targets(bt):
+            try:
+                benchmark = buy_and_hold_curve(
+                    records, Decimal(request.starting_cash), fee_bps, slippage_bps, slippage_mult
+                )
+            except ArithmeticError:
+                benchmark = None
+            if benchmark is not None:
+                timed_equity = equity_marks(records, benchmark)
         _reach(checkpoint, PHASE_RECEIPT, resolved)
         return ResearchResult(
             ok=True,
@@ -785,6 +803,7 @@ class ResearchService:
             costs=costs,
             holdout_check=holdout_check,
             analytics=analytics,
+            timed_equity=timed_equity,
         )
 
     def run_with_cost_reruns(self, request: ResearchRequest) -> ResearchResult:

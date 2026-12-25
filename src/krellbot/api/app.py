@@ -33,10 +33,13 @@ from krellbot import release_policy
 from krellbot.agent import audit as agent_audit
 from krellbot.api.jobs import (
     BATCH_UNAVAILABLE_MESSAGE,
+    EQUITY_UNAVAILABLE_MESSAGE,
+    EQUITY_UNREADABLE_MESSAGE,
     JOB_ERROR_ANALYTICS_UNAVAILABLE,
     JOB_ERROR_BATCH_UNAVAILABLE,
     JOB_ERROR_COSTS_UNAVAILABLE,
     JOB_ERROR_COVERAGE_UNAVAILABLE,
+    JOB_ERROR_EQUITY_UNREADABLE,
     JOB_ERROR_FILLS_UNAVAILABLE,
     JOB_ERROR_LABEL_UNAVAILABLE,
     JOB_ERROR_NOT_A_BATCH,
@@ -3011,6 +3014,68 @@ def create_app(
             status_code=200,
             headers={"Cache-Control": "no-store"},
         )
+
+    # One per-bar equity read and render at a time: at the 1,000,000-row cap
+    # each holds about 0.5 to 0.8 GB in a worker of the default thread pool.
+    # Other equity reads wait for their turn on the event loop, in no worker;
+    # no other route waits for it. A turn ends when its worker is done,
+    # whether it answered or raised. The server does not cancel a request
+    # whose client has gone, so an abandoned read still waits, takes its turn
+    # and finishes. Only a cancelled request takes none: cancelled while it
+    # waits, it never reads; cancelled while it reads, it keeps its turn until
+    # its worker is done.
+    equity_turn = asyncio.Semaphore(1)
+
+    @app.get("/api/v1/jobs/{job_id}/equity")
+    async def get_job_equity(request: Request, job_id: str) -> Response:
+        """Serve a succeeded research.backtest's per-bar equity and buy-and-hold marks (ADR 0814).
+
+        Same session gate as the result route (``_gate_get``); read-only. Each
+        row is ``[bar_ts, equity, buy_and_hold, drawdown_pct]`` in trace order,
+        with the UTC monthly returns beside them; the stored result and the
+        receipt are untouched. These are backtest figures, not market
+        performance. A run with no side-car is 404 ``equity_unavailable``; one
+        whose side-car cannot be read or does not match the job, its run, its
+        receipt or its bars is 404 ``equity_unreadable``. Neither names a path.
+        One series is read and rendered at a time (``equity_turn``).
+        """
+
+        s = _state(request.app)
+        denied = _gate_get(request, s)
+        if denied is not None:
+            return denied
+
+        if s.jobs.get(job_id) is None:
+            return JSONResponse(
+                {"code": JOB_ERROR_NOT_FOUND, "message": "job not found"},
+                status_code=404,
+            )
+
+        def read_and_render() -> Response:
+            no_store = {"Cache-Control": "no-store"}
+            series, code = s.jobs.equity_for(job_id)
+            if series is None:
+                unreadable = code == JOB_ERROR_EQUITY_UNREADABLE
+                message = EQUITY_UNREADABLE_MESSAGE if unreadable else EQUITY_UNAVAILABLE_MESSAGE
+                return JSONResponse({"code": code, "message": message}, status_code=404, headers=no_store)
+            return JSONResponse(series, headers=no_store)
+
+        def end_turn(done: asyncio.Future) -> None:
+            equity_turn.release()
+            # Mark a failure seen: the request may have been cancelled and no
+            # longer await it, which would log "exception was never retrieved".
+            if not done.cancelled():
+                done.exception()
+
+        await equity_turn.acquire()
+        try:
+            work = asyncio.ensure_future(asyncio.to_thread(read_and_render))
+        except BaseException:
+            equity_turn.release()
+            raise
+        work.add_done_callback(end_turn)
+        # Shielded: a request cancelled while its read runs keeps the turn until the worker is done.
+        return await asyncio.shield(work)
 
     @app.get("/api/v1/jobs/{job_id}/analytics")
     async def get_job_analytics(request: Request, job_id: str) -> Response:
