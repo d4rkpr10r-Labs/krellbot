@@ -3,6 +3,7 @@
 import json
 import os
 import subprocess
+import sys
 import types
 
 import pytest
@@ -13,6 +14,7 @@ from tests.test_prediction_large_recording import write_recording
 
 COMMIT = "a" * 40
 # The line the same route prints for 250 frames, less its seconds. A changed decision, account or model fails CI here.
+# If they change on purpose, run `python -m bench.large_replay` too and update `REFERENCE` from its refusal.
 SHORT = {
     "frames": 250,
     "levels_per_side": 50,
@@ -90,6 +92,22 @@ def test_the_command_uploads_a_recording_of_the_reference_size():
     assert upload.size == bench.REFERENCE["bytes"]
 
 
+@pytest.fixture
+def isolated_git(monkeypatch):
+    """Neither the developer's global nor the system Git settings apply, in these commands or in the bench's own."""
+    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+
+
+def tracked(root, *names):
+    """A Git checkout at root whose index holds these files."""
+    for name in names:
+        (root / name).parent.mkdir(parents=True, exist_ok=True)
+        (root / name).write_bytes(b"")
+    subprocess.check_output(["git", "init", "-q", str(root)])
+    subprocess.check_output(["git", "-C", str(root), "add", *names])
+
+
 def module(path):
     """A loaded module as the import system leaves it: a file, or only a search path for a namespace package."""
     loaded = types.ModuleType("loaded")
@@ -100,8 +118,12 @@ def module(path):
     return loaded
 
 
-def test_every_loaded_engine_workload_bench_and_script_module_must_come_from_this_checkout(tmp_path, monkeypatch):
+def test_every_loaded_engine_workload_bench_and_script_module_must_be_tracked_in_this_checkout(
+    tmp_path, monkeypatch, isolated_git
+):
     root, other = tmp_path / "checkout", tmp_path / "other"
+    files = ("src/krellbot/__init__.py", "src/krellbot/api/predictions.py", "tests/test_prediction_large_recording.py")
+    tracked(root, *files, "bench/runner.py", "scripts/freeze.py")
     monkeypatch.setattr(bench, "ROOT", root)
     own = {
         "krellbot": module(root / "src" / "krellbot" / "__init__.py"),
@@ -120,6 +142,9 @@ def test_every_loaded_engine_workload_bench_and_script_module_must_come_from_thi
         ("tests.test_prediction_large_recording", other / "tests" / "test_prediction_large_recording.py"),
         ("bench.runner", root / "src" / "bench" / "runner.py"),
         ("scripts.freeze", other / "scripts" / "freeze.py"),
+        # An untracked or ignored file beside the tracked source, such as a sourceless package or an extension.
+        ("krellbot.api.predictions", root / "src" / "krellbot" / "api" / "predictions" / "__init__.pyc"),
+        ("krellbot.api.predictions", root / "src" / "krellbot" / "api" / "predictions.so"),
     ):
         with pytest.raises(ValueError, match=f"this checkout's own code: {name} loads from "):
             bench.check_code({**own, name: module(path)})
@@ -128,10 +153,11 @@ def test_every_loaded_engine_workload_bench_and_script_module_must_come_from_thi
         bench.check_code({**own, "krellbot.generated": built})
 
 
-def test_a_link_counts_where_it_leads(tmp_path, monkeypatch):
+def test_a_link_counts_where_it_leads(tmp_path, monkeypatch, isolated_git):
     root, linked, other = tmp_path / "checkout", tmp_path / "linked", tmp_path / "other"
-    for folder in (root / "src" / "krellbot", linked / "src", other / "krellbot"):
-        folder.mkdir(parents=True)
+    tracked(root, "src/krellbot/__init__.py")
+    tracked(linked, "src/README.md")
+    other.joinpath("krellbot").mkdir(parents=True)
     try:
         (tmp_path / "alias").symlink_to(root, target_is_directory=True)
         (linked / "src" / "krellbot").symlink_to(other / "krellbot", target_is_directory=True)
@@ -144,6 +170,20 @@ def test_a_link_counts_where_it_leads(tmp_path, monkeypatch):
     monkeypatch.setattr(bench, "ROOT", linked)
     with pytest.raises(ValueError, match="this checkout's own code: krellbot loads from "):
         bench.check_code({"krellbot": module(linked / "src" / "krellbot" / "__init__.py")})
+
+
+def test_another_copy_of_this_command_run_as_a_script_is_refused(tmp_path):
+    copy = tmp_path / "bench" / "large_replay.py"
+    copy.parent.mkdir()
+    copy.write_bytes((bench.ROOT / "bench" / "large_replay.py").read_bytes())
+    # Its imports resolve to this checkout, which would then name its own commit for the copy's code.
+    env = dict(os.environ, PYTHONPATH=os.pathsep.join([str(bench.ROOT / "src"), str(bench.ROOT)]))
+    env.update(KRELLBOT_HOME=str(tmp_path / "home"), PYTHONDONTWRITEBYTECODE="1")
+    # With -O the copy can only stop at a check: it refuses to replay without assertions.
+    command = [sys.executable, "-O", str(copy), str(tmp_path / "receipt.json")]
+    run = subprocess.run(command, env=env, capture_output=True, timeout=120, check=False)
+    assert run.returncode == 1 and not (tmp_path / "receipt.json").exists()
+    assert b"own code: bench.large_replay loads from " in run.stderr
 
 
 def test_code_from_elsewhere_is_refused_before_and_after_the_replay_without_output(workloads, tmp_path, monkeypatch):
@@ -220,11 +260,9 @@ def test_invalid_clock_rejected(invalid):
         bench.document(line(invalid), COMMIT, fingerprint(bench.UNUSED))
 
 
-def test_only_a_checkout_where_git_can_see_every_change_names_its_commit(tmp_path, monkeypatch):
-    # Neither the developer's global nor the system Git settings apply, in these commands or in the bench's own.
-    monkeypatch.setenv("GIT_CONFIG_NOSYSTEM", "1")
-    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
-
+def test_only_the_top_of_a_checkout_where_git_can_see_every_change_names_its_commit(
+    tmp_path, monkeypatch, isolated_git
+):
     def git(*args):
         return subprocess.check_output(["git", "-C", str(tmp_path), *args], text=True).strip()
 
@@ -261,6 +299,18 @@ def test_only_a_checkout_where_git_can_see_every_change_names_its_commit(tmp_pat
         git("reset", "-q", "--hard")
         git("clean", "-qfd")
         assert bench.revision() == git("rev-parse", "HEAD")
+    # A folder inside another checkout, such as an exported copy, is not a checkout of its own.
+    monkeypatch.setattr(bench, "ROOT", tmp_path / "ignored")
+    with pytest.raises(ValueError, match="clean Git checkout"):
+        bench.revision()
+    # A linked worktree is, unless Git is pointed at another working tree.
+    git("worktree", "add", "-q", "--detach", str(tmp_path / "ignored" / "linked"))
+    monkeypatch.setattr(bench, "ROOT", tmp_path / "ignored" / "linked")
+    assert bench.revision() == git("rev-parse", "HEAD")
+    monkeypatch.setenv("GIT_DIR", str(tmp_path / ".git"))
+    monkeypatch.setenv("GIT_WORK_TREE", str(tmp_path))
+    with pytest.raises(ValueError, match="clean Git checkout"):
+        bench.revision()
 
 
 def test_a_changed_checkout_or_machine_is_refused_before_and_after_the_replay_without_output(

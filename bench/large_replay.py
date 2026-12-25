@@ -43,18 +43,22 @@ RECEIPT = {"format", "revision", "machine", "machine_sha256", "workload_sha256",
 RECEIPT |= {"final_ledger_sha256", "run"}
 
 
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=ROOT)
+
+
 def revision():
-    """The commit, only when Git sees nothing that differs from it. Ignored files do not count."""
-
-    def git(*args):
-        return subprocess.check_output(["git", *args], cwd=ROOT)
-
+    """The commit, only when ROOT is the top of its own checkout and Git sees nothing that differs from it."""
     try:
         commit = git("rev-parse", "HEAD").decode().strip()
+        # Not a folder inside another checkout, nor a tree that GIT_DIR or GIT_WORK_TREE point Git away to.
+        top = Path(os.fsdecode(git("rev-parse", "--show-toplevel")).rstrip("\n")).resolve()
         # Name the untracked files whatever status.showUntrackedFiles says. Lowercase tags are assume-unchanged
         # files and S marks skip-worktree: Git stops comparing both with the working tree.
-        changed = git("status", "--porcelain", "--untracked-files=all") or any(
-            entry[:1].islower() or entry[:1] == b"S" for entry in git("ls-files", "-v", "-z").split(b"\0")
+        changed = (
+            top != Path(ROOT).resolve()
+            or git("status", "--porcelain", "--untracked-files=all")
+            or any(entry[:1].islower() or entry[:1] == b"S" for entry in git("ls-files", "-v", "-z").split(b"\0"))
         )
     except (OSError, subprocess.CalledProcessError):
         commit, changed = "", True
@@ -64,9 +68,15 @@ def revision():
 
 
 def check_code(modules=None):
-    """Every loaded engine, workload, bench and script module must be a file of this checkout, the engine in src."""
+    """Every loaded engine, workload, bench and script module, this one included, must be a file Git tracks here."""
     root = Path(ROOT).resolve()
-    for name, module in list((sys.modules if modules is None else modules).items()):
+    try:
+        tracked = {os.path.normcase(os.fsdecode(name)) for name in git("ls-files", "-z").split(b"\0")}
+    except (OSError, subprocess.CalledProcessError):
+        tracked = set()
+    # Run as a script or with -m, this module is __main__, which the loop below would not check.
+    modules = {**sys.modules, "bench.large_replay": sys.modules[__name__]} if modules is None else modules
+    for name, module in list(modules.items()):
         top = name.partition(".")[0]
         if top not in PACKAGES:
             continue
@@ -74,9 +84,12 @@ def check_code(modules=None):
         if file is None and hasattr(module, "__path__"):
             continue  # A namespace package such as tests. Each module loaded through it is checked here.
         place = root.joinpath(*PACKAGES[top])
-        # Links count where they lead. Windows paths compare without case.
-        if file is None or not Path(file).resolve().is_relative_to(place):
-            raise ValueError(f"Run this checkout's own code: {name} loads from {file}, outside {place}")
+        # Links count where they lead. Windows paths compare without case. An ignored .pyc or .so is not tracked.
+        path = None if file is None else Path(file).resolve()
+        if path is None or not path.is_relative_to(place) or os.path.normcase(path.relative_to(root)) not in tracked:
+            raise ValueError(
+                f"Run this checkout's own code: {name} loads from {file}, not a file Git tracks in {place}"
+            )
 
 
 def capture(count):

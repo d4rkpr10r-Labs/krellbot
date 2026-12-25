@@ -16,11 +16,14 @@ that other work depends on.
 
 `bench.large_replay` calls that workload once with its command's
 arguments, in a new temporary home with `KRELLBOT_HOME` pointed at it. It
-names the commit only when Git sees no difference from it: no modified,
+names the commit only when the folder is the top of its own Git
+checkout and Git sees no difference from the commit: no modified,
 staged or untracked file, whatever `status.showUntrackedFiles` says, and
-no file marked assume-unchanged or skip-worktree. Every loaded `krellbot`,
-`bench`, `tests` and `scripts` module must resolve to a file of that
-checkout, the engine under `src`. It reads the machine with
+no file marked assume-unchanged or skip-worktree. Ignored files do not
+count there. Every loaded `krellbot`, `bench`, `tests` and `scripts`
+module, this one included, must resolve to a file Git tracks in that
+checkout, the engine under `src`, so an ignored file that holds loaded
+code is refused. It reads the machine with
 `bench.runner.fingerprint`, as the walk-forward pair does. It checks the
 code, commit, checkout and machine before and after the replay. It
 requires all ten reference values, which live in the module so that no

@@ -22,8 +22,8 @@ nothing from your own home, and the replay leaves no ledger.
 
 The workload starts a workstation in that home and uploads 87,090,762
 bytes: a strategy line, then the recording, whose format, provider,
-market and source fields surround 10,000 frames with 50 levels on each
-side of each outcome. The upload goes through the authenticated
+market and source fields come before 10,000 frames with 50 levels on
+each side of each outcome. The upload goes through the authenticated
 `POST /api/v1/prediction-replay/import` route with session, CSRF, host
 and origin headers, to the application in the same process, without a
 network socket. Allow at least 1 GB of free space in the temporary
@@ -37,16 +37,22 @@ decisions, the single order, the final cash and the observation count.
 Before the replay, the command refuses:
 
 - an output path that exists, or one whose folder does not;
+- a folder that is not the top of its own Git checkout, such as an
+  exported copy inside another repository, or one where `GIT_DIR` or
+  `GIT_WORK_TREE` points Git elsewhere;
 - a checkout where Git sees any difference from the commit: a modified,
   staged or untracked file, including untracked files that
   `status.showUntrackedFiles=no` would hide, and any file marked
   assume-unchanged or skip-worktree, because Git stops comparing those.
-  Ignored files do not count, including those your global excludes file
-  ignores;
-- any loaded `krellbot`, `bench`, `tests` or `scripts` module that is not
-  a file of this checkout, with `krellbot` under its `src`. Links count
-  where they lead. A shared environment whose editable install points at
-  another checkout is refused.
+  Ignored files do not count here, including those your global excludes
+  file ignores, but an ignored file that holds loaded code fails the next
+  check;
+- any loaded `krellbot`, `bench`, `tests` or `scripts` module, this
+  command's own file included, that is not a file Git tracks in this
+  checkout, with `krellbot` under its `src`. An ignored `.pyc` or `.so`
+  beside the tracked source is refused. Links count where they lead. A
+  shared environment whose editable install points at another checkout is
+  refused.
 
 After the replay it refuses the same code check, and a changed commit,
 checkout or machine. It then requires all ten reference values in
@@ -85,7 +91,7 @@ ten in a clean checkout of that commit with this change applied. No
 Krellbot version enters them. They hash the synthetic recording, the
 strategy pack, the observation metadata, the fill and fee models
 (`prediction-paper-ioc-v1`, `kalshi-fees-2026-11-30`), the replay's events
-in full (status, reason code, pack revision and any order) and the
+in full (`at_ms`, status, reason code, pack revision and any order) and the
 simulated account. A release that changes only the version leaves them
 alone. A change to any of those inputs, to a fee or fill model or to a
 decision changes them. The command then refuses until a reviewed change
