@@ -250,6 +250,46 @@ export type ResearchAnalytics = {
 };
 
 /**
+ * One bar of `GET /api/v1/jobs/{id}/equity` (ADR 0814), in trace order: its
+ * open time in UTC milliseconds, the strategy's equity and the buy-and-hold
+ * reference at its close as exact decimal text, and its drawdown from the
+ * running high in percent, `null` while that high is at or below 0.
+ */
+export type TimedEquityRow = [number, string, string, string | null];
+
+/**
+ * One UTC month that has a bar. `return_pct` is `null` for a gap month or a
+ * month that starts at or below 0: no return, never zero.
+ */
+export type TimedEquityMonth = {
+  month: string;
+  partial: boolean;
+  gap: boolean;
+  return_pct: string | null;
+};
+
+/** A backtest's per-bar equity as served. Backtest figures, never market performance. */
+export type TimedEquity = {
+  job_id: string;
+  run_id: string;
+  receipt_canonical_sha256: string;
+  series_sha256: string;
+  rows: TimedEquityRow[];
+  months: TimedEquityMonth[];
+};
+
+/**
+ * What a per-bar equity read found. `unavailable`: the job kept none
+ * (`equity_unavailable`, or a 404 that names no code). `unreadable`: its
+ * file is damaged or belongs to another run (`equity_unreadable`), or the
+ * body is not a series of the job asked for. `missing`: no such job
+ * (`not_found`).
+ */
+export type TimedEquityRead =
+  | { status: "loaded"; equity: TimedEquity }
+  | { status: "unavailable" | "unreadable" | "missing" };
+
+/**
  * `GET /api/v1/jobs/{id}/label`: whether the run is development or a
  * recorded confirmation (M29.7), derived by the server from the run record.
  */
@@ -360,6 +400,12 @@ export type ResearchClient = {
   getCosts?(jobId: string): Promise<ResearchCosts | null>;
   /** `null` when the job has no run record (404) or the body is malformed. */
   getRun?(jobId: string): Promise<ResearchRunIdentity | null>;
+  /**
+   * A finished backtest's per-bar equity (ADR 0814), read only on request.
+   * Says why there is none rather than `null`; `signal` drops a read that
+   * is no longer wanted. Throws for any other failed read.
+   */
+  getTimedEquity?(jobId: string, signal?: AbortSignal): Promise<TimedEquityRead>;
   /** `null` when the job has no analytics side-car (404) or it is malformed. */
   getAnalytics?(jobId: string): Promise<ResearchAnalytics | null>;
   /** `null` when the job has no run record to label yet (404) or the body is malformed. */
@@ -2839,6 +2885,79 @@ export function readResearchAnalytics(raw: unknown): ResearchAnalytics | null {
   return analytics;
 }
 
+const UTC_MONTH = /^\d{4}-(0[1-9]|1[0-2])$/;
+// A drawdown is never below 0.
+const UNSIGNED_DECIMAL_TEXT = /^\d+(\.\d+)?$/;
+// The widest time a Date can hold, so every bar time has a UTC date.
+const MAX_DATE_MS = 8.64e15;
+
+/**
+ * Validate a per-bar equity body (ADR 0814) for `jobId`. Anything missing,
+ * wrong-typed, out of order or naming another job reads `null`: nothing is
+ * drawn rather than a guessed figure. Rows are checked in place, not copied:
+ * a long run has up to 1,000,000 of them.
+ */
+export function readTimedEquity(raw: unknown, jobId: string): TimedEquity | null {
+  const obj = readObject(raw);
+  if (obj === null || obj.schema_version !== "1" || obj.basis !== "backtest" || obj.job_id !== jobId) {
+    return null;
+  }
+  const { run_id: runId, receipt_canonical_sha256: receipt, series_sha256: sealed, rows, months } = obj;
+  if (
+    typeof runId !== "string" ||
+    typeof receipt !== "string" ||
+    typeof sealed !== "string" ||
+    ![runId, receipt, sealed].every((digest) => SHA256_HEX.test(digest)) ||
+    !Array.isArray(rows) ||
+    rows.length === 0 ||
+    !Array.isArray(months) ||
+    months.length === 0
+  ) {
+    return null;
+  }
+  for (const row of rows as unknown[]) {
+    if (
+      !Array.isArray(row) ||
+      row.length !== 4 ||
+      readWhole(row[0]) === undefined ||
+      Math.abs(row[0] as number) > MAX_DATE_MS ||
+      typeof row[1] !== "string" ||
+      !DECIMAL_TEXT.test(row[1]) ||
+      typeof row[2] !== "string" ||
+      !DECIMAL_TEXT.test(row[2]) ||
+      (row[3] !== null && (typeof row[3] !== "string" || !UNSIGNED_DECIMAL_TEXT.test(row[3])))
+    ) {
+      return null;
+    }
+  }
+  let previous = "";
+  for (const item of months as unknown[]) {
+    const month = readObject(item);
+    if (
+      month === null ||
+      typeof month.month !== "string" ||
+      !UTC_MONTH.test(month.month) ||
+      month.month <= previous ||
+      typeof month.partial !== "boolean" ||
+      typeof month.gap !== "boolean" ||
+      // A gap month never has a return.
+      (month.return_pct !== null &&
+        (month.gap || typeof month.return_pct !== "string" || !DECIMAL_TEXT.test(month.return_pct)))
+    ) {
+      return null;
+    }
+    previous = month.month;
+  }
+  return {
+    job_id: jobId,
+    run_id: runId,
+    receipt_canonical_sha256: receipt,
+    series_sha256: sealed,
+    rows: rows as TimedEquityRow[],
+    months: months as TimedEquityMonth[],
+  };
+}
+
 function readMeanInterval(raw: unknown): ResearchMeanInterval | null | undefined {
   if (raw === null) {
     return null;
@@ -3006,10 +3125,6 @@ async function postJson(url: string, body: unknown): Promise<unknown> {
 
 const READ_DEADLINE_MS = 10000;
 
-function readTimeoutError(): Error {
-  return new Error(`read timed out after ${READ_DEADLINE_MS}ms`);
-}
-
 /** The `code` of an error body, or `null` when it names none or is not JSON. */
 async function readErrorCode(response: Response, deadline: Promise<never>): Promise<string | null> {
   try {
@@ -3049,18 +3164,50 @@ function portfolioModels(portfolio: ResearchPortfolio | null, raw: unknown): Res
   };
 }
 
-async function getJson(url: string, models = false): Promise<unknown | null> {
+/**
+ * Runs `read` against a deadline of `ms`: when it passes, the fetch is
+ * aborted and the read rejects with "read timed out after <ms>ms". `read`
+ * races each await against `deadline`. `signal`, when given, drops the read
+ * early (its fetch is aborted).
+ */
+async function readWithin<T>(
+  ms: number,
+  signal: AbortSignal | undefined,
+  read: (fetchSignal: AbortSignal, deadline: Promise<never>) => Promise<T>,
+): Promise<T> {
   const controller = new AbortController();
+  const drop = (): void => controller.abort();
+  if (signal?.aborted) {
+    drop();
+  }
+  signal?.addEventListener("abort", drop, { once: true });
+  const timedOut = (): Error => new Error(`read timed out after ${ms}ms`);
   let expired = false;
   let timer: ReturnType<typeof setTimeout> | undefined;
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
       expired = true;
-      reject(readTimeoutError());
+      reject(timedOut());
       controller.abort();
-    }, READ_DEADLINE_MS);
+    }, ms);
   });
   try {
+    return await read(controller.signal, deadline);
+  } catch (err) {
+    if (expired) {
+      throw timedOut();
+    }
+    throw err;
+  } finally {
+    if (timer !== undefined) {
+      clearTimeout(timer);
+    }
+    signal?.removeEventListener("abort", drop);
+  }
+}
+
+async function getJson(url: string, models = false): Promise<unknown | null> {
+  return readWithin(READ_DEADLINE_MS, undefined, async (signal, deadline) => {
     const response = (await Promise.race([
       fetch(url, {
         method: "GET",
@@ -3069,7 +3216,7 @@ async function getJson(url: string, models = false): Promise<unknown | null> {
           "X-Krellbot-CSRF": getCsrf(),
           ...(models ? { "X-Krellbot-Fill-Models": "1" } : {}),
         },
-        signal: controller.signal,
+        signal,
       }),
       deadline,
     ])) as Response;
@@ -3082,16 +3229,42 @@ async function getJson(url: string, models = false): Promise<unknown | null> {
       throw new ResearchReadFailed(response.status, code);
     }
     return (await Promise.race([response.json(), deadline])) as unknown;
-  } catch (err) {
-    if (expired) {
-      throw readTimeoutError();
+  });
+}
+
+// A per-bar equity read waits its turn behind any other (ADR 0814) and is
+// about 9.8 MB at 100,000 bars and 94 MB at the 1,000,000-bar cap, so it
+// gets longer than the other reads' deadline.
+const EQUITY_READ_DEADLINE_MS = 60000;
+
+/**
+ * `GET /api/v1/jobs/{id}/equity`. A 404 says why there is no series, from
+ * its body's code; `signal` drops a read that is no longer wanted. Any other
+ * error status throws `ResearchReadFailed`, as `getJson` does.
+ */
+async function getTimedEquity(jobId: string, signal?: AbortSignal): Promise<TimedEquityRead> {
+  return readWithin(EQUITY_READ_DEADLINE_MS, signal, async (fetchSignal, deadline) => {
+    const response = (await Promise.race([
+      fetch(`/api/v1/jobs/${encodeURIComponent(jobId)}/equity`, {
+        method: "GET",
+        credentials: "include",
+        headers: { "X-Krellbot-CSRF": getCsrf() },
+        signal: fetchSignal,
+      }),
+      deadline,
+    ])) as Response;
+    if (response.status === 404) {
+      const code = await readErrorCode(response, deadline);
+      if (code === "equity_unreadable") return { status: "unreadable" };
+      if (code === "not_found") return { status: "missing" };
+      return { status: "unavailable" };
     }
-    throw err;
-  } finally {
-    if (timer !== undefined) {
-      clearTimeout(timer);
+    if (!response.ok) {
+      throw new ResearchReadFailed(response.status, null);
     }
-  }
+    const equity = readTimedEquity(await Promise.race([response.json(), deadline]), jobId);
+    return equity === null ? { status: "unreadable" } : { status: "loaded", equity };
+  });
 }
 
 export function createHttpClient(): ResearchClient {
@@ -3213,6 +3386,7 @@ export function createHttpClient(): ResearchClient {
       );
       return readResearchRunIdentity(raw);
     },
+    getTimedEquity,
     async getAnalytics(jobId: string): Promise<ResearchAnalytics | null> {
       const raw = await getJson(
         `/api/v1/jobs/${encodeURIComponent(jobId)}/analytics`,

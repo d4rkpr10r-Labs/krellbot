@@ -80,6 +80,8 @@ import {
   EquityCurveChart,
   readEquityCurve,
 } from "./EquityCurveChart";
+import { TimedEquity } from "./TimedEquity";
+import { TradeCsvExport } from "./TradeCsvExport";
 import {
   PriceWithTradesChart,
   type FillOverlay,
@@ -2254,6 +2256,7 @@ export function ResearchView({
       ) : null}
       {storedResult ? (
         <ResultPanel
+          readEquity={client.getTimedEquity}
           receipt={storedResult.legacy_receipt}
           trace={trace}
           jobId={jobId}
@@ -2433,6 +2436,7 @@ export function ResearchView({
 }
 
 type ResultPanelProps = {
+  readEquity?: ResearchClient["getTimedEquity"];
   receipt: Record<string, unknown>;
   trace: TraceBar[];
   jobId: string | null;
@@ -2503,6 +2507,7 @@ const ResultCharts = memo(function ResultCharts({
 });
 
 function ResultPanel({
+  readEquity,
   receipt,
   trace,
   jobId,
@@ -2857,6 +2862,7 @@ function ResultPanel({
         load={analytics}
         canLoad={canLoadAnalytics}
         onLoad={onLoadAnalytics}
+        jobId={jobId}
       />
       <ResultCharts
         receipt={receipt}
@@ -2870,6 +2876,16 @@ function ResultPanel({
         onOpenBar={openBar}
         selectedIndex={selectedIndex}
       />
+      {jobId && readEquity ? (
+        <TimedEquity
+          key={jobId}
+          jobId={jobId}
+          trace={trace}
+          read={readEquity}
+          range={visible}
+          canZoom={priceSeries !== null && priceSeries.length > 0}
+        />
+      ) : null}
       <div className="kbot-research__trace" data-testid="research-trace">
         <div className="kbot-research__trace-head">
           <h2 className="kbot-research__trace-title">Trace</h2>
@@ -3443,13 +3459,14 @@ function TradeRow({ trade, index }: { trade: ResearchTrade; index: number }): JS
   );
 }
 
-function AnalyticsBody({ analytics }: { analytics: ResearchAnalytics }): JSX.Element {
+function AnalyticsBody({ analytics, jobId }: { analytics: ResearchAnalytics; jobId: string | null }): JSX.Element {
   const { trades, open_trade: open, missed_entries: missed } = analytics;
   return (
     <>
       <dl className="kbot-research__metrics">
         {buildRiskCells(analytics.risk).map((metric) => renderMetricCell(metric))}
       </dl>
+      {trades !== null && trades.length > 0 ? <TradeCsvExport trades={trades} basis={analytics.basis} jobId={jobId} /> : null}
       {trades === null ? (
         <p
           className="kbot-research__status"
@@ -3622,6 +3639,8 @@ type AnalyticsPanelProps = {
   load: AnalyticsLoad | null;
   canLoad: boolean;
   onLoad: () => void;
+  /** Names the round-trip CSV file. */
+  jobId: string | null;
 };
 
 /**
@@ -3629,7 +3648,7 @@ type AnalyticsPanelProps = {
  * under an Advanced badge and labelled backtest. Read on request from the
  * job's analytics side-car; definitions are in docs/metrics.md.
  */
-function AnalyticsPanel({ load, canLoad, onLoad }: AnalyticsPanelProps): JSX.Element {
+function AnalyticsPanel({ load, canLoad, onLoad, jobId }: AnalyticsPanelProps): JSX.Element {
   const showButton =
     canLoad &&
     (load === null || load.status === "loading" || load.status === "failed");
@@ -3648,7 +3667,7 @@ function AnalyticsPanel({ load, canLoad, onLoad }: AnalyticsPanelProps): JSX.Ele
         <p className="kbot-research__panel-note" data-testid="research-analytics-basis">
           {ANALYTICS_BASIS}
         </p>
-        {load?.status === "loaded" ? <AnalyticsBody analytics={load.analytics} /> : null}
+        {load?.status === "loaded" ? <AnalyticsBody analytics={load.analytics} jobId={jobId} /> : null}
         {load?.status === "failed" ? (
           <p
             className="kbot-research__error"
