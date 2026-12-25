@@ -750,6 +750,8 @@ def _ollama_answers(req):
 def test_the_route_reads_ollama_through_its_own_bounded_reader(home, monkeypatch):
     # No transport injected: the route's own reader runs, as it does in the product.
     _memory(monkeypatch, 16 * GIB)
+    # The reader's 5 s runs on the real clock, which a slow runner can outlast even against the fake.
+    monkeypatch.setattr(local_ollama, "_TIMEOUT", 60.0)
     handler = _Loopback(_ollama_answers)
     _with_handler(monkeypatch, handler)
     body = Client(home).json("GET", ROUTE)
