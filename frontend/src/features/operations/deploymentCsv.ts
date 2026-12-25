@@ -7,7 +7,8 @@ export type DeploymentCsvExportRow = {
   venue: string;
   pair: string;
   mode: string;
-  entries_paused?: boolean;
+  /** null: the operations read did not say, so the export says "unknown". */
+  entries_paused?: boolean | null;
 };
 
 /**
@@ -36,7 +37,13 @@ export function deploymentCsvRow(deployment: DeploymentCsvExportRow): string[] {
     deployment.venue,
     deployment.pair,
     deployment.mode,
-    deployment.entries_paused === true ? "paused" : "active",
+    // null is a read that did not say ("unknown"); a row with no field at all
+    // still writes "active", as this export did before null existed.
+    deployment.entries_paused === true
+      ? "paused"
+      : deployment.entries_paused === null
+        ? "unknown"
+        : "active",
   ];
 }
 

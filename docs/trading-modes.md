@@ -8,6 +8,17 @@ pinned data.
 
 See also: [Pack format](pack-format.md).
 
+## Names in Studio
+
+Studio names each example for the rule it runs. The original labels remain in the
+pack files so previously saved revisions and receipts keep their identities.
+
+| Studio example | Stored label | What happens |
+| --- | --- | --- |
+| Buy and hold with a stop | DCA | Buys while flat and holds until stopped. No recurring adds. |
+| Range entry and exit | Grid | Buys at the low band and exits at the high band or stop. No order ladder. |
+| Moving average switch | Rebalance | Trades a single pair above and below its moving average. No basket allocation. |
+
 ## Reserved mode ids
 
 | Mode       | Pack `id`         | `mode.kind`  | Default label   |
@@ -71,7 +82,16 @@ Each buy adds to one protected position. A lower price cannot lower its stop.
 See **Operations → Journal** for each installment or skip. Missed intervals,
 paused or frozen entries, insufficient cash, minimums and false signals
 never queue delayed buys. The next tick records how many scheduled slots
-were missed. A restart keeps the budget. A new arm starts a new schedule.
+were missed. A restart keeps the budget.
+
+Applying a revision, or stopping and starting the run, makes a new arm with
+a new schedule and budget. A new arm starts its budget only from a flat
+position. While the run still holds anything bought before the new arm, by
+earlier installments or by a v1 run of the same strategy, the plan buys
+nothing, as a v1 run does, and the journal shows each due bar as skipped
+(holding). Its exits and stop still work. Once the exit or the stop sells
+that position, the next due bar buys from the new budget. Close position
+sells it too, but then holds new buys until you resume them.
 
 #### Weighted entries and profit sales
 
@@ -101,21 +121,40 @@ Profit sales are checked every observed closed bar. A modeled price at least
 5% above the average buy fill sells 30% of the position. At 10%, the engine
 sells the rest. Fees still apply. A jump over both targets sells once. Small
 sales wait if they would leave less than the venue minimum. No buys follow
-a partial sale until flat. One stop covers all remaining units. The 2% trail
-starts at the entry close and follows later observed highs. It takes effect
-after that bar. A pack exit or a triggered stop can sell sooner.
+a partial sale until flat. One stop covers all remaining units. It rises to
+the pack's stop or the trail, whichever is higher, on the bar of a sale too,
+and never moves down. The 2% trail starts at the entry close and follows later
+observed highs, also while indicators warm up. It takes effect after that bar.
+A bar whose exit is held raises no stop, but the trail still counts its high.
+A due buy waits while the trail is at or above the close. A pack exit or a
+triggered stop can sell sooner. A sale is decided at the price the paper
+wallet would fill at. The wallet checks its price again as it sells. If the
+price has fallen below the target by then, it refuses the sale: nothing is
+sold, the journal shows `refused: profit_price_not_met` with an Operations
+alert, and the next bar decides again.
 
 **Operations → Journal** shows the amount sold and the remaining quantity.
 The installment receipt records the skipped buy and the target numbers sold.
 A mismatched stop identifier, side or quantity holds scheduled changes until
-protection can be verified.
-A newly armed position with no recorded average cost waits for an ordinary
-exit or manual close before using profit targets.
+protection can be verified. Each such bar is journaled as
+`refused: protection_mismatch` and raises an Operations alert. The pack's exit
+and the stop still sell. The trail keeps following the highs, and the stop
+rises to it once protection is verified.
+A run started again over its position has no recorded buy price. Until that
+position is sold it makes no profit sale, but its trail follows the highs from
+its first bar.
+Krellbot never rewrites a running plan's file. If the file changes anyway and
+the run's progress no longer fits it, such as fewer entries or targets than the
+run has used, or a new timeframe whose bars do not line up with the run's start,
+the run holds its buys and profit sales and journals
+`installment skipped (plan changed)`. Its exit, stop and trail keep working.
+Once the position is sold, it buys from the first entry again. After a new
+timeframe, start the run again.
 
 #### Limits and time exits
 
-For a scheduled buy with a ceiling of 10 quote units per coin, use this
-execution object.
+To run a scheduled limit buy, name its fill model. For a buy at 10 quote
+units per coin or less, use this execution plan.
 
 ```json
 "execution": {
@@ -126,28 +165,69 @@ execution object.
 }
 ```
 
-An eligible signal starts one waiting instruction. The signal bar and the
-next two bars may fill it. Both the modeled closed price and the execution
-quote must fit under the ceiling after slippage. Fees count toward the 25
-unit budget. A low between closes cannot trigger a fill. Executable
-quantity is unknown from bars alone. Sizing uses available cash at the
-fill. No cash is reserved while waiting.
+A due bar with an eligible entry places one waiting limit at 10 with the
+25-unit budget. That bar and the next two can fill it. It buys on the first
+closed bar whose close and whose paper buy price after slippage are both at
+or under 10. A low under 10 with a close above it never fills. The paper
+wallet checks its price again as it buys and refuses a price above the
+limit. Fees count toward the budget. No cash is reserved while the limit
+waits. When it fills, it buys what the 25-unit budget buys at that bar's
+close, as a market buy would. The wallet must hold the whole budget on the
+bar that places the limit, on each bar it waits and on the bar it fills.
+With less, the limit is cancelled as `insufficient cash`, never filled
+smaller. A flat signal does not cancel a waiting limit, and a due bar while
+it waits places no second one.
 
 Choose `gtc` to wait without a deadline. Choose `ioc` or `fok` to try only
-on the signal bar. This model fills the whole calculated quantity or
-cancels. A flat signal can still fill an existing instruction. An exit,
-stop, pause or freeze cancels waiting buys when observed. Expired orders
-never catch up. The journal shows placement time, expiry and outcome.
+on the bar that places it. Either fills the whole quantity or nothing. The
+deadline counts bars from the bar that placed the limit, by the bars'
+timestamps, not the clock. A missed tick or a gap in the candles never
+extends it. The last eligible bar can still fill it. If it does not, or if
+the first bar a tick sees is already past the deadline, the journal shows
+`installment skipped (limit expired)`. A missed bar is never bought late.
 
-The optional holding limit applies to market orders too. Six bars after
-the first buy, the next observed closed bar exits any remaining units.
-Buying again does not reset the clock. Stops and ordinary exits can sell
-earlier. A freeze still permits the sale.
+A waiting limit is cancelled, and never fills later, by a pack exit, a stop,
+a take-profit sale on that bar (whether or not it sells), a refused buy, or
+anything that would stop a market buy placed on that bar. That includes a
+pause, a freeze, a paper or daily loss limit, the license, a protection or
+reconciliation hold, a stop the run cannot verify, the plan's own holds
+(such as scaling out or a stop at or above the close), an open order the
+venue could not read, the plan's cap, market rules that cannot be used, too
+little cash, and a budget under the pair's minimums at that bar's close.
+The same checks keep a due bar from placing a limit. A stop, pause or
+freeze saved while a tick runs, before it records the limit as waiting,
+cancels it too. So do a freeze or a pause that was engaged and released
+between two ticks, a changed plan file, a new arm (an applied revision, or
+a stop and a start), and a journaled limit that is not the one the plan
+places (`limit mismatch`). A bar recorded without the plan, such as under a
+Krellbot version that cannot run it, drops the limit. A missed tick, which
+records nothing, does not. **Operations → Journal** shows
+`waiting for limit 10`, then the buy or the skip with its reason, such as
+`limit expired`, `freeze changed`, `pause changed`, `plan changed` or
+`scaling out`.
+
+`time_exit_bars` works with market entries too. Six bars after the first
+buy, the first closed bar observed sells every unit the strategy holds by
+its own records. Like any exit, it leaves coins held outside the strategy
+alone, except after a sale whose record was lost while the wallet held the
+same coin from outside: the strategy then counts that coin as its own.
+Buying again, a partial profit sale or a restart does not reset the clock.
+A pause, a freeze or a loss limit does not hold the sale. If a bar's exit
+is held, the next bar sells. A stop or the pack's exit can sell earlier,
+and nothing is sold twice. A run started over a position an earlier run
+bought cannot date that position, so it never sells it on time. Its stop
+and exit still sell it, and like any scheduled plan it buys nothing until
+that position is sold (`holding`). If the run's own records lose a
+position's first buy, its due buys are skipped as `holding age unknown`,
+unless another hold, such as a freeze, names the bar.
+
+A buy by a limit and a sale by the holding time keep the pack's own signal
+in the run's record, so Run never shows them as a buy or sell signal.
 
 ### Grid (`kind: "grid"`)
 
-For a multi-order ladder with level P&L, see [Grid replay](grid-replay.md).
-
+A 1.1 plan can describe a multi-order ladder with P&L per level. See
+[Grid replay](grid-replay.md). **Strategies** can replay it on a recording.
 
 Requires `mode.levels` (integer 2–50): how many long-only grid steps the pack
 describes. Band edges and triggers stay in `indicators` + `entry` / `exit`
@@ -168,15 +248,16 @@ qualified; `levels` does not invent resting ladder orders on the venue.
 
 ### Rebalance (`kind: "rebalance"`)
 
-For target-weight orders on one wallet, see [Basket replay](basket-replay.md).
+A 1.1 plan can describe a target-weight basket that shares one cash balance
+across its markets. See [Basket replay](basket-replay.md). Only the library
+replay runs it, and its targets must total exactly 100.
 
 Requires:
 
 - `mode.targets`: 1–8 `{ "symbol": "...", "weight_pct": N }` rows
 - `mode.threshold_pct`: drift band (exclusive of 0, ≤ 100)
 
-Target weights must sum to 100 (±0.01). Thresholds and targets are pack fields
-the engine can evaluate; strategy-owned versus external inventory separation is
+Target weights must sum to 100 (±0.01). The pack validator checks thresholds and targets. The built-in execution rule uses the moving average; strategy-owned versus external inventory separation is
 unchanged. Entry/exit still express when a rebalance decision is eligible.
 
 ```json
