@@ -4351,16 +4351,24 @@ def paper_entry_generation(home: Path) -> int | None:
 def venue_mode_refusal(home: Path, venue: str, mode: str) -> str | None:
     """Use the same set of runs as the tick, including managed paper exits."""
     other = "live" if mode == "paper" else "paper"
-    for arm in kb_config.tick_records(home):
+    unread = (
+        "Krellbot cannot read the saved runs to verify paper and live modes. Check config.json before starting a run."
+    )
+    try:
+        config = kb_config.load_config(home)
+        if config.loaded is None or not isinstance(config.loaded.raw.get("armed", []), list):
+            return unread
+        if kb_config.unread_mode_conflict(config, venue, mode):
+            return f"Krellbot cannot read a saved run that may conflict on {venue}. Check the saved runs or use another exchange."
+        records = kb_config._tick_records(home, config)
+    except (ArithmeticError, OSError, TypeError, ValueError, RecursionError):
+        return unread
+    for arm in records:
         if arm.venue == venue and arm.mode == other:
             name = arm.pack_id or "without a pack ID"
-            if (
-                arm.mode == "paper"
-                and arm.entries_paused
-                and kb_config.find_armed(kb_config.load_config(home), venue, arm.pair) is None
-            ):
+            if arm.mode == "paper" and arm.entries_paused and kb_config.find_armed(config, venue, arm.pair) is None:
                 return f"Wait for the managed paper exits for {name} on {venue} {arm.pair} to finish before starting a live run."
-            return f"Stop the {other} run {name} on {venue} {arm.pair} before starting a {mode} run on this exchange."
+            return f"Stop the {other} run {name} on {venue} {arm.pair} before starting a {mode} run on this exchange, or use another exchange."
     return None
 
 

@@ -416,13 +416,18 @@ def arm_pack(
     from krellbot.application.paper import venue_mode_refusal
 
     conflict = venue_mode_refusal(home, venue, mode)
-    if conflict:
-        print(conflict, flush=True)
+    try:
+        config = kb_config.load_config(home)
+    except (ArithmeticError, OSError, TypeError, ValueError, RecursionError):
+        print("Krellbot cannot read config.json to verify the saved runs.", flush=True)
         return 1
-
-    config = kb_config.load_config(home)
     if kb_config.find_armed(config, venue, pair) is not None or kb_config.unread_market(config, venue, pair):
         print(f"already armed: {venue} {pair}", flush=True)
+        return 1
+    if conflict:
+        if mode == "live" and live_gate.release_policy.paper_only_release_active():
+            print(f"live refused: {live_gate.release_policy.paper_only_message()}", flush=True)
+        print(conflict, flush=True)
         return 1
 
     if mode == "live":
@@ -498,8 +503,12 @@ def arm_pack(
     def save_refusal() -> str:
         # Preserve the exact-market diagnostic when a concurrent writer won it.
         conflict = venue_mode_refusal(home, venue, mode)
-        if conflict and kb_config.find_armed(kb_config.load_config(home), venue, pair) is None:
-            return conflict
+        if conflict:
+            try:
+                if kb_config.find_armed(kb_config.load_config(home), venue, pair) is None:
+                    return conflict
+            except (ArithmeticError, OSError, TypeError, ValueError, RecursionError):
+                return conflict
         message = f"already armed: {venue} {pair}"
         return f"{message}. {conflict}" if conflict else message
 

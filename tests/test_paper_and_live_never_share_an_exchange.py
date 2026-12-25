@@ -203,3 +203,141 @@ def test_live_save_rechecks_paper_exits_added_after_validation(home, monkeypatch
         config.save_config(home, stale)
     assert path.read_bytes() == before
     assert not (home / config.ARM_COUNT_FILENAME).exists()
+
+
+def _unread(home, **fields):
+    path = config.config_path(home)
+    path.write_text(
+        json.dumps({"armed": [{"venue": VENUE, "pair": "ETHUSD", "armed_at_ts": "soon", **fields}]}), encoding="utf-8"
+    )
+    return path.read_bytes()
+
+
+@pytest.mark.parametrize(
+    ("fields", "mode"),
+    [
+        ({"mode": "live"}, "paper"),
+        ({"mode": "paper"}, "live"),
+        ({}, "live"),
+        ({"mode": "?"}, "paper"),
+        ({"mode": "?"}, "live"),
+        ({"venue": None, "mode": "paper"}, "live"),
+    ],
+)
+def test_unread_run_closes_both_validation_and_locked_save(home, fields, mode):
+    from krellbot.application.paper import venue_mode_refusal
+
+    stale = _pending_arm(home, mode, PAIR)
+    before = _unread(home, **fields)
+    assert venue_mode_refusal(home, VENUE, mode)
+    with pytest.raises(config.ConfigConflict):
+        config.save_config(home, stale)
+    assert config.config_path(home).read_bytes() == before
+    assert not (home / config.ARM_COUNT_FILENAME).exists()
+
+
+@pytest.mark.parametrize("fields", [{"mode": "paper"}, {}])
+def test_unread_paper_blocks_fully_gated_live_start(home, fresh_keyring, live_capable_release, monkeypatch, fields):
+    from test_web_live_arm import KRAKEN_TEST_KEY, KRAKEN_TEST_SECRET_B64, _enable_keys, _trade_only_transport
+
+    before = _unread(home, **fields)
+    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "1")
+    write_grant(home, venue=VENUE, pair=PAIR)
+    fresh_keyring.set_password("krellbot:kraken", "key", KRAKEN_TEST_KEY)
+    fresh_keyring.set_password("krellbot:kraken", "secret", KRAKEN_TEST_SECRET_B64)
+    app = _build_app(home)
+    transport = _trade_only_transport()
+    _enable_keys(app, transport)
+    status, _, body, _ = _post_json(
+        app, "/api/v1/commands", _live_arm_payload(_write_pack(home)), headers=_bootstrap(app)
+    )
+    assert status == 403 and "cannot read" in json.loads(body)["message"]
+    assert config.config_path(home).read_bytes() == before
+    assert not any("AddOrder" in c.url for c in transport.calls)
+
+
+@pytest.mark.parametrize("raw", ["{", '{"armed":[{"cap":"abc"}]}', '{"armed":{}}'])
+def test_bad_config_refuses_with_read_advice(home, raw):
+    path = config.config_path(home)
+    path.write_text(raw, encoding="utf-8")
+    result = PaperService(home=home).arm(_write_pack(home), venue=VENUE, mode="paper", paper_balance=Decimal(1000))
+    assert not result.ok and "cannot read" in result.message
+    assert path.read_text(encoding="utf-8") == raw
+
+
+def test_unread_live_on_another_pair_blocks_paper(home):
+    before = _unread(home, mode="live")
+    result = PaperService(home=home).arm(_write_pack(home), venue=VENUE, mode="paper", paper_balance=Decimal(1000))
+    assert not result.ok and "cannot read" in result.message
+    assert config.config_path(home).read_bytes() == before
+
+
+@pytest.mark.parametrize(
+    "fields", [{"mode": "paper"}, {"venue": None, "mode": "live"}, {"venue": "coinbase", "mode": "live"}]
+)
+def test_unread_records_do_not_globally_lock_out_paper_mode(home, fields):
+    from krellbot.application.paper import venue_mode_refusal
+
+    _unread(home, **fields)
+    assert venue_mode_refusal(home, VENUE, "paper") is None
+
+
+def test_service_rechecks_the_mode_when_the_engine_loses_a_race(home, monkeypatch):
+    def race(*args, **kwargs):
+        _seed(home, "live")
+        return 1
+
+    monkeypatch.setattr(run, "arm_pack", race)
+    result = PaperService(home=home).arm(_write_pack(home), venue=VENUE, mode="paper", paper_balance=Decimal(1000))
+    assert not result.ok
+    assert "Stop the live run existing on kraken ETHUSD" in result.message
+    assert "another exchange" in result.message
+
+
+def test_losing_live_save_settles_the_marker(home, fresh_keyring, live_capable_release, monkeypatch):
+    from test_web_live_arm import KRAKEN_TEST_KEY, KRAKEN_TEST_SECRET_B64, _enable_keys, _trade_only_transport
+
+    from krellbot.storage import live_marker
+
+    monkeypatch.setenv("KRELLBOT_ENABLE_LIVE", "1")
+    write_grant(home, venue=VENUE, pair=PAIR)
+    fresh_keyring.set_password("krellbot:kraken", "key", KRAKEN_TEST_KEY)
+    fresh_keyring.set_password("krellbot:kraken", "secret", KRAKEN_TEST_SECRET_B64)
+    app = _build_app(home)
+    transport = _trade_only_transport()
+    _enable_keys(app, transport)
+    save = config.save_config
+
+    def compete(home, snapshot):
+        assert live_marker.read_marker(home) is not None
+        _seed(home, "paper")
+        return save(home, snapshot)
+
+    monkeypatch.setattr(config, "save_config", compete)
+    status, _, body, _ = _post_json(
+        app, "/api/v1/commands", _live_arm_payload(_write_pack(home)), headers=_bootstrap(app)
+    )
+    assert status == 403 and "Stop the paper run existing" in json.loads(body)["message"]
+    assert live_marker.read_marker(home) is None
+    assert [record.mode for record in config.load_config(home).armed] == ["paper"]
+    assert not any("AddOrder" in c.url for c in transport.calls)
+
+
+def test_replacing_a_revision_preserves_existing_modes_in_a_mixed_home(home):
+    from dataclasses import replace
+
+    path = config.config_path(home)
+    rows = [json.loads(_seed(home, "paper"))["armed"][0], json.loads(_seed(home, "live", pair=PAIR))["armed"][0]]
+    path.write_text(json.dumps({"armed": rows}), encoding="utf-8")
+    state = config.load_config(home)
+    state.armed[0] = replace(state.armed[0], pack_version="2", arm_id=config.NEW_ARM_ID, stored=None)
+    config.save_config(home, state)
+    after = config.load_config(home)
+    assert [(a.mode, a.pair) for a in after.armed] == [("paper", "ETHUSD"), ("live", PAIR)]
+    assert after.armed[0].pack_version == "2"
+
+
+def test_release_refusal_precedes_mode_advice(home, capsys):
+    _seed(home, "paper")
+    assert run.arm_pack(_write_pack(home), home=home, mode="live", venue=VENUE) == 1
+    assert capsys.readouterr().out.startswith("live refused:")
