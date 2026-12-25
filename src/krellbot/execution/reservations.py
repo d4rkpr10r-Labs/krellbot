@@ -107,12 +107,39 @@ def would_over_reserve(
     """Return True if a new arm with these parameters would exceed the pool.
 
     ``PaperService.arm`` calls this before any byte change to the
-    on-disk config; a True result becomes the typed ``over_reserved``
+    on-disk config. An unread run on the same market takes precedence
+    as ``already_armed``. Otherwise True gives the typed ``over_reserved``
     refusal with ``revision_after == revision_before``.
     """
-    new_reservation = Decimal(str(new_starting_cash)) * Decimal(str(new_cap)) / Decimal(100)
-    pool = paper_account_cash(home, new_starting_cash=new_starting_cash)
-    return reserved_cash(home) + new_reservation > pool
+    # Value the pool and its commitments from the same snapshot. A run
+    # omitted by the decoder cannot be counted as free paper cash.
+    try:
+        config = kb_config.load_config(home)
+        if config.loaded is None or not isinstance(config.loaded.raw.get("armed", []), list):
+            return True
+        if any(not isinstance(row, dict) or row.get("mode") != "live" for row in config.unread):
+            return True
+        cash, cap = Decimal(str(new_starting_cash)), Decimal(str(new_cap))
+        if not cash.is_finite() or not cap.is_finite() or cash < 0 or cap < 0:
+            return True
+        pool = cash
+        reserved = Decimal(0)
+        for arm in config.armed:
+            if arm.mode != "paper":
+                continue
+            if not arm.cap.is_finite() or arm.cap < 0:
+                return True
+            deposit = arm.starting_cash
+            if deposit is None:
+                # Like reserved_cash, count no deposit for a readable legacy run.
+                continue
+            if not deposit.is_finite() or deposit < 0:
+                return True
+            pool = max(pool, deposit)
+            reserved += deposit * arm.cap / 100
+        return reserved + cash * cap / 100 > pool
+    except (OSError, ArithmeticError, ValueError, TypeError, RecursionError):
+        return True
 
 
 # ---- Restart block --------------------------------------------------------

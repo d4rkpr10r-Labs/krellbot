@@ -6,6 +6,7 @@ import {
   useState,
   type JSX,
 } from "react";
+import { EntryFreezeBanner } from "../features/operations/EntryFreeze";
 import { createPortal } from "react-dom";
 import type { Connection } from "@xyflow/react";
 import type {
@@ -31,6 +32,8 @@ import { ArmedRecordsList } from "../features/paper/ArmedRecordsList";
 import { FleetArmedList } from "../features/paper/FleetArmedList";
 import { createFleetHttpClient } from "../features/paper/client";
 import { PortfolioHistoryPanel } from "../features/portfolio/PortfolioHistoryPanel";
+import { RiskControls } from "../features/portfolio/RiskControls";
+import { CapitalPools } from "../features/portfolio/CapitalPools";
 import { AssetExposurePanel } from "../features/portfolio/AssetExposurePanel";
 import { createPortfolioHttpClient } from "../features/portfolio/client";
 import type { PortfolioClient } from "../features/portfolio/client";
@@ -109,6 +112,7 @@ import {
 } from "../session";
 import { Wordmark } from "../components/brand/Wordmark";
 import { DisclosureSection } from "../components/disclosure/DisclosureSection";
+import { PageHeader } from "../components/page/PageHeader";
 import { FirstWinCelebrate } from "../features/onboarding/FirstWinCelebrate";
 import {
   isFirstWinCelebrateShown,
@@ -722,6 +726,7 @@ export function WorkstationShell({
       setSavedRevision({
         revision_id: summary.revision_id,
         state: summary.state,
+        runnable: summary.runnable,
         bytes,
       });
       setEditedPack(null);
@@ -1422,6 +1427,7 @@ export function WorkstationShell({
       data-bootstrap-done={bootstrapDone ? "1" : "0"}
     >
       <header className="kbot-shell__header" inert={krellModal || undefined}>
+        <EntryFreezeBanner />
         <div className="kbot-shell__brandbar">
           <button
             type="button"
@@ -1545,27 +1551,20 @@ export function WorkstationShell({
         ) : null}
         {active === "workstation" ? (
           <>
-            <div className="kbot-shell__pagehead">
-              <div className="kbot-shell__pagehead-copy">
-                <h1 className="kbot-shell__heading">Run</h1>
-                {runMode === "advanced" ? (
-                  <p className="kbot-shell__pagesub" data-testid="run-page-subtitle">
-                    Review simulated fills and balances. Pausing new buys leaves your holdings in place.
-                  </p>
-                ) : runMode === "guided" ? (
-                  // M41: it follows what Guided shows, and never offers to set
-                  // up a paper run while one is going.
-                  <p className="kbot-shell__pagesub" data-testid="run-page-subtitle">
-                    {guidedRunSubtitle(guidedPhase)}
-                  </p>
-                ) : (
-                  <p className="kbot-shell__pagesub" data-testid="run-page-subtitle">
-                    {RUN_SUBTITLE_NEUTRAL}
-                  </p>
-                )}
-              </div>
-              <RunModeSwitch mode={runMode} onChange={handleRunModeChange} />
-            </div>
+            <PageHeader
+              title="Run"
+              subtitle={
+                runMode === "advanced"
+                  ? "Review simulated fills and balances. Pausing new buys leaves your holdings in place."
+                  : runMode === "guided"
+                    ? // M41: it follows what Guided shows, and never offers to
+                      // set up a paper run while one is going.
+                      guidedRunSubtitle(guidedPhase)
+                    : RUN_SUBTITLE_NEUTRAL
+              }
+              subtitleTestId="run-page-subtitle"
+              actions={<RunModeSwitch mode={runMode} onChange={handleRunModeChange} />}
+            />
             {bootstrapDone && !bootstrapFailed ? (
               <PredictionRunsPanel onBrowseMarkets={() => setActive("markets")} />
             ) : null}
@@ -1680,6 +1679,7 @@ export function WorkstationShell({
                     </DisclosureSection>
                     {/* M30.9: exposure by asset, next to Portfolio history; reads only while open. */}
                     <AssetExposurePanel refreshKey={runRefreshKey} />
+                    <CapitalPools refreshKey={runRefreshKey} Controls={RiskControls} />
                     {/* The shell factory returns PaperClient & PaperRunsClient & PaperArmedClient;
                         an injected legacy client without listArmed renders the
                         truthful unavailable state instead of crashing. */}
@@ -1730,13 +1730,10 @@ export function WorkstationShell({
         ) : null}
         {active === "strategies" ? (
           <>
-            <div className="kbot-shell__pagehead">
-              <div className="kbot-shell__pagehead-copy">
-                <h1 className="kbot-shell__heading">Strategies</h1>
-                <p className="kbot-shell__pagesub">
-                  Start with a crypto strategy or reopen a saved version from your library.
-                </p>
-              </div>
+            <PageHeader
+              title="Strategies"
+              subtitle="Start with a crypto strategy or reopen a saved version from your library."
+              actions={
               <button
                 type="button"
                 className="kbot-shell__library-toggle"
@@ -1747,7 +1744,8 @@ export function WorkstationShell({
               >
                 Library
               </button>
-            </div>
+              }
+            />
             {libraryOpen ? (
               <SavedStrategyLibrary
                 client={library}
@@ -1787,11 +1785,13 @@ export function WorkstationShell({
         ) : null}
         {active === "markets" ? (
           bootstrapFailed ? (
+            <>
+            <PageHeader title="Prediction markets" />
             <section className="kbot-shell__session-help">
-              <h1 className="kbot-shell__heading">Prediction markets</h1>
               <p role="alert">Reconnect to the local workstation to load Kalshi and Polymarket.</p>
               <button type="button" onClick={() => setActive("home")}>Reconnect in Workspace</button>
             </section>
+            </>
           ) : bootstrapDone ? <MarketsView /> : (
             <p role="status">Connecting to the local workstation…</p>
           )
@@ -1805,17 +1805,11 @@ export function WorkstationShell({
         ) : null}
         {active === "studio" ? (
           <>
-            <div className="kbot-shell__pagehead">
-              <div className="kbot-shell__pagehead-copy">
-                <div className="kbot-shell__heading-row">
-                  <h1 className="kbot-shell__heading">Strategy studio</h1>
-                  <PreviewChip view="studio" />
-                </div>
-                <p className="kbot-shell__pagesub">
-                  Inspect how indicators connect to entry and exit rules. Review your changes before saving.
-                </p>
-              </div>
-            </div>
+            <PageHeader
+              title="Strategy studio"
+              titleAside={<PreviewChip view="studio" />}
+              subtitle="Inspect how indicators connect to entry and exit rules. Review your changes before saving."
+            />
             {!plainWorkload ? (
               <ModePackPicker
                 onPick={(pack) => {
@@ -2040,6 +2034,7 @@ export function WorkstationShell({
           bootstrapDone ? (
             <OperationsView
               client={operations}
+              paperClient={paper}
               onOpenRun={() => setActive("workstation")}
               onOpenDeploy={() => setActive("deployments")}
             />
@@ -2054,18 +2049,18 @@ export function WorkstationShell({
         ) : null}
         {active === "deployments" ? (
           <>
-            <div className="kbot-shell__pagehead">
-              <div className="kbot-shell__pagehead-copy">
-                <h1 className="kbot-shell__heading">Deploy</h1>
-                <p className="kbot-shell__pagesub">
+            <PageHeader
+              title="Deploy"
+              subtitle={
+                <>
                   {releaseText.deployPageSub}{" "}
                   <a href={LIVE_TRADING_DOC_URL} target="_blank" rel="noreferrer">
                     Read the live trading guide
                   </a>
                   .
-                </p>
-              </div>
-            </div>
+                </>
+              }
+            />
             <LivePreflightProvider>
               <LivePreflight formInPanel={deployLivePosture === "live_allowed"} />
               <LiveGuardrails />

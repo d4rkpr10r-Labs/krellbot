@@ -43,7 +43,7 @@ Each scenario that has carried a `test.fail` marker, with its disposition from d
 | J5.1 Armed row shows starting cash and risk cap | #99 | Release promise. Expected failure until M28.7 shows the risk cap and removes its `test.fail`. |
 | J5.3 Status shows the current resting stop | #100 | Release promise. Expected failure until M28.7 shows the resting stop and removes its `test.fail`. |
 | J5.4 Status shows when it last updated | #101 | Expected failure until M28.7 moves the last-updated assertion to after the first check and removes its `test.fail`. |
-| J7.3 Export carries its intraday window | #107 | Required. The versioned workstation export carries exact inclusive bar opens. |
+| J7.3 Export carries its intraday window | #107 | Stays an expected failure. |
 
 ## Journey files
 

@@ -56,6 +56,8 @@ function writeStoredOpen(storageKey: string | undefined, open: boolean): void {
 /**
  * Progressive disclosure: children stay mounted so form values and
  * validation survive collapse. forceOpen surfaces errors while closed.
+ * mountOnFirstOpen, for read-only detail only, leaves the body empty until
+ * the first open; from then on it stays mounted like any other.
  */
 export function DisclosureSection({
   title,

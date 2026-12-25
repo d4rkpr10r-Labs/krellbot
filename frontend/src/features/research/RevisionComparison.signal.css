@@ -1,20 +1,131 @@
-/* KRELL-SIGNAL-20261010 */
+/* KRELL-SIGNAL-20261010 · Saved revisions side by side (V-09). The panel,
+   table frame and readouts are the per-bar equity panel's
+   (TimedEquity.signal.css); only what differs is here. */
+
 .kbot-revision-comparison {
+  gap: var(--space-3);
+}
+
+/* Sized to its words in the card; the research phone rule makes it full width. */
+.kbot-revision-comparison > .kbot-research__action {
+  justify-self: start;
+}
+
+/* The frame draws the design system's ring for the scrolling region. */
+.kbot-revision-comparison .kbot-timed-equity__table-scroll:focus-visible {
+  outline: none;
+}
+
+.kbot-revision-comparison__columns {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-1) var(--space-4);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: var(--font-size-sm);
+}
+
+.kbot-revision-comparison__columns legend {
+  margin-bottom: var(--space-1);
+  padding: 0;
+  font-size: var(--font-size-xs);
+  color: var(--muted);
+}
+
+.kbot-revision-comparison__choice {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control-height-compact);
+  cursor: pointer;
+}
+
+.kbot-revision-comparison__caption {
+  padding-bottom: var(--space-2);
+  caption-side: top;
+  text-align: left;
+  font-size: var(--font-size-xs);
+  color: var(--muted);
+}
+
+/* The figure names stay in view while the revisions scroll under them. */
+.kbot-revision-comparison .kbot-research__per-year-table :is(th[scope="row"], thead th:first-child) {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: color-mix(in srgb, var(--navy) 45%, var(--surface));
+}
+
+/* Figure names are words; the digits beside them stay mono. */
+.kbot-revision-comparison .kbot-research__per-year-table th[scope="row"] {
+  font-family: inherit;
+}
+
+/* Ids and saved times are technical labels: mono, as written. */
+.kbot-revision-comparison__id,
+.kbot-revision-comparison__saved {
+  font-family: var(--font-mono);
+  text-transform: none;
+  letter-spacing: normal;
+}
+
+/* A column's name shows its revision and saved time on lines of their own. */
+.kbot-revision-comparison th :is(.kbot-revision-comparison__id, .kbot-revision-comparison__saved) {
+  display: block;
+  font-weight: 400;
+}
+
+/* Saved times and differences wrap, so five revisions fit a desktop card. */
+.kbot-revision-comparison :is(.kbot-revision-comparison__saved, .kbot-revision-comparison__differences) {
+  max-width: 22ch;
+  white-space: normal;
+}
+
+/* Where a revision differs is words: they start at the top left and wrap within the column. */
+.kbot-revision-comparison__difference-row > * {
+  vertical-align: top;
+}
+
+.kbot-revision-comparison .kbot-research__per-year-table .kbot-revision-comparison__difference-row td {
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.kbot-revision-comparison__differences {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.kbot-revision-comparison__identity + .kbot-revision-comparison__identity {
+  margin-top: var(--space-3);
+  padding-top: var(--space-3);
+  border-top: 1px solid var(--line);
+}
+
+.kbot-revision-comparison__left-out {
   display: grid;
   gap: var(--space-2);
   min-width: 0;
+}
+
+.kbot-revision-comparison__left-out ul {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding-left: var(--space-4);
   font-size: var(--font-size-sm);
   overflow-wrap: anywhere;
 }
-.kbot-revision-comparison button { justify-self: start; }
-.kbot-revision-comparison p { margin: 0; }
-.kbot-revision-comparison details div { margin-block: var(--space-3); }
-.kbot-revision-comparison__scroll { overflow-x: auto; }
-.kbot-revision-comparison__scroll table { width: 100%; font-variant-numeric: tabular-nums; }
-.kbot-revision-comparison__scroll :is(th, td) { min-width: 8rem; text-align: right; }
-.kbot-revision-comparison__scroll th:first-child {
-  position: sticky;
-  left: 0;
-  background: var(--surface);
-  text-align: left;
+
+/* Every choice is a full touch target on a phone. */
+@media (max-width: 640px) {
+  .kbot-revision-comparison__choice {
+    min-height: 44px;
+  }
 }
