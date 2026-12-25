@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { useSnapshot } from "../markets/useSnapshot";
 import { conditionSentence, explainPack } from "../strategies/explainPack";
@@ -134,11 +134,11 @@ function Window({ market, request, open, prefix, announce }: {
   const heading = useRef<HTMLHeadingElement>(null);
   const notice = useRef<HTMLParagraphElement>(null);
   const link = request.link;
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (response.loading) return;
     if (link || request.focus) {
-      // The pressed control is gone once a new page mounts: move focus to the linked
-      // evidence, the bar, or the reason it cannot be shown. Focus reads it out.
+      // The pressed control is gone once a new page mounts: move focus in the same step, to the
+      // linked evidence, the bar, or the reason it cannot be shown. Focus reads it out.
       const target = link ? document.getElementById(window.location.hash.slice(1)) : null;
       (target ?? heading.current ?? notice.current)?.focus();
     } else if (notice.current?.getAttribute("role") !== "alert") {
