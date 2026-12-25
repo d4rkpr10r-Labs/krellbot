@@ -58,6 +58,8 @@ class _JournalSpy:
 class _CrashAfterPlaceVenue:
     """A venue that records place_entry_with_stop then raises before returning."""
 
+    mode = "paper"
+
     def __init__(self, candles):
         self._candles = candles
         self.entry_calls: list[str] = []

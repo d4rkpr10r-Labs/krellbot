@@ -266,6 +266,8 @@ class _BaseVenue:
     yields at least one fill.
     """
 
+    mode = "paper"
+
     def __init__(self) -> None:
         self.orders: list[dict] = []
         self.fills: list[dict] = []
