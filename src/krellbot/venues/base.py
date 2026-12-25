@@ -77,6 +77,10 @@ class Fill:
     # not establish it from documented fields, so the fill cannot be shown not
     # to be a strategy's protective stop. ``order_coid`` is then None.
     order_unknown: bool = False
+    # Venue evidence only. A missing fee or denomination is independent of the other.
+    # Preserve the public snapshot repr. Equality includes both fields.
+    fee: Decimal | None = field(default=None, repr=False)
+    fee_asset: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)

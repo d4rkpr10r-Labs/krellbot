@@ -207,9 +207,10 @@ To size an entry, Krellbot assumes a taker fee plus 0.05% for slippage:
 | Kraken | 0.40% |
 | Coinbase | 1.20% |
 
-Your real fee tier may differ. Krellbot does not record the fee the exchange
-actually charged on a live fill. Your exchange's trade history is the record
-of what you paid.
+Your real fee tier may differ. For each live fill Krellbot can link to a
+saved order, the journal records the fill ID, price, quantity and the fee
+and fee currency reported by the exchange. Missing values stay unknown.
+The sizing assumptions above never stand in for a fee you paid.
 
 ## Exporting records
 
@@ -222,8 +223,10 @@ In More → Operations:
 - **Alerts:** **Export CSV**.
 - **Deployments:** **Export deployments**.
 
-There is no export of live fills yet. Use your exchange's own trade-history
-export as the record of your live trades.
+Download the home backup to export the journal, including its `live_fill`
+records. Compare them with your exchange's trade history. A fill may be
+missing if Krellbot could not identify its order or the fill left the
+exchange's recent history while Krellbot was offline.
 
 ## The risks
 

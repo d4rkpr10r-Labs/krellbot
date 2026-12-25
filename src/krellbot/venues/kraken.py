@@ -1773,6 +1773,8 @@ def _parse_recent_trades(payload: Any) -> list[Fill]:
     for trade_id, raw in trades.items():
         if not isinstance(raw, dict):
             raise RuntimeError("kraken listed a trade it cannot read")  # noqa: TRY004 - a refusal the run maps
+        fee = _optional_decimal(raw.get("fee"))
+        asset = raw.get("fee_currency") or raw.get("fee_asset")
         qty = _finite_decimal(raw.get("vol"))
         price = _finite_decimal(raw.get("price"))
         ts_ms = _epoch_ms(raw.get("time"))
@@ -1786,6 +1788,8 @@ def _parse_recent_trades(payload: Any) -> list[Fill]:
                 side=str(raw.get("type", "")),
                 qty=qty,
                 price=price,
+                fee=fee if fee is not None and fee.is_finite() else None,
+                fee_asset=asset.strip() if isinstance(asset, str) and asset.strip() else None,
                 ts_ms=ts_ms,
             )
         )

@@ -1169,6 +1169,7 @@ def tick(
             # tick's own snapshot) is a decrease the journal has not recorded
             # yet. It is recorded below with its fill ids, exactly once.
             arm_fills, unresolved_sells = _fills_named_as(venue_obj, snap.recent_fills or [], armed.pair)
+            _journal_live_fills(home, venue, arm_fills, journal, now, mode)
             stop_fills = _stop_fill_rows(home, identity, arm_fills)
             stop_fill_ids = [row["id"] for row in stop_fills]
             stop_fill_qty = sum((Decimal(row["qty"]) for row in stop_fills), Decimal(0))
@@ -1953,6 +1954,7 @@ def tick(
                                     modeled_px = fill_context[entry_coid_for_signal]["modeled_px"]
                                 elif entry_state == "already_sent":
                                     snap_dedup = venue_obj.snapshot()
+                                    _journal_live_fills(home, venue, snap_dedup.recent_fills or [], journal, now, mode)
                                     dedup_fill = next(
                                         (f for f in (snap_dedup.recent_fills or []) if f.coid == entry_coid_for_signal),
                                         None,
@@ -2120,11 +2122,14 @@ def tick(
                         exit_sell = None
                     else:
                         sellable, after, executed = cleared
+                        after_fills, after_unresolved = _fills_named_as(venue_obj, after.recent_fills or [], armed.pair)
+                        _journal_live_fills(home, venue, after_fills, journal, now, mode)
                         sale = _stop_sold_since_cancel(
                             home,
                             identity,
                             arm_fills,
-                            *_fills_named_as(venue_obj, after.recent_fills or [], armed.pair),
+                            after_fills,
+                            after_unresolved,
                             executed=executed,
                             baseline=baseline,
                             requested=_stop_sizes(snap_orders, armed.pair),
@@ -3078,6 +3083,7 @@ def _close_locked(
 
         base, _quote = balance_assets(pair, (base, _quote), _snapshot_balances(snap))
     fills, unresolved_sells = _fills_named_as(venue_obj, snap.recent_fills or [], pair)
+    _journal_live_fills(home, venue, fills, kb_journal.append, now, mode)
     debited_rows = _stop_fill_rows(home, identity, fills)
     stop_fill_qty = sum((Decimal(row["qty"]) for row in debited_rows), Decimal(0))
     journal_qty = max(ownership.attributable_qty - stop_fill_qty, Decimal(0))
@@ -3135,6 +3141,7 @@ def _close_locked(
         sellable, after, executed = cancelled
 
         after_fills, after_unresolved = _fills_named_as(venue_obj, after.recent_fills or [], pair)
+        _journal_live_fills(home, venue, after_fills, kb_journal.append, now, mode)
         sale = _stop_sold_since_cancel(
             home,
             identity,
@@ -3217,7 +3224,8 @@ def _close_locked(
             home=home,
             mode=mode,
             venue=venue,
-            identity=_intent_identity(armed, bar_ts),
+            # Persist the reason before dispatch in case the Close tick is lost.
+            identity={**_intent_identity(armed, bar_ts), **({"operator_close": True} if tracked else {})},
             coid=coid,
             body=body,
             venue_obj=venue_obj,
@@ -3825,6 +3833,94 @@ def _adapter_matches(venue_obj: Any, mode: str, *, scheduled: bool) -> bool:
     return isinstance(declared, str) and declared == mode
 
 
+def _journal_live_fills(home: Path, venue: str, fills: list, journal, now: float, mode: str | None) -> None:
+    """Record executions separately from quantity debits, including after settlement.
+
+    Acknowledgements aren't fills. Join only venue-linked orders to durable
+    live intents. The same snapshot may return on a later bar or restart.
+    """
+    if mode != "live":
+        return
+    linked = {}
+    # Consume existing attribution only. A second AssetPairs lookup here
+    # could mask the failure that must hold an exit on this tick.
+    for fill in fills:
+        coid = getattr(fill, "order_coid", None)
+        if isinstance(coid, str) and coid and not getattr(fill, "order_unknown", False):
+            linked.setdefault(coid, []).append(fill)
+    path = home / "ops.sqlite"
+    if not linked or not path.exists():
+        return
+    try:
+        rows = OperationalStore(path).read_ledger()
+    except (StoreError, sqlite3.Error, OSError):
+        return  # Never prevent a protective exit. A later snapshot can recover.
+    seen = set()
+    closes = set()
+    for record in kb_journal.read_records_lenient(home):
+        detail = record.get("detail")
+        if record.get("venue") != venue or not isinstance(detail, dict) or detail.get("mode") != "live":
+            continue
+        if record.get("kind") == "tick" and isinstance(detail.get("close_coid"), str):
+            closes.add(detail["close_coid"])
+        if record.get("kind") == "live_fill":
+            key = tuple(detail.get(k) for k in ("pair", "order_coid", "side", "fill_id"))
+            if all(isinstance(v, str) for v in key):
+                seen.add(key)
+    for _, kind, payload in rows:
+        if kind != "outbox":
+            continue
+        try:
+            row = json.loads(payload)
+            if not isinstance(row, dict) or row.get("mode") != "live" or row.get("venue") != venue:
+                continue
+            coid = row["coid"]
+            if coid not in linked:
+                continue
+            body = json.loads(row["body"])
+            pack, pair, intent = body["pack_id"], body["pair"], body["kind"]
+            bar = int(body["bar_ts"])
+        except (KeyError, TypeError, ValueError, OverflowError, RecursionError):
+            continue
+        if not all(isinstance(v, str) and v for v in (pack, pair)) or intent not in ("entry", "exit", "stop"):
+            continue
+        for fill in linked[coid]:
+            if fill.pair != pair or not isinstance(fill.id, str) or not fill.id.strip():
+                continue
+            if fill.side == "sell":
+                is_close = body.get("operator_close") is True or coid in closes
+                action = "stop" if intent != "exit" else "close" if is_close else "exit"
+            elif fill.side == "buy" and intent == "entry":
+                action = "entry"
+            else:
+                continue
+            key = (pair, coid, fill.side, fill.id)
+            if key in seen:
+                continue
+            fee = getattr(fill, "fee", None)
+            detail = {
+                "mode": "live",
+                "pair": pair,
+                "intent": action,
+                "order_coid": coid,
+                "fill_id": fill.id,
+                "side": fill.side,
+                "ts_ms": fill.ts_ms,
+                "price": str(fill.price),
+                "qty": str(fill.qty),
+                "fee": str(fee) if fee is not None else None,
+                "fee_asset": getattr(fill, "fee_asset", None),
+            }
+            try:
+                journal(
+                    {"ts": int(now), "kind": "live_fill", "venue": venue, "pack": pack, "bar_ts": bar, "detail": detail}
+                )
+            except OSError:
+                print("live fill journal unavailable", flush=True)
+                return
+            seen.add(key)
+
+
 def _resolve_obligations(
     home: Path,
     *,
@@ -3869,6 +3965,8 @@ def _resolve_obligations(
     the arm (``_unexplained_stops``). Returns each repaired stop's outcome
     looked up in this pass, by coid.
     """
+    if not paper_intents_only:
+        _journal_live_fills(home, venue, getattr(snap, "recent_fills", None) or [], journal, now, mode)
     seen: dict[str, OrderOutcome] = {}
     view = kb_obligations.read_obligations(home)
     if not view.available:
