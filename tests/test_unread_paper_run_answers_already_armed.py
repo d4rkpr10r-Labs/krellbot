@@ -111,3 +111,14 @@ def test_an_unread_record_without_a_known_market_or_mode_keeps_its_answer(home, 
     result = _arm(home)
     assert (result.ok, result.code, result.message) == (False, *answer)
     assert config.config_path(home).read_bytes() == before
+
+
+def test_a_strategy_without_a_market_there_is_not_called_already_armed(home):
+    before = _store(home, _without("pair"))
+    pack = _pack(home)
+    body = json.loads(pack.read_text(encoding="utf-8"))
+    body["markets"] = [{"venue": "coinbase", "pair": "SUI-USD"}]
+    pack.write_text(json.dumps(body), encoding="utf-8")
+    result = PaperService(home=home).arm(pack, venue="kraken", mode="paper", paper_balance=Decimal(1000))
+    assert (result.ok, result.code, result.message) == (False, *OVER_RESERVED)
+    assert config.config_path(home).read_bytes() == before
