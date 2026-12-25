@@ -94,3 +94,23 @@ it("opens a marker's input bar on this page, or a page that starts at it", async
   expect(read.mock.lastCall?.[0]).toContain("start=14");
   expect(document.activeElement).toBe(heading);
 });
+
+it("holds focus on the opened bar from the moment its page appears", async () => {
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => compared(url)));
+  render(<ReplayComparePanel {...market} />);
+  fireEvent.click(screen.getByRole("button", { name: "Why different?" }));
+  await screen.findByRole("heading", { name: "Bar 30 · Decisions differ" });
+
+  // The first look at the new page, before any later work: the pressed marker is gone, so focus must be here already.
+  let focused: string | null | undefined;
+  const seen = new MutationObserver(() => {
+    if (focused === undefined && screen.queryByRole("heading", { name: "Bar 14 · Same decision" })) {
+      focused = document.activeElement?.textContent;
+    }
+  });
+  seen.observe(document.body, { childList: true, subtree: true });
+  fireEvent.click(screen.getByRole("button", { name: /^Replay · Fill · entry .* Input bar 14$/ }));
+  await screen.findByRole("heading", { name: "Bar 14 · Same decision" });
+  seen.disconnect();
+  expect(focused).toBe("Bar 14 · Same decision");
+});

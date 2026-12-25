@@ -248,6 +248,10 @@ qualified; `levels` does not invent resting ladder orders on the venue.
 
 ### Rebalance (`kind: "rebalance"`)
 
+A 1.1 plan can describe a target-weight basket that shares one cash balance
+across its markets. See [Basket replay](basket-replay.md). Only the library
+replay runs it, and its targets must total exactly 100.
+
 Requires:
 
 - `mode.targets`: 1–8 `{ "symbol": "...", "weight_pct": N }` rows

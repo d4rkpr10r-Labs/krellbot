@@ -41,6 +41,14 @@ the run holds a position bought before it.
 
 - `entries` is required. Each list contains 1–50 rows whose integer
   `weight_bps` total exactly 10,000. Rows keep their order.
+- For [basket replay](basket-replay.md), add `execution.basket` to a
+  rebalance pack with one immediate-or-cancel market entry, choose the
+  market that drives its signals and set `model` to `basket_next_open`.
+  Its targets total exactly 100. Its only risk rules are the account cap
+  and a percentage stop: no ATR stop and no protections. A basket cannot
+  combine with a schedule, the limit model, time exits, take profits, a
+  trailing stop or a grid. Only the library replay runs it. It cannot be
+  armed or backtested, so it stays inspection-only.
 - For [grid replay](grid-replay.md), pair two or more GTC limit entries with
   `grid.sell_limits` and choose `grid_cross` or `depth_constrained`. A grid
   cannot combine with a schedule or independent profit and trailing rules.

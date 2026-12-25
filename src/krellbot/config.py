@@ -496,7 +496,10 @@ def _transfer_paper_exits(home: Path, payload: dict, retiring: ArmedPack | None,
 
 def tick_records(home: Path) -> list[ArmedPack]:
     """Include stopped paper positions only for the exit and protection loop."""
-    config = load_config(home)
+    return _tick_records(home, load_config(home))
+
+
+def _tick_records(home: Path, config: Config) -> list[ArmedPack]:
     raw = config.loaded.raw if config.loaded is not None else {}
     managers = _decode_config({"armed": raw.get(_EXIT_KEY, [])})
     records = list(config.armed)
@@ -509,6 +512,24 @@ def tick_records(home: Path) -> list[ArmedPack]:
     return records
 
 
+def unread_mode_conflict(config: Config, venue: str, mode: str) -> bool:
+    """An older reader may recover these runs. Never mix modes on recovery."""
+    from krellbot import secrets as kb_secrets
+    from krellbot.pack.venue_registry import PUBLIC_MARKETS
+
+    for entry in config.unread:
+        row = entry if isinstance(entry, dict) else {}
+        name = row.get("venue")
+        if name == venue:
+            if row.get("mode", "paper") != mode:
+                return True
+        elif mode == "live" and (
+            not isinstance(name, str) or (name not in kb_secrets.VENUES and name not in PUBLIC_MARKETS)
+        ):
+            return True
+    return False
+
+
 def _number_new_arms(home: Path, config: Config, current: dict | None) -> list[ArmedPack]:
     """Number the arms made since the last save, after every number given in this home so far.
 
@@ -518,6 +539,28 @@ def _number_new_arms(home: Path, config: Config, current: dict | None) -> list[A
     numbered = [a for a in config.armed if a.arm_id == NEW_ARM_ID]
     if not numbered:
         return []
+    # Two arms on different markets can both validate before either saves.
+    # Check the locked snapshot and this batch before consuming any arm IDs.
+    # Existing mixed homes must still be able to save stops and disarm.
+    if current is None or not isinstance(current.get("armed", []), list):
+        raise ConfigConflict("", "", "cannot verify venue modes")
+    try:
+        snapshot = _decode_config(current)
+    except (ArithmeticError, TypeError, ValueError, RecursionError) as exc:
+        raise ConfigConflict("", "", "cannot verify venue modes") from exc
+    active = _tick_records(home, snapshot) if any(a.mode == "live" for a in numbered) else snapshot.armed
+    candidates = active + config.armed
+    for new in numbered:
+        # A revision swap preserving the market and mode cannot introduce a mix.
+        previous = find_armed(snapshot, new.venue, new.pair)
+        if config.loaded and _record_key(new) in config.loaded.keys and previous and previous.mode == new.mode:
+            continue
+        if (
+            unread_mode_conflict(snapshot, new.venue, new.mode)
+            or unread_mode_conflict(config, new.venue, new.mode)
+            or any(a.venue == new.venue and a.mode != new.mode for a in candidates)
+        ):
+            raise ConfigConflict(new.venue, new.pair, "has a conflicting run on this exchange")
     last = _last_arm_id(home, current)
     for record in numbered:
         last += 1

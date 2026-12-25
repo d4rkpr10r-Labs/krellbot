@@ -96,6 +96,7 @@ from krellbot.application.paper import (
     project_paper_pnl_position_chart,
     project_paper_run_fills,
     project_portfolio_history,
+    venue_mode_refusal,
 )
 from krellbot.application.research_batch import batch_request_refusal
 from krellbot.application.research_portfolio import portfolio_request_refusal
@@ -1664,11 +1665,13 @@ def create_app(
     )
     app.state.krellbot = state
 
+    from krellbot.api import experiments as _experiments
     from krellbot.api import grid as _grid
     from krellbot.api import predictions as _predictions
     from krellbot.api import spot_variants as _spot_variants
     from krellbot.api import static as _static
 
+    _experiments.register(app)
     _grid.register(app)
     _predictions.register(app)
     _spot_variants.register(app)
@@ -1951,7 +1954,32 @@ def create_app(
             ):
                 return JSONResponse({"detail": "invalid body"}, status_code=400)
             stored_mode = _stored_deployment_mode(s.home)
+
+            def preflight_pack(revision: str) -> dict | None:
+                from krellbot.application.live_preflight import PreflightBlockedError
+
+                # Only a canonical draft ID can enter the filesystem reader.
+                # Older account checks use a free-form label instead.
+                if len(revision) != 64 or any(c not in "0123456789abcdef" for c in revision):
+                    return None
+                try:
+                    return _draft_service(s).pack_for_arm(revision)[1]
+                except (RevisionNotFound, DraftNotRunnable):
+                    raise PreflightBlockedError(
+                        "Select a saved, validated strategy revision to check this order."
+                    ) from None
+
+            def preflight_bars(exchange: str, pair: str, timeframe: str):
+                from krellbot.data.scheduled_venues import fetch_public_candles
+                from krellbot.data.spot_public import public_transport_for
+
+                return fetch_public_candles(
+                    exchange, pair, timeframe, public_transport_for(exchange), include_forming=False
+                )
+
             result = live_preflight_evaluate(
+                read_pack=preflight_pack,
+                read_bars=preflight_bars,
                 account_id=account_id,
                 revision_id=revision_id,
                 mode=mode,
@@ -2368,6 +2396,26 @@ def create_app(
             # Successful gate ⇒ grant already collected typed LIVE; skip stdin
             # (see live_gate.web_arm_skips_stdin_confirmation).
 
+            def arm_refused(message: str) -> JSONResponse:
+                return JSONResponse(
+                    {
+                        "schema_version": SCHEMA_VERSION,
+                        "correlation_id": correlation_id,
+                        "code": "live_arm_refused",
+                        "ok": False,
+                        "effect": "refused",
+                        "message": message,
+                        "detail": message,
+                        "venue": venue,
+                        "pair": pair,
+                    },
+                    status_code=403,
+                )
+
+            conflict = venue_mode_refusal(s.home, venue, "live")
+            if conflict:
+                return arm_refused(conflict)
+
             # Probe the stored key before arm_pack so withdraw-capable and
             # unknown-permission keys get typed 403s (M20.2 / SECURITY.md).
             # arm_pack still re-checks via key_check as defense in depth.
@@ -2410,20 +2458,7 @@ def create_app(
                     },
                     status_code=200,
                 )
-            return JSONResponse(
-                {
-                    "schema_version": SCHEMA_VERSION,
-                    "correlation_id": correlation_id,
-                    "code": "live_arm_refused",
-                    "ok": False,
-                    "effect": "refused",
-                    "message": "live arm refused",
-                    "detail": "live arm refused",
-                    "venue": venue,
-                    "pair": pair,
-                },
-                status_code=403,
-            )
+            return arm_refused(venue_mode_refusal(s.home, venue, "live") or "live arm refused")
         if command.startswith("live."):
             return JSONResponse({"detail": "live orders are disabled"}, status_code=403)
         if inner.get("mode") == "live":
