@@ -13,6 +13,7 @@ def preview(request, home, monkeypatch):
     account = request.param(home)
     adapter = account.make_venue()
     transport = preflight.VenueBackedPreflightTransport(account.venue, adapter)
+    account.preflight_transport = transport
     calls = []
     reply = (
         {"error": [], "result": {"descr": {"order": "buy"}}}
@@ -156,3 +157,64 @@ def test_interrupted_account_reads_are_unreachable(read):
     transport = preflight.VenueBackedPreflightTransport("kraken", adapter)
     with pytest.raises(preflight.PreflightUnreachableError):
         getattr(transport, read)()
+
+
+@pytest.mark.parametrize("runnable", [True, False])
+def test_handler_uses_only_the_stored_revision_and_closed_candles(preview, home, monkeypatch, runnable):
+    import json
+
+    import test_live_preflight_real_transport as api
+
+    from krellbot.application.strategy import StrategyDraftService
+    from krellbot.data import scheduled_venues
+
+    account, _, calls, _, pack = preview
+    app = api._build_app(home)
+    app.state.krellbot.live_transport = account.preflight_transport
+    drafts = StrategyDraftService(home=home)
+    revision = drafts.create(pack)["revision_id"]
+    if runnable:
+        drafts.validate(revision)
+    reads = []
+
+    def bars(venue, pair, tf, transport, *, include_forming=False):
+        reads.append((venue, pair, tf, include_forming))
+        return fixtures._bars("13")
+
+    monkeypatch.setattr(scheduled_venues, "fetch_public_candles", bars)
+    payload = api._preflight_payload(venue=account.venue, account_id=account.venue, revision_id=revision)
+    payload["payload"].update({"pair": "FAKE", "pack_path": "not-a-pack", "pack": {"markets": []}})
+    status, _, body, _ = api._post_json(app, "/api/v1/commands", payload, headers=api._bootstrap(app))
+    result = json.loads(body)
+    assert status == 200
+    if runnable:
+        assert result["ok"] and result["order_checked"]
+        assert reads == [(account.venue, account.pair, "1h", False)]
+        assert len(calls) == 1
+    else:
+        assert not result["ok"]
+        assert reads == calls == []
+
+
+@pytest.mark.parametrize("revision", ["../other-home", "0" * 64])
+def test_handler_never_substitutes_a_caller_path_for_a_missing_revision(preview, home, monkeypatch, revision):
+    import json
+
+    import test_live_preflight_real_transport as api
+
+    from krellbot.data import scheduled_venues
+
+    account, _, calls, _, pack = preview
+    app = api._build_app(home)
+    app.state.krellbot.live_transport = account.preflight_transport
+    monkeypatch.setattr(
+        scheduled_venues, "fetch_public_candles", lambda *a, **kw: pytest.fail("unexpected candle request")
+    )
+    payload = api._preflight_payload(venue=account.venue, account_id=account.venue, revision_id=revision)
+    payload["payload"].update({"pack_path": "other-home", "pack": pack})
+    status, _, body, _ = api._post_json(app, "/api/v1/commands", payload, headers=api._bootstrap(app))
+    result = json.loads(body)
+    assert status == 200
+    assert not result.get("order_checked")
+    assert "accepts this order" not in result["message"]
+    assert calls == []
