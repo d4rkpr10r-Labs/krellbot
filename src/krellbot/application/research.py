@@ -638,7 +638,9 @@ class ResearchService:
                 slippage_bps=slippage_bps,
                 slippage_mult=slippage_mult,
             )
-            if _reuse is not None and isinstance(runner, backtest_engine.Backtester):
+            # Only the engine's own class reuses signals. A stand-in, subclass or
+            # not, evaluates every cost scenario itself.
+            if _reuse is not None and type(runner) is backtest_engine.Backtester:
                 if _reuse.nominal is None:
                     _reuse.nominal = runner
                 else:
@@ -713,8 +715,9 @@ class ResearchService:
                 refusal=refusal,
             )
 
-        # Score-only cost reruns keep all ledger and refusal checks. Their
-        # explanations would repeat the nominal run and are never displayed.
+        # Score-only cost reruns keep all ledger, protection and refusal
+        # checks. Their explanations would repeat the nominal run and are
+        # never displayed, so they carry no trace rows to annotate.
         trace = self._build_trace(receipt_pack, candles) if with_trace else []
         # Preserve the rule target. A held signal is still a signal.
         if with_trace and (protections := getattr(bt, "protections", None)):

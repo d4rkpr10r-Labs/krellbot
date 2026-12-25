@@ -14,7 +14,8 @@ type Pool = {
   positions: Position[];
   valuation?: { state: string; open_value: string | null; net_after_fees: string | null };
 };
-type Exposure = { requested: number; sources: { spot: string; events: string }; pools: Pool[] };
+// A home with forward paper accounts also reports them as a source.
+type Exposure = { requested: number; sources: { spot: string; events: string; forward?: string }; pools: Pool[] };
 
 function amount(value: string | null, unit: string) {
   return typeof value === "string" && /^\d+(\.\d+)?$/.test(value) ? value + " " + unit : "Unknown";
@@ -26,13 +27,22 @@ function current(mark: Mark | undefined, age: number) {
     typeof mark.observed_ms === "number" && Number.isSafeInteger(mark.observed_ms) && mark.observed_ms > 0;
 }
 
-function Observation({ mark, unit, age }: { mark?: Mark; unit: string; age: number }) {
-  const source = mark?.source === "held_bid" ? "Bid" : "Closed candle";
-  if (!current(mark, age)) {
-    return <span>{mark?.state === "stale" || mark?.state === "fresh"
-      ? "Stale observation · refresh after a new market check" : source + " unknown"}</span>;
+function expired(mark: Mark | undefined, age: number) {
+  return mark?.state === "stale" ||
+    (mark?.state === "fresh" && Number.isSafeInteger(mark.fresh_for_ms) && age >= mark.fresh_for_ms);
+}
+
+function Observation({ mark, spot, unit, age }: { mark?: Mark; spot: boolean; unit: string; age: number }) {
+  // Without a valuation the pool decides, so an event row never reads as a closed candle.
+  const bid = mark?.source === "held_bid" || (mark?.source !== "closed_candle" && !spot);
+  const source = bid ? "Bid" : "Closed candle";
+  if (current(mark, age)) {
+    return <span>{source} · {amount(mark!.price, unit)} · {new Date(mark!.observed_ms!).toLocaleString()}</span>;
   }
-  return <span>{source} · {amount(mark!.price, unit)} · {new Date(mark!.observed_ms!).toLocaleString()}</span>;
+  if (!expired(mark, age)) return <span>{source} unknown</span>;
+  const from = Number.isSafeInteger(mark!.observed_ms) && mark!.observed_ms! > 0
+    ? " · " + source.toLowerCase() + " from " + new Date(mark!.observed_ms!).toLocaleString() : "";
+  return <span>Stale observation{from} · refresh after {bid ? "a new market check" : "the next bar closes"}</span>;
 }
 
 function PoolRow({ pool, requested }: { pool: Pool; requested: number }) {
@@ -40,15 +50,20 @@ function PoolRow({ pool, requested }: { pool: Pool; requested: number }) {
   const age = Math.max(0, Date.now() - requested);
   const valid = pool.valuation?.state === "fresh" && pool.positions.every(row => current(row.valuation, age));
   useEffect(() => {
-    // Expire quotes in an open panel even if no other command arrives.
+    // Expire quotes in an open panel even if no other command arrives. Timers can stop while the
+    // computer sleeps, so the wall clock is read again each second and when the page returns.
     const future = pool.positions.flatMap(row => current(row.valuation, age) ? [row.valuation!.fresh_for_ms] : []);
     if (!future.length) return;
     const check = () => refresh(n => n + 1);
-    const timer = window.setTimeout(check, Math.min(...future) - age);
+    const timer = window.setTimeout(check, Math.min(1000, Math.min(...future) - age));
     document.addEventListener("visibilitychange", check);
+    window.addEventListener("focus", check);
+    window.addEventListener("pageshow", check);
     return () => {
       window.clearTimeout(timer);
       document.removeEventListener("visibilitychange", check);
+      window.removeEventListener("focus", check);
+      window.removeEventListener("pageshow", check);
     };
   }, [pool, age]);
 
@@ -70,7 +85,7 @@ function PoolRow({ pool, requested }: { pool: Pool; requested: number }) {
     {pool.positions.length > 0 && <ul>
       {pool.positions.map((p, index) => <li key={index}>
         {p.market} · {p.owner} · {amount(p.quantity, p.side)}<br />
-        <Observation mark={p.valuation} unit={pool.currency} age={age} />
+        <Observation mark={p.valuation} spot={spot} unit={pool.currency} age={age} />
       </li>)}
     </ul>}
   </article>;
@@ -124,8 +139,10 @@ export function CapitalPools({ refreshKey, Controls }: {
         <p role="alert">Paper exposure unavailable.</p> : <>
           {report.sources.spot !== "available" && <p role="alert">Spot wallets unavailable.</p>}
           {report.sources.events !== "available" && <p role="alert">Event accounts unavailable.</p>}
+          {(report.sources.forward ?? "available") !== "available" &&
+            <p role="alert">Forward paper accounts unavailable.</p>}
           {!report.pools.length && report.sources.spot === "available" && report.sources.events === "available" &&
-            <p>No paper accounts found.</p>}
+            (report.sources.forward ?? "available") === "available" && <p>No paper accounts found.</p>}
           {report.pools.map(pool => <PoolRow key={pool.pool_id + "/" + pool.currency} pool={pool} requested={report.requested} />)}
         </>}
       {open && Controls && <Controls refreshKey={refreshKey} onChange={()=>setRetry(n=>n+1)} />}

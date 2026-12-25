@@ -11,6 +11,7 @@ import {
   type ExplainResult,
   type OperatorFiringNote,
 } from "./explainPack";
+import { SpotSummary } from "../paper/RunSummary";
 import { StrategyExplanationCsvExport } from "./StrategyExplanationCsvExport";
 import "./StrategyExplanation.signal.css";
 
@@ -189,6 +190,7 @@ export function StrategyExplanation({
         </div>
       </header>
 
+      {explanation.parsed && <SpotSummary bytes={bytes} />}
       {!explanation.parsed ? (
         <p
           role="status"

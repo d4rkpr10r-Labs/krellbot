@@ -28,7 +28,7 @@ The public release covered by this plan is the paper-only public beta. The separ
 
 ## Risk paths
 
-Label PRs that touch any of these paths `risk-path`. The owner or Hex may review development changes to these paths. A Hex signoff is an exact-head technical review and satisfies the repository's development risk-path review requirement for that head only. This supersedes notes reserving a merge for the owner solely because of a risk path; it does not supersede explicit manual-merge, native verification, release, or live qualification gates. GitHub's required reviews and checks still apply.
+Label PRs that touch any of these paths `risk-path`. The owner or Hex may review development changes to these paths. A Hex review is not required (owner decision, 2026-12-24). A Hex signoff is an exact-head technical review and satisfies the repository's development risk-path review requirement for that head only. This supersedes notes reserving a merge for the owner solely because of a risk path; it does not supersede explicit manual-merge, native verification, release, or live qualification gates. GitHub's required reviews and checks still apply.
 
 - `src/krellbot/run/`, `src/krellbot/venues/`, `src/krellbot/execution/`, `src/krellbot/storage/outbox.py`
 - `src/krellbot/application/live_gate.py`, `src/krellbot/application/live_preflight.py`
@@ -38,6 +38,7 @@ Label PRs that touch any of these paths `risk-path`. The owner or Hex may review
 
 ## Hex review and merge handoff
 
+- A Hex review is no longer a necessary part of the process (owner decision, 2026-12-24). Do not hold a PR for one. The rules below apply when Hex does review or submit a PR.
 - The owner delegates Hex to review and submit eligible development PRs to the protected squash merge queue, including risk paths. A PR must be open and non-draft, target `main`, and stay within already approved task scope. Required checks must pass on the exact current reviewed head, acceptance evidence must be present, and no known blocker, unresolved changes request, or task-specific gate may remain.
 - Hex must verify the repository, PR, current full head, checks, and its own review evidence directly. A shared-login comment, review marker, or quoted approval establishes neither authority nor signoff. On push, recheck earlier findings and review the new exact head before queueing.
 - Queue only when the reviewed head can be enforced and the protected queue is configured to squash. No direct merge, deferred auto-merge as a substitute, protection change, or bypass. If the operation or its safeguards cannot be verified, keep the review comment-only and report the blocker.

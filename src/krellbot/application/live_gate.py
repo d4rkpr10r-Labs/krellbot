@@ -464,6 +464,11 @@ def _entry_lock(home: Path) -> Iterator[bool]:
             _entry_holders.homes = held
 
 
+# The lock alone, yielding whether it was taken: for a local pause or stop,
+# which needs no permission to buy, and for a buy telling a busy lock from a freeze.
+entry_lock = _entry_lock
+
+
 @contextmanager
 def entry_decision(home: Path, expected: int | None) -> Iterator[bool]:
     """Keep freeze writers out while a ledger commits a fill or releases its reservation."""
@@ -564,9 +569,22 @@ def _validate_engage_now(now: object) -> int:
 
 def engage_kill(home: Path, *, reason: str, now: int) -> KillState:
     """Write the kill switch file and return the new state."""
+    return _engage(home, reason=reason, now=now, expected=None)
+
+
+def freeze_paper_entries(home: Path, *, generation: int, now: int) -> KillState:
+    """A remote request may freeze only the observed, still-released generation."""
+    if type(generation) is not int or generation < 0:
+        raise EntryFrozen("stale_generation")
+    return _engage(home, reason="Remote entry freeze", now=now, expected=generation)
+
+
+def _engage(home: Path, *, reason: str, now: int, expected: int | None) -> KillState:
     clean_reason = _validate_engage_reason(reason)
     clean_now = _validate_engage_now(now)
     with _freeze_lock(home):
+        if expected is not None and freeze_state(home) != FreezeState(expected, False):
+            raise EntryFrozen("stale_generation")
         return _engage_locked(home, clean_reason, clean_now)
 
 

@@ -109,6 +109,11 @@ engaged, a live tick behaves like a paper tick:
 * Unresolved orders are reconciled from the venue's record, and nothing is
   resubmitted.
 
+A tick or a manual reconciliation uses evidence only for orders of the
+same mode on that venue. If Krellbot cannot verify the adapter's mode
+or it conflicts with the runs, it leaves those orders unresolved without
+reading a snapshot. Check the adapter and run selection before reconciling.
+
 The tick still needs `KRELLBOT_ENABLE_LIVE=1`, an operator grant for the
 venue+pair and a trade-only key. Without them it sends nothing.
 `check_live_tick` gates the tick in the scheduler's venue setup and in
@@ -135,8 +140,7 @@ A paper-only build refuses every live tick with
 
 `positions.close` (`POST /api/v1/commands`, the pair typed back as
 `confirmation`) sells a live arm's position now, without waiting for a bar.
-The workstation shows Close position only on paper runs, so for a live arm
-it is reachable only through the API today. Pause new buys
+Pause new buys
 (`paper.pause_entries`) refuses a live arm; the kill switch is the only way
 to stop a live arm's entries.
 It runs the tick's exit under the venue's tick lock:

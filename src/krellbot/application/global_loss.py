@@ -118,7 +118,7 @@ def _valuation(home, pool, now_ms, age):
     if pool["pool_id"].startswith("forward:"):
         from krellbot.application.forward import valuation
 
-        return valuation(pool, now_ms, age)
+        return valuation(pool, now_ms, age)  # Its own submitted closes. They never enter or read this cache.
     spot = pool["pool_id"].startswith("spot:")
     complete = (
         age is not None
@@ -131,7 +131,8 @@ def _valuation(home, pool, now_ms, age):
     for position in pool["positions"]:
         price = stamp = None
         mark = "unknown"
-        if complete and position["quantity"] is not None and position["status"] == "open":
+        # A paused, closed or determined market stays pending until it settles. Its last mark ages out.
+        if complete and position["quantity"] is not None and position["status"] in ("open", "pending"):
             mark, price, stamp = read_mark(
                 home, pool["venue"], position["market"], "spot" if spot else position["side"], now_ms=now_ms, age=age
             )
@@ -182,9 +183,9 @@ def _usage(home, pools, unit, limit, now_ms, age):
         if valuation["state"] == "stale":
             status = "stale"
         else:
-            delta = Decimal(valuation["net_after_fees"])
-            # User-supplied observations cannot offset another account's loss.
-            pnl += min(delta, Decimal(0)) if pool["pool_id"].startswith("forward:") else delta
+            net = Decimal(valuation["net_after_fees"])
+            # A forward account's submitted closes can add a loss but never offset another pool's.
+            pnl += min(net, Decimal(0)) if pool["pool_id"].startswith("forward:") else net
     if status != "clear":
         return {"state": status, "loss": None}
     loss = max(Decimal(0), -pnl)
@@ -192,6 +193,7 @@ def _usage(home, pools, unit, limit, now_ms, age):
 
 
 def report(home, *, candidate=None):
+    """Each limit's usage. A forward step passes its account as it would stand, to price it before buying."""
     from krellbot.application.exposure import paper_exposure
 
     policy = _policy(home)
@@ -202,8 +204,8 @@ def report(home, *, candidate=None):
             ctx.traps[Inexact] = True
             snapshot = paper_exposure(home, observed=False)
             if candidate is not None:
-                # Evaluate an observed reduction before allowing new entries in the same frame.
-                snapshot["pools"] = [p for p in snapshot["pools"] if p["pool_id"] != candidate["pool_id"]] + [candidate]
+                others = [pool for pool in snapshot["pools"] if pool["pool_id"] != candidate["pool_id"]]
+                snapshot["pools"] = [*others, candidate]
             now_ms = time.time_ns() // 1_000_000
             for unit, limit in policy["limits"].items():
                 if "unavailable" in snapshot["sources"].values():
