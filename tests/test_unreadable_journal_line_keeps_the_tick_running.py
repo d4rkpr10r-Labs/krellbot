@@ -33,13 +33,23 @@ def _seen(home, bar):
 
 
 @pytest.mark.parametrize("gap", [b"\xff\n", b"\xf0\x9f\n", None], ids=["bad-byte", "torn", "unreadable-file"])
-def test_gap_resets_every_identity_in_file_order(home, gap):
+def test_gap_resets_every_identity_in_file_order(home, gap, monkeypatch):
     directory = home / "journal"
     directory.mkdir()
     (directory / "01.jsonl").write_bytes(_line(1, entry_qty="7") + _line(2, stop_qty="1"))
     middle = directory / "02.jsonl"
     if gap is None:
-        middle.mkdir()
+        # A file that exists but cannot be opened. chmod binds neither root
+        # nor Windows, so only this path's open is refused.
+        middle.write_bytes(_line(5, exit_qty="9"))
+        real_open = type(middle).open
+
+        def refused(self, *args, **kwargs):
+            if self == middle:
+                raise PermissionError(13, "Permission denied", str(self))
+            return real_open(self, *args, **kwargs)
+
+        monkeypatch.setattr(type(middle), "open", refused)
     else:
         middle.write_bytes(gap)
     (directory / "03.jsonl").write_bytes(_line(3, entry_qty="4") + _line(4, exit_qty="1", note="a\u2028b"))

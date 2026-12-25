@@ -35,7 +35,7 @@ journaled (for example paper stop-outs, which tick records as
 from __future__ import annotations
 
 import json
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
@@ -86,9 +86,16 @@ def _journal_dir(home: Path) -> Path:
 
 
 def _tick_records(home: Path, *, include_gaps: bool = False):
-    """Yield ticks in order. Only ownership needs a marker for lost evidence."""
+    """Yield ticks in order. Only ownership needs a marker for lost evidence.
+
+    A path that is a directory, or that is gone by the time it is opened,
+    holds no record: it is skipped. A file that exists but cannot be read is
+    one marker at its place.
+    """
     for path in sorted(_journal_dir(home).glob("*.jsonl")):
         try:
+            if path.is_dir():
+                continue  # decided before the open: on Windows that raises PermissionError
             with path.open("rb") as stream:
                 for line in stream:
                     try:
@@ -101,6 +108,8 @@ def _tick_records(home: Path, *, include_gaps: bool = False):
                         continue
                     if isinstance(rec, dict) and rec.get("kind") == "tick":
                         yield rec
+        except FileNotFoundError:
+            continue  # gone between the listing and the open
         except OSError:
             if include_gaps:
                 yield None
@@ -227,6 +236,107 @@ def stop_fill_history(home: Path, identity: OwnershipIdentity) -> tuple[set[str]
         if isinstance(ids, list):
             accounted.update(i for i in ids if isinstance(i, str) and i)
     return order_coids, accounted
+
+
+@dataclass(frozen=True)
+class JournalGaps:
+    """Where the journal's unreadable lines lie relative to one identity's orders.
+
+    Every record of an order comes after the order was placed, and so after
+    the earliest record of it: the tick's own record of the bar it was
+    placed on (``bar_ts``) or a record naming it (``entry_coid``,
+    ``resolved_coid``, ``close_coid`` or ``stop_order_coid``). When the
+    earliest readable one comes after the last unreadable line, no
+    unreadable line can hold a later record of that order. Otherwise one may
+    hold a record that already journaled what a writer is about to journal,
+    so the writer waits until the line is read again (or is gone), and then
+    journals as usual.
+
+    ``credited`` are the orders a readable record after the last unreadable
+    line credits (``entry_qty`` under ``entry_coid``): positions the journal
+    records after that line.
+    """
+
+    unreadable: int = 0
+    last_unreadable: int = -1
+    first_named: dict[str, int] = field(default_factory=dict)
+    named_bars: dict[str, frozenset[int]] = field(default_factory=dict)
+    first_bar: dict[int, int] = field(default_factory=dict)
+    credited: frozenset[str] = frozenset()
+
+    def began_after(self, coid: str, bar_ts: int | None = None) -> bool | None:
+        """Whether the earliest readable record of ``coid`` (or of its bar) follows the last unreadable line.
+
+        True with no unreadable line. None when no record of the order is
+        readable: it may lie on an unreadable line, or never have been written.
+        """
+        if not self.unreadable:
+            return True
+        bars = set(self.named_bars.get(coid, ()))
+        if bar_ts:
+            bars.add(bar_ts)
+        found = [self.first_bar[bar] for bar in bars if bar in self.first_bar]
+        if coid in self.first_named:
+            found.append(self.first_named[coid])
+        if not found:
+            return None
+        return min(found) > self.last_unreadable
+
+
+_NAMING_KEYS = ("entry_coid", "resolved_coid", "close_coid", "stop_order_coid")
+
+
+def journal_gaps(home: Path, identity: OwnershipIdentity) -> JournalGaps:
+    """Locate the journal's unreadable lines and ``identity``'s orders around them (see ``JournalGaps``).
+
+    Only records whose identity is established count, as in
+    ``stop_fill_history``. With no unreadable line nothing is held.
+    """
+    unreadable = 0
+    last = -1
+    first_named: dict[str, int] = {}
+    named_bars: dict[str, set[int]] = {}
+    first_bar: dict[int, int] = {}
+    last_credit: dict[str, int] = {}
+    expected = (identity.venue, identity.pair, identity.mode)
+    for index, rec in enumerate(_tick_records(home, include_gaps=True)):
+        if rec is None:
+            unreadable += 1
+            last = index
+            continue
+        if rec.get("pack") != identity.pack_id:
+            continue
+        detail = rec.get("detail")
+        if not isinstance(detail, dict):
+            continue
+        recorded = (_text(rec.get("venue")), _text(detail.get("pair")), _record_mode(detail))
+        if recorded != expected:
+            continue
+        stamp = rec.get("bar_ts")
+        bar = stamp if type(stamp) is int and stamp > 0 else None
+        if bar is not None:
+            first_bar.setdefault(bar, index)
+        for key in _NAMING_KEYS:
+            coid = _text(detail.get(key))
+            if coid is None:
+                continue
+            first_named.setdefault(coid, index)
+            if bar is not None:
+                named_bars.setdefault(coid, set()).add(bar)
+        coid = _text(detail.get("entry_coid"))
+        increase = _qty(detail, _INCREASE_KEY)
+        if coid is not None and increase is not None and increase > 0:
+            last_credit[coid] = index
+    if not unreadable:
+        return JournalGaps()
+    return JournalGaps(
+        unreadable=unreadable,
+        last_unreadable=last,
+        first_named=first_named,
+        named_bars={coid: frozenset(bars) for coid, bars in named_bars.items()},
+        first_bar=first_bar,
+        credited=frozenset(coid for coid, index in last_credit.items() if index > last),
+    )
 
 
 def asserted_stop_coids(home: Path, identity: OwnershipIdentity) -> set[str]:

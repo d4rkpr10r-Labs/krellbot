@@ -98,8 +98,10 @@ from krellbot.pack.model import Candle as Candle
 from krellbot.pack.spot_plan import recurring_plan, signal_rules
 from krellbot.pack.venue_registry import PUBLIC_MARKETS
 from krellbot.run.reconcile import (
+    JournalGaps,
     OwnershipIdentity,
     asserted_stop_coids,
+    journal_gaps,
     project_ownership,
     stop_fill_explained,
     stop_fill_history,
@@ -2482,6 +2484,10 @@ _OPERATOR_RESOLVE_MESSAGES = {
         "The exchange's record of this stop shows it executed the held quantity. Resolve it as executed with that "
         "quantity: less would count units the stop already sold as still owned. Nothing changed."
     ),
+    "journal_unreadable": (
+        "A journal line cannot be read, and it may already record this order, so resolving it now could count it "
+        "twice. Repair the journal, then resolve the order. Nothing changed."
+    ),
     live_marker.CODE_LIVE_READ_ONLY: (
         "This build cannot manage this home's live state, so it does not resolve its live orders. Nothing changed."
     ),
@@ -2549,6 +2555,11 @@ def resolve_order_by_operator(
     A stop hold (``UNLISTED_STOP_KIND``) holds what its stop's own order record
     showed executed, so only ``executed`` with that quantity settles it; less,
     or ``not_executed``, is ``executed_below_stop_record``.
+
+    A resolve that would journal a quantity while an unreadable journal line
+    may hold a record of the intent (``_record_may_be_unreadable``) is refused
+    as ``journal_unreadable`` and writes nothing: what that record journaled
+    would be journaled again.
     """
     if not isinstance(coid, str) or not coid:
         return OperatorResolveResult(code="bad_input")
@@ -2673,6 +2684,13 @@ def _settle_by_operator(
             return OperatorResolveResult(code="executed_below_accounted")
         status = "filled" if filled > 0 else "absent"
         evidence = "operator_asserted"
+    if (
+        attributed
+        and filled > accounted
+        and _record_may_be_unreadable(home, intent, venue=intent.venue, stop_coid=stop_coid)
+    ):
+        return OperatorResolveResult(code="journal_unreadable")
+    if outcome is not None:
         kb_obligations.record_assertion(store, coid=intent.coid, outcome=outcome, filled_qty=filled, ts=int(now))
     if attributed and filled > accounted and intent.kind == "stop":
         # No fill names the part the operator says executed beyond what fills
@@ -3815,7 +3833,9 @@ def _resolve_obligations(
         if needs_accounting and not _account_intent(
             home, intent, outcome, venue=venue, journal=journal, now=now, fills=fills
         ):
-            continue  # no durable owner context: never assign it to whoever is armed now
+            # No durable owner context (never assign it to whoever is armed
+            # now), or an unreadable journal line may hold its earlier record.
+            continue
         if intent.kind == "stop":
             seen[intent.coid] = outcome
             if not _stop_outcome_explained(home, intent, outcome, venue=venue, fills=fills):
@@ -3853,18 +3873,24 @@ def _account_intent(
 
     A repaired stop is debited by its linked fills in ``fills`` only
     (``_account_stop``), never by ``outcome.filled_qty``.
+
+    Also False, journaling nothing, while an unreadable journal line may hold
+    an earlier record of the intent (``_record_may_be_unreadable``): what that
+    record journaled would be journaled again. The intent stays unresolved and
+    is accounted once the line can be read again, or is gone.
     """
     field = _QTY_FIELD_FOR_INTENT.get(intent.kind or "")
     if field is None or intent.pack_id is None or intent.mode is None:
         return False
     if intent.kind == "stop":
-        _account_stop(home, intent, venue=venue, journal=journal, now=now, fills=fills)
-        return True
+        return _account_stop(home, intent, venue=venue, journal=journal, now=now, fills=fills)
     already, already_ids = _accounted_for(home, intent.coid, field)
     has_record = already > 0 or bool(already_ids) or _has_resolved_record(home, intent.coid)
     delta = outcome.filled_qty - already
     if delta <= 0 and has_record:
         return True
+    if _record_may_be_unreadable(home, intent, venue=venue):
+        return False
     detail: dict = {
         "pair": intent.pair,
         "mode": intent.mode,
@@ -3892,7 +3918,7 @@ def _account_intent(
     return True
 
 
-def _account_stop(home: Path, intent, *, venue: str, journal, now: float, fills: list) -> None:
+def _account_stop(home: Path, intent, *, venue: str, journal, now: float, fills: list) -> bool:
     """Journal a repaired stop's linked fills by id, once each, and name the stop as an order of its identity.
 
     The fills debited are those of ``fills`` that name the stop's coid and
@@ -3902,11 +3928,17 @@ def _account_stop(home: Path, intent, *, venue: str, journal, now: float, fills:
     record names the stop as ``entry_coid``, so a fill of it listed later is
     debited by the tick, by id, once. A record is written when it debits a
     fill, or when the stop has none yet.
+
+    Returns False, journaling nothing, while an unreadable journal line may
+    hold an earlier record of the stop (``_record_may_be_unreadable``): the
+    fills it debited would be debited again.
     """
     identity = OwnershipIdentity(pack_id=intent.pack_id, venue=venue, pair=intent.pair, mode=intent.mode)
     rows = _stop_fill_rows(home, identity, fills, order_coids={intent.coid})
     if not rows and _has_resolved_record(home, intent.coid):
-        return
+        return True
+    if _record_may_be_unreadable(home, intent, venue=venue):
+        return False
     _journal_stop_record(
         intent,
         venue=venue,
@@ -3915,6 +3947,27 @@ def _account_stop(home: Path, intent, *, venue: str, journal, now: float, fills:
         qty=sum((Decimal(row["qty"]) for row in rows), Decimal(0)),
         fill_ids=[row["id"] for row in rows],
     )
+    return True
+
+
+def _record_may_be_unreadable(home: Path, intent, *, venue: str, stop_coid: str | None = None) -> bool:
+    """True when an unreadable journal line may hold a record of ``intent`` that accounting it would repeat.
+
+    It may when the intent's earliest readable record, or its bar's, comes
+    before the last unreadable line (``JournalGaps``). With none readable, it
+    may once the venue was looked up for the intent: accounting journals only
+    what a lookup saw, after recording it (``_resolve_obligations``). A stop
+    hold's accounting also reads what its stop's own records explain
+    (``stop_coid``), so those must all be readable too.
+    """
+    identity = OwnershipIdentity(pack_id=intent.pack_id, venue=venue, pair=intent.pair, mode=intent.mode)
+    gaps = journal_gaps(home, identity)
+    if not gaps.unreadable:
+        return False
+    began = gaps.began_after(intent.coid, intent.bar_ts)
+    if began is False or (began is None and intent.last_observation is not None):
+        return True
+    return stop_coid is not None and gaps.began_after(stop_coid) is not True
 
 
 def _journal_stop_record(intent, *, venue: str, journal, now: float, qty: Decimal, fill_ids: list[str]) -> None:
@@ -4454,6 +4507,17 @@ def _stop_fill_rows(
     debited here either: the tick holds it for the operator
     (``_hold_asserted_stop_fills``), because the assertion may already count it.
 
+    Nor, on paper, is a fill of an order the journal recorded before an
+    unreadable line (``journal_gaps``): that line may be the record that
+    already debited it. It is debited once the line can be read again, or is
+    gone; the paper wallet keeps every fill until then. A live venue lists a
+    fill only while it is among its most recent, so one held there could be
+    gone by then and never be debited: live debits it as before, which can
+    count it twice (owning less) but never not at all. An order credited
+    after that line is a position the journal records after it, so its fills
+    count as usual. With ``order_coids`` the caller has checked its stop
+    first (``_account_stop``).
+
     Returns one ``{"id", "coid", "qty"}`` row per fill, in the venue's order:
     the record that debits them journals the rows as ``stop_fills`` and their
     ids as ``stop_fill_ids``, so each is debited once and the journal tells
@@ -4463,6 +4527,7 @@ def _stop_fill_rows(
     coids = history_coids if order_coids is None else order_coids
     held: set[str] | None = None
     asserted: set[str] | None = None
+    gaps: JournalGaps | None = None
     rows: list[dict] = []
     seen: set[str] = set()
     for fill in fills:
@@ -4475,7 +4540,10 @@ def _stop_fill_rows(
         if held is None:
             held = _committed_coids(home)
             asserted = asserted_stop_coids(home, identity)
+            gaps = journal_gaps(home, identity) if order_coids is None and identity.mode == "paper" else None
         if _unlinked_sell_coid(identity, fill_id) in held or order_coid in (asserted or set()):
+            continue
+        if gaps is not None and order_coid not in gaps.credited and gaps.began_after(order_coid) is not True:
             continue
         seen.add(fill_id)
         rows.append({"id": fill_id, "coid": order_coid, "qty": str(Decimal(str(fill.qty)))})
@@ -5835,6 +5903,12 @@ def _journal_unrecorded_installment(
     fills under its coid sold, unless a record already resolved that coid
     (``_account_intent`` settles a sale that was never marked sent).
 
+    While an unreadable journal line may be the record that counted the fill
+    (``journal_gaps``: nothing readable of the order or its bar comes after
+    that line), the receipt waits. The wallet keeps it, and no new scheduled
+    fill can replace it while the journal is unreadable, since entries are
+    held, so it is journaled once the line can be read again, or is gone.
+
     Close position runs it too, on its own snapshot, before it works out
     what the arm owns (``_close_locked``). Otherwise a fill of the stop that
     names the receipt's coid is not debited, so Close would count units the
@@ -5853,6 +5927,7 @@ def _journal_unrecorded_installment(
         return False
     journaled: set[str] = set()
     named: set[str] | None = None  # the order coids the journal names, read once
+    gaps: JournalGaps | None = None
     for arm_id, receipt in receipts.items():
         if not isinstance(receipt, dict):
             continue
@@ -5877,6 +5952,10 @@ def _journal_unrecorded_installment(
         if _already_journaled(home, armed.pack_id, bar_ms, venue=venue, pair=armed.pair):
             continue
         if sale and _has_resolved_record(home, coid):
+            continue
+        if gaps is None:
+            gaps = journal_gaps(home, identity)
+        if gaps.began_after(coid, bar_ms) is not True:
             continue
         qty = sum(
             (
