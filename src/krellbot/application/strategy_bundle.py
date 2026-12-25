@@ -71,7 +71,6 @@ once the file is moved out of the drafts folder, an import saves it.
 
 from __future__ import annotations
 
-import functools
 import hashlib
 import hmac
 import json
@@ -142,6 +141,13 @@ _BUNDLE_KEYS = ("bundle_schema", "strategy_id", "revisions", "receipts")
 _REVISION_KEYS = ("revision_id", "parent_revision_id", "created_at", "canonical_json")
 _RECEIPT_ENTRY_KEYS = ("receipt", "run")
 
+# What an export refused for private text says to do. A copy is a new strategy of one revision with no research
+# results, and only a spot revision exports, so it works whichever revisions hold the text.
+_COPY_ADVICE = (
+    "Copy the newest spot revision as new, remove any path, credential or note from the copy, save it, then export "
+    "the copy."
+)
+
 # code: (HTTP status, fixed plain words). No message carries text from a bundle or an exception. A private-text
 # refusal may give its own words instead, which add only a revision's short id, a saved date in the store's own
 # form and a pack format's own field name (see ``_revision_refusal``).
@@ -169,8 +175,7 @@ _REFUSALS: dict[str, tuple[int, str]] = {
         409,
         (
             "A saved revision or research result of this strategy holds a local path, credential or private note, "
-            "so it is not exported. Copy the newest revision as new, remove the path, credential or note from the "
-            "copy, save it, then export the copy."
+            f"so it is not exported. {_COPY_ADVICE}"
         ),
     ),
     "revision_not_found": (404, "No saved revision has this id."),
@@ -906,26 +911,25 @@ def _write_planned_drafts(home: Path, plan: _Plan, now: float) -> dict:
 # Private text (ADR 1010). This is a check for known shapes, not a guarantee: a file should still be read before it
 # is shared. Text is private when it holds
 #   - a local path: a drive (C:\ or C:/ after any boundary), a shared folder (\\server, //server/share, smb:// and
-#     the like), a path of two or more parts from the root (/home/a/; /r/ and /u/ excepted), a home path (~/,
-#     ~name/) or a file address (file:/);
-#   - a credential: an address with a password (scheme://user:password@) or with a key-like username; a Slack,
-#     Discord or Telegram webhook; a label named plainly for a credential (client_secret=, api key:, Password:)
-#     with any value; a bare label (token=, Secret:, key:) or "Bearer" followed by a key-like value;
+#     the like), a path of two or more parts from the root (/home/a/; /r/ and /u/ excepted), a home path (~/, $HOME/,
+#     %USERPROFILE%\ and the like) or a file address (file:/);
+#   - a credential: an address with a password (scheme://user:password@) or with a key-like username, a Slack,
+#     Discord or Telegram webhook, "Bearer" before a key-like value, or a label named for a credential (below);
 #   - a private note: a label named for private notes.
-# A field name is checked as text, and a field is private as such a label is: one named plainly for a credential or
-# private notes holding anything but an object, true, false, null, "" or []; one named only token, secret or
-# credentials, or token after another word (quote_token), holding a key-like value. Where a bare word meets an
-# ordinary value ("Token = SOL", "My secret: patience", "Bearer market rally") the value decides; a password label
-# wins whatever follows it, because a password rarely looks like a key. The 1.1 and joint formats keep their
-# stricter rule for their own metadata (``krellbot.pack.spot_plan``). Private keys and license tokens are
-# ``_detect_secret``'s. Every quantifier is bounded, so hostile text is searched in time linear in its length.
+# A label is one or two words before "=", ":=", ":" or "：". Its name is read as its lowercased letters, two words
+# joined ("API key" reads apikey). A name that holds one of _ALWAYS_PRIVATE_WORDS makes what follows it private,
+# whatever that is; a name that ends in token, key(s), secret(s) or credential(s) does so only when what follows looks
+# like a key. A field name is checked as text, and a field is private by its name as such a label is, unless it holds
+# an object, true, false, null, "" or []. The 1.1 and joint formats keep their stricter rule for their own metadata
+# (``krellbot.pack.spot_plan``). Private keys and license tokens are ``_detect_secret``'s. Every quantifier is
+# bounded, so hostile text is searched in time linear in its length.
 _PRIVATE_SHAPE = re.compile(
     r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]"
     r"|(?<![\w\\])\\\\[^\\\s]"
     r"|(?<![\w:/])//[^/\s]{1,256}/"
     r"|\b(?:smb|cifs|nfs|afp)://"
     r"|\bfile:[\\/]"
-    r"|(?<![\w~])~(?:[A-Za-z][\w.-]{0,31})?/"
+    r"|(?<![\w/~])~/|(?:\$HOME|\$\{HOME\}|%USERPROFILE%|%APPDATA%)[\\/]"
     r"|(?<![\w/.\\)\]}%-])/(?![ru]/)[^/\s]{1,256}/"
     r"|hooks\.slack\.com/services/|discord(?:app)?\.com/api/webhooks/|api\.telegram\.org/bot",
     re.IGNORECASE,
@@ -939,139 +943,75 @@ _LABEL = re.compile(
     r"(?<![A-Za-z0-9_])(?<![A-Za-z0-9_][.-])(?=([A-Za-z][\w.-]{0,63}))\1"
     r"(?:[ \t](?=([A-Za-z][\w.-]{0,63}))\2)?[\"']?[ \t]{0,8}(?::=|[:=：])(?=\s{0,8}[\"'`]?(\S{1,64}))"
 )
-# Every word a credential's name holds has one of these in it, so text without one has no label to read.
-_LABEL_STEM = re.compile(r"pass|secret|token|key|credential|note", re.IGNORECASE)
-_NAME_PART = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|[0-9]+")
+# Every listed word and ending holds one of these, so text whose lowercased letters hold none has no label to read.
+_LABEL_STEM = re.compile(r"pass|secret|token|key|credential|note|phrase|mnemonic")
+_NOT_A_LETTER = re.compile(r"[^a-z]+")
+_ALWAYS_PRIVATE_WORDS = (
+    "password",
+    "passwd",
+    "passphrase",
+    "apikey",
+    "apisecret",
+    "apitoken",
+    "secretkey",
+    "privatekey",
+    "clientsecret",
+    "accesstoken",
+    "accesskey",
+    "authtoken",
+    "refreshtoken",
+    "bottoken",
+    "privatenote",
+    "seedphrase",
+    "recoveryphrase",
+    "mnemonic",
+)
+_KEY_NAME_ENDINGS = ("token", "key", "keys", "secret", "secrets", "credential", "credentials")
 _KEY_RUN = re.compile(r"[A-Za-z0-9]{20,}")
 _KEY_UUID = re.compile(r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}")
 _ETH_ADDRESS = re.compile(r"0x[0-9a-fA-F]{40}")
-
-_PASSWORD_WORDS = frozenset({"password", "passwords", "passwd", "passphrase", "passphrases"})
-_JOINED_WORDS = frozenset(
-    {
-        "apikey",
-        "apikeys",
-        "apisecret",
-        "apitoken",
-        "accesskey",
-        "accesstoken",
-        "authtoken",
-        "bottoken",
-        "clientsecret",
-        "privatekey",
-        "refreshtoken",
-        "secretkey",
-    }
-)
-_SECRET_WORDS = frozenset({"secret", "secrets", "credential", "credentials"})
-# Words that make "token" or "key" after them a credential's name: api_key, auth token, telegram_bot_token.
-_QUALIFIERS = frozenset(
-    {
-        "access",
-        "admin",
-        "api",
-        "app",
-        "auth",
-        "bearer",
-        "bot",
-        "client",
-        "coinbase",
-        "consumer",
-        "csrf",
-        "discord",
-        "encryption",
-        "github",
-        "gitlab",
-        "hmac",
-        "id",
-        "jwt",
-        "kraken",
-        "license",
-        "master",
-        "oauth",
-        "personal",
-        "private",
-        "refresh",
-        "secret",
-        "service",
-        "session",
-        "signing",
-        "slack",
-        "ssh",
-        "telegram",
-        "user",
-        "webhook",
-        "xsrf",
-    }
-)
-_LABEL_HEADS = frozenset({"token", "key", "keys", "note", "notes"} | _PASSWORD_WORDS | _SECRET_WORDS)
-# How private a field or label name makes what it holds.
+# How private a label or field name makes what it holds.
 _NOT_PRIVATE, _IF_KEY_LIKE, _ALWAYS = 0, 1, 2
-# The field names a refusal may repeat: the pack formats' own text fields, which can never be private themselves.
-_NAMED_FIELDS = frozenset(
-    {
-        "author",
-        "id",
-        "input_version",
-        "label",
-        "market_id",
-        "origin",
-        "pair",
-        "provider",
-        "public_label",
-        "reference",
-        "rule",
-        "source",
-        "symbol",
-        "timeframe",
-        "venue",
-    }
+# The pack formats' own text fields, which a refusal may name, by format: each is its path from the root, and a list
+# keeps its field's path. No other field is named, as the document itself names it and its name may be private.
+_SPOT_FIELDS = frozenset(
+    {("id",), ("label",), ("author",), ("origin",), ("timeframe",), ("markets", "venue"), ("markets", "pair")}
 )
+_EVENT_FIELDS = frozenset(
+    {("id",), ("market", "provider"), ("market", "market_id"), ("forecast", "source"), ("forecast", "input_version")}
+)
+_PACK_FIELDS = {
+    "spot": _SPOT_FIELDS,
+    "spot_plan": _SPOT_FIELDS,
+    "event_contract": _EVENT_FIELDS,
+    "joint": frozenset(
+        {("id",), *(("spot_input", name) for name in ("venue", "pair", "timeframe", "reference"))}
+        | {("event_contract", *path) for path in _EVENT_FIELDS}
+    ),
+    "legacy": frozenset({("id",), ("public_label",), ("rule",), ("timeframe",)}),
+}
+_LONGEST_FIELD_PATH = max(len(path) for fields in _PACK_FIELDS.values() for path in fields)
 
 
 class _Fields(list):
     """One JSON object's fields in order, a repeated name kept, so no later value hides an earlier one."""
 
 
-def _credential_name(name: str) -> int:
-    """How private a field or label of this name makes what it holds (:func:`_credential_words`)."""
+def _name_strength(name: str) -> int:
+    """How private a label or field of this name makes what it holds, read from the name's lowercased letters."""
 
-    return _credential_words(name[:128])
-
-
-@functools.lru_cache(maxsize=4096)
-def _credential_words(name: str) -> int:
-    """How private a field or label of this name, at most 128 characters, makes what it holds.
-
-    The name is split into its words at punctuation, spaces, digits and case changes, so ``kraken_api_secret``,
-    ``apiKey`` and ``Auth-Token`` read as words. A password word, a joined word such as ``apikey``, private notes, a
-    secret or credentials word among other words, or ``token`` or ``key`` after a qualifier such as ``api``, ``bot``
-    or ``refresh`` make it a credential's name: :data:`_ALWAYS`. ``token``, ``secret`` or ``credentials`` alone, or
-    ``token`` after any other word (``quote_token``), make it :data:`_IF_KEY_LIKE`.
-    """
-
-    parts = [part for part in (word.lower() for word in _NAME_PART.findall(name)) if not part.isdigit()]
-    if not parts:
-        return _NOT_PRIVATE
-    if any(part in _PASSWORD_WORDS or part in _JOINED_WORDS for part in parts):
+    letters = _NOT_A_LETTER.sub("", name.lower())
+    if any(word in letters for word in _ALWAYS_PRIVATE_WORDS):
         return _ALWAYS
-    if "private" in parts and ("note" in parts or "notes" in parts):
-        return _ALWAYS
-    if any(part in _SECRET_WORDS for part in parts):
-        return _IF_KEY_LIKE if len(parts) == 1 else _ALWAYS
-    if parts[-1] == "token":
-        return _ALWAYS if len(parts) > 1 and parts[-2] in _QUALIFIERS else _IF_KEY_LIKE
-    if parts[-1] in ("key", "keys") and len(parts) > 1 and parts[-2] in _QUALIFIERS:
-        return _ALWAYS
-    return _NOT_PRIVATE
+    return _IF_KEY_LIKE if letters.endswith(_KEY_NAME_ENDINGS) else _NOT_PRIVATE
 
 
 def _key_like(text: str) -> bool:
     """True when a word in the first 256 characters of ``text`` looks like a key.
 
-    A word looks like a key when it holds an unbroken run of 20 or more letters and digits with both in it (an
-    Ethereum address, ``0x`` and 40 hex digits, does not count), or a UUID. A word with ``://`` is an address, which
-    the address rules judge.
+    A word looks like a key when it holds an unbroken run of 20 or more letters and digits with both in it, such as
+    ``0x`` and 64 hex digits, or a UUID. An Ethereum address, ``0x`` and 40 hex digits, does not count. A word with
+    ``://`` is an address, which the address rules judge.
     """
 
     for word in text[:256].split():
@@ -1090,26 +1030,15 @@ def _private_string(text: str) -> bool:
 
     if _PRIVATE_SHAPE.search(text):
         return True
-    if "://" in text:
-        for match in _ADDRESS_USER.finditer(text):
-            user = match.group(1)
-            if ":" in user or _key_like(user):
-                return True
+    if "://" in text and any(":" in user or _key_like(user) for user in _ADDRESS_USER.findall(text)):
+        return True
     if any(_key_like(match.group(1)) for match in _BEARER.finditer(text)):
         return True
-    if _LABEL_STEM.search(text) is None:
+    if _LABEL_STEM.search(_NOT_A_LETTER.sub("", text.lower())) is None:
         return False
     for match in _LABEL.finditer(text):
         first, second, value = match.group(1, 2, 3)
-        head, qualifier = (first, None) if second is None else (second, first)
-        if _LABEL_STEM.search(head) is None:
-            continue
-        strength = _credential_name(head)
-        lowered = head.lower()
-        if qualifier is not None and qualifier.lower() in _QUALIFIERS and lowered in _LABEL_HEADS:
-            strength = max(strength, _credential_name(f"{qualifier}_{head}"))
-        if lowered in ("key", "keys"):
-            strength = max(strength, _IF_KEY_LIKE)
+        strength = _name_strength(first + (second or ""))
         if strength == _ALWAYS or (strength == _IF_KEY_LIKE and _key_like(value)):
             return True
     return False
@@ -1118,7 +1047,7 @@ def _private_string(text: str) -> bool:
 def _private_field(name: str, child: Any) -> bool:
     """True when a field of this name is private because of what it holds (see the rule above)."""
 
-    strength = _credential_name(name)
+    strength = _name_strength(name)
     if strength == _NOT_PRIVATE or child is None or isinstance(child, (bool, dict, _Fields)):
         return False
     if strength == _ALWAYS:
@@ -1126,43 +1055,44 @@ def _private_field(name: str, child: Any) -> bool:
     return any(isinstance(item, str) and _key_like(item) for item in (child if isinstance(child, list) else [child]))
 
 
-def _private_place(value: Any) -> str | None:
+def _private_place(value: Any, named: frozenset = frozenset()) -> str | None:
     """Where decoded JSON holds private text, at any depth: ``None`` when it holds none.
 
-    Otherwise the name of the pack format's own text field that holds it (:data:`_NAMED_FIELDS`), or ``""`` when no
-    such field can be named: a field name of the document's own is never repeated, as it may be private itself.
+    Otherwise the name of the field that holds it when that field's path from the root is one of ``named``, a pack
+    format's own text fields (:data:`_PACK_FIELDS`), or ``""``.
     """
 
-    pending: list[tuple[Any, str]] = [(value, "")]
+    pending: list[tuple[Any, tuple | None]] = [(value, ())]
     while pending:
-        item, field_name = pending.pop()
+        item, path = pending.pop()
         if isinstance(item, str):
             if _private_string(item):
-                return field_name if field_name in _NAMED_FIELDS else ""
+                return path[-1] if path in named else ""
         elif isinstance(item, (dict, _Fields)):
             pairs = list(item.items()) if isinstance(item, dict) else list(item)
             for name, child in pairs:
                 if isinstance(name, str) and (_private_string(name) or _private_field(name, child)):
                     return ""
-            pending.extend((child, name) for name, child in reversed(pairs))
+            # A path is kept only while it is short enough to be a named field's, so deep nesting stays cheap.
+            deeper = path is not None and len(path) < _LONGEST_FIELD_PATH
+            pending.extend((child, (*path, name) if deeper else None) for name, child in reversed(pairs))
         elif isinstance(item, list):
-            pending.extend((child, field_name) for child in reversed(item))
+            pending.extend((child, path) for child in reversed(item))
     return None
 
 
 def _text_private_place(text: str) -> str | None:
-    """:func:`_private_place` for one revision's text. Text that is not JSON is searched as it stands."""
+    """:func:`_private_place` for one revision's text, naming its format's own fields.
+
+    Text that is not JSON is searched as it stands.
+    """
 
     try:
         value = json.loads(text, object_pairs_hook=_Fields)
     except (ValueError, RecursionError):
         return "" if _private_string(text) else None
-    return _private_place(value)
-
-
-_PRIVATE_COPY_ADVICE = (
-    "Copy the newest revision as new, remove the path, credential or note from the copy, save it, then export the copy."
-)
+    fields = _PACK_FIELDS.get(pack_format(dict(value) if isinstance(value, _Fields) else value), frozenset())
+    return _private_place(value, fields)
 
 
 def _revision_refusal(revision_id: str, created_at: str, place: str) -> str:
@@ -1172,7 +1102,7 @@ def _revision_refusal(revision_id: str, created_at: str, place: str) -> str:
     where = f" in its {place} field" if place else ""
     return (
         f"Revision {revision_id[:12]}{saved} holds a local path, credential or private note{where}, so this "
-        f"strategy is not exported. {_PRIVATE_COPY_ADVICE}"
+        f"strategy is not exported. {_COPY_ADVICE}"
     )
 
 
@@ -1181,14 +1111,13 @@ def _saved_date_refusal(revision_id: str) -> str:
 
     return (
         f"Revision {revision_id[:12]} has a saved date that holds a local path, credential or private note, so this "
-        "strategy is not exported. Copy the newest revision as new, save it, then export the copy."
+        f"strategy is not exported. {_COPY_ADVICE}"
     )
 
 
 _PRIVATE_RESULT_REFUSAL = (
     "A research result of this strategy holds a local path, credential or private note, so this strategy is not "
-    "exported. A copy takes no research results with it: copy the newest revision as new, save it, then export the "
-    "copy."
+    f"exported. A copy takes no research results with it. {_COPY_ADVICE}"
 )
 
 
@@ -1287,7 +1216,7 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
     revisions: list[dict] = []
     identities: set[str] = set()
     exported: set[str] = set()
-    private: str | None = None  # The refusal's words, from the newest revision found to hold private text.
+    total = 0
     for row in rows:
         revision_id = row.get("revision_id")
         parent = row.get("parent_revision_id")
@@ -1297,18 +1226,17 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
             continue
         exported.add(revision_id)
         try:
-            text = store.canonical_bytes(revision_id).decode("utf-8")
+            raw = store.canonical_bytes(revision_id)
+            text = raw.decode("utf-8")
         except (OSError, UnicodeDecodeError):
             continue
+        # The bounds come before every check below, so a strategy too large for one file is refused at once.
+        total += len(raw)
+        if len(revisions) == MAX_REVISIONS or len(raw) > MAX_REVISION_BYTES or total > MAX_BUNDLE_BYTES:
+            raise BundleRefused("strategy_too_large")
         created_at = row.get("created_at")
         if not isinstance(created_at, str) or len(created_at) > MAX_CREATED_AT_CHARS:
             created_at = ""
-        if private is None:
-            place = _text_private_place(text)
-            if place is not None:
-                private = _revision_refusal(revision_id, created_at, place)
-            elif _private_string(created_at):
-                private = _saved_date_refusal(revision_id)
         revisions.append(
             {
                 "revision_id": revision_id,
@@ -1317,17 +1245,23 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
                 "canonical_json": text,
             }
         )
+    for item in revisions:
         try:
-            pack = json.loads(text)
+            pack = json.loads(item["canonical_json"])
         except (ValueError, RecursionError):
             continue
         if isinstance(pack, dict):
             if pack_format(pack) == "spot_plan" and pack_lint.check_document(pack):
                 raise BundleRefused("unsafe_spot_plan")
             identities.add(receipt_pack_sha256(strip_editor(pack)))
-    # After the checks above, so a nonportable 1.1 plan keeps its own refusal.
-    if private is not None:
-        raise BundleRefused("holds_private_text", private)
+    # After the checks above, so a nonportable 1.1 plan keeps its own refusal. The rows come newest first, so the
+    # refusal names the newest revision that holds private text.
+    for item in revisions:
+        place = _text_private_place(item["canonical_json"])
+        if place is not None:
+            raise BundleRefused("holds_private_text", _revision_refusal(item["revision_id"], item["created_at"], place))
+        if _private_string(item["created_at"]):
+            raise BundleRefused("holds_private_text", _saved_date_refusal(item["revision_id"]))
 
     revisions.sort(key=lambda item: (item["created_at"], item["revision_id"]))
     by_id = {item["revision_id"]: item for item in revisions}
@@ -1342,15 +1276,15 @@ def export_bundle(home: Path, strategy_id: object, *, jobs: Any) -> bytes:
         raise BundleRefused("lineage_loops") from None
     ordered = [by_id[entry.revision_id] for entry in _parents_first(lineage)]
     receipts = _stored_receipts(jobs, identities)
-    if any(_private_place(entry) is not None for entry in receipts):
-        raise BundleRefused("holds_private_text", _PRIVATE_RESULT_REFUSAL)
+    sizes = [len(_compact_bytes(entry)) for entry in receipts]
     if (
-        len(ordered) > MAX_REVISIONS
-        or len(receipts) > MAX_RECEIPTS
-        or any(len(item["canonical_json"].encode("utf-8")) > MAX_REVISION_BYTES for item in ordered)
-        or any(len(_compact_bytes(entry)) > MAX_RECEIPT_BYTES for entry in receipts)
+        len(receipts) > MAX_RECEIPTS
+        or any(size > MAX_RECEIPT_BYTES for size in sizes)
+        or total + sum(sizes) > MAX_BUNDLE_BYTES
     ):
         raise BundleRefused("strategy_too_large")
+    if any(_private_place(entry) is not None for entry in receipts):
+        raise BundleRefused("holds_private_text", _PRIVATE_RESULT_REFUSAL)
     bundle = {
         "bundle_schema": BUNDLE_SCHEMA,
         "strategy_id": safe_id,

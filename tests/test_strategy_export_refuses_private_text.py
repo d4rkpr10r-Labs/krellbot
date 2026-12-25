@@ -3,11 +3,12 @@
 Export reads every revision saved under the strategy's id, whatever its format, lint result or state, with the date
 each was saved and the research results that travel with them. When any string or field name in them holds a local
 path, a credential or a private note, the whole export is refused with words that repeat none of it: they name the
-newest such revision by its short id and saved date, and the pack format's own field that holds the text when there
-is one, and say how to export a copy without it. Ordinary text, such as a label with a slash between numbers or an
-ordinary word after "Token:" or "Bearer", still exports, and so does every revision the export carried before. Every
-pack below is a synthetic fixture or a documented example, and every receipt a hand-made stand-in, never market
-performance. The rule checks for known shapes and is not a guarantee (ADR 1010).
+newest such revision by its short id and saved date, and the field that holds the text when it is one of the pack
+format's own, in its own place. They then say to copy the newest spot revision as new, remove any path, credential or
+note from the copy, save it and export the copy, and doing so exports. Which text is private is
+``test_private_text_known_shapes``'s; here is where the export looks. Every pack below is a synthetic fixture or a
+documented example, and every receipt a hand-made stand-in, never market performance. The rule checks for known
+shapes and is not a guarantee (ADR 1010).
 """
 
 from __future__ import annotations
@@ -29,13 +30,11 @@ from tests.test_strategy_bundle_round_trip import _export, _fixture_pack, _recei
 STRATEGY = "sma-cross"
 STARTERS = Path(strategy_bundle.__file__).resolve().parents[1] / "packs" / "examples"
 COPY_ADVICE = (
-    "Copy the newest revision as new, remove the path, credential or note from the copy, save it, then export the copy."
+    "Copy the newest spot revision as new, remove any path, credential or note from the copy, save it, then export "
+    "the copy."
 )
-RESULT_REFUSED = (
-    "A research result of this strategy holds a local path, credential or private note, so this strategy is not "
-    "exported. A copy takes no research results with it: copy the newest revision as new, save it, then export the "
-    "copy."
-)
+# The id Copy as new gives a copy of sma-cross: the id cut short, "-copy-" and 20 random hex digits.
+COPY = "sma-cr-copy-0123456789abcdef0123"
 
 
 def _refused_for(revision: dict, field: str | None) -> str:
@@ -46,6 +45,13 @@ def _refused_for(revision: dict, field: str | None) -> str:
         f"Revision {revision['revision_id'][:12]} saved {revision['created_at']} holds a local path, credential or "
         f"private note{where}, so this strategy is not exported. {COPY_ADVICE}"
     )
+
+
+def _ticking(home: Path) -> StrategyDraftService:
+    """A draft store whose every save is a minute after the one before, so the newest revision is plain."""
+
+    ticks = iter(range(1_800_000_000, 1_800_006_000, 60))
+    return StrategyDraftService(home, clock=lambda: float(next(ticks)))
 
 
 def _event(**forecast) -> dict:
@@ -62,6 +68,12 @@ def _joint(**spot_input) -> dict:
     return joint
 
 
+def _joint_with_event_source(source: str) -> dict:
+    joint = _joint()
+    joint["event_contract"]["forecast"]["source"] = source
+    return joint
+
+
 def _renamed_indicator(name: str) -> dict:
     """The fixture with its one indicator renamed, so a field name holds an object, not text."""
 
@@ -74,39 +86,29 @@ def _v1(**fields) -> dict:
 
 # name: (the private sibling, the pack format's field the refusal names, or None when it names none)
 PRIVATE_SIBLINGS = {
-    "v1 origin path": (lambda: _v1(origin="Imported from /home/demo/pack.json"), "origin"),
-    "v1 home file": (lambda: _v1(origin="~/demo.json"), "origin"),
-    "v1 file address": (lambda: _v1(origin="file:///C:/demo/pack.json"), "origin"),
-    "v1 windows path": (lambda: _v1(author="C:\\Users\\demo"), "author"),
-    "v1 drive after a bracket": (lambda: _v1(author="[C:\\demo\\packs]"), "author"),
-    "v1 shared folder": (lambda: _v1(author="\\\\demo-server\\packs"), "author"),
-    "v1 shared folder with slashes": (lambda: _v1(origin="see //demo-server/packs/x.json"), "origin"),
-    "v1 network share address": (lambda: _v1(origin="smb://demo-nas/packs/x.json"), "origin"),
-    "v1 key-like token assignment": (lambda: _v1(label="SMA token=demo4f9a8b7c6d5e4f3a2b1c"), "label"),
-    "v1 compound secret assignment": (lambda: _v1(label="SMA client_secret=demo"), "label"),
-    "v1 bearer key": (lambda: _v1(origin="Bearer demo0123456789abcdefghij"), "origin"),
-    "v1 labelled password": (lambda: _v1(author="Password: demo"), "author"),
-    "v1 address with credentials": (lambda: _v1(origin="https://demo:pw@example.com/pack"), "origin"),
-    "v1 database address with credentials": (lambda: _v1(origin="postgres://demo:pw@db/x"), "origin"),
-    "v1 slack webhook": (lambda: _v1(origin="https://hooks.slack.com/services/T0/B0/demo"), "origin"),
-    "v1 discord webhook": (lambda: _v1(origin="https://discord.com/api/webhooks/1/demo"), "origin"),
-    "v1 telegram bot": (lambda: _v1(origin="https://api.telegram.org/botdemo/sendMessage"), "origin"),
-    "draft private notes": (lambda: _v1(private_notes="call the demo desk"), None),
-    "draft api key field": (lambda: _v1(api_key="demo"), None),
-    "draft venue secret field": (lambda: _v1(kraken_api_secret="demo"), None),
-    "draft camel case token field": (lambda: _v1(telegramBotToken="1:demo"), None),
-    "draft nested password": (lambda: _v1(extra=[{"password": "demo"}]), None),
-    "draft field named by a path": (lambda: {**_fixture_pack(), "/home/demo/x": 1}, None),
+    "v1 origin": (lambda: _v1(origin="Imported from /home/demo/pack.json"), "origin"),
+    "v1 author": (lambda: _v1(author="C:\\Users\\demo"), "author"),
+    "v1 label": (lambda: _v1(label="SMA client_secret=demo"), "label"),
+    "v1 market pair": (lambda: _v1(markets=[{"venue": "kraken", "pair": "/home/demo/pair"}]), "pair"),
+    "v1 field the formats do not define": (lambda: _v1(demo_desk="/home/demo/x.csv"), None),
+    "v1 field named for a credential": (lambda: _v1(api_key="demo"), None),
+    "v1 field named for private notes": (lambda: _v1(private_notes="call the demo desk"), None),
+    "v1 nested field named for a password": (lambda: _v1(extra=[{"password": "demo"}]), None),
+    "v1 field named by a path": (lambda: {**_fixture_pack(), "/home/demo/x": 1}, None),
+    "v1 nested look-alike of its label": (lambda: _v1(extra={"label": "C:\\demo\\x"}), None),
+    "legacy rule": (lambda: {**_legacy_pack_dict(), "id": STRATEGY, "rule": "see /home/demo/notes"}, "rule"),
     "event forecast source": (lambda: _event(source="/Users/demo/forecast.csv"), "source"),
     "event input version": (lambda: _event(input_version="password=demo"), "input_version"),
+    "event pack holding a spot pack's field": (lambda: {**_event(), "label": "C:\\demo\\x"}, None),
     "joint spot reference": (lambda: _joint(reference="C:\\demo\\spot.csv"), "reference"),
+    "joint event source": (lambda: _joint_with_event_source("~/demo/forecast.csv"), "source"),
 }
 
 
 @pytest.mark.parametrize("sibling", sorted(PRIVATE_SIBLINGS))
 def test_export_refuses_private_text_in_any_revision_saved_under_the_id(home: Path, sibling: str) -> None:
     make, field = PRIVATE_SIBLINGS[sibling]
-    store = StrategyDraftService(home)
+    store = _ticking(home)
     store.create(_fixture_pack())
     private = store.create(make())
     app = _build_app(home)
@@ -165,16 +167,18 @@ def test_export_refuses_a_saved_date_or_research_result_that_carries_private_tex
     if where == "saved date":
         assert refused.value.message == (
             f"Revision {revision_id[:12]} has a saved date that holds a local path, credential or private note, so "
-            "this strategy is not exported. Copy the newest revision as new, save it, then export the copy."
+            f"this strategy is not exported. {COPY_ADVICE}"
         )
     else:
-        assert refused.value.message == RESULT_REFUSED
+        assert refused.value.message == (
+            "A research result of this strategy holds a local path, credential or private note, so this strategy is "
+            f"not exported. A copy takes no research results with it. {COPY_ADVICE}"
+        )
     assert "demo" not in refused.value.message
 
 
 def test_the_refusal_names_the_newest_revision_that_holds_private_text(home: Path) -> None:
-    ticks = iter(range(1_800_000_000, 1_800_000_600, 60))
-    store = StrategyDraftService(home, clock=lambda: float(next(ticks)))
+    store = _ticking(home)
     store.create(_v1(origin="/home/demo/older.csv"))
     newest_private = store.create({**_fixture_pack(40), "author": "C:\\Users\\demo"})
     store.create(_fixture_pack(30))
@@ -201,15 +205,119 @@ def test_a_saved_date_not_in_the_stores_own_form_is_never_repeated(home: Path) -
     )
 
 
-def test_the_refusal_never_names_a_field_the_pack_formats_do_not_define(home: Path) -> None:
-    # The field's name is the person's own text, so it may be private itself.
-    saved = StrategyDraftService(home).create(_v1(demo_desk="/home/demo/x.csv"))
+def _clean(pack: dict) -> dict:
+    return {**pack, "origin": "Backtest fixture."}
+
+
+# name: (the revisions saved in order, oldest first, and whether a research result holds private text)
+FOLLOWED = {
+    "the newest spot revision holds it": (lambda: [_fixture_pack(), _v1(origin="/home/demo/x.csv")], False),
+    "only an older spot revision holds it": (lambda: [_v1(origin="/home/demo/x.csv"), _fixture_pack(40)], False),
+    "the newest revision is an event pack holding it": (lambda: [_fixture_pack(), _event(source="~/demo.csv")], False),
+    "the newest revision is a joint pack holding it": (lambda: [_fixture_pack(), _joint(reference="C:\\demo")], False),
+    "the newest revision is a clean event pack": (lambda: [_v1(origin="/home/demo/x.csv"), _event()], False),
+    "a research result holds it": (lambda: [_fixture_pack()], True),
+}
+
+
+@pytest.mark.parametrize("case", sorted(FOLLOWED))
+def test_following_the_refusal_exports_a_copy_of_the_newest_spot_revision(home: Path, case: str) -> None:
+    make, private_result = FOLLOWED[case]
+    packs = make()
+    store = _ticking(home)
+    for pack in packs:
+        store.create(pack)
+    note = "candles from C:\\demo\\sui.csv" if private_result else "candles from the venue"
+    receipt = _receipt(packs[0], note=note)
+    jobs = _StoredResults([{"receipt": receipt, "run": _run_naming(receipt)}])
+    with pytest.raises(strategy_bundle.BundleRefused) as refused:
+        strategy_bundle.export_bundle(home, STRATEGY, jobs=jobs)
+    assert refused.value.code == "holds_private_text"
+    assert refused.value.message.endswith(COPY_ADVICE)
+
+    # Copy the newest spot revision as new, as Copy as new does: the library lists the newest first, and the copy
+    # gets a fresh id and a label naming the revision it came from. Then remove any path, save it and export it.
+    rows = [row for row in store.list_owned_summaries() if row["strategy_id"] == STRATEGY]
+    newest_spot = next(row for row in rows if row["pack_format"] in ("spot", "spot_plan"))
+    pack = json.loads(store.canonical_bytes(newest_spot["revision_id"]))
+    copy = _clean({**pack, "id": COPY, "label": f"{pack['label']} (copy of {newest_spot['revision_id']})"})
+    saved = store.create(copy)
+
+    bundle = json.loads(strategy_bundle.export_bundle(home, COPY, jobs=jobs))
+    assert [entry["revision_id"] for entry in bundle["revisions"]] == [saved["revision_id"]]
+    assert bundle["receipts"] == []
+
+
+def test_a_saved_date_refusal_is_followed_the_same_way(home: Path) -> None:
+    store = StrategyDraftService(home)
+    saved = store.create(_fixture_pack())
+    meta = store.revision_path(saved["revision_id"]).with_suffix(".meta.json")
+    meta.write_text(json.dumps({**json.loads(meta.read_text()), "created_at": "C:\\demo\\when"}))
+    with pytest.raises(strategy_bundle.BundleRefused) as refused:
+        strategy_bundle.export_bundle(home, STRATEGY, jobs=None)
+    assert refused.value.message.endswith(COPY_ADVICE)
+
+    store.create({**_fixture_pack(), "id": COPY, "label": f"SMA cross (copy of {saved['revision_id']})"})
+
+    assert len(json.loads(strategy_bundle.export_bundle(home, COPY, jobs=None))["revisions"]) == 1
+
+
+def test_a_strategy_with_no_spot_revision_is_never_told_to_copy_one(home: Path) -> None:
+    store = StrategyDraftService(home)
+    private = store.create(_event(source="/Users/demo/forecast.csv"))
+
+    with pytest.raises(strategy_bundle.BundleRefused) as refused:
+        strategy_bundle.export_bundle(home, STRATEGY, jobs=None)
+    assert refused.value.code == "not_a_spot_strategy"
+    assert "copy" not in refused.value.message.lower()
+
+    # Export pack downloads the revision on screen instead, and its refusal says to remove the text in the editor,
+    # save, then export again. Doing so downloads.
+    with pytest.raises(strategy_bundle.BundleRefused) as refused:
+        strategy_bundle.revision_download(home, private["revision_id"])
+    assert refused.value.message.endswith("Remove the path, credential or note in the editor, save, then export again.")
+    cleaned = store.edit(private["revision_id"], _event(source="Public model"))
+
+    assert strategy_bundle.revision_download(home, cleaned["revision_id"]) == store.canonical_bytes(
+        cleaned["revision_id"]
+    )
+
+
+@pytest.mark.parametrize("bound", ["one revision's size", "the number of revisions", "their total size"])
+def test_a_strategy_too_large_for_one_file_is_refused_before_it_is_checked(home: Path, monkeypatch, bound: str) -> None:
+    store = StrategyDraftService(home)
+    first = store.create(_v1(origin="/home/demo/x.csv"))["revision_id"]
+    if bound == "one revision's size":
+        store.create({**_fixture_pack(40), "label": "x" * strategy_bundle.MAX_REVISION_BYTES})
+    else:
+        second = store.create(_fixture_pack(40))["revision_id"]
+        if bound == "the number of revisions":
+            monkeypatch.setattr(strategy_bundle, "MAX_REVISIONS", 1)
+        else:
+            sizes = [len(store.canonical_bytes(revision_id)) for revision_id in (first, second)]
+            monkeypatch.setattr(strategy_bundle, "MAX_BUNDLE_BYTES", sum(sizes) - 1)
+    checked: list[str] = []
+    monkeypatch.setattr(strategy_bundle, "_text_private_place", lambda text: checked.append(text))
 
     with pytest.raises(strategy_bundle.BundleRefused) as refused:
         strategy_bundle.export_bundle(home, STRATEGY, jobs=None)
 
-    assert refused.value.message == _refused_for(saved, None)
-    assert "demo" not in refused.value.message
+    assert refused.value.code == "strategy_too_large"
+    assert checked == []
+
+
+def test_research_results_too_many_for_one_file_are_refused_before_they_are_checked(home: Path, monkeypatch) -> None:
+    pack = _fixture_pack()
+    StrategyDraftService(home).create(pack)
+    results = [_receipt(pack, note="candles from C:\\demo\\sui.csv"), _receipt(pack, to="2026-03-04")]
+    monkeypatch.setattr(strategy_bundle, "MAX_RECEIPTS", 1)
+
+    with pytest.raises(strategy_bundle.BundleRefused) as refused:
+        strategy_bundle.export_bundle(
+            home, STRATEGY, jobs=_StoredResults([{"receipt": r, "run": None} for r in results])
+        )
+
+    assert refused.value.code == "strategy_too_large"
 
 
 def test_export_still_carries_every_revision_and_result_that_holds_no_private_text(home: Path) -> None:
@@ -240,27 +348,6 @@ def test_export_still_carries_every_revision_and_result_that_holds_no_private_te
     bundle = json.loads(raw)
     assert sorted(entry["revision_id"] for entry in bundle["revisions"]) == sorted(saved)
     assert [entry["receipt"] for entry in bundle["receipts"]] == [receipt]
-
-
-def test_ordinary_words_after_token_secret_or_bearer_and_reddit_names_still_export(home: Path) -> None:
-    labels = [
-        "My secret: patience",
-        "Top secret: RSI 30",
-        "Token = SOL",
-        "Bearer market rally",
-        "see /r/algotrading/",
-        "token=PEPE when volume spikes",
-        "Secret: buy dips, sell rips",
-        "https://user@github.com/me/repo",
-    ]
-    store = StrategyDraftService(home)
-    saved = [store.create(_v1(label=label))["revision_id"] for label in labels]
-
-    raw = strategy_bundle.export_bundle(home, STRATEGY, jobs=None)
-
-    bundle = json.loads(raw)
-    assert sorted(entry["revision_id"] for entry in bundle["revisions"]) == sorted(saved)
-    assert sorted(json.loads(entry["canonical_json"])["label"] for entry in bundle["revisions"]) == sorted(labels)
 
 
 @pytest.mark.parametrize("path", sorted(STARTERS.glob("starter-*.json")), ids=lambda path: path.stem)

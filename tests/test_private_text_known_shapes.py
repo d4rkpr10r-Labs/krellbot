@@ -1,10 +1,10 @@
 """Which text a strategy export or a revision download treats as private: a check for known shapes, not a guarantee.
 
 Every case is saved as part of a revision (a string as its label, a field as a field of the pack) and then
-downloaded, so each verdict is the one the export and the download give. REFUSED and EXPORTED are what the rule must
-do, and they hold the shapes an independent review tried. KNOWN_MISSES and KNOWN_FALSE_REFUSALS are the shapes ADR
-1010 lists as still let through or still refused: they are pinned here so that a change to the rule shows up, and the
-ADR is brought up to date with it. Every value is synthetic: no credential, path or note here belongs to anyone.
+downloaded, so each verdict is the one the export and the download give. REFUSED and EXPORTED hold what the rule
+promises, with one label for each word that always makes a label private. KNOWN_MISSES and KNOWN_FALSE_REFUSALS are
+examples, not complete lists, of what it still lets through and still refuses by mistake: ADR 1010 names their
+classes. Every value is synthetic: no credential, path or note here belongs to anyone.
 """
 
 from __future__ import annotations
@@ -17,208 +17,193 @@ from krellbot.application import strategy_bundle
 from krellbot.application.strategy import StrategyDraftService
 from tests.test_strategy_bundle_round_trip import _fixture_pack
 
+WALLET_KEY = "0x4c0883a69102937d6231471b5dbb6204fe5129617082792ae468d01a3f362318"  # 0x and 64 hex digits
+ETH_ADDRESS = "0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48"  # 0x and 40 hex digits
+SOL_MINT = "So11111111111111111111111111111111111111112"  # a token's public address on Solana
+KEY = "demo0123456789abcdefgh"  # 22 letters and digits
+
 REFUSED_TEXT = [
     # Local paths.
     "Imported from /home/demo/pack.json",
-    "|/home/a/b",
-    "->/home/a/b",
     "Path：/home/a/b",
     "~/demo.json",
-    "~alice/notes.txt",
+    "$HOME/demo/pack.json",
+    "${HOME}/demo/pack.json",
+    "%USERPROFILE%\\demo\\pack.json",
+    "%APPDATA%/demo/pack.json",
     "C:\\Users\\demo",
-    "[C:\\Users\\me]",
-    "{C:\\x}",
+    "[C:\\Users\\demo]",
     "path:C:\\x\\y",
     "file:C:/x/y",
-    "file:///C:/demo/pack.json",
     "file:///srv/packs/x.json",
     "\\\\demo-server\\packs",
-    "\\\\?\\C:\\demo",
     "//server/share/packs",
     "smb://nas.local/share/pack.json",
     "nfs://nas/demo",
-    # Credentials in addresses and webhooks.
+    # Credentials in addresses and webhooks, and a key after "Bearer".
     "https://demo:pw@example.com/pack",
-    "ftp://user:pw@host/x",
-    "wss://user:pw@host/x",
     "postgres://user:pw@db/x",
     "https://ghp_demo0123456789abcdefABCD@github.com/me/repo",
     "https://hooks.slack.com/services/T0/B0/demo",
     "https://discord.com/api/webhooks/123/demo",
     "https://discordapp.com/api/webhooks/123/demo",
     "https://api.telegram.org/bot123:demo/sendMessage",
-    # A label named plainly for a credential or private notes, whatever follows it.
-    "secret_key=abc",
-    "client_secret=abc",
-    "api_secret=abc",
-    "refresh_token=abc",
-    "github_token=abc",
-    "db_password=abc",
-    "KRAKEN_API_SECRET=demo",
-    "apikey=demo",
-    "APIKEY: demo",
-    "auth token: abc",
-    "API key: demo",
-    "apiKey: demo",
-    "x-api-key: demo",
-    "--api-key=demo",
-    "client secret = demo",
-    "bot token: 1:demo",
-    "Password: hunter2",
-    "passwd=demo",
-    "My passphrase: correct horse battery",
-    "Private notes: call the desk",
-    "private_notes=demo",
-    # A bare label or "Bearer" followed by a key-like value.
     "Bearer eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJkZW1vIn0.c2lnbmF0dXJl",
     "Authorization: Bearer sk_live_demo0123456789abcdef",
     "Bearer:demo0123456789abcdefgh",
-    "token=demo0123456789abcdefgh",
-    "Secret: kQH5HW8p1uGOVjbgWA7FunAmGO8lsSUX",
+    # A name that holds one of the listed words, whatever follows it: each word once, in order.
+    "Password: demo",
+    "passwd=demo",
+    "My passphrase: correct horse battery",
+    "API key: demo",
+    "api_secret=demo",
+    "apiToken: demo",
+    "secret_key=demo",
+    "Private key: demo",
+    "client secret = demo",
+    "access_token: demo",
+    "AccessKey: demo",
+    "auth token: demo",
+    "refresh_token=demo",
+    "bot_token: 1:demo",
+    "Private notes: call the desk",
+    "Seed phrase: abandon ability able",
+    "recovery phrase: abandon ability able",
+    "mnemonic: abandon ability able",
+    # The same words inside longer names, read as their letters, and each way a label may end.
+    "KRAKEN_API_SECRET=demo",
+    "x-api-key: demo",
+    "--api-key=demo",
+    "db_password=demo",
+    "telegramBotToken: 1:demo",
+    '"api_key": "demo"',
+    "password：demo",
+    # A name that ends in token, key(s), secret(s) or credential(s), before a key-like value.
+    f"token={KEY}",
+    f"token := {KEY}",
     "key: AKIAIOSFODNN7EXAMPLE",
+    f"BINANCE_KEY={KEY}",
+    f"keys: {KEY}",
+    "Secret: kQH5HW8p1uGOVjbgWA7FunAmGO8lsSUX",
+    f"secrets: {KEY}",
+    f"credential: {KEY}",
+    f"Kraken credentials: {KEY}",
     "token: 123e4567-e89b-12d3-a456-426614174000",
+    f"wallet_key: {WALLET_KEY}",
 ]
 
 EXPORTED_TEXT = [
-    # Ordinary words after a bare credential word, and a Reddit name.
+    # An ordinary value after a name that only ends in token, key, secret or credentials, or after "Bearer".
     "My secret: patience",
     "Top secret: RSI 30",
-    "Token = SOL",
-    "Bearer market rally",
-    "see /r/algotrading/",
-    "see /r/algotrading/ for ideas",
-    "token=PEPE when volume spikes",
-    "bearer bonds hedge",
-    "https://user@github.com/me/repo",
     "Secret: buy dips, sell rips",
-    "Ratio =/ sizing/",
-    "Token: SOL desk",
+    "Token = SOL",
+    "token=PEPE when volume spikes",
     "quote_token=USDC",
-    "base token: SOL",
-    "token: 0xA0b86991c6218b36c1d19D4a2e9Eb0cE3606eB48",
-    "token: 1000000000000000000000",
-    "Token = BTCUSD2025Q1",
-    "My secret: internationalization",
-    "Token: https://example.com/coins/a1b2c3d4e5f6a7b8c9d0e1f2",
-    "Secret: momentum/mean-reversion/2024",
-    "Secret: RSI-14-crossover-strategy-v2",
-    "Secret sauce: momentum",
-    "Note: secret_key is not stored",
+    "Session key: London open",
+    "Master key: patience",
     "key: support at 30k",
+    "Kraken credentials: not stored here",
     "credentials: in the keyring",
-    "tokens: SOL, BONK",
-    "public_key: abc",
-    "SMA token=demo",
+    "secret_sauce: momentum",
+    "Bearer market rally",
+    "bearer bonds hedge",
+    # A key-like value after a name that holds token or key but does not end in it.
+    f"token_address: {SOL_MINT}",
+    # Values that are not key-like: an Ethereum address, digits or letters alone, a short code, an address.
+    f"token: {ETH_ADDRESS}",
+    "token: 1000000000000000000000",
+    "My secret: internationalization",
+    "Token = BTCUSD2025Q1PERP",
+    "Token: https://example.com/coins/a1b2c3d4e5f6a7b8c9d0e1f2",
+    # Slashes between words or numbers, Reddit names, and "about" before a word.
+    "see /r/algotrading/",
     "see /r/algotrading/ and /u/someone/",
-    # Ordinary labels, notes and addresses.
     "SMA 10 / 30",
     "RSI 30/70",
     "BTC/USD momentum",
-    "ETH/BTC ratio 1:2",
-    "50/50 DCA",
-    "1/2 Kelly",
-    "TP 2R / SL 1R",
     "Mean reversion (ETH/USD, 1h/4h)",
-    "w/ RSI filter",
-    "4h/1d/1w confluence",
     "DCA every Mon/Wed/Fri",
+    "(a/b)/(c/d)",
+    "Ratio =/ sizing/",
+    "Note: /2 sizing",
+    "Fees ~0.26%/side",
+    "Size ~weekly/monthly rebalance",
+    "Correlated ~ETH/BTC",
+    # Web addresses, a user name without a password among them.
+    "https://user@github.com/me/repo",
     "Idea from https://www.tradingview.com/script/abc-123/",
-    "see https://x.com/@trader/status/1",
+    "https://www.math.nyu.edu/~avellane/x.pdf",
+    "https://example.com/~/x",
     "https://medium.com/@author/post-1",
     "http://127.0.0.1:8787/api/v1/tradingview",
     "https://example.com:8443/a/b",
-    "2024-01-15",
+    "x.com/a/b",
+    # Dates, ratios and ordinary labels.
     "01/15/2024",
     "2024/01/15 10:00",
-    "Q1/2024",
+    "2026-03-02T00:00:00Z",
     "risk:reward 1:3",
-    "R:R = 1:2",
+    "ETH/BTC ratio 1:2",
+    "x:y",
+    "Plan A: buy / Plan B: wait",
+    "Stop: 2% / Target: 6%",
+    # Names and prose.
     "Jürgen Müller",
-    "O'Brien",
     "李小龙",
     "J. Doe <jdoe@example.com>",
-    "secret sauce",
     "The secret is patience",
-    "Sell 1/3 at TP1, 1/3 at TP2",
-    "2026-03-02T00:00:00Z",
-    "Mon, 02 Mar 2026 10:00:00 GMT",
-    "token rotation (SOL→JUP)",
-    "Stop: 2% / Target: 6%",
-    "Exit: trailing 3%",
-    "x:y",
-    "a: b",
-    "Plan A: buy / Plan B: wait",
-    "Buy when price > SMA(20) / SMA(50)",
-    "Fees ~0.26%/side",
-    "size = 1/10 of cash",
-    "Kraken (spot) / Coinbase (spot)",
-    "BTC/USD;ETH/USD",
-    "pairs: BTC/USD, ETH/USD",
-    "ratio=(fast/slow)",
-    "Note: /2 sizing",
-    "Mise à jour: 12/03",
+    "Note: secret_key is not stored",
+    "tokens: SOL, BONK",
     "Contraseña olvidada",
-    "パスワードなし",
-    "Prix (€/BTC)",
-    "price/volume",
-    "(https://example.com/a/b)",
-    "Webhook: http://127.0.0.1:8787/api/v1/tradingview/alert",
-    "(a/b)/(c/d)",
-    "x.com/a/b",
 ]
 
-# Still let through (ADR 1010): a short value after a bare label or "Bearer", a path of one part or with no slash
-# after its drive, a key with no label, and labels the rule has no word for.
+# Examples of what is still let through (ADR 1010): an ordinary-looking password after a bare label or "Bearer", a
+# relative path, a key far from its label or with none, and labels the rule has no word for.
 KNOWN_MISSES = [
-    "Bearer:abc123",
-    "token := abc",
-    "token=abc",
     "secret: hunter2",
+    "secret: correct horse battery staple",
+    "token=abc",
+    "github_token=abc",
+    "Bearer:abc123",
+    "Documents/trading/x.csv",
+    "../private/file.csv",
     "/tmp",
     "C:notes.txt",
+    "~alice/notes.txt",
+    "Secret: my key is kQH5HW8p1uGOVjbgWA7FunAmGO8lsSUX",
     "AKIAIOSFODNN7EXAMPLE",
     "pwd: hunter2",
-    "pin=1234",
+    "Passwort: geheim123",
 ]
 
-# Still refused (ADR 1010): words between slashes read as a path, a letter, a colon and a slash read as a drive, a
-# password label wins over any value, a home path is refused even without a name in it, and a long address after a
-# bare label reads as a key.
+# Examples of what is still refused by mistake (ADR 1010): words between slashes read as a path, a letter, a colon
+# and a slash read as a drive, a listed word before an ordinary value, a name that only contains a listed word, and a
+# long address or code after a name that ends in token or key.
 KNOWN_FALSE_REFUSALS = [
     "Plan B: /buy/ dips",
     "(/ETH/) rotation",
     "a:/b test",
-    "Sizing: x:/y",
     "Password: none needed",
-    "log at ~/krell.log",
-    "Token: So11111111111111111111111111111111111111112",
-    "secret_sauce: momentum",
+    "Private key: none",
+    "Robot token: SOL",
+    "API keyword: momentum",
+    f"Token: {SOL_MINT}",
+    "Monkey: 1234567890abcdefghij",
 ]
 
 REFUSED_FIELDS = [
-    {"api_key": "demo"},
     {"apiKey": "demo"},
-    {"API_KEY": "demo"},
-    {"kraken_api_key": "demo"},
     {"kraken_api_secret": "demo"},
-    {"api_secret": "demo"},
-    {"secret_key": "demo"},
-    {"client_secret": "demo"},
-    {"telegram_bot_token": "1:demo"},
-    {"bot_token": "1:demo"},
-    {"refresh_token": "demo"},
+    {"telegramBotToken": "1:demo"},
     {"db_password": "demo"},
     {"privateNotes": "demo"},
-    {"my_private_notes": "demo"},
+    {"seed_phrase": "abandon ability able"},
     {"password": 0.0},
-    {"access token": "demo"},
-    {"auth_token": "demo"},
-    {"Auth-Token": "demo"},
-    {"passphrase": "demo"},
-    {"clientsecret": "demo"},
-    {"accesstoken": "demo"},
-    {"token": "demo0123456789abcdefgh"},
-    {"secret": ["demo0123456789abcdefgh"]},
+    {"token": KEY},
+    {"token": "rotation note " * 6 + KEY},
+    {"secret": [KEY]},
+    {"wallet_key": WALLET_KEY},
     {"/home/demo/x": 1},
     {"extra": [{"password": "demo"}]},
     {"extra": {"notes": "see C:\\demo\\x"}},
@@ -228,35 +213,35 @@ EXPORTED_FIELDS = [
     {"private": "x"},
     {"notes": "call desk"},
     {"token": "SOL"},
+    {"token": ETH_ADDRESS},
     {"token": 0},
-    {"token": False},
-    {"token": {}},
-    {"token": []},
-    {"token": [""]},
-    {"secret": None},
-    {"secret": ""},
-    {"api_key": ""},
     {"password": None},
+    {"password": False},
+    {"api_key": ""},
+    {"api_key": []},
+    {"api_key": {"kept": "in the keyring"}},
+    {"token_mint": SOL_MINT},
     {"token_id": "123"},
+    {"quote_token": "USDC"},
     {"credentials": "see keyring"},
     {"params": {"token": 14}},
-    {"thresholds": {"secret": 0.5}},
-    {"sort_key": "x"},
-    {"public_key": "abc"},
+    {"secret_sauce": "momentum"},
     {"tokens": ["SOL"]},
-    {"indicators_extra": {"secret_sauce": {"kind": "sma", "period": 10}}},
-    {"api_key": {"kept": "in the keyring"}},
 ]
 
-# Still let through (ADR 1010): a credentials object, and a field named only key.
+# Examples of fields still let through: a credentials object, a key after the first 256 characters, and an
+# ordinary-looking value or name.
 KNOWN_FIELD_MISSES = [
     {"credentials": {"user": "u", "pass": "p"}},
-    {"key": "abc"},
+    {"token": "rotation note " * 20 + KEY},
+    {"github_token": "abc"},
+    {"pwd": "hunter2"},
 ]
 
-# Still refused (ADR 1010): a field whose joined name holds secret.
+# Examples of fields still refused by mistake: a public key, and a name that only contains a listed word.
 KNOWN_FIELD_FALSE_REFUSALS = [
-    {"secret_sauce": "momentum"},
+    {"public_key": "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU"},
+    {"password_hint": "the usual"},
 ]
 
 
@@ -303,3 +288,14 @@ def test_each_known_shape_gets_its_documented_verdict(home: Path, build, cases: 
 
     wrong = [case for case, verdict in zip(cases, verdicts, strict=True) if verdict is not refused]
     assert wrong == [], f"these cases were not given refused={refused}"
+
+
+def test_each_word_that_always_makes_a_label_private_decides_a_refused_case(monkeypatch) -> None:
+    words = strategy_bundle._ALWAYS_PRIVATE_WORDS
+    undecided = []
+    for word in words:
+        monkeypatch.setattr(strategy_bundle, "_ALWAYS_PRIVATE_WORDS", tuple(other for other in words if other != word))
+        if all(strategy_bundle._private_string(text) for text in REFUSED_TEXT):
+            undecided.append(word)
+
+    assert undecided == [], "no refused case needs these words"

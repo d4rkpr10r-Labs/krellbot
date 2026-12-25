@@ -4,9 +4,9 @@
 revision, unchanged, so their SHA-256 is the revision id the browser asked for and checks again. A file that cannot
 be read as a saved revision, a file that no longer hashes to its id, an id that names no saved revision, and a
 revision that holds a local path, a credential, a private note, a private key or a license token are refused with
-words that repeat neither the id nor the file; a refusal for private text names the pack format's own field that
-holds it, when it can. Every pack below is a synthetic fixture or the documented joint example: no market data,
-credentials or orders.
+words that repeat neither the id nor the file; a refusal for private text names the field that holds it when that
+is one of the pack format's own, in its own place. Which text is private is ``test_private_text_known_shapes``'s.
+Every pack below is a synthetic fixture or the documented joint example: no market data, credentials or orders.
 """
 
 from __future__ import annotations
@@ -147,16 +147,13 @@ def test_an_id_that_is_not_a_revision_digest_is_refused_before_the_store_is_read
     "field, value, named",
     [
         ("origin", "/home/demo/notes.txt", "origin"),
-        ("author", "C:\\Users\\demo", "author"),
         ("label", "SMA client_secret=demo", "label"),
-        ("label", "Bearer demo0123456789abcdefghij", "label"),
-        ("private_notes", "call the demo desk", None),
         ("api_key", "demo", None),
-        ("kraken_api_secret", "demo", None),
+        ("extra", {"label": "C:\\Users\\demo"}, None),
     ],
 )
 def test_a_revision_holding_private_text_is_refused_without_repeating_it(
-    home: Path, field: str, value: str, named: str | None
+    home: Path, field: str, value: object, named: str | None
 ) -> None:
     _store, revision_id, app, auth = _saved(home, {**_fixture_pack(), field: value})
 
