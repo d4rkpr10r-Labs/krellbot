@@ -1172,9 +1172,9 @@ def _draft(ctx: ToolContext, params: dict) -> dict:
     moved = False
     try:
         if parent_revision_id:
-            summary = service.edit(str(parent_revision_id), pack, origin=ctx.actor.label)
+            summary = service.edit(str(parent_revision_id), pack, origin=ctx.actor.label, put_back=True)
         else:
-            summary = service.create(pack, origin=ctx.actor.label)
+            summary = service.create(pack, origin=ctx.actor.label, put_back=True)
         if english and summary.get("state") != STATE_DRAFT:
             reviewed = f"Not saved. This strategy already has a reviewed revision: {summary['revision_id']}."
             return invalid_request("draft", reviewed).to_dict()

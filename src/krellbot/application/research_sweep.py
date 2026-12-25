@@ -270,7 +270,7 @@ _SWEEP_MESSAGES: dict[str, str] = {
     "not_found": "The strategy revision was not found, so no trial ran.",
     "revision_changed": (
         "The saved revision's file has changed since it was saved, so no trial ran. "
-        "Save the strategy as a new revision, validate it and run that."
+        "Save the rules it was saved with again to put it back, or save the strategy as a new revision and run that."
     ),
     "pack_has_no_market": "The strategy has no market for this venue and pair, so no trial ran.",
     "pack_has_several_markets": "The strategy trades on several markets; name one. No trial ran.",

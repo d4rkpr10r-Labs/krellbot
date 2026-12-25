@@ -121,8 +121,8 @@ _MEMBER_MESSAGES: dict[str, str] = {
     "pack_has_several_markets": "The strategy trades on several markets; name one.",
     "not_found": "The strategy revision was not found.",
     "revision_changed": (
-        "The saved revision's file has changed since it was saved. Save the strategy as a new revision, "
-        "validate it and run that."
+        "The saved revision's file has changed since it was saved. Save the rules it was saved with again to put "
+        "it back, or save the strategy as a new revision and run that."
     ),
     "unknown_venue": "This venue is not a research venue.",
     "unsupported_timeframe": "This timeframe is not supported.",

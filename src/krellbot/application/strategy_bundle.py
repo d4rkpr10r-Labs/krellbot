@@ -87,7 +87,7 @@ from typing import Any
 
 from krellbot.api.jobs import JOB_KIND_RESEARCH_BACKTEST, JOB_STATE_SUCCEEDED, receipt_canonical_sha256
 from krellbot.application.strategy import MAX_REVISION_BYTES as MAX_DRAFT_BYTES
-from krellbot.application.strategy import RevisionNotFound, StrategyDraftService, _read_regular_file
+from krellbot.application.strategy import RevisionChanged, RevisionNotFound, StrategyDraftService, _read_regular_file
 from krellbot.backtest.receipt import pack_sha256 as receipt_pack_sha256
 from krellbot.pack import lint as pack_lint
 from krellbot.pack.formats import pack_format
@@ -223,6 +223,11 @@ _REVISION_REASONS: dict[str, str] = {
         "A copy of it on this computer did not read as a complete draft when Krellbot checked, so Krellbot cannot "
         "use it or save it again here. If the library still does not show it, moving that copy's file out of the "
         "drafts folder in the Krellbot home lets an import save it."
+    ),
+    "changed_here": (
+        "Its copy on this computer has changed since it was saved, so Krellbot won't use that copy, and an import "
+        "does not save over it. Move that copy's file out of the drafts folder in the Krellbot home, then import "
+        "this file again to save it as it was saved."
     ),
     "holds_a_secret": "It holds what looks like a private key or license token, so it is not saved.",
     "unsupported_format": "Only spot strategies can be imported, and this revision is in another format.",
@@ -566,9 +571,10 @@ def _assess(entry: _Revision, strategy_id: str, store: StrategyDraftService) -> 
             entry.leave_out("held_by_another_strategy")
             return
         if not _usable(store, entry.revision_id):
-            # Its file is here without readable details: the library does not show it, the draft
-            # store cannot save over it, and nothing in this file is built on it.
-            entry.leave_out("not_usable_here")
+            # Its file is here but is not this revision (the library lists it, and an import adds new drafts
+            # only), or is here without readable details (the library does not show it, the draft store cannot
+            # save over it): nothing in this file is built on it.
+            entry.leave_out("changed_here" if _changed_here(store, entry.revision_id) else "not_usable_here")
             return
         entry.action = ACTION_EXISTS
         return
@@ -798,6 +804,18 @@ def _usable(store: StrategyDraftService, revision_id: str) -> bool:
     except Exception:  # noqa: BLE001 — a revision that cannot be read is not a usable draft.
         return False
     return isinstance(summary, dict) and summary.get("revision_id") == revision_id
+
+
+def _changed_here(store: StrategyDraftService, revision_id: str) -> bool:
+    """Whether the file this computer holds for ``revision_id`` reads but no longer holds the bytes its id names."""
+
+    try:
+        store.checked_revision(revision_id)
+    except RevisionChanged:
+        return True
+    except Exception:  # noqa: BLE001 — a file that cannot be read is not known to have changed.
+        return False
+    return False
 
 
 def _on_disk(store: StrategyDraftService, revision_id: str) -> str:
@@ -1120,8 +1138,8 @@ def _changed_refusal(revision_id: str, created_at: str) -> str:
     saved = f" saved {created_at}" if _UTC_SECOND.fullmatch(created_at) else ""
     return (
         f"Revision {revision_id[:12]}{saved} has changed since it was saved, so this strategy is not exported. "
-        "Put that revision's file back as it was saved, or move it out of the drafts folder in the Krellbot home, "
-        "then export again."
+        "Save the rules it was saved with again to put it back, or move its file out of the drafts folder in the "
+        "Krellbot home, then export again."
     )
 
 

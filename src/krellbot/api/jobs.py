@@ -295,8 +295,6 @@ SWEEP_PACK_UNREADABLE_MESSAGE = (
     "The strategy's pack could not be read as a JSON object, so the sweep cannot be sized. "
     "Check the pack path or open the saved revision again."
 )
-# A saved revision whose file is there but cannot be read (locked, no permission, not a regular file).
-REVISION_UNREADABLE_MESSAGE = "Krellbot could not read this saved revision's file. Try again in a moment."
 BATCH_UNAVAILABLE_MESSAGE = "This batch has no recorded members."
 EQUITY_UNAVAILABLE_MESSAGE = "This run has no recorded per-bar equity."
 EQUITY_UNREADABLE_MESSAGE = "This run's per-bar equity cannot be read or does not match this run."
@@ -2484,13 +2482,17 @@ class JobManager:
         parse or not an object is refused ``invalid_pack`` in fixed words:
         the sweep's size cannot be known from it. A grid times its cost
         scenarios over the cap is refused ``sweep_too_large``. A revision the
-        draft store does not hold is the runner's to refuse (``not_found``),
-        and the runner checks the size again before its first trial.
+        draft store does not hold, or whose file changed since it was saved,
+        is the runner's to refuse (``not_found``, ``revision_changed``), and
+        the runner checks the size again before its first trial.
         """
 
         from krellbot.application.research import ResearchService
 
         pack_path, pack, refusal = self._resolve_pack_path(request_payload)
+        if refusal is not None and refusal["code"] == "missing_pack":
+            # A saved revision whose file cannot be read: unreadable, as above.
+            return {"code": "invalid_pack", "message": SWEEP_PACK_UNREADABLE_MESSAGE}
         if refusal is not None or not pack_path:
             return None
         if pack is None:
@@ -2548,15 +2550,19 @@ class JobManager:
         declared bounds that differ from the lock are refused
         ``holdout_lock_changed``.
         What cannot be resolved here (a revision the draft store does not
-        hold, a market, a dataset that cannot be read, a window that is not
-        whole numbers) is the runner's to refuse; it plans and checks the
-        folds again before its first trial.
+        hold or whose file changed since it was saved, a market, a dataset
+        that cannot be read, a window that is not whole numbers) is the
+        runner's to refuse; it plans and checks the folds again before its
+        first trial.
         """
 
         from krellbot.application.research import ResearchService
         from krellbot.pack import lint as pack_lint
 
         pack_path, pack, refusal = self._resolve_pack_path(request_payload)
+        if refusal is not None and refusal["code"] == "missing_pack":
+            # A saved revision whose file cannot be read: unreadable, as above.
+            return {"code": "invalid_pack", "message": WALK_FORWARD_PACK_UNREADABLE_MESSAGE}
         if refusal is not None or not pack_path:
             return None
         if pack is None:
@@ -3602,6 +3608,7 @@ class JobManager:
             from krellbot.application.strategy import (
                 REVISION_CHANGED,
                 REVISION_CHANGED_MESSAGE,
+                REVISION_UNREADABLE_MESSAGE,
                 RevisionChanged,
                 RevisionNotFound,
                 StrategyDraftService,

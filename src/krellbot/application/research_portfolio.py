@@ -724,8 +724,8 @@ def _pack_words(number: int, words: str) -> str:
 _PACK_MESSAGES: dict[str, str] = {
     CODE_REVISION_NOT_FOUND: "its saved revision was not found.",
     "revision_changed": (
-        "its saved revision's file has changed since it was saved. Save that strategy as a new revision, "
-        "validate it and add that."
+        "its saved revision's file has changed since it was saved. Save the rules it was saved with again to put "
+        "it back, or save that strategy as a new revision and add that."
     ),
     "missing_pack": "its saved revision could not be read as a pack.",
     "legacy_pack_not_runnable": "legacy packs cannot run in research.",

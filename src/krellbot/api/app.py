@@ -110,9 +110,12 @@ from krellbot.application.strategy import (
     NOT_A_SAVED_REVISION,
     REVISION_CHANGED,
     REVISION_CHANGED_MESSAGE,
+    REVISION_UNREADABLE,
+    REVISION_UNREADABLE_MESSAGE,
     DraftNotRunnable,
     RevisionChanged,
     RevisionNotFound,
+    RevisionUnreadable,
     StrategyDraftService,
     StrategyIdMismatch,
 )
@@ -229,6 +232,41 @@ def _revision_changed() -> JSONResponse:
     return JSONResponse(
         {"schema_version": SCHEMA_VERSION, "code": REVISION_CHANGED, "message": REVISION_CHANGED_MESSAGE},
         status_code=409,
+    )
+
+
+def _revision_unreadable() -> JSONResponse:
+    """409 for a saved revision whose file is there but cannot be read (``RevisionUnreadable``)."""
+
+    return JSONResponse(
+        {"schema_version": SCHEMA_VERSION, "code": REVISION_UNREADABLE, "message": REVISION_UNREADABLE_MESSAGE},
+        status_code=409,
+    )
+
+
+# A paper start whose copy of the checked revision bytes could not be written (``snapshot_pack``).
+PACK_COPY_FAILED = "pack_copy_failed"
+PACK_COPY_FAILED_MESSAGE = (
+    "Krellbot could not save the copy of this revision that a paper run starts from, in the agent-packs folder "
+    "of the Krellbot home, so nothing was started. Check that this folder can be written to and holds only "
+    "files, then start again."
+)
+
+
+def _arm_refused(status: int, code: str, message: str) -> JSONResponse:
+    """A ``paper.arm`` refusal before any config byte changes, in that command's refusal shape."""
+
+    return JSONResponse(
+        {
+            "schema_version": SCHEMA_VERSION,
+            "code": code,
+            "ok": False,
+            "message": message,
+            "effect": "refused",
+            "revision_before": None,
+            "revision_after": None,
+        },
+        status_code=status,
     )
 
 
@@ -2609,20 +2647,15 @@ def create_app(
                     # TradingView's arms do, so a draft file replaced after this check is never what arms.
                     from krellbot.agent.arm_registry import snapshot_pack
 
-                    pack_path = snapshot_pack(s.home, draft.checked_revision(revision_id)[1])
+                    checked = draft.checked_revision(revision_id)[1]
+                    try:
+                        pack_path = snapshot_pack(s.home, checked)
+                    except OSError:
+                        return _arm_refused(409, PACK_COPY_FAILED, PACK_COPY_FAILED_MESSAGE)
                 except RevisionChanged:
-                    return JSONResponse(
-                        {
-                            "schema_version": SCHEMA_VERSION,
-                            "code": REVISION_CHANGED,
-                            "ok": False,
-                            "message": REVISION_CHANGED_MESSAGE,
-                            "effect": "refused",
-                            "revision_before": None,
-                            "revision_after": None,
-                        },
-                        status_code=409,
-                    )
+                    return _arm_refused(409, REVISION_CHANGED, REVISION_CHANGED_MESSAGE)
+                except RevisionUnreadable:
+                    return _arm_refused(409, REVISION_UNREADABLE, REVISION_UNREADABLE_MESSAGE)
                 except RevisionNotFound:
                     return JSONResponse(
                         {
@@ -8026,9 +8059,11 @@ def create_app(
             return err
 
         try:
-            summary = _draft_service(s).create(pack)
+            summary = _draft_service(s).create(pack, put_back=True)
         except RevisionChanged:
             return _revision_changed()
+        except RevisionUnreadable:
+            return _revision_unreadable()
         except ValueError as exc:
             return JSONResponse({"detail": str(exc)}, status_code=400)
         return JSONResponse(summary, status_code=200)
@@ -8049,9 +8084,11 @@ def create_app(
             return err
 
         try:
-            summary = _draft_service(s).edit(revision_id, pack)
+            summary = _draft_service(s).edit(revision_id, pack, put_back=True)
         except RevisionChanged:
             return _revision_changed()
+        except RevisionUnreadable:
+            return _revision_unreadable()
         except RevisionNotFound:
             return JSONResponse(
                 {
@@ -8095,6 +8132,8 @@ def create_app(
             summary = _draft_service(s).validate(revision_id)
         except RevisionChanged:
             return _revision_changed()
+        except RevisionUnreadable:
+            return _revision_unreadable()
         except RevisionNotFound:
             return JSONResponse(
                 {
@@ -8116,6 +8155,8 @@ def create_app(
             summary = _draft_service(s).get(revision_id, checked=True)
         except RevisionChanged:
             return _revision_changed()
+        except RevisionUnreadable:
+            return _revision_unreadable()
         if summary is None:
             return JSONResponse(
                 {
@@ -8143,6 +8184,8 @@ def create_app(
             summary = _draft_service(s).save_editor(revision_id, payload["editor"])
         except RevisionChanged:
             return _revision_changed()
+        except RevisionUnreadable:
+            return _revision_unreadable()
         except RevisionNotFound:
             return JSONResponse(
                 {

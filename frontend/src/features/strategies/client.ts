@@ -116,22 +116,24 @@ function isJsonObject(body: unknown): body is Record<string, unknown> {
   return typeof body === "object" && body !== null && !Array.isArray(body);
 }
 
-const REVISION_CHANGED = "revision_changed";
+// Why the engine refuses to use a saved revision's file (ADR 0719): it changed since it was saved, or it cannot
+// be read. Each comes with plain words.
+const SAVED_REVISION_REFUSALS: ReadonlySet<string> = new Set(["revision_changed", "revision_unreadable"]);
 
 /**
- * The error for a draft read or save the engine refused because the saved
- * revision's file changed since it was saved (`revision_changed`, ADR 0719):
- * the engine's plain words alone, with no status or code. `null` for any
- * other answer, so the caller keeps its own message.
+ * The error for a draft read or save the engine refused over the saved
+ * revision's file (`revision_changed`, `revision_unreadable`; ADR 0719): the
+ * engine's plain words alone, with no status or code. `null` for any other
+ * answer, so the caller keeps its own message.
  */
-export async function revisionChangedError(response: Response): Promise<Error | null> {
+export async function savedRevisionRefusal(response: Response): Promise<Error | null> {
   let body: unknown;
   try {
     body = await response.json();
   } catch {
     return null;
   }
-  if (!isJsonObject(body) || body.code !== REVISION_CHANGED) {
+  if (!isJsonObject(body) || typeof body.code !== "string" || !SAVED_REVISION_REFUSALS.has(body.code)) {
     return null;
   }
   return typeof body.message === "string" && body.message !== "" ? new Error(body.message) : null;
@@ -156,7 +158,7 @@ async function adaptHttpError(response: Response): Promise<Error> {
   } catch {
     return new Error(`request failed: ${response.status}`);
   }
-  if (code === REVISION_CHANGED && message) {
+  if (code !== undefined && SAVED_REVISION_REFUSALS.has(code) && message) {
     return new Error(message);
   }
   const status = response.status;
@@ -253,7 +255,7 @@ export function createHttpClient(): StrategyClient {
         },
       );
       if (!response.ok) {
-        throw (await revisionChangedError(response)) ?? new Error(`editor save failed: ${response.status}`);
+        throw (await savedRevisionRefusal(response)) ?? new Error(`editor save failed: ${response.status}`);
       }
     },
     async loadEditor(revisionId: string): Promise<Record<string, unknown>> {

@@ -3,14 +3,19 @@ import { createHttpClient } from "./client";
 import { createLibraryClient } from "./libraryClient";
 
 /**
- * A saved revision whose file changed since it was saved is refused by the
- * engine with `revision_changed` and plain words (ADR 0719). Every draft
- * read or save shows those words alone: no status, no code.
+ * A saved revision whose file changed since it was saved, or cannot be read,
+ * is refused by the engine with `revision_changed` or `revision_unreadable`
+ * and plain words (ADR 0719). Every draft read or save shows those words
+ * alone: no status, no code.
  */
 
 const WORDS =
   "This saved revision's file has changed since it was saved, so Krellbot won't use it. " +
-  "Open another saved revision of this strategy, save it as a new revision and validate it.";
+  "Save the rules it was saved with again to put it back, or save your strategy as a new revision " +
+  "and validate it.";
+const UNREADABLE_WORDS =
+  "Krellbot could not read this saved revision's file, so it was not used. " +
+  "If another program is using the file, try again once it is done.";
 const REVISION = "a".repeat(64);
 
 afterEach(() => {
@@ -59,6 +64,24 @@ describe("a saved revision whose file changed", () => {
   it("is refused in the engine's own words when its layout is saved", async () => {
     answering(409, CHANGED);
     expect(await failure(createHttpClient().saveEditor!(REVISION, { layout: {} }))).toBe(WORDS);
+  });
+});
+
+describe("a saved revision whose file cannot be read", () => {
+  const UNREADABLE = { schema_version: "1", code: "revision_unreadable", message: UNREADABLE_WORDS };
+
+  it("is refused in the engine's own words wherever the draft is read or saved", async () => {
+    const client = createHttpClient();
+    answering(409, UNREADABLE);
+    expect(await failure(createLibraryClient().getJson(REVISION))).toBe(UNREADABLE_WORDS);
+    answering(409, UNREADABLE);
+    expect(await failure(client.validate(REVISION))).toBe(UNREADABLE_WORDS);
+    answering(409, UNREADABLE);
+    expect(await failure(client.edit(REVISION, { id: "x" }))).toBe(UNREADABLE_WORDS);
+    answering(409, UNREADABLE);
+    expect(await failure(client.create({ id: "x" }))).toBe(UNREADABLE_WORDS);
+    answering(409, UNREADABLE);
+    expect(await failure(client.saveEditor!(REVISION, { layout: {} }))).toBe(UNREADABLE_WORDS);
   });
 });
 

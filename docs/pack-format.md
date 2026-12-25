@@ -65,15 +65,17 @@ more examples of both; neither list is complete.
 
 A saved revision is used only as the bytes it was saved with: its id is their
 SHA-256. If its file in the Krellbot home is later replaced or damaged,
-opening, saving, editing, validating, researching, exporting and starting it
-are refused with `revision_changed`, and an import does not count it as
-already here. Open another saved revision of the strategy, save it
-as a new revision and validate it, or put the file back as it was saved. The
-library still lists such a revision until it is used. Krell may still show its
-confirmation card for one, but confirming it starts nothing. A paper run
-started from a saved revision runs a copy of the checked bytes, so a later
-change to the draft file cannot change that run. A change to the details file
-beside a revision alone (`<id>.meta.json`) is not checked. See
+opening, validating, researching, exporting and starting it are refused with
+`revision_changed`, and an import does not count it as already here. Saving
+the rules it was saved with again in Strategies, or through Krell, puts it
+back, with its details as they were; any other rules save as a new
+revision, even from the changed one.
+The library still lists such a revision until it is used. Krell may still
+show its confirmation card for one, but confirming it starts nothing. A
+paper start runs a copy of the checked bytes, so a later change to the draft
+file does not reach that run; only Apply revision moves a run to another
+checked revision. A change to the details file beside a revision alone
+(`<id>.meta.json`) is not checked. See
 [ADR 0719](adr/0719-draft-identity-on-use.md).
 
 ## Spot execution plans (1.1)
