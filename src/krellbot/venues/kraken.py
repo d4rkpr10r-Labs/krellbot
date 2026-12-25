@@ -471,6 +471,10 @@ def balance_assets(pair: str, split: tuple[str, str], balances: Collection[str])
     return key(base), key(quote)
 
 
+class RepairIdentityError(RuntimeError):
+    """A stable reason from the read-only repair lookup, without venue payloads."""
+
+
 def resolve_repair_stops(venue: KrakenVenue, pair: str, candidates: list[OpenOrder], own: set[str]) -> list[OpenOrder]:
     """Resolve conditional children before repairing a missing stop.
 
@@ -482,7 +486,7 @@ def resolve_repair_stops(venue: KrakenVenue, pair: str, candidates: list[OpenOrd
         return []
     mine, open_ids = venue._own_stops(pair, own, repair=True)
     if any(not order.id or order.id not in open_ids for order in candidates):
-        raise RuntimeError("stop disappeared while checking its parent")
+        raise RepairIdentityError("stop_disappeared")
     return [order for order, _client in mine if order.side == "sell"]
 
 
@@ -881,9 +885,9 @@ class KrakenVenue:
                 if order.side != "sell":
                     continue
                 if re.fullmatch(r"[0-9a-f]{18}", self._client_of(raw) or ""):
-                    raise RuntimeError("cannot attribute a possible restored Kraken stop")
+                    raise RepairIdentityError("stop_owner_unknown")
                 if not order.coid.strip() and raw.get("userref") not in (None, 0, "0", ""):
-                    raise RuntimeError("cannot attribute a legacy Kraken stop")
+                    raise RepairIdentityError("legacy_stop_reference")
         return mine, {str(txid) for txid in book}
 
     def _client_of(self, raw: dict) -> str | None:

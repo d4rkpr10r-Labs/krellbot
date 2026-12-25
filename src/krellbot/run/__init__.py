@@ -1425,8 +1425,9 @@ def tick(
             # triggered at once would be a second sale of the same units.
             can_repair = owned > Decimal(0) and latest is not None and not exits_held and target.reason != "exit"
             repair_unread = orders_unread
+            repair_hold = None
             if armed.mode == "live" and stops and can_repair:
-                from krellbot.venues.kraken import KrakenVenue
+                from krellbot.venues.kraken import KrakenVenue, RepairIdentityError
 
                 try:
                     own = _own_order_coids(home, armed, venue, identity, candles, obligations_view)
@@ -1441,14 +1442,23 @@ def tick(
                                 continue
                             filled = order.filled_qty if order.filled_qty is not None else Decimal(0)
                             if not order.qty.is_finite() or not filled.is_finite() or not 0 <= filled <= order.qty:
-                                raise RuntimeError("cannot read reserved stop quantity")
+                                raise _RepairHold("reserved_stop_quantity_unknown")
                             held += order.qty - filled
                         if held > venue_base - owned:
                             can_repair = False
+                            repair_hold = "stop_coins_reserved"
                             pack_intent_refused.setdefault(armed.pack_id, OWNERSHIP_AMBIGUOUS)
-                            print("stop repair held: another stop reserves coins this run needs", flush=True)
+                            print(
+                                "stop repair held: another stop reserves coins this run needs. Check remaining sell quantities and available balance at Kraken.",
+                                flush=True,
+                            )
                     stops = protection
-                except (InstrumentMetadataError, OSError, RuntimeError, ValueError, http.client.HTTPException):
+                except (InstrumentMetadataError, OSError, RuntimeError, ValueError, http.client.HTTPException) as exc:
+                    repair_hold = (
+                        str(exc)
+                        if isinstance(exc, (_RepairHold, RepairIdentityError)) and str(exc) in _REPAIR_MESSAGES
+                        else "stop_lookup_failed"
+                    )
                     # A child whose parent we could not read might already
                     # protect this position. Never replace it on uncertainty.
                     stops = []
@@ -1458,7 +1468,10 @@ def tick(
                 # An order the snapshot could not read may be the arm's stop,
                 # and a second stop could sell the same units twice.
                 pack_intent_refused.setdefault(armed.pack_id, OPEN_ORDERS_UNREAD)
-                print("stop repair held: the venue listed an open order it could not read", flush=True)
+                # Preserve the existing broad refusal for consumers. The
+                # specific reason travels on the same tick as its message.
+                repair_hold = repair_hold or OPEN_ORDERS_UNREAD
+                print(f"stop repair held: {_REPAIR_MESSAGES[repair_hold]}", flush=True)
             if needs_repair and not repair_unread:
                 stop_refused = False
                 if not callable(getattr(venue_obj, "place_stop", None)):
@@ -2383,6 +2396,7 @@ def tick(
                     "metadata_refusal": metadata_refusal,
                     "intent_refused": pack_intent_refused.get(armed.pack_id),
                     **({"restore_hold": restore_state} if restore_state is not None else {}),
+                    **({"stop_repair_hold": repair_hold} if repair_hold else {}),
                     **trace_extra,
                     **entry_skipped,
                 },
@@ -3511,6 +3525,22 @@ def _cancel_own_stops(
     return (*_sellable_after(after, base=base, owned=owned, external=external), executed)
 
 
+class _RepairHold(RuntimeError):
+    """A known reason to hold this repair."""
+
+
+_REPAIR_MESSAGES = {
+    OPEN_ORDERS_UNREAD: "the venue listed an open order it could not read. Check open orders at the exchange.",
+    "stop_lookup_failed": "the stop lookup failed. Check the order and its parent at the exchange.",
+    "stop_owner_unknown": "this stop may belong to another run. Please compare the exchange order with the run history.",
+    "legacy_stop_reference": "an older Kraken reference cannot identify the run. Check the order history at Kraken.",
+    "stop_disappeared": "a stop disappeared during the check. Check recent fills at the exchange.",
+    "stop_client_id_unknown": "a stop has no usable client ID. Check the order details at the exchange.",
+    "stop_side_unknown": "a stop's side is unclear. Check whether it buys or sells at the exchange.",
+    "reserved_stop_quantity_unknown": "the reserved quantity is unclear. Check the stop's remaining size at the exchange.",
+}
+
+
 def _repair_stops(venue_obj: Any, pair: str, stops: list, own: set[str]) -> list:
     """Which sell stops in the snapshot protect this arm? Never cancel a manual stop."""
     from krellbot.venues.coinbase import STOP_COID_SUFFIX, CoinbaseVenue
@@ -3530,13 +3560,13 @@ def _repair_stops(venue_obj: Any, pair: str, stops: list, own: set[str]) -> list
         if linked:
             return linked
     elif any(not order.coid.strip() or order.coid == "None" for order in sells):
-        raise RuntimeError("cannot read stop client id")
+        raise _RepairHold("stop_client_id_unknown")
     if any(order.side not in {"buy", "sell"} for order in stops):
-        raise RuntimeError("cannot read stop side")
+        raise _RepairHold("stop_side_unknown")
     # A restored home may predate both the journal and the Outbox intent.
     # An unfamiliar bot-shaped id is neither proof of protection nor manual.
     if any(re.fullmatch(r"[0-9a-f]{18}(?:_stop)?", order.coid.strip()) for order in sells):
-        raise RuntimeError("cannot attribute stop after restore")
+        raise _RepairHold("stop_owner_unknown")
     return []
 
 
