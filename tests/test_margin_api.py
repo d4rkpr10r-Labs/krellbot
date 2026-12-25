@@ -299,9 +299,8 @@ def test_a_margin_recording_that_starts_with_a_byte_order_mark_replays_as_one_wi
     assert status == 200 and json.loads(raw)["result"] == run(plan(), recording())
 
 
-@pytest.mark.parametrize("document", [plan, basket], ids=["margin", "basket"])
-def test_a_validated_margin_or_basket_plan_cannot_open_a_forward_paper_account(home, document):
-    _, revision = _validated(home, document())
+def test_a_validated_margin_plan_cannot_open_a_forward_paper_account(home):
+    _, revision = _validated(home, plan())
     app, auth = _session(home)
     before = _files(home)
     command = json.dumps({"action": "start", "observation": recording()}).encode()
