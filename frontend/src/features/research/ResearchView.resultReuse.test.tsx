@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from "vitest";
 import { ResearchView, type ResearchClient } from "./ResearchView";
 import { EquityCurveChart } from "./EquityCurveChart";
 import * as prices from "./PriceWithTradesChart";
+import type { FillLeg } from "./client";
 
 afterEach(() => {
   cleanup();
@@ -78,6 +79,45 @@ it("keeps every dense signal path and timestamp while bounding SVG nodes", () =>
   }
 });
 
+it("keeps hollow and solid receipt diamonds in separate dense paths at their own bars", () => {
+  const n = 1_200;
+  const series = Array.from({ length: n }, (_, index) => ({
+    index, barTs: 10000 + index, close: index % 2 ? 20 : 10,
+  }));
+  const signals: prices.TradeMarker[] = series.filter(point => point.index % 3 !== 2).map(point => ({
+    ...point, side: point.index % 2 ? "sell" : "buy", source: "trace.target",
+  }));
+  // Receipts at 6k share a signal bar; receipts at 6k + 5 do not, and they
+  // often fall in the same plot column with the same side.
+  const receipts: prices.TradeMarker[] = series
+    .filter(point => point.index % 6 === 0 || point.index % 6 === 5)
+    .map(point => ({ ...point, side: Math.floor(point.index / 6) % 2 ? "sell" : "buy", source: "receipt.trades" }));
+  render(<prices.PriceWithTradesChart series={series} markers={[...signals, ...receipts]} />);
+  const paths = [...screen.getByTestId("research-price-with-trades-svg").querySelectorAll("path[data-side]")];
+  expect(paths.length).toBeLessThan(signals.length + receipts.length);
+  expect(paths.every(path => path.getAttribute("data-dense") === "true")).toBe(true);
+  const isReceipt = (path: Element) => path.querySelector("title")!.textContent!.includes("receipt");
+  const barsOf = (group: Element[]) => group.flatMap(path => path.getAttribute("data-bar-ts")!.split(" ").map(Number));
+  const signalPaths = paths.filter(path => !isReceipt(path));
+  expect(signalPaths.every(path => !path.hasAttribute("data-shared"))).toBe(true);
+  expect(barsOf(signalPaths).sort()).toEqual(signals.map(marker => marker.barTs).sort());
+  const signalBars = new Set(signals.map(marker => marker.barTs));
+  const xAt = (index: number) => 52 + (index / (n - 1)) * 576;
+  const yAt = (close: number) => 16 + ((20 - close) / 10) * 156;
+  for (const side of ["buy", "sell"]) {
+    for (const shared of [true, false]) {
+      const group = paths.filter(path => isReceipt(path) && path.getAttribute("data-side") === side
+        && (path.getAttribute("data-shared") === "true") === shared);
+      const expected = receipts.filter(marker => marker.side === side && signalBars.has(marker.barTs) === shared);
+      expect(expected.length).toBeGreaterThan(0);
+      expect(barsOf(group)).toEqual(expected.map(marker => marker.barTs));
+      expect(group.map(path => path.getAttribute("d")).join(" ")).toBe(expected.map(marker => shared
+        ? `M ${xAt(marker.index)} ${yAt(marker.close) - 11} l 10 11 -10 11 -10 -11 Z`
+        : `M ${xAt(marker.index)} ${yAt(marker.close) - 6} l 5 6 -5 6 -5 -6 Z`).join(" "));
+    }
+  }
+});
+
 
 it("bounds dense chart lines to exact column extrema and endpoints", () => {
   const series = Array.from({ length: 100_000 }, (_, index) => ({
@@ -91,6 +131,31 @@ it("bounds dense chart lines to exact column extrema and endpoints", () => {
     const points = screen.getByTestId(id).getAttribute("points")!.split(" ");
     expect(points.length).toBeLessThanOrEqual(640 * 4);
     expect(new Set(points.map(p => p.split(",")[1])).size).toBe(2);
+  }
+});
+
+it("keeps each dense column's first, low, high and last point in time order, ending on the final close", () => {
+  // 576 plot columns of five points each; the last column also holds the final close.
+  const columns = 576;
+  const values = Array.from({ length: columns * 5 + 1 }, (_, index) => {
+    const column = Math.min(columns - 1, Math.floor(index / 5));
+    const highFirst = column % 2 === 0;
+    return [10, highFirst ? 14 : 7, 11, highFirst ? 7 : 14, 12, 9][index - column * 5];
+  });
+  const kept = Array.from({ length: columns }, (_, column) => {
+    const first = column * 5;
+    return [first, first + 1, first + 3, column === columns - 1 ? values.length - 1 : first + 4];
+  }).flat();
+  const expected = kept.map(index => [
+    (52 + (index / (values.length - 1)) * 576).toFixed(2),
+    (16 + ((14 - values[index]) / 7) * 156).toFixed(2),
+  ].join(",")).join(" ");
+  render(<>
+    <prices.PriceWithTradesChart series={values.map((close, index) => ({ barTs: 10000 + index, index, close }))} markers={[]} />
+    <EquityCurveChart series={values} />
+  </>);
+  for (const id of ["research-price-with-trades-line", "research-equity-curve-line"]) {
+    expect(screen.getByTestId(id).getAttribute("points")).toBe(expected);
   }
 });
 
@@ -125,6 +190,54 @@ it("navigates past fills without rescanning early trace timestamps or fill legs"
   expect(screen.getByTestId("research-bar-stop").textContent).toContain("resting since the buy on bar 10001");
   expect(legRead).not.toHaveBeenCalled();
   expect(barRead).not.toHaveBeenCalled();
+});
+
+function storedClient(trace: Array<Record<string, unknown>>, fills?: Record<string, FillLeg[]>): ResearchClient {
+  return {
+    submitRun: vi.fn(), cancelJob: vi.fn(), getJob: vi.fn(), getResultDownload: vi.fn(),
+    getResult: async () => ({ legacy_receipt: {}, trace }),
+    ...(fills ? { getFills: async () => ({ fills }) } : {}),
+  };
+}
+
+it("selects the first row with a label when stored timestamps are unordered or not numbers", async () => {
+  const bar = (bar_ts: unknown, close: number) => ({ bar_ts, input: { close }, conditions: [] });
+  const cases: Array<[Array<Record<string, unknown>>, Array<[string, number, number]>]> = [
+    // A null timestamp is labelled by its row index.
+    [[bar(null, 11), bar(20000, 22), bar(30000, 33)], [["0", 0, 11], ["30000", 0, 33]]],
+    [[bar(30000, 33), bar(10000, 11), bar(20000, 22)], [["30000", 0, 33], ["10000", 0, 11]]],
+    // Either row with a repeated timestamp opens the first of them.
+    [[bar(10000, 11), bar(10000, 99), bar(30000, 33)], [["10000", 1, 11], ["30000", 0, 33]]],
+  ];
+  for (const [trace, picks] of cases) {
+    render(<ResearchView client={storedClient(trace)} openedJob={{ id: "stored" }} />);
+    const list = await screen.findByTestId("research-trace-scroll");
+    for (const [label, nth, close] of picks) {
+      fireEvent.click(within(list).getAllByRole("button", { name: label })[nth]);
+      expect(screen.getByTestId("research-bar-detail").textContent).toContain(`close: ${close}`);
+    }
+    cleanup();
+  }
+});
+
+it("replays fills in time order when their keys arrive out of order and cross a digit boundary", async () => {
+  // Keys past 2^32 keep arrival order, and text order puts 10000000001000 first.
+  const at = (index: number) => 9_999_999_996_000 + index * 1000;
+  const trace = Array.from({ length: 8 }, (_, index) => ({
+    bar_ts: at(index), input: { close: 10 + index }, conditions: [],
+    target: index === 0 ? { reason: "entry", long: true, stop_price: 9 } : { reason: index === 4 ? "exit" : "flat" },
+  }));
+  const fills: Record<string, FillLeg[]> = {
+    [String(at(5))]: [{ side: "sell", qty: "1", price: "15", fee: "0", is_stop: false }],
+    [String(at(1))]: [{ side: "buy", qty: "1", price: "11", fee: "0", is_stop: false }],
+  };
+  render(<ResearchView client={storedClient(trace, fills)} openedJob={{ id: "unsorted" }} />);
+  const list = await screen.findByTestId("research-trace-scroll");
+  const select = (index: number) => fireEvent.click(within(list).getByRole("button", { name: String(at(index)) }));
+  select(3);
+  await screen.findByText(new RegExp(`resting since the buy on bar ${at(1)}`));
+  select(6);
+  expect(screen.getByTestId("research-bar-stop").textContent).toContain("none (no open position)");
 });
 
 it("reuses validated closing prices for marker placement without decoding every bar again", () => {
