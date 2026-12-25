@@ -56,3 +56,13 @@ A resting stop meets placement limits when accepted. A later gap or
 slippage can reduce proceeds below the original minimum. The paper
 wallet honors the linked stop at the lower execution price and advances
 the bar cursor after settlement. A mismatched order cannot consume it.
+
+## Workstation
+
+Strategies lists the two markets only after an explicit opt-in, which
+also shows each one's single pair, the one-market rule and its paper fee.
+The opt-in is not stored: a draft, arm or holding on either market keeps
+working without it. The workstation's copy of the coverage holds exactly
+the rows registry 2 adds or changes, and a test compares it with the
+server's registry. Run lists either venue only beside a revision that
+names it.

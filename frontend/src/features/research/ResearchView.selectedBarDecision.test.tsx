@@ -372,3 +372,13 @@ describe("research http client fills read", () => {
     expect(await createHttpClient().getFills!("job-1")).toBeNull();
   });
 });
+
+it("keeps a protected flat signal out of the simulated buys", async () => {
+  const trace = TRACE.map((row) => row.bar_ts === 8000
+    ? { ...row, protections: { version: 1, status: "locked", reason: "stoploss_guard" } }
+    : row);
+  const client = makeClient({ getResult: vi.fn().mockResolvedValue({ ...STORED, trace }) });
+  const detail = await decisionFor(client, 8000);
+  expect(text(detail, "research-bar-decision")).toBe("Decision: stay flat");
+  expect(text(detail, "research-bar-decision-note")).toMatch(/stop.loss guard/i);
+});

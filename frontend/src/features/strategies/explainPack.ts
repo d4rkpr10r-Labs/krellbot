@@ -1,4 +1,3 @@
-import { publicVenue, publicPair } from "../paper/marketAvailability";
 /**
  * Pure, deterministic explanation of a saved strategy revision's stored pack
  * bytes. This describes what the stored JSON says — nothing more. It never
@@ -6,6 +5,7 @@ import { publicVenue, publicPair } from "../paper/marketAvailability";
  * marks anything "valid" or "safe": unknown constructs are reported as
  * unsupported, with the raw detail shown safely as text.
  */
+import { publicPair, publicVenue } from "../paper/marketAvailability";
 
 export const NOT_SUPPLIED = "not supplied";
 
@@ -80,7 +80,7 @@ export type ExplainResult = {
     author: string | null;
     origin: string | null;
   };
-  timeframe: { text: string; supported: boolean };
+  timeframe: { text: string; supported: boolean; interval?: string };
   indicators: IndicatorExplanation[];
   entry: ConditionExplanation;
   exit: ConditionExplanation;
@@ -372,15 +372,28 @@ function describeIndicator(name: string, value: Json): IndicatorExplanation {
   };
 }
 
-function describeTimeframe(value: Json): { text: string; supported: boolean } {
+function describeTimeframe(value: Json): ExplainResult["timeframe"] {
   if (typeof value !== "string" || !(KNOWN_TIMEFRAMES as readonly string[]).includes(value)) {
     return { supported: false, text: `unsupported timeframe (${safelyStringify(value)})` };
   }
   const perBar = value === "1h" ? "hour" : value === "4h" ? "4 hours" : "day";
-  return { supported: true, text: `${value} (one bar per ${perBar})` };
+  return { supported: true, interval: value, text: `${value} (one bar per ${perBar})` };
 }
 
-function describeMarkets(value: Json, registry: unknown): MarketExplanation[] {
+/**
+ * Which markets the pack's registry admits. Without `venue_registry_version`
+ * the original venues; with the integer 2 exactly one public market
+ * (Hyperliquid UBTC-USDC or HollaEx BTC-USDT); any other value none, as the
+ * engine refuses it.
+ */
+function registryAdmits(registry: Json | undefined, count: number, venue: string, pair: unknown): boolean {
+  if (registry === undefined) {
+    return (KNOWN_VENUES as readonly string[]).includes(venue);
+  }
+  return registry === 2 && count === 1 && publicVenue(venue) && publicPair(venue) === pair;
+}
+
+function describeMarkets(value: Json, registry: Json | undefined): MarketExplanation[] {
   if (!Array.isArray(value) || value.length === 0) {
     return [
       {
@@ -402,8 +415,7 @@ function describeMarkets(value: Json, registry: unknown): MarketExplanation[] {
     }
     const venue = entry.venue;
     const pair = entry.pair;
-    const venueOk = typeof venue === "string" && ((KNOWN_VENUES as readonly string[]).includes(venue) ||
-      (registry === 2 && publicVenue(venue) && publicPair(venue) === pair));
+    const venueOk = typeof venue === "string" && registryAdmits(registry, value.length, venue, pair);
     const pairOk = typeof pair === "string" && /^[A-Z0-9]{2,16}(-[A-Z0-9]{2,16})?$/.test(pair);
     if (!venueOk || !pairOk) {
       return {

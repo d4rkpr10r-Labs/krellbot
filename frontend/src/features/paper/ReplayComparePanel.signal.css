@@ -1,0 +1,45 @@
+/* KRELL-SIGNAL-20261010 */
+.kbot-replay-compare {
+  display: grid;
+  gap: var(--space-3);
+  font-size: var(--font-size-sm);
+  overflow-wrap: anywhere;
+  margin-top: var(--space-3);
+}
+.kbot-replay-compare :is(h3, h4, h5, p, dd, dl) { margin: 0; }
+.kbot-replay-compare :is(h4, h5) { font-size: var(--font-size-md); }
+.kbot-replay-compare :is(section, details) {
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-3);
+  scroll-margin-block: var(--space-5);
+}
+.kbot-replay-compare :is(nav, dl) {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-4);
+}
+.kbot-replay-compare dt { color: var(--muted); }
+.kbot-replay-compare select { display: block; width: 100%; min-width: 0; }
+.kbot-replay-compare :is(section, label) { min-width: 0; }
+.kbot-replay-compare section:target { border-color: var(--focus-ring); }
+.kbot-replay-compare summary { cursor: pointer; }
+/* Spoken when a comparison loads; the bar heading shows the same words. */
+.kbot-replay-compare__said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+@media (max-width: 640px) {
+  .kbot-replay-compare summary {
+    padding-block: var(--space-2);
+    min-height: var(--control-height);
+  }
+  /* The evidence links are whole 44px targets, as the run-health links are. */
+  .kbot-replay-compare nav a[href] {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+}

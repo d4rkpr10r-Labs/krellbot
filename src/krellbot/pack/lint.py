@@ -30,7 +30,8 @@ import jsonschema
 from . import indicators as ind
 from . import parameters as sweep
 from .event_contract import check_event
-from .formats import EVENT_ARM_REFUSAL, PLAN_ARM_REFUSAL, UNKNOWN_REFUSAL, pack_format
+from .formats import EVENT_ARM_REFUSAL, JOINT_ARM_REFUSAL, PLAN_ARM_REFUSAL, UNKNOWN_REFUSAL, pack_format
+from .joint import check_joint
 from .modes import check_mode_contract
 from .spot_plan import check_execution
 
@@ -74,6 +75,8 @@ def check(pack: Any, *, expand_parameters: bool = True) -> list[dict]:
         return []
     if kind == "event_contract":
         return [{"field": "asset_class", "message": EVENT_ARM_REFUSAL}]
+    if kind == "joint":
+        return [{"field": "asset_class", "message": JOINT_ARM_REFUSAL}]
     if kind == "spot_plan":
         return [{"field": "execution", "message": PLAN_ARM_REFUSAL}]
     if kind == "unknown" and "schema_version" in pack:
@@ -145,6 +148,9 @@ def _format_path(path) -> str:
 
 def _semantic_checks(pack: dict) -> list[dict]:
     errors: list[dict] = []
+    guard = pack["risk"].get("protections", {}).get("stoploss_guard")
+    if guard and guard["stops"] > guard["trades"]:
+        errors.append({"field": "risk.protections.stoploss_guard.stops", "message": "must fit the trade window"})
     errors.extend(_check_indicators(pack))
     errors.extend(_check_operands(pack))
     for kind in ("entry", "exit"):
@@ -456,6 +462,8 @@ def check_document(pack: object) -> list[dict]:
     kind = pack_format(pack)
     if kind == "event_contract":
         return check_event(pack)
+    if kind == "joint":
+        return check_joint(pack)
     if kind != "spot_plan":
         return check(pack)
 
