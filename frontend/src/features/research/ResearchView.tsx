@@ -767,7 +767,7 @@ function describeBarDecision(
       }
       return {
         decision: "enter",
-        note: "The entry rule fired while flat. The buy fills at the next bar's open.",
+        note: "The entry rule fired while flat, so a buy is scheduled for the next bar's open.",
         stop: `Stop price: ${signalStop ?? "unavailable"} (set from this bar's close)`,
         legs,
       };
@@ -786,7 +786,7 @@ function describeBarDecision(
   if (reason === "exit" && hasNextBar) {
     return {
       decision: "exit",
-      note: "The exit rule fired while long. The sell fills at the next bar's open.",
+      note: "The exit rule fired while long, so a sell is scheduled for the next bar's open.",
       stop: resting,
       legs,
     };
@@ -809,6 +809,33 @@ function formatFillLeg(leg: FillLeg, exact = false): string {
   const price = exact ? leg.price : (formatPrice(leg.price) ?? leg.price);
   const fee = exact ? leg.fee : (formatMoney(leg.fee, "") ?? leg.fee);
   return `${leg.side} ${qty} @ ${price} · fee ${fee}${leg.is_stop ? " · stop" : ""}`;
+}
+
+/**
+ * What this run's fills record on the bar after ``trace[index]``, where the
+ * decision scheduled an order. The record does not link a fill to a rule: a
+ * stop can sell first, and a buy the balance cannot fund records nothing.
+ * So each leg is listed as recorded, with every digit in `title`. A row is
+ * matched as `BarAndFills` matches it, and an unread or unmatched record is
+ * named, never reported as no fill.
+ */
+function nextBarFills(trace: TraceBar[], index: number, fills: FillsState): { text: string; title?: string } {
+  if (fills.status === "loading") return { text: "Reading this run's fills for the next bar…" };
+  if (fills.status !== "ready") return { text: "This run's fills are unavailable, so the next bar's fills are unknown." };
+  const stamp = trace[index + 1]?.bar_ts;
+  if (typeof stamp !== "number" || !Number.isFinite(stamp)) {
+    return { text: "The next row has no time, so the run's fills cannot be matched to it." };
+  }
+  if (trace.some((row, at) => at !== index + 1 && row.bar_ts === stamp)) {
+    return {
+      text: "Another row in this trace has the same time as the next row, so the run's fills cannot say which row they belong to.",
+    };
+  }
+  const legs = fills.byBar[String(stamp)] ?? [];
+  if (legs.length === 0) return { text: "No fill is recorded on the next bar." };
+  const shown = legs.map((leg) => formatFillLeg(leg)).join("; ");
+  const exact = legs.map((leg) => formatFillLeg(leg, true)).join("; ");
+  return { text: `Recorded on the next bar: ${shown}`, title: exact !== shown ? exact : undefined };
 }
 
 /** The strategy's holdout locks, as read for the revision on screen. */
@@ -3078,6 +3105,12 @@ function SelectedBarDetail({
   fills,
 }: SelectedBarDetailProps): JSX.Element {
   const legs = decision.legs;
+  // Only an entry or exit schedules an order, and only when a later bar exists.
+  const scheduled = decision.decision === "enter" || decision.decision === "exit";
+  const next = useMemo(
+    () => (scheduled ? nextBarFills(trace, index, fills) : null),
+    [scheduled, trace, index, fills],
+  );
   return (
     <div className="kbot-research__bar-detail" data-testid="research-bar-detail" data-bar-ts={bar.bar_ts}>
       <p className="kbot-research__bar-detail-title">Selected bar detail</p>
@@ -3093,6 +3126,11 @@ function SelectedBarDetail({
       <p className="kbot-research__bar-note" data-testid="research-bar-decision-note">
         {decision.note}
       </p>
+      {next ? (
+        <p className="kbot-research__bar-note" data-testid="research-bar-next-fills" title={next.title}>
+          {next.text}
+        </p>
+      ) : null}
       <p
         className="kbot-research__bar-stop"
         data-testid="research-bar-stop"

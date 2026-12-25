@@ -33,7 +33,16 @@ without a time is never matched to a fill or receipt row by its position.
 ### Inspect one bar
 
 In **Jobs**, open a saved Research backtest and select a time under
-**Trace**. Then press Enter on, or tap, **Inspect bar and fills**. The panel
+**Trace**. The selected bar names its decision. An entry or exit schedules
+an order for the next bar's open, and the line under it lists what the run
+recorded on the next bar: each fill, or that none is recorded. A stop can
+sell before a scheduled exit, and a balance too small for the smallest
+quantity buys nothing, so the decision alone does not show what filled.
+The line says when the fills are still being read or are unavailable, and
+when the next row has no time or shares one, rather than report no fill.
+[ADR 1175](adr/1175-signal-fill-evidence.md) records the choice.
+
+Then press Enter on, or tap, **Inspect bar and fills**. The panel
 shows the bar's start in UTC, its open and close as the trace recorded
 them, the stop the decision names when there is one, and each simulated
 fill's side, quantity, price and fee, with every digit the run recorded,
@@ -43,7 +52,7 @@ a separator that reads more than one way, such as ETHTUSD (ETHT in USD, or
 ETH in TUSD), shows its units as unknown. So does a value that is not a
 number.
 
-A fill is listed on the bar the run recorded it on, so the buy after an
+A fill is listed on the bar the run recorded it on, so any buy after an
 entry signal appears on a later bar. The record does not link a fill to a
 rule. The panel says when this run's fills are still being read, when they
 are unavailable, when no fill is recorded on the bar, and when a row has no
@@ -86,6 +95,9 @@ return_to_dd, per_year, trade_count, exposure_pct, buy_and_hold`. The
   is skipped.
 * A fresh long is protected on its entry bar: if that bar's low reaches the
   stop, the position is stopped on the same bar it was bought.
+* A buy whose quantity rounds down to zero (the budget bought less than
+  0.00000001) buys nothing and records no fill: a
+  [missed entry](metrics.md#open-position-and-missed-entries).
 * A flat-price, zero-cost round trip changes equity by exactly 0.
 * `cash` stays `>= 0` on every bar; `equity == cash + qty * close`.
 
