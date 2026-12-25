@@ -694,11 +694,12 @@ export function Editor({
     lastSummary !== null && lastSummary.state === "validated" && !planOnly;
   const editedSinceSave = lastSummary !== null && rawJson !== savedBytes;
   const execution = lastSummary?.pack.execution;
-  // A validated grid or basket replays in its own panel while the saved revision is what the editor shows.
+  // A validated grid, basket or margin plan replays in its own panel while the saved revision is what the editor shows.
   const replayKind = isPlan && lastSummary?.state === "validated" && !editedSinceSave &&
     execution && typeof execution === "object"
-    ? "grid" in execution ? "grid" : "basket" in execution ? "basket" : null
+    ? "grid" in execution ? "grid" : "basket" in execution ? "basket" : "margin" in execution ? "margin" : null
     : null;
+  const marginPlan = isPlan && !!execution && typeof execution === "object" && "margin" in execution;
   const hasDraft = rawJson.trim() !== "";
   const nextStep = !hasDraft && !lastSummary ? "create"
     : !lastSummary || editedSinceSave ? "save"
@@ -1061,6 +1062,10 @@ export function Editor({
                   ? "Replay this saved grid against closed bars or a recorded book."
                   : replayKind === "basket"
                   ? "Replay this saved basket on recorded bars of all its markets. A basket cannot open in Run or be backtested."
+                  : replayKind === "margin"
+                  ? "Isolated margin plan 1.1. Replay this saved position on recorded trades, marks and funding or borrow rates. It cannot open in Run or be backtested."
+                  : marginPlan
+                  ? "Isolated margin plan 1.1. Validate it to replay it on recorded trades, marks and funding or borrow rates. Run cannot open it and Research cannot backtest it."
                   : planOnly
                   ? lastSummary?.state === "validated" && lastSummary.runnable === false && !editedSinceSave
                     ? "Spot plan 1.1. Validated for inspection only. Run cannot open it and Research cannot backtest it."

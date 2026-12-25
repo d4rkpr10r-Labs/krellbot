@@ -2,8 +2,9 @@
 
 A 1.1 spot plan can describe one isolated margin position: a linear
 perpetual, long or short, or a spot margin short. The margin replay engine
-simulates it on recordings you supply. No screen, route or command runs it
-yet. The engine is the library function
+simulates it on recordings you supply. Run it from **Strategies** (see
+[Replay in the workstation](#replay-in-the-workstation)). The engine is the
+library function
 `krellbot.application.margin_replay.replay_margin(plan, recording)`.
 
 Start from a copy of a single-market pack. Change `schema_version` to
@@ -173,16 +174,19 @@ charged, reason (`entry`, `signal_exit`, `stop` or `liquidation`) and the
 cash after it. `collateral` is the margin an entry posted, or the
 collateral a close valued at its price before fees. `cash_change` is what
 the fill took from or returned to cash, and `uncovered` is the loss beyond
-the collateral it left. Each `carry` row gives the bar, rate, opening mark
-and change in collateral. Each `decisions` row, from bar 1, gives the
-signal and the bar's outcome: `warmup`, `flat`, `exit` (an exit signal
-while flat), `entry`, `hold`, `frozen`, `below_lot`, `below_maintenance`,
-`signal_exit`, `stop` or `liquidation`. A bar that opened a position and
-closed it during the bar reads `stop` or `liquidation`, and its fills show
-both. At the close it gives the cash, the collateral at the closing mark,
-the maintenance margin, the equity (cash and that collateral), the signed
-quantity, negative for a short, and the stop and liquidation price, or
-null.
+the collateral it left. A stop, exit or liquidation whose collateral
+cannot cover its fees charges all of it and returns `0`, so its `fee` is
+less than the fee due: `qty` × `price` × `fee_bps` ÷ 10,000, plus `qty` ×
+`price` × `liquidation_fee_bps` ÷ 10,000 for a liquidation. Each `carry`
+row gives the bar, rate, opening mark and change in collateral. Each
+`decisions` row, from bar 1, gives the signal and the bar's outcome:
+`warmup`, `flat`, `exit` (an exit signal while flat), `entry`, `hold`,
+`frozen`, `below_lot`, `below_maintenance`, `signal_exit`, `stop` or
+`liquidation`. A bar that opened a position and closed it during the bar
+reads `stop` or `liquidation`, and its fills show both. At the close it
+gives the cash, the collateral at the closing mark, the maintenance
+margin, the equity (cash and that collateral), the signed quantity,
+negative for a short, and the stop and liquidation price, or null.
 
 The ledger gives `starting_cash`, `quote`, `product`, `side`, `leverage`,
 `cash`, `equity`, `collateral`, `signed_quantity`, `entry_price`, `stop`,
@@ -225,3 +229,75 @@ with one fixed message that never repeats the input.
 Results describe your recordings under these rules. They are not market
 performance. The simulation starts from the recording's cash. It saves
 nothing, never arms a run and never reads or writes a paper wallet.
+
+## Replay in the workstation
+
+In **Strategies**, paste the 1.1 margin plan into **Raw JSON** under
+**Technical JSON, import and export**, then save and validate it. **Margin
+replay** appears under **Run this strategy** once the saved revision is
+validated and has no unsaved edits. Choose a local JSON recording of at
+most 1 MiB or paste it, then select **Replay margin plan**. A larger
+recording is refused. A mebibyte holds at most about 6,700 bars of trades
+and marks, and fewer with longer numbers or many carry rates. The largest
+answer measured, two fills on every bar, was about 5 MB and took about half
+a second. Each indicator adds work for every bar, so more indicators take
+longer: ten 599-bar indicators took up to about three seconds, and fifty
+took about 20 seconds.
+
+The panel says what it cannot know: the contract terms, marks and funding
+or borrow rates are used exactly as you entered them, the collateral is
+isolated from the rest of your cash, available size is unknown, and the
+result is a simulation on your recording, not market performance or a
+forecast.
+
+The result says how many fills were simulated, how many times the position
+was liquidated and any uncovered loss. **Position at the last close**
+comes first: the product, side and leverage, then the quantity, entry
+price, stop and liquidation price. Right after it, a liquidation shows in
+bold, such as **Liquidated once**, and so does any uncovered loss: the
+loss beyond the isolated collateral, shown apart from cash and never taken
+from it. Without a liquidation, that line reads "No liquidation" in plain
+text. Then come the starting cash, cash, collateral, maintenance margin
+and equity, and the net funding received or paid, or the borrow interest
+paid. Each funding or interest payment shows its bar, rate, opening mark
+and the amount received or paid. Each bar from bar 1 shows its signal and
+outcome: **Warm-up**, **Flat signal**, **Exit signal**, or an **Entry
+signal** that **Opened**, **Held**, was **Frozen: the entry was refused**
+or **Refused** because the cap pays for less than one lot or the opening
+mark would put it at or below maintenance. A bar that closed the position
+reads **Closed on the exit signal**, **Stopped** or **Liquidated**. While
+a position is open, each bar also shows its collateral, maintenance and
+liquidation price at the close, then the cash and equity. Payments, bars
+and fills are listed 25 at a time, with bars counted from zero as in the
+downloaded result. Every number is the engine's exact decimal text. Expand
+**How this replay fills, pays and liquidates** to read the model's rules,
+and **SHA-256 digests** to check which plan and recording produced the
+result. Download it to keep a copy. The digests are computed as the
+[grid replay's](grid-replay.md#replay-in-the-workstation) are.
+
+A result is shown only once its revision and plan digest are the saved
+revision's, its recording digest matches the recording sent, and its
+decision and cash digests match the bars, fills, payments and ledger shown.
+The screen also checks it against the saved plan: the model must be
+`isolated_mark` with the engine's words and the plan's timeframe, and the
+product, side and leverage must be the plan's. A browser without SHA-256
+shows none. Editing the plan or the recording clears the result, and an
+answer for an earlier recording or revision is never shown.
+
+The replay reads the saved revision only while the SHA-256 of its canonical
+JSON still equals its id, and it checks the plan again as validation does.
+It saves nothing, never arms a run and never reads or writes a paper
+wallet.
+
+The local route is
+`POST /api/v1/strategies/drafts/{revision_id}/margin-replay` with the
+recording as its `application/json` body. A revision that does not exist
+answers 404 `draft_not_found`. One that is not a validated margin plan,
+fails validation now or whose canonical JSON changed answers 409
+`margin_not_validated`. A saved revision that cannot be read answers 500
+`margin_revision_unreadable`. Query parameters or another content type
+answer 400 `invalid_request`, and a body over 1 MiB answers 413
+`recording_too_large`. A recording the replay refuses, a body that repeats
+a key or one that is not JSON answers 400 `invalid_margin_recording` with
+one fixed message. That includes contract terms that do not match the plan
+and the recording. No refusal repeats the recording or a file path.

@@ -1,6 +1,7 @@
 """Replay one isolated short or linear perpetual position over local recordings of trades, marks and carry rates.
 
-No route, screen or command calls it yet (ADR 1006). It reads no wallet, arms nothing and sends nothing.
+Only the local margin-replay route calls it (`api/grid.py`, ADR 1006). It reads no wallet, arms nothing and sends
+nothing.
 """
 
 from __future__ import annotations
@@ -271,7 +272,7 @@ def _simulate(pack, tape, inputs, targets):
         due = position.qty * price * ((fee + penalty) if reason == "liquidation" else fee)
         held = value if value > 0 else ZERO
         charged = min(held, due)
-        returned = held - charged
+        returned = held - charged if charged < held else ZERO  # Fees that take it all return a plain zero.
         shortfall = ZERO - value if value < 0 else ZERO  # Never taken from cash.
         cash += returned
         uncovered += shortfall

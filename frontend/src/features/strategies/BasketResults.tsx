@@ -40,7 +40,7 @@ const ASSUMPTIONS =
   "later purchase can raise the asset's stop but never lowers it, and selling the whole holding clears it. A " +
   "stopped asset can be bought again from the next bar. Each fill pays the recording's fee. Size is unknown.";
 
-function shaped(value: unknown, keys: string): value is Record<string, unknown> {
+export function shaped(value: unknown, keys: string): value is Record<string, unknown> {
   if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
   const found = Object.keys(value).sort().join(" ");
   return found === keys.split(" ").sort().join(" ");
@@ -113,7 +113,7 @@ function canonical(value: unknown): string {
   throw new Error("not JSON");
 }
 
-async function sha256(value: unknown): Promise<string> {
+export async function sha256(value: unknown): Promise<string> {
   const hash = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(canonical(value)));
   return Array.from(new Uint8Array(hash), (b) => b.toString(16).padStart(2, "0")).join("");
 }
@@ -190,7 +190,7 @@ function drift(row: Decision) {
   return "Drift " + (row.open_drift_pct === null ? close : row.open_drift_pct + " at the open, " + close);
 }
 
-function Pages<T>({ rows, noun, render }: { rows: T[]; noun: string; render: (row: T) => string }) {
+export function Pages<T>({ rows, noun, render }: { rows: T[]; noun: string; render: (row: T) => string }) {
   const [start, setStart] = useState(0);
   const range = useRef<HTMLHeadingElement>(null);
   const end = Math.min(rows.length, start + pageSize);

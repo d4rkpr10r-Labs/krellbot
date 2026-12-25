@@ -53,10 +53,11 @@ opening borrow charge. A venue that triggers stops on marks gives other
 results. Krellbot cannot verify where terms, marks and rates came from, or
 that a venue offers the product. Results describe recordings, not market
 performance. At most 100,000 frames and fills bound one call. The replay
-reads no wallet, arms nothing and sends nothing. Only the library function
-`replay_margin` runs it: no route, screen or command calls it yet. Every
+reads no wallet, arms nothing and sends nothing. Strategies replays a
+saved, validated margin plan through the local margin-replay route, whose
+1 MiB recording limit holds about 6,700 bars; no command calls it. Every
 other engine refuses the plan as it refuses any 1.1 plan.
 
-**Reversal** Remove the engine. Keep the schema field, the arming refusal
-and the model declaration, so prior results stay readable. Change future
-assumptions under a new model.
+**Reversal** Remove the engine, its route and its panel. Keep the schema
+field, the arming refusal and the model declaration, so prior results stay
+readable. Change future assumptions under a new model.
