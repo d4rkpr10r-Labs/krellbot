@@ -104,12 +104,14 @@ from krellbot.agent.limits import (
 from krellbot.application import packs as packs_app
 from krellbot.application import user_policy
 from krellbot.application.paper import (
+    CODE_KILL_SWITCH_ENGAGED,
     CODE_LOSS_LIMIT_ROLLBACK_FAILED,
     CODE_NOT_ARMED,
     PaperService,
     arm_keys,
     arm_terms,
     new_arms_of,
+    paper_entry_generation,
     parse_daily_loss_limit_pct,
 )
 from krellbot.application.strategy import (
@@ -508,11 +510,16 @@ class AgentToolCore:
         # Steps 4-7 share one guard: an exception in a seam or a handler, or a
         # non-dict result from any of them, becomes ``agent_tool_error``.
         try:
+            # Bind the request before policy checks, confirmation or tool I/O.
+            if spec.name in (limits.TOOL_PAPER_ARM, "resume_entries"):
+                ctx.call_state["entry_generation"] = paper_entry_generation(ctx.home)
             # 4. Operator policy and agent limits.
             result = self._policy_step(ctx, spec, params)
             # 5. The tool's own pre-check, on a copy, before any ticket is issued or spent.
             if result is None and spec.precheck is not None:
                 result = spec.precheck(ctx, dict(params))
+            if result is None and ctx.call_state.get("entry_generation", 0) is None:
+                result = ToolRefusal(CODE_KILL_SWITCH_ENGAGED, "New entries are frozen.", spec.name).to_dict()
             # 6. Confirm tickets.
             if result is None:
                 result, ticket = self._confirm_step(ctx, spec, params, confirm_token)
@@ -612,16 +619,21 @@ class AgentToolCore:
         if ledger is None:
             return ToolRefusal(CODE_CONFIRM_REQUIRED, MESSAGE_CONFIRM_UNAVAILABLE, spec.name).to_dict(), None
         pack_sha256 = _prepared_pack_sha256(ctx)
+        generation = ctx.call_state.get("entry_generation")
         if confirm_token is None:
             # Read the limits first: a failing policy read must not leave a ticket behind.
             agent_limits = confirm_limits(ctx.home, spec.name)
             shown = _card_fields(ctx, spec)
             try:
-                ticket = ledger.issue(ctx.actor, spec.name, params, now=ctx.clock(), pack_sha256=pack_sha256)
+                ticket = ledger.issue(
+                    ctx.actor, spec.name, params, now=ctx.clock(), pack_sha256=pack_sha256, entry_generation=generation
+                )
             except ConfirmParamsError:
                 return invalid_request(spec.name, MESSAGE_CONFIRM_PARAMS).to_dict(), None
             return _needs_confirm(ticket, cost.to_dict(), agent_limits, shown), None
-        verdict = ledger.consume(confirm_token, spec.name, params, now=ctx.clock(), pack_sha256=pack_sha256)
+        verdict = ledger.consume(
+            confirm_token, spec.name, params, now=ctx.clock(), pack_sha256=pack_sha256, entry_generation=generation
+        )
         if verdict == "ok":
             return None, confirm_token
         if verdict == "mismatch":
@@ -663,7 +675,7 @@ class AgentToolCore:
                 ts=ts,
                 actor=actor,
                 tool=sanitize.text(tool, max_len=len(tool)),
-                params=safe_params,
+                params=_recorded_params(tool, safe_params, result),
                 outcome=outcome,
                 code=str(result.get("code") or outcome),
                 venue=_venue_of(safe_params),
@@ -728,6 +740,20 @@ def _prepared_pack_sha256(ctx: ToolContext) -> str | None:
     if isinstance(prepared, _ArmRequest):
         return hashlib.sha256(prepared.pack_bytes).hexdigest()
     return None
+
+
+def _recorded_params(tool: str, params: dict, result: dict) -> dict:
+    """The params an audit record keeps: as sent, plus the revision a successful English draft saved.
+
+    The record masks the English sentence, so without the revision id it
+    would hold nothing of what that call saved. The id is the service's own
+    64-hex revision id, so it carries none of the sentence.
+    """
+    if tool != "draft" or result.get("ok") is not True or not _english_request(params):
+        return params
+    saved = result.get("result")
+    revision_id = saved.get("revision_id") if isinstance(saved, dict) else None
+    return {**params, "revision_id": revision_id} if is_revision_id(revision_id) else params
 
 
 def _venue_of(params: dict) -> str:
@@ -815,17 +841,24 @@ _KEY_RULE_KEYWORDS = frozenset({"$schema", "$id", "$defs", "additionalProperties
 # Plain-words notes for defs whose meaning the keywords alone do not carry.
 # A tuple def must have one: it is the only place its items' order is said.
 _PACK_DEF_NOTES: dict[str, str] = {
-    "leaf": "A comparison [left, op, right]; left and right are a price field, a number or an indicator name.",
+    "leaf": "[left, op, right] compares price fields, numbers or indicator names.",
 }
 # Defs given one compact, permissive form instead of being inlined: recursive
 # ones, and ones whose inlined form would not fit the listing's byte budget.
+# A compact object still shows every key it takes, as ``_CLOSED_NOTE`` says.
 _PACK_COMPACT_DEFS: dict[str, str] = {
     "all_any": (
         'A group: {"all": [conditions]} or {"any": [conditions]}, exactly one key; groups nest at most two levels.'
     ),
+    "protections": (
+        "{version: 1} plus one or more of cooldown {lock_bars}, stoploss_guard {lock_bars, trades, stops}, "
+        "drawdown_lock {lock_bars, trades, max_drawdown_bps}, low_profit_lock {lock_bars, trades, min_profit_bps}. "
+        "Integers: lock_bars 1..1000, trades 1..100, stops 1..trades, max_drawdown_bps 1..10000, "
+        "min_profit_bps -10000..10000."
+    ),
     "parameter": 'Sweep: {"path": "risk.stop.pct", "type": "number", "values": [2, 3]}',
 }
-_PACK_NOTE = "Shaped like the example in the tool description."
+_PACK_NOTE = "Follow the example pack."
 # Said once at the root when every object in the source is closed.
 _CLOSED_NOTE = "Every object takes only the keys shown."
 
@@ -1042,26 +1075,22 @@ DRAFT_PACK_SCHEMA: dict = _draft_pack_schema()
 # One complete pack the validator passes (``tests/test_krell_draft_tool_format.py``).
 DRAFT_EXAMPLE_PACK: dict = {
     "schema_version": 1,
-    "id": "ema-cross-momentum",
+    "id": "trend",
     "version": "1.0.0",
-    "label": "EMA cross with momentum",
+    "label": "Trend",
     "author": "krell",
     "timeframe": "1h",
-    "indicators": {
-        "fast": {"fn": "ema", "src": "close", "len": 12},
-        "slow": {"fn": "sma", "src": "close", "len": 50},
-        "mom": {"fn": "roc", "src": "close", "len": 10},
-    },
-    "entry": {"all": [["fast", "crosses_above", "slow"], ["mom", ">", 0]]},
-    "exit": {"any": [["fast", "crosses_below", "slow"], ["close", "<", "slow"]]},
+    "indicators": {"avg": {"fn": "ema", "src": "close", "len": 12}},
+    "entry": ["close", "crosses_above", "avg"],
+    "exit": ["close", "crosses_below", "avg"],
     "risk": {"max_account_pct": 20, "stop": {"type": "pct", "pct": 4}},
     "markets": [{"venue": "kraken", "pair": "BTCUSD"}],
 }
 
 DRAFT_DESCRIPTION = (
-    "Save and validate a strategy draft. Supply parent_revision_id to edit it. The result includes runnable "
-    "and errors. A draft never trades. id: your own short slug, or leave it out and one is made from the "
-    "label. Example pack: " + json.dumps(DRAFT_EXAMPLE_PACK)
+    "Save and validate a draft. Returns runnable and errors. A draft never trades. "
+    "id: your own short slug, or leave it out and one is made from the label. Example pack: "
+    + json.dumps(DRAFT_EXAMPLE_PACK, separators=(",", ":"))
 )
 
 
@@ -1078,8 +1107,24 @@ def _draft_strategy_id(service: StrategyDraftService, pack: dict, parent_revisio
     return service.claim_strategy_id(pack)
 
 
+def _english_request(params: dict) -> bool:
+    """True when a ``draft`` call asks for an English draft.
+
+    A null field counts as not sent. So does a blank ``english`` beside any
+    other field that was sent, so a client that fills every advertised field
+    keeps the pack path. A blank ``english`` alone is an English request, and
+    the English route refuses it with guidance. Only ``english`` is dropped
+    for the pack path: the other fields keep the meaning a null had before.
+    """
+    sent = {name: value for name, value in params.items() if value is not None}
+    if "english" not in sent:
+        return False
+    english = sent["english"]
+    return not (isinstance(english, str) and not english.strip() and len(sent) > 1)
+
+
 def _draft(ctx: ToolContext, params: dict) -> dict:
-    """Save a draft revision and validate it in the same call.
+    """Validate an explicit pack or save a bounded English request as draft-only.
 
     A pack with no non-empty ``id`` gets one here (the service still refuses
     an empty id for direct callers; see :func:`_draft_strategy_id`). Step 3
@@ -1088,7 +1133,22 @@ def _draft(ctx: ToolContext, params: dict) -> dict:
     ``errors`` are the validator's verdict; a validated or deployed revision
     already carries it and keeps its state. ``effect`` is ``changed`` when a
     revision was written or validation moved its state.
+
+    An English request (:func:`_english_request`) is saved, never validated,
+    and its result carries ``note``, which says so and names the next step.
     """
+    english = _english_request(params)
+    if english:
+        from krellbot.application.english_drafts import NOTE, draft_pack
+
+        if {name for name, value in params.items() if value is not None} != {"english"}:
+            return invalid_request("draft", "Supply only the English request.").to_dict()
+        try:
+            params = {"pack": draft_pack(params["english"])}
+        except ValueError as exc:
+            return invalid_request("draft", str(exc)).to_dict()
+    else:
+        params = {name: value for name, value in params.items() if name != "english"}
     if "pack" in params and "prediction_pack" in params:
         return invalid_request("draft", "Supply exactly one pack or prediction_pack.").to_dict()
     pack = params.get("prediction_pack", params.get("pack"))
@@ -1110,7 +1170,10 @@ def _draft(ctx: ToolContext, params: dict) -> dict:
             summary = service.edit(str(parent_revision_id), pack, origin=ctx.actor.label)
         else:
             summary = service.create(pack, origin=ctx.actor.label)
-        if summary.get("state") == STATE_DRAFT:
+        if english and summary.get("state") != STATE_DRAFT:
+            reviewed = f"Not saved. This strategy already has a reviewed revision: {summary['revision_id']}."
+            return invalid_request("draft", reviewed).to_dict()
+        if not english and summary.get("state") == STATE_DRAFT:
             outcome = summary.get("outcome")
             summary = service.validate(str(summary["revision_id"]))
             summary["outcome"] = outcome
@@ -1121,6 +1184,8 @@ def _draft(ctx: ToolContext, params: dict) -> dict:
         return invalid_request("draft", str(exc)).to_dict()
     except ValueError as exc:
         return invalid_request("draft", str(exc)).to_dict()
+    if english:
+        summary["note"] = NOTE
     return {
         "schema_version": SCHEMA_VERSION,
         "ok": True,
@@ -1471,7 +1536,9 @@ def _paper_arm(ctx: ToolContext, params: dict) -> dict:
     correlation_id = params.get("correlation_id", "") or ""
 
     # An arm that must not stand is undone by this service; the undo's receipt names the agent whose arm it was.
-    paper = PaperService(home=ctx.home, clock=ctx.clock, actor=ctx.actor.label)
+    paper = PaperService(
+        home=ctx.home, clock=ctx.clock, actor=ctx.actor.label, entry_generation=ctx.call_state.get("entry_generation")
+    )
     before = arm_keys(load_config(ctx.home))
     result = None
     failure: Exception | None = None
@@ -1517,10 +1584,12 @@ def _builtin_specs() -> tuple[ToolSpec, ...]:
             name="draft",
             effect="research",
             cost="light",
+            # "english" has no description: the listing is at its byte budget. A refusal shows the two forms.
             input_schema={
                 "type": "object",
                 "properties": {
                     "pack": copy.deepcopy(DRAFT_PACK_SCHEMA),
+                    "english": {"type": "string"},
                     "prediction_pack": {"type": "object", "description": "See prediction_pack_schema."},
                     "parent_revision_id": {"type": "string", "description": "Revision to edit; keeps its strategy id."},
                 },
