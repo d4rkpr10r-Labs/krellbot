@@ -11,12 +11,20 @@ from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
 from krellbot.application import market_maker, spot_depth
-from krellbot.application.intrabar_detail import NUMBER, inspect_bar
+from krellbot.application.intrabar_detail import LEVEL, NUMBER, inspect_bar
 from krellbot.application.paper_replay_compare import REPLAY_VENUES, project_replay_compare
-from krellbot.application.spot_capture import PROVIDERS, SpotCaptureService
+from krellbot.application.spot_capture import (
+    PROVIDERS,
+    SpotCaptureService,
+    WatchlistBusy,
+    WatchlistFull,
+    WatchlistUnavailable,
+    WatchlistUnreadable,
+)
 from krellbot.application.spot_variants import bar_sensitivity, stop_variant
 from krellbot.backtest.engine import STOP_MODELS
 from krellbot.data import spot_books
+from krellbot.predictions.public_http import PredictionReadError
 
 
 def register(app: FastAPI) -> None:
@@ -24,43 +32,18 @@ def register(app: FastAPI) -> None:
 
     headers = {"Cache-Control": "no-store"}
 
-    @app.post("/api/v1/paper/maker-replay")
-    async def maker(request: Request):
-        state = request.app.state.krellbot
-        denied = _gate_state_change(request, state)
-        if denied is not None:
-            return denied
-        invalid = JSONResponse({"code": "invalid_maker_scenario"}, status_code=400, headers=headers)
-        raw = bytearray()
-        async for chunk in request.stream():
-            if len(raw) + len(chunk) > 4096:
-                return invalid
-            raw.extend(chunk)
-        try:
-            if request.query_params or request.headers.getlist("content-type") != ["application/json"]:
-                return invalid
-            plan = json.loads(raw, object_pairs_hook=_unique)
-            market_maker.validate(plan)
-        except (ValueError, TypeError, RecursionError):
-            return invalid
-        try:
-            result = await asyncio.to_thread(market_maker.simulate, state.home, plan)
-            return JSONResponse(result, headers=headers)
-        except (ValueError, TypeError, ArithmeticError, KeyError, OSError, sqlite3.Error, RecursionError):
-            return JSONResponse({"code": "maker_books_unavailable"}, status_code=409, headers=headers)
-
     @app.post("/api/v1/paper/depth-fill")
     async def depth_fill(request: Request):
         state = request.app.state.krellbot
         denied = _gate_state_change(request, state)
         if denied is not None:
             return denied
-        invalid = JSONResponse({"code": "invalid_depth_scenario"}, status_code=400, headers=headers)
         raw = bytearray()
         async for chunk in request.stream():
             if len(raw) + len(chunk) > 2048:
-                return invalid
+                return JSONResponse({"code": "depth_request_too_large"}, status_code=413, headers=headers)
             raw.extend(chunk)
+        invalid = JSONResponse({"code": "invalid_depth_scenario"}, status_code=400, headers=headers)
         try:
             data = json.loads(raw, object_pairs_hook=_unique)
             if (
@@ -83,8 +66,32 @@ def register(app: FastAPI) -> None:
         try:
             body = await asyncio.to_thread(spot_depth.simulate, state.home, **data)
             return JSONResponse(body, headers=headers)
-        except (ValueError, OSError, TypeError, KeyError, sqlite3.Error, RecursionError):
+        except (ValueError, ArithmeticError, OSError, TypeError, KeyError, sqlite3.Error, RecursionError):
             return JSONResponse({"code": "recorded_depth_unavailable"}, status_code=409, headers=headers)
+
+    @app.post("/api/v1/paper/maker-replay")
+    async def maker_replay(request: Request):
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > 4096:
+                return JSONResponse({"code": "maker_request_too_large"}, status_code=413, headers=headers)
+            raw.extend(chunk)
+        try:
+            plan = json.loads(raw, object_pairs_hook=_unique)
+            if request.query_params or request.headers.get("content-type", "").split(";")[0] != "application/json":
+                raise ValueError
+            market_maker.validate(plan)
+        except (ValueError, TypeError, RecursionError):
+            return JSONResponse({"code": "invalid_maker_scenario"}, status_code=400, headers=headers)
+        try:
+            body = await asyncio.to_thread(market_maker.simulate, state.home, plan)
+            return JSONResponse(body, headers=headers)
+        except (ValueError, ArithmeticError, LookupError, OSError, TypeError, sqlite3.Error, RecursionError):
+            return JSONResponse({"code": "maker_books_unavailable"}, status_code=409, headers=headers)
 
     @app.get("/api/v1/paper/spot-books")
     @app.post("/api/v1/paper/spot-books")
@@ -108,6 +115,8 @@ def register(app: FastAPI) -> None:
                     return invalid
             elif len(q.multi_items()) == 1 and action == "capture":
                 report = await asyncio.to_thread(service.run_once, dict.fromkeys(PROVIDERS, 2))
+            elif len(q.multi_items()) == 1 and action == "reset":
+                await asyncio.to_thread(service.start_new_list)
             elif len(q.multi_items()) == 3 and action in ("watch", "unwatch"):
                 venue, pair = q.get("venue", ""), q.get("pair", "")
                 if not spot_books.supported(venue, pair):
@@ -119,6 +128,16 @@ def register(app: FastAPI) -> None:
             if report is not None:
                 body["pass"] = report
             return JSONResponse(body, headers=headers)
+        except PredictionReadError as exc:
+            return JSONResponse({"code": exc.code}, status_code=exc.status, headers=headers)
+        except (WatchlistUnreadable, WatchlistUnavailable, WatchlistFull, WatchlistBusy) as exc:
+            code = {
+                WatchlistUnreadable: "unreadable",
+                WatchlistUnavailable: "unavailable",
+                WatchlistFull: "full",
+                WatchlistBusy: "busy",
+            }[type(exc)]
+            return JSONResponse({"code": "spot_watchlist_" + code}, status_code=409, headers=headers)
         except (ValueError, OSError, TypeError, KeyError, sqlite3.Error, RecursionError):
             return JSONResponse({"code": "spot_capture_unavailable"}, status_code=409, headers=headers)
 
@@ -158,7 +177,7 @@ def register(app: FastAPI) -> None:
                 or data["venue"] not in REPLAY_VENUES
                 or not _PAPER_FILLS_PAIR.fullmatch(data["pair"])
                 or data["stop_model"] not in STOP_MODELS
-                or not all(NUMBER.fullmatch(data[k]) for k in ("stop", "take_profit"))
+                or not all(LEVEL.fullmatch(data[k]) for k in ("stop", "take_profit"))
                 or not 0 < Decimal(data["stop"]) < Decimal(data["take_profit"])
             ):
                 raise ValueError
