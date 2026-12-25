@@ -1,111 +1,435 @@
-"""Untrusted v3 pack inspection has no authority. Replay uses the exact stored draft."""
+"""Markets inspects a joint pack 3, saves that exact revision as an unarmed draft and replays it in isolated paper.
 
+Inspection reads only the request. Saving goes through the draft store and keeps the state a revision already has.
+A replay runs the saved revision exactly as stored, refuses one that is missing or changed, and writes nothing
+(ADR 1305).
+"""
+
+import asyncio
+import hashlib
 import json
+from copy import deepcopy
 
 import pytest
+from fastapi.responses import JSONResponse
 
-from krellbot.application import live_gate
-from krellbot.application.strategy import StrategyDraftService
-from krellbot.research.experiment_manifest import digest
-from tests.test_joint_pack import example
+from krellbot.application import joint_paper, live_gate
+from krellbot.application.strategy import JOINT_ARM_REFUSAL, DraftNotRunnable, StrategyDraftService
+from krellbot.research.experiment_manifest import canonical, digest
+from krellbot.research.holdout_locks import HoldoutLockKey, holdout_locks_path, record_holdout_lock
+from tests.test_btc_events import NOW
+from tests.test_forecast_split import locked_registry
+from tests.test_joint_paper_replay import example, files
 from tests.test_markets_read_api import call, session
 from tests.test_ns06_api import _build_app
+from tests.test_prediction_run_recovery import fixture as recovery_fixture
+
+fixture = recovery_fixture
+ROUTE = "/api/v1/prediction-joint/"
+# The most each route reads: a pack of 64 KiB or inputs of 2 MiB, each with a 256-byte envelope.
+PACK_LIMIT = 64 * 1024 + 256
+INPUTS_LIMIT = 2 * 1024 * 1024 + 256
+REVISION = "779ba39d67dd0c2bc09ad233b07e5d7cd30f23d8b1b861554066552e58e26bc2"
+CHANGED = "The saved joint revision is missing or changed. Inspect and save the pack again."
+INVALID_INPUTS = "invalid_joint_inputs"
 
 
 @pytest.fixture
-def post(tmp_path):
+def workstation(tmp_path):
     app = _build_app(tmp_path)
-    headers = session(app)
+    return app, session(app)
 
-    def submit(action, payload, *, csrf=True):
-        raw = payload if isinstance(payload, bytes) else json.dumps(payload).encode()
-        h = headers if csrf else headers[:-1]
-        return call(
-            app,
-            "/api/v1/prediction-joint/" + action,
-            [*h, ("Content-Type", "application/json"), ("Content-Length", str(len(raw)))],
-            "POST",
-            raw,
+
+def post(app, headers, action, body):
+    raw = body if isinstance(body, bytes) else json.dumps(body).encode()
+    extra = [("Content-Type", "application/json"), ("Content-Length", str(len(raw)))]
+    return call(app, ROUTE + action, [*headers, *extra], "POST", raw)
+
+
+def saved(app, headers, pack):
+    """Inspect ``pack`` and save the revision the inspection named, as the panel does."""
+    status, _, review = post(app, headers, "inspect", {"pack": pack})
+    assert status == 200, review
+    status, _, answer = post(app, headers, "import", {"revision_id": review["revision_id"], "pack": pack})
+    assert status == 200, answer
+    return answer["revision_id"]
+
+
+def refused(answer, status, code):
+    """A refusal in the shared shape: fixed words under `error`, never cached and never echoing the request."""
+    got, extra, body = answer
+    assert (got, set(body), set(body["error"]), body["error"]["code"]) == (status, {"error"}, {"code", "message"}, code)
+    assert extra["cache-control"] == "no-store" and "CANARY" not in json.dumps(body)
+    return body["error"]["message"]
+
+
+def test_inspecting_a_pack_reads_only_the_request_and_shows_the_terms_to_check(workstation, tmp_path):
+    app, headers = workstation
+    pack, _ = example()
+    before = files(tmp_path)
+    status, extra, review = post(app, headers, "inspect", {"pack": pack})
+    assert (status, extra["cache-control"]) == (200, "no-store")
+    assert review == {
+        "status": "inspected",
+        "revision_id": REVISION,
+        "id": "example",
+        "provider": "kalshi",
+        "market_id": "KXBTC-TEST",
+        "prior_yes": "0.50",
+        "minimum_edge": "0.02",
+        "max_loss": "4.20",
+        "rules_digest": pack["rules_digest"],
+        "decision_ms": 1796256000101,
+        "as_of_ms": 1796256000100,
+        "reference": "Synthetic BTC/USD test index",
+        "timezone": "UTC",
+        "cutoff_ms": 1796256001800,
+        "strike_usd": "100",
+        "comparison": "above",
+        "venue": "kraken",
+        "pair": "BTCUSD",
+        "timeframe": "1h",
+    }
+    # The revision the store would give these exact bytes. Nothing is saved yet.
+    assert review["revision_id"] == digest(pack)
+    assert files(tmp_path) == before and not (tmp_path / "drafts").exists()
+    for bad in (
+        {**pack, "spot_input": {**pack["spot_input"], "reference": "api_key=CANARY"}},
+        {**pack, "model": "CANARY"},
+        {**pack, "CANARY": True},
+        {**pack, "event_contract": {**pack["event_contract"], "schema_version": 2.0}},
+    ):
+        message = refused(post(app, headers, "inspect", {"pack": bad}), 400, "invalid_joint_pack")
+        assert message == "Choose a joint pack of at most 64 KiB that passes lint."
+    assert files(tmp_path) == before
+
+
+def test_saving_needs_the_inspected_revision_and_keeps_an_unarmed_draft(workstation, tmp_path):
+    app, headers = workstation
+    pack, _ = example()
+    other = {**pack, "event_contract": {**pack["event_contract"], "minimum_edge": "0.03"}}
+    before = files(tmp_path)
+    for revision in (digest(other), "0" * 64):
+        message = refused(
+            post(app, headers, "import", {"revision_id": revision, "pack": pack}), 409, "joint_pack_changed"
         )
-
-    return submit
-
-
-def test_draft_lint_explicit_save_and_isolated_paper_under_freeze(tmp_path, post):
-    pack, inputs = example()
-    revision = digest(pack)
-    assert post("inspect", {"pack": pack}, csrf=False)[0] == 403
-    status, headers, row = post("inspect", {"pack": pack})
-    assert status == 200 and "no-store" in str(headers) and row["revision_id"] == revision
-    assert row["status"] == "inspected" and row["market_id"] == "KXBTC-TEST"
-    assert row["prior_yes"] == "0.50" and row["cutoff_ms"] == pack["spot_input"]["cutoff_ms"]
-    assert not (tmp_path / "drafts").exists()
-    assert post("import", {"pack": pack, "revision_id": "0" * 64})[0] == 409
-    assert post("replay", {"inputs": inputs, "revision_id": revision})[0] == 409
-    assert post("import", {"pack": pack, "revision_id": revision}, csrf=False)[0] == 403
-    assert not (tmp_path / "drafts").exists()
-    for _ in range(2):
-        status, _, result = post("import", {"pack": pack, "revision_id": revision})
-        assert status == 200 and result == {"status": "saved", "revision_id": revision, "state": "draft"}
+        assert message == "This pack is not the revision you inspected. Inspect it again."
+    assert files(tmp_path) == before
+    body = {"revision_id": REVISION, "pack": pack}
+    status, extra, answer = post(app, headers, "import", body)
+    assert (status, extra["cache-control"]) == (200, "no-store")
+    assert answer == {"status": "saved", "revision_id": REVISION, "state": "draft"}
+    written = files(tmp_path)
+    # Saving the same bytes again finds the same draft and writes nothing.
+    assert post(app, headers, "import", body)[0:3:2] == (200, answer)
+    assert files(tmp_path) == written
     store = StrategyDraftService(tmp_path)
-    assert store.get(revision)["state"] == "draft" and not store.get(revision)["runnable"]
-    live_gate.engage_kill(tmp_path, reason="private", now=7)
-    body = {"inputs": inputs, "revision_id": revision}
-    assert post("replay", body, csrf=False)[0] == 403
-    status, _, receipt = post("replay", body)
-    assert status == 200 and receipt["pack_sha256"] == revision and receipt["probability_yes"] == "0.55"
-    assert [r["status"] for r in receipt["paper"]["sequence"]] == ["waiting", "filled", "settled"]
-    assert receipt["paper"]["sequence"][1]["fills"][0]["fee"] == "0.035"
-    assert post("replay", body)[2] == receipt
-    inputs["spot"]["candles"] = []
-    assert post("replay", body)[2]["paper"] == {"skip": "no_available_close", "sequence": []}
-    assert store.get(revision)["state"] == "draft" and live_gate.kill_state(tmp_path).engaged
-    assert not (tmp_path / "ops.sqlite").exists()
+    draft = store.get(REVISION)
+    assert (draft["pack_format"], draft["state"], draft["runnable"], draft["pack"]) == ("joint", "draft", False, pack)
+    # Saved, never armed: no engine can arm it and no run or paper account exists.
+    with pytest.raises(DraftNotRunnable) as caught:
+        store.pack_for_arm(REVISION)
+    assert caught.value.reason == JOINT_ARM_REFUSAL
+    assert not (tmp_path / "run").exists() and not (tmp_path / "ops.sqlite").exists()
 
 
-@pytest.mark.parametrize("invalid", ["duplicate", "different", "extra"])
-def test_replay_refuses_changed_saved_bytes(tmp_path, post, invalid):
-    pack, inputs = example()
-    revision = StrategyDraftService(tmp_path).create(pack)["revision_id"]
-    path = StrategyDraftService(tmp_path).revision_path(revision)
-    raw = path.read_bytes()
-    if invalid == "duplicate":
-        raw = b'{"schema_version":1,' + raw[1:]
-    elif invalid == "different":
-        raw = raw.replace(b'"0.50"', b'"0.15"')
-    else:
-        raw += b" "
-    path.write_bytes(raw)
-    assert post("replay", {"revision_id": revision, "inputs": inputs})[0] == 409
-
-
-def test_rejects_repeated_fields_oversized_unknown_and_unsafe_inputs(post, tmp_path):
-    pack, inputs = example()
-    raw = json.dumps({"pack": pack}).encode()
-    assert post("inspect", b'{"pack":{},' + raw[1:])[0] == 400
-    assert post("inspect", b" " * 70000 + raw)[0] == 413
-    assert post("inspect", {"pack": pack, "arm": True})[0] == 400
-    assert post("replay", {"inputs": inputs, "revision_id": "../private"})[0] == 400
-    assert post("import", {"pack": pack, "revision_id": digest(pack), "live": True})[0] == 400
-    pack["spot_input"]["reference"] = "api_key=private"
-    status, _, reply = post("inspect", {"pack": pack})
-    assert status == 400 and "private" not in str(reply)
-    assert not (tmp_path / "drafts").exists()
-
-
-def test_orphan_revision_never_counts_as_an_owned_draft(tmp_path, post):
-    pack, inputs = example()
-    store = StrategyDraftService(tmp_path)
-    revision = store.create(pack)["revision_id"]
-    store.revision_path(revision).with_suffix(".meta.json").unlink()
-    assert post("replay", {"revision_id": revision, "inputs": inputs})[0] == 409
-
-
-def test_saving_an_existing_validated_revision_preserves_its_actual_state(tmp_path, post):
+def test_saving_a_revision_that_was_already_validated_keeps_its_state(workstation, tmp_path):
+    app, headers = workstation
     pack, _ = example()
     store = StrategyDraftService(tmp_path)
-    revision = store.create(pack)["revision_id"]
-    store.validate(revision)
-    status, _, reply = post("import", {"pack": pack, "revision_id": revision})
-    assert status == 200 and reply["state"] == "validated"
-    assert store.get(revision)["state"] == "validated"
+    store.create(pack)
+    store.validate(REVISION)
+    before = files(tmp_path)
+    status, _, answer = post(app, headers, "import", {"revision_id": REVISION, "pack": pack})
+    assert (status, answer) == (200, {"status": "saved", "revision_id": REVISION, "state": "validated"})
+    assert files(tmp_path) == before
+    assert store.get(REVISION)["state"] == "validated" and not store.is_runnable(REVISION)
+
+
+def test_a_replay_runs_the_saved_revision_in_isolated_paper_even_while_entries_are_frozen(workstation, tmp_path):
+    app, headers = workstation
+    pack, inputs = example()
+    revision = saved(app, headers, pack)
+    live_gate.engage_kill(tmp_path, reason="private", now=7)
+    before = files(tmp_path)
+    status, extra, receipt = post(app, headers, "replay", {"revision_id": revision, "inputs": inputs})
+    assert (status, extra["cache-control"]) == (200, "no-store")
+    # The library's own receipt for the saved pack, which is the same in any home: the route adds and drops nothing.
+    assert receipt == joint_paper.replay(tmp_path / "elsewhere", pack, inputs)
+    assert receipt["pack_sha256"] == revision and receipt["probability_yes"] == "0.55" and receipt["label"] is None
+    assert [step["status"] for step in receipt["paper"]["sequence"]] == ["waiting", "filled", "settled"]
+    assert post(app, headers, "replay", {"revision_id": revision, "inputs": inputs})[2] == receipt
+    late = deepcopy(inputs)
+    late["spot"]["candles"] = []
+    skipped = post(app, headers, "replay", {"revision_id": revision, "inputs": late})[2]
+    assert skipped["label"] == {"effect": "skipped", "reason": "no_available_close"}
+    paper = skipped["paper"]
+    assert (paper["status"], paper["reason"], paper["sequence"]) == ("skipped", "no_available_close", [])
+    assert paper["probability_yes"] is paper["ledger_sha256"] is None
+    # Nothing is written, armed or paid: the home holds the same files, the draft its state, the freeze stays.
+    assert files(tmp_path) == before and not (tmp_path / "ops.sqlite").exists()
+    assert StrategyDraftService(tmp_path).get(revision)["state"] == "draft"
+    assert live_gate.kill_state(tmp_path).engaged
+
+
+def _rewrite(store, revision, raw):
+    store.revision_path(revision).write_bytes(raw)
+
+
+def _details(store, revision, text):
+    store.revision_path(revision).with_suffix(".meta.json").write_text(text, encoding="utf-8")
+
+
+def _forge(store, revision, raw):
+    """A revision filed under the digest of ``raw``, with a copy of the saved details."""
+    path = store.revision_path(revision)
+    forged = hashlib.sha256(raw).hexdigest()
+    meta = json.loads(path.with_suffix(".meta.json").read_text(encoding="utf-8"))
+    path.with_name(forged + ".json").write_bytes(raw)
+    path.with_name(forged + ".meta.json").write_text(json.dumps({**meta, "revision_id": forged}), encoding="utf-8")
+    return forged
+
+
+CHANGES = {
+    "never saved": lambda store, revision: digest({**example()[0], "decision_ms": 1796256000102}),
+    "other bytes": lambda store, revision: _rewrite(
+        store, revision, store.revision_path(revision).read_bytes().replace(b'"0.50"', b'"0.15"')
+    ),
+    "a trailing space": lambda store, revision: _rewrite(
+        store, revision, store.revision_path(revision).read_bytes() + b" "
+    ),
+    "a repeated field under its own digest": lambda store, revision: _forge(
+        store, revision, b'{"id":"CANARY",' + store.revision_path(revision).read_bytes()[1:]
+    ),
+    "invalid UTF-8 under its own digest": lambda store, revision: _forge(
+        store, revision, store.revision_path(revision).read_bytes().replace(b"Synthetic", b"Synth\xffetic")
+    ),
+    "no saved details": lambda store, revision: store.revision_path(revision).with_suffix(".meta.json").unlink(),
+    "damaged details": lambda store, revision: _details(store, revision, "{"),
+    "details of another kind": lambda store, revision: _details(
+        store, revision, json.dumps({"state": "deployed", "runnable": True})
+    ),
+}
+
+
+@pytest.mark.parametrize("change", CHANGES.values(), ids=CHANGES)
+def test_a_missing_or_changed_saved_revision_is_refused_and_never_replayed(workstation, tmp_path, monkeypatch, change):
+    app, headers = workstation
+    pack, inputs = example()
+    revision = saved(app, headers, pack)
+    store = StrategyDraftService(tmp_path)
+    revision = change(store, revision) or revision
+    replays = []
+    monkeypatch.setattr(joint_paper, "replay", lambda *args: replays.append(args))
+    answer = post(app, headers, "replay", {"revision_id": revision, "inputs": inputs})
+    assert refused(answer, 409, "joint_revision_changed") == CHANGED
+    assert replays == []
+
+
+def test_repeated_fields_invalid_utf8_and_oversized_requests_are_refused_in_the_shared_shape(workstation, tmp_path):
+    app, headers = workstation
+    pack, inputs = example()
+    revision = saved(app, headers, pack)
+    before = files(tmp_path)
+    goods = {
+        "inspect": {"pack": pack},
+        "import": {"revision_id": revision, "pack": pack},
+        "replay": {"revision_id": revision, "inputs": inputs},
+    }
+    for action, good in goods.items():
+        raw = json.dumps(good).encode()
+        nested = b'"pack": {' if action != "replay" else b'"inputs": {'
+        for name, body in {
+            "a repeated field": b'{"CANARY": 1, "CANARY": 2, ' + raw[1:],
+            "a repeated nested field": raw.replace(nested, nested + b'"id": "CANARY", "id": "CANARY", ', 1),
+            "a byte that is not UTF-8": raw.replace(b'": "', b'": "\xffCANARY', 1),
+            "NaN": raw.replace(b": ", b': NaN, "CANARY": ', 1),
+            "deep nesting": b"[" * 60_000,
+            "not an object": b'["CANARY"]',
+            "nothing": b"",
+        }.items():
+            status, extra, body = post(app, headers, action, body)
+            assert status == 400 and set(body) == {"error"} and set(body["error"]) == {"code", "message"}, (
+                action,
+                name,
+            )
+            assert "CANARY" not in json.dumps(body) and extra["cache-control"] == "no-store", (action, name)
+    for action, limit in (("inspect", PACK_LIMIT), ("import", PACK_LIMIT), ("replay", INPUTS_LIMIT)):
+        # The largest body each route reads is read. One byte more is refused unread.
+        assert post(app, headers, action, b" " * limit)[0] == 400, action
+        refused(post(app, headers, action, b" " * (limit + 1)), 413, "payload_too_large")
+    assert files(tmp_path) == before
+
+
+def test_extra_fields_and_malformed_revisions_are_refused_before_the_store_is_read(workstation, tmp_path, monkeypatch):
+    app, headers = workstation
+    pack, inputs = example()
+    reads = []
+    monkeypatch.setattr(StrategyDraftService, "revision_path", lambda self, revision: reads.append(revision))
+    for action, body, code in (
+        ("inspect", {"pack": pack, "arm": True}, "invalid_joint_pack"),
+        ("inspect", {}, "invalid_joint_pack"),
+        ("import", {"pack": pack, "revision_id": REVISION, "live": True}, "invalid_joint_pack"),
+        ("import", {"pack": pack, "revision_id": "../CANARY"}, "invalid_joint_pack"),
+        ("import", {"pack": pack, "revision_id": REVISION.upper()}, "invalid_joint_pack"),
+        ("replay", {"inputs": inputs, "revision_id": "../CANARY"}, INVALID_INPUTS),
+        ("replay", {"inputs": inputs, "revision_id": None}, INVALID_INPUTS),
+        ("replay", {"inputs": inputs, "revision_id": REVISION, "arm": True}, INVALID_INPUTS),
+    ):
+        refused(post(app, headers, action, body), 400, code)
+    assert reads == [] and not (tmp_path / "drafts").exists()
+
+
+def test_inputs_that_do_not_fit_the_saved_pack_are_refused_with_fixed_words(workstation):
+    app, headers = workstation
+    pack, inputs = example()
+    revision = saved(app, headers, pack)
+    unknown = {"revision_id": revision, "inputs": {**inputs, "CANARY": 1}}
+    assert refused(post(app, headers, "replay", unknown), 400, INVALID_INPUTS) == (
+        "Supply exactly one event recording and one spot history."
+    )
+    foreign = deepcopy(inputs)
+    foreign["recording"]["source"] = "CANARY"
+    malformed = refused(post(app, headers, "replay", {"revision_id": revision, "inputs": foreign}), 400, INVALID_INPUTS)
+    assert malformed == "Check the event recording and the spot history."
+    # A pack written for other contract terms names them by digest. The recording's terms are not those.
+    other = saved(app, headers, {**pack, "rules_digest": "1" * 64})
+    terms = refused(post(app, headers, "replay", {"revision_id": other, "inputs": inputs}), 400, INVALID_INPUTS)
+    assert terms == "The recorded contract terms are not the ones this pack names."
+
+
+def test_a_withheld_forecast_or_a_locked_holdout_blocks_the_replay_without_showing_it(workstation, tmp_path, fixture):
+    app, headers = workstation
+    _, clock, client, _ = fixture
+    locked_registry(tmp_path, client, clock)
+    pack, inputs = example()
+    withheld = deepcopy(pack)
+    withheld["event_contract"]["market"]["market_id"] = "TEST"
+    tested = deepcopy(inputs)
+    tested["recording"]["market_id"] = "TEST"
+    for row in tested["recording"]["observations"]:
+        row["market"]["id"]["market_ticker"] = "TEST"
+    revision = saved(app, headers, withheld)
+    before = files(tmp_path)
+    status, _, receipt = post(app, headers, "replay", {"revision_id": revision, "inputs": tested})
+    assert status == 200 and receipt["label"] == {"effect": "blocked", "reason": "forecast_withheld"}
+    assert receipt["probe"] is receipt["probability_yes"] is receipt["contract_sha256"] is None
+    assert (receipt["paper"]["status"], receipt["paper"]["sequence"]) == ("blocked", [])
+    # Nothing of the withheld forecast reaches the answer.
+    assert "declared model" not in json.dumps(receipt) and "fit-1" not in json.dumps(receipt)
+    assert files(tmp_path) == before
+    record_holdout_lock(
+        tmp_path,
+        HoldoutLockKey(pack["id"], "kraken", "BTCUSD", "1h"),
+        holdout_from_ms=NOW - 10,
+        holdout_to_ms=NOW + 1000,
+        locked_at="2026-12-13T00:00:00Z",
+        job_id="x",
+        run_id=None,
+    )
+    revision = saved(app, headers, pack)
+    before = files(tmp_path)
+    status, _, receipt = post(app, headers, "replay", {"revision_id": revision, "inputs": inputs})
+    assert status == 200 and receipt["label"] == {"effect": "blocked", "reason": "holdout_overlap"}
+    assert receipt["probe"] is receipt["probability_yes"] is None and receipt["paper"]["sequence"] == []
+    assert files(tmp_path) == before
+
+
+def test_unreadable_forecast_records_or_holdout_locks_refuse_the_replay_as_unavailable(workstation, tmp_path):
+    app, headers = workstation
+    pack, inputs = example()
+    revision = saved(app, headers, pack)
+    body = {"revision_id": revision, "inputs": inputs}
+    holdout_locks_path(tmp_path).parent.mkdir(parents=True, exist_ok=True)
+    holdout_locks_path(tmp_path).write_text("{", encoding="utf-8")
+    assert refused(post(app, headers, "replay", body), 503, "holdout_locks_unreadable") == (
+        "The local holdout locks could not be read."
+    )
+    holdout_locks_path(tmp_path).unlink()
+    (tmp_path / "ops.sqlite").write_bytes(b"CANARY: not a store")
+    assert refused(post(app, headers, "replay", body), 503, "forecasts_unavailable") == (
+        "The local forecast records could not be read."
+    )
+
+
+@pytest.mark.parametrize("action", ["inspect", "import", "replay"])
+def test_a_refused_caller_is_turned_away_before_any_body_is_read(workstation, action):
+    served, headers = workstation
+    taken = []
+
+    async def app(scope, receive, send):
+        async def counted():
+            message = await receive()
+            taken.append(message["type"])
+            return message
+
+        await served(scope, counted, send)
+
+    host, origin, cookie, csrf = headers
+    callers = {
+        "no CSRF token": [host, origin, cookie],
+        "no session": [host, origin, csrf],
+        "no origin": [host, cookie, csrf],
+        "another origin": [host, ("Origin", "http://evil.example"), cookie, csrf],
+        "another host": [("Host", "evil.example"), origin, cookie, csrf],
+    }
+    bodies = {
+        "too large": b" " * (INPUTS_LIMIT + 1),
+        "not JSON": b"{",
+        "a repeated key": b'{"pack": {}, "pack": {}}',
+    }
+    for caller, sent in callers.items():
+        for kind, raw in bodies.items():
+            status, _, body = post(app, sent, action, raw)
+            assert (status, set(body)) == (403, {"detail"}), (caller, kind)
+            assert "http.request" not in taken, (caller, kind)
+    # Let in, the same bodies meet their own checks.
+    assert [post(app, headers, action, raw)[0] for raw in bodies.values()] == [413, 400, 400]
+    assert "http.request" in taken
+
+
+def test_the_store_the_replay_and_each_answer_stay_off_the_event_loop(workstation, monkeypatch):
+    from krellbot.api import joint as joint_api
+
+    app, headers = workstation
+    pack, inputs = example()
+    seen = []
+
+    def where():
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return "worker thread"
+        return "event loop"
+
+    def watched(name, function):
+        def run(*args, **kwargs):
+            seen.append((name, where()))
+            return function(*args, **kwargs)
+
+        return run
+
+    render = JSONResponse.render
+
+    def rendered(self, content):
+        if isinstance(content, dict) and ("revision_id" in content or "receipt_sha256" in content):
+            seen.append(("answer", where()))
+        return render(self, content)
+
+    monkeypatch.setattr(joint_api, "check_joint", watched("lint", joint_api.check_joint))
+    monkeypatch.setattr(StrategyDraftService, "create", watched("save", StrategyDraftService.create))
+    monkeypatch.setattr(StrategyDraftService, "get", watched("read", StrategyDraftService.get))
+    monkeypatch.setattr(joint_paper, "replay", watched("replay", joint_paper.replay))
+    monkeypatch.setattr(JSONResponse, "render", rendered)
+    revision = saved(app, headers, pack)
+    assert post(app, headers, "replay", {"revision_id": revision, "inputs": inputs})[0] == 200
+    assert {name for name, _ in seen} == {"lint", "save", "read", "replay", "answer"}
+    assert {place for _, place in seen} == {"worker thread"}
+
+
+def test_the_saved_revision_is_the_one_the_inspection_named_byte_for_byte(workstation, tmp_path):
+    app, headers = workstation
+    pack, _ = example()
+    revision = saved(app, headers, pack)
+    stored = StrategyDraftService(tmp_path).revision_path(revision).read_bytes()
+    assert stored == canonical(pack) and revision == REVISION

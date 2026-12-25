@@ -12,16 +12,18 @@ import itertools
 import json
 import tempfile
 import time
+from contextlib import ExitStack
 from copy import deepcopy
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from krellbot.application.markets import _MARKET_IDS, PROVIDERS, _clean, _provider, prediction_offline
-from krellbot.application.prediction_runs import MAX_AGE_MS, PredictionRuns
+from krellbot.application.prediction_runs import MAX_AGE_MS
 from krellbot.domain.event_contract import (
     PRODUCTION,
     EventContractId,
     EventContractMarket,
+    trading_eligibility,
 )
 from krellbot.domain.event_prices import MAX_PLACES, EventContractBook, parse_fixed_point
 from krellbot.predictions import queue
@@ -29,11 +31,15 @@ from krellbot.predictions.comparison import compare
 from krellbot.predictions.edge import prepare_arm
 from krellbot.predictions.fees import NO_WAIVER_MODEL, WAIVER_MODEL, FeeSchedule, FeeUnavailable
 from krellbot.predictions.polymarket_fees import PaperFeeRate
+from krellbot.predictions.private_replay import PrivateReplay
 from krellbot.predictions.public_http import FixtureTransport, PredictionReadError, PublicPredictionTransport
+from krellbot.predictions.recording_stream import MAX_FRAMES, FrameStore
 
 FORMAT = "krellbot.prediction-recording.v1"
+# Capture keeps 20 levels on each side, and the other readers of recorded frames accept 20.
+# Only replay accepts up to 50, for example from an imported file.
 LEVELS = 20
-MAX_FRAMES = 100
+MAX_LEVELS = 50
 MAX_BYTES = 2 * 1024 * 1024
 SIDES = ("yes_bids", "yes_asks", "no_bids", "no_asks")
 
@@ -107,7 +113,7 @@ def _number(name, value):
     return parse_fixed_point(name, value, max_places=MAX_PLACES)
 
 
-def _book(raw, provider):
+def _book(raw, provider, limit=LEVELS):
     if set(raw) != {"observed_at_ms", *SIDES}:
         raise ValueError("Incomplete recorded book.")
     _integer(raw["observed_at_ms"])
@@ -116,7 +122,7 @@ def _book(raw, provider):
         rows = raw[side]
         if (
             not isinstance(rows, list)
-            or len(rows) > LEVELS
+            or len(rows) > limit
             or any(not isinstance(row, dict) or set(row) != {"price", "quantity"} for row in rows)
         ):
             raise ValueError("Invalid recorded depth.")
@@ -176,7 +182,7 @@ def _fee_identity(provider, frames):
     }
 
 
-def _frame(raw, identity):
+def _frame(raw, identity, limit=LEVELS):
     fields = {"captured_at_ms", "market", "book", "fees"}
     if identity.provider == "polymarket":
         fields.add("instrument")
@@ -193,7 +199,7 @@ def _frame(raw, identity):
         depth = depth.copy()
         if depth.pop("instrument", None) != raw["instrument"]:
             raise ValueError("Polymarket condition or outcome token mismatch.")
-    book = _book(depth, identity.provider) if depth is not None else None
+    book = _book(depth, identity.provider, limit) if depth is not None else None
     if book is not None and book["observed_at_ms"] > at:
         raise ValueError("Book is dated after the observation.")
     fees = None
@@ -224,6 +230,7 @@ class _RecordedObservation:
     book: dict | None
     fees: FeeSchedule | PaperFeeRate | None
     instrument: dict | None = None
+    archived: tuple[FrameStore, int] | None = None
 
     def get_recording_market(self, market_id):
         return self.get_paper_market(market_id), self.instrument
@@ -237,10 +244,14 @@ class _RecordedObservation:
         return self.market
 
     def get_book(self, market_id):
-        if self.book is None:
+        book = self.book
+        if self.archived:
+            rows, index = self.archived
+            book = rows[index]["book"]
+        if book is None:
             raise ValueError("no_recorded_book")
         return {
-            **self.book,
+            **book,
             "provider": self.market.id.provider,
             "market_id": self.get_paper_market(market_id).id.market_ticker,
         }
@@ -350,16 +361,8 @@ def _check_tokens(rows, market_id):
         raise ValueError("Polymarket condition or outcome token mismatch.")
 
 
-def replay(
-    recording: dict,
-    strategy: dict,
-    *,
-    recording_sha256: str | None = None,
-    comparison=None,
-    home=None,
-    execution=None,
-    _step=None,
-) -> dict:
+def _validated_recording(recording, recording_sha256, *, minimum):
+    """Every check of the recording itself, in the same order for a preview and a replay."""
     if not isinstance(recording, dict) or set(recording) != {
         "format",
         "provider",
@@ -379,14 +382,22 @@ def replay(
     if not _MARKET_IDS[provider].fullmatch(identity.market_ticker):
         raise ValueError("Invalid recording market ID.")
     rows = recording["observations"]
-    if not isinstance(rows, list) or not 2 <= len(rows) <= MAX_FRAMES:
-        raise ValueError(f"Supply 2 to {MAX_FRAMES} observations.")
-    recorded_digest = _digest(recording)
-    if recording_sha256 is not None and recording_sha256 != recorded_digest:
+    if not isinstance(rows, (list, FrameStore)) or not minimum <= len(rows) <= MAX_FRAMES:
+        raise ValueError(f"Supply {minimum} to {MAX_FRAMES} observations.")
+    recorded_digest = rows.digest(recording) if isinstance(rows, FrameStore) else _digest(recording)
+    if recording_sha256 is not None and recording_sha256.lower() != recorded_digest:
         raise ValueError("Recording SHA-256 does not match. Check the selected file.")
     if provider == "polymarket":
         _check_tokens(rows, identity.market_ticker)
-    frames = [_frame(r, identity) for r in rows]
+    frames = []
+    books = 0
+    for index, row in enumerate(rows):
+        frame = _frame(row, identity, MAX_LEVELS)
+        books += frame.book is not None
+        if isinstance(rows, FrameStore):
+            # Retain the verified identity and fee terms. Load the original depth only when used.
+            frame = replace(frame, book=None, archived=(rows, index))
+        frames.append(frame)
     first = frames[0].market
     if any(
         (f.market.event_ticker, f.market.series_ticker, f.market.payoff.currency)
@@ -398,6 +409,39 @@ def replay(
     fee_identity = _fee_identity(provider, frames)
     if any(b <= a for a, b in itertools.pairwise(stamps)):
         raise ValueError("Order observations by strictly increasing capture time.")
+    return identity, frames, stamps, fee_identity, recorded_digest, books
+
+
+def recording_preview(recording):
+    """What a replay of this recording would check, without a strategy, a ledger or a provider."""
+    identity, _, stamps, _, digest, books = _validated_recording(recording, None, minimum=1)
+    return {
+        "provider": identity.provider,
+        "market_id": identity.market_ticker,
+        "source": recording["source"],
+        "sha256": digest,
+        "observation_count": len(stamps),
+        "book_count": books,
+        "first_ms": stamps[0],
+        "last_ms": stamps[-1],
+        "gaps_over_60s": sum(b - a > MAX_AGE_MS for a, b in itertools.pairwise(stamps)),
+    }
+
+
+def replay(
+    recording: dict,
+    strategy: dict,
+    *,
+    recording_sha256: str | None = None,
+    comparison=None,
+    home=None,
+    execution=None,
+    _step=None,
+) -> dict:
+    identity, frames, stamps, fee_identity, recorded_digest, _ = _validated_recording(
+        recording, recording_sha256, minimum=2
+    )
+    provider = identity.provider
     config, revision, changes = _strategy(strategy, identity)
     model = {"fill_model": "prediction-paper-ioc-v1", **fee_identity}
     if execution is not None:
@@ -421,26 +465,34 @@ def replay(
             selected = comparison["rerun_index"]
             if type(selected) is not int or not 0 <= selected < len(frames):
                 raise ValueError("Choose a decision in the recording.")
-    with tempfile.TemporaryDirectory(prefix="krellbot-prediction-replay-") as folder:
+    with tempfile.TemporaryDirectory(prefix="krellbot-prediction-replay-") as folder, ExitStack() as stack:
         # The live run engine retains an unfilled decision until a later book.
         # A replay tick can see only its own frame, including on repeated reads.
         current = frames[0]
         providers = {provider: current}
         clocks = {"clock_ms": lambda: current.at_ms, "wait": lambda _: None}
         service = (
-            PredictionRuns(Path(folder), providers, **clocks)
+            PrivateReplay(Path(folder), providers, **clocks)
             if execution is None
             else queue.QueueReplay(Path(folder), providers, execution=model["execution"], **clocks)
         )
+        # One store for the whole replay, closed before its folder is removed. It keeps its account between checks.
+        stack.enter_context(service.session())
         armed = service.command("arm", config)
+        service.index_pending()
         events = []
         decisions = []
         for index, current in enumerate(frames):
+            if current.archived:
+                # Every check of the recording has passed. A streamed import says so before the first
+                # observation, and stops at the next one once its request has ended, even if no book is read.
+                current.archived[0].observe(index)
             providers[provider] = current
             result = service.command("tick", {"run_id": armed["run_id"], "request_id": f"observation-{index}"})
             decision = result["last_decision"]
             if _step is not None:
-                _step(current.at_ms, decision, result["account"])
+                # The experiment verifier reads each tick. It gets copies, so it cannot change this replay.
+                _step(current.at_ms, deepcopy(decision), deepcopy(result["account"]))
             event = {"at_ms": current.at_ms, "status": decision["status"], "reason": decision["reason"]}
             event["pack_revision"] = decision["pack_revision"]
             if decision.get("order"):
@@ -472,7 +524,7 @@ def replay(
         "last_ms": stamps[-1],
         "gaps_over_60s": sum(b - a > MAX_AGE_MS for a, b in itertools.pairwise(stamps)),
         "pending_at_end": bool(result.get("signal"))
-        and current.market.lifecycle == "open"
+        and trading_eligibility(current.market, now_ms=current.at_ms).eligible
         and current.at_ms < result["expires_at_ms"]
         and current.at_ms - result["signal"]["created_ms"] <= MAX_AGE_MS,
         "events": events,
