@@ -333,19 +333,21 @@ used the replayed dataset; the review shows it either way and marks
 which. When that job cannot be read, `expected` and `receipt_sha256` are
 null and `expected_reason` gives the lane's reason: `no_research_run`,
 `no_stored_trace` (for example a run only a batch holds), `unverified` or
-`unreadable`. The screen then says unknown. `run_id` names the linked run
-whenever a stored record of it recomputes from its inputs, and is null
-otherwise. Observed is the comparison's six counts since the arm,
-unknown bars included, and its window. The two cover different bars and
-measure different things. No statistical test is applied. `review_key`
-is the digest of this evidence with the arm (`arm_id`, `armed_at_ts`, the
-pack file's digest), the canonical pack digest and the replayed dataset's
-digest.
+`unreadable`. The screen then says the figures are unknown and why.
+`run_id` names the linked run whenever a stored record of it recomputes
+from its inputs, and is null otherwise. Observed is the comparison's six
+counts since the arm, unknown bars included, and its window. The two
+cover different bars and measure different things. No statistical test
+is applied. `review_key` is the digest of this evidence with the arm
+(`arm_id`, `armed_at_ts`, the pack file's digest), the canonical pack
+digest and the replayed dataset's digest.
 
 When the comparison cannot run, `status` is `unavailable`, `evidence`
 and `review_key` are null, and `unavailable` gives the comparison's own
 `code`, `message` and `refusal_code`, for example `no_ticks_since_arm`
-or `no_covering_dataset`. The history is still shown.
+or `no_covering_dataset`. If the comparison fails outright, the code is
+`replay_compare_unavailable`, and Krellbot's log names only the kind of
+error, never its text. The history is still shown.
 
 `POST /api/v1/paper/strategy-review` records one decision. It takes JSON
 with exactly `venue`, `pair`, `review_key`, `decision` (`keep`,
@@ -366,7 +368,9 @@ is 409 `review_changed` or the comparison's reason and nothing is
 written: read the review again. While another decision is being written
 the answer is 409 `review_busy`. A computer clock outside the dates the
 log can read back answers 409 `review_clock_invalid`. The last decision
-sent again on the same evidence adds nothing (`appended` is false).
+sent again with the same reason on the same evidence adds nothing
+(`appended` is false), even once the log is full, so a retry after an
+answer that never arrived reads as recorded.
 
 A decision is only a record. It does not pause, stop, arm or change the
 paper run. To act on one, use **Pause new buys** (`paper.pause_entries`)
@@ -387,26 +391,65 @@ time, and the lines stay in the order they were recorded.
 
 `history_status` says how the log read:
 
-- `complete`: every line read back. A last line cut off before its
-  newline was never confirmed. It is not shown, and the next decision
-  drops it.
+- `complete`: every line read back. A last line that lost only its line
+  break still reads back whole: it is shown, and the next decision adds
+  the line break before its own line. A last line that does not parse
+  was cut off while it was written and never confirmed. It is not shown,
+  and the next decision drops it.
 - `damaged`: some lines do not read back. The lines that do are shown,
-  and `history_problem` counts the others.
+  and `history_problem` counts the others. A last line without its line
+  break that parses but is not a decision this log can show, such as
+  another pack's or a later version's, counts here too: a write that was
+  cut off never parses.
 - `unreadable`: the log is not a plain file, is reached through a link,
   or is over 4 MiB. No history is shown.
 - `full`: less than 16 KiB is left before 4 MiB. The history is shown.
+- `unavailable`: the armed pack file changed since the arm or cannot be
+  read, so the log of its revision cannot be found (`history_problem`
+  code `review_revision_unknown`, with no `path`). No history is shown
+  until the pack file is put back as it was armed, and no decision is
+  added.
 
-In the last three cases a decision answers 409 with the same code as
-`history_problem` (`review_log_damaged`, `review_log_unreadable` or
-`review_log_full`), and Krellbot leaves the file as it is. To start a
-new log by hand, move what `history_problem.path` names somewhere else,
-for example out of the Krellbot home. The path is relative to the home:
-the log, or the `strategy-reviews` folder itself when that is a link.
-Nothing is deleted. The moved copy keeps every line, including any that
-did not read back, but the review no longer shows them. The next
-decision starts a new log.
+For `damaged`, `unreadable` and `full` a new decision answers 409 with
+the same code as `history_problem` (`review_log_damaged`,
+`review_log_unreadable` or `review_log_full`), and Krellbot leaves the
+file as it is. Only a full log answers the last decision sent again as
+recorded (200, `appended` false): in a damaged log a line that does not
+read back may be a later decision. To start a new log by hand, move what
+`history_problem.path` names somewhere else, for example out of the
+Krellbot home. The path is relative to the home: the log, or the
+`strategy-reviews` folder itself when that is a link. Nothing is
+deleted. The moved copy keeps every line, including any that did not
+read back, but the review no longer shows them. The next decision starts
+a new log.
 
 The log is private plain text, readable only by its owner where the
 system allows. A home backup copies it with the rest of the home.
-Diagnostics, the journal and the pack export never carry it. Keep
-credentials and other secrets out of the reason.
+Diagnostics, the journal and the pack export never carry it. The screen
+sends the reason only in the request body, never in the page address,
+browser storage or an error. Keep credentials and other secrets out of
+the reason.
+
+### Review a paper deployment
+
+1. Open **Run**, switch to **Advanced**, then choose **Review strategy**
+   in the paper run's status. Nothing is read until you do.
+2. **Expected · backtest** shows the linked backtest's days, trades,
+   return and maximum drawdown, or says in plain words why they are
+   unknown. *Other data* means it did not use the candles the paper run
+   is compared on. **Observed · paper run since it started** shows its
+   bars, in UTC like the backtest's days, its paper ticks and the
+   comparison's six counts. Both sides are simulated, never market
+   performance, and no statistical test is applied.
+3. Type a reason, then choose **Record keep**, **Record pause new buys**
+   or **Record retire**. **Decisions** lists the newest first, each as
+   *Recorded:* and the decision, with what the comparison showed then.
+   While the comparison cannot run, or the log can't take a decision,
+   the screen says why and offers no recording.
+4. When the evidence changed, or an answer never arrived, choose **Read
+   again**. Your reason stays typed. Check **Decisions** before you
+   record again. The same decision with the same reason, sent again on
+   unchanged evidence, adds nothing.
+5. Recording changes nothing else. To act on a decision, use **Pause new
+   buys** or **Stop paper run** under **Control the run**, and read what
+   they do there before you confirm.

@@ -23,6 +23,7 @@ import type {
   PaperStatus,
   PaperStatusSelect,
 } from "./client";
+import { StrategyReviewCard } from "./StrategyReviewCard";
 import { ReplayComparePanel } from "./ReplayComparePanel";
 import { PaperStatusCsvExport } from "./PaperStatusCsvExport";
 import { PaperPnlPositionChart } from "./PaperPnlPositionChart";
@@ -3106,6 +3107,16 @@ function ClientStatusPanel({
                 key={JSON.stringify([chartMarket.venue, chartMarket.pair, state.status.pack_id, armEpoch, runRereads])}
                 {...chartMarket}
                 pack={state.status.pack_id}
+              />
+            )}
+            {/* M35.5: the strategy review, beside Why different?. It reads
+                nothing until asked. A new run, pair or venue remounts it,
+                which drops a late answer; a refresh keeps a typed reason. */}
+            {paperControls && chartMarket && state.status?.pack_id && (
+              <StrategyReviewCard
+                key={JSON.stringify([chartMarket.venue, chartMarket.pair, state.status.pack_id, armEpoch])}
+                venue={chartMarket.venue}
+                pair={chartMarket.pair}
               />
             )}
             {/* M41: the run's controls are one "Control the run" group, Stop
