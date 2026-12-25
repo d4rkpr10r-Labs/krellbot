@@ -1448,7 +1448,10 @@ def tick(
                             can_repair = False
                             repair_hold = "stop_coins_reserved"
                             pack_intent_refused.setdefault(armed.pack_id, OWNERSHIP_AMBIGUOUS)
-                            print("stop repair held: another stop reserves coins this run needs", flush=True)
+                            print(
+                                "stop repair held: another stop reserves coins this run needs. Check remaining sell quantities and available balance at Kraken.",
+                                flush=True,
+                            )
                     stops = protection
                 except (InstrumentMetadataError, OSError, RuntimeError, ValueError, http.client.HTTPException) as exc:
                     repair_hold = (

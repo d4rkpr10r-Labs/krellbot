@@ -79,3 +79,10 @@ def test_failed_parent_check_never_prints_venue_payload(live, capsys, monkeypatc
     assert "private exchange response" not in capsys.readouterr().out
     assert not live.sells()
     assert not live.stop_coids()
+
+
+@pytest.mark.parametrize("live", ["kraken"], indirect=True)
+def test_reserved_coins_direct_the_operator_to_the_available_balance(live, capsys):
+    _manual_stop(live)["vol"] = str(repair.EXTERNAL + live.qty)
+    assert _result(live)["stop_repair_hold"] == "stop_coins_reserved"
+    assert "available balance at Kraken" in capsys.readouterr().out
