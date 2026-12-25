@@ -83,9 +83,10 @@ import {
   PriceWithTradesChart,
   type FillOverlay,
   type VisibleRange,
-  readFillMarkers,
+  placeFills,
   readPriceSeries,
   readTradeMarkers,
+  type PricePoint,
 } from "./PriceWithTradesChart";
 import {
   exactTitle,
@@ -517,19 +518,16 @@ function readBarTs(bar: TraceBar, index: number): string {
 }
 
 /**
- * A selected trace row. A row with a time is found by its label, the
- * first row with that label. A row without one is labelled by its
- * position, which is its identity: it never stands for a dated row that
- * carries the same number.
+ * A selected trace row. A chart open, or a press on a row without a time,
+ * keeps the row's exact position: recordings may repeat a time, and a row
+ * without one is labelled by its position, which a dated row can also
+ * carry. A press on a dated row keeps only its label, which opens the
+ * first row with that label.
  */
 type BarPick = { label: string; index: number | null };
 
 function hasBarTime(bar: TraceBar): boolean {
   return typeof bar.bar_ts === "number" || typeof bar.bar_ts === "string";
-}
-
-function pickRow(trace: TraceBar[], index: number): BarPick {
-  return { label: readBarTs(trace[index], index), index: hasBarTime(trace[index]) ? null : index };
 }
 
 function readBarClose(bar: TraceBar): string {
@@ -1618,7 +1616,8 @@ export function ResearchView({
   const selectedIndex =
     barPick === null ? -1
       : barPick.index === null ? findBar(barPick.label)
-        : barPick.index < trace.length && !hasBarTime(trace[barPick.index]) ? barPick.index : -1;
+        : barPick.index < trace.length && readBarTs(trace[barPick.index], barPick.index) === barPick.label
+          ? barPick.index : -1;
   const selectedBar: TraceBar | null = selectedIndex >= 0 ? trace[selectedIndex] : null;
   const fills: FillsState =
     storedResult === null || jobId === null || client.getFills === undefined
@@ -2257,7 +2256,6 @@ export function ResearchView({
           receipt={storedResult.legacy_receipt}
           trace={trace}
           jobId={jobId}
-          selected={barPick}
           onSelectBar={selectBar}
           selectedBar={selectedBar}
           selectedIndex={selectedIndex}
@@ -2436,7 +2434,6 @@ type ResultPanelProps = {
   receipt: Record<string, unknown>;
   trace: TraceBar[];
   jobId: string | null;
-  selected: BarPick | null;
   onSelectBar: (label: string, index: number | null) => void;
   selectedBar: TraceBar | null;
   selectedIndex: number;
@@ -2464,6 +2461,7 @@ type ResultPanelProps = {
 const ResultCharts = memo(function ResultCharts({
   receipt,
   trace,
+  priceSeries,
   byBar,
   fillOverlay,
   onToggleFills,
@@ -2471,6 +2469,7 @@ const ResultCharts = memo(function ResultCharts({
   onVisibleRangeChange,
   onOpenBar,
 }: Pick<ResultPanelProps, "receipt" | "trace"> & {
+  priceSeries: PricePoint[] | null;
   byBar: Record<string, FillLeg[]> | undefined;
   fillOverlay: FillOverlay;
   onToggleFills: (() => void) | undefined;
@@ -2480,9 +2479,8 @@ const ResultCharts = memo(function ResultCharts({
 }): JSX.Element {
   const rows = trace as Array<Record<string, unknown>>;
   const equitySeries = useMemo(() => readEquityCurve(receipt), [receipt]);
-  const priceSeries = useMemo(() => readPriceSeries(rows), [rows]);
   const tradeMarkers = useMemo(() => readTradeMarkers(receipt, rows, priceSeries), [receipt, rows, priceSeries]);
-  const fillMarkers = useMemo(() => byBar && readFillMarkers(rows, byBar), [rows, byBar]);
+  const fillMarkers = useMemo(() => byBar && placeFills(rows, byBar), [rows, byBar]);
   return (
     <>
       <EquityCurveChart series={equitySeries} />
@@ -2504,7 +2502,6 @@ function ResultPanel({
   receipt,
   trace,
   jobId,
-  selected,
   onSelectBar,
   selectedBar,
   selectedIndex,
@@ -2526,6 +2523,7 @@ function ResultPanel({
   onLoadAnalytics,
 }: ResultPanelProps): JSX.Element {
   const positions = useMemo(() => fillHistory(fills), [fills]);
+  const priceSeries = useMemo(() => readPriceSeries(trace as Array<Record<string, unknown>>), [trace]);
   // The chart's range belongs to this trace; a new result shows every bar.
   const [zoom, setZoom] = useState<{ trace: TraceBar[]; range: VisibleRange } | null>(null);
   const visible = zoom?.trace === trace ? zoom.range : null;
@@ -2540,15 +2538,14 @@ function ResultPanel({
   const toggleFills = useCallback(() => {
     setOverlayTrace(shown => shown === trace ? null : trace);
   }, [trace]);
-  // Each chart open brings its row into the trace list, even the row
-  // already selected.
+  // Each chart open selects the marker's exact row and brings it into the
+  // trace list, even the row already selected.
   const [reveal, setReveal] = useState<{ index: number } | null>(null);
   const openBar = useCallback((index: number) => {
-    const pick = pickRow(trace, index);
     setOverlayTrace(trace);
-    onSelectBar(pick.label, pick.index);
-    setReveal({ index: pick.index ?? findBar(pick.label) });
-  }, [trace, findBar, onSelectBar]);
+    onSelectBar(readBarTs(trace[index], index), index);
+    setReveal({ index });
+  }, [trace, onSelectBar]);
   const fillOverlay: FillOverlay = !showFills
     ? "off"
     : fills.status === "ready" ? "on" : fills.status === "loading" ? "reading" : "unavailable";
@@ -2563,8 +2560,9 @@ function ResultPanel({
     [trace],
   );
   const metrics = buildMetricCells(receipt);
-  // Result provenance: only what the stored receipt itself carries plus the
-  // job identity it was loaded under and that job's run record — never the
+  // Result provenance: only what the stored receipt itself carries, the job
+  // identity it was loaded under and that job's run record, plus the bars
+  // the price chart now draws (view state, never stored) — never the
   // (editable) setup fields.
   const receiptDate = (value: unknown) => typeof value === "string" && value ? value : "unavailable";
   const runValue = (read: (identity: ResearchRunIdentity) => string | null): string => {
@@ -2666,14 +2664,12 @@ function ResultPanel({
       value: formatMetric(receipt.fee_bps),
       testId: "research-result-context-fee",
     },
-    {
-      // Inclusive, zero-based trace positions the price chart draws.
+    // Inclusive, zero-based trace positions, only while the chart can draw.
+    ...(priceSeries === null || priceSeries.length === 0 ? [] : [{
       label: "Price chart bars",
-      value: trace.length === 0
-        ? "unavailable"
-        : `${visible?.startIndex ?? 0}–${visible?.endIndex ?? trace.length - 1}`,
+      value: `${visible?.startIndex ?? 0}–${visible?.endIndex ?? priceSeries.length - 1}`,
       testId: "research-result-context-zoom",
-    },
+    }]),
     {
       label: "Historical data window",
       value: `${receiptDate(receipt.from)} to ${receiptDate(receipt.to)}`,
@@ -2861,6 +2857,7 @@ function ResultPanel({
       <ResultCharts
         receipt={receipt}
         trace={trace}
+        priceSeries={priceSeries}
         byBar={showFills && fills.status === "ready" ? fills.byBar : undefined}
         fillOverlay={fillOverlay}
         onToggleFills={selectedBar ? toggleFills : undefined}
@@ -2878,7 +2875,7 @@ function ResultPanel({
         </div>
         <TraceList
           trace={trace}
-          selected={selected}
+          selectedIndex={selectedIndex}
           onSelectBar={onSelectBar}
           reveal={reveal}
         />
@@ -3683,7 +3680,8 @@ function AnalyticsPanel({ load, canLoad, onLoad }: AnalyticsPanelProps): JSX.Ele
 
 type TraceListProps = {
   trace: TraceBar[];
-  selected: BarPick | null;
+  /** The one row whose detail shows; -1 for none. */
+  selectedIndex: number;
   onSelectBar: (label: string, index: number | null) => void;
   /** A chart open: scroll this row into view, mounting it if needed. */
   reveal: { index: number } | null;
@@ -3731,7 +3729,7 @@ const TraceRow = memo(function TraceRow({
  */
 function TraceList({
   trace,
-  selected,
+  selectedIndex,
   onSelectBar,
   reveal,
 }: TraceListProps): JSX.Element {
@@ -3918,9 +3916,8 @@ function TraceList({
         >
           {slice.map(({ label, undated }, offset) => {
             const index = startIndex + offset;
-            const active = selected !== null && (selected.index === null
-              ? !undated && label === selected.label
-              : index === selected.index);
+            // Exactly the row whose detail shows, even when rows repeat a time.
+            const active = index === selectedIndex;
             return (
               <TraceRow
                 key={`bar-${label}-${index}`}

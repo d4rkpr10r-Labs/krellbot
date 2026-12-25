@@ -9,10 +9,11 @@ afterEach(cleanup);
 function storedClient(
   trace: Array<Record<string, unknown>>,
   getFills?: (jobId: string) => Promise<ResearchFills | null>,
+  receipt: Record<string, unknown> = {},
 ): ResearchClient {
   return {
     submitRun: vi.fn(), getJob: vi.fn(), cancelJob: vi.fn(), getResultDownload: vi.fn(),
-    getResult: async () => ({ legacy_receipt: {}, trace }),
+    getResult: async () => ({ legacy_receipt: receipt, trace }),
     ...(getFills ? { getFills } : {}),
   };
 }
@@ -131,12 +132,102 @@ it("keeps the marker a chart open chose when the fills it asked for arrive late"
   fireEvent.click(await screen.findByTestId("research-price-trade-marker-sell"));
   expect(screen.getByRole("button", { name: "Open bar 2 · Exit signal" })).toBeDefined();
   expect(screen.getByText("2 of 2")).toBeDefined();
-  const chart = screen.getByTestId("research-price-with-trades");
-  expect(within(chart).getByRole("status").textContent).toBe("Reading fills…");
+  expect(screen.getByTestId("research-price-fill-status").textContent).toBe("Reading fills…");
   await act(async () => { read.resolve({ fills: fourBarFills }); await read.promise; });
   // A fill now comes before it, but the slider still names the same marker.
   expect(screen.getByTestId("research-price-fill-buy")).toBeDefined();
   expect(screen.getByRole("button", { name: "Open bar 2 · Exit signal" })).toBeDefined();
   expect(screen.getByText("3 of 4")).toBeDefined();
   expect(pressed(list)).toEqual(["3000"]);
+});
+
+// Recordings may repeat a time: bars 1 and 2 both carry 2000.
+const repeatedTime = [
+  { bar_ts: 1000, input: { close: 10 }, target: { reason: "flat" }, conditions: [] },
+  { bar_ts: 2000, input: { close: 11 }, target: { reason: "entry" }, conditions: [] },
+  { bar_ts: 2000, input: { close: 12 }, target: { reason: "exit" }, conditions: [] },
+  { bar_ts: 3000, input: { close: 13 }, target: { reason: "flat" }, conditions: [] },
+];
+
+it("opens the exact row a marker stands on when rows repeat a time, and presses one row for a list click", async () => {
+  render(<ResearchView client={storedClient(repeatedTime)} openedJob={{ id: "repeat" }} />);
+  const list = await screen.findByTestId("research-trace-scroll");
+  const [first, second] = within(list).getAllByRole("button", { name: "2000" });
+  fireEvent.click(screen.getByTestId("research-price-trade-marker-sell"));
+  expect(screen.getByRole("button", { name: "Open bar 2 · Exit signal" })).toBeDefined();
+  expect(screen.getByTestId("research-bar-detail").textContent).toContain("close: 12");
+  expect(second.getAttribute("aria-pressed")).toBe("true");
+  expect(pressed(list)).toHaveLength(1);
+  // A list press keeps the stored rule: either row with a repeated time opens the first.
+  fireEvent.click(second);
+  expect(screen.getByTestId("research-bar-detail").textContent).toContain("close: 11");
+  expect(first.getAttribute("aria-pressed")).toBe("true");
+  expect(pressed(list)).toHaveLength(1);
+  fireEvent.click(screen.getByTestId("research-price-trade-marker-buy"));
+  expect(screen.getByTestId("research-bar-detail").textContent).toContain("close: 11");
+  expect(pressed(list)).toHaveLength(1);
+});
+
+it("draws no square for fills on a time that repeats in the trace, and says how many are not drawn", async () => {
+  const fills = { "1000": [leg("buy", "10.5", "1")], "2000": [leg("sell", "12.25", "1")] };
+  render(<ResearchView client={storedClient(repeatedTime, async () => ({ fills }))} openedJob={{ id: "repeat-fills" }} />);
+  fireEvent.click(await screen.findByTestId("research-price-trade-marker-buy"));
+  expect(await screen.findByTestId("research-price-fill-buy")).toBeDefined();
+  expect(screen.queryByTestId("research-price-fill-sell")).toBeNull();
+  const status = await screen.findByText("Showing 1 of 2 simulated fills. Not drawn: 1 on a repeated bar time.");
+  expect(status.getAttribute("role")).toBe("status");
+});
+
+it("says a run has no simulated fills only when its fills read is empty, and counts fills it cannot place", async () => {
+  // Times stored as text: the run has a fill, but no bar has a numeric time to match it.
+  const textTimes = fourBars.map(bar => ({ ...bar, bar_ts: String(bar.bar_ts) }));
+  render(<ResearchView client={storedClient(textTimes, async () => ({ fills: fourBarFills }))} openedJob={{ id: "text" }} />);
+  fireEvent.click(await screen.findByTestId("research-price-trade-marker-buy"));
+  expect(await screen.findByText(
+    "Showing 0 of 2 simulated fills. Not drawn: 2 with no matching numeric bar time.",
+  )).toBeDefined();
+  expect(screen.queryByText("No simulated fills in this run.")).toBeNull();
+  cleanup();
+  render(<ResearchView client={storedClient(fourBars, async () => ({ fills: {} }))} openedJob={{ id: "none" }} />);
+  fireEvent.click(await screen.findByTestId("research-price-trade-marker-buy"));
+  expect(await screen.findByText("No simulated fills in this run.")).toBeDefined();
+});
+
+it("labels the price axis to the precision of the fill prices it draws", async () => {
+  const fills = { "2000": [leg("buy", "10.005", "4"), leg("sell", "9.4", "4", true)] };
+  render(<ResearchView client={storedClient(fourBars, async () => ({ fills }))} openedJob={{ id: "ticks" }} />);
+  fireEvent.click(await screen.findByTestId("research-price-trade-marker-buy"));
+  await screen.findByTestId("research-price-fill-stop");
+  fireEvent.change(screen.getByRole("slider", { name: "End bar" }), { target: { value: "1" } });
+  fireEvent.change(screen.getByRole("slider", { name: "Start bar" }), { target: { value: "1" } });
+  const ticks = [...document.querySelectorAll(".kbot-research__price-trades-tick")].map(tick => tick.textContent);
+  // One close of 11 in view; the fills reach 9.4, so ticks step by 0.8.
+  expect(ticks).toEqual(["11.0", "10.2", "9.4"]);
+});
+
+it("gives buy and sell fill squares a point on top or underneath, and names each cue once", async () => {
+  const receipt = { trades: [{ side: "sell", bar_ts: 3000 }] };
+  render(<ResearchView client={storedClient(fourBars, async () => ({ fills: fourBarFills }), receipt)} openedJob={{ id: "cues" }} />);
+  fireEvent.click(await screen.findByTestId("research-price-trade-marker-buy"));
+  const buy = await screen.findByTestId("research-price-fill-buy");
+  expect(buy.getAttribute("d")).toMatch(/^M \S+ \S+ v-8 l4 -5 4 5 v8Z$/);
+  expect(screen.getByTestId("research-price-fill-sell").getAttribute("d")).toMatch(/^M \S+ \S+ v8 l4 5 4 -5 v-8Z$/);
+  const legend = screen.getByTestId("research-price-with-trades").querySelector("p")!.textContent!;
+  expect(legend).toContain(
+    "Squares show simulated fills at their recorded prices, with a point on top for a buy and underneath for a sell. An outlined square is a stop fill.",
+  );
+  // Receipts and fills together: the receipt sentence speaks only for receipt rows.
+  expect(legend).toContain("Receipt rows carry no fill price.");
+  expect(legend).not.toContain("Fill prices are unknown here");
+});
+
+it("lists price chart bars in the result details only while the chart can draw", async () => {
+  const trace = [
+    { bar_ts: 1000, input: { close: 10 }, target: { reason: "flat" }, conditions: [] },
+    { bar_ts: 2000, input: {}, target: { reason: "flat" }, conditions: [] },
+  ];
+  render(<ResearchView client={storedClient(trace)} openedJob={{ id: "no-close" }} />);
+  await screen.findByTestId("research-trace-scroll");
+  expect(screen.getByTestId("research-price-with-trades-unavailable")).toBeDefined();
+  expect(screen.queryByTestId("research-result-context-zoom")).toBeNull();
 });

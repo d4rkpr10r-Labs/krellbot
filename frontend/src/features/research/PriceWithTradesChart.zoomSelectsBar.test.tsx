@@ -2,7 +2,7 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import {
   PriceWithTradesChart,
-  readFillMarkers,
+  placeFills,
   readPriceSeries,
   readTradeMarkers,
   type TradeMarker,
@@ -77,7 +77,7 @@ it("draws each simulated fill at its exact price apart from the signal close, a 
     { bar_ts: 3000, input: { close: 99 }, target: { reason: "flat" } },
   ];
   const series = readPriceSeries(trace);
-  const fills = readFillMarkers(trace, { "2000": [leg("buy", "100.05", "4"), leg("sell", "77.77", "4", true)] });
+  const fills = placeFills(trace, { "2000": [leg("buy", "100.05", "4"), leg("sell", "77.77", "4", true)] });
   render(<PriceWithTradesChart series={series} markers={readTradeMarkers({}, trace, series)} fills={fills} />);
   const buy = screen.getByTestId("research-price-fill-buy");
   const stop = screen.getByTestId("research-price-fill-stop");
@@ -86,9 +86,10 @@ it("draws each simulated fill at its exact price apart from the signal close, a 
   expect(stop.getAttribute("data-shared")).toBe("true");
   expect(buy.getAttribute("data-shared")).toBeNull();
   // Both squares sit on bar 1 at their own prices, not at its close of 101.
+  // A buy's square starts at its lower left corner, a sell's at its upper left.
   const centre = (path: HTMLElement) => {
-    const [, x, y] = path.getAttribute("d")!.match(/^M (\S+) (\S+)/)!;
-    return [Number(x) + 4, Number(y) + 4];
+    const [, x, y, up] = path.getAttribute("d")!.match(/^M (\S+) (\S+) v(-?)8/)!;
+    return [Number(x) + 4, Number(y) + (up ? -4 : 4)];
   };
   const yAt = (value: number) => 16 + ((101 - value) / (101 - 77.77)) * 156;
   expect(centre(buy)[0]).toBeCloseTo(52 + 288);
@@ -114,7 +115,7 @@ it("never joins a fill, a receipt or a shared outline to a bar without a time by
   ];
   const series = readPriceSeries(trace);
   const byBar = { "1": [leg("buy", "10.5", "1")], "2": [leg("sell", "12.5", "1")] };
-  expect(readFillMarkers(trace, byBar).map(fill => [fill.index, fill.leg.price])).toEqual([[0, "10.5"]]);
+  expect(placeFills(trace, byBar).markers.map(fill => [fill.index, fill.leg.price])).toEqual([[0, "10.5"]]);
   const receipt = { trades: [{ side: "buy", bar_ts: 2 }, { side: "buy", bar_ts: 1 }] };
   const markers = readTradeMarkers(receipt, trace, series);
   expect(markers).toEqual([
@@ -128,15 +129,79 @@ it("never joins a fill, a receipt or a shared outline to a bar without a time by
   expect(diamond.getAttribute("data-shared")).toBeNull();
 });
 
-it("joins a fill to the same row as a receipt when two rows share a time", () => {
+it("places a fill only on the one row with its numeric time, and counts every fill it cannot place", () => {
   const trace = [
     { bar_ts: 5, input: { close: 10 } },
     { bar_ts: 5, input: { close: 11 } },
+    { bar_ts: 6, input: { close: 12 } },
+    { bar_ts: "7", input: { close: 13 } },
   ];
-  const series = readPriceSeries(trace);
-  const [receipt] = readTradeMarkers({ trades: [{ side: "sell", bar_ts: 5 }] }, trace, series);
-  const [fill] = readFillMarkers(trace, { "5": [leg("sell", "10.75", "2")] });
-  expect([receipt.index, fill.index]).toEqual([1, 1]);
+  const placement = placeFills(trace, {
+    "5": [leg("sell", "10.75", "2")],
+    "6": [leg("buy", "12.5", "1"), leg("buy", "not a price", "1")],
+    "7": [leg("sell", "13.5", "1")],
+    "9": [leg("sell", "14", "1")],
+  });
+  expect(placement.markers.map(fill => [fill.index, fill.leg.price])).toEqual([[2, "12.5"]]);
+  expect(placement).toMatchObject({ total: 5, repeated: 1, unmatched: 2, unreadable: 1 });
+  expect(placeFills(trace, {})).toEqual({ markers: [], total: 0, repeated: 0, unmatched: 0, unreadable: 0 });
+});
+
+it("keeps one mounted status for the fill overlay and one for the bar a marker opened", () => {
+  const series = Array.from({ length: 5 }, (_, index) => ({ index, barTs: 1000 + index, close: 10 }));
+  const markers: TradeMarker[] = [{ ...series[3], side: "sell", source: "trace.target" }];
+  const onOpenBar = vi.fn();
+  const { rerender } = render(<PriceWithTradesChart series={series} markers={markers} onOpenBar={onOpenBar} />);
+  const fillStatus = screen.getByTestId("research-price-fill-status");
+  const opened = screen.getByTestId("research-price-opened");
+  expect([fillStatus.getAttribute("role"), fillStatus.textContent]).toEqual(["status", ""]);
+  expect([opened.getAttribute("role"), opened.textContent]).toEqual(["status", ""]);
+  fireEvent.click(screen.getByTestId("research-price-trade-marker-sell"));
+  expect(opened.textContent).toBe("Bar 3 opened in the trace list: Exit signal.");
+  rerender(
+    <PriceWithTradesChart series={series} markers={markers} onOpenBar={onOpenBar} fillOverlay="reading" onToggleFills={vi.fn()} />,
+  );
+  // The same live regions change their text, so assistive technology reads it.
+  expect(screen.getByTestId("research-price-fill-status")).toBe(fillStatus);
+  expect(fillStatus.textContent).toBe("Reading fills…");
+  expect(screen.getByTestId("research-price-opened")).toBe(opened);
+});
+
+it("keeps Reset zoom focusable after it resets, and does nothing while there is no zoom", () => {
+  const series = Array.from({ length: 5 }, (_, index) => ({ index, barTs: 1000 + index, close: 10 }));
+  const onVisibleRangeChange = vi.fn();
+  render(<PriceWithTradesChart series={series} markers={[]} onVisibleRangeChange={onVisibleRangeChange} />);
+  const reset = screen.getByRole("button", { name: "Reset zoom" });
+  expect(reset.hasAttribute("disabled")).toBe(false);
+  expect(reset.getAttribute("aria-disabled")).toBe("true");
+  fireEvent.click(reset);
+  expect(onVisibleRangeChange).not.toHaveBeenCalled();
+  fireEvent.change(screen.getByRole("slider", { name: "Start bar" }), { target: { value: "2" } });
+  expect(reset.getAttribute("aria-disabled")).toBe("false");
+  reset.focus();
+  fireEvent.click(reset);
+  expect(onVisibleRangeChange).toHaveBeenLastCalledWith(null);
+  expect(reset.hasAttribute("disabled")).toBe(false);
+  expect(reset.getAttribute("aria-disabled")).toBe("true");
+  expect(document.activeElement).toBe(reset);
+});
+
+it("rings the marker the slider names outside a shared diamond, over a dark halo", () => {
+  const series = Array.from({ length: 5 }, (_, index) => ({ index, barTs: 1000 + index, close: 10 + index }));
+  const markers: TradeMarker[] = [
+    { ...series[2], side: "buy", source: "trace.target" },
+    { ...series[2], side: "buy", source: "receipt.trades" },
+  ];
+  render(<PriceWithTradesChart series={series} markers={markers} onOpenBar={vi.fn()} />);
+  fireEvent.click(screen.getAllByTestId("research-price-trade-marker-buy")[1]);
+  const ring = screen.getByTestId("research-price-current-marker");
+  const halo = screen.getByTestId("research-price-current-halo");
+  // The hollow diamond reaches 11 units from its centre.
+  expect(Number(ring.getAttribute("r"))).toBeGreaterThan(11 + 1);
+  expect([halo.getAttribute("cx"), halo.getAttribute("cy"), halo.getAttribute("r")])
+    .toEqual([ring.getAttribute("cx"), ring.getAttribute("cy"), ring.getAttribute("r")]);
+  // The halo is drawn first, so the ring sits on top of it.
+  expect(halo.compareDocumentPosition(ring) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
 });
 
 it("keeps drawn nodes bounded on several thousand bars while the slider reaches every event", () => {
@@ -149,14 +214,25 @@ it("keeps drawn nodes bounded on several thousand bars while the slider reaches 
     const receipt = { trades: trace.filter((_, i) => i % 5 === 0).map(bar => ({ side: "buy", bar_ts: bar.bar_ts })) };
     const series = readPriceSeries(trace);
     const markers = readTradeMarkers(receipt, trace, series);
-    const fills = readFillMarkers(trace, byBar);
+    const fills = placeFills(trace, byBar);
     const onOpenBar = vi.fn();
     render(<PriceWithTradesChart series={series} markers={markers} fills={fills} onOpenBar={onOpenBar} />);
     const section = screen.getByTestId("research-price-with-trades");
     const nodes = section.querySelectorAll("*").length;
     const stamps = [...section.querySelectorAll("path[data-bar-ts]")]
       .reduce((sum, path) => sum + path.getAttribute("data-bar-ts")!.split(" ").length, 0);
-    const events = markers.length + fills.length;
+    const events = markers.length + fills.markers.length;
+    // Dense batches keep each fill's side in its outline: a point on top or underneath.
+    // Every stop fill here is a sale.
+    const cues = [["buy", "v-8 l4 -5 4 5 v8Z"], ["stop", "v8 l4 5 4 -5 v-8Z"]] as const;
+    for (const [kind, cue] of cues) {
+      const paths = section.querySelectorAll(`path[data-testid="research-price-fill-${kind}"]`);
+      expect(paths.length).toBeGreaterThan(0);
+      for (const path of paths) {
+        const subpaths = path.getAttribute("d")!.split(" M ").map(part => part.replace(/^M /, ""));
+        expect(subpaths.every(part => part.endsWith(cue))).toBe(true);
+      }
+    }
     const slider = screen.getByRole("slider", { name: "Marker" });
     expect(slider.getAttribute("max")).toBe(String(events - 1));
     fireEvent.change(slider, { target: { value: String(events - 1) } });

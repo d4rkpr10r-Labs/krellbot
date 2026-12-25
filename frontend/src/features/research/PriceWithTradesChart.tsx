@@ -231,34 +231,64 @@ export function readTradeMarkers(
   return markers;
 }
 
+/** Where a run's simulated fill legs can be drawn, and how many cannot. */
+export type FillPlacement = {
+  markers: FillMarker[];
+  /** Every leg the fills read returned. */
+  total: number;
+  /** Legs filed under a time that more than one trace row carries. */
+  repeated: number;
+  /** Legs whose time no trace row carries as a number. */
+  unmatched: number;
+  /** Legs without a finite positive price or a buy or sell side. */
+  unreadable: number;
+};
+
 /**
  * Simulated fill legs from the run's fills, keyed by the ``bar_ts`` they
- * filled on. Like receipt rows, a leg joins the last bar whose own
- * numeric ``bar_ts`` is that key, as the fills side-car keys them. A bar
- * without a time never joins. A leg without a finite positive price is
- * not drawn.
+ * filled on. A leg is drawn only on the one trace row whose own numeric
+ * ``bar_ts`` is that key. The fills side-car keeps one list per time, so
+ * when rows repeat a time it cannot say which row a leg belongs to: those
+ * legs are counted, never drawn. A row without a time never joins.
  */
-export function readFillMarkers(
+export function placeFills(
   trace: Array<Record<string, unknown>>,
   byBar: Record<string, FillLeg[]>,
-): FillMarker[] {
-  const rows = new Map<string, number>();
+): FillPlacement {
+  const rows = new Map<string, number[]>();
   trace.forEach((bar, index) => {
     const barTs = bar?.bar_ts;
-    if (typeof barTs === "number" && Number.isFinite(barTs)) rows.set(String(barTs), index);
+    if (typeof barTs !== "number" || !Number.isFinite(barTs)) return;
+    const key = String(barTs);
+    const found = rows.get(key);
+    if (found) found.push(index);
+    else rows.set(key, [index]);
   });
-  const markers: FillMarker[] = [];
-  for (const [key, index] of rows) {
-    const legs = Object.hasOwn(byBar, key) ? byBar[key] : null;
+  const placement: FillPlacement = { markers: [], total: 0, repeated: 0, unmatched: 0, unreadable: 0 };
+  for (const [key, legs] of Object.entries(byBar)) {
     if (!Array.isArray(legs)) continue;
-    const barTs = trace[index].bar_ts as number;
+    placement.total += legs.length;
+    const at = rows.get(key);
+    if (at === undefined) {
+      placement.unmatched += legs.length;
+      continue;
+    }
+    if (at.length > 1) {
+      placement.repeated += legs.length;
+      continue;
+    }
+    const index = at[0];
     legs.forEach((leg, order) => {
       const price = readFiniteNumber(leg?.price);
-      if (price === null || price <= 0 || (leg.side !== "buy" && leg.side !== "sell")) return;
-      markers.push({ barTs, close: price, side: leg.side, index, source: "fills", leg, order });
+      if (price === null || price <= 0 || (leg.side !== "buy" && leg.side !== "sell")) {
+        placement.unreadable += 1;
+        return;
+      }
+      placement.markers.push({ barTs: Number(key), close: price, side: leg.side, index, source: "fills", leg, order });
     });
   }
-  return markers.sort((a, b) => a.index - b.index || a.order - b.order);
+  placement.markers.sort((a, b) => a.index - b.index || a.order - b.order);
+  return placement;
 }
 
 const CHART_WIDTH = 640;
@@ -279,8 +309,8 @@ type ChartMarker = TradeMarker | FillMarker;
 export type PriceWithTradesChartProps = {
   series: PricePoint[] | null;
   markers: TradeMarker[];
-  /** Simulated fills to draw. Leave out while the overlay is off. */
-  fills?: FillMarker[];
+  /** The run's fills, placed. Leave out while the overlay is off. */
+  fills?: FillPlacement;
   /** A controlled range; leave out to let the chart keep its own. */
   visibleRange?: VisibleRange | null;
   onVisibleRangeChange?: (range: VisibleRange | null) => void;
@@ -295,6 +325,23 @@ const SOURCE_ORDER: Record<ChartMarker["source"], number> = { "trace.target": 0,
 
 function markerKey(marker: ChartMarker): string {
   return `${marker.source}:${marker.index}:${marker.side}` + (marker.source === "fills" ? `:${marker.order}` : "");
+}
+
+const plural = (n: number, label: string) => n + " " + label + (n === 1 ? "" : "s");
+
+/** What the fill overlay says: it follows the fills read, not the squares drawn. */
+function fillStatus(overlay: FillOverlay, fills: FillPlacement | undefined): string {
+  if (overlay === "reading") return "Reading fills…";
+  if (overlay === "unavailable") return "Fill markers unavailable.";
+  if (overlay !== "on" || fills === undefined) return "";
+  if (fills.total === 0) return "No simulated fills in this run.";
+  const missing = [
+    fills.repeated ? `${fills.repeated} on a repeated bar time` : "",
+    fills.unmatched ? `${fills.unmatched} with no matching numeric bar time` : "",
+    fills.unreadable ? `${fills.unreadable} with an unreadable price or side` : "",
+  ].filter(Boolean);
+  return `Showing ${fills.markers.length} of ${plural(fills.total, "simulated fill")}.` +
+    (missing.length ? ` Not drawn: ${missing.join(", ")}.` : "");
 }
 
 function titleFor(marker: ChartMarker): string {
@@ -343,12 +390,12 @@ export function PriceWithTradesChart({
   const events = useMemo(() => {
     const inside = (marker: ChartMarker) => marker.index >= startIndex && marker.index <= endIndex;
     const rows: ChartMarker[] = markers.filter(inside);
-    return (fills ? rows.concat(fills.filter(inside)) : rows)
+    return (fills ? rows.concat(fills.markers.filter(inside)) : rows)
       .sort((a, b) => a.index - b.index || SOURCE_ORDER[a.source] - SOURCE_ORDER[b.source]);
   }, [markers, fills, startIndex, endIndex]);
 
-  // The slider's marker is kept by identity, so a late fill read or a zoom
-  // never swaps it for a neighbour. Out of view, the nearest bar stands in.
+  // The slider's marker is kept by identity, so a late fill read never
+  // swaps it. While a zoom hides it, the marker nearest its bar stands in.
   const [picked, setPicked] = useState<{ series: PricePoint[] | null; key: string; index: number } | null>(null);
   const chosen = picked?.series === series ? picked : null;
   const position = useMemo(() => {
@@ -366,12 +413,16 @@ export function PriceWithTradesChart({
   const pick = useCallback((marker: ChartMarker) => {
     setPicked({ series, key: markerKey(marker), index: marker.index });
   }, [series]);
+  // Said politely once a marker opens its row; focus stays in the chart.
+  const [opened, setOpened] = useState<{ series: PricePoint[] | null; text: string } | null>(null);
   const open = useCallback((marker: ChartMarker) => {
     pick(marker);
+    setOpened({ series, text: `Bar ${marker.index} opened in the trace list: ${titleFor(marker)}.` });
     onOpenBar?.(marker.index);
-  }, [pick, onOpenBar]);
+  }, [pick, series, onOpenBar]);
   const interactive = onOpenBar !== undefined;
-  const drawnFills = fills !== undefined && fills.length > 0;
+  const drawnFills = fills !== undefined && fills.markers.length > 0;
+  const zoomed = startIndex !== 0 || endIndex !== last;
 
   return (
     <section
@@ -384,10 +435,11 @@ export function PriceWithTradesChart({
         <p className="kbot-research__price-trades-source">
           Triangles show entry and exit signals. A signal can occur without a fill.
           {markers.some((marker) => marker.source === "receipt.trades")
-            ? " Diamonds show receipt rows at the bar close. A hollow diamond surrounds a signal at the same time. Fill prices are unknown here."
+            ? " Diamonds show receipt rows at the bar close. A hollow diamond surrounds a signal at the same time." +
+              (drawnFills ? " Receipt rows carry no fill price." : " Fill prices are unknown here.")
             : null}
           {drawnFills
-            ? " Squares show simulated fills at their recorded prices. An outlined square is a stop fill."
+            ? " Squares show simulated fills at their recorded prices, with a point on top for a buy and underneath for a sell. An outlined square is a stop fill."
             : null}
         </p>
         <p className="kbot-research__price-trades-source">
@@ -428,7 +480,8 @@ export function PriceWithTradesChart({
               />
             </label>
             <span className="kbot-research__price-window">Bars {startIndex}–{endIndex}</span>
-            <button type="button" disabled={startIndex === 0 && endIndex === last} onClick={() => change(null)}>
+            {/* Not disabled when there is nothing to reset, so focus stays on it. */}
+            <button type="button" aria-disabled={!zoomed} onClick={() => { if (zoomed) change(null); }}>
               Reset zoom
             </button>
           </div>
@@ -438,54 +491,52 @@ export function PriceWithTradesChart({
             open={interactive ? open : undefined}
             current={interactive && chosen !== null ? current : null}
           />
-          {interactive && current !== null ? (
-            <div className="kbot-research__price-controls">
-              <label className="kbot-research__price-range">
-                Marker
-                <input
-                  type="range"
-                  min={0}
-                  max={events.length - 1}
-                  value={position}
-                  aria-valuetext={`${position + 1} of ${events.length}: ${titleFor(current)}, bar ${current.index}`}
-                  onChange={(event) => pick(events[Number(event.currentTarget.value)] ?? current)}
-                  onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
-                    if (event.key !== "Enter") return;
-                    event.preventDefault();
-                    open(current);
-                  }}
-                />
-              </label>
-              <span className="kbot-research__price-window">{position + 1} of {events.length}</span>
-              <button type="button" onClick={() => open(current)}>
-                Open bar {current.index} · {titleFor(current)}
-              </button>
-            </div>
-          ) : null}
           {interactive ? (
             <div className="kbot-research__price-controls">
-              {onToggleFills ? (
+              {current !== null ? (
                 <>
-                  <button type="button" onClick={onToggleFills}>
-                    {fillOverlay === "off" ? "Show fill markers" : "Hide fill markers"}
+                  <label className="kbot-research__price-range">
+                    Marker
+                    <input
+                      type="range"
+                      min={0}
+                      max={events.length - 1}
+                      value={position}
+                      aria-valuetext={`${position + 1} of ${events.length}: ${titleFor(current)}, bar ${current.index}`}
+                      onChange={(event) => pick(events[Number(event.currentTarget.value)] ?? current)}
+                      onKeyDown={(event: KeyboardEvent<HTMLInputElement>) => {
+                        if (event.key !== "Enter") return;
+                        event.preventDefault();
+                        open(current);
+                      }}
+                    />
+                  </label>
+                  <span className="kbot-research__price-window">{position + 1} of {events.length}</span>
+                  <button type="button" onClick={() => open(current)}>
+                    Open bar {current.index} · {titleFor(current)}
                   </button>
-                  <span className="kbot-research__price-window" role="status">
-                    {fillOverlay === "reading"
-                      ? "Reading fills…"
-                      : fillOverlay === "unavailable"
-                        ? "Fill markers unavailable."
-                        : fillOverlay === "on" && !drawnFills
-                          ? "No simulated fills in this run."
-                          : ""}
-                  </span>
                 </>
-              ) : (
-                <p className="kbot-research__price-trades-source">
-                  To plot simulated fills, open a marker or select a trace row, then choose Show fill markers.
-                </p>
-              )}
+              ) : null}
+              <span className="kbot-research__price-window" role="status" data-testid="research-price-opened">
+                {opened?.series === series ? opened.text : ""}
+              </span>
             </div>
           ) : null}
+          <div className="kbot-research__price-controls">
+            {!interactive ? null : onToggleFills ? (
+              <button type="button" onClick={onToggleFills}>
+                {fillOverlay === "off" ? "Show fill markers" : "Hide fill markers"}
+              </button>
+            ) : (
+              <p className="kbot-research__price-trades-source">
+                To plot simulated fills, open a marker or select a trace row, then choose Show fill markers.
+              </p>
+            )}
+            {/* Mounted before its text changes, so the change is announced. */}
+            <span className="kbot-research__price-window" role="status" data-testid="research-price-fill-status">
+              {fillStatus(fillOverlay, fills)}
+            </span>
+          </div>
         </>
       )}
     </section>
@@ -495,7 +546,7 @@ export function PriceWithTradesChart({
 // Keep sparse paths individually addressable. For a dense chart, batch by
 // side, provenance and symbol within four plot units. A hollow diamond
 // around a signal stays apart from solid receipt diamonds, and a stop
-// sale's outlined square apart from solid fill squares. Each original
+// fill's outlined square apart from solid fill squares. Each original
 // symbol remains a closed subpath at its own point and has a corresponding
 // bar timestamp.
 function markerBatches(
@@ -584,8 +635,13 @@ function PriceWithTradesSvg({
       .map(index => `${xAt(series[index].index).toFixed(2)},${yAt(series[index].close).toFixed(2)}`)
       .join(" ");
     const yTicks = [max, (max + min) / 2, min];
-    // Labelled to the precision the step between ticks needs, no more (M39.41).
-    const tickPlaces = axisDecimals(series.map((point) => point.close), yTicks);
+    // Labelled to the precision the step between ticks needs, no more (M39.41),
+    // over every price drawn: the closes and any fill.
+    const tickPlaces = axisDecimals(
+      series.map((point) => point.close)
+        .concat(markers.filter((marker) => marker.source === "fills").map((marker) => marker.close)),
+      yTicks,
+    );
     const signalBars = new Set(markers.filter(m => m.source === "trace.target" && !m.indexOnly).map(m => m.barTs));
     const isShared = (m: ChartMarker) => m.source === "fills"
       ? m.leg.is_stop
@@ -641,8 +697,14 @@ function PriceWithTradesSvg({
           const path = batch.map((point) => {
             const x = xAt(point.index);
             const y = yAt(point.close);
-            // Squares: a simulated fill at its recorded price.
-            if (fill) return `M ${(x - 4).toFixed(2)} ${(y - 4).toFixed(2)} h8v8h-8Z`;
+            // Squares centred on a simulated fill's recorded price, with a
+            // point on top for a buy and underneath for a sell. Relative
+            // edges keep that outline in a dense batch.
+            if (fill) {
+              return isBuy
+                ? `M ${(x - 4).toFixed(2)} ${(y + 4).toFixed(2)} v-8 l4 -5 4 5 v8Z`
+                : `M ${(x - 4).toFixed(2)} ${(y - 4).toFixed(2)} v8 l4 5 4 -5 v-8Z`;
+            }
             // Triangles: buy points up, sell points down — at the signal close.
             // Relative edges preserve the triangle at its original tip.
             return shared
@@ -694,11 +756,10 @@ function PriceWithTradesSvg({
   const exits = markers.filter((marker) => marker.source === "trace.target" && marker.side === "sell").length;
   const fills = markers.filter((marker) => marker.source === "fills").length;
   const receipts = markers.length - entries - exits - fills;
-  const count = (n: number, label: string) => n + " " + label + (n === 1 ? "" : "s");
   const description = [
-    "Price and signals", count(series.length, "bar"), count(entries, "entry signal"),
-    count(exits, "exit signal"), count(receipts, "receipt marker"),
-    ...(fills ? [count(fills, "simulated fill")] : []),
+    "Price and signals", plural(series.length, "bar"), plural(entries, "entry signal"),
+    plural(exits, "exit signal"), plural(receipts, "receipt marker"),
+    ...(fills ? [plural(fills, "simulated fill")] : []),
   ].join(", ");
 
   return (
@@ -710,14 +771,24 @@ function PriceWithTradesSvg({
       aria-label={description}
     >
       {drawing}
+      {/* A light ring on a dark halo shows on the line and clears a hollow diamond. */}
       {current ? (
-        <circle
-          className="kbot-research__price-trades-current"
-          data-testid="research-price-current-marker"
-          cx={xAt(current.index)}
-          cy={yAt(current.close)}
-          r={10}
-        />
+        <>
+          <circle
+            className="kbot-research__price-trades-current-halo"
+            data-testid="research-price-current-halo"
+            cx={xAt(current.index)}
+            cy={yAt(current.close)}
+            r={15}
+          />
+          <circle
+            className="kbot-research__price-trades-current"
+            data-testid="research-price-current-marker"
+            cx={xAt(current.index)}
+            cy={yAt(current.close)}
+            r={15}
+          />
+        </>
       ) : null}
     </svg>
   );

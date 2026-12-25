@@ -14,16 +14,21 @@ simulated execution prices.
 **Start bar** and **End bar** zoom the price chart to trace positions,
 counted from zero, both ends included. The result details repeat the
 range as Price chart bars, and **Reset zoom** shows every bar again.
-Click a marker to open its trace row, even one the list has not shown
-yet. The **Marker** slider steps through every marker in view, including
-markers that overlap; press Enter or **Open bar** to open its row.
+Click a marker to open its own trace row, even one the list has not shown
+yet, and even when rows repeat a time. The **Marker** slider steps through
+every marker in view, including markers that overlap; press Enter or
+**Open bar** to open its row.
 
 Simulated fills appear only when you ask: open a marker, or select a row
 and choose **Show fill markers**. Squares mark each simulated fill at its
-recorded price, not at the signal close. An outlined square is a stop
-fill, so a buy and its stop sale on one bar both show. Fills read for the
-bar detail do not change the chart. A row without a time is never matched
-to a fill or receipt row by its position.
+recorded price, not at the signal close, with a point on top for a buy and
+underneath for a sell. An outlined square is a stop fill, so a buy and its
+stop sale on one bar both show. Fills read for the bar detail do not
+change the chart. A fill is drawn only on the one row with its time: when
+rows repeat a time, the run's fills cannot say which row a fill belongs
+to, so it gets no square. The status beside the button counts fills not
+drawn, and says a run has no simulated fills only when it has none. A row
+without a time is never matched to a fill or receipt row by its position.
 
 ## CLI
 
