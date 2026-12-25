@@ -9,7 +9,7 @@
  * The id is model-chosen text, so it never becomes part of a selector: the
  * element is found by comparing each `data-testid` value as a string.
  */
-import { useEffect } from "react";
+import { useLayoutEffect } from "react";
 import "./krell.css";
 
 const HIGHLIGHT_MS = 4000;
@@ -27,7 +27,7 @@ function elementWithTestId(testId: string): Element | null {
  * highlight event, so Krell naming the same element again outlines it again.
  */
 export function useKrellHighlight(testId: string | null, nonce = 0): void {
-  useEffect(() => {
+  useLayoutEffect(() => {
     if (!testId) return;
     const element = elementWithTestId(testId);
     if (!element) return;

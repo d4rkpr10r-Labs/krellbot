@@ -1,0 +1,788 @@
+{
+ "default_costs": {
+  "job_id": "_Sr5td9zci5ixcHz",
+  "schema_version": "1",
+  "state": "succeeded",
+  "sweep": {
+   "basis": "backtest",
+   "best": {
+    "code": null,
+    "cost_scenario": 0,
+    "metric_value": 1.4321276430332004,
+    "parameters": {
+     "risk.max_account_pct": 100,
+     "risk.stop.pct": 50
+    },
+    "run_id": "7a8cb9554cfb250617dc9f9865e2329842b4f9ba9c240e89062e12f6e0b9564d",
+    "state": "succeeded",
+    "trial_id": "t02"
+   },
+   "best_by_cost_scenario": [
+    {
+     "best": {
+      "code": null,
+      "cost_scenario": 0,
+      "metric_value": 1.4321276430332004,
+      "parameters": {
+       "risk.max_account_pct": 100,
+       "risk.stop.pct": 50
+      },
+      "run_id": "7a8cb9554cfb250617dc9f9865e2329842b4f9ba9c240e89062e12f6e0b9564d",
+      "state": "succeeded",
+      "trial_id": "t02"
+     },
+     "fee_bps": null,
+     "index": 0,
+     "slippage_bps": null
+    }
+   ],
+   "complete": true,
+   "cost_scenarios": [
+    {
+     "fee_bps": null,
+     "index": 0,
+     "slippage_bps": null
+    }
+   ],
+   "coverage": {
+    "bar_count": 19,
+    "data_manifest_sha256": "54340f4ca18524d92f6f44c7795cae4bf3009d7e809e3a27f34f4bb0fd7a83ce",
+    "dropped_rows": 0,
+    "duplicate_count": 0,
+    "expected_bars": 19,
+    "first_bar_ms": 1772420400000,
+    "label": "complete",
+    "last_bar_ms": 1772485200000,
+    "missing_count": 0,
+    "missing_first": [],
+    "off_grid_count": 0,
+    "pair": "SUIUSD",
+    "schema_version": "1",
+    "source_kind": "user CSV \u2014 venue not verified",
+    "tf": "1h",
+    "timestamp_semantic": "bar_open",
+    "venue": "kraken",
+    "window_sha256": "085ea3a9c159f62e4afc18a25f49b91050fc81c6484749595834194a1779d0af"
+   },
+   "holdout": {
+    "code": "optimizer_development_only",
+    "label": null,
+    "message": "A holdout is locked for this strategy on this market. Bayesian search chose its variants from development results, so it never scores the holdout and records no reveal. When the search ended, the lock covered no bars scored by a trial that succeeded.",
+    "metrics": null,
+    "reveal": null,
+    "run": null,
+    "run_id": null,
+    "status": "not_scored",
+    "trial_id": null,
+    "window": null
+   },
+   "labels": [
+    "simulated"
+   ],
+   "ledger": [
+    {
+     "config_sha256": "3e9ac80a7f48b342f3d61785157473e2c664c0385f967877c0ee1ddc1922314c",
+     "experiment_id": "_Sr5td9zci5ixcHz",
+     "state": "succeeded",
+     "trial_id": "t01"
+    },
+    {
+     "config_sha256": "95369143b37e39a04a7b39821e8dee4c8af9b4dbf6d01e2d89b5f50217935624",
+     "experiment_id": "_Sr5td9zci5ixcHz",
+     "state": "succeeded",
+     "trial_id": "t02"
+    },
+    {
+     "config_sha256": "70c14fc12f657f857ac73fb4edb5f6e6c110b7763ef01ef1fcfe21e347470065",
+     "experiment_id": "_Sr5td9zci5ixcHz",
+     "state": "succeeded",
+     "trial_id": "t03"
+    }
+   ],
+   "neighbours": [
+    {
+     "best_value": 50,
+     "higher": null,
+     "lower": {
+      "code": null,
+      "cost_scenario": 0,
+      "metric_value": 1.4321276430332004,
+      "parameters": {
+       "risk.max_account_pct": 100,
+       "risk.stop.pct": 5
+      },
+      "run_id": "263f3768bda1fa73821838a3a74c091abd957891c3856d53c88091c46aed2827",
+      "state": "succeeded",
+      "trial_id": "t03",
+      "value": 5
+     },
+     "path": "risk.stop.pct"
+    },
+    {
+     "best_value": 100,
+     "higher": null,
+     "lower": null,
+     "path": "risk.max_account_pct"
+    }
+   ],
+   "note": null,
+   "optimizer": {
+    "budget": 3,
+    "candidates": 9,
+    "model": "gp_ucb_v1",
+    "proposals": [
+     {
+      "mean": "0.000000000000",
+      "prior_scores": 0,
+      "spread": "1.000000000000",
+      "trial_id": "t01",
+      "upper_bound": "1.5000000000000"
+     },
+     {
+      "mean": "0.000000000000",
+      "prior_scores": 1,
+      "spread": "0.998064339480",
+      "trial_id": "t02",
+      "upper_bound": "1.4970965092200"
+     },
+     {
+      "mean": "0.395778364116",
+      "prior_scores": 2,
+      "spread": "0.862369989980",
+      "trial_id": "t03",
+      "upper_bound": "1.6893333490860"
+     }
+    ]
+   },
+   "parameters": [
+    {
+     "path": "risk.stop.pct",
+     "type": "number",
+     "values": [
+      2,
+      5,
+      50
+     ]
+    },
+    {
+     "path": "risk.max_account_pct",
+     "type": "integer",
+     "values": [
+      25,
+      50,
+      100
+     ]
+    }
+   ],
+   "selection": {
+    "cost_scenario": 0,
+    "direction": "higher",
+    "metric": "total_return_pct",
+    "rule": "The best trial has the best value of the selection metric among the trials at the first cost scenario that succeeded with a value for it (higher is better, or lower for max_drawdown_pct); a tie goes to the earliest trial."
+   },
+   "trial_count": 3,
+   "trials": [
+    {
+     "code": null,
+     "config_sha256": "3e9ac80a7f48b342f3d61785157473e2c664c0385f967877c0ee1ddc1922314c",
+     "cost_scenario": 0,
+     "fee_bps": null,
+     "grid_position": [
+      0,
+      0
+     ],
+     "index": 0,
+     "label": "development",
+     "message": null,
+     "metrics": {
+      "buy_and_hold": {
+       "cagr_pct": null,
+       "exposure_pct": 94.73684210526315,
+       "max_drawdown_pct": 96.74607140330602,
+       "per_year": {
+        "2026": -95.8135872681878
+       },
+       "return_to_dd": null,
+       "total_return_pct": -95.8135872681878,
+       "trade_count": 0
+      },
+      "cagr_pct": null,
+      "exposure_pct": 15.789473684210526,
+      "max_drawdown_pct": 1.2183700042052223,
+      "per_year": {
+       "2026": -0.09439371725672879
+      },
+      "return_to_dd": null,
+      "total_return_pct": -0.09439371725672879,
+      "trade_count": 1
+     },
+     "pack_sha256": "436aa835c512ff679ac7afcc354701ca54d9e33590a66259356469d9533ae66c",
+     "parameters": {
+      "risk.max_account_pct": 25,
+      "risk.stop.pct": 2
+     },
+     "run": {
+      "inputs": {
+       "data_manifest_sha256": "54340f4ca18524d92f6f44c7795cae4bf3009d7e809e3a27f34f4bb0fd7a83ce",
+       "engine_version": "0.9.7",
+       "fee_bps": 40,
+       "from_ms": 1772420400000,
+       "holdout_from_ms": null,
+       "holdout_to_ms": null,
+       "pack_sha256": "436aa835c512ff679ac7afcc354701ca54d9e33590a66259356469d9533ae66c",
+       "pair": "SUIUSD",
+       "slippage_bps": 5,
+       "slippage_mult": 1.0,
+       "tf": "1h",
+       "to_ms": 1772485200000,
+       "venue": "kraken"
+      },
+      "receipt_canonical_sha256": "a0190f741558e74b443b4efe6b64531f77c2270b581254077e24b6bf1e707380",
+      "request": {
+       "revision_id": null,
+       "strategy_id": "sma-cross"
+      },
+      "run_id": "5e2dcaccbcd47b08fe96741a65eb6ca4cc9891bfc191ac5201764039bce1d55a",
+      "schema_version": "1",
+      "state": "succeeded"
+     },
+     "run_id": "5e2dcaccbcd47b08fe96741a65eb6ca4cc9891bfc191ac5201764039bce1d55a",
+     "slippage_bps": null,
+     "state": "succeeded",
+     "trial_id": "t01"
+    },
+    {
+     "code": null,
+     "config_sha256": "95369143b37e39a04a7b39821e8dee4c8af9b4dbf6d01e2d89b5f50217935624",
+     "cost_scenario": 0,
+     "fee_bps": null,
+     "grid_position": [
+      2,
+      2
+     ],
+     "index": 1,
+     "label": "development",
+     "message": null,
+     "metrics": {
+      "buy_and_hold": {
+       "cagr_pct": null,
+       "exposure_pct": 94.73684210526315,
+       "max_drawdown_pct": 96.74607140330602,
+       "per_year": {
+        "2026": -95.8135872681878
+       },
+       "return_to_dd": null,
+       "total_return_pct": -95.8135872681878,
+       "trade_count": 0
+      },
+      "cagr_pct": null,
+      "exposure_pct": 15.789473684210526,
+      "max_drawdown_pct": 3.0188374193410263,
+      "per_year": {
+       "2026": 1.4321276430332004
+      },
+      "return_to_dd": null,
+      "total_return_pct": 1.4321276430332004,
+      "trade_count": 1
+     },
+     "pack_sha256": "ce3aa306637e1e85952fbe2917b756f5268d6872cc5d0a9b3c9ee15c1b1ee038",
+     "parameters": {
+      "risk.max_account_pct": 100,
+      "risk.stop.pct": 50
+     },
+     "run": {
+      "inputs": {
+       "data_manifest_sha256": "54340f4ca18524d92f6f44c7795cae4bf3009d7e809e3a27f34f4bb0fd7a83ce",
+       "engine_version": "0.9.7",
+       "fee_bps": 40,
+       "from_ms": 1772420400000,
+       "holdout_from_ms": null,
+       "holdout_to_ms": null,
+       "pack_sha256": "ce3aa306637e1e85952fbe2917b756f5268d6872cc5d0a9b3c9ee15c1b1ee038",
+       "pair": "SUIUSD",
+       "slippage_bps": 5,
+       "slippage_mult": 1.0,
+       "tf": "1h",
+       "to_ms": 1772485200000,
+       "venue": "kraken"
+      },
+      "receipt_canonical_sha256": "c5c488c143fdd7ab0a1a35dc58e8ec353ed5c75dccf379c365f374013f3b656f",
+      "request": {
+       "revision_id": null,
+       "strategy_id": "sma-cross"
+      },
+      "run_id": "7a8cb9554cfb250617dc9f9865e2329842b4f9ba9c240e89062e12f6e0b9564d",
+      "schema_version": "1",
+      "state": "succeeded"
+     },
+     "run_id": "7a8cb9554cfb250617dc9f9865e2329842b4f9ba9c240e89062e12f6e0b9564d",
+     "slippage_bps": null,
+     "state": "succeeded",
+     "trial_id": "t02"
+    },
+    {
+     "code": null,
+     "config_sha256": "70c14fc12f657f857ac73fb4edb5f6e6c110b7763ef01ef1fcfe21e347470065",
+     "cost_scenario": 0,
+     "fee_bps": null,
+     "grid_position": [
+      1,
+      2
+     ],
+     "index": 2,
+     "label": "development",
+     "message": null,
+     "metrics": {
+      "buy_and_hold": {
+       "cagr_pct": null,
+       "exposure_pct": 94.73684210526315,
+       "max_drawdown_pct": 96.74607140330602,
+       "per_year": {
+        "2026": -95.8135872681878
+       },
+       "return_to_dd": null,
+       "total_return_pct": -95.8135872681878,
+       "trade_count": 0
+      },
+      "cagr_pct": null,
+      "exposure_pct": 15.789473684210526,
+      "max_drawdown_pct": 3.0188374193410263,
+      "per_year": {
+       "2026": 1.4321276430332004
+      },
+      "return_to_dd": null,
+      "total_return_pct": 1.4321276430332004,
+      "trade_count": 1
+     },
+     "pack_sha256": "5f397b39775628edebdb6a5e87d89ec7fa0a10d9ebb7876cc33ed1147720552f",
+     "parameters": {
+      "risk.max_account_pct": 100,
+      "risk.stop.pct": 5
+     },
+     "run": {
+      "inputs": {
+       "data_manifest_sha256": "54340f4ca18524d92f6f44c7795cae4bf3009d7e809e3a27f34f4bb0fd7a83ce",
+       "engine_version": "0.9.7",
+       "fee_bps": 40,
+       "from_ms": 1772420400000,
+       "holdout_from_ms": null,
+       "holdout_to_ms": null,
+       "pack_sha256": "5f397b39775628edebdb6a5e87d89ec7fa0a10d9ebb7876cc33ed1147720552f",
+       "pair": "SUIUSD",
+       "slippage_bps": 5,
+       "slippage_mult": 1.0,
+       "tf": "1h",
+       "to_ms": 1772485200000,
+       "venue": "kraken"
+      },
+      "receipt_canonical_sha256": "a792db5994c06c2bd28aa63c96e809f0d17f50183685cf4004057910a63de66e",
+      "request": {
+       "revision_id": null,
+       "strategy_id": "sma-cross"
+      },
+      "run_id": "263f3768bda1fa73821838a3a74c091abd957891c3856d53c88091c46aed2827",
+      "schema_version": "1",
+      "state": "succeeded"
+     },
+     "run_id": "263f3768bda1fa73821838a3a74c091abd957891c3856d53c88091c46aed2827",
+     "slippage_bps": null,
+     "state": "succeeded",
+     "trial_id": "t03"
+    }
+   ]
+  }
+ },
+ "fee_only": {
+  "job_id": "K8CmYHMXTKbn4HFT",
+  "schema_version": "1",
+  "state": "succeeded",
+  "sweep": {
+   "basis": "backtest",
+   "best": {
+    "code": null,
+    "cost_scenario": 0,
+    "metric_value": 2.3483759706075653,
+    "parameters": {
+     "risk.max_account_pct": 100,
+     "risk.stop.pct": 50
+    },
+    "run_id": "15f53f51aafe4b19dff1443ad9e954e7698e80c7c5e171e4104908a01085b704",
+    "state": "succeeded",
+    "trial_id": "t02"
+   },
+   "best_by_cost_scenario": [
+    {
+     "best": {
+      "code": null,
+      "cost_scenario": 0,
+      "metric_value": 2.3483759706075653,
+      "parameters": {
+       "risk.max_account_pct": 100,
+       "risk.stop.pct": 50
+      },
+      "run_id": "15f53f51aafe4b19dff1443ad9e954e7698e80c7c5e171e4104908a01085b704",
+      "state": "succeeded",
+      "trial_id": "t02"
+     },
+     "fee_bps": 10,
+     "index": 0,
+     "slippage_bps": null
+    }
+   ],
+   "complete": true,
+   "cost_scenarios": [
+    {
+     "fee_bps": 10,
+     "index": 0,
+     "slippage_bps": null
+    }
+   ],
+   "coverage": {
+    "bar_count": 19,
+    "data_manifest_sha256": "54340f4ca18524d92f6f44c7795cae4bf3009d7e809e3a27f34f4bb0fd7a83ce",
+    "dropped_rows": 0,
+    "duplicate_count": 0,
+    "expected_bars": 19,
+    "first_bar_ms": 1772420400000,
+    "label": "complete",
+    "last_bar_ms": 1772485200000,
+    "missing_count": 0,
+    "missing_first": [],
+    "off_grid_count": 0,
+    "pair": "SUIUSD",
+    "schema_version": "1",
+    "source_kind": "user CSV \u2014 venue not verified",
+    "tf": "1h",
+    "timestamp_semantic": "bar_open",
+    "venue": "kraken",
+    "window_sha256": "085ea3a9c159f62e4afc18a25f49b91050fc81c6484749595834194a1779d0af"
+   },
+   "holdout": {
+    "code": "holdout_not_locked",
+    "label": null,
+    "message": "No holdout is locked for this strategy on this market. Bayesian search never scores a holdout and records no reveal. Every trial here is in-sample.",
+    "metrics": null,
+    "reveal": null,
+    "run": null,
+    "run_id": null,
+    "status": "no_lock",
+    "trial_id": null,
+    "window": null
+   },
+   "labels": [
+    "simulated"
+   ],
+   "ledger": [
+    {
+     "config_sha256": "414ff820a58c2f5a7c9afcf30314b2090b209dafd7417dd772761a6fbd2c5de8",
+     "experiment_id": "K8CmYHMXTKbn4HFT",
+     "state": "succeeded",
+     "trial_id": "t01"
+    },
+    {
+     "config_sha256": "f161af3297f70bdb99f3a13f08b7422d6c789fef8362f330779b5cfd1e938286",
+     "experiment_id": "K8CmYHMXTKbn4HFT",
+     "state": "succeeded",
+     "trial_id": "t02"
+    },
+    {
+     "config_sha256": "54bf1c933e78019db942f2ee1fb20933dc8364677fa09d23124de57785b9cbd8",
+     "experiment_id": "K8CmYHMXTKbn4HFT",
+     "state": "succeeded",
+     "trial_id": "t03"
+    }
+   ],
+   "neighbours": [
+    {
+     "best_value": 50,
+     "higher": null,
+     "lower": {
+      "code": null,
+      "cost_scenario": 0,
+      "metric_value": 2.3483759706075653,
+      "parameters": {
+       "risk.max_account_pct": 100,
+       "risk.stop.pct": 5
+      },
+      "run_id": "e4f22902204065c56675ce9405bd7590f4559464e716f7179621c4cd9bc2bc54",
+      "state": "succeeded",
+      "trial_id": "t03",
+      "value": 5
+     },
+     "path": "risk.stop.pct"
+    },
+    {
+     "best_value": 100,
+     "higher": null,
+     "lower": null,
+     "path": "risk.max_account_pct"
+    }
+   ],
+   "note": null,
+   "optimizer": {
+    "budget": 3,
+    "candidates": 9,
+    "model": "gp_ucb_v1",
+    "proposals": [
+     {
+      "mean": "0.000000000000",
+      "prior_scores": 0,
+      "spread": "1.000000000000",
+      "trial_id": "t01",
+      "upper_bound": "1.5000000000000"
+     },
+     {
+      "mean": "0.000000000000",
+      "prior_scores": 1,
+      "spread": "0.998064339480",
+      "trial_id": "t02",
+      "upper_bound": "1.4970965092200"
+     },
+     {
+      "mean": "0.395778364116",
+      "prior_scores": 2,
+      "spread": "0.862369989980",
+      "trial_id": "t03",
+      "upper_bound": "1.6893333490860"
+     }
+    ]
+   },
+   "parameters": [
+    {
+     "path": "risk.stop.pct",
+     "type": "number",
+     "values": [
+      2,
+      5,
+      50
+     ]
+    },
+    {
+     "path": "risk.max_account_pct",
+     "type": "integer",
+     "values": [
+      25,
+      50,
+      100
+     ]
+    }
+   ],
+   "selection": {
+    "cost_scenario": 0,
+    "direction": "higher",
+    "metric": "total_return_pct",
+    "rule": "The best trial has the best value of the selection metric among the trials at the first cost scenario that succeeded with a value for it (higher is better, or lower for max_drawdown_pct); a tie goes to the earliest trial."
+   },
+   "trial_count": 3,
+   "trials": [
+    {
+     "code": null,
+     "config_sha256": "414ff820a58c2f5a7c9afcf30314b2090b209dafd7417dd772761a6fbd2c5de8",
+     "cost_scenario": 0,
+     "fee_bps": 10,
+     "grid_position": [
+      0,
+      0
+     ],
+     "index": 0,
+     "label": "development",
+     "message": null,
+     "metrics": {
+      "buy_and_hold": {
+       "cagr_pct": null,
+       "exposure_pct": 94.73684210526315,
+       "max_drawdown_pct": 96.7460714066667,
+       "per_year": {
+        "2026": -95.80104058073054
+       },
+       "return_to_dd": null,
+       "total_return_pct": -95.80104058073054,
+       "trade_count": 0
+      },
+      "cagr_pct": null,
+      "exposure_pct": 15.789473684210526,
+      "max_drawdown_pct": 1.1481636293837951,
+      "per_year": {
+       "2026": 0.12901991661729018
+      },
+      "return_to_dd": null,
+      "total_return_pct": 0.12901991661729018,
+      "trade_count": 1
+     },
+     "pack_sha256": "436aa835c512ff679ac7afcc354701ca54d9e33590a66259356469d9533ae66c",
+     "parameters": {
+      "risk.max_account_pct": 25,
+      "risk.stop.pct": 2
+     },
+     "run": {
+      "inputs": {
+       "data_manifest_sha256": "54340f4ca18524d92f6f44c7795cae4bf3009d7e809e3a27f34f4bb0fd7a83ce",
+       "engine_version": "0.9.7",
+       "fee_bps": 10,
+       "from_ms": 1772420400000,
+       "holdout_from_ms": null,
+       "holdout_to_ms": null,
+       "pack_sha256": "436aa835c512ff679ac7afcc354701ca54d9e33590a66259356469d9533ae66c",
+       "pair": "SUIUSD",
+       "slippage_bps": 5,
+       "slippage_mult": 1.0,
+       "tf": "1h",
+       "to_ms": 1772485200000,
+       "venue": "kraken"
+      },
+      "receipt_canonical_sha256": "14e202faa8ba3fdacc9a9818e69043a92b0fe03575950c91d6921f2c8be39794",
+      "request": {
+       "revision_id": null,
+       "strategy_id": "sma-cross"
+      },
+      "run_id": "308932249a437695f876dc66eeece67efe7be2ff82744bd3cef6ebc8401774a9",
+      "schema_version": "1",
+      "state": "succeeded"
+     },
+     "run_id": "308932249a437695f876dc66eeece67efe7be2ff82744bd3cef6ebc8401774a9",
+     "slippage_bps": null,
+     "state": "succeeded",
+     "trial_id": "t01"
+    },
+    {
+     "code": null,
+     "config_sha256": "f161af3297f70bdb99f3a13f08b7422d6c789fef8362f330779b5cfd1e938286",
+     "cost_scenario": 0,
+     "fee_bps": 10,
+     "grid_position": [
+      2,
+      2
+     ],
+     "index": 1,
+     "label": "development",
+     "message": null,
+     "metrics": {
+      "buy_and_hold": {
+       "cagr_pct": null,
+       "exposure_pct": 94.73684210526315,
+       "max_drawdown_pct": 96.7460714066667,
+       "per_year": {
+        "2026": -95.80104058073054
+       },
+       "return_to_dd": null,
+       "total_return_pct": -95.80104058073054,
+       "trade_count": 0
+      },
+      "cagr_pct": null,
+      "exposure_pct": 15.789473684210526,
+      "max_drawdown_pct": 2.7267254838604646,
+      "per_year": {
+       "2026": 2.3483759706075653
+      },
+      "return_to_dd": null,
+      "total_return_pct": 2.3483759706075653,
+      "trade_count": 1
+     },
+     "pack_sha256": "ce3aa306637e1e85952fbe2917b756f5268d6872cc5d0a9b3c9ee15c1b1ee038",
+     "parameters": {
+      "risk.max_account_pct": 100,
+      "risk.stop.pct": 50
+     },
+     "run": {
+      "inputs": {
+       "data_manifest_sha256": "54340f4ca18524d92f6f44c7795cae4bf3009d7e809e3a27f34f4bb0fd7a83ce",
+       "engine_version": "0.9.7",
+       "fee_bps": 10,
+       "from_ms": 1772420400000,
+       "holdout_from_ms": null,
+       "holdout_to_ms": null,
+       "pack_sha256": "ce3aa306637e1e85952fbe2917b756f5268d6872cc5d0a9b3c9ee15c1b1ee038",
+       "pair": "SUIUSD",
+       "slippage_bps": 5,
+       "slippage_mult": 1.0,
+       "tf": "1h",
+       "to_ms": 1772485200000,
+       "venue": "kraken"
+      },
+      "receipt_canonical_sha256": "291f4a268a99825a3acca74815a2332f16618347657e8b431c5ea9967fd5a7cc",
+      "request": {
+       "revision_id": null,
+       "strategy_id": "sma-cross"
+      },
+      "run_id": "15f53f51aafe4b19dff1443ad9e954e7698e80c7c5e171e4104908a01085b704",
+      "schema_version": "1",
+      "state": "succeeded"
+     },
+     "run_id": "15f53f51aafe4b19dff1443ad9e954e7698e80c7c5e171e4104908a01085b704",
+     "slippage_bps": null,
+     "state": "succeeded",
+     "trial_id": "t02"
+    },
+    {
+     "code": null,
+     "config_sha256": "54bf1c933e78019db942f2ee1fb20933dc8364677fa09d23124de57785b9cbd8",
+     "cost_scenario": 0,
+     "fee_bps": 10,
+     "grid_position": [
+      1,
+      2
+     ],
+     "index": 2,
+     "label": "development",
+     "message": null,
+     "metrics": {
+      "buy_and_hold": {
+       "cagr_pct": null,
+       "exposure_pct": 94.73684210526315,
+       "max_drawdown_pct": 96.7460714066667,
+       "per_year": {
+        "2026": -95.80104058073054
+       },
+       "return_to_dd": null,
+       "total_return_pct": -95.80104058073054,
+       "trade_count": 0
+      },
+      "cagr_pct": null,
+      "exposure_pct": 15.789473684210526,
+      "max_drawdown_pct": 2.7267254838604646,
+      "per_year": {
+       "2026": 2.3483759706075653
+      },
+      "return_to_dd": null,
+      "total_return_pct": 2.3483759706075653,
+      "trade_count": 1
+     },
+     "pack_sha256": "5f397b39775628edebdb6a5e87d89ec7fa0a10d9ebb7876cc33ed1147720552f",
+     "parameters": {
+      "risk.max_account_pct": 100,
+      "risk.stop.pct": 5
+     },
+     "run": {
+      "inputs": {
+       "data_manifest_sha256": "54340f4ca18524d92f6f44c7795cae4bf3009d7e809e3a27f34f4bb0fd7a83ce",
+       "engine_version": "0.9.7",
+       "fee_bps": 10,
+       "from_ms": 1772420400000,
+       "holdout_from_ms": null,
+       "holdout_to_ms": null,
+       "pack_sha256": "5f397b39775628edebdb6a5e87d89ec7fa0a10d9ebb7876cc33ed1147720552f",
+       "pair": "SUIUSD",
+       "slippage_bps": 5,
+       "slippage_mult": 1.0,
+       "tf": "1h",
+       "to_ms": 1772485200000,
+       "venue": "kraken"
+      },
+      "receipt_canonical_sha256": "277631c5e52ac68199d5e3b859be9114cbb5fe0b0c3aef4fc175a77e9ea25afa",
+      "request": {
+       "revision_id": null,
+       "strategy_id": "sma-cross"
+      },
+      "run_id": "e4f22902204065c56675ce9405bd7590f4559464e716f7179621c4cd9bc2bc54",
+      "schema_version": "1",
+      "state": "succeeded"
+     },
+     "run_id": "e4f22902204065c56675ce9405bd7590f4559464e716f7179621c4cd9bc2bc54",
+     "slippage_bps": null,
+     "state": "succeeded",
+     "trial_id": "t03"
+    }
+   ]
+  }
+ }
+}

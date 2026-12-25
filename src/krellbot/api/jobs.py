@@ -32,6 +32,7 @@ from __future__ import annotations
 import copy
 import datetime as _dt
 import hashlib
+import itertools
 import json
 import math
 import os
@@ -40,15 +41,18 @@ import secrets
 import threading
 import time
 from collections.abc import Callable, Iterator
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from fastapi.responses import JSONResponse
 
+from krellbot.api import fold_progress, trial_workers
+from krellbot.application import bayesian_sweep
 from krellbot.application.research_batch import (
     BATCH_PROGRESS_UNIT,
     CODE_MEMBER_CANCELLED,
@@ -64,15 +68,21 @@ from krellbot.application.research_batch import (
 from krellbot.application.research_portfolio import (
     CODE_PORTFOLIO_NOT_SAVED,
     CODE_PORTFOLIO_TIME_LIMIT,
+    POOL_PROFILE,
     PORTFOLIO_PROGRESS_UNIT,
     STATUS_CANCELLED,
     STATUS_NOT_RUN,
     STATUS_REFUSED,
     STATUS_SCORED,
     PortfolioRequestRefused,
+    bound_pools,
     finished_document,
     new_portfolio_document,
+    pool_requests,
+    pool_study_inputs,
+    pool_study_order,
     portfolio_request_refusal,
+    prepare_pools,
     prepare_portfolio,
     prepared_document,
     route_document,
@@ -80,8 +90,10 @@ from krellbot.application.research_portfolio import (
     run_message,
     run_prepared,
     scored_document,
+    scored_ledgers,
     time_limit_message,
 )
+from krellbot.application.research_resampling import completed_inputs, study_binding
 from krellbot.application.research_sweep import (
     CODE_BEST_TRIAL_SCORED_HOLDOUT,
     CODE_DATASET_CHANGED,
@@ -127,6 +139,7 @@ from krellbot.application.research_walk_forward import (
     CODE_WALK_FORWARD_DATASET_CHANGED,
     CODE_WALK_FORWARD_NOT_SAVED,
     CODE_WALK_FORWARD_TIME_LIMIT,
+    EXPANDED_PROFILE,
     GUARD_TRIAL_MESSAGE,
     OUT_OF_SAMPLE_NOT_SCORED,
     OUT_OF_SAMPLE_REFUSED,
@@ -156,6 +169,7 @@ from krellbot.application.research_walk_forward import (
     walk_forward_size_refusal,
     walk_forward_view,
 )
+from krellbot.domain.spot_fill_models import declaration as fill_model
 from krellbot.paths import atomic_write
 from krellbot.research.holdout import HoldoutOverlap, assert_disjoint
 from krellbot.research.holdout_locks import (
@@ -902,6 +916,16 @@ def _sweep_coverage(coverage: Any, sweep_digest: str) -> dict | None:
     return None
 
 
+def _overlaps(window: Any, lock: Any) -> bool:
+    """Whether a trial's scored ``(first_ms, last_ms)`` reaches ``lock``'s bounds (``research.holdout``)."""
+
+    try:
+        assert_disjoint(window[0], window[1], lock.holdout_from_ms, lock.holdout_to_ms)
+    except HoldoutOverlap:
+        return True
+    return False
+
+
 def _trace_window(detail: Any) -> tuple[int, int] | None:
     """The first and last bar a run's decision trace names; ``None`` when it names none."""
 
@@ -1147,6 +1171,12 @@ class _InternalJob:
         return copy.deepcopy(self.result)
 
 
+def _sweep_file_text(path: Path) -> str:
+    """A sweep store file's text (a test may hold a read here)."""
+
+    return path.read_text(encoding="utf-8")
+
+
 class JobManager:
     """Owns the bounded queue and workers for one FastAPI app.
 
@@ -1225,6 +1255,89 @@ class JobManager:
             holdout_reveal=internal.holdout_reveal,
         )
 
+    def _model_rows(self, internal: _InternalJob) -> list[dict]:
+        """Bind declarations to scored runs, in ledger order. Never label unscored rows."""
+        if internal.kind == JOB_KIND_RESEARCH_PORTFOLIO:
+            doc = self._read_portfolio(internal.id)
+            if not doc or doc.get("status") != STATUS_SCORED:
+                return []
+            inputs = doc["run_inputs"]
+            if compute_portfolio_run_id(inputs) != doc["run_id"]:
+                return []
+            # One row per ledger: a pooled study's pools, each at its own run id and interval.
+            return [
+                {
+                    "run_id": ledger["run_id"],
+                    "receipt_canonical_sha256": None,
+                    "model": fill_model("next_open", ledger["run_inputs"]["packs"][0]["tf"]),
+                }
+                for ledger in scored_ledgers(doc)
+            ]
+
+        if internal.kind == JOB_KIND_RESEARCH_BATCH:
+            batch = self._read_batch(internal.id) or {}
+            for member in batch["members"]:
+                if member["status"] == "ok" and (
+                    receipt_canonical_sha256(member["receipt"]) != member["run"]["receipt_canonical_sha256"]
+                ):
+                    return []
+            runs = self._member_runs(batch)
+        elif internal.kind == JOB_KIND_RESEARCH_SWEEP:
+            runs = self._sweep_runs(internal.id)
+        elif internal.kind == JOB_KIND_RESEARCH_WALK_FORWARD:
+            runs = self._walk_forward_runs(internal.id)
+        else:
+            runs = [internal.run]
+        rows = []
+        for run in runs:
+            if not isinstance(run, dict) or run.get("state") != JOB_STATE_SUCCEEDED:
+                continue
+            inputs = run["inputs"]
+            digest = run["receipt_canonical_sha256"]
+            if compute_run_id(**inputs) != run["run_id"]:
+                return []
+            if internal.kind == JOB_KIND_RESEARCH_BACKTEST and (
+                not internal.result or digest != receipt_canonical_sha256(internal.result["legacy_receipt"])
+            ):
+                return []
+            rows.append(
+                {
+                    "run_id": run["run_id"],
+                    "receipt_canonical_sha256": digest,
+                    "model": fill_model("next_open", inputs["tf"]),
+                }
+            )
+        return rows
+
+    def _model_receipt(self, internal: _InternalJob, *, record: bool = False) -> list[dict] | None:
+        """Keep legacy receipt bytes intact. Read only an exact match with the recorded assumptions."""
+        if internal.kind not in SUPPORTED_JOB_KINDS or _SIDE_CAR_JOB_ID.fullmatch(internal.id) is None:
+            return None
+        path = self._home / "research-fill-models" / f"{internal.id}.json"
+        try:
+            rows = self._model_rows(internal)
+            if not rows:
+                return None
+            encoded = json.dumps(rows, sort_keys=True, separators=(",", ":")).encode("utf-8")
+            if record:
+                path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+                atomic_write(path, encoded)
+            else:
+                with path.open("rb") as stream:
+                    if stream.read(len(encoded) + 1) != encoded:
+                        return None
+            return rows
+        except (OSError, TypeError, ValueError, IndexError, KeyError, OverflowError, RecursionError):
+            return None
+
+    def fill_models_for(self, job_id: str) -> list[dict] | None:
+        """Terminal records are immutable. Verify outside the manager lock."""
+        with self._lock:
+            internal = self._jobs.get(job_id)
+            if internal is None or internal.job.state not in JOB_STATES_TERMINAL:
+                return None
+        return self._model_receipt(internal)
+
     def _costs_path(self, job_id: str) -> Path | None:
         if _SIDE_CAR_JOB_ID.fullmatch(job_id) is None:
             return None
@@ -1250,6 +1363,35 @@ class JobManager:
         if _SIDE_CAR_JOB_ID.fullmatch(job_id) is None:
             return None
         return self._home / ANALYTICS_DIRNAME / f"{job_id}.json"
+
+    def _study_path(self, job_id: str) -> Path | None:
+        if not isinstance(job_id, str) or _SIDE_CAR_JOB_ID.fullmatch(job_id) is None:
+            return None
+        return self._home / "research-statistics" / f"{job_id}.sha256"
+
+    def _persist_study_evidence(self, internal: _InternalJob, inputs: str) -> None:
+        path = self._study_path(internal.id)
+        run = internal.run
+        if path is None or not run or not run.get("run_id") or not run.get("receipt_canonical_sha256"):
+            return
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            atomic_write(path, study_binding(internal.id, run["run_id"], run["receipt_canonical_sha256"], inputs))
+        except OSError:
+            # No commitment means no study. The receipt and analytics still stand.
+            return
+
+    def study_evidence_for(self, job_id: str) -> bytes | None:
+        """Read only the independent commitment written when the job succeeded."""
+        path = self._study_path(job_id)
+        if path is None:
+            return None
+        try:
+            with path.open("rb") as stream:
+                value = stream.read(65)
+            return value if len(value) == 64 else None
+        except OSError:
+            return None
 
     def _persist_analytics(self, internal: _InternalJob, analytics: dict) -> None:
         """Write the trade list and risk metrics side-car for a succeeded job.
@@ -1367,7 +1509,9 @@ class JobManager:
         Both live in the sweep store (``<home>/research-sweeps/<job_id>/``),
         outside ``research-jobs/``, and are rewritten whole, each by an atomic
         write, as each trial and each out-of-sample run is recorded. The
-        ledger goes first, so it is never behind the folds.
+        ledger goes first, so it is never behind the folds. An expanded fold
+        writes them at its boundaries, and a progress file after each trial
+        (``fold_progress``).
         """
         directory = self._sweep_dir(job_id)
         if directory is None:
@@ -1381,27 +1525,66 @@ class JobManager:
         return True
 
     def _read_walk_forward(self, job_id: str) -> tuple[dict, dict] | None:
-        """A research.walk_forward job's ``(ledger, folds document)``, when both are readable and name that job."""
+        """A research.walk_forward job's ``(ledger, folds document)``, when both are readable and name that job.
+
+        An expanded walk-forward is read twice (``_read_expanded_again``).
+        """
         directory = self._sweep_dir(job_id)
         if directory is None:
             return None
+        texts: dict[str, str] = {}
         documents: list[dict] = []
         for name in (LEDGER_FILENAME, WALK_FORWARD_FILENAME):
             try:
-                document = json.loads((directory / name).read_text(encoding="utf-8"))
+                texts[name] = _sweep_file_text(directory / name)
+                document = json.loads(texts[name])
             except (OSError, ValueError):
                 return None
             if not isinstance(document, dict) or document.get("job_id") != job_id:
                 return None
             documents.append(document)
-        if documents[1].get("profile") == "expanded_v1" and not documents[1].get("complete"):
-            from krellbot.api.fold_progress import recover
+        if documents[1].get("profile") != EXPANDED_PROFILE:
+            return documents[0], documents[1]
+        return self._read_expanded_again(directory, job_id, texts, documents[0], documents[1])
 
+    def _read_expanded_again(
+        self, directory: Path, job_id: str, texts: dict[str, str], ledger: dict, document: dict
+    ) -> tuple[dict, dict] | None:
+        """An expanded walk-forward's ``(ledger, folds document)``, its fold in flight extended by its progress files.
+
+        A running job deletes progress files after each full save, and writes
+        the ledger before the folds. So the progress files of the fold in
+        flight are read after the first read (``fold_progress.read_blocks``),
+        and then the folds and then the ledger are read again and used. A
+        file missed because a full save deleted it was in that save, which
+        the second read holds; the ledger read last is never behind the
+        folds. So a read never shows fewer trials or records than one that
+        ended before it began, with no clock, retry or lock. A bad progress
+        file is ignored (``fold_progress``); only a full save this cannot
+        read is refused, as above.
+        """
+        try:
+            blocks = fold_progress.read_blocks(directory, document) if document.get("complete") is not True else None
+        except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
+            return None
+        first = {LEDGER_FILENAME: ledger, WALK_FORWARD_FILENAME: document}
+        again: dict[str, dict] = {}
+        for name in (WALK_FORWARD_FILENAME, LEDGER_FILENAME):
             try:
-                recover(directory, *documents)
-            except (OSError, ValueError, TypeError, KeyError, IndexError):
+                text = _sweep_file_text(directory / name)
+                # Unchanged since the first read, which nothing has changed yet: used without parsing again.
+                again[name] = first[name] if text == texts[name] else json.loads(text)
+            except (OSError, ValueError):
                 return None
-        return documents[0], documents[1]
+            if not isinstance(again[name], dict) or again[name].get("job_id") != job_id:
+                return None
+        ledger, document = again[LEDGER_FILENAME], again[WALK_FORWARD_FILENAME]
+        if document.get("complete") is not True:
+            try:
+                fold_progress.recover(ledger, document, blocks)
+            except (ValueError, TypeError, KeyError, IndexError, AttributeError, RecursionError):
+                return None
+        return ledger, document
 
     def _walk_forward_runs(self, job_id: str) -> list:
         """The run records a walk-forward's folds hold, for variants tried; none when unreadable."""
@@ -1437,6 +1620,8 @@ class JobManager:
             return None
         if not isinstance(document, dict) or document.get("job_id") != job_id:
             return None
+        if not bound_pools(document, compute_portfolio_run_id):
+            return None
         return document
 
     def _keep_portfolio(self, internal: _InternalJob, outcome: dict) -> dict | None:
@@ -1452,6 +1637,8 @@ class JobManager:
             not isinstance(document, dict)
             or document.get("job_id") != internal.id
             or document.get("status") != STATUS_SCORED
+            # Never succeed with a result no reader could read back whole.
+            or not bound_pools(document, compute_portfolio_run_id)
             or not self._persist_portfolio(internal.id, document)
         ):
             return {"code": CODE_PORTFOLIO_NOT_SAVED, "message": run_message(CODE_PORTFOLIO_NOT_SAVED)}
@@ -1605,12 +1792,13 @@ class JobManager:
     def submit(self, *, kind: str, correlation_id: str, request: dict | None = None) -> JobV1:
         """Create a new job, enqueue it, and return its JobV1.
 
-        Raises :class:`QueueFull` when the waiting queue is full. The exception path creates no job and emits no event.
+        Raises :class:`QueueFull` when the waiting queue is full. The
+        exception path creates no job and emits no event.
 
-        When no other job is running, the freshly submitted job is
-        transitioned to ``running`` synchronously inside this call so the
-        returned snapshot reflects the post-submit state immediately.
-        The worker thread picks up the runner afterwards.
+        When nothing waits and the job may start now (``_can_run``), the
+        freshly submitted job is transitioned to ``running`` synchronously
+        inside this call so the returned snapshot reflects the post-submit
+        state immediately. A worker thread picks up the runner afterwards.
         """
 
         with self._lock:
@@ -1709,11 +1897,15 @@ class JobManager:
                 return None
             return internal.result_snapshot()
 
-    def result_response_for(self, job_id: str) -> JSONResponse | None:
-        """Render directly into response bytes, without copying all trace dictionaries.
+    def result_renderer_for(self, job_id: str) -> Callable[[dict, dict[str, str]], JSONResponse] | None:
+        """Return a renderer for the stored result, or ``None`` exactly when result_for() would.
 
         Completion publishes a new result object under the queue lock. It is never
         mutated in place. Keep a reference while rendering outside the lock.
+        The renderer writes a new top-level object, the result's keys followed by
+        ``extra``, directly into response bytes, without copying all trace
+        dictionaries. It never hands out the reference, so the route can read
+        what it negotiates after it knows a result exists, as it did before.
         Python consumers still use result_for() to get their own mutable copies.
         """
         from fastapi.responses import JSONResponse
@@ -1721,7 +1913,13 @@ class JobManager:
         with self._lock:
             internal = self._jobs.get(job_id)
             result = internal.result if internal else None
-        return None if result is None else JSONResponse(result, status_code=200)
+        if result is None:
+            return None
+
+        def render(extra: dict, headers: dict[str, str]) -> JSONResponse:
+            return JSONResponse({**result, **extra}, status_code=200, headers=headers)
+
+        return render
 
     def fills_for(self, job_id: str) -> dict | None:
         """Return a succeeded job's per-bar fills keyed by ``bar_ts``, or ``None``.
@@ -1827,6 +2025,74 @@ class JobManager:
                 variants = len(packs)
         return {"run": record, "variants_tried": variants}
 
+    def linked_research(self, *, strategy_id: str, pack_sha256: str) -> dict:
+        """Link search and shared-capital jobs separately from individual receipts.
+
+        A sweep can name different variants of the same strategy. A portfolio
+        has a single joint result and must name the exact local pack in its
+        hashed inputs. No outcome is credited to an individual pack. Count
+        missing or inconsistent side-cars across the home because their pack
+        membership cannot be determined reliably.
+        """
+        with self._lock:
+            jobs = sorted(
+                (item.id, item.kind, item.job.state)
+                for item in self._jobs.values()
+                if item.kind in MULTI_RUN_JOB_KINDS
+                and item.kind != JOB_KIND_RESEARCH_BATCH
+                and item.job.state in JOB_STATES_TERMINAL
+            )
+        links = []
+        unknown = 0
+        for job_id, kind, state in jobs:
+            if not _SIDE_CAR_JOB_ID.fullmatch(job_id):
+                unknown += 1
+                continue
+            if kind == JOB_KIND_RESEARCH_PORTFOLIO:
+                doc = self._read_portfolio(job_id) or {}
+                inputs = doc.get("run_inputs")
+                packs = inputs.get("packs") if isinstance(inputs, dict) else None
+                if (
+                    not isinstance(packs, list)
+                    or not packs
+                    or not all(isinstance(p, dict) for p in packs)
+                    or doc.get("run_id") != compute_portfolio_run_id(inputs)
+                ):
+                    unknown += 1
+                    continue
+                if not any(p.get("pack_sha256") == pack_sha256 for p in packs):
+                    continue
+                members = [{"run_id": doc["run_id"], "matches_pack": True, "state": state}]
+            else:
+                records = (
+                    self._sweep_runs(job_id) if kind == JOB_KIND_RESEARCH_SWEEP else self._walk_forward_runs(job_id)
+                )
+                if not records:
+                    unknown += 1
+                    continue
+                members = []
+                incomplete = False
+                for run in records:
+                    try:
+                        run_id = compute_run_id(**run["inputs"])
+                    except (KeyError, TypeError, ValueError, OverflowError):
+                        incomplete = True
+                        continue
+                    if (
+                        run_id != run.get("run_id")
+                        or not isinstance(run.get("state"), str)
+                        or run["state"] not in JOB_STATES_TERMINAL
+                    ):
+                        incomplete = True
+                        continue
+                    same = run["inputs"]["pack_sha256"] == pack_sha256
+                    if same or _record_text(run, "request", "strategy_id") == strategy_id:
+                        members.append({"run_id": run_id, "matches_pack": same, "state": run["state"]})
+                unknown += int(incomplete)
+            if members:
+                links.append({"kind": kind, "job_id": job_id, "state": state, "runs": members})
+        return {"linked_jobs": links, "unverifiable_jobs": unknown}
+
     def run_evidence(self, *, strategy_id: str | None = None, pack_sha256: str | None = None) -> list[dict]:
         """Ended runs' stored evidence, as read-only copies, oldest job first.
 
@@ -1845,6 +2111,7 @@ class JobManager:
         job's stored id, never from a caller's text. The pack evidence
         record (``krellbot.application.pack_evidence``) reads these; nothing
         here is recomputed or written, and no job id or path is handed out.
+        See linked_research for separate multi-run links.
         A research.sweep job is not listed: its own record names no strategy
         or pack bytes, and its trials are not listed here yet. Nor is a
         research.walk_forward job, for the same reasons: its fold runs are
@@ -2137,7 +2404,7 @@ class JobManager:
             stamps,
             in_sample_bars=request_payload["in_sample_bars"],
             out_of_sample_bars=request_payload["out_of_sample_bars"],
-            expanded=request_payload.get("profile") == "expanded_v1",
+            expanded=request_payload.get("profile") == EXPANDED_PROFILE,
         )
         refusal = fold_plan_refusal(plan)
         if refusal is not None:
@@ -2179,6 +2446,7 @@ class JobManager:
     def _walk_forward_lock_key(self, pack: dict, *, venue: Any, pair: str | None, timeframe: Any) -> Any:
         """The holdout lock key every run of the walk-forward meets, as the research service keys it; or ``None``.
 
+        A Bayesian search reads its lock by this key when it ends (``_search_holdout``).
         ``None`` too for a pack whose ``markets`` is not a list of objects: it
         names no market to lock (lint refuses such a pack before this).
         """
@@ -2280,7 +2548,8 @@ class JobManager:
         """
 
         try:
-            prepare_portfolio(self._home, request_payload, resolve_dataset=self._dataset_resolver())
+            prepare = prepare_pools if request_payload.get("profile") == POOL_PROFILE else prepare_portfolio
+            prepare(self._home, request_payload, resolve_dataset=self._dataset_resolver())
         except PortfolioRequestRefused as exc:
             return exc.refusal()
         except Exception:  # noqa: BLE001 — never a 500 with a cause: the runner fails it closed (job_failed)
@@ -2437,19 +2706,56 @@ class JobManager:
 
     def _worker_loop(self) -> None:
         while not self._stop.is_set():
-            job_id = self._pick_or_claim()
+            try:
+                job_id = self._pick_or_claim()
+            except Exception:  # noqa: BLE001 — a failed write while ending a cancelled waiting job
+                job_id = None
             if job_id is None:
                 self._wake.wait(timeout=0.1)
                 self._wake.clear()
                 continue
-            self._run_job(job_id)
+            try:
+                self._run_job(job_id)
+            except Exception:  # noqa: BLE001 — the job's own bookkeeping raised, not its runner
+                self._end_crashed(job_id)
+
+    def _end_crashed(self, job_id: str) -> None:
+        """Free the slot of a job whose bookkeeping raised, so one job cannot stall the pool.
+
+        The worker keeps serving. A job left unfinished reads ``failed``
+        (``job_failed``) and keeps no result. A job that had already ended
+        keeps its state: only its record may be missing from disk, and a
+        restart then reads it as ``interrupted``.
+        """
+
+        with self._lock:
+            self._running.pop(job_id, None)
+            internal = self._jobs.get(job_id)
+            if internal is not None and internal.job.state not in JOB_STATES_TERMINAL:
+                internal.result = None
+                internal.job.state = JOB_STATE_FAILED
+                internal.job.finished_at = _now_iso()
+                internal.job.result_ref = None
+                internal.job.error = {"code": JOB_ERROR_JOB_FAILED, "message": "job failed"}
+                self._events.append(
+                    kind=EVENT_KIND_JOB_CHANGED,
+                    subject_id=job_id,
+                    payload={"state": JOB_STATE_FAILED, "kind": internal.job.kind},
+                )
+                # Best effort: the snapshot already reads failed, and a restart reads an unsaved job as interrupted.
+                with suppress(Exception):
+                    self._record_run(internal)
+                    self._persist_job(internal)
+        self._wake.set()
 
     def _pick_or_claim(self) -> str | None:
-        """Return the running job id, or claim the next queued job.
+        """Return a job reserved at submit, or claim the next queued job.
 
-        Honors cancel-by-queue: a queued job whose cancel flag was set
-        while it sat in the queue is finalized as ``cancelled`` and never
-        runs. The next queued job is then claimed if any remain.
+        Only the head of the queue is ever claimed, and only when it may
+        start (``_can_run``): no later job passes a head that waits for a
+        free worker or for the pool to empty. Honors cancel-by-queue: a
+        queued job whose cancel flag was set while it sat in the queue is
+        finalized as ``cancelled`` and never runs.
         """
 
         with self._lock:
@@ -2493,7 +2799,11 @@ class JobManager:
             self._running[next_id] = None
             internal.job.state = JOB_STATE_RUNNING
             internal.job.started_at = _now_iso()
-            self._persist_job(internal)
+            try:
+                self._persist_job(internal)
+            except OSError:
+                # The snapshot reads running; the job file catches up at its next write.
+                pass
             self._events.append(
                 kind=EVENT_KIND_JOB_CHANGED,
                 subject_id=internal.id,
@@ -2514,6 +2824,7 @@ class JobManager:
             request_payload["kind"] = internal.job.kind
             request_payload["correlation_id"] = internal.job.correlation_id
 
+        study_inputs = None
         outcome: Any = None
         runner_error: Exception | None = None
         # What the default runner resolved so far; kept even when it raises.
@@ -2525,6 +2836,8 @@ class JobManager:
                 outcome = self._runner(request_payload)
             else:
                 outcome = self._default_runner(request_payload, resolved, control=JobControl(self, job_id))
+            # Hash the original outcome outside the manager lock, before writing any sidecar.
+            study_inputs = completed_inputs(outcome)
         except Exception:  # noqa: BLE001 — coerced to a closed JobV1 error code
             runner_error = RuntimeError("runner raised")
         finally:
@@ -2596,6 +2909,8 @@ class JobManager:
                         # Progress reads finished only in the write that stores the result.
                         self._complete_progress(internal)
                         self._finalize_state(internal, JOB_STATE_SUCCEEDED, outcome=outcome, identity=identity)
+                        if study_inputs is not None:
+                            self._persist_study_evidence(internal, study_inputs)
                         # The analytics side-car names the run id, which the
                         # run record only has once the job has finalized. The
                         # lock is still held, so no route reads the job as
@@ -2627,6 +2942,8 @@ class JobManager:
                         )
                 # A portfolio that did not score keeps no result, with its code and words.
                 self._end_portfolio(internal, outcome)
+                if self._runner is None:
+                    self._model_receipt(internal, record=True)
 
                 self._running.pop(internal.id, None)
 
@@ -3271,15 +3588,18 @@ class JobManager:
 
         Once every trial has run, the best trial is chosen
         (``research_sweep.select``) and its locked holdout scored once
-        (``_score_sweep_holdout``). A sweep cut short by a cancel returns
-        ``cancelled``; one that reached its wall-time limit fails with
+        (``_score_sweep_holdout``). A Bayesian search (``optimizer``) runs only
+        the variants it proposes (``bayesian_sweep.search``) and never scores
+        the holdout or records a reveal; its entry says whether a lock exists
+        and covers bars it scored (``_search_holdout``). A sweep cut short by
+        a cancel returns ``cancelled``; one that reached its wall-time limit fails with
         ``sweep_time_limit``; one whose files could not be written fails
         with ``sweep_not_saved``. A sweep that recorded every trial reads
         ``succeeded`` even when every trial was refused: its trials say what
         scored. Messages are fixed text chosen by code.
         """
 
-        from krellbot.application.research import ResearchService
+        from krellbot.application.research import ResearchService, holdout_lock_key
 
         refusal = sweep_request_refusal(request_payload)
         if refusal is not None:
@@ -3297,18 +3617,25 @@ class JobManager:
 
         trials = plan_trials(pack, request_payload)
         ledger = new_ledger_document(job_id)
+        # Bayesian search lists only the variants it proposes, as it proposes them (``bayesian_sweep``).
         optimizer = request_payload.get("optimizer")
-        results = new_results_document(job_id, pack, request_payload, [] if optimizer else trials)
+        results = new_results_document(job_id, pack, request_payload, trials if optimizer is None else [])
         execute = run_sweep
-        if optimizer:
-            from krellbot.application.bayesian_sweep import search
-
-            execute = search
-            results["optimizer"] = {
-                **optimizer,
-                "candidates": len(trials) // len(results["cost_scenarios"]),
-                "proposals": [],
-            }
+        search_key = None
+        if optimizer is not None:
+            execute = bayesian_sweep.search
+            results["optimizer"] = bayesian_sweep.new_search_record(optimizer, trials)
+            # The lock every trial's run meets, keyed as the research service keys it; read when the search ends.
+            search_key = self._walk_forward_lock_key(
+                pack, venue=base_request.venue, pair=base_request.pair, timeframe=base_request.timeframe
+            )
+            named = (base_request.venue, base_request.pair, pack.get("timeframe"))
+            if search_key is None and all(isinstance(text, str) and text for text in named):
+                # A pair the pack names no market for on this venue: every trial is refused before it meets a
+                # lock, but a lock can outlast a market the strategy dropped, so the entry reads the one named.
+                search_key = holdout_lock_key(
+                    pack, venue=base_request.venue, pair=base_request.pair, timeframe=pack["timeframe"]
+                )
         saved = {"last": self._persist_sweep(job_id, ledger, results) if control is not None else True}
         # What the run in flight had resolved at its last phase boundary.
         reached: dict = {}
@@ -3363,8 +3690,10 @@ class JobManager:
         coverage = results.get("coverage")
         stopped: dict = {} if not isinstance(coverage, dict) else {"coverage": coverage}
         if sweep.stopped is not None:
-            results["holdout"] = holdout_entry(
-                HOLDOUT_NOT_SCORED, code=sweep.stopped, message=not_scored_message(sweep.stopped)
+            results["holdout"] = (
+                holdout_entry(HOLDOUT_NOT_SCORED, code=sweep.stopped, message=not_scored_message(sweep.stopped))
+                if optimizer is None
+                else self._search_holdout(search_key, results, scored)
             )
             record(sweep)
             if sweep.stopped == CODE_SWEEP_TIME_LIMIT:
@@ -3372,12 +3701,9 @@ class JobManager:
             return {"ok": False, "code": JOB_STATE_CANCELLED, "message": CANCELLED_BEFORE_DONE_MESSAGE, **stopped}
 
         best = select(results)
-        if optimizer:
-            results["holdout"] = holdout_entry(
-                HOLDOUT_NOT_SCORED,
-                code="optimizer_development_only",
-                message="Bayesian search uses development data only. No holdout was scored or revealed.",
-            )
+        if optimizer is not None:
+            # The search steered itself by development results: its holdout is never scored or revealed.
+            results["holdout"] = self._search_holdout(search_key, results, scored)
         elif best is None:
             results["holdout"] = holdout_entry(
                 HOLDOUT_NOT_SCORED, code=CODE_NO_BEST_TRIAL, message=not_scored_message(CODE_NO_BEST_TRIAL)
@@ -3443,10 +3769,13 @@ class JobManager:
         scenarios are cost reruns of it (``ResearchService.cost_rerun``,
         M28.9). Either way the trial is tied to the bytes the sweep read: a
         trial that scored others keeps no result (``dataset_changed``). A
-        scored trial is then kept through ``_keep_scored_run``: a cancel by
-        then keeps nothing, and a holdout lock the request declared is
-        recorded as a single run records it. Its run record names its own
-        inputs; codes are fixed and no service or exception text is kept.
+        scored trial is then kept through ``keep`` (``_keep_scored_run``): a
+        cancel by then keeps nothing, and a holdout lock the request declared
+        is recorded as a single run records it. Its run record names its own
+        inputs; codes are fixed and no service or exception text is kept. A
+        trial worker passes no ``keep`` (``trial_workers.score``): it holds
+        no job and no holdout writer, and its parent checks the cancel flag
+        (``_cancelled_once_scored``).
 
         ``scored`` gains the first and last bar this trial's backtest scored,
         whatever bytes it read and whatever state it ends in, or ``None``
@@ -3533,6 +3862,72 @@ class JobManager:
             metrics=copy.deepcopy(metrics) if isinstance(metrics, dict) else None,
             coverage=kept_coverage,
         )
+
+    @staticmethod
+    def _cancelled_once_scored(outcome: TrialOutcome) -> TrialOutcome:
+        """A trial worker's outcome that a cancel overtook, kept as ``_score_trial`` keeps one through ``keep``.
+
+        A worker scores with no ``keep`` and no cancel flag, so its parent
+        applies a cancel that came by the time the outcome is back. A trial
+        that succeeded is then cancelled: it keeps the inputs its receipt
+        states and its coverage, but no digest and no result, as one worker
+        keeps a trial the cancel reaches once it has scored. Any other outcome
+        stays as it is, as one worker records a trial that failed before it
+        met the cancel.
+        """
+
+        if outcome.state != TRIAL_SUCCEEDED or not isinstance(outcome.run, dict):
+            return outcome
+        return TrialOutcome(
+            state=TRIAL_CANCELLED,
+            code=CODE_TRIAL_CANCELLED,
+            run={**outcome.run, "state": JOB_STATE_CANCELLED, "receipt_canonical_sha256": None},
+            coverage=outcome.coverage,
+        )
+
+    def _search_holdout(self, key: Any, results: dict, scored: dict[str, tuple[int, int] | None]) -> dict:
+        """A Bayesian search's ``holdout`` entry, written when it ends however it ends; never a score or a reveal.
+
+        The search never scores the holdout, and its entry says only what is
+        true of the lock when it ends. The lock is read again here, read-only,
+        for ``key``: the market every trial's run meets or, for a pair the
+        pack names no market for, the one the request named (``None``: a
+        pack with no ``id``, which lint refuses, or an empty pair). No lock is
+        said plainly, with the full sweep's ``no_lock`` status and code
+        (``bayesian_sweep.no_lock_holdout``), also when declared bounds were
+        never locked because no trial succeeded. A lock store that cannot be
+        read refuses the entry in the store's own words. Each trial met the
+        lock in place when it ran, but a lock set on this home while the
+        search ran can cover bars a trial already scored. So, once a trial
+        has succeeded, the lock is checked as ``_score_sweep_holdout`` checks
+        a full sweep's, with ``scored`` as the trials' scored bars (one
+        unknown makes them all unknown): bars it covers, or bars that cannot
+        be known while it exists, refuse the entry in the full sweep's words.
+        Otherwise the entry says a lock exists and covered no bars a
+        succeeded trial scored (``bayesian_sweep.development_holdout``), as it
+        does when no trial succeeded: then no result came from a trial's
+        scored bars.
+        """
+
+        if key is None:
+            return bayesian_sweep.no_lock_holdout()
+        try:
+            lock = read_holdout_locks(self._home).get(key)
+        except HoldoutLockRefusal as exc:
+            return holdout_entry(HOLDOUT_REFUSED, code=exc.code, message=refusal_message(exc.code, key))
+        if lock is None:
+            return bayesian_sweep.no_lock_holdout()
+        development = bayesian_sweep.development_holdout()
+        if not any(entry.get("state") == TRIAL_SUCCEEDED for entry in results["trials"].values()):
+            return development
+        windows = list(scored.values())
+        if any(window is None for window in windows):
+            message = unknown_scored_bars_message(key.words())
+        elif any(_overlaps(window, lock) for window in windows):
+            message = trial_scored_holdout_message(key.words())
+        else:
+            return development
+        return holdout_entry(HOLDOUT_REFUSED, code=CODE_BEST_TRIAL_SCORED_HOLDOUT, message=message)
 
     def _score_sweep_holdout(
         self,
@@ -3722,6 +4117,14 @@ class JobManager:
         guard's own words. A run that failed never stops it: its bars lie
         inside its window, which the guard reads.
 
+        An expanded study with more than one research worker, and no holdout
+        bounds, scores its in-sample trials in a few processes
+        (``trial_workers``, ADR 0711). This thread still records them in the
+        planned order, selects, runs every out-of-sample run and owns every
+        lock and holdout step. So a study that completes writes and answers
+        the same as with one worker, and a cancelled one keeps what one worker
+        keeps when the cancel comes once the trial in flight has scored.
+
         With ``control`` the cancel flag is checked before every fold, every
         trial and every out-of-sample run, progress counts every fold's
         trials, and the files are rewritten as each run is recorded. A cut
@@ -3755,7 +4158,7 @@ class JobManager:
             stamps,
             in_sample_bars=request_payload["in_sample_bars"],
             out_of_sample_bars=request_payload["out_of_sample_bars"],
-            expanded=request_payload.get("profile") == "expanded_v1",
+            expanded=request_payload.get("profile") == EXPANDED_PROFILE,
         )
         refusal = fold_plan_refusal(plan)
         if refusal is not None:
@@ -3769,18 +4172,16 @@ class JobManager:
         if refusal is not None:
             return {"ok": False, **refusal}
 
-        from functools import partial
-
-        from krellbot.api import trial_workers
-
+        # Only an expanded study may score its in-sample trials in processes, and never one that declares holdout
+        # bounds: every lock and reveal is written by this thread alone (``trial_workers``).
+        workers = trial_workers.width(self._limit)
         pool = None
         if (
-            request_payload.get("profile") == "expanded_v1"
-            and self._limit > 1
+            request_payload.get("profile") == EXPANDED_PROFILE
             and setup.request.holdout_from_ms is None
             and setup.request.holdout_to_ms is None
         ):
-            pool = trial_workers.open_pool(resources, self._limit)
+            pool = trial_workers.open_pool(resources, workers)
         trials_by_fold = [fold_trials(setup.pack, request_payload, fold) for fold in plan.folds]
         ledger = new_ledger_document(job_id)
         document = new_walk_forward_document(job_id, setup.pack, request_payload, plan, trials_by_fold)
@@ -3800,7 +4201,9 @@ class JobManager:
 
         service = ResearchService(home=self._home, checkpoint=checkpoint)
 
-        active_blocks: set[Path] = set()
+        # The expanded profile's progress files written since the last full save (``fold_progress``).
+        expanded = document.get("profile") == EXPANDED_PROFILE
+        progress_files: set[Path] = set()
 
         def record() -> None:
             if control is None:
@@ -3812,33 +4215,43 @@ class JobManager:
                     internal.member_runs = copy.deepcopy(runs)
             saved["last"] = self._persist_walk_forward(job_id, ledger, document)
             if saved["last"]:
-                for path in active_blocks:
-                    try:
-                        path.unlink(missing_ok=True)
-                    except OSError:
-                        pass  # a full fold supersedes its blocks
-                active_blocks.clear()
+                # The full save holds every trial those files did.
+                fold_progress.discard(progress_files)
+                progress_files.clear()
 
-        def record_trial(sweep) -> None:
+        def record_trial(sweep: SweepRun, number: int) -> None:
+            """After each in-sample trial: a full save, or for the expanded profile one small progress file.
+
+            The expanded profile also saves in full while the last full save failed.
+            """
+
             if control is None:
                 return
-            if "profile" not in document or sweep.stopped is not None:
+            if not expanded or sweep.stopped is not None:
                 record()
                 return
-            from krellbot.api.fold_progress import checkpoint as save_block
-
             directory = self._sweep_dir(job_id)
             try:
-                active_blocks.add(save_block(directory, ledger, sweep.results, fold.fold))
-            except (OSError, TypeError, ValueError):
+                if directory is None:
+                    raise ValueError("no sweep store for this job")
+                progress_files.add(fold_progress.checkpoint(directory, job_id, number, ledger, sweep.results))
+            except (OSError, TypeError, ValueError, KeyError, IndexError):
+                # A progress file that cannot be written whole falls back to a full save.
                 record()
                 return
-            trial = sweep.results["trials"][ledger["records"][-1]["trial_id"]]
-            if trial.get("run") is not None:
+            if not saved["last"]:
+                # A read uses only the progress files of the fold the last good full save left in flight, and that
+                # may be an earlier fold. So while full saves fail, each trial also tries one. One that works
+                # deletes every progress file it now holds; while they fail, this trial's progress file stays.
+                record()
+                return
+            entry = sweep.results["trials"][ledger["records"][-1]["trial_id"]]
+            if isinstance(entry.get("run"), dict):
+                # The trial counts toward variants tried at once, as a full save would count it.
                 with self._lock:
                     internal = self._jobs.get(job_id)
                     if internal is not None:
-                        internal.member_runs.append(copy.deepcopy(trial["run"]))
+                        internal.member_runs.append(copy.deepcopy(entry["run"]))
 
         total = document["trial_count"]
         done_before = {"trials": 0}
@@ -3890,30 +4303,29 @@ class JobManager:
 
             started_windows[f"f{fold.fold:02d}-in-sample"] = (fold.in_sample_from_ms, fold.in_sample_to_ms)
 
-            def run_trial(trial, request=fold_request, identity=fold_identity):
+            def score_here(trial: SweepTrial, request=fold_request, identity=fold_identity) -> TrialOutcome:
                 return self._run_sweep_trial(
                     trial, request, identity, setup.payload, setup.digest, service, control, reached, coverage_windows
                 )
 
+            run_trial: Callable[[SweepTrial], TrialOutcome] = score_here
             if pool is not None:
-                evaluate = partial(
-                    trial_workers.score,
-                    home=self._home,
-                    request=fold_request,
-                    identity=fold_identity,
-                    payload=setup.payload,
-                    digest=setup.digest,
-                )
                 run_trial = trial_workers.ordered(
                     pool,
-                    self._limit,
+                    workers,
                     trials,
-                    evaluate,
+                    partial(
+                        trial_workers.score,
+                        home=self._home,
+                        request=fold_request,
+                        identity=fold_identity,
+                        payload=setup.payload,
+                        digest=setup.digest,
+                    ),
+                    score_here,
                     control.cancel_requested if control is not None else lambda: False,
                     deadline_passed,
-                    lambda trial: TrialOutcome(
-                        state=TRIAL_CANCELLED, code=CODE_TRIAL_CANCELLED, run=not_reached(trial)
-                    ),
+                    self._cancelled_once_scored,
                 )
             sweep = run_sweep(
                 trials,
@@ -3924,7 +4336,7 @@ class JobManager:
                 stop_requested=control.cancel_requested if control is not None else None,
                 deadline_passed=deadline_passed,
                 report=report,
-                on_trial=record_trial,
+                on_trial=lambda sweep, number=fold.fold: record_trial(sweep, number),
             )
             done_before["trials"] += len(trials)
             if sweep.stopped is not None:
@@ -4069,6 +4481,12 @@ class JobManager:
         succeeds (``_keep_portfolio``), and without a result for any other
         (``_end_portfolio``). A refusal's message is fixed text chosen by its
         code, never an exception's.
+
+        A ``pools_v1`` study (ADR 0713) prepares every pool before it scores
+        any (``prepare_pools``), then runs one engine per pool in order, with
+        the cancel and wall-time checks before each. Any pool that refuses,
+        and any cancel or time limit before the last pool's backtest, ends
+        the study with no pool's result kept; its words name the pool.
         """
 
         from krellbot import __version__ as engine_version
@@ -4083,7 +4501,9 @@ class JobManager:
             return stopped
         # The side-car is written only for the manager's own job.
         job_id = control.job_id if control is not None else ""
-        total = len(payload["packs"]) + 2
+        pooled = payload.get("profile") == POOL_PROFILE
+        sizes = [len(request["packs"]) for request in pool_requests(payload)]
+        total = sum(sizes) + 2
         if control is not None:
             control.report(0, total, PORTFOLIO_PROGRESS_UNIT)
         started = _sweep_clock()
@@ -4106,7 +4526,15 @@ class JobManager:
                 "portfolio": document,
             }
 
+        def named(index: int, words: str) -> str:
+            # A pool's words name it; a single ledger's stay as they were.
+            return f"Pool {index + 1}. {words}" if pooled else words
+
+        # How many packs' datasets were read, to name the pool the time limit reached.
+        read = [0]
+
         def pack_done(done: int) -> None:
+            read[0] = done
             if control is not None:
                 control.stop_if_cancelled()
                 control.report(done, total, PORTFOLIO_PROGRESS_UNIT)
@@ -4114,27 +4542,51 @@ class JobManager:
                 raise _PortfolioTimeLimit()
 
         try:
-            prepared = prepare_portfolio(
+            prepare = prepare_pools if pooled else prepare_portfolio
+            resolved = prepare(
                 self._home, payload, resolve_dataset=self._dataset_resolver(), pack_done=pack_done, order=order
             )
         except JobCancelled:
             return {**stopped, "portfolio": so_far()}
         except _PortfolioTimeLimit:
-            return timed_out(so_far())
+            ended = timed_out(so_far())
+            # The pool whose dataset was read last: pack ``read[0]`` counts from 1 across pools.
+            reached = next(index for index, end in enumerate(itertools.accumulate(sizes)) if read[0] <= end)
+            return {**ended, "message": named(reached, ended["message"])}
         except PortfolioRequestRefused as exc:
             refused_document = so_far()
             # A misaligned window keeps the bars that differ, for the screen to show in local time.
             refused_document["series"] = exc.series
             return {"ok": False, "code": exc.code, "message": exc.message, "portfolio": refused_document}
-        inputs = run_id_inputs(prepared, engine_version=engine_version)
-        document = prepared_document(job_id, payload, prepared, run_id=compute_portfolio_run_id(inputs), inputs=inputs)
-        if control is not None and control.cancel_requested():
-            return {**stopped, "portfolio": document}
-        if over_time():
-            return timed_out(document)
-        result, refused = run_prepared(prepared)
-        if refused is not None:
-            return {"ok": False, **refused, "portfolio": document}
+        ledgers = resolved if pooled else [(payload, resolved)]
+        documents = []
+        for request, prepared in ledgers:
+            inputs = run_id_inputs(prepared, engine_version=engine_version)
+            documents.append(
+                prepared_document(job_id, request, prepared, run_id=compute_portfolio_run_id(inputs), inputs=inputs)
+            )
+        document = documents[0]
+        if pooled:
+            # The study binds every pool's inputs in order; it has no figures of its own.
+            inputs = pool_study_inputs([doc["run_inputs"] for doc in documents])
+            document = {
+                **so_far(),
+                "declared_order": pool_study_order(documents),
+                "run_inputs": inputs,
+                "run_id": compute_portfolio_run_id(inputs),
+            }
+
+        scored = []
+        for index, (_, prepared) in enumerate(ledgers):
+            if control is not None and control.cancel_requested():
+                return {**stopped, "portfolio": document}
+            if over_time():
+                ended = timed_out(document)
+                return {**ended, "message": named(index, ended["message"])}
+            result, refused = run_prepared(prepared)
+            if refused is not None:
+                return {"ok": False, **refused, "message": named(index, refused["message"]), "portfolio": document}
+            scored.append(scored_document(documents[index], result))
         if control is not None:
             if control.cancel_requested():
                 return {**stopped, "portfolio": document}
@@ -4143,7 +4595,7 @@ class JobManager:
         return {
             "ok": True,
             "result_ref": f"portfolio:{correlation_id}:{job_id}",
-            "portfolio": scored_document(document, result),
+            "portfolio": {**document, "status": STATUS_SCORED, "result": {"pools": scored}} if pooled else scored[0],
         }
 
     def _run_default(

@@ -1,6 +1,14 @@
 # Krellbot development
 
+docs/n1/PLAN.md is binding for all Krellbot work. Every agent and sub-agent must read it before starting.
+
 Krellbot is an open-source local crypto workstation: a Python engine plus a local React/TypeScript web app. Product requirements live in `docs/product-direction.md`. The web workstation is the only user surface. The CLI is plumbing (launcher, scheduler entry, diagnostics): do not add user features to it.
+
+## Which instructions apply
+
+During n+1 execution the owner's instructions and the binding plan govern backlog order, stacked PRs, parallel lanes, retries, verification and repository reporting. Start eligible items in separate worktrees and branch from unmerged parents. These instructions take precedence over the milestone-only queue, main-only branching, three-PR cap, two-attempt limit and conflicting restrictions on status issues and verification scripts below. Keep all remaining safeguards and required GitHub checks.
+
+The public release covered by this plan is the paper-only public beta. The separate live and paper 1.0 release still requires the owner's [M46.E13 gate](docs/milestones/M46.md). Only the owner controls release flags and live qualification. Simulated activity never qualifies.
 
 ## Where work comes from
 
