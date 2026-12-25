@@ -1,0 +1,464 @@
+{
+  "approve": {
+    "blocked": [],
+    "decision": "approve",
+    "equivalent": true,
+    "format": "pair-review/v1",
+    "reviewed_ms": 1796256072000,
+    "sha256": "d66ab9496bc88f64f90481bbfd618e2f0d6802b1b183b08dbf95a9ea2df6a355",
+    "terms": {
+      "kalshi": {
+        "cutoff_ms": 1798675200000,
+        "market_id": "KXTEST-26DEC-T42",
+        "orientation": "yes",
+        "rule_sha256": "e7ed09831d85d932d2f6a3121910f5acc651749bbf529b5e1024a0edf2ea1354",
+        "rules": "YES if the synthetic BTC index closes above 90,000 at the cutoff. Otherwise NO.",
+        "settlement": "One unit of the venue's own cash per winning contract",
+        "source": "Synthetic BTC index",
+        "timezone": "UTC",
+        "void": "Refund if the index is not published"
+      },
+      "polymarket": {
+        "cutoff_ms": 1798675200000,
+        "market_id": "123",
+        "orientation": "yes",
+        "rule_sha256": "e7ed09831d85d932d2f6a3121910f5acc651749bbf529b5e1024a0edf2ea1354",
+        "rules": "YES if the synthetic BTC index closes above 90,000 at the cutoff. Otherwise NO.",
+        "settlement": "One unit of the venue's own cash per winning contract",
+        "source": "Synthetic BTC index",
+        "timezone": "UTC",
+        "void": "Refund if the index is not published"
+      }
+    }
+  },
+  "approved": {
+    "candidates": [
+      {
+        "basis": "quote_only",
+        "blocked": [],
+        "declared_orientation": {
+          "kalshi": "yes",
+          "polymarket": "yes"
+        },
+        "equivalent": true,
+        "kalshi": "KXTEST-26DEC-T42",
+        "orientation": "same",
+        "polymarket": "123",
+        "quotes": {
+          "kalshi": {
+            "no": {
+              "ask": "0.6",
+              "cost": "0.006",
+              "currency": "USD",
+              "fee": "0",
+              "fee_schedule": {
+                "fee_type": "quadratic",
+                "multiplier": "1",
+                "waiver_until_ms": "1796860800000"
+              },
+              "minimum": "0.01",
+              "status": "estimated"
+            },
+            "status": "current",
+            "yes": {
+              "ask": "0.5",
+              "cost": "0.005",
+              "currency": "USD",
+              "fee": "0",
+              "fee_schedule": {
+                "fee_type": "quadratic",
+                "multiplier": "1",
+                "waiver_until_ms": "1796860800000"
+              },
+              "minimum": "0.01",
+              "status": "estimated"
+            }
+          },
+          "polymarket": {
+            "no": {
+              "ask": "0.4",
+              "cost": "2.06",
+              "currency": "pUSD",
+              "fee": "0.06",
+              "fee_schedule": {
+                "rate": "0.05"
+              },
+              "minimum": "5",
+              "status": "estimated"
+            },
+            "status": "current",
+            "yes": {
+              "ask": "0.62",
+              "cost": "3.1589",
+              "currency": "pUSD",
+              "fee": "0.0589",
+              "fee_schedule": {
+                "rate": "0.05"
+              },
+              "minimum": "5",
+              "status": "estimated"
+            }
+          }
+        },
+        "review": "approve",
+        "review_sha256": "d66ab9496bc88f64f90481bbfd618e2f0d6802b1b183b08dbf95a9ea2df6a355",
+        "shared_words": [
+          "btc",
+          "cutoff",
+          "synthetic"
+        ]
+      },
+      {
+        "basis": "quote_only",
+        "blocked": [
+          "orientation",
+          "rules",
+          "unverified_frame"
+        ],
+        "declared_orientation": {
+          "kalshi": "yes",
+          "polymarket": "no"
+        },
+        "equivalent": false,
+        "kalshi": "KXTEST-26DEC-T42",
+        "orientation": "unknown",
+        "polymarket": "124",
+        "quotes": {
+          "kalshi": {
+            "no": {
+              "ask": "0.6",
+              "cost": "0.006",
+              "currency": "USD",
+              "fee": "0",
+              "fee_schedule": {
+                "fee_type": "quadratic",
+                "multiplier": "1",
+                "waiver_until_ms": "1796860800000"
+              },
+              "minimum": "0.01",
+              "status": "estimated"
+            },
+            "status": "current",
+            "yes": {
+              "ask": "0.5",
+              "cost": "0.005",
+              "currency": "USD",
+              "fee": "0",
+              "fee_schedule": {
+                "fee_type": "quadratic",
+                "multiplier": "1",
+                "waiver_until_ms": "1796860800000"
+              },
+              "minimum": "0.01",
+              "status": "estimated"
+            }
+          },
+          "polymarket": {
+            "status": "missing"
+          }
+        },
+        "review": "unreviewed",
+        "review_sha256": "f6c9b93839ea33eafb354ad330ca2201cb06d27614b3501429a6b597e8032729",
+        "shared_words": [
+          "btc",
+          "cutoff",
+          "synthetic"
+        ]
+      }
+    ],
+    "pairs_considered": 2
+  },
+  "candidates": {
+    "candidates": [
+      {
+        "basis": "quote_only",
+        "blocked": [],
+        "declared_orientation": {
+          "kalshi": "yes",
+          "polymarket": "yes"
+        },
+        "equivalent": false,
+        "kalshi": "KXTEST-26DEC-T42",
+        "orientation": "unknown",
+        "polymarket": "123",
+        "quotes": {
+          "kalshi": {
+            "no": {
+              "ask": "0.6",
+              "cost": "0.006",
+              "currency": "USD",
+              "fee": "0",
+              "fee_schedule": {
+                "fee_type": "quadratic",
+                "multiplier": "1",
+                "waiver_until_ms": "1796860800000"
+              },
+              "minimum": "0.01",
+              "status": "estimated"
+            },
+            "status": "current",
+            "yes": {
+              "ask": "0.5",
+              "cost": "0.005",
+              "currency": "USD",
+              "fee": "0",
+              "fee_schedule": {
+                "fee_type": "quadratic",
+                "multiplier": "1",
+                "waiver_until_ms": "1796860800000"
+              },
+              "minimum": "0.01",
+              "status": "estimated"
+            }
+          },
+          "polymarket": {
+            "no": {
+              "ask": "0.4",
+              "cost": "2.06",
+              "currency": "pUSD",
+              "fee": "0.06",
+              "fee_schedule": {
+                "rate": "0.05"
+              },
+              "minimum": "5",
+              "status": "estimated"
+            },
+            "status": "current",
+            "yes": {
+              "ask": "0.62",
+              "cost": "3.1589",
+              "currency": "pUSD",
+              "fee": "0.0589",
+              "fee_schedule": {
+                "rate": "0.05"
+              },
+              "minimum": "5",
+              "status": "estimated"
+            }
+          }
+        },
+        "review": "unreviewed",
+        "review_sha256": "d66ab9496bc88f64f90481bbfd618e2f0d6802b1b183b08dbf95a9ea2df6a355",
+        "shared_words": [
+          "btc",
+          "cutoff",
+          "synthetic"
+        ]
+      },
+      {
+        "basis": "quote_only",
+        "blocked": [
+          "orientation",
+          "rules",
+          "unverified_frame"
+        ],
+        "declared_orientation": {
+          "kalshi": "yes",
+          "polymarket": "no"
+        },
+        "equivalent": false,
+        "kalshi": "KXTEST-26DEC-T42",
+        "orientation": "unknown",
+        "polymarket": "124",
+        "quotes": {
+          "kalshi": {
+            "no": {
+              "ask": "0.6",
+              "cost": "0.006",
+              "currency": "USD",
+              "fee": "0",
+              "fee_schedule": {
+                "fee_type": "quadratic",
+                "multiplier": "1",
+                "waiver_until_ms": "1796860800000"
+              },
+              "minimum": "0.01",
+              "status": "estimated"
+            },
+            "status": "current",
+            "yes": {
+              "ask": "0.5",
+              "cost": "0.005",
+              "currency": "USD",
+              "fee": "0",
+              "fee_schedule": {
+                "fee_type": "quadratic",
+                "multiplier": "1",
+                "waiver_until_ms": "1796860800000"
+              },
+              "minimum": "0.01",
+              "status": "estimated"
+            }
+          },
+          "polymarket": {
+            "status": "missing"
+          }
+        },
+        "review": "unreviewed",
+        "review_sha256": "f6c9b93839ea33eafb354ad330ca2201cb06d27614b3501429a6b597e8032729",
+        "shared_words": [
+          "btc",
+          "cutoff",
+          "synthetic"
+        ]
+      }
+    ],
+    "pairs_considered": 2
+  },
+  "reject": {
+    "blocked": [],
+    "decision": "reject",
+    "equivalent": false,
+    "format": "pair-review/v1",
+    "reviewed_ms": 1796256072000,
+    "sha256": "d66ab9496bc88f64f90481bbfd618e2f0d6802b1b183b08dbf95a9ea2df6a355",
+    "terms": {
+      "kalshi": {
+        "cutoff_ms": 1798675200000,
+        "market_id": "KXTEST-26DEC-T42",
+        "orientation": "yes",
+        "rule_sha256": "e7ed09831d85d932d2f6a3121910f5acc651749bbf529b5e1024a0edf2ea1354",
+        "rules": "YES if the synthetic BTC index closes above 90,000 at the cutoff. Otherwise NO.",
+        "settlement": "One unit of the venue's own cash per winning contract",
+        "source": "Synthetic BTC index",
+        "timezone": "UTC",
+        "void": "Refund if the index is not published"
+      },
+      "polymarket": {
+        "cutoff_ms": 1798675200000,
+        "market_id": "123",
+        "orientation": "yes",
+        "rule_sha256": "e7ed09831d85d932d2f6a3121910f5acc651749bbf529b5e1024a0edf2ea1354",
+        "rules": "YES if the synthetic BTC index closes above 90,000 at the cutoff. Otherwise NO.",
+        "settlement": "One unit of the venue's own cash per winning contract",
+        "source": "Synthetic BTC index",
+        "timezone": "UTC",
+        "void": "Refund if the index is not published"
+      }
+    }
+  },
+  "rejected": {
+    "candidates": [
+      {
+        "basis": "quote_only",
+        "blocked": [
+          "orientation",
+          "rules",
+          "unverified_frame"
+        ],
+        "declared_orientation": {
+          "kalshi": "yes",
+          "polymarket": "no"
+        },
+        "equivalent": false,
+        "kalshi": "KXTEST-26DEC-T42",
+        "orientation": "unknown",
+        "polymarket": "124",
+        "quotes": {
+          "kalshi": {
+            "no": {
+              "ask": "0.6",
+              "cost": "0.006",
+              "currency": "USD",
+              "fee": "0",
+              "fee_schedule": {
+                "fee_type": "quadratic",
+                "multiplier": "1",
+                "waiver_until_ms": "1796860800000"
+              },
+              "minimum": "0.01",
+              "status": "estimated"
+            },
+            "status": "current",
+            "yes": {
+              "ask": "0.5",
+              "cost": "0.005",
+              "currency": "USD",
+              "fee": "0",
+              "fee_schedule": {
+                "fee_type": "quadratic",
+                "multiplier": "1",
+                "waiver_until_ms": "1796860800000"
+              },
+              "minimum": "0.01",
+              "status": "estimated"
+            }
+          },
+          "polymarket": {
+            "status": "missing"
+          }
+        },
+        "review": "unreviewed",
+        "review_sha256": "f6c9b93839ea33eafb354ad330ca2201cb06d27614b3501429a6b597e8032729",
+        "shared_words": [
+          "btc",
+          "cutoff",
+          "synthetic"
+        ]
+      }
+    ],
+    "pairs_considered": 2
+  },
+  "study": {
+    "at_ms": 1796256012000,
+    "basis": "recorded_depth",
+    "format": "paired-research/v1",
+    "input_sha256": "05724f1cee1a970c0a839b13cf2cf566f21ad7d54d9f062937c95c9ccd0a4f35",
+    "legs": {
+      "kalshi": {
+        "currency": "USD",
+        "debit": "1.5",
+        "depth_ms": 1796256007000,
+        "fee": "0",
+        "fee_model": "kalshi-fees-2026-12-13",
+        "fee_schedule": {
+          "fee_type": "quadratic",
+          "multiplier": "1",
+          "waiver_until_ms": "1796860800000"
+        },
+        "filled": "3",
+        "levels": [
+          {
+            "debit": "1.5",
+            "fee": "0",
+            "price": "0.5",
+            "quantity": "3"
+          }
+        ],
+        "notional": "1.5",
+        "side": "yes",
+        "status": "partial"
+      },
+      "polymarket": {
+        "currency": "pUSD",
+        "debit": "2.06",
+        "depth_ms": 1796256011000,
+        "fee": "0.06",
+        "fee_model": "polymarket-usdc-taker-v1",
+        "fee_schedule": {
+          "rate": "0.05"
+        },
+        "filled": "5",
+        "levels": [
+          {
+            "debit": "2.06",
+            "fee": "0.06",
+            "price": "0.4",
+            "quantity": "5"
+          }
+        ],
+        "notional": "2",
+        "side": "no",
+        "status": "filled"
+      }
+    },
+    "matched": "3",
+    "requested": "5",
+    "result_sha256": "2551c4c5e3ed363a882ca13b7d9d9e57bf5f17279244cff61d4aeef2981ecc78",
+    "review_sha256": "d66ab9496bc88f64f90481bbfd618e2f0d6802b1b183b08dbf95a9ea2df6a355",
+    "unmatched": {
+      "kalshi": "0",
+      "polymarket": "2"
+    }
+  }
+}

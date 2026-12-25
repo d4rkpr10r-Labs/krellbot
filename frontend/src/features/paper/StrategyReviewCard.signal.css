@@ -1,4 +1,6 @@
 /* KRELL-SIGNAL-20261010 */
+/* M35.5: the strategy review shares the Paper status panel's surface. Its parts
+   sit under hairlines, never in boxes of their own. */
 .kbot-strategy-review {
   display: grid;
   gap: var(--space-2);
@@ -8,12 +10,62 @@
   min-width: 0;
 }
 .kbot-strategy-review > button { justify-self: start; }
-.kbot-strategy-review :is(h3, h4, p, ol) { margin: 0; }
-.kbot-strategy-review h4 { margin-bottom: var(--space-2); }
-.kbot-strategy-review input { display: block; width: 100%; box-sizing: border-box; }
+.kbot-strategy-review :is(h3, h4, p, ol, dl, dd) { margin: 0; }
+.kbot-strategy-review h4 { font-size: var(--font-size-md); }
+.kbot-strategy-review__card {
+  display: grid;
+  gap: var(--space-3);
+  min-width: 0;
+}
+.kbot-strategy-review__card :is(section, .kbot-strategy-review__record) {
+  display: grid;
+  align-content: start;
+  gap: var(--space-2);
+  min-width: 0;
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-3);
+}
+/* Expected and observed side by side when there is room, one above the other at 390 px. */
 .kbot-strategy-review__comparison {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(17rem, 100%), 1fr));
   gap: var(--space-4);
+  min-width: 0;
 }
-.kbot-strategy-review__comparison > div { min-width: 0; }
+.kbot-strategy-review dl {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-2) var(--space-4);
+}
+.kbot-strategy-review dl > div { min-width: 0; }
+.kbot-strategy-review dt,
+.kbot-strategy-review__note { color: var(--muted); }
+.kbot-strategy-review__record label { font-weight: var(--font-weight-label); }
+.kbot-strategy-review__record input {
+  display: block;
+  width: 100%;
+  box-sizing: border-box;
+}
+.kbot-strategy-review__history {
+  display: grid;
+  gap: var(--space-3);
+  padding: 0;
+  list-style: none;
+}
+.kbot-strategy-review__history > li {
+  display: grid;
+  gap: var(--space-1);
+  min-width: 0;
+}
+.kbot-strategy-review__history > li + li {
+  border-top: 1px solid var(--line);
+  padding-top: var(--space-3);
+}
+/* Spoken when the review is read or a decision answered; what it says is also on screen. */
+.kbot-strategy-review__said {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}

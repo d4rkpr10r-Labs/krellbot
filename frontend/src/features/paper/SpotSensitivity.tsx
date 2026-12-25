@@ -1,4 +1,7 @@
 import { useEffect, useRef, useState } from "react";
+import { exactTitle, formatMoney, roundHalfEven } from "../../components/format/decimalFormat";
+import { humanPair } from "../../components/format/marketName";
+import { plainTime } from "../../components/format/timeFormat";
 import { readJson } from "../markets/client";
 import type { PaperRun } from "./client";
 
@@ -12,7 +15,7 @@ type Scenario = {
   fee_bps: number;
   slippage_bps: number;
   decision_changes: number;
-  first_change: { index: number } | null;
+  first_change: { index: number; bar_ts: number } | null;
   pnl: string;
   pnl_delta: string;
 };
@@ -53,7 +56,7 @@ function complete(sweep: Sweep, run: PaperRun, model: string): boolean {
       row.decision_changes >= 0 &&
       (row.decision_changes === 0
         ? row.first_change === null
-        : Number.isSafeInteger(row.first_change?.index)) &&
+        : Number.isSafeInteger(row.first_change?.index) && Number.isSafeInteger(row.first_change?.bar_ts)) &&
       [row.pnl, row.pnl_delta].every(
         (amount) => typeof amount === "string" && /^-?\d+(?:\.\d+)?(?:E[+-]?\d+)?$/.test(amount),
       )
@@ -61,7 +64,37 @@ function complete(sweep: Sweep, run: PaperRun, model: string): boolean {
   });
 }
 
+const DECIMAL_PARTS = /^[-+]?\d*(?:\.(\d*))?(?:[eE]([-+]?\d+))?$/;
+
+/** The exact amount in plain notation: the engine writes "0E-10" for a zero, "1E-7" for a tenth of a millionth. */
+function plainAmount(amount: string): string {
+  const parts = DECIMAL_PARTS.exec(amount);
+  const places = parts === null ? 0 : Math.max(0, (parts[1] ?? "").length - Number(parts[2] ?? 0));
+  const exact = roundHalfEven(amount, places) ?? amount;
+  return /^-?0(?:\.0*)?$/.test(exact) ? "0" : exact;
+}
+
+/** Simulated money in the quote's cents, its exact value on hover. */
+function Amount({ value, quote }: { value: string; quote: string }) {
+  const exact = plainAmount(value);
+  const shown = formatMoney(exact, quote) ?? exact;
+  return <span title={exactTitle(exact, quote, shown)}>{shown}</span>;
+}
+
+/** The first changed bar, counted from one, and its time. */
+function FirstChange({ change }: { change: Scenario["first_change"] }) {
+  if (change === null) return <>None</>;
+  const at = plainTime(change.bar_ts);
+  return (
+    <>
+      Bar {change.index + 1}, <time dateTime={at.iso ?? undefined}>{at.text}</time>
+    </>
+  );
+}
+
 export function SpotSensitivity({ run, model }: { run: PaperRun; model: string }) {
+  // The engine's P&L is in the pair's quote asset.
+  const quote = humanPair(run)?.split("/")[1] ?? "";
   const [rows, setRows] = useState<Scenario[] | null>(null);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
@@ -95,7 +128,7 @@ export function SpotSensitivity({ run, model }: { run: PaperRun; model: string }
       </button>
       {error && <p role="alert">{error}</p>}
       {rows && (
-        <>
+        <div role="status">
           <p>
             Compare with the first row, next open at modeled costs. A changed bar has a different fill action
             or ends flat instead of long, or vice versa. Size and price alone do not count.
@@ -130,15 +163,21 @@ export function SpotSensitivity({ run, model }: { run: PaperRun; model: string }
                       {row.fee_bps} / {row.slippage_bps}
                     </td>
                     <td>{row.decision_changes}</td>
-                    <td>{row.first_change ? "index " + row.first_change.index : "None"}</td>
-                    <td>{row.pnl}</td>
-                    <td>{row.pnl_delta}</td>
+                    <td>
+                      <FirstChange change={row.first_change} />
+                    </td>
+                    <td>
+                      <Amount value={row.pnl} quote={quote} />
+                    </td>
+                    <td>
+                      <Amount value={row.pnl_delta} quote={quote} />
+                    </td>
                   </tr>
                 ))}
               </tbody>
             </table>
           </div>
-        </>
+        </div>
       )}
     </div>
   );
