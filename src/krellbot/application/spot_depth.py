@@ -2,6 +2,7 @@
 
 import json
 import re
+import sqlite3
 from contextlib import closing
 from decimal import Decimal
 
@@ -82,31 +83,36 @@ def _delayed(home, venue, pair, start, delay_ms, inputs):
     Only rows after the chosen one are read, one at a time in sequence and at most WINDOW - 1 of them, and
     the read stops at that book, so nothing recorded after it can change a result. Every row up to it must
     follow the one before within two recording intervals, with no gap and a book that passes the chosen
-    book's checks. Otherwise the delayed outcome is unknown, which is never an empty book.
+    book's checks. Otherwise the delayed outcome is unknown, which is never an empty book. So it is when
+    this read fails, as when the archive is still locked after the store's timeout: the chosen book was
+    already read, and its estimate stands.
     """
     query = """SELECT * FROM observation_v1 WHERE provider=? AND market_id=? AND sequence>?
                ORDER BY sequence LIMIT ?"""
-    with (
-        closing(ObservationStore(home, read_only=True)._connect()) as conn,
-        closing(conn.execute(query, (f"spot-{venue}", pair, start["sequence"], WINDOW - 1))) as rows,
-    ):
-        previous = start
-        for row in rows:
-            try:
-                current = {**row, "sample": None if row["sample"] is None else json.loads(row["sample"])}
-                if (
-                    _metadata(current)["sequence"] != previous["sequence"] + 1
-                    or current["gap"] is not None
-                    or not 0 < current["observed_ms"] - previous["observed_ms"] < 2 * INTERVAL_MS
-                ):
-                    return None, "gap"
-                # Both whole sides, as the chosen book's are, before a level cap narrows them.
-                walk(recorded_book(current), **inputs)
-            except (ValueError, KeyError, TypeError, RecursionError):
-                return None, "invalid_book"
-            if current["observed_ms"] >= start["observed_ms"] + delay_ms:
-                return current, None
-            previous = current
+    try:
+        with (
+            closing(ObservationStore(home, read_only=True)._connect()) as conn,
+            closing(conn.execute(query, (f"spot-{venue}", pair, start["sequence"], WINDOW - 1))) as rows,
+        ):
+            previous = start
+            for row in rows:
+                try:
+                    current = {**row, "sample": None if row["sample"] is None else json.loads(row["sample"])}
+                    if (
+                        _metadata(current)["sequence"] != previous["sequence"] + 1
+                        or current["gap"] is not None
+                        or not 0 < current["observed_ms"] - previous["observed_ms"] < 2 * INTERVAL_MS
+                    ):
+                        return None, "gap"
+                    # Both whole sides, as the chosen book's are, before a level cap narrows them.
+                    walk(recorded_book(current), **inputs)
+                except (ValueError, KeyError, TypeError, RecursionError):
+                    return None, "invalid_book"
+                if current["observed_ms"] >= start["observed_ms"] + delay_ms:
+                    return current, None
+                previous = current
+    except sqlite3.Error:
+        return None, "read_failed"
     return None, "not_recorded"
 
 

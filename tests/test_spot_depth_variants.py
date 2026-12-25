@@ -2,6 +2,7 @@
 
 import json
 import sqlite3
+import sys
 import threading
 from contextlib import closing
 from decimal import Decimal as D
@@ -182,6 +183,29 @@ def test_an_unreadable_row_on_the_way_leaves_only_the_delayed_rows_unknown(scena
     assert row == clean
     assert study["variants"][:2] == before["variants"][:2]
     assert [(v["status"], v["reason"]) for v in study["variants"][2:]] == [("unavailable", "invalid_book")] * 2
+    assert study.pop("study_sha256") == _digest(study)
+
+
+def test_a_failed_read_of_the_later_books_keeps_the_estimate_and_leaves_only_the_delayed_rows_unknown(
+    scenario, monkeypatch
+):
+    post = scenario()
+    clean = post(sensitivity=STUDY)[1]
+    connect = ObservationStore._connect
+
+    def locked(self):
+        # The chosen book reads as before. The read of the books after it finds the archive still locked.
+        if sys._getframe(1).f_code.co_name == "_delayed":
+            raise sqlite3.OperationalError("database is locked")
+        return connect(self)
+
+    monkeypatch.setattr(ObservationStore, "_connect", locked)
+    status, row = post(sensitivity=STUDY)
+    assert status == 200
+    study, before = row.pop("sensitivity"), clean.pop("sensitivity")
+    assert row == clean
+    assert study["variants"][:2] == before["variants"][:2]
+    assert [(v["status"], v["reason"]) for v in study["variants"][2:]] == [("unavailable", "read_failed")] * 2
     assert study.pop("study_sha256") == _digest(study)
 
 

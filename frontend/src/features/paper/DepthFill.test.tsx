@@ -1,3 +1,6 @@
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import { plainTime } from "../../components/format/timeFormat";
@@ -591,7 +594,11 @@ const unknown = (reason: string) => (body: Study) => {
   body.variants[3] = unknownRow(50, 20000, reason);
 };
 
-async function openCompared(reply: Response | Promise<Response>, delay = "20000") {
+async function openCompared(
+  reply: Response | Promise<Response>,
+  delay = "20000",
+  share?: { quantity: string; ahead: string; repeats: string },
+) {
   const fetch = vi.fn().mockResolvedValueOnce(Response.json({ schema_version: "1", items: [{ ...market, recent }] }));
   fetch.mockResolvedValueOnce(reply);
   vi.stubGlobal("fetch", fetch);
@@ -604,7 +611,12 @@ async function openCompared(reply: Response | Promise<Response>, delay = "20000"
   expect(screen.queryByLabelText("Delay in milliseconds")).toBeNull();
   fireEvent.click(toggle);
   fireEvent.change(screen.getByLabelText("Book sequence"), { target: { value: "1" } });
-  fireEvent.change(screen.getByLabelText("Base quantity"), { target: { value: "5" } });
+  fireEvent.change(screen.getByLabelText("Base quantity"), { target: { value: share?.quantity ?? "5" } });
+  if (share) {
+    fireEvent.click(screen.getByRole("checkbox", { name: "Share depth in arrival order" }));
+    fireEvent.change(screen.getByLabelText("Competing quantity ahead"), { target: { value: share.ahead } });
+    fireEvent.change(screen.getByLabelText("Number of identical orders"), { target: { value: share.repeats } });
+  }
   fireEvent.change(screen.getByLabelText("Delay in milliseconds"), { target: { value: delay } });
   const button = screen.getByRole("button", { name: "Simulate fill" });
   button.focus();
@@ -662,6 +674,7 @@ it.each([
   ["gap", "Unknown. The recording has a gap or a pause before this delay."],
   ["invalid_book", "Unknown. A recorded book up to this delay can't be used."],
   ["not_recorded", "Unknown. No book was recorded this long after the snapshot."],
+  ["read_failed", "Unknown. The recording couldn't be read just now. Try again."],
 ])("shows delayed rows the recording cannot support (%s) as unknown, never as a zero fill", async (reason, words) => {
   await openCompared(answer(unknown(reason)));
   const table = await screen.findByRole("table", { name: "Depth and delay variants" });
@@ -743,6 +756,12 @@ it.each<[string, (body: Study) => void]>([
   ["a status that contradicts the fill", amounts(3, { status: "filled" })],
   ["a fee that is not at the receipt's rate", amounts(2, { fee: "0.2", cash_delta: "-41" })],
   ["a quote change on the wrong side of a buy", amounts(0, { cash_delta: "150.6" })],
+  // Both agree with themselves at 40 bps, but the receipt took 1.5 at the best price of 100.
+  [
+    "a best level now that is not the receipt's fill at the best price",
+    amounts(0, { filled: "1", remaining: "4", fee: "0.4", cash_delta: "-100.4" }),
+  ],
+  ["a best level now priced off the receipt's best price", amounts(0, { fee: "0.606", cash_delta: "-152.106" })],
   ["a fill that pays nothing", amounts(2, { fee: "0", cash_delta: "0" })],
   // Every amount agrees with itself at 40 bps, but one level cannot fill more than the whole book.
   [
@@ -776,4 +795,107 @@ it("names the delay when a comparison is refused as invalid", async () => {
     "Check the quantity and limit. Use plain decimals above zero. " +
       "The delay is a whole number of milliseconds from 1 to 300,000.",
   );
+});
+
+it("keeps the recorded delay and every amount whole on a phone", async () => {
+  await openCompared(answer());
+  const table = await screen.findByRole("table", { name: "Depth and delay variants" });
+  const [head, ...rows] = within(table).getAllByRole("row");
+  expect([...head.children].map((cell) => cell.textContent)).toEqual([
+    "Depth",
+    "Delay asked",
+    "Book used",
+    "Recorded delay",
+    "Would fill",
+    "Unfilled",
+    "Estimated fee",
+    "Estimated quote change",
+  ]);
+  for (const row of rows) {
+    expect([...row.children].slice(3).map((cell) => cell.className)).toEqual(Array(5).fill("kbot-paper-runs__num"));
+  }
+  // The class keeps a number from breaking between its digits, at every width.
+  const here = dirname(fileURLToPath(import.meta.url));
+  const css = readFileSync(join(here, "LastRunsPanel.signal.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  const wide = css.slice(0, css.indexOf("@media (max-width: 640px)"));
+  const whole = /\.kbot-paper-runs__fills \.kbot-paper-runs__num\s*\{\s*white-space: nowrap;\s*overflow-wrap: normal/;
+  expect(wide).toMatch(whole);
+});
+
+// Shared depth: asks of 1 at 100 and 2 at 101. A competing order for 1 takes the whole best level first, so
+// two orders for 1 each fill at 101, and the best level alone leaves them nothing.
+const aheadOfAll = {
+  ...receipt,
+  status: "filled",
+  requested: "2",
+  filled: "2",
+  remaining: "0",
+  unfilled_because: null,
+  fee: "0.808",
+  cash_delta: "-202.808",
+  legs: [
+    { ...leg("101", "1", "0.404"), order: 1 },
+    { ...leg("101", "1", "0.404"), order: 2 },
+  ],
+  queue: {
+    model: "fifo_takers_v1",
+    ahead: "1",
+    ahead_filled: "1",
+    ahead_legs: [leg("100", "1", "0")],
+    order_quantity: "1",
+    repeats: 2,
+    orders: [
+      { filled: "1", remaining: "0" },
+      { filled: "1", remaining: "0" },
+    ],
+  },
+  ordered_fill_sha256: "b".repeat(64),
+  ledger_delta_sha256: "c".repeat(64),
+};
+const sharedStudy = (top: string[]) => ({
+  model: "recorded_latency_v1",
+  delay_ms: 20000,
+  baseline_sha256: sha,
+  study_sha256: "f".repeat(64),
+  variants: [
+    variant(1, 0, [1, 0], top, ["a", "1", "2"]),
+    variant(50, 0, [1, 0], ["filled", "2", "0", "0.808", "-202.808"], ["a", "b", "c"]),
+    unknownRow(1, 20000, "not_recorded"),
+    unknownRow(50, 20000, "not_recorded"),
+  ],
+});
+const twoOrders = { quantity: "1", ahead: "1", repeats: "2" };
+
+it("finds the best price from the competing order's levels when it takes the best level first", async () => {
+  const body = { ...aheadOfAll, sensitivity: sharedStudy(["unfilled", "0", "2", "0", "0"]) };
+  await openCompared(Response.json(body), "20000", twoOrders);
+  const table = await screen.findByRole("table", { name: "Depth and delay variants" });
+  const [, top] = within(table).getAllByRole("row");
+  const now = `#1 · ${plainTime(observed_ms, { seconds: true }).text}`;
+  expect([...top.children].map((cell) => cell.textContent)).toEqual([
+    "Best level only",
+    "None",
+    now,
+    "0 ms",
+    "0",
+    "2",
+    "0",
+    "0",
+  ]);
+});
+
+it.each<[string, Record<string, unknown>]>([
+  // The orders' first level is 101, but the competing order already took the best one, at 100.
+  [
+    "a best level now that ignores the competing order",
+    { sensitivity: sharedStudy(["partial", "1", "1", "0.404", "-101.404"]) },
+  ],
+  ["no levels for the competing order", { queue: { ...aheadOfAll.queue, ahead_legs: undefined } }],
+  ["competing levels short of what it took", { queue: { ...aheadOfAll.queue, ahead_legs: [leg("100", "0.5", "0")] } }],
+  ["a competing level above the orders' own", { queue: { ...aheadOfAll.queue, ahead_legs: [leg("102", "1", "0")] } }],
+])("refuses a shared comparison with %s", async (_, change) => {
+  const body = { ...aheadOfAll, sensitivity: sharedStudy(["unfilled", "0", "2", "0", "0"]), ...change };
+  await openCompared(Response.json(body), "20000", twoOrders);
+  expect((await screen.findByRole("alert")).textContent).toBe(unavailable);
+  expect(screen.queryByRole("table")).toBeNull();
 });

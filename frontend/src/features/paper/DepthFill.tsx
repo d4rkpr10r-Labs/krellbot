@@ -61,6 +61,8 @@ type Result = {
     model: string;
     ahead: string;
     ahead_filled: string;
+    // The levels the competing order took, best first. Only a comparison reads them.
+    ahead_legs?: Leg[];
     order_quantity: string;
     repeats: number;
     orders: { filled: string; remaining: string }[];
@@ -82,6 +84,7 @@ const unknownBecause = {
   gap: "Unknown. The recording has a gap or a pause before this delay.",
   invalid_book: "Unknown. A recorded book up to this delay can't be used.",
   not_recorded: "Unknown. No book was recorded this long after the snapshot.",
+  read_failed: "Unknown. The recording couldn't be read just now. Try again.",
 };
 // Any answer that can't be read or checked gets this. Raw error text never reaches the page.
 const unavailable = "Estimate unavailable. Refresh the recording and try again.";
@@ -288,6 +291,65 @@ function consistent(v: Simulated, row: Result): boolean {
   );
 }
 
+/**
+ * The receipt's own levels at the best recorded price: all that the best level alone gives the same order.
+ * A competing order takes depth first, with no limit, so when it takes any, its first level is the best
+ * price, and the orders take only what it left there. Null when the receipt can't say: the competing
+ * order's levels must be best first, add up to what it took, and be none exactly when nothing was ahead.
+ */
+function bestLevelLegs(row: Result): Leg[] | null {
+  const { legs, queue } = row;
+  const buy = row.side === "buy";
+  let best = legs[0]?.price;
+  if (queue) {
+    const ahead = queue.ahead_legs;
+    if (
+      !Array.isArray(ahead) ||
+      !ahead.every((leg) => typeof leg === "object" && leg !== null && [leg.price, leg.quantity].every(plain))
+    )
+      return null;
+    const texts = [queue.ahead, queue.ahead_filled, ...ahead.flatMap((leg) => [leg.price, leg.quantity])];
+    const places = Math.max(...texts.map((text) => text.split(".")[1]?.length ?? 0));
+    let took = 0n;
+    let previous: bigint | null = null;
+    for (const leg of ahead) {
+      const [price, quantity] = [units(leg.price, places), units(leg.quantity, places)];
+      if (price === 0n || quantity === 0n || (previous !== null && (buy ? price <= previous : price >= previous)))
+        return null;
+      took += quantity;
+      previous = price;
+    }
+    if (took !== units(queue.ahead_filled, places) || (units(queue.ahead, places) === 0n) !== (ahead.length === 0))
+      return null;
+    if (ahead.length) best = ahead[0].price;
+  }
+  if (best === undefined) return [];
+  // None of the orders' own levels is better than the best price.
+  if (!legs.every((leg) => (buy ? atMost(best, leg.price) : atMost(leg.price, best)))) return null;
+  return legs.filter((leg) => atMost(leg.price, best) && atMost(best, leg.price));
+}
+
+/** Whether a compared row is exactly these levels of the receipt: their size, fees and quote change. */
+function sameFill(v: Simulated, legs: Leg[], row: Result): boolean {
+  const texts = [v.filled, v.fee, v.cash_delta, ...legs.flatMap((leg) => [leg.price, leg.quantity, leg.fee])];
+  const places = Math.max(...texts.map((text) => text.split(".")[1]?.length ?? 0));
+  const exact = (text: string) => units(text, places);
+  const scale = 10n ** BigInt(places);
+  let size = 0n;
+  let fees = 0n;
+  let notional = 0n;
+  for (const leg of legs) {
+    size += exact(leg.quantity);
+    fees += exact(leg.fee);
+    notional += exact(leg.price) * exact(leg.quantity);
+  }
+  return (
+    exact(v.filled) === size &&
+    exact(v.fee) === fees &&
+    exact(v.cash_delta) * scale === (row.side === "buy" ? -notional : notional) - fees * scale
+  );
+}
+
 /** Whether two compared rows walk one book, and one level fills no more than up to 50 levels. */
 function sameBook(top: Simulated, full: Simulated): boolean {
   return (
@@ -344,6 +406,10 @@ function sameStudy(row: Result, sent: Request): boolean {
     full.ledger_delta_sha256 !== row.ledger_delta_sha256
   )
     return false;
+  // The best level alone, now, is the receipt's own fill at the best price: its size, fees and quote change.
+  // Its digests are not recomputed here.
+  const best = bestLevelLegs(row);
+  if (best === null || !sameFill(top, best, row)) return false;
   // Delayed: both unknown for one named reason, or both on one later snapshot at or after the delay.
   if (lateTop.status === "unavailable" || lateFull.status === "unavailable")
     return (
@@ -418,7 +484,7 @@ const COMPARED = [
   "Depth",
   "Delay asked",
   "Book used",
-  "Actual delay",
+  "Recorded delay",
   "Would fill",
   "Unfilled",
   "Estimated fee",
@@ -466,11 +532,11 @@ function Comparison({ study, observedMs }: { study: Study; observedMs: number })
                     <td>
                       <BookUsed sequence={v.sequence} observedMs={observedMs + v.effective_delay_ms} />
                     </td>
-                    <td>{milliseconds(v.effective_delay_ms)}</td>
-                    <td>{v.filled}</td>
-                    <td>{v.remaining}</td>
-                    <td>{v.fee}</td>
-                    <td>{v.cash_delta}</td>
+                    <td className="kbot-paper-runs__num">{milliseconds(v.effective_delay_ms)}</td>
+                    <td className="kbot-paper-runs__num">{v.filled}</td>
+                    <td className="kbot-paper-runs__num">{v.remaining}</td>
+                    <td className="kbot-paper-runs__num">{v.fee}</td>
+                    <td className="kbot-paper-runs__num">{v.cash_delta}</td>
                   </>
                 )}
               </tr>
