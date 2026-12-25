@@ -85,6 +85,7 @@ from dataclasses import dataclass, field, replace
 from decimal import Decimal, DecimalException
 from pathlib import Path
 
+from krellbot.application.timed_equity import marks as equity_marks
 from krellbot.backtest import engine as backtest_engine
 from krellbot.backtest.engine import Backtester, BarRecord
 from krellbot.backtest.metrics import (
@@ -102,6 +103,7 @@ from krellbot.backtest.receipt import build_receipt
 from krellbot.backtest.trades import legs_by_bar_ts, record_legs, round_trips, trade_list_to_json
 from krellbot.data import TF_MS, GapError, cache, check_gaps
 from krellbot.data.cache import dataset_version_path, parse_csv_with_counts, sha256_bytes
+from krellbot.domain.spot_fill_models import declaration as fill_model
 from krellbot.domain.trace import shared_decision_trace
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack.model import Candle
@@ -269,7 +271,10 @@ class ResearchResult:
     # what the job layer records (`research.holdout_locks.HoldoutCheck`);
     # ``None`` otherwise. Never part of `legacy_receipt` or `detail`.
     holdout_check: HoldoutCheck | None = None
-    # Exact bar timestamps and marks for the optional research charts only.
+    # Attached to the result without changing the canonical receipt or trace.
+    fill_model: dict | None = None
+    # Each bar's (time, equity mark, buy-and-hold mark) as exact text, for the
+    # research charts only; never in the receipt, detail or stored result.
     timed_equity: list | None = None
 
 
@@ -638,7 +643,9 @@ class ResearchService:
                 slippage_bps=slippage_bps,
                 slippage_mult=slippage_mult,
             )
-            if _reuse is not None and isinstance(runner, backtest_engine.Backtester):
+            # Only the engine's own class reuses signals. A stand-in, subclass or
+            # not, evaluates every cost scenario itself.
+            if _reuse is not None and type(runner) is backtest_engine.Backtester:
                 if _reuse.nominal is None:
                     _reuse.nominal = runner
                 else:
@@ -713,9 +720,14 @@ class ResearchService:
                 refusal=refusal,
             )
 
-        # Score-only cost reruns keep all ledger and refusal checks. Their
-        # explanations would repeat the nominal run and are never displayed.
+        # Score-only cost reruns keep all ledger, protection and refusal
+        # checks. Their explanations would repeat the nominal run and are
+        # never displayed, so they carry no trace rows to annotate.
         trace = self._build_trace(receipt_pack, candles) if with_trace else []
+        # Preserve the rule target. A held signal is still a signal.
+        if with_trace and (protections := getattr(bt, "protections", None)):
+            for row, report in zip(trace, protections, strict=True):
+                row["protections"] = report
         detail = {
             "schema_version": SCHEMA_VERSION,
             "venue": request.venue,
@@ -767,22 +779,24 @@ class ResearchService:
             except ArithmeticError:
                 # As for costs: the receipt stands and the analytics read unavailable.
                 analytics = None
+        # Each bar's exact equity and buy-and-hold marks, for the research
+        # charts only (ADR 0814): the receipt's own curves, recomputed in the
+        # receipt's context, and never part of the receipt or the trace.
         timed_equity = None
         if with_analytics and _runs_targets(bt):
             try:
                 benchmark = buy_and_hold_curve(
                     records, Decimal(request.starting_cash), fee_bps, slippage_bps, slippage_mult
                 )
-                timed_equity = [
-                    [r.ts_ms, format(r.equity, "f"), format(held, "f")]
-                    for r, (_, held) in zip(records, benchmark, strict=True)
-                ]
-            except (ArithmeticError, ValueError):
-                timed_equity = None
+            except ArithmeticError:
+                benchmark = None
+            if benchmark is not None:
+                timed_equity = equity_marks(records, benchmark)
         _reach(checkpoint, PHASE_RECEIPT, resolved)
         return ResearchResult(
             ok=True,
             legacy_receipt=receipt,
+            fill_model=fill_model("next_open", timeframe),
             detail=detail,
             refusal=None,
             fills=fills,

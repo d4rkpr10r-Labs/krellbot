@@ -1,0 +1,11 @@
+{
+  "workload_sha256": "0e86c051403cf3c2bb1bc277292d87f54822230089d479de8dbc73c32eb42709",
+  "event_count": 24,
+  "fill_count": 10,
+  "ordered_event_sha256": "6aef85f4bb002fbabedaf35e81111582b99e4a4548b7b2c1ac9a487916abb33b",
+  "ordered_decision_sha256": "9251294679077b72cb9b4764094e3a782d6d963aaa14f6f904775a58d2bef5a0",
+  "cash_history_sha256": "9bdba36f47649d18bd07ecdc1836bbbd191d92dfd564c64d283954bf4b7ac7b7",
+  "final_ledger_sha256": "0ca9aedc1614466a073bb29bdf45119fc6a9a318f4dcf84ddcb755477dc77aa6",
+  "fills_sha256": "a1d75641cdcdb9ca3e897398ba5b738e6726545e15b56910cd565fbf78203a6a",
+  "receipt_sha256": "3eae64e565749623f2590be3ecbc114e25f46009f3f859f2bed13de8fb0b04a2"
+}

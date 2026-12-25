@@ -1,0 +1,66 @@
+{
+  "coinbase": {
+    "instruments": {
+      "BTC-USD": [
+        "1h",
+        "4h",
+        "1d"
+      ],
+      "ETH-USD": [
+        "1h"
+      ],
+      "SOL-USD": [
+        "1h",
+        "4h",
+        "1d"
+      ],
+      "LINK-USD": [
+        "1h",
+        "4h",
+        "1d"
+      ]
+    },
+    "source": "api.coinbase.com",
+    "coverage": "public",
+    "file_only": false,
+    "schedule": "hourly",
+    "fee_basis": "taker, per side",
+    "fee_bps": 120,
+    "slippage_bps": 5,
+    "history_fetch": true
+  },
+  "hollaex": {
+    "instruments": {
+      "BTC-USDT": [
+        "1h",
+        "4h",
+        "1d"
+      ]
+    },
+    "source": "api.hollaex.com",
+    "coverage": "public",
+    "file_only": false,
+    "schedule": "hourly",
+    "fee_basis": "hosted tier one, BTC on buys, USDT on sells",
+    "fee_bps": null,
+    "slippage_bps": 5,
+    "history_fetch": false
+  },
+  "hyperliquid": {
+    "instruments": {
+      "UBTC-USDC": [
+        "1h",
+        "4h",
+        "1d"
+      ]
+    },
+    "source": "api.hyperliquid.xyz",
+    "coverage": "public",
+    "file_only": false,
+    "schedule": "hourly",
+    "fee_basis": "fixed USDC taker, per side",
+    "fee_bps": 7,
+    "slippage_bps": 5,
+    "history_fetch": false
+  }
+}
