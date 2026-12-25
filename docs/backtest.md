@@ -318,6 +318,31 @@ that pool's run ID and interval; the screen shows each with its pool.
 Missing or inconsistent local model evidence returns `fill_models: null`.
 Legacy receipt downloads retain their exact contents.
 
+### Export an exact window
+
+A receipt's `from` and `to` are UTC dates, so a run over part of a day
+cannot be repeated from its receipt alone. In **Research**, **Export exact
+window** saves the loaded result's receipt with three keys added:
+`export_schema` (`krellbot.research-window.v1`), and `from_ms` and `to_ms`,
+the opening times of the first and last bars the run scored, in UTC
+milliseconds. The screen shows both times in UTC first. Without the three
+keys, the file is the canonical receipt, with the digest its run recorded.
+The authenticated route is `GET /api/v1/jobs/{job_id}/result/window/download`.
+
+To score the same bars again with the same pack and data, enter the first
+time in **From (UTC)** and the last in **To (UTC)**, or the file's `from_ms`
+and `to_ms` in the **From** and **To** millisecond fields. The end is the
+last bar's opening time, not its close: a window keeps both of its ends.
+Windows before 1970 export like any other.
+
+The times come only from the job's saved records, and only when they agree;
+otherwise the route refuses with `export_window_unavailable`. A result saved
+before the v0.9.9 release (3 December 2026) kept no run record to confirm its window
+(`export_window_unrecorded`): run the backtest again to export it. A run that
+scored bars of a holdout, such as a confirmation run, is refused with
+`export_window_holdout`. **Export result** still saves the exact stored
+receipt. [ADR 0718](adr/0718-exact-research-window.md) lists the checks.
+
 ### Entry locks under different costs
 
 Gross and stressed runs recalculate the pack's entry protections from their
