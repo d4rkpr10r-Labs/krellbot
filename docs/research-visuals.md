@@ -195,25 +195,33 @@ Open a finished backtest of a saved revision and choose **Compare saved
 revisions**, under per-bar equity. Nothing is read until you do. The open
 result comes first, then every other saved revision of the same strategy
 that has a run on exactly its conditions: one column per revision, from
-its newest such run, in the order the runs were made, newest first.
-Nothing is ranked, and nothing is run or written.
+its newest such run. Columns follow the second each run was made, newest
+first; runs made in the same second follow their job ids, so the order
+stays the same after a restart, though it is not the order they ran.
+Nothing is ranked, and nothing is run or written. A run you made in this
+session from a strategy file, or as a confirmation run, is not offered a
+comparison at all.
 
 The conditions are the market and timeframe, the dataset bytes
 (`data_manifest_sha256`), the window and holdout asked for, the bar times
 scored (bar for bar), fees and slippage, the engine version and the
 starting cash. Starting cash is in neither the run id nor the receipt, so
-it is read from each run's sealed per-bar equity file, whose first row is
-the starting cash (see [Per-bar equity](#per-bar-equity)). A run without
-that file cannot be compared.
+it is read from the run's costs record (`research-costs/<job_id>.json`),
+which every backtest that has succeeded since M31.7 keeps, and only when
+that record names the run's receipt. A run without one cannot be compared.
 
 A column is shown only when every check passes: the saved revision's
 bytes still hash to its id and are the pack the run scored, the run record
 still hashes to its run id and names its receipt, the receipt states the
 record's inputs, no holdout lock covers a bar the run scored, and the
-per-bar file is sealed and bound to the run. Each column shows the final
-equity (the last per-bar mark), the receipt's total return, maximum
-drawdown and time in market, every digit, and the trade count. **Run
-identities** lists each column's revision, job, run id and receipt digest.
+costs record names the receipt. The holdout locks are read once more after
+the last column, so a lock taken while the columns are read hides what it
+covers too. Each column shows the receipt's total return, maximum drawdown
+and time in market, every digit, and the trade count. Its name gives the
+revision's id and the time it was saved, and a row lists up to three
+fields where its strategy differs from the open result's, with both exact
+values, and counts the rest. **Run identities** lists each column's
+revision, job, run id and receipt digest.
 
 A saved revision without a column is listed with its reason:
 
@@ -226,24 +234,26 @@ A saved revision without a column is listed with its reason:
 | `other_bars` | Its bar times differ from the open result's. |
 | `other_starting_cash` | It started with other cash. |
 | `revision_unverified` | Its saved revision has changed or is gone. |
-| `run_unverified` | Its run record or receipt does not check out. |
-| `equity_unavailable` | It kept no per-bar equity (see the cases [above](#in-research)), so its starting cash cannot be checked. |
-| `equity_unreadable` | Its per-bar file is damaged or belongs to another run. |
+| `run_unverified` | Its run record or receipt is missing or does not check out. |
+| `costs_unavailable` | It has no readable costs record, as for runs made before M31.7, so its starting cash cannot be checked. |
+| `costs_unverified` | Its costs record names another receipt or states no usable starting cash. |
 | `holdout_overlap` | A locked holdout covers bars it scored. None of its figures are shown. |
 | `not_checked` | It is past the limit on checks below. |
 
 The open result itself is refused, with its reason, when it is a
 confirmation run, overlaps a locked holdout, ran from a strategy file
 rather than a saved revision (`not_a_saved_revision`), is not a single
-backtest (`not_a_backtest`), or fails any check above. If the holdout lock
-file cannot be read (`holdout_locks_unreadable`), no figures are shown at
-all.
+backtest (`not_a_backtest`), or fails any check above. Research then says
+why and does not offer to compare again, unless a later answer could
+differ. If the holdout lock file cannot be read
+(`holdout_locks_unreadable`), no comparison is shown at all.
 
 The workstation serves the comparison at
 `GET /api/v1/jobs/{job_id}/revision-comparison`, behind the same session,
 origin and host checks as the job's other reads, with
 `Cache-Control: no-store`. It answers `schema_version` `1`, `job_id`,
-`basis` `backtest`, `strategy_id`, `conditions`, `columns`, `left_out`
+`basis` `backtest`, `strategy_id`, `conditions`, `columns` (each with
+`saved_at`, `differences` and `differences_unlisted`), `left_out`
 (revision, job and reason) and `unlisted`; 404 `not_found` for an unknown
 job; 409 `comparison_unavailable` with its `reason`; and 429
 `comparison_busy`.
@@ -252,26 +262,31 @@ Limits:
 
 - A comparison checks the open result and at most seven other runs,
   newest first. Each check compares the run's bar times with the open
-  result's, then reads one saved revision and one per-bar file. Any further
-  revision run on the same inputs is listed as `not_checked`.
+  result's, then reads one saved revision, its saved time and one costs
+  record. Any further revision run on the same inputs is listed as
+  `not_checked`.
 - At most 32 left-out revisions are listed; `unlisted` counts the rest.
-- One comparison runs at a time, off the server's event loop, and it takes
-  the per-bar reads' turn: it waits for a per-bar read in progress, and
-  per-bar reads wait for it. Asked while another comparison runs, the
-  route answers 429 at once, and the section says to try again.
-- Research waits up to 120 seconds for the answer. If the workstation does
+  At most three differences are listed for each column; a value longer
+  than 64 characters is not shown, and a path longer than 64 characters
+  is only counted.
+- One comparison runs at a time, off the server's event loop. It reads no
+  per-bar file, so per-bar reads never wait for it. Asked while another
+  comparison runs, the route answers 429 at once, and the section says to
+  try again.
+- Research waits up to 30 seconds for the answer. If the workstation does
   not answer, the section says so and offers the button again. Opening
   another result drops the read, and its answer is never shown.
 
-The largest comparison allowed checks eight runs of 1,000,000 bars, with a
-78.2 MiB per-bar file each. It took 28.2 s and up to 516 MiB of memory
-beyond the stored jobs, and the answer was 4,184 bytes. That run shared
-four processors with other work, so treat the figures as rough. The
-largest answer possible, with every figure at the longest exact text a
-receipt's numbers can have and 32 left-out revisions, is about 20 KB.
+The largest comparison allowed checks eight runs. With 1,000,000 bars
+each, it took 0.46 s and under 1 MiB of memory beyond the stored jobs,
+and the answer was 5,899 bytes. That run shared four processors with
+other work, so treat the figures as rough; the time grows with the bars
+each run scored. The largest answer possible, with every text at its
+longest and 32 left-out revisions, is 39,695 bytes.
 
 The table scrolls sideways inside its own frame, by touch or by the arrow
 keys once it has focus, and the figure names stay in view. The page itself
 never scrolls sideways, down to 320 px. Checkboxes hide or show each
 revision's column; the open result always shows. Every figure is text, and
-colour carries no meaning.
+colour carries no meaning. A window bound past the dates a browser can
+show is shown as its raw milliseconds.

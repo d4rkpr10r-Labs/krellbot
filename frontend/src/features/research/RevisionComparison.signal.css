@@ -63,15 +63,37 @@
   font-family: inherit;
 }
 
-.kbot-revision-comparison__id {
+/* Ids and saved times are technical labels: mono, as written. */
+.kbot-revision-comparison__id,
+.kbot-revision-comparison__saved {
   font-family: var(--font-mono);
   text-transform: none;
   letter-spacing: normal;
 }
 
-.kbot-revision-comparison th .kbot-revision-comparison__id {
+/* A column's name shows its revision and saved time on lines of their own. */
+.kbot-revision-comparison th :is(.kbot-revision-comparison__id, .kbot-revision-comparison__saved) {
   display: block;
   font-weight: 400;
+}
+
+/* Where a revision differs is words: they start at the top left and wrap within the column. */
+.kbot-revision-comparison__difference-row > * {
+  vertical-align: top;
+}
+
+.kbot-revision-comparison .kbot-research__per-year-table .kbot-revision-comparison__difference-row td {
+  text-align: left;
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
+.kbot-revision-comparison__differences {
+  display: grid;
+  gap: var(--space-1);
+  margin: 0;
+  padding: 0;
+  list-style: none;
 }
 
 .kbot-revision-comparison__identity + .kbot-revision-comparison__identity {

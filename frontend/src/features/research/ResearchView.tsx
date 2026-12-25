@@ -897,6 +897,9 @@ export function ResearchView({
   const confirmationUnavailable = marketLocks !== null && marketLocks.length === 0;
   const confirming = confirmation && !confirmationUnavailable;
   const [jobId, setJobId] = useState<string | null>(null);
+  // The last run submitted here, and why it cannot be compared with other
+  // saved revisions when its request already says so (V-09).
+  const [submittedRun, setSubmittedRun] = useState<{ id: string; refusal: string | null } | null>(null);
   const jobIdRef = useRef<string | null>(null);
   // issue282 D-cancel-late-503: jobIdRef tracks the poll loop's identity
   // and is deliberately NOT cleared by handleCancel (the loop keeps its
@@ -1316,6 +1319,11 @@ export function ResearchView({
       setSubmitFailed(false);
       try {
         const summary = await client.submitRun(request);
+        // In the server's order: a strategy file first, then a confirmation run.
+        setSubmittedRun({
+          id: summary.id,
+          refusal: !request.revisionId ? "not_a_saved_revision" : request.confirmation ? "confirmation_run" : null,
+        });
         // One confirmation run per check: the next run is a development run.
         setConfirmation(false);
         setJobId(summary.id);
@@ -2259,6 +2267,7 @@ export function ResearchView({
         <ResultPanel
           readEquity={client.getTimedEquity}
           readComparison={client.getRevisionComparison}
+          comparisonRefusal={submittedRun !== null && submittedRun.id === jobId ? submittedRun.refusal : null}
           receipt={storedResult.legacy_receipt}
           trace={trace}
           jobId={jobId}
@@ -2440,6 +2449,8 @@ export function ResearchView({
 type ResultPanelProps = {
   readEquity?: ResearchClient["getTimedEquity"];
   readComparison?: ResearchClient["getRevisionComparison"];
+  /** Why this result cannot be compared, when the run made here already says so. */
+  comparisonRefusal?: string | null;
   receipt: Record<string, unknown>;
   trace: TraceBar[];
   jobId: string | null;
@@ -2512,6 +2523,7 @@ const ResultCharts = memo(function ResultCharts({
 function ResultPanel({
   readEquity,
   readComparison,
+  comparisonRefusal = null,
   receipt,
   trace,
   jobId,
@@ -2892,7 +2904,12 @@ function ResultPanel({
       ) : null}
       {jobId && readComparison ? (
         // Its own key: a sibling keyed by the bare job id would share TimedEquity's.
-        <RevisionComparison key={`revision-comparison:${jobId}`} jobId={jobId} read={readComparison} />
+        <RevisionComparison
+          key={`revision-comparison:${jobId}`}
+          jobId={jobId}
+          read={readComparison}
+          refusal={comparisonRefusal}
+        />
       ) : null}
       <div className="kbot-research__trace" data-testid="research-trace">
         <div className="kbot-research__trace-head">

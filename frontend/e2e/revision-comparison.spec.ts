@@ -2,16 +2,19 @@
  * Saved revisions side by side (V-09, ADR 0809; docs/design-system.md,
  * KRELL-SIGNAL-20261010).
  *
- * The seed saves five revisions of one synthetic strategy (stops of 6 to
- * 10 %) and backtests each once on the same six synthetic hourly bars
- * (tests.test_revision_comparison._Bench.seed). Synthetic backtest figures,
- * never market performance.
+ * The seed saves five revisions of one synthetic strategy, each with other
+ * settings, and backtests each once on the same six synthetic hourly bars
+ * (tests.test_revision_comparison._Bench.seed). Every figure of the open
+ * result differs from another column's, so a column showing another
+ * revision's figures fails. Synthetic backtest figures, never market
+ * performance.
  *
  * At 1440 and at 390 px, after a restart, the comparison is read only when
- * asked and puts all five revisions in one table with the served digits; a
- * column hides and shows from the keyboard; and the page never scrolls
- * sideways (at 320 px too): the table scrolls inside its own frame, by
- * keyboard too. Every wait is an auto-waiting assertion.
+ * asked and puts all five revisions in one table with the served digits,
+ * each column named by its saved time and where it differs from the open
+ * result; a column hides and shows from the keyboard; and the page never
+ * scrolls sideways (at 320 px too): the table scrolls inside its own frame,
+ * by keyboard too. Every wait is an auto-waiting assertion.
  */
 import type { Locator, Page } from "@playwright/test";
 import { test, expect, runGuardedCli } from "./journey-harness/journey-harness";
@@ -20,16 +23,16 @@ import { waitForResearchResult } from "../journeys/helpers/journey-steps";
 type Column = {
   job_id: string;
   revision_id: string;
-  final_equity: string;
+  saved_at: string;
   total_return_pct: string;
   max_drawdown_pct: string;
   exposure_pct: string;
   trade_count: number;
+  differences: Array<{ path: string }>;
 };
 type ComparisonBody = { job_id: string; columns: Column[]; left_out: unknown[]; unlisted: number };
 
 const FIGURES: Array<[string, (column: Column) => string]> = [
-  ["Final equity", (column) => column.final_equity],
   ["Total return (%)", (column) => column.total_return_pct],
   ["Max drawdown (%)", (column) => column.max_drawdown_pct],
   ["Time in market (%)", (column) => column.exposure_pct],
@@ -106,12 +109,23 @@ for (const width of [1440, 390]) {
       await expect(headers.nth(index + 1)).toContainText(column.revision_id.slice(0, 12));
     }
     await expect(headers.nth(1)).toContainText("This result");
-    for (const [label, value] of FIGURES) {
-      const cells = table
+    const cellsOf = (label: string) =>
+      table
         .locator("tbody tr")
         .filter({ has: page.getByRole("rowheader", { name: label, exact: true }) })
         .getByRole("cell");
-      await expect(cells).toHaveText(body.columns.map(value));
+    for (const [label, value] of FIGURES) {
+      await expect(cellsOf(label)).toHaveText(body.columns.map(value));
+      // Each column's own figures: the open result's differ from another column's.
+      expect(new Set(body.columns.map(value)).size, label).toBeGreaterThan(1);
+    }
+    // Each column is named by when its revision was saved and where it differs from the open result.
+    for (const [index, column] of body.columns.entries()) {
+      await expect(headers.nth(index + 1)).toContainText(`saved ${column.saved_at.slice(0, 10)}`);
+      if (index > 0) {
+        expect(column.differences.length).toBeGreaterThan(0);
+        await expect(cellsOf("Differs from this result in").nth(index)).toContainText(column.differences[0].path);
+      }
     }
 
     // A column hides and shows from the keyboard; this result always shows.

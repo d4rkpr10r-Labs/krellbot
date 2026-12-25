@@ -1,6 +1,11 @@
 import { useEffect, useId, useRef, useState, type JSX } from "react";
 import { formatMarket } from "../../components/format/marketName";
-import type { RevisionComparison as Comparison, RevisionComparisonColumn, RevisionComparisonRead } from "./client";
+import type {
+  RevisionComparison as Comparison,
+  RevisionComparisonColumn,
+  RevisionComparisonDifference,
+  RevisionComparisonRead,
+} from "./client";
 import "./TimedEquity.signal.css";
 import "./RevisionComparison.signal.css";
 
@@ -9,18 +14,23 @@ import "./RevisionComparison.signal.css";
  * KRELL-SIGNAL-20261010). The server puts a revision in a column only when
  * its run used exactly this result's market, data, window, bars, costs,
  * starting cash and engine, and its saved revision, run record, receipt and
- * per-bar equity all check out; every other revision is listed with the
- * reason it is left out. Read only on request. Columns keep the server's
- * order (this result, then the newest run first) and can be hidden. Figures
- * are the served decimal text, every digit; nothing is ranked or coloured.
+ * costs record all check out; every other revision is listed with the
+ * reason it is left out. Read only on request, and never when the view
+ * already knows this result cannot be compared. Columns keep the server's
+ * order (this result, then the newest run first), name when each revision
+ * was saved and where it differs from this result, and can be hidden.
+ * Figures are the served decimal text, every digit; nothing is ranked or
+ * coloured.
  */
 
 const LOAD_LABEL = "Compare saved revisions";
 const AGAIN_LABEL = "Compare again";
 const LOADING_LABEL = "Comparing saved revisions…";
 const WAIT_COPY =
-  "Comparing saved revisions. Each is checked against its saved revision, run record, receipt and per-bar " +
-  "equity. Long runs can take several seconds, and the comparison waits for any per-bar read to finish first.";
+  "Comparing saved revisions. Each is checked against its saved revision, run record, receipt and costs record.";
+const INTRO_COPY =
+  "This result beside every other saved revision of its strategy that ran on exactly the same market, data, " +
+  "window, bars, costs, starting cash and engine. Nothing new is run.";
 const EMPTY_COPY =
   "No other saved revision of this strategy has a run on exactly these conditions yet. Run another revision " +
   "with the same data, window, costs and starting cash, then compare again.";
@@ -30,16 +40,15 @@ const UNREADABLE_COPY = "The comparison came back in a form this screen cannot c
 const OFFLINE_COPY =
   "The workstation did not answer, so nothing was compared. Check that Krellbot is still running, then try again.";
 const NOTE_COPY =
-  "Backtest figures: simulated fills on historical bars, not market performance. Columns follow the order the " +
-  "runs were made, newest first after this result. Nothing is ranked. The more revisions are tried on the same " +
-  "bars, the likelier one looks best by chance.";
+  "Backtest figures: simulated fills on historical bars, not market performance. Columns follow when each run " +
+  "was made, newest first after this result; runs made in the same second keep one fixed order. Nothing is " +
+  "ranked. The more revisions are tried on the same bars, the likelier one looks best by chance.";
 
 /** Why a revision has no column, in plain words, by the server's code. */
 const REASONS: Record<string, string> = {
   not_a_backtest: "It is not a single backtest.",
   not_finished: "It is still running. Compare again when it finishes.",
-  not_succeeded: "Its run did not finish, so it has no result.",
-  not_a_saved_revision: "It ran from a strategy file, not a saved revision, so it cannot be checked against one.",
+  not_succeeded: "Its run failed or was cancelled, so it has no result.",
   confirmation_run: "It is a holdout confirmation run. Confirmation runs are never compared.",
   other_market: "It ran on another market or timeframe.",
   other_dataset: "It ran on other data.",
@@ -49,16 +58,36 @@ const REASONS: Record<string, string> = {
   other_bars: "Its bars are not the bars of this result.",
   other_starting_cash: "It started with other cash.",
   revision_unverified: "Its saved revision has changed or is gone, so the run cannot be checked against it.",
-  run_unverified: "Its stored run record or receipt does not check out.",
-  equity_unavailable: "It kept no per-bar equity, so its starting cash cannot be checked. Run it again to compare it.",
-  equity_unreadable: "Its per-bar equity file is damaged or belongs to another run.",
+  run_unverified: "Its stored run record or receipt is missing or does not check out.",
+  costs_unavailable:
+    "It has no readable costs record, so its starting cash cannot be checked. Runs made before costs were " +
+    "recorded have none: run it again to compare it.",
+  costs_unverified: "Its costs record belongs to another run or states no usable starting cash.",
   holdout_overlap: "A locked holdout covers bars it scored, so its figures stay hidden.",
-  holdout_locks_unreadable: "The holdout lock file cannot be read, so no figures can be shown.",
   not_checked: "Not checked: a comparison checks this result and at most seven other runs, newest first.",
 };
 
+/** Why this result itself cannot be compared, where that differs from a left-out revision's words. */
+const REFUSALS: Record<string, string> = {
+  not_a_saved_revision: "It ran from a strategy file, not a saved revision, so there is nothing to compare it with.",
+  holdout_overlap: "A locked holdout covers bars it scored, so it is not compared with other revisions.",
+  holdout_locks_unreadable: "The holdout lock file cannot be read, so no revision can be compared.",
+};
+
+/** Refusals of this result that no later comparison changes: comparing again is not offered. */
+const SETTLED = new Set([
+  "not_a_backtest",
+  "not_succeeded",
+  "not_a_saved_revision",
+  "confirmation_run",
+  "revision_unverified",
+  "run_unverified",
+  "costs_unavailable",
+  "costs_unverified",
+  "holdout_overlap",
+]);
+
 const FIGURES: ReadonlyArray<{ label: string; value: (column: RevisionComparisonColumn) => string }> = [
-  { label: "Final equity", value: (column) => column.final_equity },
   { label: "Total return (%)", value: (column) => column.total_return_pct },
   { label: "Max drawdown (%)", value: (column) => column.max_drawdown_pct },
   { label: "Time in market (%)", value: (column) => column.exposure_pct },
@@ -74,16 +103,32 @@ type Load =
 export type RevisionComparisonProps = {
   jobId: string;
   read: (jobId: string, signal?: AbortSignal) => Promise<RevisionComparisonRead>;
+  /** Why this result cannot be compared, when the view already knows: shown at once, and nothing is read. */
+  refusal?: string | null;
 };
 
 function reasonWords(reason: string): string {
   return REASONS[reason] ?? `Left out (${reason}).`;
 }
 
-/** "2026-03-02 09:00": a time to the minute, in UTC. */
+function refusalWords(reason: string): string {
+  return REFUSALS[reason] ?? reasonWords(reason);
+}
+
+/** "2026-03-02 09:00": a time to the minute, in UTC; past the calendar's range, the raw milliseconds. */
 function utcMinute(ms: number): string {
-  const iso = new Date(ms).toISOString();
-  return `${iso.slice(0, 10)} ${iso.slice(11, 16)}`;
+  const date = new Date(ms);
+  if (Number.isNaN(date.getTime())) {
+    return `${ms} ms since 1970-01-01`;
+  }
+  const iso = date.toISOString();
+  const at = iso.indexOf("T");
+  return `${iso.slice(0, at)} ${iso.slice(at + 1, at + 6)}`;
+}
+
+/** "saved 2026-12-01 00:00:05 UTC", from the revision's own record. */
+function savedWords(savedAt: string | null): string {
+  return savedAt === null ? "saved time unknown" : `saved ${savedAt.slice(0, 10)} ${savedAt.slice(11, 19)} UTC`;
 }
 
 function shortId(revisionId: string): string {
@@ -94,15 +139,25 @@ function plural(count: number, one: string): string {
   return `${count} ${one}${count === 1 ? "" : "s"}`;
 }
 
+/** "risk.stop.pct: 3 (this result: 10)": a field's exact JSON values, "not set" where a pack lacks it. */
+function differenceWords(difference: RevisionComparisonDifference): string {
+  if (difference.value === undefined || difference.this_result === undefined) {
+    return `${difference.path} (values not shown)`;
+  }
+  const shown = (text: string | null): string => (text === null ? "not set" : text);
+  return `${difference.path}: ${shown(difference.value)} (this result: ${shown(difference.this_result)})`;
+}
+
 /** A network failure or a deadline that passed: the workstation did not answer. */
 function didNotAnswer(error: unknown): boolean {
   return error instanceof TypeError || (error instanceof Error && error.message.startsWith("read timed out"));
 }
 
-export function RevisionComparison({ jobId, read }: RevisionComparisonProps): JSX.Element {
+export function RevisionComparison({ jobId, read, refusal = null }: RevisionComparisonProps): JSX.Element {
   // An answer belongs to the job it was asked for: another job reads idle again.
   const [state, setState] = useState<{ jobId: string; load: Load } | null>(null);
-  const load: Load = state?.jobId === jobId ? state.load : { status: "idle" };
+  const load: Load =
+    refusal !== null ? { status: "refused", reason: refusal } : state?.jobId === jobId ? state.load : { status: "idle" };
   const [hidden, setHidden] = useState<ReadonlySet<string>>(() => new Set());
   const pending = useRef<AbortController | null>(null);
   const titleId = useId();
@@ -162,6 +217,8 @@ export function RevisionComparison({ jobId, read }: RevisionComparisonProps): JS
   };
 
   const busy = load.status === "loading";
+  // Asking again is offered only where another answer is possible.
+  const offered = load.status === "missing" ? false : load.status !== "refused" || !SETTLED.has(load.reason);
   const comparison = load.status === "ready" ? load.comparison : null;
   const status =
     load.status === "loading"
@@ -174,7 +231,7 @@ export function RevisionComparison({ jobId, read }: RevisionComparisonProps): JS
               : ".")
           : EMPTY_COPY
         : load.status === "refused"
-          ? `This result cannot be compared. ${reasonWords(load.reason)}`
+          ? `This result cannot be compared. ${refusalWords(load.reason)}`
           : load.status === "busy"
             ? BUSY_COPY
             : load.status === "missing"
@@ -197,21 +254,20 @@ export function RevisionComparison({ jobId, read }: RevisionComparisonProps): JS
       {comparison !== null ? (
         <ComparisonTable comparison={comparison} hidden={hidden} onToggle={toggle} />
       ) : (
-        <p className="kbot-timed-equity__note">
-          This result beside every other saved revision of its strategy that ran on exactly the same market, data,
-          window, bars, costs, starting cash and engine. Nothing new is run.
-        </p>
+        <p className="kbot-timed-equity__note">{INTRO_COPY}</p>
       )}
-      <button
-        type="button"
-        className="kbot-research__action"
-        data-testid="research-revision-comparison-load"
-        aria-busy={busy}
-        aria-disabled={busy}
-        onClick={() => void compare()}
-      >
-        {busy ? LOADING_LABEL : load.status === "idle" ? LOAD_LABEL : AGAIN_LABEL}
-      </button>
+      {offered ? (
+        <button
+          type="button"
+          className="kbot-research__action"
+          data-testid="research-revision-comparison-load"
+          aria-busy={busy}
+          aria-disabled={busy}
+          onClick={() => void compare()}
+        >
+          {busy ? LOADING_LABEL : load.status === "idle" ? LOAD_LABEL : AGAIN_LABEL}
+        </button>
+      ) : null}
       {load.status === "offline" || load.status === "failed" ? (
         <p className="kbot-research__error" role="alert" data-testid="research-revision-comparison-error">
           {load.status === "failed" ? `Comparing failed (${load.message}). Try again.` : OFFLINE_COPY}
@@ -222,6 +278,22 @@ export function RevisionComparison({ jobId, read }: RevisionComparisonProps): JS
         {status}
       </p>
     </section>
+  );
+}
+
+/** Where a column's saved revision differs from this result's: the fields served, then a count of the rest. */
+function Differences({ column }: { column: RevisionComparisonColumn }): JSX.Element {
+  const { differences, differences_unlisted: more } = column;
+  if (differences.length === 0) {
+    return <>{more === 0 ? "No difference in strategy fields" : `${plural(more, "field")}, not listed`}</>;
+  }
+  return (
+    <ul className="kbot-revision-comparison__differences">
+      {differences.map((difference, index) => (
+        <li key={index}>{differenceWords(difference)}</li>
+      ))}
+      {more > 0 ? <li>{`and ${plural(more, "more field")}`}</li> : null}
+    </ul>
   );
 }
 
@@ -294,7 +366,7 @@ function ComparisonTable({ comparison, hidden, onToggle }: ComparisonTableProps)
                   checked={!hidden.has(column.revision_id)}
                   onChange={() => onToggle(column.revision_id)}
                 />
-                <span>Revision {shortId(column.revision_id)}</span>
+                <span>{`Revision ${shortId(column.revision_id)}, ${savedWords(column.saved_at)}`}</span>
               </label>
             ))}
           </fieldset>
@@ -314,14 +386,22 @@ function ComparisonTable({ comparison, hidden, onToggle }: ComparisonTableProps)
                   <tr>
                     <th scope="col">Figure</th>
                     {shown.map((column, index) => (
+                      // The spaces keep the parts apart for a screen reader; each part shows on its own line.
                       <th scope="col" key={column.revision_id}>
-                        {index === 0 ? "This result" : "Revision"}
-                        <span className="kbot-revision-comparison__id">{shortId(column.revision_id)}</span>
+                        <span>{index === 0 ? "This result" : "Revision"}</span>{" "}
+                        <span className="kbot-revision-comparison__id">{shortId(column.revision_id)}</span>{" "}
+                        <span className="kbot-revision-comparison__saved">{savedWords(column.saved_at)}</span>
                       </th>
                     ))}
                   </tr>
                 </thead>
                 <tbody>
+                  <tr className="kbot-revision-comparison__difference-row">
+                    <th scope="row">Differs from this result in</th>
+                    {shown.map((column, index) => (
+                      <td key={column.revision_id}>{index === 0 ? "—" : <Differences column={column} />}</td>
+                    ))}
+                  </tr>
                   {FIGURES.map((figure) => (
                     <tr key={figure.label}>
                       <th scope="row">{figure.label}</th>

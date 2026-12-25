@@ -2059,23 +2059,31 @@ class JobManager:
             bound = False
         return (series, None) if bound else (None, JOB_ERROR_EQUITY_UNREADABLE)
 
-    def revision_runs(self, strategy_id: str) -> list[dict]:
-        """The research.backtest jobs that ran a saved revision, newest first, for a revision comparison (V-09).
+    def revision_runs(self, job_id: str) -> tuple[dict | None, list[dict]]:
+        """``job_id``'s run record and the research.backtest jobs that ran a saved revision of its strategy (V-09).
 
-        One ``{"job_id", "state", "revision_id", "run", "receipt", "trace"}``
-        per job. An ended job is listed when its run record names
-        ``strategy_id`` and the saved revision it ran: ``run`` is a copy of
-        that record, and a succeeded job's ``receipt`` a copy of its stored
-        receipt and ``trace`` its stored decision trace itself, never copied,
-        since a finished job's result never changes and is only read. A job
-        that has not ended is listed by the revision its request names,
-        whatever its strategy, with neither. A run of a pack file is not
-        listed. Newest first by creation time, then by job id, so the order
-        is the same after a restart.
+        The record is ``None`` for an unknown job or one with no run record,
+        and nothing is listed when it names no strategy. One ``{"job_id",
+        "state", "revision_id", "run", "receipt", "trace"}`` per listed job.
+        An ended job is listed when its run record names that strategy and
+        the saved revision it ran, a succeeded one with its stored receipt and
+        decision trace. A job that has not ended is listed by the revision its
+        request names, whatever its strategy, with none of them. A run of a
+        pack file is not listed. Nothing is copied: an ended job's run record
+        and result are replaced whole, never changed in place, and the caller
+        only reads them. Newest first by the second each job was created;
+        jobs created in the same second follow their job ids, which are
+        random rather than the order they ran, so the order is the same after
+        a restart.
         """
 
         listed: list[tuple[str, str, dict]] = []
         with self._lock:
+            opened = self._jobs.get(job_id)
+            record = opened.run if opened is not None and isinstance(opened.run, dict) else None
+            strategy_id = _record_text(record, "request", "strategy_id")
+            if strategy_id is None:
+                return record, []
             for internal in self._jobs.values():
                 if internal.kind != JOB_KIND_RESEARCH_BACKTEST:
                     continue
@@ -2096,13 +2104,28 @@ class JobManager:
                     "job_id": internal.id,
                     "state": state,
                     "revision_id": revision,
-                    "run": copy.deepcopy(internal.run),
-                    "receipt": copy.deepcopy(result.get("legacy_receipt")),
+                    "run": internal.run,
+                    "receipt": result.get("legacy_receipt"),
                     "trace": result.get("trace"),
                 }
                 listed.append((internal.created_at, internal.id, row))
-        listed.sort(key=lambda entry: (entry[0], entry[1]), reverse=True)
-        return [row for _created, _job_id, row in listed]
+        # By job id, then newest second first: the sort is stable, so a tie keeps the job ids' order.
+        listed.sort(key=lambda entry: entry[1])
+        listed.sort(key=lambda entry: entry[0], reverse=True)
+        return record, [row for _created, _job_id, row in listed]
+
+    def costs_side_car(self, job_id: str) -> object | None:
+        """``job_id``'s costs side-car as stored, or ``None`` when it is missing, damaged or over its bound.
+
+        Read once and bounded (``comparison_history.read_side_car``, at most
+        ``COSTS_MAX_BYTES``), from the path the job id names; the caller
+        checks it against the run. The read blocks on the disk, so an
+        ``async`` caller runs it off its event loop.
+        """
+
+        from krellbot.application import comparison_history
+
+        return comparison_history.read_side_car(self._costs_path(job_id), comparison_history.COSTS_MAX_BYTES)
 
     def analytics_for(self, job_id: str) -> dict | None:
         """Return the trade list and risk metrics side-car for ``job_id``, or ``None``.

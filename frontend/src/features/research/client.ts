@@ -290,21 +290,34 @@ export type TimedEquityRead =
   | { status: "unavailable" | "unreadable" | "missing" };
 
 /**
+ * One field where a column's saved revision differs from the open result's
+ * (V-09). `value` (this column's) and `this_result` are exact JSON text, or
+ * `null` where that pack has no such field; both are left out when either is
+ * too long to show.
+ */
+export type RevisionComparisonDifference = { path: string; value?: string | null; this_result?: string | null };
+
+/**
  * One saved revision's column in a revision comparison (V-09), as the server
- * checked it against its saved revision, run record, receipt and per-bar
- * equity. Figures are exact decimal text: the receipt's own digits, and the
- * final equity mark. Backtest figures, never market performance.
+ * checked it against its saved revision, run record, receipt and costs
+ * record. Figures are the receipt's own digits as exact decimal text.
+ * Backtest figures, never market performance.
  */
 export type RevisionComparisonColumn = {
   job_id: string;
   revision_id: string;
+  /** When the revision was saved, "2026-12-01T00:00:05Z"; `null` when its record cannot be read. */
+  saved_at: string | null;
   run_id: string;
   receipt_canonical_sha256: string;
-  final_equity: string;
   total_return_pct: string;
   max_drawdown_pct: string;
   exposure_pct: string;
   trade_count: number;
+  /** Where its pack differs from the open result's, in path order: the first few. */
+  differences: RevisionComparisonDifference[];
+  /** Differences past the listed ones. */
+  differences_unlisted: number;
 };
 
 /** The conditions every column of a revision comparison ran on. */
@@ -3059,6 +3072,21 @@ function readComparisonConditions(raw: unknown): RevisionComparisonConditions | 
   return obj as RevisionComparisonConditions;
 }
 
+// A revision's saved time as its record states it, to the second in UTC.
+const SAVED_AT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$/;
+
+/** A listed difference: a path, and both values (text or `null`) or neither. */
+function isComparisonDifference(raw: unknown): boolean {
+  const obj = readObject(raw);
+  if (obj === null || typeof obj.path !== "string" || obj.path === "") {
+    return false;
+  }
+  return (
+    (!("value" in obj) && !("this_result" in obj)) ||
+    [obj.value, obj.this_result].every((text) => text === null || typeof text === "string")
+  );
+}
+
 function readComparisonColumn(raw: unknown): RevisionComparisonColumn | null {
   const obj = readObject(raw);
   if (
@@ -3068,11 +3096,16 @@ function readComparisonColumn(raw: unknown): RevisionComparisonColumn | null {
     ![obj.revision_id, obj.run_id, obj.receipt_canonical_sha256].every(
       (digest) => typeof digest === "string" && SHA256_HEX.test(digest),
     ) ||
-    ![obj.final_equity, obj.total_return_pct, obj.max_drawdown_pct, obj.exposure_pct].every(
+    !(obj.saved_at === null || (typeof obj.saved_at === "string" && SAVED_AT.test(obj.saved_at))) ||
+    ![obj.total_return_pct, obj.max_drawdown_pct, obj.exposure_pct].every(
       (figure) => typeof figure === "string" && DECIMAL_TEXT.test(figure),
     ) ||
     readWhole(obj.trade_count) === undefined ||
-    (obj.trade_count as number) < 0
+    (obj.trade_count as number) < 0 ||
+    !Array.isArray(obj.differences) ||
+    !obj.differences.every(isComparisonDifference) ||
+    readWhole(obj.differences_unlisted) === undefined ||
+    (obj.differences_unlisted as number) < 0
   ) {
     return null;
   }
@@ -3438,10 +3471,10 @@ async function getTimedEquity(jobId: string, signal?: AbortSignal): Promise<Time
   });
 }
 
-// A comparison reads up to eight per-bar equity files in one turn of the
-// per-bar reads: about 28 s at the 1,000,000-bar cap on a 4-core machine
-// (docs/research-visuals.md), after any per-bar read ahead of it.
-const COMPARISON_READ_DEADLINE_MS = 120000;
+// A comparison reads eight small files and compares up to eight stored traces
+// bar by bar: under a second at the 1,000,000-bar cap on a 4-core machine
+// (docs/research-visuals.md). It never waits for another read.
+const COMPARISON_READ_DEADLINE_MS = 30000;
 
 /**
  * `GET /api/v1/jobs/{id}/revision-comparison` (V-09). A 409 says why the

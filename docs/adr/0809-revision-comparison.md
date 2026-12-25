@@ -10,11 +10,15 @@ A saved revision is a strategy's exact bytes, and a backtest's run record
 names the revision it ran. Revisions can only be compared when their runs
 share the market and timeframe, the dataset bytes, the window and holdout,
 the bar times, the costs, the engine and the starting cash. The run id and
-the receipt bind all of these except the starting cash. Only the sealed
-per-bar equity file (ADR 0814) records it, as its first row. Checking that
-file for a long run means reading it: about 78 MiB at the 1,000,000-bar
-cap. A holdout lock recorded after a development run can cover bars that
-run scored.
+the receipt bind all of these except the starting cash: two runs with
+different cash can share both. Since M31.7, every successful backtest
+writes a costs record, `research-costs/<job_id>.json`, that states its
+exact starting cash and names its receipt digest. Comparison history
+already reads starting cash from it on that condition. The per-bar equity
+file (ADR 0814) also records the starting cash, but only for runs since
+V-08a of at most 1,000,000 bars, and checking it means reading up to
+78 MiB a run. A holdout lock recorded after a development run can cover
+bars that run scored.
 
 ## Decision
 
@@ -24,31 +28,44 @@ the conditions. Each other saved revision of its strategy gets one column,
 from its newest run on exactly those conditions, and every other revision
 is listed with a reason. A column needs all of these: the saved revision's
 bytes hash to its id and are the pack the run scored; the run id and
-receipt digest recompute; the receipt states the record's inputs; no
-current holdout lock covers a bar the run scored; and its per-bar file is
-sealed, bound to the run, and starts at the open result's starting cash.
-Confirmation runs are never compared. A lock file that cannot be read
-refuses the whole comparison.
+receipt digest recompute; the receipt states the record's inputs; the
+stored bar times match the open result's, bar for bar; no holdout lock
+covers a bar the run scored; and its costs record names its receipt and
+states the open result's starting cash. Confirmation runs are never
+compared. A lock file that cannot be read refuses the whole comparison.
+The locks are read again after the last column, so a lock taken meanwhile
+hides what it covers too.
 
-Read the starting cash from the per-bar file rather than add it to the run
-id, which would change every existing run id. Keep the order the runs were
-made, newest first after the open result, and rank nothing. Serve exact
-decimal text: the receipt's own digits and the last per-bar mark.
+Read the starting cash from the costs record, not the per-bar file, and do
+not add it to the run id, which would change every existing run id. The
+costs record is used only as a condition: every figure shown comes from the
+receipt the run record binds. Runs that share a receipt have the same
+figures, so a costs record read beside the wrong run could misstate the
+cash but not change a figure. Final equity has no source but the per-bar
+file, so it is not shown: with equal starting cash, total return says the
+same. Keep the order the runs were made, newest first after the open
+result, with runs made in the same second in job id order, and rank
+nothing. Serve the receipt's own digits as exact decimal text. Name each
+column by its revision's saved time and by up to three fields where its
+pack differs from the open result's.
 
 Bound the work. Check the open result and at most seven other runs, newest
 first, counting each bar-time comparison as a check. List at most 32
 left-out revisions and count the rest. Run one comparison at a time in a
-worker thread, inside the per-bar reads' turn, and answer 429 at once
-rather than queue a second.
+worker thread, apart from the per-bar reads, and answer 429 at once rather
+than queue a second.
 
 ## Consequences
 
-Runs without a per-bar file (older runs, runs over 1,000,000 bars, or a
-file that could not be saved) cannot be compared. The largest comparison
-took 28.2 s and 516 MiB beyond the stored jobs on a shared four-processor
-machine, with an answer of about 4 KB (at most about 20 KB), and a per-bar
-read can wait behind it that long. A revision past the first seven runs
-checked is listed as `not_checked`, not shown.
+Runs from before M31.7, and runs whose costs record was not saved, cannot
+be compared. The costs record has no seal of its own: a damaged file is
+left out, but an edited one is trusted as far as it names the receipt.
+The largest comparison, eight runs of 1,000,000 bars, took 0.46 s and
+under 1 MiB beyond the stored jobs on a shared four-processor machine; each
+check is one pass over a trace the job store already holds. The answer is
+at most about 40 KB. A revision past the first seven runs checked is listed
+as `not_checked`, not shown. Sweep variants are not saved revisions, so
+they are not compared here.
 
 Removing the route and the section leaves every stored file and every
 other result view as they are.

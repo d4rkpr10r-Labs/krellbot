@@ -3079,12 +3079,11 @@ def create_app(
         # Shielded: a request cancelled while its read runs keeps the turn until the worker is done.
         return await asyncio.shield(work)
 
-    # One revision comparison at a time (V-09, ADR 0809). It reads up to
-    # MAX_COLUMNS per-bar equity files one after another, so it runs in a turn
-    # of ``equity_turn``: per-bar reads wait for it and it waits for them, on
-    # the event loop. Another comparison asked for while one waits or runs is
-    # refused at once and takes no worker. Both turns end when its worker is
-    # done, as a per-bar read's does.
+    # One revision comparison at a time (V-09, ADR 0809), in a worker thread.
+    # Another comparison asked for while one runs is refused at once and takes
+    # no worker, so no comparison ever waits. The turn ends when the worker is
+    # done, also for a request cancelled meanwhile. Comparisons read no per-bar
+    # file and never take ``equity_turn``.
     comparison_turn = asyncio.Semaphore(1)
 
     @app.get("/api/v1/jobs/{job_id}/revision-comparison")
@@ -3134,8 +3133,7 @@ def create_app(
                 return JSONResponse(refusal, status_code=409, headers=no_store)
             return JSONResponse(body, headers=no_store)
 
-        def end_turns(done: asyncio.Future) -> None:
-            equity_turn.release()
+        def end_turn(done: asyncio.Future) -> None:
             comparison_turn.release()
             if not done.cancelled():
                 done.exception()
@@ -3143,18 +3141,12 @@ def create_app(
         # Never waits: it was free just above, on this loop, with nothing awaited since.
         await comparison_turn.acquire()
         try:
-            await equity_turn.acquire()
-        except BaseException:
-            comparison_turn.release()
-            raise
-        try:
             work = asyncio.ensure_future(asyncio.to_thread(compare_and_render))
         except BaseException:
-            equity_turn.release()
             comparison_turn.release()
             raise
-        work.add_done_callback(end_turns)
-        # Shielded: a request cancelled while it compares keeps both turns until the worker is done.
+        work.add_done_callback(end_turn)
+        # Shielded: a request cancelled while it compares keeps the turn until the worker is done.
         return await asyncio.shield(work)
 
     @app.get("/api/v1/jobs/{job_id}/analytics")
