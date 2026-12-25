@@ -1,0 +1,162 @@
+# n+1 traceability
+
+[The binding plan](PLAN.md) defines every acceptance test. All parent items stay open until the full gate passes. Foundations supports all rows. A child PR alone never closes a parent. See [status](STATUS.md) and the [deferred ledger](DEFERRED.md).
+
+## Appendix A · Delta
+
+| Dimension | Lanes | Status |
+| --- | --- | --- |
+| Local paper access | C, F | Open |
+| Pack distribution | T, Q, X | Open |
+| Spot validation | X | Open |
+| Spot strategy execution | T, C | Open |
+| Paper microstructure | M, E | Open |
+| Visual diagnosis | V | Open |
+| Binary execution evidence | E | Open |
+| PM discovery and cadence | D, C, O | Open |
+| Risk and portfolio | R, O | Open |
+| Forecast validity | S | Open |
+| Access to both markets | Q | Open |
+| Funded operations | F · preserve M46 gate | Open |
+| Speed | P | Open |
+
+## Roadmap
+
+| ID | Outcome | Lanes | Status |
+| --- | --- | --- | --- |
+| 0A | Entry freeze | R, O | Open |
+| 0B | Capability and labels | C, T | Open |
+| 1A | Spot divergence | V, M, P | Open |
+| 1B | Exact event replay | E | Open |
+| 1C | Guided examples and study | C | Open |
+| 2A | Watchlists and recording | D, O, P | Open |
+| 2B | Portable verification | X, M | Open |
+| 2C | Forecasts and risk | S, R | Open |
+| 3 | Cross-market study | Q | Open |
+
+## Wave 0: trust, clarity, harness (start every unblocked item at once)
+
+| ID | Title | Depends | Status | Evidence |
+| --- | --- | --- | --- | --- |
+| F-01 | n+1 control files | none | Open | [Acceptance](PLAN.md#L197) |
+| F-02 | Benchmark harness | none | Open | [Acceptance](PLAN.md#L198) |
+| F-03 | Runs-sheet regression fixtures | none | Open | [Acceptance](PLAN.md#L199) |
+| F-04 | PR template and status script | F-01 | Open | [Acceptance](PLAN.md#L200) |
+| R-01 | Authoritative freeze gate | F-01 | Open | [Acceptance](PLAN.md#L201) |
+| R-02 | Freeze in prediction paths | R-01, F-03 | Open | [Acceptance](PLAN.md#L202) |
+| R-03 | Freeze everywhere | R-02 | Open | [Acceptance](PLAN.md#L203) |
+| R-04 | Freeze UI | R-03 | Open | [Acceptance](PLAN.md#L204) |
+| R-05 | No orphaned positions | R-03 | Open | [Acceptance](PLAN.md#L205) |
+| C-01 | Capability registry | F-01 | Open | [Acceptance](PLAN.md#L206) |
+| C-02 | Start explains the contract | C-01 | Open | [Acceptance](PLAN.md#L207) |
+| C-03 | Truthful labels | none | Open | [Acceptance](PLAN.md#L208) |
+| C-04 | PM freshness display | C-01 | Open | [Acceptance](PLAN.md#L209) |
+| E-05 | Kalshi fee revalidation | none | Open | [Acceptance](PLAN.md#L210) |
+| X-04 | Complete projections | none | Open | [Acceptance](PLAN.md#L211) |
+| T-01 | Pack v1.1 schema | F-01 | Open | [Acceptance](PLAN.md#L212) |
+| M-02 | Fill-model registry | F-01 | Open | [Acceptance](PLAN.md#L213) |
+| D-01 | Cross-page market search | none | Open | [Acceptance](PLAN.md#L214) |
+| O-01 | Outbound notifications | none | Open | [Acceptance](PLAN.md#L215) |
+| P-01 | Stage instrumentation | F-02 | Open | [Acceptance](PLAN.md#L216) |
+
+## Wave 1: explain every decision
+
+| ID | Title | Depends | Status | Evidence |
+| --- | --- | --- | --- | --- |
+| V-01 | Full-interval divergence | F-01 | Open | [Acceptance](PLAN.md#L222) |
+| V-02 | Attribution categories | V-01 | Open | [Acceptance](PLAN.md#L223) |
+| V-03 | Evidence on future ticks | V-02 | Open | [Acceptance](PLAN.md#L224) |
+| V-04 | Run → Why different? | V-02 | Open | [Acceptance](PLAN.md#L225) |
+| V-05 | Decision markers | V-02 | Open | [Acceptance](PLAN.md#L226) |
+| V-06 | Rerun the other rule | V-04, M-06 | Open | [Acceptance](PLAN.md#L227) |
+| V-07 | Synchronized modes | V-05 | Open | [Acceptance](PLAN.md#L228) |
+| V-08 | Research visuals | V-05 | Open | [Acceptance](PLAN.md#L229) |
+| V-09 | Batch compare | V-08, X-04 | Open | [Acceptance](PLAN.md#L230) |
+| V-10 | Rejected-decision inspector | V-05 | Open | [Acceptance](PLAN.md#L231) |
+| E-01 | Replay this pack | R-02 | Open | [Acceptance](PLAN.md#L232) |
+| E-02 | Named hash domains | E-01 | Open | [Acceptance](PLAN.md#L233) |
+| E-03 | Replay refusal matrix | E-01 | Open | [Acceptance](PLAN.md#L234) |
+| E-04 | Event Why different? | E-02, V-02 | Open | [Acceptance](PLAN.md#L235) |
+| C-05 | Plain-language pack summary | C-01 | Open | [Acceptance](PLAN.md#L236) |
+| C-06 | Guided example: spot stop | V-04, C-02, M-06 | Open | [Acceptance](PLAN.md#L237) |
+| C-07 | Guided example: event wait | E-04, C-04 | Open | [Acceptance](PLAN.md#L238) |
+| C-08 | Pinned starter runs | C-06 | Open | [Acceptance](PLAN.md#L239) |
+| C-09 | Comprehension kit | C-06, C-07 | Open | [Acceptance](PLAN.md#L240) |
+| T-02 | Recurring DCA engine | T-01 | Open | [Acceptance](PLAN.md#L241) |
+| M-06 | Selectable stop models | M-02 | Open | [Acceptance](PLAN.md#L242) |
+| M-04a | Bar-level sensitivity | M-02 | Open | [Acceptance](PLAN.md#L243) |
+| R-06 | Unified exposure | R-03 | Open | [Acceptance](PLAN.md#L244) |
+
+## Wave 2: evidence a second person can verify
+
+| ID | Title | Depends | Status | Evidence |
+| --- | --- | --- | --- | --- |
+| D-02 | Saved watchlists | D-01 | Open | [Acceptance](PLAN.md#L250) |
+| D-03 | Observation capture service | D-02, R-02, C-01, E-01 | Open | [Acceptance](PLAN.md#L251) |
+| D-04 | Budgeted scheduler | D-03 | Open | [Acceptance](PLAN.md#L252) |
+| D-05 | Fault injection | D-04 | Open | [Acceptance](PLAN.md#L253) |
+| D-09 | Data window preview | D-03 | Open | [Acceptance](PLAN.md#L254) |
+| E-07 | Larger recordings | D-03 | Open | [Acceptance](PLAN.md#L255) |
+| X-01 | Experiment manifest | V-02, E-02 | Open | [Acceptance](PLAN.md#L256) |
+| X-02 | Ordered verifier | X-01 | Open | [Acceptance](PLAN.md#L257) |
+| X-03 | Safe import | X-01 | Open | [Acceptance](PLAN.md#L258) |
+| X-05 | Change-the-past checks | X-02 | Open | [Acceptance](PLAN.md#L259) |
+| X-10 | Experiment UI | X-02, X-03 | Open | [Acceptance](PLAN.md#L260) |
+| S-01 | Forecast registry | R-02 | Open | [Acceptance](PLAN.md#L261) |
+| R-07 | Event-family risk | R-06 | Open | [Acceptance](PLAN.md#L262) |
+| S-02 | Grouped purged split | S-01, R-07 | Open | [Acceptance](PLAN.md#L263) |
+| S-03 | Scoring engine | S-02, D-03 | Open | [Acceptance](PLAN.md#L264) |
+| S-04 | Forecast panel | S-03 | Open | [Acceptance](PLAN.md#L265) |
+| R-08 | Protections suite | R-06 | Open | [Acceptance](PLAN.md#L266) |
+| R-09 | Global loss and stale marks | R-06, R-03 | Open | [Acceptance](PLAN.md#L267) |
+| R-11 | Pause, stop and freeze semantics | R-03 | Open | [Acceptance](PLAN.md#L268) |
+| R-12 | Observed-price marks | R-09 | Open | [Acceptance](PLAN.md#L269) |
+| R-10 | Risk dashboard | R-07, R-08, R-09 | Open | [Acceptance](PLAN.md#L270) |
+| M-01 | Spot book recorder | D-03 | Open | [Acceptance](PLAN.md#L271) |
+| M-03 | Depth-constrained fills | M-01, M-02 | Open | [Acceptance](PLAN.md#L272) |
+| M-05 | Intrabar detail | M-02 | Open | [Acceptance](PLAN.md#L273) |
+| M-07 | Spot queue and liquidity consumption | M-03 | Open | [Acceptance](PLAN.md#L274) |
+| P-02 | Profile and fix | P-01 | Open | [Acceptance](PLAN.md#L275) |
+| P-03 | Correctness fingerprint | P-01 | Open | [Acceptance](PLAN.md#L276) |
+
+## Wave 3: breadth and the cross-market differentiator
+
+| ID | Title | Depends | Status | Evidence |
+| --- | --- | --- | --- | --- |
+| T-03 | Grid ladder engine | T-01, M-02 | Open | [Acceptance](PLAN.md#L282) |
+| T-04 | Scaled entries and exits | T-02 | Open | [Acceptance](PLAN.md#L283) |
+| T-05 | Basket rebalancing | T-01, R-06 | Open | [Acceptance](PLAN.md#L284) |
+| T-06 | Shorts and perpetuals (paper) | T-01, R-06, C-01 | Open | [Acceptance](PLAN.md#L285) |
+| T-07 | Inbound TradingView to paper | T-01, R-03 | Open | [Acceptance](PLAN.md#L286) |
+| T-08 | Order-lifecycle executor | M-03 | Open | [Acceptance](PLAN.md#L287) |
+| T-09 | Pair and venue breadth | C-01 | Open | [Acceptance](PLAN.md#L288) |
+| T-11 | Limit orders and time exits | T-01, M-02 | Open | [Acceptance](PLAN.md#L289) |
+| T-10 | Relabel to real behaviors | T-02, T-03, T-04, T-05 | Open | [Acceptance](PLAN.md#L290) |
+| M-04 | Book-level sensitivity | M-04a, M-03, X-07 | Open | [Acceptance](PLAN.md#L291) |
+| E-06 | PM queue scenarios | E-03 | Open | [Acceptance](PLAN.md#L292) |
+| D-06 | Streaming adapters | D-05, P-01 | Open | [Acceptance](PLAN.md#L293) |
+| D-07 | Discovery feed | D-02 | Open | [Acceptance](PLAN.md#L294) |
+| D-08 | Wallet research | D-07 | Open | [Acceptance](PLAN.md#L295) |
+| D-10 | Provider measurement report | D-06 | Open | [Acceptance](PLAN.md#L296) |
+| X-06 | Statistical tools | X-04 | Open | [Acceptance](PLAN.md#L297) |
+| X-07 | Parallel research | P-02 | Open | [Acceptance](PLAN.md#L298) |
+| X-08 | Smarter optimizer | X-07 | Open | [Acceptance](PLAN.md#L299) |
+| X-09 | Portfolio research breadth | X-07 | Open | [Acceptance](PLAN.md#L300) |
+| S-05 | Historical forecast import | S-03 | Open | [Acceptance](PLAN.md#L301) |
+| S-06 | Edge-claim gate | S-04 | Open | [Acceptance](PLAN.md#L302) |
+| Q-01 | BTC event family | S-02, D-03 | Open | [Acceptance](PLAN.md#L303) |
+| Q-02 | Frozen cross-market study | Q-01, S-03, X-02 | Open | [Acceptance](PLAN.md#L304) |
+| Q-03 | Rule-mapping review | D-01 | Open | [Acceptance](PLAN.md#L305) |
+| Q-04 | Paired simulation | Q-03, E-03 | Open | [Acceptance](PLAN.md#L306) |
+| Q-05 | Joint strategy pack v3 | Q-02, T-01 | Open | [Acceptance](PLAN.md#L307) |
+| Q-06 | Study export | Q-02, X-01 | Open | [Acceptance](PLAN.md#L308) |
+| Q-07 | Cross-venue candidate matching | Q-03 | Open | [Acceptance](PLAN.md#L309) |
+| C-10 | Plain English to draft pack | C-05 | Open | [Acceptance](PLAN.md#L310) |
+| C-11 | Competitive trial kit | C-09 | Open | [Acceptance](PLAN.md#L311) |
+| O-02 | Operations view | C-04 | Open | [Acceptance](PLAN.md#L312) |
+| O-04 | MCP coverage | D-02, S-03, X-02, V-04 | Open | [Acceptance](PLAN.md#L313) |
+| C-12 | Model forecast source | S-01, C-10 | Open | [Acceptance](PLAN.md#L314) |
+| O-03 | Safe remote status | O-01, R-03 | Open | [Acceptance](PLAN.md#L315) |
+| P-06 | Cross-engine conformance tape | P-03 | Open | [Acceptance](PLAN.md#L316) |
+| P-04 | Large-history UI | P-02 | Open | [Acceptance](PLAN.md#L317) |
+| P-05 | PM path performance | D-04 | Open | [Acceptance](PLAN.md#L318) |
