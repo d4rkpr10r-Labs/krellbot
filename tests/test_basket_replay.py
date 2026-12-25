@@ -176,6 +176,16 @@ def test_a_holding_that_opens_at_or_below_its_stop_sells_at_the_open_and_the_bar
     assert (last["signal"], last["reason"], last["open_drift_pct"]) == ("entry", "stop", None)
 
 
+def test_a_stop_at_the_open_and_another_markets_stop_during_the_bar_both_sell():
+    tape = recording()
+    tape["series"]["ETHUSD"][4].update(open="3.5", low="3.5")  # Under ETH's 4.0 stop at the open.
+    tape["series"]["BTCUSD"][4].update(open="10", high="10", low="7.9", close="10")  # BTC's 8.0 stop, later.
+    result = run(basket(), tape)
+    assert trades(result, bar=4) == [(4, "ETH", "sell", "3.5", "stop"), (4, "BTC", "sell", "8.0", "stop")]
+    assert result["decisions"][-1]["reason"] == "stop"
+    assert [row["quantity"] for row in result["weights"]] == ["0", "0", result["cash"]]
+
+
 def test_a_low_exactly_at_a_stop_reaches_it_and_a_bar_that_held_reads_stop():
     tape = recording()
     tape["series"]["ETHUSD"][3]["low"] = "4.0"
@@ -207,8 +217,13 @@ def test_a_later_buy_at_a_lower_price_never_lowers_the_stop():
     assert {row["symbol"]: row["stop"] for row in result["weights"]} == {"BTC": "8.0", "ETH": "4.0", "USD": None}
 
 
+@pytest.mark.parametrize(
+    ("eth_bar_4", "price"),
+    [({"low": "3.9"}, "4.0"), ({"open": "3.5", "low": "3.5"}, "3.5")],
+    ids=["during the bar", "at the open"],
+)
 @pytest.mark.parametrize("hold", ["flat", "warmup"])
-def test_a_stop_during_a_bar_whose_signal_holds_reads_stop(hold):
+def test_a_stop_on_a_bar_whose_signal_holds_reads_stop(hold, eth_bar_4, price):
     plan, tape = basket(), recording()
     if hold == "flat":
         plan["entry"] = ["close", ">", 9]
@@ -217,11 +232,11 @@ def test_a_stop_during_a_bar_whose_signal_holds_reads_stop(hold):
         plan["indicators"] = {"er2": {"fn": "efficiency_ratio", "src": "close", "len": 2}}
         plan["entry"], plan["exit"] = ["er2", ">=", 0], ["er2", "<", 0]
         tape["series"]["BTCUSD"] = bars([10, 11, 11, 11, 11])  # No movement leaves the ratio without a value.
-    tape["series"]["ETHUSD"][4]["low"] = "3.9"
+    tape["series"]["ETHUSD"][4].update(eth_bar_4)  # ETH's stop is 4.0.
     result = run(plan, tape)
     last = result["decisions"][-1]
     assert (last["signal"], last["reason"], last["open_drift_pct"]) == (hold, "stop", None)
-    assert trades(result, bar=4) == [(4, "ETH", "sell", "4.0", "stop")]
+    assert trades(result, bar=4) == [(4, "ETH", "sell", price, "stop")]
 
 
 def test_a_holding_its_stop_sold_takes_a_fresh_stop_when_bought_again_lower():
@@ -297,19 +312,25 @@ def test_an_exit_sells_the_whole_basket_at_the_open_even_while_frozen():
     assert [row["quantity"] for row in result["weights"]] == ["0", "0", result["cash"]]
 
 
-def test_an_exit_sells_at_the_open_before_a_later_low_reaches_a_stop():
+@pytest.mark.parametrize(
+    ("eth_bar_4", "expected"),
+    [
+        ({"low": "3"}, [(4, "BTC", "sell", "16", "signal_exit"), (4, "ETH", "sell", "5", "signal_exit")]),
+        ({"open": "3.5", "low": "3.5"}, [(4, "ETH", "sell", "3.5", "stop"), (4, "BTC", "sell", "16", "signal_exit")]),
+    ],
+    ids=["a later low under a stop", "a stop at the open"],
+)
+def test_an_exit_sells_every_holding_at_the_open_and_reads_exit(eth_bar_4, expected):
     plan = basket()
     plan["exit"] = {"any": [["sma2", "<", 1], ["close", ">", 15]]}
     tape = recording()
     tape["series"]["BTCUSD"][3].update(high="16", close="16")
     tape["series"]["BTCUSD"][4].update(open="16", high="16", low="16", close="16")
-    tape["series"]["ETHUSD"][4]["low"] = "3"  # Under ETH's 4.0 stop, after the open has sold it.
+    tape["series"]["ETHUSD"][4].update(eth_bar_4)  # ETH's stop is 4.0.
     result = run(plan, tape)
-    assert trades(result, bar=4) == [
-        (4, "BTC", "sell", "16", "signal_exit"),
-        (4, "ETH", "sell", "5", "signal_exit"),
-    ]
+    assert trades(result, bar=4) == expected
     assert result["decisions"][-1]["reason"] == "exit"
+    assert [row["quantity"] for row in result["weights"]] == ["0", "0", result["cash"]]
 
 
 def test_the_weights_are_marked_at_the_last_close():
