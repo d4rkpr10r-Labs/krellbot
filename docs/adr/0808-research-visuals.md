@@ -30,8 +30,9 @@ both following the price chart's Start bar and End bar, with the drawdown
 measured from the full-history high. Draw them at the width they are
 shown, so axis text keeps its 12 px on any screen, and above four bars per
 pixel of plot width keep each pixel column's first, lowest, highest and
-last bar. Gridlines sit at round values, so every axis label is exactly
-its gridline's value. Floats place pixels; every figure the user reads as
+last bar. Gridlines sit at round values, worked out on whole numbers, so
+every axis label is exactly its gridline's value at any size a backtest can
+serve. Floats place pixels; every figure the user reads as
 a value (inspector, month table, CSV) is the served decimal text. Month tiles show the sign and a two-place value as
 text, so colour is never the only cue; months with no bars inside the run
 are shown, and no return is never zero.

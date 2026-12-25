@@ -114,11 +114,15 @@ and **End bar** on the price chart zoom both charts to the same bars.
 **Inspect bar** moves a cursor through those bars from the keyboard and
 reads the bar's UTC time, equity, buy and hold and drawdown exactly as
 served, every digit. Gridlines sit at round values, and each axis label is
-exactly its gridline's value; the lines use floats for pixels only. The
-charts are drawn at the width they are shown, so their axis text is 12 px
-at any width, from a 320 px phone to a wide screen; where the first and
-last bar's times would meet, each goes on two lines (date over time), and
-in a very narrow chart the last one sits lower still. When a window holds
+exactly its gridline's value, written in scientific form (such as 1.5e63)
+when it would be longer than 14 characters. A flat window is padded by a
+millionth of its size, at least 1. A mark too large for a float is left
+out of the line, though the inspector still reads it. The lines use floats
+for pixels only. The charts are drawn at the width they are shown, so
+their axis text is 12 px at any width, from a 320 px phone to a wide
+screen; where the first and last bar's times would meet, each goes on two
+lines (date over time), and in a very narrow chart the last one sits lower
+still. When a window holds
 more than four bars for each pixel of plot width, each line keeps the
 first, lowest, highest and last bar of every pixel column, so no peak or
 trough is lost.

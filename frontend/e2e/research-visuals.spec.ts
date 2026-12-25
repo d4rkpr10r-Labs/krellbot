@@ -11,7 +11,8 @@
  * At 1440 and at 390 px with reduced motion, the per-bar equity is read
  * only when asked, its three lines zoom with the price chart's Start bar,
  * the inspector and the month table read the served digits, axis text is
- * 12 px on screen and never clipped (at 320 px too), the page never
+ * 12 px on screen and never clipped (at 320 px too), month values stay on
+ * one line, the month table's focus ring shows unfaded, the page never
  * scrolls sideways (the
  * month table does, by keyboard too, when its digits do not fit), buttons
  * are sized to their words on a wide screen, and the round-trip CSV holds
@@ -131,6 +132,38 @@ async function drawnAtShownWidth(section: Locator): Promise<boolean> {
   );
 }
 
+type ValueFit = { text: string; lines: number; inside: boolean };
+
+/**
+ * Every month tile's value: how many lines it takes and whether it stays
+ * inside its tile. With `widest`, each value is first set to that text (the
+ * widest the docs promise) and put back afterwards.
+ */
+async function monthValueFit(section: Locator, widest?: string): Promise<ValueFit[]> {
+  return section.locator(".kbot-timed-equity__month-value").evaluateAll((nodes, text) => nodes.map((node) => {
+    const served = node.textContent ?? "";
+    if (text !== undefined) node.textContent = text;
+    const range = document.createRange();
+    range.selectNodeContents(node);
+    const lines = new Set([...range.getClientRects()].map((box) => Math.round(box.top))).size;
+    const words = range.getBoundingClientRect();
+    const tile = node.parentElement!.getBoundingClientRect();
+    const fit = { text: node.textContent ?? "", lines, inside: words.left >= tile.left - 0.5 && words.right <= tile.right + 0.5 };
+    node.textContent = served;
+    return fit;
+  }), widest);
+}
+
+async function expectMonthValuesOnOneLine(section: Locator): Promise<void> {
+  for (const widest of [undefined, "+1234.56%", "-10.89%"]) {
+    const fits = await monthValueFit(section, widest);
+    expect(fits.length).toBeGreaterThan(0);
+    for (const fit of fits) {
+      expect(fit, `${fit.text} on one line inside its tile`).toEqual({ text: fit.text, lines: 1, inside: true });
+    }
+  }
+}
+
 function escaped(text: string): string {
   return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
@@ -219,6 +252,8 @@ for (const width of [1440, 390]) {
       await expect(tile).toContainText(month.return_pct === null ? "No return" : "%");
       if (month.partial) await expect(tile).toContainText("Part of the month");
     }
+    // A tile's value never breaks inside its number, up to the widest the docs promise.
+    await expectMonthValuesOnOneLine(section);
     await section.getByText("Monthly returns as a table, every digit").click();
     for (const month of body.months) {
       await expect(section.getByTestId(`research-timed-equity-month-${month.month}`)).toContainText(
@@ -237,6 +272,54 @@ for (const width of [1440, 390]) {
     } else {
       await expect.poll(() => table.getAttribute("data-fade")).toBeNull();
     }
+    // Reached by the keyboard, the region shows the design system's focus ring
+    // (2px --focus-ring, 2px out) on its frame, which the fade does not mask,
+    // and nothing around it clips the ring.
+    await table.focus();
+    await page.keyboard.press("Shift+Tab");
+    await page.keyboard.press("Tab");
+    await expect(table).toBeFocused();
+    const ring = await table.evaluate((node) => {
+      const frame = node.parentElement!;
+      const style = getComputedStyle(frame);
+      const probe = document.createElement("span");
+      probe.style.color = "var(--focus-ring)";
+      frame.append(probe);
+      const focusRing = getComputedStyle(probe).color;
+      probe.remove();
+      const box = frame.getBoundingClientRect();
+      const reach = parseFloat(style.outlineOffset) + parseFloat(style.outlineWidth);
+      let clipped = false;
+      for (let up = frame.parentElement; up !== null; up = up.parentElement) {
+        const around = getComputedStyle(up);
+        if (around.overflowX !== "visible") {
+          const edge = up.getBoundingClientRect();
+          if (box.left - reach < edge.left - 0.5 || box.right + reach > edge.right + 0.5) clipped = true;
+        }
+      }
+      return {
+        keyboardFocus: node.matches(":focus-visible"),
+        frame: frame.classList.contains("kbot-timed-equity__table-frame"),
+        style: style.outlineStyle,
+        width: style.outlineWidth,
+        offset: style.outlineOffset,
+        colourIsFocusRing: style.outlineColor === focusRing,
+        frameMasked: style.maskImage !== "none",
+        regionOutline: getComputedStyle(node).outlineStyle,
+        clipped,
+      };
+    });
+    expect(ring).toEqual({
+      keyboardFocus: true,
+      frame: true,
+      style: "solid",
+      width: "2px",
+      offset: "2px",
+      colourIsFocusRing: true,
+      frameMasked: false,
+      regionOutline: "none",
+      clipped: false,
+    });
 
     await expect.poll(() => drawnAtShownWidth(section)).toBe(true);
     await expectReadableAxes(section);
@@ -245,6 +328,7 @@ for (const width of [1440, 390]) {
       await page.setViewportSize({ width: 320, height: 900 });
       await expect.poll(() => drawnAtShownWidth(section)).toBe(true);
       await expectReadableAxes(section);
+      await expectMonthValuesOnOneLine(section);
       expect(await sidewaysOverflow(page)).toBeLessThanOrEqual(1);
       await page.setViewportSize({ width, height: 900 });
       await expect.poll(() => drawnAtShownWidth(section)).toBe(true);

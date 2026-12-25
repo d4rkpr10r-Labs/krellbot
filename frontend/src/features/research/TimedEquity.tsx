@@ -1,5 +1,5 @@
 import { memo, useEffect, useLayoutEffect, useMemo, useRef, useState, type JSX, type RefObject } from "react";
-import { formatPercent, formatTick } from "../../components/format/decimalFormat";
+import { formatPercent } from "../../components/format/decimalFormat";
 import type { TimedEquity as Series, TimedEquityMonth, TimedEquityRead } from "./client";
 import { envelopeIndices } from "./historyEnvelope";
 import type { VisibleRange } from "./PriceWithTradesChart";
@@ -24,8 +24,10 @@ import "./TimedEquity.signal.css";
 // width. Before the width is known (first paint, or a test without layout)
 // they use 640.
 const FALLBACK_WIDTH = 640;
-// Most places an axis label shows; a finer step is widened to 1e-20.
-const MAX_AXIS_PLACES = 20;
+// Most gridlines an axis draws (round steps give three to six).
+const MAX_TICKS = 8;
+// Longest label written out in full; longer ones are written as 1.25e17.
+const MAX_PLAIN_LABEL = 14;
 const CHART_HEIGHT = 220;
 const PAD_TOP = 12;
 const PAD_RIGHT = 12;
@@ -317,49 +319,107 @@ function useMeasuredWidth(box: RefObject<HTMLElement | null>): number | null {
 }
 
 /** Ticks and their labels for a value axis, top to bottom. */
-type Scale = { min: number; max: number; ticks: number[]; labels: string[] };
+export type Scale = { min: number; max: number; ticks: number[]; labels: string[] };
 
-/** The fewest places that write `step` exactly, up to MAX_AXIS_PLACES. */
-function stepPlaces(step: number): number {
-  for (let places = 0; places < MAX_AXIS_PLACES; places += 1) {
-    const scaled = step * 10 ** places;
-    if (Math.abs(Math.round(scaled) - scaled) <= scaled * 1e-9) {
-      return places;
-    }
+/**
+ * Where `value` sits between the scale's min (0) and max (1); a span past
+ * the float limit is measured in halves rather than overflow.
+ */
+function share(value: number, scale: Scale): number {
+  const span = scale.max - scale.min;
+  return Number.isFinite(span)
+    ? (value - scale.min) / span
+    : (value / 2 - scale.min / 2) / (scale.max / 2 - scale.min / 2);
+}
+
+/** `whole` × 10^`exponent` written out in full: "11000", "0.25", "-0.0025". */
+function plainText(whole: number, exponent: number): string {
+  const sign = whole < 0 ? "-" : "";
+  const digits = String(Math.abs(whole));
+  if (exponent >= 0) {
+    return whole === 0 ? "0" : `${sign}${digits}${"0".repeat(exponent)}`;
   }
-  return MAX_AXIS_PLACES;
+  const places = -exponent;
+  const padded = digits.padStart(places + 1, "0");
+  return `${sign}${padded.slice(0, -places)}.${padded.slice(-places)}`;
+}
+
+/** `whole` × 10^`exponent` in scientific form: "1.25e60", "-5e-28", "0". */
+function scientificText(whole: number, exponent: number): string {
+  if (whole === 0) {
+    return "0";
+  }
+  const digits = String(Math.abs(whole));
+  const significant = digits.replace(/0+$/, "");
+  const mantissa = significant.length > 1 ? `${significant[0]}.${significant.slice(1)}` : significant;
+  return `${whole < 0 ? "-" : ""}${mantissa}e${digits.length - 1 + exponent}`;
+}
+
+/**
+ * Two gridlines at `low` and `high`, labelled with the shortest text that
+ * reads back as each, for numbers too close or too far apart for round
+ * steps; none at all when there is nothing finite to place.
+ */
+function plainScale(low: number, high: number, suffix: string): Scale {
+  if (!Number.isFinite(low) || !Number.isFinite(high) || !(high > low)) {
+    return { min: 0, max: 1, ticks: [], labels: [] };
+  }
+  const text = (value: number): string => `${String(value).replace("e+", "e")}${suffix}`;
+  return { min: low, max: high, ticks: [high, low], labels: [text(high), text(low)] };
 }
 
 /**
  * Three to six gridlines at round values (1, 2, 2.5 or 5 times a power of
  * ten apart) from a multiple at or below `low` to one at or above `high`,
  * so the axis runs from its bottom gridline to its top one and every label
- * is exactly its gridline's value. A run flat to within what a float holds
- * is padded one unit each way. Ticks run from `high` to `low`.
+ * is exactly its gridline's value, worked out on whole numbers. A run flat
+ * to a billionth of its size is padded a millionth of its size each way,
+ * at least 1. Whatever round steps cannot place falls back to
+ * `plainScale`, so no input loops, overflows or draws NaN. Ticks run from
+ * `high` to `low`.
  */
-function niceScale(low: number, high: number, suffix: string): Scale {
-  const flat = high - low <= Math.max(Math.abs(low), Math.abs(high)) * 1e-12;
-  const from = flat ? low - 1 : low;
-  const to = flat ? high + 1 : high;
-  const raw = (to - from) / 4;
-  const power = 10 ** Math.floor(Math.log10(raw));
+export function niceScale(low: number, high: number, suffix: string): Scale {
+  if (!Number.isFinite(low) || !Number.isFinite(high) || low > high) {
+    return plainScale(low, high, suffix);
+  }
+  const size = Math.max(Math.abs(low), Math.abs(high));
+  const pad = high - low <= size * 1e-9 ? Math.max(1, size * 1e-6) : 0;
+  const from = Math.max(low - pad, -Number.MAX_VALUE);
+  const to = Math.min(high + pad, Number.MAX_VALUE);
+  // A quarter of the span, halved first so a span near the float limit does not overflow.
+  const raw = to / 4 - from / 4;
+  const power = Math.floor(Math.log10(raw));
   // Less a hair, so a ratio that is exactly 2.5 in decimals stays 2.5 in floats.
-  const fraction = raw / power - 1e-9;
-  const nice = (fraction <= 1 ? 1 : fraction <= 2 ? 2 : fraction <= 2.5 ? 2.5 : fraction <= 5 ? 5 : 10) * power;
-  const step = Math.max(nice, 10 ** -MAX_AXIS_PLACES);
-  const places = stepPlaces(step);
+  const fraction = raw / 10 ** power - 1e-9;
+  // The step is `unit` × 10^`exponent`: 1, 2, 2.5 (25 a place lower), 5 or 10.
+  const [unit, exponent] =
+    fraction <= 1 ? [1, power] : fraction <= 2 ? [2, power] : fraction <= 2.5 ? [25, power - 1] : fraction <= 5 ? [5, power] : [1, power + 1];
+  const step = unit * 10 ** exponent;
+  if (!Number.isFinite(step) || !(step > 0)) {
+    return plainScale(from, to, suffix);
+  }
   // A bound that is a multiple to within float error stays one.
   const first = Math.floor(from / step + 1e-6);
-  const last = Math.ceil(to / step - 1e-6);
-  const ticks: number[] = [];
-  for (let multiple = last; multiple >= first; multiple -= 1) {
-    ticks.push(multiple * step);
+  const last = Math.max(first + 1, Math.ceil(to / step - 1e-6));
+  const count = last - first + 1;
+  if (!Number.isSafeInteger(first * unit) || !Number.isSafeInteger(last * unit) || count > MAX_TICKS) {
+    return plainScale(from, to, suffix);
   }
+  const wholes = Array.from({ length: count }, (_, index) => (last - index) * unit);
+  // Each gridline sits at the float nearest its label's exact value.
+  const ticks = wholes.map((whole) => Number(`${whole}e${exponent}`));
+  if (ticks.some((tick, index) => !Number.isFinite(tick) || (index > 0 && !(tick < ticks[index - 1])))) {
+    return plainScale(from, to, suffix);
+  }
+  const plain = wholes.map((whole) => plainText(whole, exponent));
+  const labels = plain.every((label) => label.length <= MAX_PLAIN_LABEL)
+    ? plain
+    : wholes.map((whole) => scientificText(whole, exponent));
   return {
-    min: first * step,
-    max: last * step,
+    min: ticks[count - 1],
+    max: ticks[0],
     ticks,
-    labels: ticks.map((tick) => `${formatTick(tick, places)}${suffix}`),
+    labels: labels.map((label) => `${label}${suffix}`),
   };
 }
 
@@ -400,9 +460,14 @@ function layout(width: number, labels: string[], start: number, end: number, tim
   };
 }
 
-/** Points for `values[from..end]`: every bar, or the first, lowest, highest and last of each pixel column. */
+/**
+ * Points for `values[from..end]`: every bar, or the first, lowest, highest
+ * and last of each pixel column. A value that is not a finite float is left
+ * out, never drawn as NaN.
+ */
 function linePoints(values: Float64Array, from: number, end: number, at: Layout, yAt: (v: number) => number): string {
   return envelopeIndices(end - from + 1, Math.max(1, Math.floor(at.plotWidth)), (offset) => values[from + offset])
+    .filter((offset) => Number.isFinite(values[from + offset]))
     .map((offset) => `${at.xAt(from + offset).toFixed(2)},${yAt(values[from + offset]).toFixed(2)}`)
     .join(" ");
 }
@@ -466,11 +531,16 @@ function TimedCharts({ data, range, canZoom }: { data: Prepared; range: VisibleR
 
   // Both lines on one scale.
   const valueScale = useMemo((): Scale => {
+    // A mark too large for a float is left out of the drawing; the inspector still reads it.
     let low = Infinity;
     let high = -Infinity;
     for (let index = start; index <= end; index += 1) {
-      low = Math.min(low, data.strategy[index], data.held[index]);
-      high = Math.max(high, data.strategy[index], data.held[index]);
+      for (const value of [data.strategy[index], data.held[index]]) {
+        if (Number.isFinite(value)) {
+          low = Math.min(low, value);
+          high = Math.max(high, value);
+        }
+      }
     }
     return niceScale(low, high, "");
   }, [data, start, end]);
@@ -483,11 +553,15 @@ function TimedCharts({ data, range, canZoom }: { data: Prepared; range: VisibleR
       return null;
     }
     let deepest = from;
+    let top = 0;
     for (let index = from; index <= end; index += 1) {
-      if (data.drawdown[index] > data.drawdown[deepest]) deepest = index;
+      if (Number.isFinite(data.drawdown[index]) && data.drawdown[index] > top) {
+        deepest = index;
+        top = data.drawdown[index];
+      }
     }
     // 0 at the top; with no loss in the window the axis still runs 0 to 1%.
-    const down = niceScale(0, data.drawdown[deepest] > 0 ? data.drawdown[deepest] : 1, "%");
+    const down = niceScale(0, top > 0 ? top : 1, "%");
     const scale: Scale = { ...down, ticks: [...down.ticks].reverse(), labels: [...down.labels].reverse() };
     return { from, deepest, scale };
   }, [data, start, end]);
@@ -506,8 +580,7 @@ function TimedCharts({ data, range, canZoom }: { data: Prepared; range: VisibleR
 
   // Moving the inspector redraws only its cursor.
   const values = useMemo(() => {
-    const { min, max } = valueScale;
-    const yAt = (value: number): number => PAD_TOP + ((max - value) / (max - min)) * frame.plotHeight;
+    const yAt = (value: number): number => PAD_TOP + (1 - share(value, valueScale)) * frame.plotHeight;
     return (
       <>
         <Grid scale={valueScale} at={frame} yAt={yAt} />
@@ -524,8 +597,12 @@ function TimedCharts({ data, range, canZoom }: { data: Prepared; range: VisibleR
         />
         {count === 1 ? (
           <>
-            <circle className="kbot-timed-equity__dot kbot-timed-equity__dot--held" cx={frame.xAt(start)} cy={yAt(data.held[start])} r={3} />
-            <circle className="kbot-timed-equity__dot kbot-timed-equity__dot--strategy" cx={frame.xAt(start)} cy={yAt(data.strategy[start])} r={5} />
+            {Number.isFinite(data.held[start]) ? (
+              <circle className="kbot-timed-equity__dot kbot-timed-equity__dot--held" cx={frame.xAt(start)} cy={yAt(data.held[start])} r={3} />
+            ) : null}
+            {Number.isFinite(data.strategy[start]) ? (
+              <circle className="kbot-timed-equity__dot kbot-timed-equity__dot--strategy" cx={frame.xAt(start)} cy={yAt(data.strategy[start])} r={5} />
+            ) : null}
           </>
         ) : null}
         <TimeAxis first={rows[start][0]} last={rows[end][0]} at={frame} />
@@ -538,7 +615,7 @@ function TimedCharts({ data, range, canZoom }: { data: Prepared; range: VisibleR
       return null;
     }
     const { from, scale } = lossScale;
-    const yAt = (value: number): number => PAD_TOP + (value / scale.max) * frame.plotHeight;
+    const yAt = (value: number): number => PAD_TOP + share(value, scale) * frame.plotHeight;
     return (
       <>
         <Grid scale={scale} at={frame} yAt={yAt} />
@@ -547,7 +624,7 @@ function TimedCharts({ data, range, canZoom }: { data: Prepared; range: VisibleR
           data-testid="research-timed-equity-drawdown"
           points={linePoints(data.drawdown, from, end, frame, yAt)}
         />
-        {from === end ? <circle className="kbot-timed-equity__dot kbot-timed-equity__dot--drawdown" cx={frame.xAt(from)} cy={yAt(data.drawdown[from])} r={4} /> : null}
+        {from === end && Number.isFinite(data.drawdown[from]) ? <circle className="kbot-timed-equity__dot kbot-timed-equity__dot--drawdown" cx={frame.xAt(from)} cy={yAt(data.drawdown[from])} r={4} /> : null}
         <TimeAxis first={rows[start][0]} last={rows[end][0]} at={frame} />
       </>
     );
