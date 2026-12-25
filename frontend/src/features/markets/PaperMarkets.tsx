@@ -365,7 +365,7 @@ export function PredictionRunsPanel({ initiallyOpen = false, onBrowseMarkets }: 
   const region = useRef<HTMLElement>(null);
   const bodyId = useId();
   useEffect(() => { if (initiallyOpen) region.current?.focus(); }, [initiallyOpen]);
-  return <section className="market-panel market-paper" aria-label="Prediction paper runs" ref={region} tabIndex={-1}>
+  return <section className="market-panel market-paper" aria-label="Prediction paper runs" data-market-tool="runs" ref={region} tabIndex={-1}>
     <div className="market-heading">
       <h2><button type="button" aria-controls={bodyId} aria-expanded={open} onClick={() => setOpen(!open)}>Prediction paper runs</button></h2>
       {onBrowseMarkets && <button type="button" onClick={onBrowseMarkets}>Browse markets</button>}

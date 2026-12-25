@@ -1,4 +1,4 @@
-"""Bounded, strict UTF-8 reader for an options line and one v1 recording file."""
+"""Bounded, strict UTF-8 reader for one v1 recording file, after a replay's options line."""
 
 from __future__ import annotations
 
@@ -61,24 +61,28 @@ class FrameStore:
         self.stream.seek(self.offsets[index])
         return json.loads(self.stream.readline())
 
-    def digest(self, recording):
-        """Hash exactly the bytes of the canonical object, independent of chunk boundaries."""
-        digest = hashlib.sha256(b"{")
+    def chunks(self, recording):
+        """The same canonical bytes back the upload digest and the archive download."""
+        yield b"{"
         for index, key in enumerate(sorted(recording)):
             if index:
-                digest.update(b",")
-            digest.update(_canonical(key) + b":")
+                yield b","
+            yield _canonical(key) + b":"
             if key == "observations":
-                digest.update(b"[")
+                yield b"["
                 self.stream.seek(0)
                 for i, row in enumerate(self.stream):
-                    if i:
-                        digest.update(b",")
-                    digest.update(row[:-1])
-                digest.update(b"]")
+                    yield (b"," if i else b"") + row[:-1]
+                yield b"]"
             else:
-                digest.update(_canonical(recording[key]))
-        digest.update(b"}")
+                yield _canonical(recording[key])
+        yield b"}"
+
+    def digest(self, recording):
+        """Hash exactly the bytes of the canonical object, independent of chunk boundaries."""
+        digest = hashlib.sha256()
+        for chunk in self.chunks(recording):
+            digest.update(chunk)
         return digest.hexdigest()
 
 
@@ -158,15 +162,18 @@ class _Reader:
 
 
 @contextmanager
-def read_import(upload, unique_keys, stop=None, announce=None):
+def read_import(upload, unique_keys, stop=None, announce=None, *, preview=False):
     upload.seek(0)
     decoder = json.JSONDecoder(object_pairs_hook=unique_keys)
-    line = upload.readline(_OPTIONS + 1)
-    if len(line) > _OPTIONS or not line.endswith(b"\n"):
-        raise ValueError("Invalid replay header.")
-    options = decoder.decode(line.decode("utf-8"))
-    if not isinstance(options, dict) or "recording" in options:
-        raise ValueError("Invalid replay options.")
+    options = {}
+    # A preview sends the recording file alone. A replay sends its options line first.
+    if not preview:
+        line = upload.readline(_OPTIONS + 1)
+        if len(line) > _OPTIONS or not line.endswith(b"\n"):
+            raise ValueError("Invalid replay header.")
+        options = decoder.decode(line.decode("utf-8"))
+        if not isinstance(options, dict) or "recording" in options:
+            raise ValueError("Invalid replay options.")
     # utf-8-sig drops one byte order mark at the start of the file, as a browser reading it does.
     # No newline translation: the parser reads exactly the bytes that were sent.
     with tempfile.TemporaryFile() as frames, io.TextIOWrapper(upload, encoding="utf-8-sig", newline="") as text:

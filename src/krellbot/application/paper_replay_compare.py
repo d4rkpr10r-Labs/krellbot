@@ -79,6 +79,8 @@ from krellbot import config as kb_config
 from krellbot import journal as kb_journal
 from krellbot.api.jobs import DATASET_CATALOG_FILENAME, JOB_STATE_SUCCEEDED
 from krellbot.application.comparison_attribution import attribute
+from krellbot.application.comparison_history import HistoryReader, attach_history
+from krellbot.application.comparison_markers import attach_markers
 from krellbot.application.paper import _PAPER_TAKER_BPS, _read_paper_wallet, _tick_mode, _wallet_decimal
 from krellbot.application.research import (
     SOURCE_KIND_USER_CSV,
@@ -544,6 +546,32 @@ def _exit_gate(detail: dict) -> tuple[str, str] | None:
     if refused is not None:
         return "intent_refused", refused
     return None
+
+
+def _paper_hold(paper: _PaperBar) -> tuple[str, str] | None:
+    """The gate a readable tick journaled on the order it was due to send and did not, read from that tick.
+
+    ``_classify`` names a gate only where both runs agree on signal and position. A refusal marker
+    reads the paper tick alone, so the hold stays visible where the runs already differ.
+    """
+    if paper.unreadable is not None or paper.action != "none":
+        return None
+    if paper.signal == "entry" and paper.position == "flat":
+        return _entry_gate(paper.detail)
+    if paper.signal == "exit" and paper.position == "long":
+        return _exit_gate(paper.detail)
+    return None
+
+
+def _stop_missing(paper: _PaperBar | None) -> bool:
+    """Whether a readable tick journaled that it found the stop missing or could not confirm one placed.
+
+    ``no_double_order`` is set only when the tick's repair sent a new stop (``entry_coid`` names it),
+    and ``ensure_stop_failed`` when a repair or an entry's stop failed. Neither records a level.
+    """
+    if paper is None or paper.unreadable is not None:
+        return False
+    return paper.detail.get("no_double_order") is True or paper.detail.get("ensure_stop_failed") is True
 
 
 # ---- the replay side ---------------------------------------------------------------
@@ -1034,6 +1062,20 @@ def _classify(bar_ts: int, paper: _PaperBar | None, replay: _ReplayBar | None, *
     return _row(bar_ts, CLASS_UNKNOWN, "dataset_ends", side=SIDE_REPLAY, comparisons=comparisons, **both)
 
 
+def _refusals(paper: _PaperBar | None, replay: _ReplayBar | None) -> list[dict]:
+    """What each side was due to do on this bar and recorded as held or unfunded, each from its own evidence."""
+    out = []
+    hold = _paper_hold(paper) if paper is not None else None
+    if hold is not None:
+        out.append({"source": SIDE_PAPER, "action": hold[1], "rule": hold[0], "text": GATE_TEXT[hold[0]]})
+    if replay is not None and replay.held_by == "stop_bar":
+        out.append({"source": SIDE_REPLAY, "action": "stop_bar", "rule": "stop_bar", "text": GATE_TEXT["stop_bar"]})
+    if replay is not None and replay.action == "entry_not_funded":
+        text = REASON_TEXT["replay_entry_not_funded"]
+        out.append({"source": SIDE_REPLAY, "action": "entry_not_funded", "rule": "entry", "text": text})
+    return out
+
+
 # ---- the projection ---------------------------------------------------------------
 
 
@@ -1183,13 +1225,17 @@ def project_replay_compare(
     page: ComparisonPage | None = None,
     read_runs: RunReader | None = None,
     variant: Callable[[ReplayInputs], dict] | None = None,
+    read_history: HistoryReader | None = None,
 ) -> dict | None:
     """Classify every bar the paper run armed on ``(venue, pair)`` evaluated since arm; ``None`` for no paper arm.
 
     ``read_runs()`` returns the stored research runs' evidence rows
     (``JobManager.run_evidence``: each run record with its M29.2 coverage);
-    without it no research run is linked and no user CSV is found. See the
-    module docstring. Read-only.
+    without it no research run is linked and no user CSV is found. A paged
+    read also asks ``read_history`` (``JobManager.stored_backtest``) for the
+    linked run's stored backtest, joined on the listed bars' times
+    (``comparison_history.attach_history``). See the module docstring.
+    Read-only.
     """
     home = Path(home)
     armed = _paper_arm(home, venue, pair)
@@ -1304,20 +1350,58 @@ def project_replay_compare(
     by_coid, stops = _wallet_fills(home, armed.venue, armed.pair)
     inside = {ts for ts in replayed if window[0] <= ts <= window[1]}
     rows = []
+    refusals: list[list[dict]] = []
+    missing: list[bool] = []
     for bar_ts in sorted(set(ticks) | inside):
         paper = _paper_bar(ticks[bar_ts], armed, bar_ts, by_coid, stops) if bar_ts in ticks else None
         if paper is not None and paper.unreadable is None:
             supplement = paper_tick_evidence.read(home, ticks[bar_ts][0], armed.pack_sha256)
-            paper.detail = {**paper.detail, "reconcile_blocked": None, "modeled_px": None, **supplement}
-        row = _classify(bar_ts, paper, replayed.get(bar_ts) if bar_ts in inside else None, tf_ms=tf_ms)
+            paper.detail = {
+                **paper.detail,
+                "reconcile_blocked": None,
+                "modeled_px": None,
+                "stop_change": None,
+                **supplement,
+            }
+        replay = replayed.get(bar_ts) if bar_ts in inside else None
+        row = _classify(bar_ts, paper, replay, tf_ms=tf_ms)
         if page is not None and paper is not None:
             detail = paper.detail if paper.unreadable is None else {}
             gate = detail.get("reconcile_blocked")
             price = _wallet_decimal(detail.get("modeled_px")) if paper.fill else None
             row["paper"]["reconcile_blocked"] = gate if type(gate) is bool else None
             row["paper"]["modeled_px"] = _exact(price) if price is not None and price > 0 else None
+            row["paper"]["stop_change"] = detail.get("stop_change")
+        if page is not None:
+            refusals.append(_refusals(paper, replay))
+            missing.append(_stop_missing(paper))
         rows.append(row)
     _publish_rows(body, rows, page)
+    if page is not None:
+        # Only expose the rules and evidence for the listed bars. No
+        # descriptions, operator notes, pack paths or raw journal payloads.
+        body["comparison"]["rules"] = {
+            "timeframe": tf,
+            "entry": pack.get("entry"),
+            "exit": pack.get("exit"),
+            "risk": {"stop": pack.get("risk", {}).get("stop")},
+            "indicators": pack.get("indicators", {}),
+        }
+        listed = {row["bar_ts"]: row for row in body["bars"]}
+        first = body["comparison"]["page"]["start"]
+        attach_markers(rows, refusals, missing, first, first + len(body["bars"]))
+        for stamp, row in listed.items():
+            row["input"] = None
+            if row["paper"] is not None:
+                records = ticks[stamp]
+                row["paper"]["journal_ms"] = records[0]["ts"] * 1000 if len(records) == 1 else None
+        for candle in candles[start:]:
+            if candle.ts_ms in listed:
+                listed[candle.ts_ms]["input"] = {
+                    key: _exact(getattr(candle, key)) for key in ("open", "high", "low", "close", "volume")
+                }
+        # The linked run's stored backtest, on the listed bars only, after every pack, data and holdout check.
+        attach_history(body, listed, read_history)
     return body
 
 

@@ -20,7 +20,7 @@ Raise `ValueError` for malformed input before any skip. Ignore a row dated after
 
 ## Consequences
 
-The v1 research probe assigns fixed 60%, 50% or 40% YES probabilities for the favorable side, equality or the unfavorable side. This deliberately simple, uncalibrated probe supports controlled comparisons and makes no claim about market performance. Operators must check the mapping against the contract. The probe cannot determine payouts or send orders. It is a library step: no route or page uses it yet.
+The v1 research probe assigns fixed 60%, 50% or 40% YES probabilities for the favorable side, equality or the unfavorable side. This deliberately simple, uncalibrated probe supports controlled comparisons and makes no claim about market performance. Operators must check the mapping against the contract. The probe cannot determine payouts or send orders. No run uses it, and the only page that reaches it is the joint paper experiment in Markets, through its routes and the frozen study (ADR 1305).
 
 ## Reversal
 

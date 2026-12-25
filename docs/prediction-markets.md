@@ -4,6 +4,14 @@ Choose **Browse markets** on the welcome screen, **Browse prediction markets** i
 
 Choose **Kalshi** or **Polymarket**, open a contract, and inspect its question, resolution rules, close time and YES/NO quotes. The URL identifies both the provider and market, so a saved link reopens that contract.
 
+The provider, the contract search and any open contract come first. Use
+**Paper runs**, **Wallets**, **Feed** or **Watchlist** under the page title
+to move to that section further down. The button moves keyboard focus there
+and scrolls to it. It does not open the section, read anything, change your
+search or leave the current contract. Use the controls in the section when
+you want to read saved information or request an update.
+[Page order and jumps](adr/0411-markets-first-viewport.md)
+
 ## Search across pages
 
 Type a question fragment, outcome, group or ID to preview the loaded page.
@@ -148,7 +156,7 @@ In **Historical trades and candles**, select **Trades and candles together**. Se
 
 **Import this window** saves the previewed JSON to `prediction-windows/<sha256>.json` inside the workstation home. If an import fails, try again: a repeated import never rewrites a saved window, and it replaces a broken file with the same name. **Download imported window** verifies its SHA-256. A process restart or eight newer previews can expire the pending import. Preview again if needed. A combined window can occupy up to 4 MiB. Choose a smaller range if the window is too large or pages are missing. The archive cannot authorize simulated fills or replace an observation recording.
 
-For Kalshi and Polymarket recordings, **Import recording** shows a local preview before replay. Check the transmitted byte count, gaps over 60 seconds and how many observations have an order book. The 60-second threshold is a visual aid only. The replay service still validates the file and decides whether a quote can support a simulated fill. See [ADR 0815](adr/0815-price-window.md).
+For Kalshi and Polymarket recordings, **Import recording** shows a local preview before replay. Check the transmitted byte count, gaps over 60 seconds and how many observations have an order book. The 60-second threshold is a visual aid only. The replay service still validates the file and decides whether a quote can support a simulated fill. **Preview recording** has the workstation check a file of any size as a replay would. See [Check a recording before replay](#check-a-recording-before-replay) and [ADR 0815](adr/0815-price-window.md).
 
 ### Review two contracts for research
 
@@ -250,9 +258,49 @@ Choose **Watch** beside a Kalshi or Polymarket search result. **Open watchlist**
 
 ### Capture watched observations
 
+In the workstation, open the watchlist and choose **Capture due Kalshi watches** or **Capture due Polymarket watches**. Each press makes one pass with a budget of five attempts on that venue, so up to 70 public requests to Kalshi or 25 to Polymarket. Saving a watch, opening the watchlist, checking coverage and reviewing a range never capture. The answer names how many watches were checked, captured, recorded with a gap and still due. An answer the page cannot check is shown as unknown, never as a capture.
+
 From an authenticated workstation session, POST a JSON object such as `{"kalshi":5,"polymarket":5}` to `/api/v1/prediction-watchlist/capture` with the session CSRF header. This makes a single pass over due contracts, even during an entry freeze. Omit a provider or set its budget to zero to leave it untouched. Each provider accepts up to ten **capture attempts** per pass. On an open contract, an attempt makes up to 5 public requests to Polymarket, or up to 14 to Kalshi, which can read up to eight pages of fee changes. A closed contract takes one or two. A pass with both budgets at ten can therefore make up to 190 requests. A failed read spends an attempt. Offline fixture mode refuses capture, so fixture data never enters the archive.
 
 GET the same route to see each contract’s latest sequence, capture time, gap, rule digest, close and next due time. An empty history is unknown. Among contracts due when a pass starts, it first takes those never attempted or at least a minute past due, oldest due time first. Next come those whose known close is still ahead, earliest close first, then the rest, oldest due time first. A contract is due again 15 seconds after its last observation or failed read. A capture that lands 15 seconds or more after its due time records a missed interval. The remaining count is due work beyond the budget. A damaged or empty archive is refused, never replaced by an empty history. After an interrupted capture, status reads can fail until the next capture pass recovers the archive. To start a new history, move `markets/observations-v1.sqlite3` and every file beside it whose name begins with that name out of the Krellbot home together. Capture is refused while its `-journal` or `-wal` file stays behind. A gap is a missing observation. Never treat it as evidence of a fill or an unchanged book. The home-local archive is separate from paper orders. Reopening the workstation resumes the same sequence.
+
+### Check a range for offline replay
+
+In the workstation, open **Watched recording** under a contract in the watchlist, or under **Replay this pack** in a prediction paper run. **Check local coverage** shows the latest sequence, whether it was captured, captured late or failed, and when it is next due. A contract with no capture shows its coverage as unknown. **Review range** checks the latest range, or the first and last sequence numbers you enter. The review shows the sequences and why the range starts there, the recording preview, the contract terms digest and, on Polymarket, the condition and token digest. It also shows the file size, which is always within the replay import's 256 MiB less 64 KiB. Changing a sequence number clears the review.
+
+**Download recording**, and **Use in paper replay** in a paper run, send the reviewed sequences and SHA-256 back. The page hashes the bytes it receives, one MiB at a time, and saves or replays them only when their size and SHA-256 match the review. Any refusal or mismatch clears the review, so the next attempt starts from a new one. If the archive changed since the review, the route's own `recording_changed` message shows. **Use in paper replay** passes the file to the replay's streaming import with the reviewed digest, which the replay checks again. Choosing another file afterwards clears that digest, but a digest you typed stays. Replaying it gives the same digests as importing the downloaded file. A replay is a paper simulation of recorded prices, not market performance. Every refusal code shows in plain words with the next step. A code the page does not know shows that what happened is unknown. See [ADR 0911](adr/0911-watch-replay-controls.md).
+
+POST `provider` and `market_id` of a watched market to `/api/v1/prediction-watchlist/recording` with the session cookie and CSRF header. A request without them, or from another origin, gets 403 before its body is read. A read-only Tailscale session is refused, as for every other POST. The body can be up to 1 KiB, and the route takes no query parameters. This local review checks up to 100 recent consecutive observations ending at the latest sequence. It stops at a failed read, a missed interval, a gap of 30 seconds or more, or changed terms, and `boundary` names the reason: `capture_gap` or `terms_changed`. It also starts after the latest observation that replay refuses on its own, and then names `observation_refused`. A capture keeps what the provider published, so a stricter replay check can refuse an observation stored intact. Otherwise it is `archive_start`, or `recent_limit` when 100 observations were reached. A range whose earlier observations were deleted is a `capture_gap`, never the start of the archive. If the latest attempt failed, or replay refuses the latest observation, select an earlier range. Include both `first_sequence` and `last_sequence` for an exact inclusive range of up to 10,000 observations, which answers `selected`. Every observation in it must be archived, from one capture source and under the same terms.
+
+The answer gives the range, its `bytes` and `sha256`, and the counts and times a preview reports. Add the returned sequence endpoints and `sha256` to the request to download those exact bytes as a v1 recording. A preview or import of the file reports the same digest. Keep the digest separately. Two observations are required to replay. The JSON replay route reads at most 2 MiB, strategy included, so send a larger file to the streaming import, as the replay panel does for any file over 2 MiB less 64 KiB. An export never exceeds 256 MiB less 64 KiB, so it always fits that import with its options line. Public observations can carry redistribution restrictions. See [ADR 0910](adr/0910-watch-recording.md).
+
+The route reads only the local archive, calls no provider and saves nothing. Each read is a short statement of its own, so a capture pass waits for one read at most. One review or download runs at a time. A check stops at its next observation when its request ends or the workstation stops, and the next request can start once it has stopped. A download ends when its connection takes nothing for 60 seconds, or as soon as the workstation stops. The file then stays short of its length, so compare its size and SHA-256 with the review before using it. The operating system takes bytes in bursts of up to about a third of its send buffer, so a slow client must still read a few megabytes a minute. Past the session checks, every answer has `Cache-Control: no-store`, and each refusal has a fixed code and message. `invalid_request` has two messages: `Expected a JSON object with unique properties.` for a body that is not one, and `Choose a watched market and at most 10,000 consecutive observations.` for any other malformed request.
+
+| Status | Code | Meaning |
+| --- | --- | --- |
+| 400 | `invalid_request` | The body or query is not a market and an optional range and digest |
+| 413 | `payload_too_large` | The body is over 1 KiB |
+| 404 | `watch_not_found` | The market is not on the watchlist |
+| 404 | `observations_not_found` | The archive holds no observation of the market |
+| 409 | `forecast_withheld` | The sealed forecast holdout withholds the market, groups an event that any archived observation of it names with a withheld forecast, or cannot read such an event |
+| 409 | `capture_gap` | The range holds a missing, failed, late or deleted observation, or ends after the latest |
+| 409 | `terms_changed` | The terms or the capture source change within the range |
+| 409 | `observation_unverifiable` | A stored observation is not exactly as a capture pass saves it, or a chosen range fails replay's checks between observations |
+| 409 | `observation_refused` | Replay refuses an observation of the chosen range on its own, or the latest observation without a range |
+| 409 | `private_content` | A stored observation holds text that looks like a credential or a local path |
+| 409 | `recording_changed` | The range no longer has the requested `sha256` |
+| 413 | `recording_too_large` | The range, or one observation, is larger than an import reads |
+| 409 | `export_busy` | Another review or download is still running |
+| 409 | `export_stopped` | The request ended before its check did |
+| 409 | `capture_busy` | Another connection holds the archive. Retry after the `Retry-After` header |
+| 409 | `capture_interrupted` | A crash left an archive write unfinished. The next capture pass clears it |
+| 409 | `watchlist_unreadable` | The saved watchlist cannot be read |
+| 503 | `capture_unavailable` | The archive cannot be read |
+| 503 | `forecasts_unavailable` | The forecast records, holdout or family links cannot be read while they could withhold the market |
+| 503 | `storage_error` | Temporary storage for the file is unavailable |
+| 503 | `workstation_stopping` | The workstation is stopping |
+
+While the holdout is sealed, the route refuses every market whose forecast the list withholds, and every market that any of its archived observations, in any range, places in an event the split joins to a withheld forecast, test or purged alike. This includes groups joined by a family link saved after the lock. Before anything else, it reads about half a kilobyte of every archived observation of the market and the full text of one observation per set of terms. Nothing prunes the archive, so this grows by about 1 GB of reads, about three seconds with a warm cache, for each year of 15-second captures. An observation whose event cannot be proven refuses the market until the holdout is revealed. Once the holdout is revealed, these markets export as any other.
 
 ### Run continuous observation
 
@@ -271,6 +319,10 @@ Each pass reports an `age` section. A market's age is the time since the older o
 The worker pauses a provider only after a rate limit, another error reply from the provider, or a transport failure such as a timeout or a failed connection. A missing market, an unreadable reply or the worker's own wait never pauses a provider. The first failure pauses the provider for one second. Each further failure in a row doubles the pause, up to 64 seconds. After a rate limit the pause also lasts at least the provider's Retry-After. The worker reads at most 60 seconds from that header, and no pause lasts more than 64 seconds. A successful read ends the run of failures. The pause survives restart. An unreadable pause record pauses the provider for one second and is then replaced. If the record cannot be replaced, the provider is not paused. If the clock steps back, a pause still ends within 64 seconds.
 
 While a provider is paused, the worker starts no checks or captures for it. The other provider carries on. The output lists paused providers under `paused`. A request already under way waits for a pause that ends within two seconds. A longer pause refuses it at once as `provider_backoff`. If the pause record cannot be written or removed, for example while a scanner holds it, the worker keeps the reply and skips that pause. A failed later book cannot justify a fill.
+
+### Stream book snapshots
+
+Krellbot does not connect to any order book stream yet. No screen, worker or recording uses stream data, so every book Krellbot shows or records still comes from a REST read. A library (ADR 0406) can check single snapshot frames from Kalshi, Polymarket, Coinbase and Kraken. It takes only a whole book. An incremental update, a wrong instrument, a crossed book, a message cut short or with a repeated key, an invalid sequence and a frame received more than 15 seconds ago are refused. Each refused frame or failed stream read falls back to exactly one ordinary REST read, with that read's own limits and request budget. A stream book names the clock that dates it. Without a provider book time, its age starts at local receipt. Until a versioned stream format exists, a stream book is shaped so that capture, paper runs and the book screens all refuse it: none of them can record, price or show one. Nothing measures transports yet. The library holds the rule a later measurement would follow: keep REST unless at least 30 paired measurements show a strictly lower stream p95. Kalshi's stream needs a signed handshake even for public data, so keyless public reads cannot use it. Connecting to streams, choosing a transport by measurement and recording stream books are not built yet. Stream data never changes a paper position, and Krellbot claims no timing or execution advantage for it.
 
 ### Find watched markets worth a look
 
@@ -307,7 +359,7 @@ The lock hides results only in the forecast list and the forecast scores:
 
 ### Score forecasts made after the fact
 
-You can score forecasts written down elsewhere, or after the event, without adding them to the registry. There is no screen for this yet. POST the document to `/api/v1/prediction-forecasts/history` with the session cookie and CSRF header. A read-only Tailscale session is refused, as for every other POST. The body can be up to 2 MiB with 1 to 2,000 rows. Here is a complete synthetic example:
+You can score forecasts written down elsewhere, or after the event, without adding them to the registry. In the workstation, use **Unverified forecast history** in Markets (see below). Otherwise POST the document to `/api/v1/prediction-forecasts/history` with the session cookie and CSRF header. A read-only Tailscale session is refused, as for every other POST. The body can be up to 2 MiB with 1 to 2,000 rows. Here is a complete synthetic example:
 
 ```json
 {
@@ -373,6 +425,20 @@ There are ten calibration ranges of 10 percentage points each. Each range includ
 
 Scores use the outcomes sealed at the lock. A later dispute or correction in the registry does not change them, so compare the forecast list first. A damaged holdout or training record answers 503 `forecasts_unavailable` with no scores. Held-back records are scored only after the reveal. Until then, damage that only scoring would find in one leaves the reply unchanged. After the reveal it answers 503.
 
+### Check the coverage floors
+
+GET `/api/v1/prediction-forecasts/assessment/scores` in the workstation session. It reads the same locked split as the scores route. It checks the training forecasts, and the test forecasts after the reveal, against three floors:
+
+- at least 100 scored forecasts;
+- a saved midpoint for at least 80% of them;
+- at least 30 event groups among the forecasts with a midpoint.
+
+Each floor is checked in whole numbers, so 199 midpoints for 250 forecasts (79.6%) misses it. A sample below any floor gives its counts and `"coverage_only": true`. `missed` names each floor it misses, with the number `required` and how many it is `short`. For midpoints, `required` is 80% of the scored forecasts, rounded up. Such a sample gives no Brier score, difference, interval, calibration or spread figures.
+
+A sample that meets every floor gives the same figures as the scores route, with `"coverage_only": false`. Only revealed test forecasts get a `comparison`. It is `lower_error` when the difference and its whole interval are above zero, and `higher_error` when both are below zero. Anything else is `inconclusive`. Training never gets one, because you fitted against it. A comparison describes this frozen sample only. It does not show an edge or predict returns.
+
+Before the reveal, the answer has no test figures. Of the held-back forecasts it shows only their total, as the scores route does. Damaged records answer 503 `forecasts_unavailable` in the same cases as the scores route. **Forecast evaluation** in Markets does not read this route yet, so it still shows figures for samples below a floor. The scores route still gives every figure, for checking the arithmetic.
+
 ### Evaluate forecasts in Markets
 
 Open **Forecast evaluation** in Markets. Nothing is read until you open it, and closing it drops what it showed. It shows four separate steps.
@@ -387,6 +453,14 @@ While the split is locked, the list shows which declarations are in training and
 Each score says what it is measured on. It gives the number of settled forecasts, how many have a midpoint, how many event groups they come from and how many have none. The split facts give the training count and the held-back total. After the reveal they give the test and excluded counts. The interval shows only with at least two event groups. With one group the panel says why there is none. A calibration range with fewer than 10 forecasts shows no YES share, because so few events cannot show calibration. No figure is a profit, a return or market performance.
 
 The panel checks every answer against what it asked. An answer with a field it does not expect, a count that does not add up or a value out of range shows nothing. So does a lock or reveal answer for another boundary or digest. Then refresh before you do anything else. If the workstation does not answer a check, lock or reveal, or fails it with no reason the panel knows, the panel says it cannot tell whether anything changed and shows nothing until a refresh. When the workstation accepts a change, the panel reads the forecasts again. If that read fails or does not match the change, the panel still says the change happened and says what could not be read. It then shows no step until you refresh, so it never offers a lock or reveal again from what it showed before. The panel describes every refusal in its own words. A refusal the route sends before it changes anything keeps what the panel showed. A busy store, archive or provider says how long to wait. Unreadable forecast records show nothing.
+
+### Check a forecast history in Markets
+
+Open **Unverified forecast history** in Markets to score a forecast history file without the API. Choose a `forecast-history/v1` file of 1 byte to 2 MiB, then **Score file**. Nothing is sent before that. Closing the panel drops the file and the answer. The panel sends the file's own bytes to `/api/v1/prediction-forecasts/assessment/history`. That route scores the document as `/api/v1/prediction-forecasts/history` does and refuses the same documents with the same answers. Nothing is saved, and the file never joins your declared forecasts, the frozen split or their scores.
+
+The route then checks the scores against the coverage floors above. Below any floor the answer gives `"coverage_only": true`, the counts and `missed`, and the panel shows only those. A file that meets every floor gives the figures with `"coverage_only": false`. It never gets a `comparison`, because the file declares its own times, outcomes and readings and nothing kept its forecasts from being fitted to them. The answer's `format` is `forecast-history-assessment/v1`. It keeps `made`, `registry`, `basis`, `input_sha256`, `excluded` and `readings`, and has no `result_sha256`. For every figure and that digest, POST the same file to the route above.
+
+The panel shows the file name, how many rows were scored, skipped, pending or void, how many scored forecasts have a midpoint and from how many event groups, and the parsed document's SHA-256. It labels every result unverified. Its figures describe that file only. They are not an edge, a track record or market performance. An answer in another format, with a field the panel does not expect, or whose counts, readings or missed floors disagree shows nothing. The panel describes every refusal in its own words. A read-only Tailscale session cannot score a file, because it is refused every POST.
 
 ## Compare and export replay evidence
 
@@ -450,6 +524,52 @@ first observation is refused. If it expires during replay, an earlier
 pending decision cannot fill. A repeated, absent or empty later book cannot
 supply fills. Check the decision list for the reason. Local replay under an
 entry freeze remains available in its own temporary ledger.
+
+### When a result is unverifiable
+
+A paper position reads **unresolved** with `future_settlement` when the
+provider reports a final settled more than five seconds after its own
+observation. It reads `open_with_outcome` when an open contract reports a
+result, a settlement value, even zero, or a settlement time. A position
+already unresolved for another reason keeps that reason. Cash, inventory
+and any earlier payout stay unchanged. While the position is unresolved,
+its strategy buys nothing.
+
+Each check reads the contract again. A check that reads the contradiction
+again leaves the position unresolved. If the position was never settled and
+only such reads left it unresolved, the first newer non-final read without
+a contradiction gives it that read's ordinary state: open while the
+contract is open, otherwise pending. A pending position waits for the
+final. Only a final pays, once, even under an entry freeze, and only if it
+was read no more than five seconds before any settlement time it reports. A
+position settled before, even at a zero payout, or unresolved for another
+reason, stays unresolved until a final.
+
+With a paper loss limit set, an unresolved position has no value, so the
+check that reads it freezes every new entry on the workstation, as for any
+position that cannot be valued. The freeze stays after the position
+recovers or its final pays. Release it with
+**Operations → Release entry freeze**. While the position is still
+unresolved, the next check freezes entries again. An event family limit
+that covers the event refuses entries with `family_risk_unknown` while the
+position is unresolved.
+
+The five seconds cover Kalshi's HTTP Date, which rounds a read down to
+whole seconds, and a small difference between clocks. If this computer's
+clock trails by more than five seconds, `krellbot doctor` warns. A run
+then waits for the excess before it settles. A recording made with that
+clock can hold a final dated after its observation. Such a recording is
+refused whole, and its settlement window cannot be captured again. Correct
+the clock before you record a settlement.
+
+A run makes no entry on an open contract that reports an outcome and drops
+its own waiting decision. Another run's waiting decision on that contract
+fills only on a newer read without a contradiction. The contract page shows
+the reason. Discovery offers no trial over such a capture.
+
+Preview and replay refuse a recording if any observation holds such
+evidence, judged by the market's own observation time, not the capture
+time. Keep the original for review and capture a new window.
 
 ## Compare paper checks with replay
 
@@ -582,8 +702,8 @@ to reproduce the default immediate-or-cancel simulation.
 Use **Import recording** for UTF-8 v1 files with up to 10,000 observations
 and 50 price levels on each side of each outcome. Less depth remains less
 depth. Capture still keeps 20 levels, and paired simulation still accepts
-20. The panel checks larger files when you run replay, shows 100 decisions
-per page and keeps the selected file for comparison and reruns.
+20. The panel checks larger files when you preview or replay them, shows
+100 decisions per page and keeps the selected file for comparison and reruns.
 
 Allow free disk space for the uploaded file, a working copy of its
 observations and a local simulated ledger. The working copy stores each
@@ -597,7 +717,7 @@ a shared machine. Keep the page open until it ends. If the page
 closes, the connection drops or the workstation stops, the replay stops at
 its next observation and its temporary files are removed. The workstation
 runs one large import at a time. Another one is refused until the first
-ends.
+ends. A preview holds the same place.
 
 The 2 MiB JSON API stays available. For larger recordings, use the same
 authenticated session and CSRF header with
@@ -630,3 +750,44 @@ newer ones, so it does not rebuild the whole account at each check.
 Decisions, cash and hashes stay the same. The copy is discarded with the
 replay's temporary files when the replay ends or stops. A paper run never
 uses it.
+
+### Check a recording before replay
+
+After **Import recording**, choose **Preview recording** for a file of any
+size. A small file also shows an immediate summary from the browser. Treat
+that summary as provisional. A larger file is not read in the browser, so
+it shows only its name and size until you preview or replay it.
+
+The preview sends the same recording text a replay sends and makes every
+check a replay makes of the file: format, market, fees, depth up to 50
+levels, capture times, Polymarket token IDs and duplicate fields, within the
+import's limits on the body, each observation and their number. A small
+file must be valid UTF-8. It reports the bytes received, the
+declared source, provider and market, the first and last UTC times, gaps
+over 60 seconds, how many observations have an order book and the
+**Recording SHA-256**. It names no title, outcome or result. A single
+observation can be previewed. A replay needs at least two. An order book
+count cannot establish queue position or a fill.
+
+After a preview, **Replay recording** sends the file again with that
+digest. A file whose contents changed since the preview is refused before
+any simulation. Formatting alone can change the byte count without
+changing the digest. The preview cannot tell whether the file changed
+before it was chosen. Paste a digest from independent earlier evidence into
+**Expected recording SHA-256** for that. If it differs from the preview, the
+panel refuses the replay. Clear the recording or import another file to
+discard the preview.
+
+The authenticated, CSRF-protected endpoint is
+`POST /api/v1/prediction-replay/preview`. Send the recording file alone as
+`application/octet-stream`, without a replay options line. The body can use
+256 MiB, as an import can, and a larger `Content-Length` is refused with
+status 413 before any of the body is read. An upload that sends nothing for
+60 seconds gets status 408. A preview while another import or preview runs
+gets status 409. A file the replay would refuse gets status 400 with code
+`invalid_recording`. A preview answers only once its checks end, with status
+200 and the summary, or with a refusal and its own status. If the client
+leaves or the workstation stops, it stops at its next observation. The
+workstation stopping gives status 503 with code `workstation_stopping`. A
+preview calls no provider, starts no simulated ledger and saves nothing in
+the workstation home.

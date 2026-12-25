@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 
 from krellbot.data.candles import TF_MS
 from krellbot.execution.ladder import PROFIT_PENDING, Ladder, progress
+from krellbot.execution.timing import HOLDING_AGE_UNKNOWN, LIMIT_WAITING, Timing, timing
 
 # A due installment held while the arm holds a position its own installments did not buy.
 HOLDING = "holding"
@@ -52,10 +53,26 @@ class Installment:
     # longer has, or the arm's first bar is off the plan's bars. The arm buys
     # nothing and sells at no profit target. Its stop, trail and exit go on.
     changed: bool = False
+    # A plan's limit model or holding time (``execution.timing``). None for every other plan.
+    clock: Timing | None = None
 
     @property
     def ready(self) -> bool:
         return self.reason == "due"
+
+    @property
+    def holdable(self) -> bool:
+        """This bar's buy is due, a limit is placed or waiting (``execution.timing``), or only its age holds it."""
+        return self.reason in ("due", LIMIT_WAITING, HOLDING_AGE_UNKNOWN)
+
+    def hold(self, reason: str) -> None:
+        """Names a hold of new buys found after this bar's buy was decided. Any other bar keeps its reason.
+
+        It cancels a limit placed or waiting on this bar as it holds a due buy,
+        and it names the hold in place of a position's unknown age.
+        """
+        if self.holdable:
+            self.reason = reason
 
     def refuse_sale(self, reason: str) -> None:
         """Names why a sale that took a due buy's place did not happen. Any other bar keeps its reason."""
@@ -71,9 +88,10 @@ class Installment:
     def finish(self, refusal: str | None) -> dict:
         if self.ready:
             self.reason = refusal or "not_filled"
-        outcome = {"filled": "filled", "not_due": "waiting"}.get(self.reason, "skipped")
+        outcome = {"filled": "filled", "not_due": "waiting", LIMIT_WAITING: "waiting"}.get(self.reason, "skipped")
         receipt = {
             **({"ladder": self.ladder.receipt()} if self.ladder else {}),
+            **(self.clock.receipt(self.reason) if self.clock else {}),
             "version": 1,
             "arm_id": self.arm_id,
             "stop_coid": self.stop_coid,
@@ -112,18 +130,21 @@ def previous_installment(wallet: dict, records: list[dict], armed) -> dict:
     """The wallet owns committed spending. The journal advances the clock on skipped slots."""
     previous = dict(wallet.get(armed.arm_id, {}))
     committed = previous.get("bar_ms", -1)
+    # The newest bar a later record of this market decided without this arm's
+    # plan: a plan it could not run, a pack without one, a close, or the
+    # settlement of a buy whose own record was never written.
+    undecided = -1
     for tick in reversed(records):
         detail = tick.get("detail")
         if tick.get("kind") != "tick" or not isinstance(detail, dict) or detail.get("mode") != "paper":
             continue
+        if tick.get("venue") != armed.venue or tick.get("pack") != armed.pack_id or detail.get("pair") != armed.pair:
+            continue
         slot = detail.get("installment")
-        if (
-            not isinstance(slot, dict)
-            or slot.get("arm_id") != armed.arm_id
-            or tick.get("venue") != armed.venue
-            or tick.get("pack") != armed.pack_id
-            or detail.get("pair") != armed.pair
-        ):
+        if not isinstance(slot, dict) or slot.get("arm_id") != armed.arm_id:
+            bar = tick.get("bar_ts")
+            if type(bar) is int and bar > undecided:
+                undecided = bar
             continue
         if slot["bar_ms"] <= committed:
             break
@@ -135,6 +156,12 @@ def previous_installment(wallet: dict, records: list[dict], armed) -> dict:
             if isinstance(ladder, dict) and peak is not None:
                 # Also for an arm with no receipt of its own: one holding what an earlier arm bought.
                 previous["ladder"] = {**ladder, "peak": peak}
+            if "limit" in slot and undecided <= slot["bar_ms"]:
+                # The limit instruction as the last bar left it (``execution.timing``).
+                # A later bar the plan did not decide never kept it waiting.
+                previous["limit"] = slot["limit"]
+            else:
+                previous.pop("limit", None)
         # A protective repair can occur between buys. Trust its journaled
         # identity only when the repair and its own receipt agree.
         if (
@@ -200,4 +227,5 @@ def installment(armed, pack: dict, prior: dict, *, bar_ts: int, owned: Decimal, 
         ladder,
         prior.get("stop_coid", "") if owned else "",
         changed=changed,
+        clock=timing(pack, prior, bar_ts, bar_length, owned, blocked),
     )

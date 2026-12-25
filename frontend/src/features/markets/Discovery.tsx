@@ -381,7 +381,7 @@ export function DiscoveryFeed({discovery, url}:{ discovery: Discovery; url: (ite
   const shown = busy || error ? undefined : feed;
   return <section className="market-panel" aria-label="Discovery feed">
     <div className="market-heading">
-      <h2 tabIndex={-1} ref={heading}>Discovery feed</h2>
+      <h2 tabIndex={-1} ref={heading} data-market-tool="feed">Discovery feed</h2>
       <div className="market-controls">
         <button type="button" disabled={busy} onClick={() => void read()}>Read watchlist feed</button>
         {group && <button type="button" disabled={busy} onClick={() => void read(group)}>Scan group again</button>}

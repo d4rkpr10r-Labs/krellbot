@@ -23,6 +23,7 @@ from krellbot.domain.event_contract import (
     PRODUCTION,
     EventContractId,
     EventContractMarket,
+    settlement_evidence_error,
     trading_eligibility,
 )
 from krellbot.domain.event_prices import MAX_PLACES, EventContractBook, parse_fixed_point
@@ -42,6 +43,9 @@ LEVELS = 20
 MAX_LEVELS = 50
 MAX_BYTES = 2 * 1024 * 1024
 SIDES = ("yes_bids", "yes_asks", "no_bids", "no_asks")
+SETTLEMENT_CONTRADICTION = (
+    "Recorded settlement evidence contradicts the market state or observation time. Capture a new recording."
+)
 
 
 def _digest(data):
@@ -361,16 +365,8 @@ def _check_tokens(rows, market_id):
         raise ValueError("Polymarket condition or outcome token mismatch.")
 
 
-def replay(
-    recording: dict,
-    strategy: dict,
-    *,
-    recording_sha256: str | None = None,
-    comparison=None,
-    home=None,
-    execution=None,
-    _step=None,
-) -> dict:
+def _validated_recording(recording, recording_sha256, *, minimum):
+    """Every check of the recording itself, in the same order for a preview and a replay."""
     if not isinstance(recording, dict) or set(recording) != {
         "format",
         "provider",
@@ -390,16 +386,20 @@ def replay(
     if not _MARKET_IDS[provider].fullmatch(identity.market_ticker):
         raise ValueError("Invalid recording market ID.")
     rows = recording["observations"]
-    if not isinstance(rows, (list, FrameStore)) or not 2 <= len(rows) <= MAX_FRAMES:
-        raise ValueError(f"Supply 2 to {MAX_FRAMES} observations.")
+    if not isinstance(rows, (list, FrameStore)) or not minimum <= len(rows) <= MAX_FRAMES:
+        raise ValueError(f"Supply {minimum} to {MAX_FRAMES} observations.")
     recorded_digest = rows.digest(recording) if isinstance(rows, FrameStore) else _digest(recording)
     if recording_sha256 is not None and recording_sha256.lower() != recorded_digest:
         raise ValueError("Recording SHA-256 does not match. Check the selected file.")
     if provider == "polymarket":
         _check_tokens(rows, identity.market_ticker)
     frames = []
+    books = 0
     for index, row in enumerate(rows):
         frame = _frame(row, identity, MAX_LEVELS)
+        if settlement_evidence_error(frame.market):
+            raise ValueError(SETTLEMENT_CONTRADICTION)
+        books += frame.book is not None
         if isinstance(rows, FrameStore):
             # Retain the verified identity and fee terms. Load the original depth only when used.
             frame = replace(frame, book=None, archived=(rows, index))
@@ -415,6 +415,39 @@ def replay(
     fee_identity = _fee_identity(provider, frames)
     if any(b <= a for a, b in itertools.pairwise(stamps)):
         raise ValueError("Order observations by strictly increasing capture time.")
+    return identity, frames, stamps, fee_identity, recorded_digest, books
+
+
+def recording_preview(recording):
+    """What a replay of this recording would check, without a strategy, a ledger or a provider."""
+    identity, _, stamps, _, digest, books = _validated_recording(recording, None, minimum=1)
+    return {
+        "provider": identity.provider,
+        "market_id": identity.market_ticker,
+        "source": recording["source"],
+        "sha256": digest,
+        "observation_count": len(stamps),
+        "book_count": books,
+        "first_ms": stamps[0],
+        "last_ms": stamps[-1],
+        "gaps_over_60s": sum(b - a > MAX_AGE_MS for a, b in itertools.pairwise(stamps)),
+    }
+
+
+def replay(
+    recording: dict,
+    strategy: dict,
+    *,
+    recording_sha256: str | None = None,
+    comparison=None,
+    home=None,
+    execution=None,
+    _step=None,
+) -> dict:
+    identity, frames, stamps, fee_identity, recorded_digest, _ = _validated_recording(
+        recording, recording_sha256, minimum=2
+    )
+    provider = identity.provider
     config, revision, changes = _strategy(strategy, identity)
     model = {"fill_model": "prediction-paper-ioc-v1", **fee_identity}
     if execution is not None:

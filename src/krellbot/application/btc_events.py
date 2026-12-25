@@ -1,6 +1,6 @@
 """A research-only BTC/USD threshold probe with explicit event and publication clocks (ADR 1301).
 
-Library only: no route, page or run calls it yet. The spot proxy can inform a
+Only the frozen study (`cross_market_study`) and joint pack lint call it, never a run. The spot proxy can inform a
 forecast. It never settles a contract.
 
 Malformed input always raises ValueError, and it is checked before any skip.

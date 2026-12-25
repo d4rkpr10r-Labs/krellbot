@@ -128,7 +128,9 @@ original close. Within each dense column the color on top can change
 where symbols overlap. This bounds the number of elements touched during
 selection without changing the trace or timer. On a dense line the
 display retains the first, minimum, maximum and last value per plot column
-in chronological order. Pinned inputs, raw export and source data remain
+in chronological order. A zoom applies that rule to the original closes in
+its window, and shows every close once the window has at most four per
+plot unit. Pinned inputs, raw export and source data remain
 complete. The gross and stressed runs each reread the CSV. Identical
 bytes, pack and ordered bar objects allow reuse of their parsed values
 and immutable decisions within this one submission. Each simulation
@@ -182,6 +184,57 @@ the full comparison before a release claim.
 Both P-02 records predate this branch's merge with later main changes,
 including protection evidence in the trace and fill-model rows on the
 result route. The figures above describe only the revisions they name.
+
+## Repeated navigation through 100,000 bars
+
+Run this separate check from the root of a clean checkout with the browser
+prerequisites above. The report names the commit, so the command refuses to
+start while Git sees any change, untracked file, assume-unchanged or
+skip-worktree entry. Write the report outside the checkout under a fresh
+name: one left inside it is an untracked file that stops the next run. The
+command refuses to overwrite an existing result.
+
+```sh
+uv run --no-sync python -m bench.navigation ../navigation-report.json
+```
+
+It runs one unchanged NS20 smoke pair through `bench.runner --smoke`. After
+the warm row is recorded, it selects 30 bars on the same warm result, from
+bar 1,000 to bar 96,700, 3,300 apart. Each timer starts at the click, with
+the row already on screen. It stops when that row is pressed and the detail
+panel shows the row's own timestamp and its close from the seeded CSV. The
+result route must still have been read only once.
+[ADR 1106](../docs/adr/1106-large-history-lines.md) records the design.
+
+The command refuses a selection that is missing, extra, out of order, or
+wrong in its bar, timestamp, close, type or number of mounted rows (under
+500). It also refuses a pair whose four simulation digests differ from
+[the recorded control](smoke.json). It recomputes the nearest-rank p95 from
+the 30 timings and writes the report once. The output ends with the pair's
+evidence line and summary, then the report's `[bench-evidence]` line and
+`{"p95_detail_ms": …, "limit_ms": 250}`. At 250 ms or more the command
+exits with an error and keeps the report. The report holds each selection
+with the pair's digests and machine fingerprint, and the whole smoke pair.
+
+Check a saved report again from the repository root. It prints the p95
+recomputed from the report's own selections and pair, or refuses.
+
+```sh
+uv run --no-sync python - <<'PYTHON'
+import json
+from pathlib import Path
+from bench.navigation import validate
+
+print(validate(json.loads(Path("../navigation-report.json").read_bytes())))
+PYTHON
+```
+
+A consistent edit to a single timing passes that check. Compare the file's
+SHA-256 with the `artifact_sha256` the run printed. CI and the fixed-host
+collection never run the selections. No navigation result for the current
+code is recorded here. A result measures this software on the computer it
+names. It is not market performance and does not replace the matched
+30-pair comparison on the fixed runner.
 
 ## Public engine tape
 
@@ -300,6 +353,33 @@ harness rejects incomplete studies, evidence for a run the study does not
 hold, fewer than two scoring processes on the parallel side, a changed
 machine fingerprint or any hash mismatch.
 
+Before it writes a report, the runner also checks both runs against
+[the recorded pair](walk-forward.json): its 41,024 fill legs and its
+workload, ordered event, final ledger, fills, receipt and study hashes. A
+change that both workers share fails, even though they agree with each
+other. The computer, source revision and elapsed time are not compared. The
+expected values live in `bench/walk_forward.py`, so replacing the recorded
+file cannot change them. CI checks that the recorded pair passes. Each
+receipt names the engine version, so the receipt and study hashes are those
+of Krellbot 0.9.7. A release that changes the version changes both without
+any model change. The study hash also covers the labels, notes and rule text
+the study returns, so rewording those changes it alone. The runner then
+refuses, printing the value it got and the one it expected, until a reviewed
+change updates the values in `bench/walk_forward.py`. See [ADR 1122](../docs/adr/1122-walk-forward-reference.md).
+
+Check a saved report again from the repository root. A refusal for shared
+drift names the first field that differs from the reference.
+
+```sh
+uv run --no-sync python - <<'PYTHON'
+import json
+from pathlib import Path
+from bench.walk_forward import validate_for_publication
+
+validate_for_publication(json.loads(Path("walk-forward-report.json").read_bytes()))
+PYTHON
+```
+
 Elapsed time starts at production job submission and ends when the
 terminal state is visible. It includes process launch, persistence,
 digest instrumentation and polling.
@@ -323,3 +403,10 @@ The CI test checks the recorded report's fields, its internal consistency
 and that it measured this workload, without rerunning the study. It also
 runs one serial fold of eight trials through the same observers. Timings
 from that smaller workload are incomparable.
+
+## Large recording replay
+
+[This command](large-replay.md) replays the synthetic 10,000-frame
+prediction recording once through the authenticated import route and
+writes a receipt that names the clean commit and the computer that ran
+it. It checks correctness and carries a timer. It is not a speed result.

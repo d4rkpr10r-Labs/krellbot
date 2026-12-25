@@ -11,6 +11,25 @@ diamonds mark their bars at the closing price. A hollow diamond surrounds
 a signal on the same bar. Both count in the chart summary. Check the fill details for
 simulated execution prices.
 
+**Start bar** and **End bar** zoom the price chart to trace positions,
+counted from zero, both ends included. The result details repeat the
+range as Price chart bars, and **Reset zoom** shows every bar again.
+Click a marker to open its own trace row, even one the list has not shown
+yet, and even when rows repeat a time. The **Marker** slider steps through
+every marker in view, including markers that overlap; press Enter or
+**Open bar** to open its row.
+
+Simulated fills appear only when you ask: open a marker, or select a row
+and choose **Show fill markers**. Squares mark each simulated fill at its
+recorded price, not at the signal close, with a point on top for a buy and
+underneath for a sell. An outlined square is a stop fill, so a buy and its
+stop sale on one bar both show. Fills read for the bar detail do not
+change the chart. A fill is drawn only on the one row with its time: when
+rows repeat a time, the run's fills cannot say which row a fill belongs
+to, so it gets no square. The status beside the button counts fills not
+drawn, and says a run has no simulated fills only when it has none. A row
+without a time is never matched to a fill or receipt row by its position.
+
 ## CLI
 
 ```
@@ -185,6 +204,77 @@ and **Record due books** share that limit. The worker sends each exchange
 at most one book request a second, enough for 15 watched pairs. The worker
 also checks existing prediction paper runs. Freeze new entries first if you
 only want to observe.
+
+### Simulate against recorded depth
+
+Under **Record watched pairs**, choose **Simulate against recorded depth**
+on a pair. Select a snapshot from its latest five observations. Enter a
+quantity in base units and optionally a limit price. **Simulate fill**
+walks asks for a buy and bids for a sell. If a buy requests five units
+and only two are available, two fill and three remain unfilled. The
+result says what left size unfilled. If the last recorded level is at or
+beyond the limit price, the limit did, because any deeper level is beyond
+it too. Otherwise the recorded levels ran out, and liquidity past them is
+unknown.
+
+This is an estimate from one recorded book. It assumes enough cash or
+inventory and cannot show what would have filled. Each level is charged
+the paper venue's taker rate, exactly and with no rounding, and with no
+candle slippage. Paper fills round fees down to the pair's price decimals.
+A snapshot with a gap and no book is refused, and so is any snapshot older
+than the pair's latest 64 observations. Only the chosen snapshot is read
+for the estimate, so an unreadable one elsewhere does not block it. A
+comparison, below, also reads the books after it. The estimate never
+changes a paper wallet, run or order.
+
+For a bid and an offer that rest through later books, see [Replay two-sided
+quotes](maker-replay.md). That replay needs consecutive recorded books.
+
+### Share depth in arrival order
+
+In **Simulate against recorded depth**, turn on **Share depth in arrival
+order**. Set the quantity of a hypothetical same-side market order ahead
+of yours and choose one to sixteen identical orders. A zero ahead quantity
+lets your first order use the whole visible book. Each later order sees
+only the leftover size.
+
+The totals include your orders alone. **Consumed ahead** shows the
+competing fill. With two units displayed, two requests for 1.5 can fill
+1.5 and 0.5. Actual queue position stays unknown. This option starts off
+and every simulation starts from the selected snapshot.
+
+Each level lists the order it went to. Fees count only your fills.
+Together your orders take exactly what one order for their combined size
+would take after the competing order. When earlier orders took every
+recorded level, the reason for unfilled size still comes from the
+snapshot's last level. If that level is at or beyond your limit, the
+limit stopped the rest.
+
+### Compare depth and delay on a recorded spot order
+
+In **Simulate against recorded depth**, turn on **Compare depth and
+delay** and enter a delay of 1 to 300,000 milliseconds. Below the usual
+estimate, a table walks the same order with the best level only and with
+up to 50 levels, on the chosen snapshot and on the first book recorded at
+or after the delay. Each row starts from a fresh copy of its book, with
+the same side, quantity, limit, fee rate and depth sharing. Up to 50
+levels on the chosen snapshot is the estimate above the table.
+
+The recorded delay can be longer than the one asked. A 20-second delay on
+a 15-second cadence uses the book recorded 30 seconds later, and the table
+names that book and when it was recorded. Every book up to it must follow
+the one before within two recording intervals. A gap, a pause, an unusable
+book, no book that late or a failed read leaves both delayed rows unknown,
+never zero filled, and keeps the estimate. Nothing recorded after the book
+used can change a row, and every book used is among the pair's latest 64
+observations. The rows are simulated on recorded books. They are not
+performance, and not a claim about real latency. No order is sent and
+balances stay unchanged.
+
+API clients may add `"sensitivity":{"model":"recorded_latency_v1","delay_ms":20000}`
+to a depth-fill request. The answer keeps the same receipt and digest and
+adds the study beside them. [ADR 0714](adr/0714-depth-delay-sensitivity.md)
+describes how the study digest binds the receipt and each variant.
 
 ### Workstation model receipts
 

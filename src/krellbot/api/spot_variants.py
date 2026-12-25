@@ -10,7 +10,8 @@ from functools import partial
 from fastapi import FastAPI, Request
 from fastapi.responses import JSONResponse
 
-from krellbot.application.intrabar_detail import LEVEL, inspect_bar
+from krellbot.application import market_maker, spot_depth
+from krellbot.application.intrabar_detail import LEVEL, NUMBER, inspect_bar
 from krellbot.application.paper_replay_compare import REPLAY_VENUES, project_replay_compare
 from krellbot.application.spot_capture import (
     PROVIDERS,
@@ -30,6 +31,68 @@ def register(app: FastAPI) -> None:
     from krellbot.api.app import _PAPER_FILLS_PAIR, _gate_get, _gate_state_change
 
     headers = {"Cache-Control": "no-store"}
+
+    @app.post("/api/v1/paper/depth-fill")
+    async def depth_fill(request: Request):
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > 2048:
+                return JSONResponse({"code": "depth_request_too_large"}, status_code=413, headers=headers)
+            raw.extend(chunk)
+        invalid = JSONResponse({"code": "invalid_depth_scenario"}, status_code=400, headers=headers)
+        try:
+            data = json.loads(raw, object_pairs_hook=_unique)
+            if (
+                request.query_params
+                or request.headers.get("content-type", "").split(";")[0] != "application/json"
+                or not isinstance(data, dict)
+                or set(data) - {"queue", "sensitivity"} != {"venue", "pair", "side", "sequence", "quantity", "limit"}
+                or ("queue" in data and not _valid_queue(data["queue"]))
+                or ("sensitivity" in data and not spot_depth.valid_study(data["sensitivity"]))
+                or not spot_books.supported(data["venue"], data["pair"])
+                or data["side"] not in ("buy", "sell")
+                or type(data["sequence"]) is not int
+                or data["sequence"] < 1
+                or not NUMBER.fullmatch(data["quantity"])
+                or Decimal(data["quantity"]) <= 0
+                or (data["limit"] is not None and (not NUMBER.fullmatch(data["limit"]) or Decimal(data["limit"]) <= 0))
+            ):
+                return invalid
+        except (ValueError, TypeError, RecursionError):
+            return invalid
+        try:
+            body = await asyncio.to_thread(spot_depth.simulate, state.home, **data)
+            return JSONResponse(body, headers=headers)
+        except (ValueError, ArithmeticError, OSError, TypeError, KeyError, sqlite3.Error, RecursionError):
+            return JSONResponse({"code": "recorded_depth_unavailable"}, status_code=409, headers=headers)
+
+    @app.post("/api/v1/paper/maker-replay")
+    async def maker_replay(request: Request):
+        state = request.app.state.krellbot
+        denied = _gate_state_change(request, state)
+        if denied is not None:
+            return denied
+        raw = bytearray()
+        async for chunk in request.stream():
+            if len(raw) + len(chunk) > 4096:
+                return JSONResponse({"code": "maker_request_too_large"}, status_code=413, headers=headers)
+            raw.extend(chunk)
+        try:
+            plan = json.loads(raw, object_pairs_hook=_unique)
+            if request.query_params or request.headers.get("content-type", "").split(";")[0] != "application/json":
+                raise ValueError
+            market_maker.validate(plan)
+        except (ValueError, TypeError, RecursionError):
+            return JSONResponse({"code": "invalid_maker_scenario"}, status_code=400, headers=headers)
+        try:
+            body = await asyncio.to_thread(market_maker.simulate, state.home, plan)
+            return JSONResponse(body, headers=headers)
+        except (ValueError, ArithmeticError, LookupError, OSError, TypeError, sqlite3.Error, RecursionError):
+            return JSONResponse({"code": "maker_books_unavailable"}, status_code=409, headers=headers)
 
     @app.get("/api/v1/paper/spot-books")
     @app.post("/api/v1/paper/spot-books")
@@ -139,8 +202,11 @@ def register(app: FastAPI) -> None:
             return denied
         q = request.query_params
         venue, pair, model = q.get("venue", ""), q.get("pair", ""), q.get("stop_model", "")
+        # A stop replay may also report one compared bar, named by the time its candle opened.
+        selected = q.get("selected_ms")
         if (
-            len(q.multi_items()) != 3
+            len(q.multi_items()) != (4 if selected is not None else 3)
+            or (selected is not None and (calculation is not stop_variant or not re.fullmatch("[0-9]{1,16}", selected)))
             or venue not in REPLAY_VENUES
             or not _PAPER_FILLS_PAIR.fullmatch(pair)
             or model not in STOP_MODELS
@@ -150,6 +216,8 @@ def register(app: FastAPI) -> None:
                 status_code=400,
                 headers=headers,
             )
+        if selected is not None:
+            calculation = partial(calculation, selected_ms=int(selected))
         return project(state, venue, pair, partial(calculation, stop_model=model))
 
     def project(state, venue: str, pair: str, calculation):
@@ -183,3 +251,14 @@ def _unique(pairs):
     if len(data) != len(pairs):
         raise ValueError
     return data
+
+
+def _valid_queue(value):
+    return (
+        isinstance(value, dict)
+        and set(value) == {"model", "ahead", "repeats"}
+        and value["model"] == "fifo_takers_v1"
+        and type(value["repeats"]) is int
+        and 1 <= value["repeats"] <= 16
+        and NUMBER.fullmatch(value["ahead"]) is not None
+    )
