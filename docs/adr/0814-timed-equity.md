@@ -1,4 +1,4 @@
-# 0814. Keep timed backtest equity separate from the receipt
+# 0814. Keep each bar's backtest equity beside the receipt
 
 ## Status
 
@@ -6,28 +6,48 @@ Proposed for V-08a.
 
 ## Context
 
-The compact research receipt contains at most 64 samples. Those samples
-cannot locate a loss within a selected window of a longer simulation.
-Changing the receipt would invalidate earlier hashes.
+The receipt's equity curve has at most 64 points, so it cannot show where
+a long run lost money or fill a zoomed chart window. The 13-key receipt,
+the research detail and the stored `{legacy_receipt, trace}` result stay
+pinned (M35), so none of them can carry a per-bar series. The run id
+leaves the starting cash out: two runs with different cash can share a run
+id and a receipt while their marks differ, so a series keyed by run id
+alone could serve one run's marks for the other. Research datasets may
+repeat a time or miss bars. A path built from three 64-character digests
+can pass Windows' 260-character limit under a long user name.
 
 ## Decision
 
-For a nominal target backtest with analytics, capture exact ledger marks
-and apply the existing buy-and-hold calculation to the same records.
-An optional local sidecar uses the run ID, job ID hash and canonical
-receipt hash as its path keys. The legacy run ID omits starting cash.
-Flat, cost-free runs with different cash can share both a run ID and a
-receipt, so the series must also name its job. The jobs service checks those keys again on read. A
-SHA-256 digest detects accidental damage to the stored series. The digest
-is in the same file, so it does not authenticate a local author.
+The nominal run of a research.backtest keeps, for every bar, the engine's
+equity mark and the receipt's buy-and-hold mark, recomputed from the same
+records in the same thread and context, as exact fixed-point text. The job
+manager writes them once to `<home>/research-equity/<job_id>.json` by
+atomic replace, under its lock and before the job reads as succeeded, as
+it writes the analytics side-car. The file is keyed by job id like the
+other research side-cars, names the job, the run id and the receipt
+digest, and opens with the SHA-256 of its body. A run of more than
+1,000,000 bars, or with an amount longer than 64 digits before or 128
+after the point, keeps no file, so nothing is written that a read would
+refuse.
 
-Validate each mark against the corresponding trace timestamp before
-returning the series. Derive UTC months and positive drawdown percentages
-on demand. Leave missing evidence unavailable, including older jobs
-without sidecars. See [Research visuals](../research-visuals.md).
+`GET /api/v1/jobs/{job_id}/equity` reads the file outside the lock, since
+a finished job never changes. It serves the marks only when the digest,
+the job, the run id and the receipt digest match, the run record still
+hashes to its run id and names its receipt, and each row's time equals the
+trace's time at the same position. It adds each bar's drawdown and the UTC
+monthly returns under the receipt's 28-digit context. A repeated time
+keeps all its rows. A month gets no return when missing bars or a repeated
+time fall inside it or right before its first bar, so no return bridges
+missing bars. A file that fails any check is 404 `equity_unreadable`; no
+file is 404 `equity_unavailable`. Neither names a path. See
+[Research charts](../research-visuals.md).
 
 ## Consequences
 
-The new series takes linear space and some extra simulation and write
-time. Chart storage failures leave the receipt usable. No chart request
-replays a strategy, reads a new market price or changes a holdout.
+The receipt, the stored result, the run record and every hash are the same
+with or without the file. Storage grows with bars: about 67 bytes a bar,
+6.7 MB at 100,000 bars beside a 60 MB job record. The digest detects
+damage, not who wrote the file. A home backup includes the file; a
+strategy bundle does not. Nothing deletes research jobs or their
+side-cars, so these files are kept as long as their jobs. Removing the
+writer and the route leaves every other file as it is.

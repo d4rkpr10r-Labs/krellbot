@@ -1,0 +1,110 @@
+{
+  "format": "krellbot.prediction-recording.v1",
+  "market_id": "123",
+  "observations": [
+    {
+      "book": {
+        "instrument": {
+          "condition_id": "0xafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf",
+          "market_id": "123",
+          "no_asset_id": "456",
+          "provider": "polymarket",
+          "version": "v1",
+          "yes_asset_id": "789"
+        },
+        "no_asks": [
+          {
+            "price": "0.40",
+            "quantity": "20"
+          }
+        ],
+        "no_bids": [
+          {
+            "price": "0.31",
+            "quantity": "1"
+          }
+        ],
+        "observed_at_ms": 1796256004000,
+        "yes_asks": [
+          {
+            "price": "0.62",
+            "quantity": "20"
+          }
+        ],
+        "yes_bids": [
+          {
+            "price": "0.55",
+            "quantity": "2.25"
+          },
+          {
+            "price": "0.20",
+            "quantity": "3.0"
+          }
+        ]
+      },
+      "captured_at_ms": 1796256005000,
+      "fees": {
+        "rate": "0.05"
+      },
+      "instrument": {
+        "condition_id": "0xafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafafaf",
+        "market_id": "123",
+        "no_asset_id": "456",
+        "provider": "polymarket",
+        "version": "v1",
+        "yes_asset_id": "789"
+      },
+      "market": {
+        "asset_class": "event_contract",
+        "can_close_early": true,
+        "close_ts_ms": 1798859045000,
+        "event_ticker": "44",
+        "exchange_index": null,
+        "expected_expiration_ts_ms": null,
+        "id": {
+          "environment": "production",
+          "market_ticker": "123",
+          "provider": "polymarket"
+        },
+        "is_combination": false,
+        "latest_expiration_ts_ms": null,
+        "lifecycle": "open",
+        "observed_at_ms": 1796256001000,
+        "open_ts_ms": 1767323045123,
+        "payoff": {
+          "currency": "pUSD",
+          "model": "binary_unit",
+          "notional": "1",
+          "unsupported_reason": null
+        },
+        "price_grid": {
+          "bands": [
+            {
+              "end": "1",
+              "start": "0",
+              "step": "0.01"
+            }
+          ],
+          "payout": "1"
+        },
+        "provider_status": "accepting_orders",
+        "quantity_rule": {
+          "minimum": "5",
+          "step": "0.01"
+        },
+        "result": "",
+        "rules_primary": "Count the published time.",
+        "rules_secondary": "https://example.invalid/fixture",
+        "schema_version": "1",
+        "series_ticker": null,
+        "settled_ts_ms": null,
+        "settlement_bounds": "default",
+        "settlement_value": null,
+        "title": "Will the fixture close on time?",
+        "yes_label": "Yes"
+      }
+    }
+  ],
+  "provider": "polymarket",
+  "source": "Fixture"
+}
