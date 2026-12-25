@@ -642,9 +642,9 @@ def test_a_stalled_or_dropped_upload_frees_its_place(tmp_path, monkeypatch):
     monkeypatch.setattr(api, "_UPLOAD_IDLE_SECONDS", 0.05)
     stopped = "The recording upload stopped before it finished. Try again."
     assert message(post(app, headers, small(), size=100, stall=True)) == (408, stopped)
-    assert message(post(app, headers, small(), size=100, cut=2)) == (400, stopped)
-    # A slow runner can pause longer than the short wait between two chunks of an upload that succeeds.
+    # A slow runner can pause longer than the short wait between two chunks, so only the stalled upload uses it.
     monkeypatch.setattr(api, "_UPLOAD_IDLE_SECONDS", idle)
+    assert message(post(app, headers, small(), size=100, cut=2)) == (400, stopped)
     assert post(app, headers, small()) == (200, replay(tape(), exact()))
 
 
