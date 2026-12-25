@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { exactTitle, formatMoney, formatPrice } from "../../components/format/decimalFormat";
 import saved from "./ethStopExample.json";
+import { isCount, isText, percent, units, type Raw } from "./savedSimulation";
 import "./GuidedSpot.signal.css";
 
 /*
@@ -34,19 +35,6 @@ type Example = {
   original: number;
   distances: Distance[];
 };
-
-const PLAIN = /^(\d{1,20})(?:\.(\d{1,30}))?$/;
-
-/** A plain decimal as an integer of 10^-30 units, so prices compare exactly, never as floats. */
-function units(value: unknown): bigint | null {
-  const match = typeof value === "string" ? PLAIN.exec(value) : null;
-  return match ? BigInt(match[1] + (match[2] ?? "").padEnd(30, "0")) : null;
-}
-
-const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
-const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0;
-
-type Raw = Record<string, unknown> | null | undefined;
 
 /**
  * One rule at one distance, only in the two outcomes the example explains, each sold at exactly that
@@ -100,8 +88,6 @@ const EXAMPLE = readExample(saved);
 const usd = (value: string) => formatPrice(value, "USD");
 // On screen a price rounds to 8 places at most. The exact saved value, as the docs print it, shows on hover.
 const Usd = ({ value }: { value: string }) => <span title={exactTitle(value, "USD", usd(value))}>{usd(value)}</span>;
-// Basis points as a percentage with two places, in whole numbers only.
-const percent = (bps: number) => `${Math.trunc(bps / 100)}.${String(bps % 100).padStart(2, "0")}%`;
 
 function Outcome({ example, rule, name, model }: { example: Example; rule: Rule; name: string; model: string }) {
   const { bar } = example;
