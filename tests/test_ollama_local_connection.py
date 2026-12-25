@@ -741,6 +741,11 @@ def _with_handler(monkeypatch, handler) -> None:
     monkeypatch.setattr(ai_http, "_TEST_HANDLERS", (handler,))
 
 
+def _wait_longer(monkeypatch) -> None:
+    # The reader's 5 s runs on the real clock, which a slow runner can outlast even against the fake.
+    monkeypatch.setattr(local_ollama, "_TIMEOUT", 60.0)
+
+
 def _ollama_answers(req):
     path = req.full_url.removeprefix(OLLAMA)
     body = {"/api/version": {"version": "0.12.6"}, "/api/tags": tags((SMALL, 1)), "/api/ps": ps(4096)}[path]
@@ -750,8 +755,7 @@ def _ollama_answers(req):
 def test_the_route_reads_ollama_through_its_own_bounded_reader(home, monkeypatch):
     # No transport injected: the route's own reader runs, as it does in the product.
     _memory(monkeypatch, 16 * GIB)
-    # The reader's 5 s runs on the real clock, which a slow runner can outlast even against the fake.
-    monkeypatch.setattr(local_ollama, "_TIMEOUT", 60.0)
+    _wait_longer(monkeypatch)
     handler = _Loopback(_ollama_answers)
     _with_handler(monkeypatch, handler)
     body = Client(home).json("GET", ROUTE)
@@ -799,6 +803,7 @@ def test_an_error_answers_body_is_never_read(monkeypatch):
 
 
 def test_detection_never_goes_through_a_proxy(monkeypatch):
+    _wait_longer(monkeypatch)
     for var in ("http_proxy", "HTTP_PROXY", "all_proxy", "ALL_PROXY"):
         monkeypatch.setenv(var, "http://proxy.evil.example:3128")
     monkeypatch.delenv("no_proxy", raising=False)
@@ -813,6 +818,7 @@ def test_detection_never_goes_through_a_proxy(monkeypatch):
 
 
 def test_a_long_model_list_is_read_and_an_oversized_body_is_cut_off(monkeypatch):
+    _wait_longer(monkeypatch)
     many = json.dumps(tags(*((f"m-{i}:latest", i) for i in range(3_000)))).encode()
     assert len(many) < local_ollama.MAX_BODY
 
@@ -850,6 +856,7 @@ def test_a_body_still_arriving_after_the_timeout_is_cut_off(monkeypatch):
 
 @pytest.mark.parametrize("reader", [OllamaReader, UrllibTransport])
 def test_a_deeply_nested_body_is_unknown_and_never_raises(monkeypatch, reader):
+    _wait_longer(monkeypatch)
     nested = b"[" * 200_000 + b"]" * 200_000  # json.loads raises RecursionError on this, not ValueError
     _with_handler(monkeypatch, _Loopback(lambda req: (200, None, nested)))
     assert detect_ollama(reader(), memory=lambda: None).running is False
