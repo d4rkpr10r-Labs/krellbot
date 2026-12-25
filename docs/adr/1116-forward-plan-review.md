@@ -17,14 +17,19 @@ what the grid or basket engine does.
 Read the saved revision in `frontend/src/features/paper/forwardSummary.ts`
 and fill C-05a's five rows ([ADR 1133](1133-scheduled-plan-review.md))
 with what `execution/grid.replay_grid`, `application/basket.replay_basket`
-and `application/forward` do. A grid states its levels and shares of the
-starting cash, the candle or depth fill rule, the stop below each buy
-price that never moves and wins its purchase bar, and the exit rule
-selling every level. A basket states its shared cash, targets as written
+and `application/forward` do. A grid states its cash (its
+`max_account_pct` of the starting cash), its levels and their shares of
+that cash, the candle or depth fill rule, the stop set once below each
+buy price that wins its purchase bar, and the exit rule selling every
+level. A basket states its shared cash, targets as written
 (a missing quote target is 0%), the drift band, its stops at the highest
 price paid and the exit selling everything at the next open. Both say the
 fee is the only cost, that the whole cash can be lost over repeated
-trades, and when an account bar may buy.
+trades, and when an account bar may buy. Both say that a bar where an
+indicator in the rules has no value buys nothing and cannot sell by the
+exit rule (`pack/evaluate` calls it warm-up and never reads the exit),
+while stops still sell; that neither kind goes short; and that the
+account closes itself near its engine limits.
 
 Only exact plans are read: the schema's key sets and limits, prices
 compared as exact decimals, weights summing to exactly 100 and asset
@@ -34,9 +39,10 @@ cannot be sure of shows **Unknown**. The detail panel uses the review's
 size and loss rows for these plans, drops the single-order notes and
 hides the scheduled market's costs.
 
+`forwardPlanExamples.json` holds the examples and the five rows the
+review shows for each, which the frontend tests pin to the reader.
 `tests/test_forward_plan_review_matches_the_engine.py` replays the
-examples in `forwardPlanExamples.json`, which the frontend tests also
-read, for each claim. The account rules are pinned by
+examples for each claim and finds the sentence it proves in those rows. The account rules are pinned by
 `tests/test_forward_grid.py`, `tests/test_forward_basket.py` and
 `tests/test_forward_commit_clock.py`.
 

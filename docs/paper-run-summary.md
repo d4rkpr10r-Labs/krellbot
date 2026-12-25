@@ -56,20 +56,25 @@ A grid or basket plan runs as a forward paper account, which you start
 through the API ([Forward paper accounts](forward-paper.md)). Read the
 plan's review first, beside the saved plan in **Strategies**.
 
-A grid lists each level as buy → target with its share of the starting
-cash. Each share pays for its buy and the buy fee and stays the same
-after gains or losses. A level buys when its price is under the last
-closed bar's close and the entry rule held. On candles a price must be
-crossed, not touched. A depth grid fills only against the recorded book.
-Each level's stop sits below its own buy price and never moves. It can
-sell on the bar that buys, and it wins over the target on the same bar.
+A grid's cash is its `max_account_pct` of the starting cash. The review
+lists each level as buy → target with its share of the grid's cash. Each
+share pays for its buy and the buy fee and stays the same after gains or
+losses. A level buys when its price is under the last closed bar's close
+and the entry rule held. On candles a price must be crossed, not touched.
+A depth grid fills only against the recorded book. Each level's stop is
+set once, when it buys, below its own buy price. It can sell on the bar
+that buys, and it wins over the target on the same bar.
 
 A basket shows one cash balance, its targets with the quote cash (0%
 when the plan names none), and the drift band in percentage points. A
 rebalance sells first and buys with the cash left, after its own fees.
 Each asset's stop follows the highest price paid since it last held none.
-For both kinds the fee set at the start is the only cost, and repeated
-trades can lose the whole cash. A margin plan shows **Unknown**: there is
+For both kinds a closed bar counts only when every indicator in the rules
+has a value on it: after any other bar nothing buys and the exit rule
+cannot sell, but stops (and a grid's targets) still sell. Neither kind
+can go short. Near its engine limits the account closes itself. The fee
+set at the start is the only cost, and repeated trades can lose the
+whole cash. A margin plan shows **Unknown**: there is
 no forward margin account to start.
 
 ## Kalshi and Polymarket

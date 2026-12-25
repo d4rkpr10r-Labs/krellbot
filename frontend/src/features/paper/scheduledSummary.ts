@@ -252,7 +252,10 @@ export function scheduledSummary(plan: unknown, protections: unknown, inputs: Sc
     "an amount under the exchange's minimum order or a used-up cap can skip a due buy. " +
     "A skipped or missed buy is never placed late: the same amount comes due at the next due bar, " +
     "so an amount that stays under the minimum is never bought. " +
-    "A run started while this strategy holds a position buys nothing until it sells." +
+    "A run started while this strategy holds a position buys nothing until it sells. " +
+    // `pack/evaluate`: a bar where an indicator the rules use has no value is warm-up, even mid-run.
+    "On a closed bar where an indicator in the rules has no value, no buy is placed and the exit rule cannot sell; " +
+    "the stop still can." +
     (saleText ? " After a partial profit sale, no buys follow until the position is sold." : "") +
     (trail !== undefined ? " A due buy waits while the stop is at or above the close." : "") +
     (resting ? " An exit, stop, pause, freeze or loss limit cancels a waiting limit." : "") +
