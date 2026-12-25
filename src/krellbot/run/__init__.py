@@ -1338,14 +1338,12 @@ def tick(
             else:
                 recognized = _recognized_open_qty(armed, venue, candles, snap_orders)
                 owned = min(venue_base, max(journal_qty, recognized))
-            resting = next(
-                (
-                    o.stop_price
-                    for o in snap_orders
-                    if getattr(o, "pair", None) == armed.pair and getattr(o, "stop_price", None) is not None
-                ),
-                None,
-            )
+            stops = [
+                o
+                for o in snap_orders
+                if getattr(o, "pair", None) == armed.pair and getattr(o, "stop_price", None) is not None
+            ]
+            resting = stops[0].stop_price if stops else None
             if armed.mode == "live":
                 _record_live_state(home, venue, owned=owned, resting=resting)
 
@@ -1369,19 +1367,24 @@ def tick(
             # On a bar the pack exits, its own exit below sells what it owns. A
             # stop rested first would only be cancelled again, and one that
             # triggered at once would be a second sale of the same units.
-            needs_repair = (
-                owned > Decimal(0)
-                and resting is None
-                and latest is not None
-                and not exits_held
-                and target.reason != "exit"
-            )
-            if needs_repair and orders_unread:
+            can_repair = owned > Decimal(0) and latest is not None and not exits_held and target.reason != "exit"
+            repair_unread = orders_unread
+            if armed.mode == "live" and stops and can_repair and not orders_unread:
+                own = _own_order_coids(home, armed, venue, identity, candles, obligations_view)
+                try:
+                    stops = _repair_stops(venue_obj, armed.pair, stops, own)
+                except (InstrumentMetadataError, OSError, RuntimeError, ValueError):
+                    # A child whose parent we could not read might already
+                    # protect this position. Never replace it on uncertainty.
+                    stops = []
+                    repair_unread = True
+            needs_repair = can_repair and not stops
+            if needs_repair and repair_unread:
                 # An order the snapshot could not read may be the arm's stop,
                 # and a second stop could sell the same units twice.
                 pack_intent_refused.setdefault(armed.pack_id, OPEN_ORDERS_UNREAD)
                 print("stop repair held: the venue listed an open order it could not read", flush=True)
-            if needs_repair and not orders_unread:
+            if needs_repair and not repair_unread:
                 stop_refused = False
                 if not callable(getattr(venue_obj, "place_stop", None)):
                     # This adapter cannot rest a stop on its own. No stop intent
@@ -3382,6 +3385,37 @@ def _cancel_own_stops(
     if not isinstance(executed, dict):
         return STOP_CANCEL_FAILED
     return (*_sellable_after(after, base=base, owned=owned, external=external), executed)
+
+
+def _repair_stops(venue_obj: Any, pair: str, stops: list, own: set[str]) -> list:
+    """Which sell stops in the snapshot protect this arm? Never cancel a manual stop."""
+    from krellbot.venues.coinbase import STOP_COID_SUFFIX, CoinbaseVenue
+    from krellbot.venues.kraken import KrakenVenue
+
+    if isinstance(venue_obj, CoinbaseVenue):
+        own = own | {client + STOP_COID_SUFFIX for client in own}
+    elif not isinstance(venue_obj, KrakenVenue):
+        return stops
+
+    if any(order.side not in {"buy", "sell"} for order in stops):
+        raise RuntimeError("cannot read stop side")
+    sells = [order for order in stops if order.side == "sell"]
+    if isinstance(venue_obj, CoinbaseVenue) and any(not order.coid.strip() or order.coid == "None" for order in sells):
+        raise RuntimeError("cannot read stop client id")
+    linked = [order for order in sells if order.coid in own]
+    if linked or not isinstance(venue_obj, KrakenVenue):
+        return linked
+
+    # Kraken conditional children can carry only a refid. Use the
+    # adapter's parent walk, requiring the candidate still be on the
+    # book: a disappeared child could have filled since the snapshot.
+    children = {order.id for order in sells if not order.coid.strip()}
+    if not children:
+        return []
+    mine, open_ids = venue_obj._own_stops(pair, own)
+    if not children <= open_ids:
+        raise RuntimeError("stop disappeared while checking its parent")
+    return [order for order, _client in mine if order.side == "sell"]
 
 
 def _stop_orders_for(venue_obj: Any, orders: list, pair: str) -> list | None:
