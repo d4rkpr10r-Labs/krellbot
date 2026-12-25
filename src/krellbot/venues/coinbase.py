@@ -425,6 +425,19 @@ class CoinbaseVenue:
         self._latest_unread = unread
         return Truth(balances=balances, open_orders=open_orders, recent_fills=recent_fills, unread=unread)
 
+    def preview_entry(self, qty: Decimal, *, pair: str, rules: PairRules) -> dict:
+        """Preview only the initial market buy. Its stop depends on the actual fill."""
+        lot = _quantize_qty(qty, rules.lot_decimals)
+        _reject_size(lot, rules, self._prices.get(pair))
+        return self._post(
+            "/api/v3/brokerage/orders/preview",
+            {
+                "product_id": pair,
+                "side": "BUY",
+                "order_configuration": {"market_market_ioc": {"base_size": format(lot, "f")}},
+            },
+        )
+
     def place_entry_with_stop(self, coid: str, qty: Decimal, stop: Decimal, *, pair: str) -> OrderRef:
         release_policy.ensure_live_orders_allowed()
         if coid in self._recent:
@@ -1595,19 +1608,23 @@ def _parse_coinbase_fills(payload: Any) -> list[tuple[Fill, str]]:
     for raw in fills:
         if not isinstance(raw, dict):
             raise RuntimeError("coinbase listed a fill it cannot read")  # noqa: TRY004 - a refusal the run maps
+        fee = _optional_decimal(raw.get("commission"))
+        asset = raw.get("commission_currency") or raw.get("fee_asset")
         qty = _optional_decimal(raw.get("size"))
         price = _optional_decimal(raw.get("price"))
         ts_ms = _fill_ts(raw.get("trade_time"))
         if qty is None or price is None or not qty.is_finite() or not price.is_finite() or ts_ms is None:
             raise RuntimeError("coinbase listed a fill it cannot read")
         fill = Fill(
-            id=str(raw.get("entry_id", "")),
+            id=raw["entry_id"] if isinstance(raw.get("entry_id"), str) else "",
             coid=str(raw.get("client_order_id", "")),
             pair=str(raw.get("product_id", "")),
             # Documented as BUY / SELL; the engine compares lowercase sides.
             side=str(raw.get("side", "")).lower(),
             qty=qty,
             price=price,
+            fee=fee if fee is not None and fee.is_finite() else None,
+            fee_asset=asset.strip() if isinstance(asset, str) and asset.strip() else None,
             ts_ms=ts_ms,
         )
         out.append((fill, str(raw.get("order_id") or "")))

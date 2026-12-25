@@ -675,7 +675,7 @@ class AgentToolCore:
                 ts=ts,
                 actor=actor,
                 tool=sanitize.text(tool, max_len=len(tool)),
-                params=safe_params,
+                params=_recorded_params(tool, safe_params, result),
                 outcome=outcome,
                 code=str(result.get("code") or outcome),
                 venue=_venue_of(safe_params),
@@ -740,6 +740,20 @@ def _prepared_pack_sha256(ctx: ToolContext) -> str | None:
     if isinstance(prepared, _ArmRequest):
         return hashlib.sha256(prepared.pack_bytes).hexdigest()
     return None
+
+
+def _recorded_params(tool: str, params: dict, result: dict) -> dict:
+    """The params an audit record keeps: as sent, plus the revision a successful English draft saved.
+
+    The record masks the English sentence, so without the revision id it
+    would hold nothing of what that call saved. The id is the service's own
+    64-hex revision id, so it carries none of the sentence.
+    """
+    if tool != "draft" or result.get("ok") is not True or not _english_request(params):
+        return params
+    saved = result.get("result")
+    revision_id = saved.get("revision_id") if isinstance(saved, dict) else None
+    return {**params, "revision_id": revision_id} if is_revision_id(revision_id) else params
 
 
 def _venue_of(params: dict) -> str:
@@ -1093,8 +1107,24 @@ def _draft_strategy_id(service: StrategyDraftService, pack: dict, parent_revisio
     return service.claim_strategy_id(pack)
 
 
+def _english_request(params: dict) -> bool:
+    """True when a ``draft`` call asks for an English draft.
+
+    A null field counts as not sent. So does a blank ``english`` beside any
+    other field that was sent, so a client that fills every advertised field
+    keeps the pack path. A blank ``english`` alone is an English request, and
+    the English route refuses it with guidance. Only ``english`` is dropped
+    for the pack path: the other fields keep the meaning a null had before.
+    """
+    sent = {name: value for name, value in params.items() if value is not None}
+    if "english" not in sent:
+        return False
+    english = sent["english"]
+    return not (isinstance(english, str) and not english.strip() and len(sent) > 1)
+
+
 def _draft(ctx: ToolContext, params: dict) -> dict:
-    """Save a draft revision and validate it in the same call.
+    """Validate an explicit pack or save a bounded English request as draft-only.
 
     A pack with no non-empty ``id`` gets one here (the service still refuses
     an empty id for direct callers; see :func:`_draft_strategy_id`). Step 3
@@ -1103,7 +1133,22 @@ def _draft(ctx: ToolContext, params: dict) -> dict:
     ``errors`` are the validator's verdict; a validated or deployed revision
     already carries it and keeps its state. ``effect`` is ``changed`` when a
     revision was written or validation moved its state.
+
+    An English request (:func:`_english_request`) is saved, never validated,
+    and its result carries ``note``, which says so and names the next step.
     """
+    english = _english_request(params)
+    if english:
+        from krellbot.application.english_drafts import NOTE, draft_pack
+
+        if {name for name, value in params.items() if value is not None} != {"english"}:
+            return invalid_request("draft", "Supply only the English request.").to_dict()
+        try:
+            params = {"pack": draft_pack(params["english"])}
+        except ValueError as exc:
+            return invalid_request("draft", str(exc)).to_dict()
+    else:
+        params = {name: value for name, value in params.items() if name != "english"}
     if "pack" in params and "prediction_pack" in params:
         return invalid_request("draft", "Supply exactly one pack or prediction_pack.").to_dict()
     pack = params.get("prediction_pack", params.get("pack"))
@@ -1125,7 +1170,10 @@ def _draft(ctx: ToolContext, params: dict) -> dict:
             summary = service.edit(str(parent_revision_id), pack, origin=ctx.actor.label)
         else:
             summary = service.create(pack, origin=ctx.actor.label)
-        if summary.get("state") == STATE_DRAFT:
+        if english and summary.get("state") != STATE_DRAFT:
+            reviewed = f"Not saved. This strategy already has a reviewed revision: {summary['revision_id']}."
+            return invalid_request("draft", reviewed).to_dict()
+        if not english and summary.get("state") == STATE_DRAFT:
             outcome = summary.get("outcome")
             summary = service.validate(str(summary["revision_id"]))
             summary["outcome"] = outcome
@@ -1136,6 +1184,8 @@ def _draft(ctx: ToolContext, params: dict) -> dict:
         return invalid_request("draft", str(exc)).to_dict()
     except ValueError as exc:
         return invalid_request("draft", str(exc)).to_dict()
+    if english:
+        summary["note"] = NOTE
     return {
         "schema_version": SCHEMA_VERSION,
         "ok": True,
@@ -1534,10 +1584,12 @@ def _builtin_specs() -> tuple[ToolSpec, ...]:
             name="draft",
             effect="research",
             cost="light",
+            # "english" has no description: the listing is at its byte budget. A refusal shows the two forms.
             input_schema={
                 "type": "object",
                 "properties": {
                     "pack": copy.deepcopy(DRAFT_PACK_SCHEMA),
+                    "english": {"type": "string"},
                     "prediction_pack": {"type": "object", "description": "See prediction_pack_schema."},
                     "parent_revision_id": {"type": "string", "description": "Revision to edit; keeps its strategy id."},
                 },

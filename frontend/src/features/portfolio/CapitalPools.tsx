@@ -14,7 +14,8 @@ type Pool = {
   positions: Position[];
   valuation?: { state: string; open_value: string | null; net_after_fees: string | null };
 };
-type Exposure = { requested: number; sources: { spot: string; events: string }; pools: Pool[] };
+// A home with forward paper accounts also reports them as a source.
+type Exposure = { requested: number; sources: { spot: string; events: string; forward?: string }; pools: Pool[] };
 
 function amount(value: string | null, unit: string) {
   return typeof value === "string" && /^\d+(\.\d+)?$/.test(value) ? value + " " + unit : "Unknown";
@@ -31,7 +32,9 @@ function expired(mark: Mark | undefined, age: number) {
     (mark?.state === "fresh" && Number.isSafeInteger(mark.fresh_for_ms) && age >= mark.fresh_for_ms);
 }
 
-function Observation({ mark, spot, unit, age }: { mark?: Mark; spot: boolean; unit: string; age: number }) {
+function Observation({ mark, spot, forward, unit, age }: {
+  mark?: Mark; spot: boolean; forward: boolean; unit: string; age: number;
+}) {
   // Without a valuation the pool decides, so an event row never reads as a closed candle.
   const bid = mark?.source === "held_bid" || (mark?.source !== "closed_candle" && !spot);
   const source = bid ? "Bid" : "Closed candle";
@@ -41,7 +44,9 @@ function Observation({ mark, spot, unit, age }: { mark?: Mark; spot: boolean; un
   if (!expired(mark, age)) return <span>{source} unknown</span>;
   const from = Number.isSafeInteger(mark!.observed_ms) && mark!.observed_ms! > 0
     ? " · " + source.toLowerCase() + " from " + new Date(mark!.observed_ms!).toLocaleString() : "";
-  return <span>Stale observation{from} · refresh after {bid ? "a new market check" : "the next bar closes"}</span>;
+  // A forward paper account is priced only by the bars sent to it.
+  const next = bid ? "a new market check" : forward ? "the next bar is sent" : "the next bar closes";
+  return <span>Stale observation{from} · refresh after {next}</span>;
 }
 
 function PoolRow({ pool, requested }: { pool: Pool; requested: number }) {
@@ -84,13 +89,17 @@ function PoolRow({ pool, requested }: { pool: Pool; requested: number }) {
     {pool.positions.length > 0 && <ul>
       {pool.positions.map((p, index) => <li key={index}>
         {p.market} · {p.owner} · {amount(p.quantity, p.side)}<br />
-        <Observation mark={p.valuation} spot={spot} unit={pool.currency} age={age} />
+        <Observation mark={p.valuation} spot={spot} forward={pool.pool_id.startsWith("forward:")}
+          unit={pool.currency} age={age} />
       </li>)}
     </ul>}
   </article>;
 }
 
-export function CapitalPools({ refreshKey }: { refreshKey: number }) {
+export function CapitalPools({ refreshKey, Controls }: {
+  refreshKey: number;
+  Controls?: React.ComponentType<{refreshKey: number; onChange: () => void}>;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   const open = useDisclosureOpen(ref);
   const [report, setReport] = useState<Exposure | null>();
@@ -121,10 +130,11 @@ export function CapitalPools({ refreshKey }: { refreshKey: number }) {
     return () => { active = false; controller.abort(); window.clearTimeout(deadline); };
   }, [open, refreshKey, retry]);
 
-  return <DisclosureSection title="Paper exposure by capital pool"
+  return <DisclosureSection title="Paper risk dashboard"
     badge="Advanced" badgeTone="advanced" data-testid="capital-pools"
-    summary="Check available cash and open cost in each spot wallet and prediction run.">
+    summary="Check exposure, loss limits, event families and spot entry protections.">
     <div ref={ref} className="kbot-pools">
+      <h3>Paper exposure by capital pool</h3>
       <p>Each spot wallet shares cash across its runs. Each prediction run has its own allocation.
         Open cost excludes fees and reflects what was paid for remaining holdings. Currencies stay separate.</p>
       <p>Values use the latest observed closed candle or bid for the held outcome. The paper result includes
@@ -134,10 +144,13 @@ export function CapitalPools({ refreshKey }: { refreshKey: number }) {
         <p role="alert">Paper exposure unavailable.</p> : <>
           {report.sources.spot !== "available" && <p role="alert">Spot wallets unavailable.</p>}
           {report.sources.events !== "available" && <p role="alert">Event accounts unavailable.</p>}
+          {(report.sources.forward ?? "available") !== "available" &&
+            <p role="alert">Forward paper accounts unavailable.</p>}
           {!report.pools.length && report.sources.spot === "available" && report.sources.events === "available" &&
-            <p>No paper accounts found.</p>}
+            (report.sources.forward ?? "available") === "available" && <p>No paper accounts found.</p>}
           {report.pools.map(pool => <PoolRow key={pool.pool_id + "/" + pool.currency} pool={pool} requested={report.requested} />)}
         </>}
+      {open && Controls && <Controls refreshKey={refreshKey} onChange={()=>setRetry(n=>n+1)} />}
     </div>
   </DisclosureSection>;
 }

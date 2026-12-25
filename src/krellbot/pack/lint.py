@@ -30,7 +30,8 @@ import jsonschema
 from . import indicators as ind
 from . import parameters as sweep
 from .event_contract import check_event
-from .formats import EVENT_ARM_REFUSAL, PLAN_ARM_REFUSAL, UNKNOWN_REFUSAL, pack_format
+from .formats import EVENT_ARM_REFUSAL, JOINT_ARM_REFUSAL, PLAN_ARM_REFUSAL, UNKNOWN_REFUSAL, pack_format
+from .joint import check_joint
 from .modes import check_mode_contract
 from .spot_plan import check_execution
 
@@ -74,11 +75,19 @@ def check(pack: Any, *, expand_parameters: bool = True) -> list[dict]:
         return []
     if kind == "event_contract":
         return [{"field": "asset_class", "message": EVENT_ARM_REFUSAL}]
+    if kind == "joint":
+        return [{"field": "asset_class", "message": JOINT_ARM_REFUSAL}]
     if kind == "spot_plan":
         return [{"field": "execution", "message": PLAN_ARM_REFUSAL}]
     if kind == "unknown" and "schema_version" in pack:
         return [{"field": "schema_version", "message": UNKNOWN_REFUSAL}]
     schema = _schema()
+    if "venue_registry_version" in pack:
+        from .venue_registry import extension_schema
+
+        if type(pack["venue_registry_version"]) is not int or pack["venue_registry_version"] != 2:
+            return [{"field": "venue_registry_version", "message": "Expected the integer registry version 2."}]
+        schema = extension_schema(schema)
     validator = jsonschema.Draft202012Validator(schema)
     seen: set[tuple] = set()
     for err in validator.iter_errors(pack):
@@ -453,6 +462,8 @@ def check_document(pack: object) -> list[dict]:
     kind = pack_format(pack)
     if kind == "event_contract":
         return check_event(pack)
+    if kind == "joint":
+        return check_joint(pack)
     if kind != "spot_plan":
         return check(pack)
 

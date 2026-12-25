@@ -77,6 +77,10 @@ class Fill:
     # not establish it from documented fields, so the fill cannot be shown not
     # to be a strategy's protective stop. ``order_coid`` is then None.
     order_unknown: bool = False
+    # Venue evidence only. A missing fee or denomination is independent of the other.
+    # Preserve the public snapshot repr. Equality includes both fields.
+    fee: Decimal | None = field(default=None, repr=False)
+    fee_asset: str | None = field(default=None, repr=False)
 
 
 @dataclass(frozen=True)
@@ -261,8 +265,12 @@ class ProtectiveStopRejectedError(RuntimeError):
 
 
 # Codes from the adapters' ``classify_documented_response`` that mean the
-# venue refused an order outright, so nothing executed.
-VENUE_REFUSAL_CODES = frozenset({"insufficient_funds", "order_minimum_not_met", "invalid_nonce"})
+# venue refused an order outright, so nothing executed. The paper wallet
+# refuses a plan's profit sale with the last two, before it changes anything
+# (``PaperVenue.place_exit``). No live adapter sends them.
+VENUE_REFUSAL_CODES = frozenset(
+    {"insufficient_funds", "order_minimum_not_met", "invalid_nonce", "profit_price_not_met", "protection_mismatch"}
+)
 
 
 class VenueRejectedError(RuntimeError):

@@ -54,7 +54,7 @@ from krellbot import paths as kb_paths
 from krellbot.domain.event_contract import strategy_owner
 from krellbot.pack import lint as kb_pack_lint
 from krellbot.pack import pack_format
-from krellbot.pack.formats import EVENT_ARM_REFUSAL, PLAN_ARM_REFUSAL, UNKNOWN_REFUSAL
+from krellbot.pack.formats import EVENT_ARM_REFUSAL, JOINT_ARM_REFUSAL, PLAN_ARM_REFUSAL, UNKNOWN_REFUSAL
 from krellbot.pack.spot_plan import recurring_plan
 
 SCHEMA_VERSION = "1"
@@ -338,7 +338,7 @@ class StrategyDraftService:
         strategy_id = str(pack.get("id") or "")
         if not strategy_id:
             raise ValueError("pack must have a non-empty id")
-        if pack_format(pack) == "event_contract":
+        if pack_format(pack) in ("event_contract", "joint"):
             try:
                 strategy_owner(pack.get("id"))
             except ValueError:
@@ -465,7 +465,9 @@ class StrategyDraftService:
         pack = self._read_pack(strategy_id, revision_id)
         kind = pack_format(pack)
         errors = kb_pack_lint.check_document(pack)
-        state = STATE_VALIDATED if not errors and kind in ("spot", "spot_plan", "event_contract") else STATE_DRAFT
+        state = (
+            STATE_VALIDATED if not errors and kind in ("spot", "spot_plan", "event_contract", "joint") else STATE_DRAFT
+        )
         runnable = (kind == "spot" or recurring_plan(pack)) and state == STATE_VALIDATED
 
         meta = self._read_meta(strategy_id, revision_id)
@@ -493,6 +495,8 @@ class StrategyDraftService:
         meta = self._read_meta(strategy_id, revision_id)
         pack = self._read_pack(strategy_id, revision_id)
         kind = pack_format(pack)
+        if kind == "joint":
+            raise DraftNotRunnable(revision_id, reason=JOINT_ARM_REFUSAL)
         if kind == "spot_plan" and not recurring_plan(pack):
             raise DraftNotRunnable(revision_id, reason=PLAN_ARM_REFUSAL)
         if kind not in {"spot", "spot_plan"}:
@@ -709,6 +713,8 @@ class StrategyDraftService:
         snap = self.get(revision_id)
         if snap is None:
             raise RevisionNotFound(revision_id)
+        if snap["pack_format"] == "joint":
+            raise DraftNotRunnable(revision_id, reason=JOINT_ARM_REFUSAL)
         if snap["pack_format"] == "spot_plan" and not recurring_plan(snap["pack"]):
             raise DraftNotRunnable(revision_id, reason=PLAN_ARM_REFUSAL)
         if snap["pack_format"] == "event_contract":

@@ -190,6 +190,7 @@ class ArmedPack:
     closed_by_operator_at: int | None = None
     daily_loss_limit_pct: Decimal | None = None
     arm_id: str | None = None
+    hold_generation: int = 0
     # The record as stored, and as this build serialized it when it loaded it.
     stored: StoredRecord | None = field(default=None, compare=False, repr=False)
 
@@ -214,6 +215,8 @@ class Config:
     loaded: LoadedFile | None = field(default=None, compare=False, repr=False)
     # Transient only. A paper arm must still have permission when the save begins.
     entry_generation: int | None = field(default=None, compare=False, repr=False)
+    # Entry holds and stops have to serialize with buys, even during a freeze.
+    holding_entries: bool = field(default=False, compare=False, repr=False)
     # One paper stop transferred atomically with its removal from the fleet.
     retiring: ArmedPack | None = field(default=None, compare=False, repr=False)
 
@@ -245,11 +248,11 @@ _RUN_FIELDS = ("mode", "pack_id", "armed_at_ts", "arm_id")
 class ConfigConflict(OSError):
     """Another writer armed, or armed again, a venue and pair this save adds, changes or removes.
 
-    Nothing was written. ``venue`` and ``pair`` name the record.
+    Nothing was written. ``venue`` and ``pair`` name the record, or are empty when no one record is named.
     """
 
     def __init__(self, venue: str, pair: str, what: str) -> None:
-        super().__init__(f"{venue} {pair} {what}")
+        super().__init__(" ".join(part for part in (venue, pair, what) if part))
         self.venue = venue
         self.pair = pair
 
@@ -265,13 +268,38 @@ class ArmCountUntrusted(OSError):
 _MISSING = object()
 
 
+# On Windows a read handle open on config.json denies its atomic replacement
+# (Python opens files without delete sharing), so a status read could fail a
+# Stop. In this process, reads and the one replacement of a save take turns
+# under this lock (ADR 0629). A status read takes no writer or entry lock, and
+# nothing is decoded, projected or hashed under it. POSIX needs no lock.
+_CONFIG_IO = threading.RLock() if os.name == "nt" else nullcontext()
+
+
+def read_config_bytes(home: Path) -> bytes:
+    """config.json's bytes, read through one handle that is closed again before this returns."""
+    with _CONFIG_IO:
+        return config_path(home).read_bytes()
+
+
+def _publish_config(path: Path, data: bytes) -> None:
+    """Replace config.json once (``paths.atomic_write``), under the save lock the caller holds."""
+    with _CONFIG_IO:
+        paths.atomic_write(path, data)
+
+
 def load_config(home: Path) -> Config:
     """Load the armed-pack config. Returns an empty Config if the file is missing."""
     path = config_path(home)
     if not path.exists():
         return Config(loaded=LoadedFile(raw={}, keys=frozenset()))
+    return read_existing_config(home)
+
+
+def read_existing_config(home: Path) -> Config:
+    """``load_config`` from one read of a file the caller saw: it raises ``FileNotFoundError`` once that file is gone."""
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(read_config_bytes(home).decode("utf-8"))
     except json.JSONDecodeError:
         return Config()
     if not isinstance(raw, dict):
@@ -289,6 +317,8 @@ def _decode_config(raw: dict) -> Config:
                 unread.append(entry)
                 continue
             try:
+                generation = entry.get("hold_generation", 0)
+                corrupt = type(generation) is not int or generation < 0
                 record = ArmedPack(
                     pack_path=str(entry.get("pack_path", "")),
                     pack_sha256=str(entry.get("pack_sha256", "")),
@@ -308,7 +338,9 @@ def _decode_config(raw: dict) -> Config:
                     pending_version=(
                         str(entry["pending_version"]) if entry.get("pending_version") is not None else None
                     ),
-                    entries_paused=bool(entry.get("entries_paused", False)),
+                    entries_paused=bool(entry.get("entries_paused", False))
+                    or (entry.get("mode", "paper") == "paper" and corrupt),
+                    hold_generation=0 if corrupt else generation,
                     closed_by_operator_at=_stored_closed_at(entry),
                     daily_loss_limit_pct=_stored_loss_limit(entry),
                     arm_id=_stored_arm_id(entry),
@@ -326,6 +358,19 @@ def _decode_config(raw: dict) -> Config:
     )
 
 
+@contextmanager
+def _holding_entries(home: Path) -> Iterator[None]:
+    """The paper entry lock for a pause or stop. Busy, it refuses before the save lock is waited on."""
+    from krellbot.application import live_gate
+
+    with live_gate.entry_lock(home) as acquired:
+        if not acquired:
+            raise ConfigConflict(
+                "", "", "A paper buy or another change to your runs is being saved. Try again in a moment."
+            )
+        yield
+
+
 def save_config(home: Path, config: Config) -> None:
     """Persist the config atomically, keeping what other writers saved since it was loaded."""
     path = config_path(home)
@@ -334,9 +379,27 @@ def save_config(home: Path, config: Config) -> None:
         from krellbot.application import live_gate
 
         guard = live_gate.entry_commit(home, config.entry_generation)
+    elif config.holding_entries or config.retiring is not None:
+        guard = _holding_entries(home)
     # Keep the entry lock outside the config lock, in the same order as resume.
     with guard, _save_lock(home):
         current = _read_file(path)
+        # The unchanged-file fast path skips _apply_to. Check both snapshots
+        # before allocating an arm ID, including a concurrent writer's additions.
+        for record in config.armed:
+            key = _record_key(record)
+            if config.loaded is not None and key in config.loaded.keys and record.arm_id != NEW_ARM_ID:
+                continue
+            if unread_market(config, *key):
+                raise ConfigConflict(*key, "has an unread run")
+            if current and (config.loaded is None or (key not in config.loaded.keys and current != config.loaded.raw)):
+                entries = current.get("armed")
+                if (
+                    isinstance(entries, list)
+                    and any(_entry_key(entry) == key for entry in entries)
+                    and (config.loaded is not None or unread_market(_decode_config(current), *key))
+                ):
+                    raise ConfigConflict(*key, "was armed meanwhile")
         numbered = _number_new_arms(home, config, current)
         try:
             payload = _unread_keys(config.loaded.raw if config.loaded is not None else {})
@@ -352,12 +415,13 @@ def save_config(home: Path, config: Config) -> None:
                 exact = False
             if config.retiring is not None or numbered:
                 _transfer_paper_exits(home, payload, config.retiring, numbered)
-            paths.atomic_write(path, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
+            _publish_config(path, (json.dumps(payload, sort_keys=True) + "\n").encode("utf-8"))
         except BaseException:
             for record in numbered:
                 record.arm_id = NEW_ARM_ID  # the numbers stay used: a gap, never a repeat
             raise
         config.retiring = None
+        config.holding_entries = False
         _now_loaded(config, payload, exact=exact)
 
 
@@ -457,7 +521,10 @@ def _transfer_paper_exits(home: Path, payload: dict, retiring: ArmedPack | None,
 
 def tick_records(home: Path) -> list[ArmedPack]:
     """Include stopped paper positions only for the exit and protection loop."""
-    config = load_config(home)
+    return _tick_records(home, load_config(home))
+
+
+def _tick_records(home: Path, config: Config) -> list[ArmedPack]:
     raw = config.loaded.raw if config.loaded is not None else {}
     managers = _decode_config({"armed": raw.get(_EXIT_KEY, [])})
     records = list(config.armed)
@@ -470,6 +537,24 @@ def tick_records(home: Path) -> list[ArmedPack]:
     return records
 
 
+def unread_mode_conflict(config: Config, venue: str, mode: str) -> bool:
+    """An older reader may recover these runs. Never mix modes on recovery."""
+    from krellbot import secrets as kb_secrets
+    from krellbot.pack.venue_registry import PUBLIC_MARKETS
+
+    for entry in config.unread:
+        row = entry if isinstance(entry, dict) else {}
+        name = row.get("venue")
+        if name == venue:
+            if row.get("mode", "paper") != mode:
+                return True
+        elif mode == "live" and (
+            not isinstance(name, str) or (name not in kb_secrets.VENUES and name not in PUBLIC_MARKETS)
+        ):
+            return True
+    return False
+
+
 def _number_new_arms(home: Path, config: Config, current: dict | None) -> list[ArmedPack]:
     """Number the arms made since the last save, after every number given in this home so far.
 
@@ -479,6 +564,28 @@ def _number_new_arms(home: Path, config: Config, current: dict | None) -> list[A
     numbered = [a for a in config.armed if a.arm_id == NEW_ARM_ID]
     if not numbered:
         return []
+    # Two arms on different markets can both validate before either saves.
+    # Check the locked snapshot and this batch before consuming any arm IDs.
+    # Existing mixed homes must still be able to save stops and disarm.
+    if current is None or not isinstance(current.get("armed", []), list):
+        raise ConfigConflict("", "", "cannot verify venue modes")
+    try:
+        snapshot = _decode_config(current)
+    except (ArithmeticError, TypeError, ValueError, RecursionError) as exc:
+        raise ConfigConflict("", "", "cannot verify venue modes") from exc
+    active = _tick_records(home, snapshot) if any(a.mode == "live" for a in numbered) else snapshot.armed
+    candidates = active + config.armed
+    for new in numbered:
+        # A revision swap preserving the market and mode cannot introduce a mix.
+        previous = find_armed(snapshot, new.venue, new.pair)
+        if config.loaded and _record_key(new) in config.loaded.keys and previous and previous.mode == new.mode:
+            continue
+        if (
+            unread_mode_conflict(snapshot, new.venue, new.mode)
+            or unread_mode_conflict(config, new.venue, new.mode)
+            or any(a.venue == new.venue and a.mode != new.mode for a in candidates)
+        ):
+            raise ConfigConflict(new.venue, new.pair, "has a conflicting run on this exchange")
     last = _last_arm_id(home, current)
     for record in numbered:
         last += 1
@@ -729,6 +836,8 @@ def _serialize_fields(a: ArmedPack) -> dict:
     # Absent on arms saved before it existed, so they keep their exact bytes.
     if a.arm_id is None:
         del out["arm_id"]
+    if not a.hold_generation:
+        del out["hold_generation"]
     return out
 
 
@@ -799,6 +908,11 @@ def set_daily_loss_limit_locked(home: Path, *, venue: str, pair: str, pct: Decim
     armed.daily_loss_limit_pct = pct
     save_config(home, config)
     return "changed"
+
+
+def unread_market(config: Config, venue: str, pair: str) -> bool:
+    """An unread run still occupies its named market."""
+    return any(_entry_key(entry) == (venue, pair) for entry in config.unread)
 
 
 def find_armed(config: Config, venue: str, pair: str) -> ArmedPack | None:

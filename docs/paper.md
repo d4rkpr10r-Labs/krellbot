@@ -209,8 +209,10 @@ This is what the engine does today.
   `closed_by_operator_at` until you resume new buys, or stop the run and arm
   it again. It refuses, writing nothing, while ownership is ambiguous, an
   order on the venue is unresolved, a tick is running, or nothing is owned.
-  It runs under the kill switch. On live it is settled from the venue's
-  record (see [live.md](live.md#close-position)).
+  It runs under the kill switch. On Hyperliquid and HollaEx it prices the
+  sale from the venue's own public candles, the ones the run's tick reads.
+  On live it is settled from the venue's record (see
+  [live.md](live.md#close-position)).
 - **Kill switch, paper.** New paper arms are refused with
   `kill_switch_engaged`. Every paper tick suppresses entries and journals
   `kill_switch: true`, while exits, stop repair and `raise_stop` run.
@@ -365,17 +367,24 @@ reason, forecasts and paths. A changed generation invalidates the read.
 resume paused runs. A busy or damaged gate reports a control error separately
 from an invalid reason. Check the current state before retrying.
 
+### Paper run health in Operations
+
+**Paper run health** in Operations shows each paper run's health and next
+check, updated while the page is open. See [Paper run health](operations-status.md).
+
 ### Reading the current pause state
 
 On Run, an immediately available market status takes precedence over the fleet summary. A paused run therefore opens with **Paused** even when the earlier list still says **On**. When the status read is pending, the list can provide context. The pause control remains disabled until the current run can be confirmed.
 
 ## Paper exposure by capital pool
 
-Open **Run → Advanced → Paper exposure by capital pool** to compare available
+Open **Run → Advanced → Paper risk dashboard** to compare available
 cash and the cost of open holdings. Refresh pools after a check or settlement.
 A spot venue shares one wallet across runs. USD and USDT on that wallet have
 separate rows. Each prediction run has a separate allocation. Kalshi uses USD
-and Polymarket uses pUSD. Even two USD allocations remain separate.
+and Polymarket uses pUSD. Even two USD allocations remain separate. Each
+[forward paper account](forward-paper.md) is a separate pool too, valued at the
+close of the last bar sent to it.
 
 Open cost is the original cost of the remaining quantity before fees. A closed
 position contributes no open cost. An event order can reserve cash before a
@@ -383,6 +392,33 @@ fill. Its reservation reduces available cash only in the order's allocation.
 Unknown holdings stay unknown. A mismatch means recorded cash or holdings
 disagree with ledger evidence. Review the affected pool before relying on it.
 The authenticated local read is `GET /api/v1/paper/exposure`. It reports any
-unavailable source independently and never converts between currencies. Each
+unavailable source independently and never converts between currencies. Its
+sources are `spot` and `events`, and `forward` once a forward paper account
+exists. Each
 open position carries its latest observed price and how long that price stays
 current. See [What a paper position is worth now](observed-paper-prices.md).
+
+## Event family limits
+
+A family includes all contracts under one provider event. Both outcomes and every paper run share its allowance. Link related events explicitly, including events on different venues. This describes exposure without assuming identical settlement rules.
+
+Read `GET /api/v1/paper/family-risk` in the local session. The response contains native families, policy revision, limits and one usage row per limit in request order. To replace the policy, send the current revision and the full list to `PUT /api/v1/paper/family-risk` with the workstation session, loopback origin and CSRF header. For example, an initial policy can limit two related events to one open market across both venues.
+
+```json
+{
+  "revision": 0,
+  "limits": [{
+    "events": ["kalshi:KXTEST-26DEC", "polymarket:12345"],
+    "max_loss": {"USD": "12.50", "pUSD": "10"},
+    "max_markets": 1
+  }]
+}
+```
+
+Use the exact Kalshi event ticker or Polymarket event ID. A single event sets its own limit. Include exactly the currencies of the selected events. A request holds at most 64 groups, 32 events in each group and 64 KiB. Loss limits are nonnegative fixed-point strings. Write a zero allowance as `"0"`, since `"-0"` is refused. Open market counts range from 0 to 10,000. All matching groups apply. An empty list clears the policy. A stale revision returns 409. Read the current limits before retrying. A busy store returns 503 with `store_busy` and changes nothing, so retry. A damaged ledger returns 503 with `family_risk_unknown` and also changes nothing. If the change is saved but its usage cannot then be read, the PUT returns 503 with `family_policy_saved_usage_unknown` and the saved `revision`. The new limits apply. Read them again before another change. If the newest saved policy is damaged, both routes return 503 and every new prediction paper entry is refused. The PUT cannot replace that policy. It needs a manual repair.
+
+Loss usage includes open cost, fees, losses realized per contract and owner, and worst-case pending purchase cost including fees. A pending sale adds nothing. Selling or settling releases open cost. Realized losses and fees still consume allowance. A total equal to a limit is allowed. An order above a cap is refused or cancelled before a simulated fill. Exits and settlement continue. External inventory never counts.
+
+A provider can move a market to another event. The market then counts once toward every limit on either event. While a limit covers either event, new entries in that market are refused as `family_identity_changed`. Without such a limit, nothing changes.
+
+An unknown unit means a position or pending purchase in that currency has no event identity that can be counted. This covers open, closed and settled positions, because their realized losses still count. Every limit in that unit is then unknown. `unknown_markets` names each one by provider, market and run, with the reason `no_event_identity` or `invalid_event_identity`. Earlier releases recorded no event identity. After an upgrade, every position and purchase they recorded is `no_event_identity`. A check of its run records the event its market has now. The hourly check, when turned on, reaches each such run in turn. The observation worker skips a paused or stopped run that holds nothing. Check any run that `unknown_markets` still names yourself: expand **Prediction paper runs** under **Prediction markets** or **Run**, find the run by its ID and select **Check market now**. This also works for a stopped run. An invalid identity needs a manual repair. A family with an unresolved settlement shows unknown loss. Only its own limits become unknown. An unknown limit refuses new entries.

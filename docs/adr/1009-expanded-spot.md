@@ -37,3 +37,38 @@ operator URL or private key. T-09 first verifies these contracts against
 HTTP fixtures. Order accounting, admission and workstation coverage must
 succeed before scheduled qualification. To withdraw coverage, disable
 the separate registry selection. Preserve recorded terms for old receipts.
+
+## Paper accounting
+
+Registry v2 uses the original single-entry pack vocabulary with an explicit
+integer selector. Refuse v1.1 execution plans until each operation models
+these terms. A Hyperliquid buy pays quote fees in USDC. HollaEx buys debit
+the gross quote amount, credit BTC after its base fee and place a protective
+stop for the net amount rounded down to the nearest lot. Any smaller
+remainder stays in the wallet as dust. Both sell in the quote coin. Restarts
+read the protected amount recorded with the fill. Daily loss uses the full
+cash paid and received for that lot, valuing no dust as managed exposure.
+HollaEx fills are excluded from the integer-bps telemetry because the
+hosted rate may be fractional. Public rules and fee units are preserved
+with the wallet entry.
+
+A resting stop meets placement limits when accepted. A later gap or
+slippage can reduce proceeds below the original minimum. The paper
+wallet honors the linked stop at the lower execution price and advances
+the bar cursor after settlement. A mismatched order cannot consume it.
+
+## Workstation
+
+Strategies lists the two markets only after an explicit opt-in, which
+also shows each one's single pair, the one-market rule and its paper fee.
+It says the two run in paper trading with public prices and simulated
+fills and need no keys or account, which holds in any release because
+neither has a live path. It says nothing of keys or accounts for
+Coinbase's added pairs: Coinbase can trade live in a release that allows
+it. The opt-in is not stored: a draft, arm or holding on either market
+keeps working without it. The workstation's copy of the coverage holds
+exactly the rows registry 2 adds or changes, and a test compares it with
+the server's registry. Guided and Advanced Run list either venue only
+beside a revision that names it. HollaEx's start contract names its fee
+basis and says no figure is known in advance, because the run reads the
+rate from the public tiers response.

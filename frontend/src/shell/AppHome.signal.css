@@ -368,7 +368,7 @@
   gap: 0;
 }
 
-.kbot-shell .app-home .kbot-starter-picker--consumer .kbot-starter-picker__item {
+.kbot-shell .app-home .kbot-starter-picker--consumer .kbot-starter-picker__row {
   padding: 14px 0;
   background: none;
   border: 0;
@@ -376,7 +376,7 @@
   border-radius: 0;
 }
 
-.kbot-shell .app-home .kbot-starter-picker--consumer .kbot-starter-picker__item:last-child {
+.kbot-shell .app-home .kbot-starter-picker--consumer .kbot-starter-picker__row:last-child {
   border-bottom: 1px solid var(--line);
 }
 

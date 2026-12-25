@@ -21,12 +21,15 @@ from krellbot.domain.event_contract import (
     FINALIZED,
     LOCAL_PAPER,
     OPEN,
+    SETTLEMENT_EVIDENCE_ERRORS,
+    UNKNOWN,
     AccountRef,
     EventContractMarket,
     OrderProvenance,
     PositionKey,
     SettlementPending,
     SettlementUnresolved,
+    settlement_evidence_error,
     settlement_payout,
     strategy_owner,
     trading_eligibility,
@@ -46,6 +49,7 @@ from krellbot.domain.event_prices import (
     limit_order,
     require_decimal,
 )
+from krellbot.execution import family_risk
 from krellbot.predictions.fees import (
     TAKER,
     FeeSchedule,
@@ -69,6 +73,16 @@ def _json(value: object) -> str:
 
 def _hash(value: object) -> str:
     return hashlib.sha256(_json(value).encode()).hexdigest()
+
+
+def _rows(conn: sqlite3.Connection):
+    for (payload,) in conn.execute("SELECT payload FROM ledger WHERE kind = ? ORDER BY id", (KIND,)):
+        yield json.loads(payload)
+
+
+def _workstation_key(provider: str) -> list:
+    account = AccountRef(LOCAL_PAPER, provider, "workstation")
+    return [account.provider, account.account, account.subaccount]
 
 
 def _text(value: Decimal) -> str:
@@ -146,6 +160,8 @@ def estimate_buy_cost(fees: FeeSchedule | PaperFeeRate, price: Decimal, quantity
 
 @dataclass
 class _State:
+    # Every event recorded for a market. A provider can move a market, which then counts toward each.
+    families: dict[str, list] = field(default_factory=dict)
     funding: dict = field(default_factory=dict)
     cash: dict = field(default_factory=dict)
     positions: dict = field(default_factory=dict)
@@ -168,6 +184,10 @@ class _State:
         self.cash[owner] = self.cash.get(owner, ZERO) + Decimal(row.get("cash_change", "0"))
         if "funding" in row:
             self.funding[owner] = row["funding"]
+        if "family" in row:
+            keys = self.families.setdefault(row["family"]["market"], [])
+            if row["family"]["key"] not in keys:
+                keys.append(row["family"]["key"])
         if "market_state" in row:
             event = row["market_state"]
             self.track_lifecycle(event["market"], event["lifecycle"], event["observed_ms"])
@@ -232,12 +252,17 @@ class PredictionPaperLedger:
         self.account = account
         self.account_key = [account.provider, account.account, account.subaccount]
 
-    def _read(self, conn: sqlite3.Connection) -> _State:
+    def _read(self, conn: sqlite3.Connection, others: dict | None = None) -> _State:
+        """This account's state. A family check also keeps the other workstation rows from the same pass."""
         state = _State()
-        for (payload,) in conn.execute("SELECT payload FROM ledger WHERE kind = ? ORDER BY id", (KIND,)):
-            row = json.loads(payload)
+        keys = {provider: _workstation_key(provider) for provider in others or ()}
+        for row in _rows(conn):
             if row["account"] == self.account_key:
                 state.apply(row)
+                continue
+            for provider, key in keys.items():
+                if row["account"] == key:
+                    others[provider].append(row)
         return state
 
     def _append(self, conn: sqlite3.Connection, owner: str, **event) -> None:
@@ -341,11 +366,33 @@ class PredictionPaperLedger:
             ]
         )
 
+        family = family_risk.family_key(market) if buy and self.account.account == "workstation" else None
+
+        def read(conn):
+            # A family check needs the other provider's workstation rows. Parse each row once.
+            others = {p: [] for p in family_risk.UNITS if p != self.account.provider} if family else None
+            return self._read(conn, others), others
+
+        def check_family(conn, state, others):
+            if not family:
+                return
+            keys = state.families.setdefault(market_id, [])
+            if family not in keys:
+                # This entry counts toward its own event, besides any recorded one.
+                keys.append(family)
+            if len(keys) > 1:
+                # The provider moved this market. Its holdings count toward each event, so no limit may cover one.
+                if family_risk.covered(conn, keys):
+                    raise family_risk.FamilyRefused("family_identity_changed")
+                return
+            states = workstation_states(self.store, conn, self.account.provider, state, others)
+            family_risk.check(conn, states, family)
+
         def gate():
             return live_gate.entry_decision(home, freeze_generation) if buy else nullcontext(True)
 
         with gate() as permitted, self.store.transaction() as conn:
-            state = self._read(conn)
+            state, others = read(conn)
             previous = state.orders.get(coid)
             if previous is not None:
                 if previous["request_key"] != request_key:
@@ -358,6 +405,8 @@ class PredictionPaperLedger:
             eligible = trading_eligibility(market, now_ms=now_ms)
             if not eligible.eligible:
                 raise ValueError(eligible.reasons[0])
+            if problem := settlement_evidence_error(market):
+                raise ValueError(problem)
             if not (created_ms < book_observed_ms <= now_ms and now_ms - book_observed_ms <= max_age_ms):
                 raise ValueError("fresh_post_intent_book_required")
             if not 0 <= now_ms - market.observed_at_ms <= max_age_ms:
@@ -439,15 +488,25 @@ class PredictionPaperLedger:
                 "depth_key": depth_key,
                 "book_digest": book_digest,
             }
-            self._append(conn, owner, order=order)
+            if family:
+                state.orders[coid] = order
+                check_family(conn, state, others)
+                self._append(conn, owner, order=order, family={"market": market_id, "key": family})
+            else:
+                self._append(conn, owner, order=order)
 
         def simulate(_coid, _body):
             with gate() as permitted, self.store.transaction() as conn:
-                state = self._read(conn)
+                state, others = read(conn)
                 if state.orders[coid]["status"] != "reserved":
                     return
                 if not permitted:
                     self._cancel(conn, {**order, "cancel_reason": live_gate.CODE_KILL_SWITCH})
+                    return
+                try:
+                    check_family(conn, state, others)
+                except family_risk.FamilyRefused as exc:
+                    self._cancel(conn, {**order, "cancel_reason": str(exc)})
                     return
                 p = state.positions.get((owner, market_id), _position(market_id, leg))
                 if (
@@ -637,20 +696,24 @@ class PredictionPaperLedger:
             # before the first fill. Compare provider timestamps, not the time
             # at which a local reservation was written.
             stamp = market.observed_at_ms
-            if market.lifecycle != OPEN:
+            problem = settlement_evidence_error(market)
+            # A contradictory open report supersedes older reservations across owners.
+            # Preserve its original status on the position for later review.
+            gate = UNKNOWN if problem and market.lifecycle == OPEN else market.lifecycle
+            if gate != OPEN:
                 if stamp > state.nonopen_at.get(market_id, -1) or (
-                    market.lifecycle == FINALIZED and market_id not in state.final_markets
+                    gate == FINALIZED and market_id not in state.final_markets
                 ):
                     self._append(
                         conn,
                         owner,
                         market_state={
                             "market": market_id,
-                            "lifecycle": market.lifecycle,
+                            "lifecycle": gate,
                             "observed_ms": stamp,
                         },
                     )
-                state.track_lifecycle(market_id, market.lifecycle, stamp)
+                state.track_lifecycle(market_id, gate, stamp)
                 for order in state.orders.values():
                     if (
                         order["market"] == market_id
@@ -658,15 +721,30 @@ class PredictionPaperLedger:
                         and state.blocks_open(market_id, order.get("market_observed_ms", 0))
                     ):
                         self._cancel(conn, order)
+            family = family_risk.family_key(market)
+            # A fresh observation records a missing event, or one the provider moved the market to.
+            if (
+                p is not None
+                and self.account.account == "workstation"
+                and family not in state.families.get(market_id, ())
+            ):
+                self._append(conn, owner, family={"market": market_id, "key": family})
             if p is None or not (Decimal(p["quantity"]) or Decimal(p["settled_quantity"])):
                 return {"status": "no_position", "market": market_id}
-            result = settlement_payout(market.payoff, market.settlement_observation())
+            result = (
+                SettlementUnresolved(reason=problem)
+                if problem
+                else settlement_payout(market.payoff, market.settlement_observation())
+            )
             evidence = {
                 "result": market.result,
                 "value": None if market.settlement_value is None else _text(market.settlement_value),
                 "lifecycle": market.lifecycle,
                 "observed_ms": stamp,
             }
+            if problem:
+                # Do not treat an inconsistent clock as a repeat of a valid payout.
+                evidence.update(problem=problem, settled_ts_ms=market.settled_ts_ms)
             previous = p.get("evidence")
             if stamp < p["observed_ms"] or previous == evidence:
                 return _public(p)
@@ -674,10 +752,18 @@ class PredictionPaperLedger:
             p.update(evidence=evidence, observed_ms=stamp, lifecycle=market.lifecycle)
             settled_qty = Decimal(p["settled_quantity"])
             delta = ZERO
-            if conflicting or isinstance(result, SettlementUnresolved):
-                p.update(status="unresolved", reason="conflicting_observations" if conflicting else result.reason)
+            if conflicting:
+                p.update(status="unresolved", reason="conflicting_observations")
+            elif isinstance(result, SettlementUnresolved):
+                # A contradictory read never replaces another reason the position is unresolved for.
+                kept = problem and p["status"] == "unresolved" and p.get("reason") not in SETTLEMENT_EVIDENCE_ERRORS
+                p.update(status="unresolved", reason=p.get("reason") if kept else result.reason)
             elif isinstance(result, SettlementPending):
-                if settled_qty or p["status"] == "unresolved":
+                # A position that only contradictory reads left unresolved, and that was never settled,
+                # takes this read's ordinary state. The read is strictly newer: an older one returned
+                # above, and a different one at the same time is conflicting.
+                contradicted = p["status"] == "unresolved" and p.get("reason") in SETTLEMENT_EVIDENCE_ERRORS
+                if settled_qty or (p["status"] == "unresolved" and not contradicted):
                     p.update(status="unresolved", reason="awaiting_final_correction")
                 else:
                     p.update(status="open" if market.lifecycle == "open" else "pending", reason=None)
@@ -698,3 +784,31 @@ class PredictionPaperLedger:
                 )
             self._append(conn, owner, position=p, cash_change=_text(delta), settlement=evidence)
             return _public(p)
+
+
+def workstation_states(store, conn, current=None, state=None, rows=None):
+    """Include all run owners on both providers at this admission or reporting snapshot.
+
+    Each ledger row is parsed once. An admission passes its own state and the
+    other provider's rows from the same read, applied only when a limit needs them.
+    """
+    if current is None:
+        states = {provider: _State() for provider in family_risk.UNITS}
+        keys = {provider: _workstation_key(provider) for provider in family_risk.UNITS}
+        for row in _rows(conn):
+            for provider, key in keys.items():
+                if row["account"] == key:
+                    states[provider].apply(row)
+        yield from states.items()
+        return
+    for provider in family_risk.UNITS:
+        if provider == current:
+            yield provider, state
+        elif rows is not None:
+            other = _State()
+            for row in rows[provider]:
+                other.apply(row)
+            yield provider, other
+        else:
+            ledger = PredictionPaperLedger(store, AccountRef(LOCAL_PAPER, provider, "workstation"))
+            yield provider, ledger._read(conn)
