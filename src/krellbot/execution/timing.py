@@ -22,8 +22,10 @@ FREEZE_CHANGED = "freeze_changed"
 PAUSE_CHANGED = "pause_changed"
 # The plan's bytes changed under the run after the instruction was placed (``recurring.PLAN_CHANGED``).
 PLAN_CHANGED = "plan_changed"
+# The journaled instruction is not the one its plan entry places: another price, duration or deadline.
+LIMIT_MISMATCH = "limit_mismatch"
 TIME_EXIT = "time_exit"
-# The arm holds a position its own receipts do not date, such as one an earlier arm bought.
+# A due buy held because the arm's own receipts do not date the position it holds.
 HOLDING_AGE_UNKNOWN = "holding_age_unknown"
 _DURATIONS = ("ioc", "fok", "gtc", "gtd")
 
@@ -89,14 +91,19 @@ class Timing:
         installment's reason leaves out on a flat bar: a loss limit, a
         protection or the market's rules. A pack exit, a stop, any hold, a
         freeze or a released pause since placement, or a changed plan cancels
-        a waiting instruction. Nothing here holds an exit.
+        a waiting instruction, as does one that is not what ``row`` places.
+        The tick's later holds cancel it too (``Installment.hold``). Nothing
+        here holds an exit.
         """
         self.signal = target.reason
         if target.reason == "exit" or order.reason == "already_processed":
             return target
         if self.holding_bars is not None and order.owned:
             if self.opened is None:
-                order.reason = HOLDING_AGE_UNKNOWN
+                # Never timed out. A buy now would date the position from this
+                # bar, so a due one is held. Any other reason is the stronger one.
+                if order.ready:
+                    order.reason = HOLDING_AGE_UNKNOWN
                 return target
             if self.bar_ms >= self.opened + self.step * self.holding_bars:
                 order.reason = TIME_EXIT
@@ -128,6 +135,8 @@ class Timing:
             order.reason = PAUSE_CHANGED
         elif row is None or row["order_type"] != "limit" or limit.get("revision") != self.revision:
             order.reason = PLAN_CHANGED
+        elif not self._placed_by(limit, row):
+            order.reason = LIMIT_MISMATCH
         elif order.budget <= 0:
             order.reason = "cap_reached"
         elif deadline is not None and self.bar_ms > deadline:
@@ -148,6 +157,21 @@ class Timing:
         else:
             order.reason = LIMIT_WAITING
         return target
+
+    def _placed_by(self, limit: dict, row: dict) -> bool:
+        """``limit`` is what ``row`` places: its price, its duration, and a deadline counted from its own bar.
+
+        The plan's digest ties a journaled instruction to the plan, never to
+        what the journal says it holds.
+        """
+        placed = limit["placed_ms"]
+        deadline = placed + self.step * int(row["timeout_bars"]) if row["time_in_force"] == "gtd" else None
+        return (
+            limit["price"] == row["limit_price"]
+            and limit["duration"] == row["time_in_force"]
+            and placed <= self.bar_ms
+            and limit.get("expires_ms") == deadline
+        )
 
 
 def _waiting(limit: object) -> dict | None:

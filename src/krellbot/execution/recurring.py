@@ -7,7 +7,7 @@ from decimal import Decimal, InvalidOperation
 
 from krellbot.data.candles import TF_MS
 from krellbot.execution.ladder import PROFIT_PENDING, Ladder, progress
-from krellbot.execution.timing import LIMIT_WAITING, Timing, timing
+from krellbot.execution.timing import HOLDING_AGE_UNKNOWN, LIMIT_WAITING, Timing, timing
 
 # A due installment held while the arm holds a position its own installments did not buy.
 HOLDING = "holding"
@@ -59,6 +59,20 @@ class Installment:
     @property
     def ready(self) -> bool:
         return self.reason == "due"
+
+    @property
+    def holdable(self) -> bool:
+        """This bar's buy is due, a limit is placed or waiting (``execution.timing``), or only its age holds it."""
+        return self.reason in ("due", LIMIT_WAITING, HOLDING_AGE_UNKNOWN)
+
+    def hold(self, reason: str) -> None:
+        """Names a hold of new buys found after this bar's buy was decided. Any other bar keeps its reason.
+
+        It cancels a limit placed or waiting on this bar as it holds a due buy,
+        and it names the hold in place of a position's unknown age.
+        """
+        if self.holdable:
+            self.reason = reason
 
     def refuse_sale(self, reason: str) -> None:
         """Names why a sale that took a due buy's place did not happen. Any other bar keeps its reason."""
@@ -116,18 +130,21 @@ def previous_installment(wallet: dict, records: list[dict], armed) -> dict:
     """The wallet owns committed spending. The journal advances the clock on skipped slots."""
     previous = dict(wallet.get(armed.arm_id, {}))
     committed = previous.get("bar_ms", -1)
+    # The newest bar a later record of this market decided without this arm's
+    # plan: a plan it could not run, a pack without one, a close, or the
+    # settlement of a buy whose own record was never written.
+    undecided = -1
     for tick in reversed(records):
         detail = tick.get("detail")
         if tick.get("kind") != "tick" or not isinstance(detail, dict) or detail.get("mode") != "paper":
             continue
+        if tick.get("venue") != armed.venue or tick.get("pack") != armed.pack_id or detail.get("pair") != armed.pair:
+            continue
         slot = detail.get("installment")
-        if (
-            not isinstance(slot, dict)
-            or slot.get("arm_id") != armed.arm_id
-            or tick.get("venue") != armed.venue
-            or tick.get("pack") != armed.pack_id
-            or detail.get("pair") != armed.pair
-        ):
+        if not isinstance(slot, dict) or slot.get("arm_id") != armed.arm_id:
+            bar = tick.get("bar_ts")
+            if type(bar) is int and bar > undecided:
+                undecided = bar
             continue
         if slot["bar_ms"] <= committed:
             break
@@ -139,8 +156,9 @@ def previous_installment(wallet: dict, records: list[dict], armed) -> dict:
             if isinstance(ladder, dict) and peak is not None:
                 # Also for an arm with no receipt of its own: one holding what an earlier arm bought.
                 previous["ladder"] = {**ladder, "peak": peak}
-            if "limit" in slot:
+            if "limit" in slot and undecided <= slot["bar_ms"]:
                 # The limit instruction as the last bar left it (``execution.timing``).
+                # A later bar the plan did not decide never kept it waiting.
                 previous["limit"] = slot["limit"]
             else:
                 previous.pop("limit", None)
