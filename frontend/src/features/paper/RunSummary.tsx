@@ -59,7 +59,7 @@ export function spotSummary(bytes: string, market?: Market, balance?: string): S
       market: labels + " · " + rules.timeframe.text,
       entryRule: words(rules.entry),
       exitRule: words(rules.exit),
-      stop: rules.stop.text.replace("entry price", "signal bar’s close"),
+      stop: rules.stop.text,
       source,
       pct: pack.risk.max_account_pct,
       balance,

@@ -57,7 +57,8 @@ it.each([
   const cap = buys.match(/the cap is ([\d.]+)/)![1];
   expect(result.loss).toBe(`All the paper cash this plan spends can be lost, up to its cap of ${cap} quote units, fees included. ` +
     "A new start or applied revision starts a new cap. One stop covers every unit bought: a percentage stop 5% below " +
-    "the signal bar’s close. It never moves down and cannot guarantee the sale price. A position this strategy holds " +
+    "the close of the bar that buys, raised to 5% below each later close where a buy fills or the entry rule holds. " +
+    "It never moves down and cannot guarantee the sale price. A position this strategy holds " +
     "before Start is sold only by the exit rule or the stop, and its value can be lost as well.");
   // With no profit target, trail or holding time, a position held before Start is sold as any other.
   expect(result.trigger).not.toMatch(/before Start|Sells|sold \d+ bars? after|limit/);
@@ -97,8 +98,9 @@ it("states a scaled plan's shares, profit sales and trail as the ladder runs the
     "At most 100 quote units per start or applied revision, or 10% of the paper balance at start if that is less. " +
     "With 1000, the cap is 100: 40, then 60 while the position stays open.");
   expect(result.trigger).toContain("Sells 30% at 5% and 70% at 10% above the average buy price.");
-  expect(result.loss).toContain("One stop covers every unit bought: the higher of a percentage stop 5% below the signal " +
-    "bar’s close and a trail 2% under the highest price since the first buy. It never moves down");
+  expect(result.loss).toContain("One stop covers every unit bought: a percentage stop 5% below the close of the bar that buys, " +
+    "raised to 5% below each later close where a buy fills or the entry rule holds, or to a trail 2% under the highest " +
+    "price since the first buy where that is higher. It never moves down and cannot guarantee the sale price.");
   // A position held before Start has no buy price of this run, so no target sells it; its trail starts at Start.
   expect(result.trigger).toMatch(/above the average buy price\. A position this strategy holds before Start gets no profit sales\.$/);
   expect(result.loss).toMatch(/A position this strategy holds before Start is sold only by the exit rule or the stop, its trail counted from Start, and its value can be lost as well\.$/);
@@ -118,6 +120,22 @@ it("states a scaled plan's shares, profit sales and trail as the ladder runs the
   expect(review(thirds, "10000").size).toContain("With 10000, the cap is 250: 8 buys, the last of 30, while the position stays open.");
   // A cap no larger than the first share allows one buy, whatever happens to the position.
   expect(review(scaled, "400").size).toContain("With 400, the cap is 40: one buy of 40.");
+});
+
+// The engine sets the pack's stop rule at the close of the bar that buys and raises it at each later close where
+// a buy fills (a waiting limit can fill after the rule stops holding) or the entry rule holds, for either kind.
+it.each([
+  [{ type: "pct", pct: 2.5 }, "a percentage stop 2.5% below the close of the bar that buys, raised to 2.5% below"],
+  [{ type: "atr", len: 14, mult: 2 }, "an ATR stop 2 × the 14-bar average true range below the close of the bar that buys, " +
+    "raised to 2 × the 14-bar average true range below"],
+])("states where a %j stop starts and when it rises, saying once that it never moves down", (stop, words) => {
+  for (const plan of [recurring, scaled, timed]) {
+    const { loss } = review(planPack(plan.execution, { stop }));
+    expect(loss).toContain(`One stop covers every unit bought: ${words} each later close where a buy fills or the entry rule holds`);
+    expect(loss.match(/never moves down/g)).toHaveLength(1);
+    expect(loss).not.toContain("signal bar");
+  }
+  expect(review(planPack(recurring.execution, { stop: { type: "chandelier", pct: 5 } })).loss).toBe("Unknown");
 });
 
 it("names only what a position held before Start loses: profit sales, the time exit, the trail's start", () => {

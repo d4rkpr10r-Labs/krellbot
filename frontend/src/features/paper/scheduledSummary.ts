@@ -20,6 +20,9 @@ const SCALE = 24;
 // The engine works in Python's default decimal context: 28 significant digits.
 const PRECISION = 28;
 
+// The pack's stop as `explainPack` words it: "a percentage stop 5% below the entry price".
+const STOP_RULE = /^(an? (?:percentage|ATR) stop) (.+) below the entry price$/;
+
 const fields = (value: unknown, keys: string[]): value is Fields =>
   !!value && typeof value === "object" && !Array.isArray(value) && Object.keys(value).every(key => keys.includes(key));
 const count = (n: unknown, max: number): n is number =>
@@ -171,7 +174,7 @@ export type ScheduledInputs = {
   market: string;
   entryRule: string;
   exitRule: string;
-  stop: string;
+  stop: string; // `explainPack` words for the pack stop rule, "... below the entry price"
   source: string;
   pct: number;
   balance?: string;
@@ -196,6 +199,8 @@ export function scheduledSummary(plan: unknown, protections: unknown, inputs: Sc
   if (saleText === null || (trail !== undefined && !count(trail, 9999)) ||
       (holding !== undefined && !count(holding, 1_000_000))) return null;
   if (!count(inputs.pct, 100)) return null;
+  const rule = STOP_RULE.exec(inputs.stop);
+  if (!rule) return null;
 
   const every = schedule.every_bars as number;
   const due = every === 1 ? "every bar" : `every ${every} bars`;
@@ -228,9 +233,14 @@ export function scheduledSummary(plan: unknown, protections: unknown, inputs: Sc
   const size = `${each} ${capRule}` +
     (budget ? ` With ${budget.balance}, the cap is ${budget.cap}: ${budget.buys}.` : "");
 
-  const stop = trail !== undefined
-    ? `the higher of ${inputs.stop} and a trail ${percent(trail as number)} under the highest price since the first buy`
-    : inputs.stop;
+  // The tick applies the stop rule to the close of the bar that buys, then raises the one stop
+  // to it at each later close where a buy fills, even on a flat bar, or the entry rule holds.
+  const [, kind, distance] = rule;
+  const stop = `${kind} ${distance} below the close of the bar that buys, ` +
+    `raised to ${distance} below each later close where a buy fills or the entry rule holds` +
+    (trail !== undefined
+      ? `, or to a trail ${percent(trail as number)} under the highest price since the first buy where that is higher`
+      : "");
   const loss = "All the paper cash this plan spends can be lost, up to its cap" +
     (budget ? ` of ${budget.cap} quote units` : "") + ", fees included. A new start or applied revision starts a new cap. " +
     `One stop covers every unit bought: ${stop}. It never moves down and cannot guarantee the sale price. ` +
