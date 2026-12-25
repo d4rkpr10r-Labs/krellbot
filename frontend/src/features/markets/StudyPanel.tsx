@@ -102,7 +102,9 @@ const words = (value: string) => value.replaceAll("_", " ");
 const plural = (n: number, one: string, many = one + "s") => `${n} ${n === 1 ? one : many}`;
 /** To the millisecond: a study's source time and decision can be one millisecond apart. */
 const utc = (ms: number) => new Date(ms).toISOString().replace("T", " ").replace("Z", " UTC");
-const decisions = (indexes: number[]) => indexes.map(i => `decision ${i + 1}`).join(", ");
+/** Decisions by number: "decision 2", "decisions 1 and 3", "decisions 1, 2 and 3". */
+const decisions = (indexes: number[]) => indexes.length === 1 ? `decision ${indexes[0] + 1}`
+  : `decisions ${indexes.slice(0, -1).map(i => i + 1).join(", ")} and ${indexes[indexes.length - 1] + 1}`;
 /** Equal JSON values, whatever the order of their keys. */
 const same = (a: unknown, b: unknown): boolean => Array.isArray(a) && Array.isArray(b)
   ? a.length === b.length && a.every((item, i) => same(item, b[i]))
@@ -393,6 +395,13 @@ function Result({ title, heading, children }: { title: string; heading: RefObjec
   </section>;
 }
 
+/** A field's value as the page shows it: a time in UTC, and a latency, which is a duration, in milliseconds. */
+function shown(path: string, value: unknown) {
+  if (value === null) return "None";
+  if (typeof value === "number" && /(^|\.)latency_ms$/.test(path)) return `${value} ms`;
+  return typeof value === "number" && /_ms$/.test(path) ? utc(value) : String(value);
+}
+
 function flatten(value: unknown, path: string, into: Map<string, string>) {
   if (Array.isArray(value) || isObject(value)) {
     const entries: [string, unknown][] = Array.isArray(value)
@@ -401,7 +410,7 @@ function flatten(value: unknown, path: string, into: Map<string, string>) {
     if (!entries.length) into.set(path, "none");
     for (const [next, item] of entries) flatten(item, next, into);
   } else {
-    into.set(path, value === null ? "None" : typeof value === "number" && /_ms$/.test(path) ? utc(value) : String(value));
+    into.set(path, shown(path, value));
   }
 }
 
@@ -423,7 +432,7 @@ const where = (d: Difference) => GROUPS[d.group] + (d.alternative ? ` of ${LABEL
   + (d.step !== null ? ` at step ${d.step + 1}` : "");
 
 /** What a check found, in the page's own words. A replay is about its own decision. */
-function describe(verdict: Verdict, replay?: number): { title: string; text: string } {
+function describe(verdict: Verdict, claims: Claims, replay?: number): { title: string; text: string } {
   const subject = replay === undefined ? "" : `Decision ${replay + 1} · `;
   switch (verdict.status) {
     case "verified":
@@ -439,13 +448,34 @@ function describe(verdict: Verdict, replay?: number): { title: string; text: str
           text: `In this home ${BLOCKS[verdict.reason]}, so nothing about decision ${verdict.index + 1} is shown and no decision was compared.` }
         : { title: `${subject}blocked in this home`,
           text: `In this home ${BLOCKS[verdict.reason]}, so nothing about it is shown and nothing was compared.` };
-    case "unverifiable":
-      return { title: replay === undefined ? `Not verified · decision ${verdict.index + 1} cannot be checked` : `${subject}cannot be checked`,
-        text: `The home that made the study file says it blocked decision ${verdict.index + 1} `
-          + `(${words(verdict.reason)}). The file carries nothing about it that any home can check, and nothing here `
-          + "checked that claim. " + (replay === undefined
-          ? "Every other decision matches. The effect counts, the coverage, the common scores and the study digest include the blocked decision, so they were not compared."
-          : "Nothing ran.") };
+    case "unverifiable": {
+      const reason = words(verdict.reason);
+      if (replay !== undefined)
+        return { title: `${subject}cannot be checked`, text: `The home that made the study file says it blocked decision `
+          + `${verdict.index + 1} (${reason}). The file carries nothing about it that any home can check, and nothing here `
+          + "checked that claim. Nothing ran." };
+      // The answer names the first decision the file marks blocked. The file's own list names every one, and
+      // only the others were compared.
+      const marked = claims.blocked;
+      const one = marked.length === 1;
+      const rest = Array.from({ length: claims.count }, (_, i) => i).filter(i => !marked.includes(i));
+      const title = rest.length === 0 ? "Not verified · no decision can be checked"
+        : one ? `Not verified · decision ${verdict.index + 1} cannot be checked`
+        : `Not verified · ${marked.length} decisions cannot be checked`;
+      const named = rest.length === 0 && !one ? `all ${marked.length} decisions` : decisions(marked);
+      const claim = `The home that made the study file says it blocked ${named} `
+        + (one ? `(${reason}). The file carries nothing about it that any home can check, and nothing here checked that claim. `
+          : `(decision ${verdict.index + 1}: ${reason}). The file carries nothing about them that any home can check, and `
+            + "nothing here checked those claims. ");
+      const compared = rest.length === 0
+        ? "The cases match the file's case digests, but no decision was compared, and neither were the effect counts, "
+          + "the coverage, the common scores or the study digest."
+        : (rest.length === 1 ? `Decision ${rest[0] + 1}, the only decision the file gives evidence for, matches.`
+          : `Each of the ${rest.length} decisions the file gives evidence for matches.`)
+          + " The effect counts, the coverage, the common scores and the study digest include the blocked "
+          + `${one ? "decision" : "decisions"}, so they were not compared.`;
+      return { title, text: claim + compared };
+    }
   }
   const d = verdict.difference;
   if (d.group === "engine")
@@ -464,7 +494,7 @@ function describe(verdict: Verdict, replay?: number): { title: string; text: str
       : { title: `${subject}does not match`, text: `The first difference is the ${where(d)}.` };
   if (d.group === "document")
     return { title: "Not verified · the study file differs", text: "Every decision and total matches, but another part of the study file differs." };
-  const verb = d.group === "study" ? "differs" : "differ";
+  const verb = d.group === "effects" || d.group === "common" ? "differ" : "differs";
   return { title: `Not verified · the ${GROUPS[d.group]} ${verb}`, text: `Every decision matches, but the study's ${GROUPS[d.group]} ${verb}.` };
 }
 
@@ -501,8 +531,9 @@ function Side({ title, value }: { title: string; value: Decision }) {
   </section>;
 }
 
-function Outcome({ verdict, replay, heading }: { verdict: Verdict; replay?: number; heading: RefObject<HTMLHeadingElement | null> }) {
-  const { title, text } = describe(verdict, replay);
+function Outcome({ verdict, claims, replay, heading }:
+  { verdict: Verdict; claims: Claims; replay?: number; heading: RefObject<HTMLHeadingElement | null> }) {
+  const { title, text } = describe(verdict, claims, replay);
   const sides = verdict.status === "decision_reproduced" || verdict.status === "mismatch" ? verdict.sides : null;
   return <Result title={title} heading={heading}>
     {text && <p>{text}</p>}
@@ -782,7 +813,9 @@ function Study() {
         ["Blocked where it was made", claims.blocked.length ? decisions(claims.blocked) : "None"],
         ["Study SHA-256", <code>{claims.study_sha256}</code>],
       ]} />
-      <p className="market-caution">These are the file's own claims, and nothing has checked them yet.
+      <p className="market-caution">{checked || replayed
+        ? "These are the file's own claims. Only the results below say what this home checked."
+        : "These are the file's own claims, and nothing has checked them yet."}
         {claims.blocked.length > 0 && ` It carries nothing anyone can check about ${decisions(claims.blocked)}.`}</p>
       <details>
         <summary>Case digests</summary>
@@ -805,8 +838,8 @@ function Study() {
     </Result>}
     {busy && <p role="status">{BUSY[busy]}</p>}
     {problem && <p key={problem.id} role="alert" tabIndex={-1} ref={problemRef}>{problem.text}</p>}
-    {checked && <Outcome verdict={checked} heading={checkedHeading} />}
-    {replayed && <Outcome verdict={replayed.verdict} replay={replayed.index} heading={replayedHeading} />}
+    {checked && claims && <Outcome verdict={checked} claims={claims} heading={checkedHeading} />}
+    {replayed && claims && <Outcome verdict={replayed.verdict} claims={claims} replay={replayed.index} heading={replayedHeading} />}
   </div>;
 }
 

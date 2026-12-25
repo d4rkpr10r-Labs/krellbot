@@ -55,9 +55,9 @@ const STUDY = "Study file";
 const CASES_TEXT = '[{"recording": "the cases as they are"}]';
 const STUDY_TEXT = '{"format": "the study file as it is"}';
 
-async function inspected(text = STUDY_TEXT) {
+async function inspected(text = STUDY_TEXT, chosen = file(text, "study.json")) {
   fireEvent.click(toggle());
-  choose(STUDY, file(text, "study.json"));
+  choose(STUDY, chosen);
   fireEvent.click(button("Inspect study file"));
   return region(/^Unverified study file · /);
 }
@@ -162,8 +162,12 @@ it("says which decisions this home blocked when it made the study file, and that
 it("shows a study file's claims as unverified, and checks the exact text that was inspected", async () => {
   const calls = workstation();
   render(<StudyPanel />);
-  const claimed = await inspected();
+  const study = file(STUDY_TEXT, "study.json");
+  const claimed = await inspected(STUDY_TEXT, study);
   expect(calls[0].init.body).toBe(JSON.stringify({ draft: STUDY_TEXT }));
+  // The file changes after it was inspected. The checks still send the text whose claims are shown.
+  Object.defineProperty(study, "arrayBuffer",
+    { value: () => Promise.resolve(new TextEncoder().encode('{"format": "changed since it was inspected"}').buffer) });
   expect(document.activeElement).toBe(within(claimed).getByRole("heading", { level: 3 }));
   expect(within(claimed).getByRole("heading", { level: 3 }).textContent).toBe("Unverified study file · 3 decisions");
   expect(fact(claimed, "Blocked where it was made")).toBe("None");
@@ -188,6 +192,12 @@ it("shows a study file's claims as unverified, and checks the exact text that wa
   expect(within(panel()).queryAllByRole("link")).toEqual([]);
   expect(within(panel()).getAllByRole("button").map(control => control.textContent)).toEqual(
     ["Frozen BTC studies", "Create study file", "Inspect study file", "Verify every decision", "Replay this decision"]);
+  // Once checked, the claims no longer say that nothing has checked them.
+  expect(claimed.textContent).toContain("These are the file's own claims. Only the results below say what this home checked.");
+  expect(claimed.textContent).not.toContain("nothing has checked them yet");
+  fireEvent.click(button("Replay this decision"));
+  await region("Decision 1 · reproduced in this home");
+  expect(calls[2].init.body).toBe(JSON.stringify({ draft: STUDY_TEXT, cases: CASES_TEXT, index: 0 }));
 });
 
 it("replays one decision and shows the study file's side and this home's, with every alternative and step", async () => {
@@ -288,15 +298,53 @@ it("keeps a decision blocked where the study file was made unchecked, and shows 
   choose(CASES, file(CASES_TEXT));
   fireEvent.click(button("Verify every decision"));
   const result = await region("Not verified · decision 1 cannot be checked");
-  expect(result.textContent).toBe("Not verified · decision 1 cannot be checked"
-    + "The home that made the study file says it blocked decision 1 (holdout overlap). The file carries nothing about it "
-    + "that any home can check, and nothing here checked that claim. Every other decision matches. The effect counts, the "
-    + "coverage, the common scores and the study digest include the blocked decision, so they were not compared.");
   fireEvent.click(button("Replay this decision"));
   const disputed = await region("Decision 1 · cannot be checked");
   expect(disputed.textContent).toContain("nothing here checked that claim. Nothing ran.");
   for (const shown of [result, disputed]) expect(within(shown).queryAllByRole("region")).toEqual([]);
 });
+
+const UNVERIFIABLE = [
+  ["one decision", BLOCKED_CLAIMS, examples.unverifiable, "decision 1",
+    ["Decision 1 · blocked where it was made", "Decision 2", "Decision 3"],
+    "Not verified · decision 1 cannot be checked",
+    "The home that made the study file says it blocked decision 1 (holdout overlap). The file carries nothing about it "
+    + "that any home can check, and nothing here checked that claim. Each of the 2 decisions the file gives evidence "
+    + "for matches. The effect counts, the coverage, the common scores and the study digest include the blocked "
+    + "decision, so they were not compared."],
+  ["two decisions", examples.inspected_two_blocked, examples.unverifiable_two_blocked, "decisions 1 and 3",
+    ["Decision 1 · blocked where it was made", "Decision 2", "Decision 3 · blocked where it was made"],
+    "Not verified · 2 decisions cannot be checked",
+    "The home that made the study file says it blocked decisions 1 and 3 (decision 1: holdout overlap). The file "
+    + "carries nothing about them that any home can check, and nothing here checked those claims. Decision 2, the only "
+    + "decision the file gives evidence for, matches. The effect counts, the coverage, the common scores and the study "
+    + "digest include the blocked decisions, so they were not compared."],
+  ["every decision", examples.inspected_all_blocked, examples.unverifiable_all_blocked, "decisions 1, 2 and 3",
+    ["Decision 1 · blocked where it was made", "Decision 2 · blocked where it was made",
+      "Decision 3 · blocked where it was made"],
+    "Not verified · no decision can be checked",
+    "The home that made the study file says it blocked all 3 decisions (decision 1: holdout overlap). The file carries "
+    + "nothing about them that any home can check, and nothing here checked those claims. The cases match the file's "
+    + "case digests, but no decision was compared, and neither were the effect counts, the coverage, the common scores "
+    + "or the study digest."],
+] as const;
+
+it.each(UNVERIFIABLE)("says which decisions were compared when the home that made the study file blocked %s",
+  async (_, claims, answer, named, options, title, text) => {
+    workstation({ inspect: [() => json(claims)], verify: [() => json(answer)] });
+    render(<StudyPanel />);
+    const claimed = await inspected();
+    expect(fact(claimed, "Blocked where it was made")).toBe(named);
+    expect(claimed.textContent).toContain(`It carries nothing anyone can check about ${named}.`);
+    expect([...(screen.getByLabelText("Decision to replay") as HTMLSelectElement).options].map(option => option.textContent))
+      .toEqual(options);
+    choose(CASES, file(CASES_TEXT));
+    fireEvent.click(button("Verify every decision"));
+    const result = await region(title);
+    // Missing evidence never reads as agreement: only the decisions the file gives evidence for were compared.
+    expect(result.textContent).toBe(title + text);
+    expect(within(result).queryAllByRole("region")).toEqual([]);
+  });
 
 it("keeps a decision this home blocks withheld: no forecast, replay or outcome is shown", async () => {
   workstation({ verify: [() => json(examples.blocked)], rerun: [() => json(examples.blocked_rerun)] });
@@ -398,8 +446,12 @@ const MISMATCHED: [string, Route, unknown, unknown?][] = [
   ["claims with too few cases", "inspect", { ...examples.inspected, count: 2 }],
   ["claims of a blocked decision it does not hold", "inspect", { ...examples.inspected, blocked: [3] }],
   ["claims with a repeated case", "inspect", { ...examples.inspected, inputs: [created.inputs[0], created.inputs[0], created.inputs[2]] }],
+  ["a new study file whose decisions are of other cases", "export",
+    { ...created, inputs: [created.inputs[1], created.inputs[0], created.inputs[2]] }],
+  ["a new study file that claims a block it does not hold", "export", { ...created, blocked: [1] }],
   ["a verdict on another study file", "verify", { ...examples.verified, study_sha256: examples.created_blocked.study_sha256 }],
   ["a verdict with a field it does not expect", "verify", { ...examples.verified, profit: "12.5" }],
+  ["a verdict on another number of decisions", "verify", { ...examples.verified, decisions: 4 }],
   ["a verified study file that holds a blocked decision", "verify",
     { ...examples.verified, study_sha256: BLOCKED_CLAIMS.study_sha256 }, BLOCKED_CLAIMS],
   ["a decision this home blocks that the file marks blocked", "verify", examples.blocked, BLOCKED_CLAIMS],
@@ -408,10 +460,14 @@ const MISMATCHED: [string, Route, unknown, unknown?][] = [
   ["a clock difference in one alternative", "verify", { ...examples.clock_mismatch, alternative: "spot" }],
   ["a difference with nothing different", "verify", { ...examples.fill_mismatch, expected: examples.fill_mismatch.actual }],
   ["a difference in a decision beyond the study file", "verify", { ...examples.fill_mismatch, index: 3 }],
+  ["a difference in a decision the file marks blocked", "verify", examples.fill_mismatch, BLOCKED_CLAIMS],
   ["a difference in the totals of a file with a blocked decision", "verify",
     { ...examples.cases_mismatch, group: "study", expected: "0".repeat(64), actual: "1".repeat(64) }, BLOCKED_CLAIMS],
   ["a step of another kind", "verify", { ...examples.fill_mismatch, actual: { ...step, fills: [{ ...step.fills[0], side: "short" }] } }],
   ["another decision replayed", "rerun", { ...examples.reproduced, index: 1 }],
+  ["a block of another decision than the one replayed", "rerun", { ...examples.blocked_rerun, index: 1 }],
+  ["another blocked decision than the one replayed", "rerun", { ...examples.unverifiable_rerun, index: 2 },
+    examples.inspected_two_blocked],
   ["the decision of another case", "rerun", { ...examples.reproduced, local: examples.skipped.local }],
   ["a replay that says it checked the totals", "rerun", { ...examples.reproduced, unchecked: ["other_decisions"] }],
   ["a replay without both sides", "rerun", { ...examples.fill_mismatch_rerun, draft: undefined }],
@@ -508,6 +564,68 @@ it("drops an answer that arrives after another file is chosen or the panel is cl
   fireEvent.click(toggle());
   expect(screen.queryByRole("region", { name: /^Unverified study file/ })).toBeNull();
   expect(screen.queryByRole("status")).toBeNull();
+});
+
+it("clears each answer about the cases when other cases are chosen, and keeps the study file's claims", async () => {
+  workstation();
+  render(<StudyPanel />);
+  fireEvent.click(toggle());
+  choose(CASES, file(CASES_TEXT));
+  fireEvent.click(button("Create study file"));
+  await region("Study file made · 3 decisions");
+  choose(STUDY, file(STUDY_TEXT, "study.json"));
+  fireEvent.click(button("Inspect study file"));
+  await region(/^Unverified study file · /);
+  fireEvent.click(button("Verify every decision"));
+  await region("Verified · every decision reproduced");
+  fireEvent.click(button("Replay this decision"));
+  await region("Decision 1 · reproduced in this home");
+  choose(CASES, file(CASES_TEXT, "other.json"));
+  expect(screen.queryByRole("region", { name: /^(Study file made|Verified|Decision \d)/ })).toBeNull();
+  const claimed = screen.getByRole("region", { name: /^Unverified study file · / });
+  expect(claimed.textContent).toContain("These are the file's own claims, and nothing has checked them yet.");
+});
+
+it("drops a replay in flight when another decision is chosen", async () => {
+  let release = () => {};
+  const held = new Promise<void>(resolve => { release = resolve; });
+  const calls = workstation({ rerun: [async () => { await held; return json(examples.reproduced); }] });
+  render(<StudyPanel />);
+  await inspected();
+  choose(CASES, file(CASES_TEXT));
+  fireEvent.click(button("Replay this decision"));
+  await flush();
+  expect(screen.getByRole("status")).toBeTruthy();
+  fireEvent.change(screen.getByLabelText("Decision to replay"), { target: { value: "1" } });
+  expect(calls[1].init.signal?.aborted).toBe(true);
+  expect(screen.queryByRole("status")).toBeNull();
+  release();
+  await flush();
+  expect(screen.queryByRole("region", { name: /^Decision \d/ })).toBeNull();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect((screen.getByLabelText("Decision to replay") as HTMLSelectElement).value).toBe("1");
+});
+
+const covered = (ran: number) => ({ decisions: 3, forecasts: 3, resolved: 2, no_forecast: {}, ran, not_run: {} });
+const inputsOf = (latency: number) => ({ probability_yes: "0.55", pack_sha256: "a".repeat(64), input_sha256: "b".repeat(64),
+  costs: { fill_model: "prediction-paper-ioc-v1", fee_model: "kalshi-fees-2026-11-30",
+    execution: { queue_ahead: "0", latency_ms: latency } } });
+
+it("says the coverage differs in one word, and shows a latency as a duration", async () => {
+  workstation({ verify: [
+    () => json({ ...examples.cases_mismatch, group: "coverage",
+      expected: { market: covered(2), spot: covered(2), removed: covered(2) },
+      actual: { market: covered(2), spot: covered(1), removed: covered(2) } }),
+    () => json({ ...examples.fill_mismatch, group: "replay", step: null, expected: inputsOf(250), actual: inputsOf(500) }),
+  ] });
+  render(<StudyPanel />);
+  const coverage = await verified();
+  expect(within(coverage).getByRole("heading", { level: 3 }).textContent).toBe("Not verified · the coverage differs");
+  expect(coverage.textContent).toContain("Every decision matches, but the study's coverage differs.");
+  expect(differences(coverage)).toEqual([["spot.ran", "Study file: 2", "This home: 1"]]);
+  fireEvent.click(button("Verify every decision"));
+  const latency = await region("Not verified · decision 1 differs");
+  expect(differences(latency)).toEqual([["costs.execution.latency_ms", "Study file: 250 ms", "This home: 500 ms"]]);
 });
 
 it("refuses a file that is empty, too large or not UTF-8 without sending it", async () => {

@@ -15,6 +15,8 @@ import re
 import sqlite3
 import tempfile
 import threading
+import tracemalloc
+from decimal import Decimal
 from pathlib import Path
 
 import pytest
@@ -22,6 +24,7 @@ from fastapi.responses import JSONResponse
 
 from krellbot.api import predictions, studies
 from krellbot.application import cross_market_study, study_transfer
+from krellbot.predictions.replay import LEVELS
 from krellbot.research import experiment_manifest as manifest
 from krellbot.research.holdout_locks import holdout_locks_path
 from krellbot.storage.database import StoreError
@@ -325,6 +328,93 @@ def test_a_body_without_a_length_is_refused_once_it_passes_the_limit(workstation
     assert client.reads == 12
 
 
+def test_a_declared_length_over_the_limit_is_refused_before_any_body_is_read(workstation, monkeypatch):
+    app, headers = workstation
+    monkeypatch.setattr(studies, "DRAFT_BYTES", 1000)
+    limit = studies._limit("inspect")
+
+    def sent(declared):
+        client = Client(b" " * 10)
+        status, body = asyncio.run(client.request(app, [*headers, ("Content-Length", declared)], ROUTE + "inspect"))
+        return status, body["error"]["code"], client.reads
+
+    # One byte over the limit is refused unread, and so is a length of thousands of digits, never a crash.
+    for declared in (str(limit + 1), "9" * 5000, "0" * 5000 + str(limit + 1)):
+        assert sent(declared) == (413, "payload_too_large", 0), declared[:12]
+    # A length within the limit, with leading zeros or without, is read and meets the body's own checks.
+    for declared in (str(limit), "0" * 5000 + "10"):
+        status, code, reads = sent(declared)
+        assert (status, code) == (400, "invalid_study_request") and reads > 0, declared[:12]
+
+
+def test_a_body_that_is_not_one_object_of_strings_and_numbers_is_refused_before_any_of_it_is_built(workstation):
+    app, headers = workstation
+    for raw in (
+        b"[" + b",".join([b"{}"] * 10) + b"]",
+        b'{"cases": [{}]}',
+        b'{"cases": "[]", "more": {"a": 1}}',
+        b'{"cases": "[]"} []',
+        b'{"cases": "[]", "cases": "[]"}',
+        b'{"cases": "[]",}',
+    ):
+        assert refused(post(app, headers, "export", raw), 400, "invalid_study_request") == INVALID_REQUEST, raw
+    # Built, a million empty objects would take tens of megabytes. Refused where the list starts, they take none.
+    hostile = bytearray(b'{"cases": "[]", "more": [' + b",".join([b"{}"] * 1_000_000) + b"]}")
+    size = len(hostile)
+    tracemalloc.start()
+    try:
+        with pytest.raises(studies._Refusal):
+            studies._request(hostile, ("cases",))
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert peak < 2 * size
+
+
+def test_cases_with_more_objects_and_lists_than_the_bound_are_refused_before_they_are_parsed(workstation, monkeypatch):
+    app, headers = workstation
+    # One for each 16 bytes of the limit.
+    assert studies.CASES_CONTAINERS == studies.CASES_BYTES // 16 == 1_572_864
+    parsed = []
+    real = studies._json
+    monkeypatch.setattr(studies, "_json", lambda text: parsed.append(text) or real(text))
+    cases = cases_text()
+    held = cases.count("{") + cases.count("[")
+    monkeypatch.setattr(studies, "CASES_CONTAINERS", held)
+    assert answered(post(app, headers, "export", {"cases": cases}))["count"] == 3
+    monkeypatch.setattr(studies, "CASES_CONTAINERS", held - 1)
+    assert refused(post(app, headers, "export", {"cases": cases}), 400, "invalid_study_cases") == INVALID_CASES
+    # Brackets in a string count too, so the count is never smaller than the objects and lists the file holds.
+    marked = cases.replace("Private source note", "Private [source] note")
+    monkeypatch.setattr(studies, "CASES_CONTAINERS", held)
+    assert refused(post(app, headers, "export", {"cases": marked}), 400, "invalid_study_cases") == INVALID_CASES
+    assert parsed == [cases]
+
+
+def test_a_real_cases_file_at_its_densest_holds_far_fewer_objects_and_lists_than_the_bound(workstation, monkeypatch):
+    app, headers = workstation
+    # The deepest books a recording may hold, written without spaces: the densest a real case gets.
+    item = case()
+
+    def level(cents):
+        return {"price": str(Decimal(cents) / 100), "quantity": "1"}
+
+    for raw in item["recording"]["observations"]:
+        if raw["book"] is not None:
+            raw["book"].update(
+                yes_bids=[level(50 - n) for n in range(1, LEVELS + 1)],
+                yes_asks=[level(50 + n) for n in range(1, LEVELS + 1)],
+                no_bids=[level(50 - n) for n in range(1, LEVELS + 1)],
+                no_asks=[level(50 + n) for n in range(1, LEVELS + 1)],
+            )
+    text = json.dumps([item], separators=(",", ":"))
+    held = text.count("{") + text.count("[")
+    assert len(text.encode()) > 40 * held
+    # Scaled to its size, one object or list for each 16 bytes lets it through with room to spare.
+    monkeypatch.setattr(studies, "CASES_CONTAINERS", len(text.encode()) // 16)
+    assert answered(post(app, headers, "export", {"cases": text}))["count"] == 1
+
+
 @pytest.mark.parametrize("action", ["export", "inspect", "verify", "rerun"])
 def test_a_refused_caller_is_turned_away_before_any_body_is_read(workstation, monkeypatch, action):
     served, headers = workstation
@@ -499,7 +589,8 @@ def test_a_stalled_dropped_or_stopped_upload_gives_back_its_place(workstation, d
     monkeypatch.setattr(predictions, "_UPLOAD_IDLE_SECONDS", 0.05)
 
     def upload(**client):
-        return asyncio.run(Client(body, **client).request(app, headers, ROUTE + "inspect"))
+        # Bounded, so an upload that is never given up fails the test instead of hanging it.
+        return asyncio.run(asyncio.wait_for(Client(body, **client).request(app, headers, ROUTE + "inspect"), 30))
 
     assert upload(size=100, stall=True) == (408, {"error": {"code": "upload_stopped", "message": STOPPED}})
     assert upload(size=100, cut=2) == (400, {"error": {"code": "upload_stopped", "message": STOPPED}})
@@ -563,10 +654,21 @@ def answers(root):
     # The sending home keeps a holdout lock on the first case's spot window: no other home can check it.
     lock(root / "locked", PACK_ID)
     locked = _build_app(root / "locked")
-    found["created_blocked"] = answer(post(locked, session(locked), "export", {"cases": cases}))
+    own = session(locked)
+    found["created_blocked"] = answer(post(locked, own, "export", {"cases": cases}))
     claimed = {**body, "draft": found["created_blocked"]["document"]}
     found["unverifiable"] = answer(post(receiver, theirs, "verify", claimed))
     found["unverifiable_rerun"] = answer(post(receiver, theirs, "rerun", {**claimed, "index": 0}))
+    # With the third case, or every case, in the locked pack, the sending home blocks two decisions or all three.
+    # Another home compares only the decision left, or none.
+    for key, chosen in (("two_blocked", (2,)), ("all_blocked", (1, 2))):
+        held = inputs()
+        for index in chosen:
+            held[index]["pack"]["id"] = PACK_ID
+        given = cases_text(held)
+        made = answer(post(locked, own, "export", {"cases": given}))["document"]
+        found[f"inspected_{key}"] = answer(post(receiver, theirs, "inspect", {"draft": made}))
+        found[f"unverifiable_{key}"] = answer(post(receiver, theirs, "verify", {"draft": made, "cases": given}))
     # The receiving home keeps that lock: it blocks the decision before anything is compared.
     lock(root / "receiver", PACK_ID)
     found["blocked"] = answer(post(receiver, theirs, "verify", body))
@@ -611,6 +713,16 @@ def test_panel_examples_are_the_workstations_own_answers(tmp_path):
         "cases",
     ]
     assert found["refused"]["reason"] == "holdout_locks_unreadable"
+    # The answer names only the first decision the file marks blocked. The file's own list names every one.
+    many = ("unverifiable", "unverifiable_two_blocked", "unverifiable_all_blocked")
+    assert [(found[key]["status"], found[key]["index"], found[key]["reason"]) for key in many] == [
+        ("unverifiable", 0, "holdout_overlap")
+    ] * 3
+    assert [found[key]["blocked"] for key in ("inspected", "inspected_two_blocked", "inspected_all_blocked")] == [
+        [],
+        [0, 2],
+        [0, 1, 2],
+    ]
     refusals = ("draft_changed", "invalid_draft", "invalid_cases", "refused_export")
     assert [(found[key]["status"], found[key]["body"]["error"]["code"]) for key in refusals] == [
         (400, "study_draft_changed"),

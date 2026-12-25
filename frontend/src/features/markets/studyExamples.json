@@ -620,6 +620,35 @@
     "status": "draft",
     "study_sha256": "a87695998f292c93cea11f13d1aac5826f0cf2b0a2cf6132dce703a36de7b748"
   },
+  "inspected_all_blocked": {
+    "blocked": [
+      0,
+      1,
+      2
+    ],
+    "count": 3,
+    "inputs": [
+      "a21b77ae1831ba7c60016acae77ada0aaf1be57a06e154154d9e2f6086140d6b",
+      "686ad4a28a918c1ea82c9912b06437834b93eaf1cf76ba046bad4d113887746d",
+      "29f7739ffcd7d9f6219313c54560a9625404d9c83d799e43457637d92ab8c38f"
+    ],
+    "status": "draft",
+    "study_sha256": "6508fdf826d45762949eb0e8b7a38055be30c08ad13663e78c168e22cd741547"
+  },
+  "inspected_two_blocked": {
+    "blocked": [
+      0,
+      2
+    ],
+    "count": 3,
+    "inputs": [
+      "a21b77ae1831ba7c60016acae77ada0aaf1be57a06e154154d9e2f6086140d6b",
+      "79fe07ddb1e04910f70d0a66f18b864d6efc8d492096df91f73f0f101be19f04",
+      "29f7739ffcd7d9f6219313c54560a9625404d9c83d799e43457637d92ab8c38f"
+    ],
+    "status": "draft",
+    "study_sha256": "be72c208d597ad89c6ff21be8bfa574503760c6170841a8f746ca0d31c1fc007"
+  },
   "invalid_cases": {
     "body": {
       "error": {
@@ -1386,7 +1415,27 @@
     "status": "unverifiable",
     "step": null
   },
+  "unverifiable_all_blocked": {
+    "actual": null,
+    "alternative": null,
+    "expected": null,
+    "group": null,
+    "index": 0,
+    "reason": "holdout_overlap",
+    "status": "unverifiable",
+    "step": null
+  },
   "unverifiable_rerun": {
+    "actual": null,
+    "alternative": null,
+    "expected": null,
+    "group": null,
+    "index": 0,
+    "reason": "holdout_overlap",
+    "status": "unverifiable",
+    "step": null
+  },
+  "unverifiable_two_blocked": {
     "actual": null,
     "alternative": null,
     "expected": null,

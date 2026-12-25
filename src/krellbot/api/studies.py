@@ -4,9 +4,10 @@ The four loopback routes of the Markets panel. They call `study_transfer` as it 
 returns. Each checks the session, CSRF token, origin and host before it reads the body. Like the large
 recording import, the four share one place, taken before a body is read and held until its worker thread
 ends, and give up an upload that stops sending or a workstation that is stopping. The body is one JSON
-object in UTF-8 with no repeated keys and no NaN or Infinity, and each file in it is a JSON string: the
-study file reaches the library as its own bytes, and each file has its own limit. Parsing the body, the
-study and rendering the answer all happen in the worker thread. A refusal carries fixed words only.
+object in UTF-8 with no repeated keys and no NaN or Infinity, read a key and a value at a time, and each
+file in it is a JSON string: the study file reaches the library as its own bytes, and each file has its own
+limit. A cases file's objects and lists are counted before it is parsed. Parsing the body, the study and
+rendering the answer all happen in the worker thread. A refusal carries fixed words only.
 
 Nothing is written to the home: a study reads only the forecast registry's masked list and the holdout
 locks, and each replay runs in a temporary ledger outside the home. Nothing is saved, armed or deployed,
@@ -19,6 +20,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 import sqlite3
 
 from fastapi import FastAPI, Request
@@ -39,6 +41,12 @@ DRAFT_BYTES = study_transfer.MAX_BYTES
 CASES_BYTES = 24 * 1024 * 1024
 # The request's own fields around the files.
 _ENVELOPE = 256
+# The most objects and lists a cases file can hold: one per 16 bytes of its limit. Parsed, each costs 64 bytes
+# or more, so a cases file of nothing else could take over a gigabyte to read. The densest a real case gets is
+# a recorded book level, 28 bytes even as `{"price":"1","quantity":"1"}`, so this refuses no real cases file.
+CASES_CONTAINERS = CASES_BYTES // 16
+# JSON whitespace.
+_SPACE = re.compile(r"[ \t\n\r]*")
 # The fields of each request. A file is a JSON string, and a decision is its index in the study file.
 _FIELDS = {
     "export": ("cases",),
@@ -89,18 +97,49 @@ def _json(text: str):
     return json.loads(text, object_pairs_hook=predictions._unique_keys, parse_constant=_constant)
 
 
+def _object(text: str) -> dict:
+    """One JSON object of strings and numbers, read a key and a value at a time. Anything else in it, such as an
+    object or a list, is refused where it starts, before any of it is built. Raises ValueError."""
+    decoder = json.JSONDecoder(parse_constant=_constant)
+    found: dict = {}
+
+    def next_at(at: int, allowed: str) -> int:
+        at = _SPACE.match(text, at).end()
+        if at == len(text) or text[at] not in allowed:
+            raise ValueError("Not one object of strings and numbers.")
+        return at
+
+    at = next_at(0, "{") + 1
+    allowed = '"}'  # a key, or the end of an empty object
+    while True:
+        at = next_at(at, allowed)
+        if text[at] == "}":
+            break
+        key, at = decoder.raw_decode(text, at)
+        value, at = decoder.raw_decode(text, next_at(next_at(at, ":") + 1, '"-0123456789'))
+        if key in found:
+            raise ValueError("Repeated key.")
+        found[key] = value
+        at = next_at(at, ",}")
+        if text[at] == "}":
+            break
+        at, allowed = at + 1, '"'  # after a comma, only a key
+    if _SPACE.match(text, at + 1).end() != len(text):
+        raise ValueError("Extra data.")
+    return found
+
+
 def _request(raw: bytearray, fields: tuple[str, ...]) -> dict:
     """The body as one JSON object with exactly ``fields``. Raises `_Refusal`."""
     try:
         text = raw.decode("utf-8")
         # The thread owns the body from here. Clearing it gives back its memory before the study runs.
         raw.clear()
-        body = _json(text)
+        body = _object(text)
     except (ValueError, RecursionError):
         raise _Refusal(400, "invalid_study_request", _INVALID_REQUEST) from None
     if (
-        not isinstance(body, dict)
-        or set(body) != set(fields)
+        set(body) != set(fields)
         or any(not isinstance(body[field], str) for field in fields if field != "index")
         or ("index" in body and type(body["index"]) is not int)
     ):
@@ -133,6 +172,9 @@ def _draft(text: str) -> tuple[bytes, dict]:
 def _cases(text: str):
     """The cases file as JSON. The library checks every case."""
     _sized(text, CASES_BYTES, "invalid_study_cases", _INVALID_CASES)
+    # Each object and list starts with a bracket. Counting the brackets in strings too counts at least as many.
+    if text.count("{") + text.count("[") > CASES_CONTAINERS:
+        raise _Refusal(400, "invalid_study_cases", _INVALID_CASES)
     try:
         return _json(text)
     except (ValueError, RecursionError):
