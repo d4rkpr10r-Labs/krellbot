@@ -102,9 +102,10 @@ def _end(processes: list, *, in_flight: bool) -> None:
     which nothing else would. A process still there after that fails the
     job, which then selects nothing.
 
-    A process has ended once it has an exit code. Its sentinel is ready a
-    moment sooner, when it closes its files, and a process can close them
-    itself and go on running, so a ready sentinel only says to look again.
+    A process has ended once it has an exit code. On Linux and macOS its
+    sentinel is ready a moment sooner, when it closes its files, and a
+    process can close them itself and go on running, so a ready sentinel
+    only says to look again.
     The executor's own thread may reap a process at the same moment: until
     that thread notes the exit code, the process reads as running.
     """

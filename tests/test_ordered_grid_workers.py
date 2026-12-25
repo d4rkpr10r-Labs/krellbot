@@ -736,7 +736,9 @@ def test_a_process_that_closed_its_files_has_ended_before_the_close_returns(monk
         assert wait([process.sentinel], 60) and process.exitcode is None
         trial_workers._end([process], in_flight=in_flight)
         # It did not end by itself, so the close stopped it, and returned only once it had ended: no longer a child.
-        assert process.exitcode == -signal.SIGTERM and process not in multiprocessing.active_children()
+        # On macOS a child too slow to act on the first signal within the grace is ended by the second.
+        assert process.exitcode in (-signal.SIGTERM, -signal.SIGKILL)
+        assert process not in multiprocessing.active_children()
     finally:
         if process.exitcode is None:
             process.kill()
