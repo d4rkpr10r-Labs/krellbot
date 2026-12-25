@@ -28,5 +28,5 @@
 
 /* A group heading inside the section, one step below a panel title. */
 .kbot-shell__main .kbot-feature__deploy-live-arm h2.kbot-feature__live-arm-confirm-root__title {
-  font-size: var(--font-size-md, 16px);
+  font-size: var(--font-size-md);
 }

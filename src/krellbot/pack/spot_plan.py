@@ -8,7 +8,17 @@ from decimal import Decimal
 from functools import lru_cache
 from importlib import resources
 
-from jsonschema import Draft202012Validator
+from jsonschema import Draft202012Validator, validators
+
+# JSON Schema counts 4000.0 as an integer. The engine multiplies Decimals by
+# these counts, so a whole number written as a float is refused here.
+_WHOLE_NUMBERS = validators.extend(
+    Draft202012Validator,
+    type_checker=Draft202012Validator.TYPE_CHECKER.redefine("integer", lambda _checker, value: type(value) is int),
+)
+
+# A scheduled plan's limit model and holding time (``execution.timing``, ADR 1004).
+TIMING_KEYS = ("limit_model", "time_exit_bars")
 
 # Free-text metadata must be portable. Never repeat a rejected value in the message.
 _PRIVATE = re.compile(
@@ -22,7 +32,7 @@ _PRIVATE = re.compile(
 @lru_cache(maxsize=1)
 def _validator() -> Draft202012Validator:
     raw = resources.files(__package__).joinpath("schema-execution-v1.1.json").read_text(encoding="utf-8")
-    return Draft202012Validator(json.loads(raw))
+    return _WHOLE_NUMBERS(json.loads(raw))
 
 
 def check_execution(pack: dict) -> list[dict]:
@@ -56,52 +66,14 @@ def check_execution(pack: dict) -> list[dict]:
             elif i and row["gain_bps"] <= rows[i - 1]["gain_bps"]:
                 reject(f"execution.take_profits.{i}.gain_bps", "profit targets must be strictly increasing")
 
+    # Both belong to a scheduled paper plan (``execution.timing``).
+    timed = [key for key in TIMING_KEYS if key in plan]
     if "limit_model" in plan and not any(row["order_type"] == "limit" for row in plan["entries"]):
-        reject("execution.limit_model", "include at least one limit entry")
-    if "margin" in plan:
-        margin, risk = plan["margin"], pack.get("risk")
-        if (
-            set(plan) != {"entries", "margin"}
-            or plan["entries"] != [{"order_type": "market", "time_in_force": "ioc", "weight_bps": 10000}]
-            or "mode" in pack
-            or not isinstance(pack.get("markets"), list)
-            or len(pack["markets"]) != 1
-            or not isinstance(risk, dict)
-            or set(risk) != {"max_account_pct", "stop"}
-            or not isinstance(risk.get("stop"), dict)
-            or risk["stop"].get("type") != "pct"
-            or (margin["product"] == "spot_margin_short" and margin["side"] != "short")
-        ):
-            reject("execution.margin", "use one market, one IOC entry, a percentage stop and a valid product direction")
-    if "basket" in plan:
-        mode, markets, risk = pack.get("mode"), pack.get("markets"), pack.get("risk")
-        if (
-            not isinstance(mode, dict)
-            or mode.get("kind") != "rebalance"
-            or set(plan) != {"entries", "basket"}
-            or plan["entries"] != [{"order_type": "market", "time_in_force": "ioc", "weight_bps": 10000}]
-            or not isinstance(markets, list)
-            or not all(isinstance(row, dict) for row in markets)
-            or not any(row.get("pair") == plan["basket"]["signal_pair"] for row in markets)
-            or not isinstance(risk, dict)
-            or set(risk) != {"stop", "max_account_pct"}
-            or not isinstance(risk.get("stop"), dict)
-            or risk["stop"].get("type") != "pct"
-        ):
-            reject(
-                "execution.basket",
-                "use rebalance targets, a declared signal pair, one IOC market order and a percentage stop",
-            )
-        else:
-            if any(row.get("venue") != markets[0].get("venue") for row in markets):
-                reject("markets", "basket assets must share one venue")
-            targets = mode.get("targets")
-            if (
-                isinstance(targets, list)
-                and all(isinstance(t, dict) and isinstance(t.get("symbol"), str) for t in targets)
-                and len({t["symbol"] for t in targets}) != len(targets)
-            ):
-                reject("mode.targets", "use each basket symbol once")
+        reject("execution.limit_model", "limit_model needs at least one limit entry")
+    if timed and "grid" in plan:
+        reject(f"execution.{timed[0]}", "grid replay has its own fill model: remove limit_model and time_exit_bars")
+    elif timed and "budget_schedule" not in plan:
+        reject(f"execution.{timed[0]}", "limit_model and time_exit_bars need a budget_schedule")
     if "grid" in plan:
         entries = plan["entries"]
         sells = plan["grid"]["sell_limits"]
@@ -112,7 +84,7 @@ def check_execution(pack: dict) -> list[dict]:
             )
         if mode is not None and mode != {"kind": "grid", "levels": len(entries)}:
             reject("mode", "grid levels must match the entry count")
-        if set(plan) != {"entries", "grid"} or any(row["time_in_force"] != "gtc" for row in entries):
+        if set(plan) - set(TIMING_KEYS) != {"entries", "grid"} or any(row["time_in_force"] != "gtc" for row in entries):
             reject("execution.grid", "use only resting limit buys with good-till-cancelled duration")
         elif len(sells) != len(entries) or len({Decimal(row["limit_price"]) for row in entries}) != len(entries):
             reject("execution.grid", "supply a distinct buy and a corresponding sell for every level")
@@ -138,8 +110,7 @@ def recurring_plan(pack: dict) -> bool:
     entries = plan.get("entries")
     return (
         "budget_schedule" in plan
-        and set(plan)
-        <= {"entries", "budget_schedule", "take_profits", "trailing_stop_bps", "limit_model", "time_exit_bars"}
+        and set(plan) <= {"entries", "budget_schedule", "take_profits", "trailing_stop_bps", *TIMING_KEYS}
         and isinstance(entries, list)
         and bool(entries)
         and all(

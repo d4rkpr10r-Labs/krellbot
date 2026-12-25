@@ -255,6 +255,12 @@ def test_checkout_funnel_emits_only_when_opted_in(
     assert json.loads(body)["status"] == "paid"
     assert spy.bodies == []
 
+    status, _, body, _ = _post(app, "/api/v1/checkout/start", {"subscription": True}, headers)
+    assert status == 200
+    pending = json.loads(body)
+    assert pending["status"] == "pending" and pending["url"].endswith(pending["session_id"])
+    assert spy.bodies == []
+
     # Opt in via API consent (checkout UI path). Consent write does not send.
     status, _h, body, _c = _put_json(app, "/api/v1/telemetry", {"enabled": True}, headers)
     assert status == 200, body

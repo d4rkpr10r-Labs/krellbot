@@ -659,6 +659,7 @@ function ExposureBody({ client, refreshKey }: { client: AssetExposureClient; ref
 
   return (
     <div className="kbot-asset-exposure" ref={rootRef} data-testid="asset-exposure">
+      <p>Historical fill replay. For current observed prices, open the Paper risk dashboard.</p>
       <div className="kbot-asset-exposure__head">
         <span className="kbot-asset-exposure__label" data-testid="asset-exposure-label">
           {LABEL}
