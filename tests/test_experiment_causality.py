@@ -33,6 +33,10 @@ from tests.test_research_trace_fills import ENTRY_CANDLE_STOP_BARS, _pack
 
 # Closes that rise, fall, crash below a 10% stop and recover, with volume above and below 150.
 _CLOSES = (100, 104, 109, 113, 108, 102, 96, 91, 95, 100, 106, 112, 99, 84, 90, 97)
+# Cash and costs on which main's engine rounds cash below zero when the copy above wave(12) from bar 9 on buys at
+# its open, and stops on its own check (PARKING records the rounding). The experiment itself verifies.
+ROUNDING_CASH = "36328140219563282670.37743005"
+ROUNDING_COSTS = {**options(False), "slippage_bps": 0, "slippage_mult": "0.3"}
 
 
 def wave(count, pair="SUIUSD", venue="kraken"):
@@ -80,12 +84,17 @@ def test_a_causal_run_shows_no_violation_and_keeps_correction_effects_apart(tmp_
     kept = copy.deepcopy((body, data))
     corrected = dict(data["candles"][4], close="90", low="80")
     result = diagnose(tmp_path, body, data, correction=corrected)
-    assert (result["status"], result["causality"]) == ("checked", "no_violation_found")
+    assert (result["status"], result["causality"], result["coverage"]) == (
+        "checked",
+        "no_violation_found",
+        "every_step",
+    )
     future = result["future"]
     assert future["coverage"] == "every_step" and future["boundaries"] == list(range(1, 10))
     assert (future["runs"], future["unknown"], future["state"]) == (27, 0, "stable")
     correction = result["correction"]
     assert (correction["index"], correction["synthetic"], correction["state"]) == (4, False, "stable")
+    assert correction["candle"] == corrected
     assert correction["before"]["compared"] == 4 and correction["before"]["changed_decisions"] == 0
     assert correction["after"]["first_index"] == 4 and correction["after"]["changed_decisions"] >= 1
     assert correction["sha256"] != result["input_sha256"] == manifest.digest(data)
@@ -105,7 +114,7 @@ def test_every_bundled_starter_pack_runs_without_a_false_violation(tmp_path, pac
     body = record(tmp_path, pack, data, starting_cash="10000", costs=options(False))
     assert any(row["fills"] for row in body["sequence"])
     result = diagnose(tmp_path, body, data)
-    assert result["causality"] == "no_violation_found"
+    assert (result["causality"], result["coverage"]) == ("no_violation_found", "sampled")
     assert result["future"]["state"] == "stable" and result["future"]["unknown"] == 0
     assert result["future"]["coverage"] == "sampled" and len(result["future"]["boundaries"]) == 64
     assert result["correction"]["state"] == "stable"
@@ -207,8 +216,31 @@ def test_a_masked_future_read_in_one_leaf_of_a_multi_condition_entry_is_caught(t
     assert first["group"] == "decision" and first["boundary"] == first["index"] + 1
 
 
+@pytest.mark.parametrize(("ahead", "rises"), [(1, True), (2, False)])
+def test_a_read_of_whether_a_later_bar_rises_or_falls_is_caught(tmp_path, monkeypatch, ahead, rises):
+    decide = evaluate._decide
+
+    def reads_shape(pack, computed, bars, atr, t):
+        target = decide(pack, computed, bars, atr, t)
+        later = bars[t + ahead] if t + ahead < len(bars) else None
+        # In wave(12) bar 7 falls and bar 8 rises, so neither read holds on the original input.
+        if t == 6 and later is not None and (later.close > later.open if rises else later.close < later.open):
+            return Target(long=False, stop_price=None, reason="flat" if target.reason == "exit" else "exit")
+        return target
+
+    monkeypatch.setattr(evaluate, "_decide", reads_shape)
+    data = wave(12)
+    body = spot(tmp_path, data)
+    result = diagnose(tmp_path, body, data)
+    first = result["future"]["first"]
+    assert result["causality"] == "violation" and result["future"]["coverage"] == "every_step"
+    assert (first["index"], first["group"]) == (6, "decision") and 6 < first["boundary"] <= 6 + ahead
+
+
 @pytest.mark.parametrize("leak", ["next_bar", "series_length"])
-def test_a_future_read_that_changes_no_decision_is_sensitivity_not_a_violation(tmp_path, monkeypatch, leak):
+def test_an_indicator_that_reads_a_later_bar_without_changing_a_decision_is_not_a_violation(
+    tmp_path, monkeypatch, leak
+):
     if leak == "next_bar":
         plant_peek(monkeypatch)
         pack = peek_pack({"any": [["close", "crosses_above", "sma2"], ["peek", ">", 1000000]]})
@@ -225,7 +257,7 @@ def test_a_future_read_that_changes_no_decision_is_sensitivity_not_a_violation(t
     result = diagnose(tmp_path, body, data)
     future = result["future"]
     assert result["causality"] == "no_violation_found"
-    assert (future["state"], future["first"], future["changed_runs"]) == ("sensitive", None, 0)
+    assert (future["state"], future["first"], future["changed_runs"]) == ("indicator_read_later_bar", None, 0)
     assert future["indicator_only_runs"] > 0 and future["first_indicator"]["index"] <= 1
 
 
@@ -285,7 +317,7 @@ def test_too_little_comparable_history_is_unknown(tmp_path, drop):
 def test_a_one_bar_experiment_has_nothing_earlier_to_compare(tmp_path):
     data = candles(((0, "90", "91", "89", "90"),))
     result = diagnose(tmp_path, spot(tmp_path, data), data)
-    assert result["causality"] == "unknown"
+    assert (result["causality"], result["coverage"]) == ("unknown", "none")
     assert (result["future"]["state"], result["future"]["coverage"]) == ("unknown", "none")
     assert result["correction"]["state"] == "unknown" and result["correction"]["index"] == 0
     assert result["warmup"]["state"] == "unknown"
@@ -295,10 +327,128 @@ def test_changed_bars_stay_valid_candles_at_the_limits_of_the_attachment(tmp_pat
     bars = ((0, "90", "91", "89", "90"), (HOUR, "90", "9999999999999998", "0.0000000000000001", "95"))
     bars += ((2 * HOUR, "95", "96", "94", "95"),)
     data = candles(bars)
+    # The largest volume an attachment holds: no volume lies above it.
+    data["candles"][2]["volume"] = "9999999999999999"
     result = diagnose(tmp_path, spot(tmp_path, data), data)
     future = result["future"]
-    assert (future["above"], future["below"]) == ("9999999999999999", None)
+    above = {"low": "9999999999999998.5", "high": "9999999999999999", "volume": "9999999999999999"}
+    assert (future["above"], future["below"]) == (above, None)
     assert future["runs"] == 4 and future["unknown"] == 2
+    # Nothing lies below the smallest price, so the verdict says reruns are missing.
+    assert result["causality"] == "incomplete"
+    flat = dict.fromkeys(("open", "high", "low", "close"), "9999999999999999")
+    assert result["correction"]["candle"] == {"ts_ms": HOUR, **flat, "volume": "9999999999999999"}
+
+
+def test_an_engine_check_that_stops_a_changed_copy_counts_as_unknown(tmp_path):
+    data = wave(12)
+    body = record(tmp_path, _pack(), data, starting_cash=ROUNDING_CASH, costs=ROUNDING_COSTS)
+    result = diagnose(tmp_path, body, data)
+    assert (result["status"], result["causality"]) == ("checked", "incomplete")
+    assert (result["future"]["runs"], result["future"]["unknown"]) == (32, 1)
+
+
+def test_a_copy_whose_fills_do_not_reconcile_counts_as_unknown(tmp_path, monkeypatch):
+    execute = Backtester._execute_pending
+    step = Backtester.step_bar
+
+    def remembers(self, t, target, ledger, state):
+        self.at = t
+        return step(self, t, target, ledger, state)
+
+    def free_before_loud_bars(self, pending, ledger, candle_open):
+        # No fee when the next bar trades over 150: the run's fills then disagree with its own fee.
+        later = self.candles[self.at + 1] if self.at + 1 < len(self.candles) else None
+        saved, self.fee_bps = self.fee_bps, 0 if later is not None and later.volume > 150 else self.fee_bps
+        try:
+            return execute(self, pending, ledger, candle_open)
+        finally:
+            self.fee_bps = saved
+
+    monkeypatch.setattr(Backtester, "step_bar", remembers)
+    monkeypatch.setattr(Backtester, "_execute_pending", free_before_loud_bars)
+    data = wave(40)
+    body = spot(tmp_path, data)
+    unreconciled = []
+    trace = causality._trace
+
+    def watched(*args):
+        try:
+            return trace(*args)
+        except ValueError as error:
+            unreconciled.append(str(error))
+            raise
+
+    monkeypatch.setattr(causality, "_trace", watched)
+    result = diagnose(tmp_path, body, data)
+    assert unreconciled and set(unreconciled) == {"Experiment fills do not reconcile with the ledger."}
+    assert result["future"]["unknown"] == len(unreconciled) and result["causality"] == "violation"
+
+
+def test_an_assertion_raised_outside_the_engine_is_not_hidden(tmp_path, monkeypatch):
+    decide = evaluate._decide
+
+    def fails_on_copies(pack, computed, bars, atr, t):
+        assert max(bar.high for bar in bars) < 150, "planted fault"
+        return decide(pack, computed, bars, atr, t)
+
+    monkeypatch.setattr(evaluate, "_decide", fails_on_copies)
+    data = wave(12)
+    body = spot(tmp_path, data)
+    with pytest.raises(AssertionError, match="planted fault"):
+        diagnose(tmp_path, body, data)
+
+
+def spike(data):
+    """The first candle spans the highest and lowest prices an attachment holds."""
+    data["candles"][0].update(high="9999999999999999", low="0.0000000000000001")
+    return data
+
+
+def test_reruns_that_cannot_run_never_read_as_no_violation(tmp_path, monkeypatch):
+    decide = evaluate._decide
+
+    def peeks(pack, computed, bars, atr, t):
+        # A level inside the input's range, which only the flat copies beyond the range could reach.
+        if t + 1 < len(bars) and bars[t + 1].close > 1_000_000:
+            return Target(long=False, stop_price=None, reason="exit")
+        return decide(pack, computed, bars, atr, t)
+
+    monkeypatch.setattr(evaluate, "_decide", peeks)
+    data = spike(wave(40))
+    result = diagnose(tmp_path, spot(tmp_path, data), data)
+    future = result["future"]
+    assert (future["above"], future["below"], future["runs"], future["unknown"]) == (None, None, 39, 78)
+    assert (result["causality"], result["coverage"]) == ("incomplete", "every_step")
+    assert future["state"] == "stable" and result["correction"]["state"] == "unknown"
+
+
+def test_a_found_violation_stays_a_violation_when_other_reruns_cannot_run(tmp_path, monkeypatch):
+    decide = evaluate._decide
+
+    def counts_bars(pack, computed, bars, atr, t):
+        if t == len(bars) - 3:
+            return Target(long=False, stop_price=None, reason="exit")
+        return decide(pack, computed, bars, atr, t)
+
+    monkeypatch.setattr(evaluate, "_decide", counts_bars)
+    data = spike(wave(40))
+    result = diagnose(tmp_path, spot(tmp_path, data), data)
+    assert result["future"]["unknown"] == 78 and result["future"]["first"]["mutation"] == "removed"
+    assert result["causality"] == "violation"
+
+
+def test_a_heavy_pack_is_sampled_even_on_a_short_experiment(tmp_path):
+    pack = _pack()
+    pack["indicators"] = {f"s{i}": {"fn": "sma", "src": "close", "len": 599} for i in range(400)}
+    pack["indicators"]["sma2"] = {"fn": "sma", "src": "close", "len": 2}
+    pack["entry"] = {"any": [["close", "crosses_above", "sma2"]] + [["close", ">", f"s{i}"] for i in range(400)]}
+    data = wave(65)
+    result = diagnose(tmp_path, spot(tmp_path, data, pack), data)
+    boundaries = result["future"]["boundaries"]
+    fits = causality.MAX_CHECK_WORK // (2 * 65 * causality._units(pack))
+    assert len(boundaries) == (fits - 3) // 3 < 64 and boundaries[-1] == 64
+    assert (result["coverage"], result["future"]["coverage"]) == ("sampled", "sampled")
 
 
 def test_the_check_stays_within_its_work_and_always_tries_the_last_bar(tmp_path, monkeypatch):
@@ -309,7 +459,8 @@ def test_the_check_stays_within_its_work_and_always_tries_the_last_bar(tmp_path,
     monkeypatch.setattr(causality, "_trace", lambda *args: runs.append(len(args[1])) or trace(*args))
     result = diagnose(tmp_path, body, data)
     boundaries = result["future"]["boundaries"]
-    assert result["future"]["coverage"] == "sampled" and len(boundaries) == 64 and boundaries[-1] == 199
+    assert (result["coverage"], result["future"]["coverage"]) == ("sampled", "sampled")
+    assert len(boundaries) == 64 and boundaries[-1] == 199
     assert len(runs) == 2 + 3 * 64 and max(runs) == 200
     # The largest experiment v1 accepts leaves room for six reruns: one boundary.
     assert causality.MAX_CHECK_WORK // (2 * causality.MAX_SPOT_WORK) == 6

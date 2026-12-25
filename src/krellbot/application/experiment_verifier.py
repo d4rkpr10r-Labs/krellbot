@@ -29,6 +29,7 @@ CANDLES_FORMAT = "krellbot.candles.v1"
 _FIELDS = ("open", "high", "low", "close", "volume")
 _PRICE = re.compile(r"(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,16})?")
 _LAST_MS = 253402300799999
+_UNRECONCILED = "Experiment fills do not reconcile with the ledger."
 # A spot run's work grows with its bars times what each bar evaluates. A unit is about one element of
 # an indicator window. A bar costs 200 units, an indicator its window plus 64, a condition leaf 16. The
 # limit admits 100,000 bars with four indicators at lint's longest window. It also bounds the memory the
@@ -168,7 +169,7 @@ def _simulate(pack, candles, cash, costs, runner=Backtester):
     engine = runners[0]
     legs = record_legs(records, starting_cash=Decimal(cash), **settings)
     if legs is None:
-        raise ValueError("Experiment fills do not reconcile with the ledger.")
+        raise ValueError(_UNRECONCILED)
     reports = engine.protections or [None] * len(records)
     steps = []
     for record, target, bar, report in zip(records, engine.targets, legs, reports, strict=True):

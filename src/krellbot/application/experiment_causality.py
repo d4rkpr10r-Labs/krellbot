@@ -4,30 +4,46 @@ Library only: no route, page or command calls it yet. `diagnose` first verifies 
 `experiment_verifier.verify`, which meets the receiving home's holdout lock. Then it reruns main's research
 loop on changed copies of the input and compares each step with the original run:
 
-* Future: for each boundary, every later bar becomes a flat bar above every price in the input, then one
-  below every price, then the later bars are removed. A step before the boundary must not change.
+* Future: for each boundary, the later bars move above every price in the input, then below every price,
+  then they are removed. Above and below, the later bars alternate between two prices: above, a rising bar
+  first, then a falling one; below, a falling bar first. A step before the boundary must not change.
 * Correction: one candle is replaced, keeping its time. A step before it must not change. Steps from it on
   show how far one corrected candle reaches.
 * Warm-up: the earliest bars are removed. Steps both runs have ready are compared.
 
 A causal violation is only an earlier decision that changed because a later bar changed. A decision is what
 a step records (status, reason, stop, fills, quantity, cash) and the order and stop it leaves for the next
-bar. An earlier indicator that moved while every decision held is sensitivity. So are changes at or after a
-corrected candle and changes after removing warm-up history. Too little comparable history is unknown.
+bar. An earlier indicator that moved while every decision held read a later bar without changing a
+decision. Changes at or after a corrected candle, and changes after removing warm-up history, are
+sensitivity. Too little comparable history is unknown.
+
+The verdict is ``violation`` when any rerun changed an earlier decision, whatever else could not run. It is
+``incomplete`` when no rerun did but a planned rerun could not run (no price beyond the input, the verifier
+refused the changed numbers, the engine stopped on its own check, the fills did not reconcile with the ledger)
+or the correction had nothing earlier to compare. It is ``unknown`` when no rerun gave evidence, and
+``no_violation_found`` otherwise. ``coverage`` beside it says whether every boundary was checked or a sample.
+
+Blind spots: a read that only changes for later prices or volumes inside the input's range, such as a band
+between two input prices; a read of a later bar's wicks, of a later bar that opens and closes at one price,
+or of two later bars in a row that both rise or both fall, since every changed bar is a plain rising or
+falling bar and the copies alternate; and the order of prices inside a bar.
 
 Everything runs in the manifest's fixed Decimal settings. Nothing is written to the home, the experiment
 and its input are not changed, and no network is used. Each rerun counts its bars times the verifier's units
 per bar twice: once for the loop and once for the indicator comparison. One diagnosis reruns the strategy
-at most ``3 * MAX_BOUNDARIES + 3`` times within ``MAX_CHECK_WORK`` units. For the largest experiment v1
-accepts, that is six reruns of 100,000 bars and one boundary, the last bar.
+at most ``3 * MAX_BOUNDARIES + 3`` times within ``MAX_CHECK_WORK`` units. Every boundary is checked only
+when the experiment has at most ``MAX_BOUNDARIES + 1`` bars and its reruns fit that budget, so a heavy pack
+is sampled even on a short experiment. For the largest experiment v1 accepts, that is six reruns of 100,000
+bars and one boundary, the last bar.
 """
 
 from __future__ import annotations
 
 import math
-from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, DecimalException, localcontext
+from decimal import ROUND_CEILING, ROUND_FLOOR, Decimal, DecimalException, InvalidOperation, localcontext
 
 from krellbot.application.experiment_verifier import (
+    _UNRECONCILED,
     MAX_SPOT_WORK,
     ExperimentRefused,
     _candles,
@@ -119,31 +135,69 @@ def _compare(original, changed, start, stop, unqueued=None):
 
 
 def _state(result):
+    """A comparison of the steps before a changed bar."""
     if result is None or not result["compared"]:
         return "unknown"
     if result["changed_decisions"]:
         return "violation"
-    return "sensitive" if result["changed_indicators"] else "stable"
+    return "indicator_read_later_bar" if result["changed_indicators"] else "stable"
 
 
-def _prices(candles):
-    """Flat prices above and below every price in the input, and a volume above every volume, as text.
+def _between(low, high):
+    """The roundest price an attachment holds strictly between two prices, or None."""
+    middle = (low + high) / 2
+    for places in range(17):
+        try:
+            price = middle.quantize(Decimal(1).scaleb(-places), ROUND_CEILING)
+        except InvalidOperation:
+            return None
+        if low < price < high:
+            return price
+    return None
 
-    A price is None when no attachment price lies beyond the input's.
+
+def _levels(candles):
+    """The two prices and the volume of the copy above and of the copy below the input, as text.
+
+    Above: ``high`` is twice the input's highest price, at most 9999999999999999, the largest whole price an
+    attachment holds, and ``low`` lies between the input's highest price and ``high``. The copy is None when the
+    input reaches that price. Below: ``high`` is half the input's lowest price, rounded down to 16 decimal places,
+    and ``low`` lies between zero and ``high``. The copy is None when that half rounds to zero. ``low`` is
+    ``high`` when no price lies between. The volume above is above every volume in the input, at most
+    9999999999999999, so it is not above an input volume that large. The volume below is zero.
     """
     top, bottom = max(c.high for c in candles), min(c.low for c in candles)
-    above = (top * 2).to_integral_value(ROUND_CEILING)
-    if above > _MOST:
-        above = _MOST if top < _MOST else None
+    roof = (top * 2).to_integral_value(ROUND_CEILING)
+    if roof > _MOST:
+        roof = _MOST if top < _MOST else None
     half = bottom / 2
-    below = half.quantize(_LEAST, ROUND_FLOOR) if half < 1 else half.to_integral_value(ROUND_FLOOR)
+    floor = half.quantize(_LEAST, ROUND_FLOOR) if half < 1 else half.to_integral_value(ROUND_FLOOR)
     loud = min((max(c.volume for c in candles) * 2 + 1).to_integral_value(ROUND_CEILING), _MOST)
-    texts = [None if p is None or not p else manifest.amount(p) for p in (above, below)]
-    return texts[0], texts[1], manifest.amount(loud)
+    levels = []
+    for low, high, volume in ((top, roof, loud), (Decimal(0), floor, Decimal(0))):
+        if not high:
+            levels.append(None)
+            continue
+        inner = _between(low, high)
+        prices = (high if inner is None else inner, high, volume)
+        levels.append(dict(zip(("low", "high", "volume"), map(manifest.amount, prices))))
+    return levels[0], levels[1]
 
 
 def _flat(row, price, volume):
     return {"ts_ms": row["ts_ms"], **dict.fromkeys(("open", "high", "low", "close"), price), "volume": volume}
+
+
+def _alternating(rows, level, rising):
+    """The later bars at a copy's two prices: a rising bar, then a falling one, and so on, or falling first."""
+    low, high, volume = level["low"], level["high"], level["volume"]
+    bars = []
+    for k, row in enumerate(rows):
+        opening, closing = (low, high) if (k % 2 == 0) == rising else (high, low)
+        bars.append(
+            {"ts_ms": row["ts_ms"], "open": opening, "high": high, "low": low, "close": closing, "volume": volume}
+        )
+    return bars
 
 
 def _spread(pool, count):
@@ -164,24 +218,43 @@ def _boundaries(rows, count):
     return sorted(picked.union(_spread(others, count - len(picked))))
 
 
-def _rerun(pack, data, rows, cash, costs):
-    """Main's loop on a changed attachment the verifier accepts, or None when it refuses the numbers."""
+def _engine_stopped(error):
+    """Whether the engine's own invariant check raised this AssertionError, rather than any other code."""
+    last = error.__traceback__
+    while last.tb_next is not None:
+        last = last.tb_next
+    return last.tb_frame.f_globals.get("__name__") == Backtester.__module__
+
+
+def _rerun(pack, candles, cash, costs):
+    """Main's loop on a changed copy, or None when it cannot be compared: the verifier refuses its numbers, the
+    engine stops on its own check (as main's engine can when it rounds a changed copy's cash below zero), or the
+    copy's fills do not reconcile with its ledger. Any other error is raised."""
     try:
-        return _trace(pack, _candles(pack, {**data, "candles": rows}), cash, costs)
+        return _trace(pack, candles, cash, costs)
     except ExperimentRefused:
+        return None
+    except AssertionError as error:
+        if not _engine_stopped(error):
+            raise
+        return None
+    except ValueError as error:
+        if error.args != (_UNRECONCILED,):
+            raise
         return None
 
 
-def _future(pack, data, original, boundaries, prices, cash, costs):
-    above, below, loud = prices
+def _future(pack, data, original, boundaries, levels, cash, costs):
+    above, below = levels
     runs = unknown = changed = moved = 0
     first = first_indicator = None
     for b in boundaries:
-        for mutation, price, volume in (("above", above, loud), ("below", below, "0"), ("removed", "0", "0")):
+        for mutation, level in (("above", above), ("below", below), ("removed", None)):
             trace = None
-            if price is not None:
-                later = [] if mutation == "removed" else [_flat(row, price, volume) for row in data["candles"][b:]]
-                trace = _rerun(pack, data, data["candles"][:b] + later, cash, costs)
+            if mutation == "removed" or level is not None:
+                later = [] if level is None else _alternating(data["candles"][b:], level, mutation == "above")
+                rows = data["candles"][:b] + later
+                trace = _rerun(pack, _candles(pack, {**data, "candles": rows}), cash, costs)
             if trace is None:
                 unknown += 1
                 continue
@@ -198,7 +271,12 @@ def _future(pack, data, original, boundaries, prices, cash, costs):
             found = result["first_indicator_index"]
             if found is not None and (first_indicator is None or found < first_indicator["index"]):
                 first_indicator = {"index": found, "boundary": b, "mutation": mutation}
-    state = "unknown" if not runs else "violation" if changed else "sensitive" if first_indicator else "stable"
+    if not runs:
+        state = "unknown"
+    elif changed:
+        state = "violation"
+    else:
+        state = "indicator_read_later_bar" if first_indicator else "stable"
     return {
         "coverage": "none" if not boundaries else "every_step" if boundaries[-1] == len(boundaries) else "sampled",
         "boundaries": boundaries,
@@ -214,14 +292,13 @@ def _future(pack, data, original, boundaries, prices, cash, costs):
     }
 
 
-def _correction(pack, data, candles, original, correction, prices, cash, costs):
+def _correction(pack, data, candles, original, correction, levels, cash, costs):
     n = len(candles)
     synthetic = correction is None
     if synthetic:
-        above, below, loud = prices
-        price, volume = (above, loud) if above is not None else (below, "0")
+        level = levels[0] if levels[0] is not None else levels[1]
         index = n // 2
-        correction = None if price is None else _flat(data["candles"][index], price, volume)
+        correction = None if level is None else _flat(data["candles"][index], level["high"], level["volume"])
     else:
         stamp = correction.get("ts_ms") if isinstance(correction, dict) else None
         index = next(
@@ -231,20 +308,19 @@ def _correction(pack, data, candles, original, correction, prices, cash, costs):
         if index is None:
             raise ValueError("Choose a candle of the experiment's input to correct.")
     if correction is None:
-        return {"index": None, "synthetic": True, "sha256": None, "before": None, "after": None, "state": "unknown"}
+        empty = dict.fromkeys(("index", "candle", "sha256", "before", "after"))
+        return {**empty, "synthetic": True, "state": "unknown"}
     rows = list(data["candles"])
     rows[index] = correction
     corrected = {**data, "candles": rows}
     revised = _candles(pack, corrected)
     if revised[index] == candles[index]:
         raise ValueError("The correction must change a value.")
-    try:
-        trace = _trace(pack, revised, cash, costs)
-    except ExperimentRefused:
-        trace = None
+    trace = _rerun(pack, revised, cash, costs)
     before = None if trace is None else _compare(original, trace, 0, index)
     return {
         "index": index,
+        "candle": dict(correction),
         "synthetic": synthetic,
         "sha256": manifest.digest(corrected),
         "before": before,
@@ -292,16 +368,26 @@ def _warmup(pack, candles, original, drop):
     }
 
 
+def _verdict(future, corrected):
+    """Missing reruns never read as agreement, and a found violation stays a violation."""
+    if "violation" in (future["state"], corrected["state"]):
+        return "violation"
+    if not future["runs"] and corrected["state"] == "unknown":
+        return "unknown"
+    return "incomplete" if future["unknown"] or corrected["state"] == "unknown" else "no_violation_found"
+
+
 def diagnose(home, body, data, *, drop=None, correction=None):
     """Verify a spot experiment, then check whether changing later bars changes earlier steps.
 
     ``drop`` is how many of the earliest bars the warm-up check removes: a tenth of the input by default, at
     least one. ``correction`` is one candle of the input with new values and the same time. By default the
-    middle candle becomes a flat bar above every price in the input.
+    middle candle becomes a flat bar at the higher price of the copy above the input.
 
     Returns the verifier's own result, unchanged, when the experiment does not verify or the home refuses it.
-    Otherwise returns ``checked`` with the future, correction and warm-up checks. Raises ValueError for a
-    malformed or event experiment, data or option.
+    Otherwise returns ``checked`` with the verdict (``causality``), the boundaries' ``coverage`` beside it, and
+    the future, correction and warm-up checks. The warm-up check never changes the verdict. Raises ValueError
+    for a malformed or event experiment, data or option.
     """
     window = body.get("input") if isinstance(body, dict) else None
     if not isinstance(window, dict) or window.get("kind") != "spot":
@@ -318,15 +404,14 @@ def diagnose(home, body, data, *, drop=None, correction=None):
         fits = MAX_CHECK_WORK // (2 * n * _units(pack))
         boundaries = _boundaries(body["sequence"], min(n - 1, MAX_BOUNDARIES, (fits - 3) // 3))
         original = _trace(pack, candles, cash, costs)
-        prices = _prices(candles)
-        future = _future(pack, data, original, boundaries, prices, cash, costs)
-        corrected = _correction(pack, data, candles, original, correction, prices, cash, costs)
+        levels = _levels(candles)
+        future = _future(pack, data, original, boundaries, levels, cash, costs)
+        corrected = _correction(pack, data, candles, original, correction, levels, cash, costs)
         warmup = _warmup(pack, candles, original, max(1, n // 10) if drop is None else drop)
-    states = {future["state"], corrected["state"]}
-    causality = "violation" if "violation" in states else "unknown" if states == {"unknown"} else "no_violation_found"
     return {
         "status": "checked",
-        "causality": causality,
+        "causality": _verdict(future, corrected),
+        "coverage": future["coverage"],
         "input_sha256": body["input"]["sha256"],
         "future": future,
         "correction": corrected,
