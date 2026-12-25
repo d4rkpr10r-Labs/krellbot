@@ -1,6 +1,6 @@
 """Replay a target-weight paper basket over local recordings with one spendable cash balance.
 
-Library only: no route, screen or command calls it yet. It reads no wallet, arms nothing and sends nothing.
+Only the local basket-replay route calls it (`api/grid.py`). It reads no wallet, arms nothing and sends nothing.
 """
 
 from __future__ import annotations
@@ -136,6 +136,8 @@ def _replay(pack, tape):
     threshold = Decimal(str(pack["mode"]["threshold_pct"]))
     with localcontext(FLOOR):
         protection = 1 - Decimal(str(pack["risk"]["stop"]["pct"])) / 100
+    if not protection:  # A 100% stop: 1 - 1 is negative zero under ROUND_FLOOR. Its stops sit at zero.
+        protection = protection.copy_abs()
     assets = sorted(bars)
     holdings = dict.fromkeys(assets, ZERO)
     stops = dict.fromkeys(assets)

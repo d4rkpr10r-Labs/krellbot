@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { getCsrf } from "../../session";
+import { BasketResults, basketSummary, checkedBasket, type Basket } from "./BasketResults";
 import "./GridReplay.signal.css";
 
 type Order = { side: "buy" | "sell"; price: string; qty: string };
@@ -13,6 +14,8 @@ type Result = {
   levels: Level[]; cash: string; fills: Fill[];
   sha256: { pack: string; recording: string; decisions: string; cash: string };
 };
+type Kind = "grid" | "basket";
+type Shown = { kind: "grid"; result: Result } | { kind: "basket"; result: Basket };
 const pageSize = 25;
 const domains = { pack: "Pack", recording: "Recording", decisions: "Ordered decisions", cash: "Cash ledger" } as const;
 // A pack exit has one name in fills and levels.
@@ -38,13 +41,17 @@ function summary(result: Result) {
   return count + " simulated fill" + (count === 1 ? "" : "s") + " · Remaining cash " + result.cash;
 }
 
-function refusal(status: number, answer: { code?: unknown; error?: { message?: unknown } } | null) {
+function told(shown: Shown) {
+  return shown.kind === "grid" ? summary(shown.result) : basketSummary(shown.result);
+}
+
+function refusal(kind: Kind, status: number, answer: { code?: unknown; error?: { message?: unknown } } | null) {
   // Only Tailscale answers 401: it no longer knows this login, as after a restart. A reload opens its login page.
-  if (status === 401) return "This page's session has ended. Reload the page and log in again, then replay the grid again.";
+  if (status === 401) return "This page's session has ended. Reload the page and log in again, then replay the " + kind + " again.";
   // A read-only Tailscale session refuses every POST before the route runs, even this simulation.
   if (status === 403 && answer?.code === "remote_read_only")
-    return "This Tailscale session is read-only, so it can't run this replay. Replay the grid from a local session on this computer.";
-  if (status === 403) return "This page's session has ended. Reload the page, then replay the grid again.";
+    return "This Tailscale session is read-only, so it can't run this replay. Replay the " + kind + " from a local session on this computer.";
+  if (status === 403) return "This page's session has ended. Reload the page, then replay the " + kind + " again.";
   // The route answers with fixed words only. Anything else names no cause.
   const message = answer?.error?.message;
   return typeof message === "string" ? message : "The replay could not run. Reload the workstation and try again.";
@@ -103,9 +110,26 @@ function Results({ result, heading }: { result: Result; heading: Ref<HTMLHeading
   </section>;
 }
 
-export function GridReplay({revision}: {revision: string}) {
+function checkedGrid(answer: { revision_id?: unknown; result?: Result } | null, revision: string): Result | null {
+  const data = answer?.result;
+  if (answer?.revision_id !== revision || data?.version !== 1 || data.mode !== "paper_replay" ||
+      data.sha256?.pack !== revision || !Array.isArray(data.fills) || !Array.isArray(data.levels) ||
+      !["grid_cross", "depth_constrained"].includes(data.model?.id) ||
+      ![data.sha256.recording, data.sha256.decisions, data.sha256.cash].every(value=>/^[a-f0-9]{64}$/.test(value)))
+    return null;
+  return data;
+}
+
+/**
+ * A saved grid or basket replayed on a recording sent with it. Each revision and kind has its own panel. A basket's
+ * panel also needs the saved plan, to check what no digest covers.
+ */
+export function GridReplay(
+  {revision, kind = "grid", plan}: {revision: string; kind?: Kind; plan?: Record<string, unknown>},
+) {
+  const noun = kind === "grid" ? "Grid" : "Basket";
   const [raw, setRaw] = useState("");
-  const [result, setResult] = useState<Result | null>(null);
+  const [shown, setShown] = useState<Shown | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
   const operation = useRef(0);
@@ -122,16 +146,16 @@ export function GridReplay({revision}: {revision: string}) {
     wasBusy.current = busy;
     const active = document.activeElement;
     if (!finished || (active && active !== document.body && active !== replay.current)) return;
-    if (result) heading.current?.focus();
+    if (shown) heading.current?.focus();
     else if (error) alert.current?.focus();
-  }, [busy, result, error]);
+  }, [busy, shown, error]);
   function reset(value:string) {
     operation.current++;
     request.current?.abort();
     request.current = null;
     setRaw(value);
     setError("");
-    setResult(null);
+    setShown(null);
     setBusy(false);
   }
   async function load(file: File) {
@@ -154,25 +178,31 @@ export function GridReplay({revision}: {revision: string}) {
     request.current = controller;
     setBusy(true);
     try {
-      const response = await fetch("/api/v1/strategies/drafts/"+encodeURIComponent(revision)+"/grid-replay",{
+      const response = await fetch("/api/v1/strategies/drafts/"+encodeURIComponent(revision)+"/"+kind+"-replay",{
         method:"POST", credentials:"include", signal:controller.signal,
         headers:{"Content-Type":"application/json","X-Krellbot-CSRF":getCsrf()}, body:raw,
       });
       const answer = await response.json().catch(() => null);
       if (token !== operation.current) return;
       if (!response.ok) {
-        setError(refusal(response.status, answer));
+        setError(refusal(kind, response.status, answer));
         return;
       }
-      const data:Result = answer?.result;
-      if (answer?.revision_id !== revision || data?.version !== 1 || data.mode !== "paper_replay" ||
-          data.sha256?.pack !== revision || !Array.isArray(data.fills) || !Array.isArray(data.levels) ||
-          !["grid_cross", "depth_constrained"].includes(data.model?.id) ||
-          ![data.sha256.recording, data.sha256.decisions, data.sha256.cash].every(value=>/^[a-f0-9]{64}$/.test(value))) {
-        setError("Cannot verify this grid result. Validate the saved revision and try again.");
+      let checked: Shown | null = null;
+      if (kind === "grid") {
+        const result = checkedGrid(answer, revision);
+        if (result) checked = {kind, result};
+      } else {
+        // A basket's answer must also carry the digest of the recording sent, which takes a moment to compute.
+        const result = await checkedBasket(answer, revision, raw, plan);
+        if (token !== operation.current) return;
+        if (result) checked = {kind, result};
+      }
+      if (!checked) {
+        setError("Cannot verify this " + kind + " result. Validate the saved revision and try again.");
         return;
       }
-      setResult(data);
+      setShown(checked);
     } catch {
       if (token === operation.current) setError("Replay unavailable. Check the local connection.");
     } finally {
@@ -182,8 +212,8 @@ export function GridReplay({revision}: {revision: string}) {
       }
     }
   }
-  return <section className="kbot-grid-replay" aria-label="Grid replay">
-    <h4>Grid replay</h4>
+  return <section className="kbot-grid-replay" aria-label={noun + " replay"}>
+    <h4>{noun} replay</h4>
     <p>Choose a local recording up to 1 MiB or paste JSON. This simulation starts with the recording’s cash. It cannot place orders on a paper account.</p>
     <label>Recording file<input type="file" accept=".json,application/json" onChange={event=>{
       const file=event.target.files?.[0];
@@ -194,11 +224,12 @@ export function GridReplay({revision}: {revision: string}) {
     {/* aria-disabled, not disabled, while busy: a disabled button would drop keyboard focus mid-replay. */}
     <button type="button" ref={replay} className={button+" "+button+"--primary"} disabled={!raw.trim()}
       aria-disabled={busy} onClick={run}>
-      Replay grid
+      Replay {kind}
     </button>
     {/* One region, always present, so the replay and then its outcome are each announced once. */}
-    <div role="status">{busy ? "Replaying the recording…" : result ? summary(result) : ""}</div>
+    <div role="status">{busy ? "Replaying the recording…" : shown ? told(shown) : ""}</div>
     {error && <p role="alert" tabIndex={-1} ref={alert}>{error}</p>}
-    {result && <Results result={result} heading={heading}/>}
+    {shown?.kind === "grid" && <Results result={shown.result} heading={heading}/>}
+    {shown?.kind === "basket" && <BasketResults result={shown.result} heading={heading}/>}
   </section>;
 }
