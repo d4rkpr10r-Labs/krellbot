@@ -360,7 +360,7 @@ it("keeps focus on Replay quotes while the replay runs and sends it once", async
   fireEvent.click(button);
   expect(fetch).toHaveBeenCalledTimes(2);
   await settle(answer("partial_fill"));
-  expect(status().textContent).toMatch(/^19 order events/);
+  await waitFor(() => expect(status().textContent).toMatch(/^19 order events/));
   expect(document.activeElement).toBe(button);
   expect(button.textContent).toBe("Replay quotes");
   expect(button.getAttribute("aria-disabled")).toBe("false");
