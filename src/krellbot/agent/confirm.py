@@ -120,6 +120,7 @@ class ConfirmTicket:
     digest: str
     expires_at: float
     pack_sha256: str | None = None
+    entry_generation: int | None = None
 
 
 @dataclass(frozen=True)
@@ -206,6 +207,7 @@ class ConfirmLedger:
         *,
         now: float | None = None,
         pack_sha256: str | None = None,
+        entry_generation: int | None = None,
     ) -> ConfirmTicket:
         """Issue a ticket for ``tool`` with exactly ``params`` (and pack bytes ``pack_sha256``).
 
@@ -230,6 +232,7 @@ class ConfirmLedger:
                 digest=digest,
                 expires_at=at + self._ttl_s,
                 pack_sha256=pack_sha256,
+                entry_generation=entry_generation,
             )
             self._tickets[ticket.id] = _Held(ticket, actor.label)
         return ticket
@@ -242,6 +245,7 @@ class ConfirmLedger:
         *,
         now: float | None = None,
         pack_sha256: str | None = None,
+        entry_generation: int | None = None,
     ) -> ConsumeOutcome:
         """Spend a ticket on ``tool`` with ``params``: ``"ok"``, ``"unknown"`` or ``"mismatch"``.
 
@@ -260,6 +264,8 @@ class ConfirmLedger:
         try:
             digest = params_digest(tool, params)
         except ConfirmParamsError:
+            return "mismatch"
+        if ticket.entry_generation != entry_generation:
             return "mismatch"
         if ticket.tool != tool or not _same(ticket.digest, digest) or not _same_pack(ticket.pack_sha256, pack_sha256):
             return "mismatch"
