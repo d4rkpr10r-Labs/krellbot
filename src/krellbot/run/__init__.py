@@ -1120,11 +1120,20 @@ def tick(
                 if on_pack_completed is not None:
                     on_pack_completed(armed.pack_id, armed.pair)
                 continue
+            # Receipts that wait for an unreadable journal line to be read again.
+            receipts_waiting: list[str] = []
             if armed.mode == "paper":
                 # Before anything reads the journal: a scheduled fill no record
                 # names yet is journaled from the wallet's receipt, once.
                 _journal_unrecorded_installment(
-                    home, journal, now=now, venue=venue, armed=armed, identity=identity, snap=snap
+                    home,
+                    journal,
+                    now=now,
+                    venue=venue,
+                    armed=armed,
+                    identity=identity,
+                    snap=snap,
+                    waiting=receipts_waiting,
                 )
             venue_base = snap_balances.get(base, Decimal(0)) + _held_by_own_stops(
                 venue_obj, snap, home, armed, venue, identity, candles, obligations_view
@@ -2020,6 +2029,11 @@ def tick(
                     # A profit sale of no units sells nothing: it is never
                     # the whole exit.
                     exit_sell = scaled.sell if scaled.sell > 0 else None
+                    if receipts_waiting:
+                        # Its receipt would replace this arm's last one in the
+                        # wallet, which may be one that waits to be journaled.
+                        exit_sell = None
+                        print("profit sale held: a scheduled fill waits for an unreadable journal line", flush=True)
                 elif _tells_own_stops(venue_obj):
                     # A live venue: cancel only this arm's stops, and sell only
                     # once the venue shows none of them open. Otherwise the
@@ -3953,21 +3967,18 @@ def _account_stop(home: Path, intent, *, venue: str, journal, now: float, fills:
 def _record_may_be_unreadable(home: Path, intent, *, venue: str, stop_coid: str | None = None) -> bool:
     """True when an unreadable journal line may hold a record of ``intent`` that accounting it would repeat.
 
-    It may when the intent's earliest readable record, or its bar's, comes
-    before the last unreadable line (``JournalGaps``). With none readable, it
-    may once the venue was looked up for the intent: accounting journals only
-    what a lookup saw, after recording it (``_resolve_obligations``). A stop
-    hold's accounting also reads what its stop's own records explain
-    (``stop_coid``), so those must all be readable too.
+    It may unless a readable record shows that the last unreadable line came
+    before the intent was placed (``JournalGaps.began_after``). That holds
+    whether or not the venue was looked up for it: a scheduled fill's
+    receipt and an operator's resolve journal an intent's quantity without a
+    lookup. A stop hold's accounting also reads what its stop's own records
+    explain (``stop_coid``), so that line must come before the stop too.
     """
     identity = OwnershipIdentity(pack_id=intent.pack_id, venue=venue, pair=intent.pair, mode=intent.mode)
     gaps = journal_gaps(home, identity)
-    if not gaps.unreadable:
-        return False
-    began = gaps.began_after(intent.coid, intent.bar_ts)
-    if began is False or (began is None and intent.last_observation is not None):
-        return True
-    return stop_coid is not None and gaps.began_after(stop_coid) is not True
+    return not gaps.began_after(intent.coid, intent.bar_ts) or (
+        stop_coid is not None and not gaps.began_after(stop_coid)
+    )
 
 
 def _journal_stop_record(intent, *, venue: str, journal, now: float, qty: Decimal, fill_ids: list[str]) -> None:
@@ -4507,16 +4518,16 @@ def _stop_fill_rows(
     debited here either: the tick holds it for the operator
     (``_hold_asserted_stop_fills``), because the assertion may already count it.
 
-    Nor, on paper, is a fill of an order the journal recorded before an
-    unreadable line (``journal_gaps``): that line may be the record that
-    already debited it. It is debited once the line can be read again, or is
-    gone; the paper wallet keeps every fill until then. A live venue lists a
-    fill only while it is among its most recent, so one held there could be
-    gone by then and never be debited: live debits it as before, which can
-    count it twice (owning less) but never not at all. An order credited
-    after that line is a position the journal records after it, so its fills
-    count as usual. With ``order_coids`` the caller has checked its stop
-    first (``_account_stop``).
+    Nor, on paper, is a fill of an order that may have been placed before an
+    unreadable line (``JournalGaps.began_after``): that line may be the
+    record that already debited it. It is debited once the line can be read
+    again, or is gone; the paper wallet keeps every fill until then. A live
+    venue lists a fill only while it is among its most recent, so one held
+    there could be gone by then and never be debited: live debits it as
+    before, which can count it twice (owning less) but never not at all. An
+    order credited after that line is a position the journal records after
+    it, so its fills count as usual. With ``order_coids`` the caller has
+    checked its stop first (``_account_stop``).
 
     Returns one ``{"id", "coid", "qty"}`` row per fill, in the venue's order:
     the record that debits them journals the rows as ``stop_fills`` and their
@@ -4543,7 +4554,7 @@ def _stop_fill_rows(
             gaps = journal_gaps(home, identity) if order_coids is None and identity.mode == "paper" else None
         if _unlinked_sell_coid(identity, fill_id) in held or order_coid in (asserted or set()):
             continue
-        if gaps is not None and order_coid not in gaps.credited and gaps.began_after(order_coid) is not True:
+        if gaps is not None and order_coid not in gaps.credited and not gaps.began_after(order_coid):
             continue
         seen.add(fill_id)
         rows.append({"id": fill_id, "coid": order_coid, "qty": str(Decimal(str(fill.qty)))})
@@ -5866,6 +5877,7 @@ def _journal_unrecorded_installment(
     armed: kb_config.ArmedPack,
     identity: OwnershipIdentity,
     snap: Any,
+    waiting: list[str] | None = None,
 ) -> bool:
     """Journal the run's last scheduled paper fill of each arm number when no journal record names its order.
 
@@ -5885,8 +5897,11 @@ def _journal_unrecorded_installment(
     ``entry_coid`` so the stop's fill is debited by the tick that sees it.
     ``resolved_coid`` keeps ``_account_intent`` from journaling the same
     order again. A receipt is left alone when the journal names its coid, or
-    when its bar has a tick record: that record already counted the fill.
-    Nothing is sent.
+    when a tick record of its bar journaled what it bought or sold (its coid
+    or an ``entry_qty``, or the sale's ``exit_qty``): that record already
+    counted the fill. A record of its bar that journaled neither, as a tick
+    writes when it decides the bar again while the bar's record cannot be
+    read, did not. Nothing is sent.
 
     An applied revision, or a stop and a start, gives the run a new arm
     number before its next check can journal the last arm's receipt. That
@@ -5904,10 +5919,12 @@ def _journal_unrecorded_installment(
     (``_account_intent`` settles a sale that was never marked sent).
 
     While an unreadable journal line may be the record that counted the fill
-    (``journal_gaps``: nothing readable of the order or its bar comes after
-    that line), the receipt waits. The wallet keeps it, and no new scheduled
-    fill can replace it while the journal is unreadable, since entries are
-    held, so it is journaled once the line can be read again, or is gone.
+    (``JournalGaps.began_after``: nothing readable shows that the line came
+    before the order), the receipt waits, and is journaled once the line can
+    be read again, or is gone. Its coid is added to ``waiting``. The wallet
+    keeps the receipt until the arm's next scheduled fill replaces it, and
+    none can meanwhile: no scheduled buy is made while a line is unreadable,
+    and the tick holds the arm's profit sale while one of its receipts waits.
 
     Close position runs it too, on its own snapshot, before it works out
     what the arm owns (``_close_locked``). Otherwise a fill of the stop that
@@ -5949,13 +5966,22 @@ def _journal_unrecorded_installment(
             named = stop_fill_history(home, identity)[0]
         if coid in named:
             continue
-        if _already_journaled(home, armed.pack_id, bar_ms, venue=venue, pair=armed.pair):
+        if _already_journaled(
+            home,
+            armed.pack_id,
+            bar_ms,
+            venue=venue,
+            pair=armed.pair,
+            carrying=partial(_journaled_receipt, coid=coid, sale=sale),
+        ):
             continue
         if sale and _has_resolved_record(home, coid):
             continue
         if gaps is None:
             gaps = journal_gaps(home, identity)
-        if gaps.began_after(coid, bar_ms) is not True:
+        if not gaps.began_after(coid, bar_ms):
+            if waiting is not None:
+                waiting.append(coid)
             continue
         qty = sum(
             (
@@ -5989,6 +6015,19 @@ def _journal_unrecorded_installment(
     return bool(journaled)
 
 
+def _journaled_receipt(detail: dict, *, coid: str, sale: bool) -> bool:
+    """Whether a tick record of a receipt's bar journaled its fill.
+
+    A buy's record names its coid or credits an ``entry_qty``; a sale's debits an ``exit_qty``.
+    """
+    if not sale and detail.get("entry_coid") == coid:
+        return True
+    try:
+        return Decimal(str(detail.get("exit_qty" if sale else "entry_qty") or "0")) > 0
+    except (ArithmeticError, ValueError):
+        return False
+
+
 def _record_tick(
     journal: Callable[[dict], Path],
     *,
@@ -6008,9 +6047,19 @@ def _record_tick(
 
 
 def _already_journaled(
-    home: Path, pack_id: str, bar_ts: int, *, venue: str, pair: str, require_readable: bool = False
+    home: Path,
+    pack_id: str,
+    bar_ts: int,
+    *,
+    venue: str,
+    pair: str,
+    require_readable: bool = False,
+    carrying: Callable[[dict], bool] | None = None,
 ) -> bool:
-    """Ticks skip gaps. A revision changing order IDs needs a readable history even after a match."""
+    """Ticks skip gaps. A revision changing order IDs needs a readable history even after a match.
+
+    With ``carrying``, only a record whose detail it accepts counts.
+    """
     from krellbot.run.reconcile import _tick_records
 
     found = False
@@ -6034,6 +6083,8 @@ def _already_journaled(
         # Neither a reconciled outcome nor an operator close is the
         # tick's own evaluation of the bar, so the bar still runs.
         if isinstance(detail, dict) and detail.get("reason") in (RECONCILED_REASON, CLOSE_REASON):
+            continue
+        if carrying is not None and not (isinstance(detail, dict) and carrying(detail)):
             continue
         recorded_pair = detail.get("pair") if isinstance(detail, dict) else None
         # Ambiguous legacy dimensions remain conservative wildcards.
