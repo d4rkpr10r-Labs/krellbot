@@ -8,10 +8,13 @@ fake keyring, no venue transport, and an injected app clock.
 
 import asyncio
 import hmac
+import itertools
 import json
+import threading
 from datetime import datetime, timezone
 from decimal import Decimal
 from hashlib import sha256
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
@@ -25,11 +28,13 @@ from krellbot.application.strategy import DraftNotRunnable, StrategyDraftService
 from tests.test_ns06_api import TEST_PORT, _default_host_header, asgi_call
 from tests.test_ns06_jobs import _auth_headers, _bootstrap_session, _build_app
 from tests.test_recurring_spot_orders import fixture, plan, step
+from tests.test_strategy_bundle_round_trip import UNRELATED_READ_PATH, _request
 
 PATH = "/api/v1/alerts/tradingview"
 NOW = fixture.NOW_S
 KEY = "b" * 64
 RULE = "sui-start"
+BALANCE = "750.5"  # starting cash, spelled as configured
 SERVICE, USERNAME = "krellbot:tradingview", "signing-key"
 
 
@@ -48,7 +53,7 @@ def encoded(data):
     return json.dumps(data).encode()
 
 
-def signature(revision, body, *, generation=0, key=KEY, balance="1000"):
+def signature(revision, body, *, generation=0, key=KEY, balance=BALANCE):
     prefix = f"tradingview.paper.v1\n{revision}\n{balance}\n{generation}\n".encode()
     return ("X-Krellbot-Signature", hmac.digest(bytes.fromhex(key), prefix + body, "sha256").hex())
 
@@ -66,8 +71,8 @@ def deliver(app, headers, revision, data=None, *, generation=0):
     return post(app, headers, body, signature(revision, body, generation=generation))
 
 
-def status_of(app, headers):
-    status, answer_headers, raw, _ = asgi_call(app, method="GET", path=PATH, headers=_default_host_header() + headers)
+def status_of(app, headers, path=PATH):
+    status, answer_headers, raw, _ = asgi_call(app, method="GET", path=path, headers=_default_host_header() + headers)
     return status, dict(answer_headers), json.loads(raw)
 
 
@@ -92,7 +97,7 @@ def configured(home, monkeypatch, fresh_keyring):
     drafts = StrategyDraftService(home)
     revision = drafts.create(plan())["revision_id"]
     assert drafts.validate(revision)["runnable"]
-    for name, value in {"REVISION": revision, "BALANCE": "1000", "RULE": RULE}.items():
+    for name, value in {"REVISION": revision, "BALANCE": BALANCE, "RULE": RULE}.items():
         monkeypatch.setenv("KRELLBOT_TRADINGVIEW_" + name, value)
     fresh_keyring.set_password(SERVICE, USERNAME, KEY)
     return revision, *start(home)
@@ -106,7 +111,7 @@ def test_signed_entry_alert_arms_the_configured_paper_revision_once(home, monkey
         "mode": "paper",
         "revision_id": revision,
         "rule_id": RULE,
-        "starting_cash": "1000",
+        "starting_cash": BALANCE,
         "generation": 0,
         "frozen": False,
     }
@@ -116,6 +121,9 @@ def test_signed_entry_alert_arms_the_configured_paper_revision_once(home, monkey
     for i in range(3):
         status, answer_headers, answer = post(app, [*headers[:i], *headers[i + 1 :]], body, signed)
         assert status == 403 and "code" not in answer and answer_headers["cache-control"] == "no-store"
+    for refused in (headers[:2], [("Origin", "http://example.com"), *headers[1:]]):
+        status, answer_headers, answer = status_of(app, refused)
+        assert status == 403 and "code" not in answer and answer_headers["cache-control"] == "no-store"
     assert not config.load_config(home).armed
 
     status, answer_headers, answer = post(app, headers, body, signed)
@@ -123,7 +131,9 @@ def test_signed_entry_alert_arms_the_configured_paper_revision_once(home, monkey
     assert answer_headers["cache-control"] == "no-store"
     (armed,) = config.load_config(home).armed
     assert (armed.mode, armed.venue, armed.pair) == ("paper", "kraken", "SUIUSD")
-    assert (armed.pack_sha256, armed.starting_cash) == (revision, Decimal(1000))
+    assert (armed.pack_sha256, armed.starting_cash) == (revision, Decimal(BALANCE))
+    assert Path(armed.pack_path).parts[-2:] == ("agent-packs", f"{revision}.json")  # the verified copy
+    assert json.loads(history(home).read_text())["code"] == "armed"
     assert StrategyDraftService(home).get(revision)["state"] == "deployed"
     assert step(home, monkeypatch, "10")["outcome"] == "filled"
     assert len(fixture._wallet(home, "kraken")["recent_fills"]) == 1
@@ -149,7 +159,10 @@ def test_signed_entry_alert_arms_the_configured_paper_revision_once(home, monkey
 def test_alerts_stay_off_without_a_paper_target_and_a_keychain_signing_key(
     home, monkeypatch, configured, fresh_keyring
 ):
+    from krellbot.api import tradingview as api
+
     revision, app, headers = configured
+    monkeypatch.setattr(api, "_monotonic", itertools.count(0, 61).__next__)  # never near the rate limit
     body = encoded(alert())
     signed = signature(revision, body)
 
@@ -158,9 +171,21 @@ def test_alerts_stay_off_without_a_paper_target_and_a_keychain_signing_key(
         read, _, shown = status_of(app, headers)
         return (status, answer["code"], read, shown["code"]) == (403, "alerts_disabled", 403, "alerts_disabled")
 
-    monkeypatch.delenv("KRELLBOT_TRADINGVIEW_REVISION")
-    assert off()
-    monkeypatch.setenv("KRELLBOT_TRADINGVIEW_REVISION", revision)
+    good = {"REVISION": revision, "RULE": RULE, "BALANCE": BALANCE}
+    for name, unusable in (
+        ("REVISION", None),
+        ("RULE", None),
+        ("RULE", "Sui-Start"),
+        ("BALANCE", None),
+        ("BALANCE", "0"),
+        ("BALANCE", "1e3"),
+    ):
+        if unusable is None:
+            monkeypatch.delenv("KRELLBOT_TRADINGVIEW_" + name)
+        else:
+            monkeypatch.setenv("KRELLBOT_TRADINGVIEW_" + name, unusable)
+        assert off(), (name, unusable)
+        monkeypatch.setenv("KRELLBOT_TRADINGVIEW_" + name, good[name])
     fresh_keyring.delete_password(SERVICE, USERNAME)
     monkeypatch.setenv("KRELLBOT_TRADINGVIEW_SECRET", KEY)  # an environment key is never read
     assert off()
@@ -195,7 +220,7 @@ def test_an_unsigned_or_wrongly_signed_alert_is_refused_before_anything_is_writt
         "uppercase": [("X-Krellbot-Signature", good[1].upper())],
         "other_key": [signature(revision, body, key="c" * 64)],
         "altered": [signature(revision, encoded(alert(NOW - 1)))],
-        "other_balance": [signature(revision, body, balance="1000.0")],
+        "other_balance": [signature(revision, body, balance="750.50")],
     }[case]
     status, answer_headers, answer = post(app, headers, body, *extra)
     code = "invalid_signature" if case in {"other_key", "altered", "other_balance"} else "signature_required"
@@ -209,7 +234,7 @@ def test_an_unsigned_or_wrongly_signed_alert_is_refused_before_anything_is_writt
     ("data", "code"),
     [
         (alert(NOW - 61), "invalid_alert_time"),
-        (alert(NOW + 1), "invalid_alert_time"),
+        (alert(NOW + 31), "invalid_alert_time"),
         (alert(mode="live"), "invalid_alert"),
         (alert(rule_id="foreign"), "wrong_rule_or_signal"),
         (alert(ticker="KRAKEN:BTCUSD"), "wrong_ticker"),
@@ -223,6 +248,13 @@ def test_a_signed_but_stale_future_or_foreign_alert_never_arms(home, configured,
     assert not config.load_config(home).armed and not history(home).exists()
 
 
+@pytest.mark.parametrize("ts", [NOW - 60, NOW + 30])
+def test_an_alert_a_minute_old_or_30_seconds_ahead_still_arms(home, configured, ts):
+    revision, app, headers = configured
+    assert deliver(app, headers, revision, alert(ts))[2]["code"] == "armed"
+    assert json.loads(history(home).read_text())["occurred"] == ts
+
+
 def test_the_rate_limit_counts_accepted_and_refused_requests_per_rolling_minute(home, monkeypatch, configured):
     from krellbot.api import tradingview as api
 
@@ -230,11 +262,15 @@ def test_the_rate_limit_counts_accepted_and_refused_requests_per_rolling_minute(
     clock = [1000]
     monkeypatch.setattr(api, "_monotonic", lambda: clock[0])
     assert deliver(app, headers, revision)[2]["code"] == "armed"
-    for _ in range(api.ATTEMPTS_PER_MINUTE - 1):
+    # Main's gate and the loopback check refuse these before anything counts.
+    assert post(app, headers[1:], encoded(alert()))[0] == 403
+    assert post(app, headers, encoded(alert()), ("X-Forwarded-For", "127.0.0.1"))[2]["code"] == "alerts_disabled"
+    for _ in range(11):  # twelve requests a minute in all, accepted or refused
         assert post(app, headers, encoded(alert()))[2]["code"] == "signature_required"
     clock[0] += 59
     status, answer_headers, answer = deliver(app, headers, revision)
-    assert (status, answer["code"]) == (429, "alert_rate_limit") and answer_headers["cache-control"] == "no-store"
+    assert (status, answer["code"]) == (429, "alert_rate_limit")
+    assert (answer_headers["cache-control"], answer_headers["retry-after"]) == ("no-store", "1")
     clock[0] += 1
     assert deliver(app, headers, revision)[2]["code"] == "alert_already_seen"
 
@@ -300,14 +336,27 @@ def test_a_proxied_queried_oversized_or_non_json_alert_is_refused(home, configur
     for proxy in (("Forwarded", "for=127.0.0.1"), ("X-Forwarded-For", "127.0.0.1"), ("Tailscale-User-Login", "x")):
         status, _, answer = post(app, headers, body, signed, proxy)
         assert (status, answer["code"]) == (403, "alerts_disabled")
-    status, _, answer = post(app, headers, body, signed, path=PATH + "?mode=live")
-    assert (status, answer["code"]) == (403, "alerts_disabled")
+        read, _, shown = status_of(app, [*headers, proxy])
+        assert (read, shown) == (status, answer)
+    for query in ("?mode=live", "?&"):
+        status, _, answer = post(app, headers, body, signed, path=PATH + query)
+        assert (status, answer["code"]) == (403, "alerts_disabled")
+        read, _, shown = status_of(app, headers, path=PATH + query)
+        assert (read, shown) == (status, answer)
     status, _, answer = post(app, headers, body, signed, content_type="text/plain")
     assert (status, answer["code"]) == (400, "expected_json")
     large = encoded(alert(extra="x" * 4096))
     status, _, answer = post(app, headers, large, signature(revision, large))
     assert (status, answer["code"]) == (413, "alert_too_large")
     assert not config.load_config(home).armed
+
+
+def test_an_alert_of_exactly_4_kib_still_arms(home, configured):
+    revision, app, headers = configured
+    body = encoded(alert())
+    body += b" " * (4096 - len(body))
+    status, _, answer = post(app, headers, body, signature(revision, body))
+    assert (status, answer["code"]) == (200, "armed")
 
 
 @pytest.mark.parametrize("stored", ['{"occurred":1}', "{", "[]", '{"occurred":true}'])
@@ -367,6 +416,7 @@ def test_a_policy_refusal_is_journaled_and_consumes_the_alert(home, configured):
     )
     status, _, answer = deliver(app, headers, revision)
     assert (status, answer["code"]) == (409, "user_policy_denied") and answer["message"]
+    assert json.loads(history(home).read_text())["code"] == "user_policy_denied"
     policy.unlink()
     assert deliver(app, headers, revision)[2]["code"] == "alert_already_seen"
     (receipt,) = receipts(home)
@@ -378,7 +428,7 @@ def test_a_policy_refusal_is_journaled_and_consumes_the_alert(home, configured):
     assert not config.load_config(home).armed
 
 
-def test_an_alert_waits_for_another_process_and_is_never_handled_twice(home, monkeypatch, configured):
+def test_a_held_alert_lock_refuses_the_alert_and_a_second_app_cannot_repeat_it(home, monkeypatch, configured):
     from krellbot.application import tradingview_delivery
 
     revision, app, headers = configured
@@ -439,6 +489,102 @@ def test_alert_routes_read_files_and_the_keychain_off_the_event_loop(home, monke
     assert deliver(app, headers, revision)[2]["code"] == "armed"
     assert {name for name, _ in calls} == {"freeze_state", "get_password", "arm"}
     assert not any(loop for _, loop in calls), calls
+
+
+class _HeldKeychain:
+    """Holds the first keychain read in its worker thread until ``release`` is set, and counts every read."""
+
+    def __init__(self, monkeypatch, keyring):
+        self.release = threading.Event()
+        self.reads = 0
+        self._signal = lambda: None
+        real = keyring.get_password
+
+        def get_password(service, username):
+            self.reads += 1
+            if self.reads == 1:
+                self._signal()
+                if not self.release.wait(60):
+                    raise RuntimeError("the held keychain read was never released")
+            return real(service, username)
+
+        monkeypatch.setattr(keyring, "get_password", get_password)
+
+    def inside(self):
+        """An event of the running loop, set once the first read is held."""
+        loop = asyncio.get_running_loop()
+        event = asyncio.Event()
+        self._signal = lambda: loop.call_soon_threadsafe(event.set)
+        return event
+
+
+def test_alert_requests_take_one_worker_at_a_time_and_give_it_back(home, monkeypatch, configured, fresh_keyring):
+    revision, app, headers = configured
+    held = _HeldKeychain(monkeypatch, fresh_keyring)
+    auth = [("Host", f"127.0.0.1:{TEST_PORT}"), *headers]
+    body = encoded(alert())
+    signed = [*auth, ("Content-Type", "application/json"), signature(revision, body)]
+    seen = {}
+
+    async def scenario():
+        inside = held.inside()
+        first = asyncio.ensure_future(_request(app, "GET", PATH, auth))
+        try:
+            await asyncio.wait_for(inside.wait(), 30)
+            # Refused at once, in no worker, while the first request's keychain read waits.
+            seen["busy"] = [
+                await asyncio.wait_for(_request(app, "GET", PATH, auth), 10),
+                await asyncio.wait_for(_request(app, "POST", PATH, signed, body), 10),
+            ]
+            seen["unrelated"] = await asyncio.wait_for(_request(app, "GET", UNRELATED_READ_PATH, auth), 10)
+            seen["reads"], seen["held"] = held.reads, not first.done()
+        finally:
+            held.release.set()
+        seen["first"] = await asyncio.wait_for(first, 30)
+        seen["next"] = await asyncio.wait_for(_request(app, "POST", PATH, signed, body), 30)
+
+    asyncio.run(scenario())
+    for status, answer_headers, raw in seen["busy"]:
+        assert (status, json.loads(raw)["code"], answer_headers["cache-control"]) == (409, "alert_busy", "no-store")
+    assert seen["unrelated"][0] == 200 and seen["held"] and seen["reads"] == 1
+    assert seen["first"][0] == 200
+    assert (seen["next"][0], json.loads(seen["next"][2])["code"]) == (200, "armed")
+
+
+def test_a_cancelled_alert_request_keeps_its_worker_until_the_thread_ends(home, monkeypatch, configured, fresh_keyring):
+    revision, app, headers = configured
+    held = _HeldKeychain(monkeypatch, fresh_keyring)
+    auth = [("Host", f"127.0.0.1:{TEST_PORT}"), *headers]
+    body = encoded(alert())
+    signed = [*auth, ("Content-Type", "application/json"), signature(revision, body)]
+    seen = {}
+
+    async def scenario():
+        loop = asyncio.get_running_loop()
+        inside = held.inside()
+        first = asyncio.ensure_future(_request(app, "POST", PATH, signed, body))
+        try:
+            await asyncio.wait_for(inside.wait(), 30)
+            first.cancel()
+            seen["first"] = (await asyncio.gather(first, return_exceptions=True))[0]
+            seen["while_it_runs"] = await asyncio.wait_for(_request(app, "GET", PATH, auth), 10)
+        finally:
+            held.release.set()
+        deadline = loop.time() + 30
+        while True:
+            answer = await asyncio.wait_for(_request(app, "GET", PATH, auth), 30)
+            if answer[0] != 409 or loop.time() > deadline:
+                break
+            await asyncio.sleep(0.01)
+        seen["after"] = answer
+
+    asyncio.run(scenario())
+    assert isinstance(seen["first"], asyncio.CancelledError), seen["first"]
+    assert json.loads(seen["while_it_runs"][2])["code"] == "alert_busy"
+    assert seen["after"][0] == 200
+    # The cancelled request's alert was still handled to the end, once.
+    assert len(config.load_config(home).armed) == 1
+    assert json.loads(history(home).read_text())["code"] == "armed"
 
 
 def test_the_alert_routes_do_not_exist_while_tailscale_serve_is_on(home):

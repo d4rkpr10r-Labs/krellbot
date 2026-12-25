@@ -24,6 +24,7 @@ KEYRING_SERVICE = "krellbot:tradingview"
 KEYRING_USERNAME = "signing-key"
 ACTOR = "tradingview"
 MAX_AGE_SECONDS = 60
+MAX_AHEAD_SECONDS = 30  # a clock a little behind the sender's, as the operations webhook allows
 _HEX64 = re.compile("[0-9a-f]{64}")
 _RULE = re.compile("[a-z0-9][a-z0-9_-]{0,63}")
 _BALANCE = re.compile(r"[1-9][0-9]{0,8}(?:\.[0-9]{1,8})?")
@@ -38,12 +39,12 @@ REFUSALS = {
     "signature_required": (403, "Send each alert with exactly one signature."),
     "expected_json": (400, "Send the alert as JSON."),
     "alert_too_large": (413, "The alert is larger than 4 KiB."),
-    "entries_frozen": (409, "New paper entries are paused, so no alert can arm paper now."),
+    "entries_frozen": (409, "New entries are frozen, so no alert can arm paper now."),
     "invalid_signature": (403, "The signature does not match this alert."),
     "invalid_alert": (400, "Krellbot cannot read this TradingView alert."),
     "wrong_rule_or_signal": (400, "Only an entry alert for the configured rule can arm paper."),
-    "alert_busy": (409, "Another alert is being handled. Try again."),
-    "invalid_alert_time": (400, "The alert is more than a minute old or dated in the future."),
+    "alert_busy": (409, "Another alert request is being handled. Try again."),
+    "invalid_alert_time": (400, "The alert is more than a minute old or more than 30 seconds ahead."),
     "revision_unavailable": (409, "The configured strategy revision is missing, changed or not runnable."),
     "wrong_ticker": (400, "The alert names a different market than the configured strategy."),
     "alert_history_unavailable": (409, "Krellbot cannot read this rule's alert history, so it refuses the alert."),
@@ -104,13 +105,10 @@ def _target(home, route):
     drafts = StrategyDraftService(home)
     path, pack = drafts.pack_for_arm(route.revision)
     raw = drafts.canonical_bytes(route.revision)
-    if hashlib.sha256(raw).hexdigest() != route.revision or json.loads(raw) != pack:
+    if hashlib.sha256(raw).hexdigest() != route.revision:
         raise ValueError("revision changed")
     (market,) = pack["markets"]
-    venue, pair = market["venue"], market["pair"]
-    if not isinstance(venue, str) or not isinstance(pair, str):
-        raise TypeError("market unnamed")
-    return drafts, path, raw, pack["id"], venue, pair
+    return drafts, path, raw, pack["id"], market["venue"], market["pair"]
 
 
 def _cursor_path(home, rule):
@@ -150,16 +148,17 @@ def deliver(home, route: Mapping, signature: str, body: bytes, clock) -> tuple[i
         return refusal("invalid_signature")
     try:
         alert = preview_alert(body)
-        stamp = int(datetime.fromisoformat(alert["occurred_at"][:-1] + "+00:00").timestamp())
-    except (ValueError, OverflowError):
+    except ValueError:
         return refusal("invalid_alert")
+    # preview_alert checked the spelling and the date, and returns strings.
+    stamp = int(datetime.fromisoformat(alert["occurred_at"][:-1] + "+00:00").timestamp())
     if alert["signal"] != "entry" or alert["rule_id"] != route.rule:
         return refusal("wrong_rule_or_signal")
     with config.home_file_lock(home, _LOCK) as acquired:
         if not acquired:
             return refusal("alert_busy")
         now = clock()
-        if not 0 <= now - stamp <= MAX_AGE_SECONDS:
+        if not -MAX_AHEAD_SECONDS <= now - stamp <= MAX_AGE_SECONDS:
             return refusal("invalid_alert_time")
         try:
             drafts, path, raw, pack_id, venue, pair = _target(home, route)

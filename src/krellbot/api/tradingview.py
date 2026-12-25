@@ -1,11 +1,13 @@
 """Signed TradingView entry alerts from a paired session on this computer, for paper only.
 
 Each route runs main's session gate first; the alert checks only add to it.
-Registered only while Tailscale Serve is off.
+Registered only while Tailscale Serve is off. Every answer these routes give,
+the gate's refusals included, is ``no-store``.
 """
 
 import asyncio
 import ipaddress
+import math
 import re
 import time
 from collections import deque
@@ -24,11 +26,15 @@ _SIGNATURE = re.compile("[0-9a-f]{64}")
 _monotonic = time.monotonic  # tests replace it: no wall-clock races
 
 
-def _answer(status, code, message=None):
+class _Busy(Exception):
+    """This app already has an alert job in the default thread pool."""
+
+
+def _answer(status, code, message=None, extra=None):
     body = {"code": code, "mode": "paper"}
     if message is not None:
         body["message"] = message
-    return JSONResponse(body, status_code=status, headers=_HEADERS)
+    return JSONResponse(body, status_code=status, headers={**_HEADERS, **(extra or {})})
 
 
 def _refused(code):
@@ -45,7 +51,7 @@ def _local(request):
         return (
             request.client is not None
             and ipaddress.ip_address(request.client.host).is_loopback
-            and not request.query_params
+            and not request.scope["query_string"]
             and not any(
                 name == "forwarded" or name.startswith(("x-forwarded-", "tailscale-")) for name in request.headers
             )
@@ -54,13 +60,45 @@ def _local(request):
         return False
 
 
+def _status(home, allow_fake):
+    return mapping(allow_injected_fake_backend=allow_fake), freeze_state(home)
+
+
+def _receive(home, allow_fake, signature, body, clock):
+    route = mapping(allow_injected_fake_backend=allow_fake)
+    if route is None:
+        return refusal("alerts_disabled")
+    return deliver(home, route, signature, body, clock)
+
+
 def register(app: FastAPI):
     from krellbot.api.app import _app_now, _gate_get, _gate_state_change
 
     attempts = deque()
+    jobs = set()  # this app's alert job in the default thread pool, while its thread runs
 
-    def _status(home, allow_fake):
-        return mapping(allow_injected_fake_backend=allow_fake), freeze_state(home)
+    async def one_job(work, *args):
+        """Run ``work`` in the default thread pool, or raise ``_Busy`` at once while this app has an alert job there.
+
+        As ``_run_bundle_import`` does, admission is decided on the event loop,
+        GET and POST together, so a keychain read that waits (a locked keyring,
+        a macOS prompt) or the home lock holds one worker at most. The place
+        is given back when the job's thread is done, whether it answered or
+        raised. A cancelled request's job is shielded and keeps the place until
+        then.
+        """
+        if jobs:
+            raise _Busy
+        job = asyncio.ensure_future(asyncio.to_thread(work, *args))
+        jobs.add(job)
+
+        def give_back(done):
+            jobs.discard(done)
+            if not done.cancelled():
+                done.exception()  # seen: a cancelled request leaves no "never retrieved" warning
+
+        job.add_done_callback(give_back)
+        return await asyncio.shield(job)
 
     @app.get(PATH)
     async def status(request: Request):
@@ -71,7 +109,9 @@ def register(app: FastAPI):
         if not _local(request):
             return _refused("alerts_disabled")
         try:
-            route, freeze = await asyncio.to_thread(_status, state.home, state.keys_allow_fake_backend)
+            route, freeze = await one_job(_status, state.home, state.keys_allow_fake_backend)
+        except _Busy:
+            return _refused("alert_busy")
         except Exception:  # noqa: BLE001 — no paths, payloads or keychain text in answers
             return _refused("check_paper_status")
         if route is None:
@@ -96,19 +136,13 @@ def register(app: FastAPI):
             return _no_store(denied)
         if not _local(request):
             return _refused("alerts_disabled")
-        # Every request past the session gate counts, accepted or refused.
+        # Each POST that passes the session and loopback checks counts, whatever its answer.
         now = _monotonic()
         while attempts and attempts[0] <= now - 60:
             attempts.popleft()
         if len(attempts) >= ATTEMPTS_PER_MINUTE:
-            return _refused("alert_rate_limit")
+            return _answer(*refusal("alert_rate_limit"), {"Retry-After": str(math.ceil(attempts[0] + 60 - now))})
         attempts.append(now)
-        try:
-            route = await asyncio.to_thread(mapping, allow_injected_fake_backend=state.keys_allow_fake_backend)
-        except Exception:  # noqa: BLE001
-            return _refused("check_paper_status")
-        if route is None:
-            return _refused("alerts_disabled")
         signatures = request.headers.getlist("x-krellbot-signature")
         if len(signatures) != 1 or not _SIGNATURE.fullmatch(signatures[0]):
             return _refused("signature_required")
@@ -120,9 +154,11 @@ def register(app: FastAPI):
                 return _refused("alert_too_large")
             raw.extend(chunk)
         try:
-            outcome = await asyncio.to_thread(
-                deliver, state.home, route, signatures[0], bytes(raw), lambda: _app_now(state)
+            outcome = await one_job(
+                _receive, state.home, state.keys_allow_fake_backend, signatures[0], bytes(raw), lambda: _app_now(state)
             )
+        except _Busy:
+            return _refused("alert_busy")
         except Exception:  # noqa: BLE001 — no local state, paths, payloads or credentials in errors
             return _refused("check_paper_status")
         return _answer(*outcome)
