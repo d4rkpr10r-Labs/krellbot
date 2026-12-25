@@ -4372,6 +4372,30 @@ def venue_mode_refusal(home: Path, venue: str, mode: str) -> str | None:
     return None
 
 
+def _unread_paper_market(home: Path, pack_path: Path, venue: str) -> str | None:
+    """The pack's pair on ``venue`` if an unread paper record in config.json holds that market, else None.
+
+    ``reservations.would_over_reserve`` cannot value such a run, so it refuses
+    every new paper arm while the run is saved. On the run's own market that
+    refusal becomes ``already_armed``, the answer a readable run there gets.
+    Only a record naming this venue, this pair and mode ``paper`` counts: a
+    record without a readable venue, pair or mode changes no answer.
+    """
+    try:
+        pair = _resolve_pair(pack_path, venue)
+        unread = kb_config.load_config(home).unread
+    except (ArithmeticError, AttributeError, OSError, TypeError, ValueError, RecursionError):
+        return None
+    held = any(
+        isinstance(entry, dict)
+        and entry.get("mode") == "paper"
+        and entry.get("venue") == venue
+        and entry.get("pair") == pair
+        for entry in unread
+    )
+    return pair if pair and held else None
+
+
 class PaperService:
     """Single application-service boundary for paper commands."""
 
@@ -4549,6 +4573,9 @@ class PaperService:
                 new_cap=cap,
             )
         ):
+            held = _unread_paper_market(self._home, pack_path, venue)
+            if held is not None:
+                return self._refusal(CODE_ALREADY_ARMED, f"already armed: {venue} {held}", correlation_id, rev_before)
             return self._refusal(
                 CODE_OVER_RESERVED,
                 "combined paper reservation would exceed account cash",
