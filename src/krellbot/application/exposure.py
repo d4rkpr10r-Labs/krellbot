@@ -206,6 +206,16 @@ def paper_exposure(home: Path, *, observed: bool = True) -> dict:
             sources[source] = "available"
         except (KeyError, OSError, ValueError, ArithmeticError, TypeError, AttributeError, sqlite3.Error, StoreError):
             sources[source] = "unavailable"
+    from krellbot.application.forward import pools as forward_pools
+
+    try:
+        accounts = forward_pools(Path(home))
+    except OSError:
+        accounts = [None]
+    # A home without forward paper accounts reads as before. One that cannot be read is unknown, never empty.
+    if accounts:
+        pools.extend(pool for pool in accounts if pool is not None)
+        sources["forward"] = "unavailable" if None in accounts else "available"
     if observed:
         from krellbot.application.global_loss import value_pools
 
