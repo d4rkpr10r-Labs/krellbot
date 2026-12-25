@@ -1,5 +1,6 @@
 """A newly recorded price reference and reconciliation hold can explain a later replay."""
 
+import os
 from decimal import Decimal
 from pathlib import Path
 
@@ -72,7 +73,10 @@ def test_actual_reconciliation_hold_is_named_even_after_the_obligation_clears(ho
     assert bar["attribution"]["gate"] == "different"
 
 
-@pytest.mark.parametrize("fields", [{}, {"reconcile_blocked": "yes", "modeled_px": "NaN"}])
+@pytest.mark.parametrize(
+    "fields",
+    [{}, {"reconcile_blocked": "yes", "modeled_px": "NaN"}, {"reconcile_blocked": True, "modeled_px": "3000"}],
+)
 def test_missing_and_malformed_historical_evidence_remains_unknown(home: Path, fields: dict) -> None:
     arm = _arm_eth(home)
     _store_dataset(home, J10_ROWS)
@@ -104,3 +108,32 @@ def test_sidecar_write_failure_cannot_change_a_tick(home: Path) -> None:
     result = _read(home)
     assert result["counts"]["match"] == 23
     assert result["bars"][4]["paper"]["modeled_px"] is None
+
+
+def test_references_are_found_whether_or_not_the_fill_model_sidecar_is_readable(home: Path) -> None:
+    """The reader re-adds ``fill_model`` last and only when its sidecar verifies. The evidence key ignores both."""
+    _eth_engine_run(home)
+    _store_dataset(home, J10_ROWS)
+    with_model = _record(home, 4)
+    assert "fill_model" in with_model
+    for path in (home / "paper-fill-models").rglob("*"):
+        if path.is_file():
+            path.unlink()
+    without_model = _record(home, 4)
+    assert "fill_model" not in without_model
+    assert {key: without_model[key] for key in ("reconcile_blocked", "modeled_px")} == {
+        key: with_model[key] for key in ("reconcile_blocked", "modeled_px")
+    }
+    assert without_model["modeled_px"] is not None
+
+
+@pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="this platform has no FIFOs")
+def test_a_named_pipe_in_place_of_a_sidecar_is_unknown_and_never_waited_on(home: Path) -> None:
+    _eth_engine_run(home)
+    _store_dataset(home, J10_ROWS)
+    for path in (home / "evidence" / "paper-ticks-v1").glob("*.json"):
+        path.unlink()
+        os.mkfifo(path)
+    bar = _read(home)["bars"][4]
+    assert bar["paper"]["reconcile_blocked"] is None
+    assert bar["paper"]["modeled_px"] is None

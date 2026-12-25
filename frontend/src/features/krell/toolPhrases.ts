@@ -385,6 +385,7 @@ const PARAM_LABELS = new Map<string, string>([
   ["revision_ids", "Strategies"],
   ["pack_path", "Strategy file"],
   ["pack", "Strategy pack"],
+  ["english", "Strategy request in English"],
   ["limit", "Page size"],
   ["cursor", "Next page"],
   ["market_id", "Market ID"],

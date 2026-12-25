@@ -1,7 +1,7 @@
-"""Opt-in desktop and email notifications for Operations alerts.
+"""Opt-in desktop, chat and email notifications for Operations alerts.
 
-Notifications are off by default. The operator enables desktop and/or
-email from the Settings UI; acknowledgement of alerts remains in-app.
+Notifications are off by default. The operator opts into delivery
+in Operations; acknowledgement of alerts remains in-app.
 Telemetry is a separate opt-in (see ``krellbot.telemetry``) and is never
 toggled by this module.
 
@@ -34,6 +34,7 @@ so its pass ends no occurrence (``kinds``).
 
 from __future__ import annotations
 
+import http.client
 import json
 import os
 import re
@@ -49,6 +50,7 @@ from email.message import EmailMessage
 from pathlib import Path
 from typing import Literal, Protocol
 
+from krellbot import chat_alerts
 from krellbot import paths as kb_paths
 
 SCHEMA_VERSION = "1"
@@ -65,8 +67,8 @@ DELIVERY_SCHEMA_VERSION = "1"
 # A channel whose last send failed is not tried again for this long.
 RETRY_SECONDS = 60
 
-Channel = Literal["desktop", "email"]
-CHANNELS: tuple[Channel, ...] = ("desktop", "email")
+Channel = Literal["desktop", "email", "telegram", "discord", "slack"]
+CHANNELS: tuple[Channel, ...] = ("desktop", "email", "telegram", "discord", "slack")
 
 _SENT = "sent"
 _PENDING = "pending"
@@ -91,6 +93,7 @@ FAILURE_MESSAGES: dict[str, str] = {
     "smtp_auth_failed": f"The SMTP server refused the login. Check {SMTP_PASSWORD_ENV}.",
     "smtp_rejected": "The SMTP server refused the sender, a recipient or the message.",
     "smtp_error": "The SMTP server returned an error.",
+    "chat_delivery_failed": "Chat delivery failed. Check the channel environment and connection.",
     "notifier_error": "The notifier failed unexpectedly.",
 }
 _UNKNOWN_FAILURE_MESSAGE = "The notification was not delivered."
@@ -200,7 +203,13 @@ def _normalize_email(raw: object) -> dict[str, object]:
 
 def _load(home: Path) -> dict:
     data = _load_json(_config_path(home))
+    try:
+        chat_events = chat_alerts.subscriptions(data.get("chat_events", {}))
+    except ValueError:
+        chat_events = chat_alerts.subscriptions({})
     return {
+        "chat_revision": _as_int(data.get("chat_revision")) or 0,
+        "chat_events": chat_events,
         "desktop_enabled": bool(data.get("desktop_enabled")),
         "email_enabled": bool(data.get("email_enabled")),
         "email": _normalize_email(data.get("email")),
@@ -209,6 +218,8 @@ def _load(home: Path) -> dict:
 
 def _save(home: Path, data: dict) -> None:
     payload = {
+        "chat_revision": data["chat_revision"],
+        "chat_events": data["chat_events"],
         "desktop_enabled": bool(data.get("desktop_enabled")),
         "email_enabled": bool(data.get("email_enabled")),
         "email": _normalize_email(data.get("email")),
@@ -238,8 +249,16 @@ def get_settings(home: Path) -> dict:
             "smtp_port": int(email["smtp_port"]),  # type: ignore[arg-type]
         },
         "smtp_password_env": SMTP_PASSWORD_ENV,
+        "chat_event_labels": dict(chat_alerts.EVENTS),
+        "chat_revision": data["chat_revision"],
+        "chat_events": data["chat_events"],
+        "chat_configured": {name: chat_alerts.configured(name) for name in chat_alerts.CHANNELS},
         "telemetry_separate": True,
     }
+
+
+class SettingsConflict(ValueError):
+    """A stale snapshot or another writer prevents a safe settings update."""
 
 
 def update_settings(home: Path, patch: dict) -> dict:
@@ -247,7 +266,21 @@ def update_settings(home: Path, patch: dict) -> dict:
 
     if not isinstance(patch, dict):
         raise TypeError("settings patch must be an object")
+    # Serialize *all* writers. Even email-only saves read and replace the same
+    # file. A separate lock lets opt-outs proceed during provider delivery.
+    with _store_lock(home, filename="notification-settings.lock") as acquired:
+        if not acquired:
+            raise SettingsConflict
+        return _update_locked(home, patch)
+
+
+def _update_locked(home: Path, patch: dict) -> dict:
     data = _load(home)
+    if "chat_events" in patch:
+        if _as_int(patch.get("chat_revision")) != data["chat_revision"]:
+            raise SettingsConflict
+        data["chat_events"] = chat_alerts.subscriptions(patch["chat_events"])
+        data["chat_revision"] += 1
     if "desktop_enabled" in patch:
         data["desktop_enabled"] = bool(patch["desktop_enabled"])
     if "email_enabled" in patch:
@@ -358,7 +391,7 @@ def _save_store(home: Path, store: dict) -> None:
 
 
 @contextmanager
-def _store_lock(home: Path) -> Iterator[bool]:
+def _store_lock(home: Path, *, filename: str = SENT_LOCK_FILE) -> Iterator[bool]:
     """Hold the occurrence store's lock for one read-send-record pass.
 
     Yields True when held. The lock is never waited for: when another
@@ -370,7 +403,7 @@ def _store_lock(home: Path) -> Iterator[bool]:
     inode; the kernel releases the lock if its holder exits.
     """
 
-    path = Path(home) / "run" / SENT_LOCK_FILE
+    path = Path(home) / "run" / filename
     fd: int | None
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -629,7 +662,7 @@ class EmailSmtpNotifier:
 
 @dataclass
 class CompositeNotifier:
-    """Routes channel-tagged notify calls to desktop and email backends."""
+    """Routes channel-tagged calls to opted-in backends."""
 
     desktop: Notifier
     email: Notifier
@@ -646,6 +679,13 @@ class CompositeNotifier:
             self.desktop.notify(channel=channel, title=title, body=body, alert_id=alert_id)
         elif channel == "email":
             self.email.notify(channel=channel, title=title, body=body, alert_id=alert_id)
+        else:
+            try:
+                if chat_alerts.send(channel, title):
+                    return
+            except (OSError, ValueError, AttributeError, http.client.HTTPException):
+                raise NotificationFailed("chat_delivery_failed") from None
+            raise NotificationFailed("chat_delivery_failed")
 
 
 def default_notifier(home: Path) -> Notifier:
@@ -665,6 +705,7 @@ def _ready_channels(data: dict) -> dict[str, bool]:
     return {
         "desktop": bool(data["desktop_enabled"]),
         "email": bool(data["email_enabled"]) and email_is_configured(email_cfg),
+        **{name: bool(data["chat_events"][name]) for name in chat_alerts.CHANNELS},
     }
 
 
@@ -705,7 +746,7 @@ def maybe_notify(
     A channel is recorded as sent only when the notifier returns. A failed
     channel keeps its occurrences pending, records its last failure, and is
     retried at most once every ``RETRY_SECONDS``. A notifier exception never
-    propagates. When both channels are disabled nothing is read, written or
+    propagates. When all channels are disabled nothing is read, written or
     called. Returns the number of successful deliveries.
 
     The workstation and the scheduled tick both call this. The pass holds the
@@ -742,6 +783,7 @@ def _notify_locked(
 
     now_s = int(time.time()) if now is None else int(now)
     active = notifier if notifier is not None else default_notifier(home)
+    subscriptions = _load(home)["chat_events"]
     store = _load_store(home)
     occurrences: dict[str, dict] = store["occurrences"]
     channels: dict[str, dict] = store["channels"]
@@ -757,25 +799,30 @@ def _notify_locked(
         if alert_id is None or _alert_acknowledged(alert):
             continue
         open_ids.add(alert_id)
+        kind = _alert_kind(alert)
+        eligible = [name for name in enabled if name not in subscriptions or kind in subscriptions[name]]
         stored = occurrences.get(alert_id)
         record = _current_occurrence(stored, _alert_first_ts(alert))
         if record is None:
             record = {
                 "first_ts": _alert_first_ts(alert),
-                "channels": {name: _PENDING for name in enabled},
+                "channels": {name: _PENDING for name in eligible},
             }
         if record is not stored:
             occurrences[alert_id] = record
             dirty = True
-        for channel in enabled:
+        for channel in eligible:
             if record["channels"].get(channel) != _PENDING or channel in waiting:
                 continue
             try:
+                chat = channel in subscriptions
+                if chat and kind not in _load(home)["chat_events"][channel]:
+                    continue  # Consent can change while another destination is being contacted.
                 active.notify(
                     channel=channel,
-                    title=_alert_title(alert),
-                    body=_alert_body(alert),
-                    alert_id=alert_id,
+                    title=chat_alerts.EVENTS[kind] if chat else _alert_title(alert),
+                    body="" if chat else _alert_body(alert),
+                    alert_id="" if chat else alert_id,
                 )
             except Exception as exc:  # noqa: BLE001 — a notifier never fails the caller
                 channels[channel]["last_failure"] = {
@@ -831,5 +878,6 @@ def delivery_status(home: Path) -> dict:
     return {
         "schema_version": DELIVERY_SCHEMA_VERSION,
         "retry_seconds": RETRY_SECONDS,
-        "channels": out,
+        "channels": {name: out[name] for name in ("desktop", "email")},
+        "chat_channels": {name: out[name] for name in chat_alerts.CHANNELS},
     }
