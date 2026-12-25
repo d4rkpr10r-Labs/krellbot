@@ -37,9 +37,9 @@ local network boundary stays in place.
 
 ## Arm a paper strategy from a signed entry alert
 
-There is nothing to set up yet. This needs a sender on this computer, and
-Krellbot has none until the local sender (#989) lands. Turning on the
-settings below without a sender does nothing.
+There is nothing to set up until a sender ships. This needs a sender on
+this computer, which Krellbot does not include yet, and turning on the
+settings below without one does nothing.
 
 A sender on this computer can turn a signed entry alert into a paper arm of
 one saved strategy revision. Hosted TradingView cannot reach this computer
@@ -57,9 +57,8 @@ these environment variables for the workstation process, then restart it.
 
 Keep the signing key in this computer's own keychain (macOS Keychain,
 Windows Credential Manager or a Secret Service keyring on Linux), never in
-a file or variable. Give each Krellbot home its own key: two homes with the
-same settings and key accept each other's alerts. This makes a new random
-key and stores it without showing it:
+a file or variable. This makes a new random key and stores it without
+showing it:
 
 ```sh
 python -c "import keyring, secrets; keyring.set_password('krellbot:tradingview', 'signing-key', secrets.token_hex(32))"
@@ -67,8 +66,8 @@ python -c "import keyring, secrets; keyring.set_password('krellbot:tradingview',
 
 On macOS, a key saved by a different program than the one running the
 workstation makes the keychain ask whether that program may read it. Until
-someone answers, the alert waits and other alert requests are refused as
-busy.
+someone answers, the alert waits, other alert requests are refused as busy,
+and quitting Krellbot waits too.
 
 Signed alerts stay off while a variable is missing or invalid, the key is
 missing or is not 64 lowercase hex digits, the keychain is another kind of
@@ -80,10 +79,12 @@ its records.
 ### Sender protocol
 
 1. With an authenticated local session, read `GET /api/v1/alerts/tradingview`.
-   It returns the revision, rule, starting cash, entry-freeze `generation`
-   and whether entries are `frozen`. Sign for that generation. Freezing new
-   entries, and releasing the freeze, changes it, which voids all earlier
-   signatures.
+   It returns the revision, rule, starting cash, entry-freeze `generation`,
+   whether entries are `frozen`, and this start's `instance`. Sign for that
+   instance and generation. Each start of the workstation picks a new random
+   instance, so a restart voids earlier signatures and another home that
+   shares the key never accepts them. Freezing new entries, and releasing the
+   freeze, changes the generation, which voids them too.
 2. Send the alert's exact UTF-8 JSON in the format above. Only `entry` arms a
    run, and the rule must match. The ticker must name the revision's market
    as Krellbot spells it, not as TradingView does: the venue in capitals and
@@ -96,18 +97,19 @@ its records.
    as configured:
 
    ```python
-   prefix = f"tradingview.paper.v1\n{revision}\n{balance}\n{generation}\n".encode()
+   prefix = f"tradingview.paper.v1\n{instance}\n{revision}\n{balance}\n{generation}\n".encode()
    signature = hmac.digest(key, prefix + body, "sha256").hex()
    ```
 
-4. `POST` the same bytes to `/api/v1/alerts/tradingview` with
-   `Content-Type: application/json`, one `X-Krellbot-Signature` header, the
-   session cookie, a loopback `Origin` and `X-Krellbot-CSRF`. Proxy headers
-   and any query string are refused. A request may carry up to 4 KiB. Each
-   `POST` that passes the session and loopback checks counts toward 12 per
-   rolling minute per workstation process, whatever its answer, and `429`
-   says in `Retry-After` when to try again. One alert request is handled at a
-   time; another answers `alert_busy` at once.
+4. `POST` the same bytes to `/api/v1/alerts/tradingview` with exactly
+   `Content-Type: application/json` (no `charset`), one
+   `X-Krellbot-Signature` header, the session cookie, a loopback `Origin`
+   and `X-Krellbot-CSRF`. Proxy headers and any query string are refused. A
+   request may carry up to 4 KiB. Each `POST` that passes the session and
+   loopback checks counts toward 12 per rolling minute per workstation
+   process, whatever its answer, and `429` says in `Retry-After` when to try
+   again. One alert request is handled at a time; another answers
+   `alert_busy` at once.
 5. `200` with code `armed` means the run is armed. The next paper tick
    decides whether to buy. Any other answer has a `code` and a `message`: a
    fixed sentence, or the paper service's own when it refuses the arm. These

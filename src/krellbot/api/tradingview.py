@@ -9,6 +9,7 @@ import asyncio
 import ipaddress
 import math
 import re
+import secrets
 import time
 from collections import deque
 
@@ -24,6 +25,7 @@ ATTEMPTS_PER_MINUTE = 12
 _HEADERS = {"Cache-Control": "no-store"}
 _SIGNATURE = re.compile("[0-9a-f]{64}")
 _monotonic = time.monotonic  # tests replace it: no wall-clock races
+_new_instance = secrets.token_hex  # tests replace it
 
 
 class _Busy(Exception):
@@ -64,17 +66,20 @@ def _status(home, allow_fake):
     return mapping(allow_injected_fake_backend=allow_fake), freeze_state(home)
 
 
-def _receive(home, allow_fake, signature, body, clock):
+def _receive(home, allow_fake, instance, signature, body, clock):
     route = mapping(allow_injected_fake_backend=allow_fake)
     if route is None:
         return refusal("alerts_disabled")
-    return deliver(home, route, signature, body, clock)
+    return deliver(home, route, instance, signature, body, clock)
 
 
 def register(app: FastAPI):
     from krellbot.api.app import _app_now, _gate_get, _gate_state_change
 
     attempts = deque()
+    # New at each start, like the operations webhook's: a restart voids earlier
+    # signatures, and two homes that share a key never accept each other's.
+    instance = _new_instance(16)
     jobs = set()  # this app's alert job in the default thread pool, while its thread runs
 
     async def one_job(work, *args):
@@ -124,6 +129,7 @@ def register(app: FastAPI):
                 "starting_cash": route.balance,
                 "generation": freeze.generation,
                 "frozen": freeze.engaged,
+                "instance": instance,
             },
             headers=_HEADERS,
         )
@@ -155,7 +161,13 @@ def register(app: FastAPI):
             raw.extend(chunk)
         try:
             outcome = await one_job(
-                _receive, state.home, state.keys_allow_fake_backend, signatures[0], bytes(raw), lambda: _app_now(state)
+                _receive,
+                state.home,
+                state.keys_allow_fake_backend,
+                instance,
+                signatures[0],
+                bytes(raw),
+                lambda: _app_now(state),
             )
         except _Busy:
             return _refused("alert_busy")

@@ -30,12 +30,14 @@ request: missing, malformed or held in another kind of store means off, and
 a new key applies from the next request. It never reaches a file, log,
 journal or answer.
 
-The signature is HMAC-SHA256 over `tradingview.paper.v1`, the revision, the
-starting cash as configured and the current entry-freeze generation, each
-followed by a newline, then the exact body bytes. It is compared in constant
-time before the body is parsed. The alert must then be an entry for the
-configured rule and market, at most 60 seconds old and at most 30 seconds
-ahead of the workstation clock, as the operations webhook allows.
+The signature is HMAC-SHA256 over `tradingview.paper.v1`, this start's
+instance, the revision, the starting cash as configured and the current
+entry-freeze generation, each followed by a newline, then the exact body
+bytes. The instance is random and new at each start, as the operations
+webhook's is, and the status route shows it. The signature is compared in
+constant time before the body is parsed. The alert must then be an entry for
+the configured rule and market, at most 60 seconds old and at most 30
+seconds ahead of the workstation clock, as the operations webhook allows.
 
 Under a home lock, a per-rule record keeps the newest handled alert time.
 An alert at or before it is refused, across restarts and processes. The
@@ -62,10 +64,9 @@ Paper. A workstation clock set back blocks alerts until it catches up, and
 never lets one through twice. An alert stamped ahead of the clock holds back
 later alerts stamped before it. The rate limit is kept in memory: a restart
 clears it, and the record still refuses replays. The key authenticates only
-the local sender; its owner must authenticate upstream messages. Krellbot
-keeps no per-home value to bind a signature to, so two homes with the same
-settings and key accept each other's alerts: give each home its own key.
-Hosted TradingView still cannot deliver directly.
+the local sender; its owner must authenticate upstream messages. A restart
+voids earlier signatures, and two homes that share a key never accept each
+other's alerts. Hosted TradingView still cannot deliver directly.
 
 **Reversal** Delete the keychain entry, or unset the variables and restart.
 The journal and the per-rule records remain. Current paper runs stay under

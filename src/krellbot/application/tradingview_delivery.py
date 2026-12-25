@@ -65,9 +65,9 @@ class Mapping:
     balance: str
     secret: bytes = field(repr=False)
 
-    def signature(self, generation: int, raw: bytes) -> str:
-        """HMAC-SHA256, as lowercase hex, over the paper target, the freeze generation and the exact body."""
-        prefix = f"tradingview.paper.v1\n{self.revision}\n{self.balance}\n{generation}\n".encode()
+    def signature(self, instance: str, generation: int, raw: bytes) -> str:
+        """HMAC-SHA256, as lowercase hex, over the start, the paper target, the freeze generation and the body."""
+        prefix = f"tradingview.paper.v1\n{instance}\n{self.revision}\n{self.balance}\n{generation}\n".encode()
         return hmac.digest(self.secret, prefix + raw, "sha256").hex()
 
 
@@ -103,10 +103,11 @@ def mapping(*, allow_injected_fake_backend: bool = False) -> Mapping | None:
 
 def _target(home, route):
     drafts = StrategyDraftService(home)
-    path, pack = drafts.pack_for_arm(route.revision)
-    raw = drafts.canonical_bytes(route.revision)
+    path, _ = drafts.pack_for_arm(route.revision)  # the draft store's own rules: validated and armable
+    raw = path.read_bytes()
     if hashlib.sha256(raw).hexdigest() != route.revision:
         raise ValueError("revision changed")
+    pack = json.loads(raw)  # all the arm uses comes from these verified bytes
     (market,) = pack["markets"]
     return drafts, path, raw, pack["id"], market["venue"], market["pair"]
 
@@ -133,18 +134,19 @@ def _write_cursor(path, record):
     atomic_write(path, json.dumps(record, sort_keys=True).encode())
 
 
-def deliver(home, route: Mapping, signature: str, body: bytes, clock) -> tuple[int, str, str | None]:
+def deliver(home, route: Mapping, instance: str, signature: str, body: bytes, clock) -> tuple[int, str, str | None]:
     """Verify, then consume one alert: ``(status, code, message)``; no message when armed.
 
-    The signature binds the freeze generation read here, and the arm must
-    commit under that same generation. Nothing is written before the alert
-    passes every check. Then a pending record for the rule is written before
-    the paper arm, so after a crash the alert is never handled again.
+    The signature binds this start's ``instance`` and the freeze generation
+    read here, and the arm must commit under that same generation. Nothing
+    is written before the alert passes every check. Then a pending record
+    for the rule is written before the paper arm, so after a crash the alert
+    is never handled again.
     """
     freeze = freeze_state(home)
     if freeze.generation is None:
         return refusal("entries_frozen")
-    if not hmac.compare_digest(route.signature(freeze.generation, body), signature):
+    if not hmac.compare_digest(route.signature(instance, freeze.generation, body), signature):
         return refusal("invalid_signature")
     try:
         alert = preview_alert(body)
