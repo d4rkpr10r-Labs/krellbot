@@ -10,7 +10,9 @@ keyring, a fake exchange and fake candles:
 * a ``ZUSD`` balance counts as USD cash for the order size;
 * the text of a failure never reaches the answer;
 * the exchange minimums and a missing or unvalidated draft are refused in
-  fixed, plain words.
+  fixed, plain words;
+* a missing draft never hides an earlier refusal: the wrong account, a mode
+  that is not sandbox, or a key that can withdraw.
 
 The network is refused.
 """
@@ -85,7 +87,16 @@ def preflight(home, fresh_keyring, monkeypatch):
     api._store_kraken_key(fresh_keyring)
     candle_reads: list[tuple] = []
 
-    def run(revision, *, replies=(ACCEPTED,), balances=None, asset_pairs=None, candle_failure=None):
+    def run(
+        revision,
+        *,
+        replies=(ACCEPTED,),
+        balances=None,
+        asset_pairs=None,
+        candle_failure=None,
+        permissions=(),
+        **fields,
+    ):
         def fetch(venue, pair, timeframe, transport, *, include_forming=True):
             candle_reads.append((venue, pair, timeframe, include_forming))
             if candle_failure is not None:
@@ -95,13 +106,13 @@ def preflight(home, fresh_keyring, monkeypatch):
         monkeypatch.setattr(scheduled_venues, "fetch_public_candles", fetch)
         exchange = FakeKrakenTransport(
             list(replies),
-            api_key_info={"permissions": list(api._TRADE_ONLY_PERMS)},
+            api_key_info={"permissions": [*api._TRADE_ONLY_PERMS, *permissions]},
             balances={"ZUSD": "1000"} if balances is None else balances,
             asset_pairs=asset_pairs,
         )
         app = api._build_app(home)
         api._enable_keys(app, exchange)
-        payload = api._preflight_payload(revision_id=revision)
+        payload = api._preflight_payload(revision_id=revision, **fields)
         status, _, body, _ = api._post_json(app, "/api/v1/commands", payload, headers=api._bootstrap(app))
         assert status == 200, body
         checks = [call.form for call in exchange.calls if call.url.endswith("/AddOrder")]
@@ -201,5 +212,23 @@ def test_a_missing_or_unvalidated_draft_is_refused_in_plain_words(home, prefligh
     assert answer["ok"] is False
     assert (answer["code"], answer["effect"]) == ("preflight_blocked", "refused")
     assert answer["message"] == SELECT_A_REVISION
+    assert candle_reads == []
+    assert checks == []
+
+
+@pytest.mark.parametrize(
+    ("fields", "code"),
+    [
+        ({"account_id": "coinbase"}, "account_mismatch"),
+        ({"mode": "live"}, "mode_not_sandbox"),
+        ({"permissions": ("withdraw-funds",)}, "key_withdraw_capable"),
+    ],
+)
+def test_a_missing_draft_does_not_hide_an_earlier_refusal(preflight, fields, code):
+    answer, _, checks, candle_reads = preflight("ab" * 32, **fields)
+
+    assert answer["ok"] is False
+    assert answer["code"] == code
+    assert answer["message"] != SELECT_A_REVISION
     assert candle_reads == []
     assert checks == []

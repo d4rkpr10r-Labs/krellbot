@@ -40,8 +40,10 @@ from krellbot.application.strategy import StrategyDraftService
 from krellbot.data import scheduled_venues
 from krellbot.pack.model import Candle
 
-# Every wait is bounded, so a build that blocks the event loop fails instead of hanging.
+# Every wait is bounded, so a build that blocks the event loop, or never answers
+# a request, fails instead of hanging.
 WAIT = 10.0
+SCENARIO_WAIT = 30.0
 PAIR = "XXBTZUSD"
 HOUR_MS = 3_600_000
 ACCEPTED = {
@@ -124,6 +126,12 @@ def _command(command: str, **payload: object) -> dict:
 
 def _preflight(revision: str) -> dict:
     return _command("live.preflight", venue="kraken", account_id="kraken", revision_id=revision, mode="sandbox")
+
+
+def _run(scenario):
+    """Run one test's requests on a fresh event loop, and fail when they never finish."""
+
+    return asyncio.run(asyncio.wait_for(scenario, SCENARIO_WAIT))
 
 
 async def _request(app, method: str, path: str, body: bytes, headers: list[tuple[str, str]]) -> tuple[int, bytes]:
@@ -251,7 +259,7 @@ def test_the_freeze_and_the_session_read_answer_while_a_preflight_waits_on_the_e
         w.exchange.release.set()
         return still_waiting, csrf, kill, await preflight
 
-    still_waiting, csrf, kill, preflight = asyncio.run(scenario())
+    still_waiting, csrf, kill, preflight = _run(scenario())
 
     # Both were answered while the order check was still waiting on the exchange.
     assert still_waiting is True
@@ -272,7 +280,7 @@ def test_the_freeze_and_the_session_read_answer_while_a_preflight_waits_on_the_e
 
     # The next one meets the freeze before any work.
     calls = len(w.exchange.calls)
-    status, body = asyncio.run(_post(w.app, w.session, _preflight(w.revision)))
+    status, body = _run(_post(w.app, w.session, _preflight(w.revision)))
     assert status == 200 and json.loads(body)["code"] == "kill_switch_engaged"
     assert _endpoints(w.exchange, calls) == []
 
@@ -309,7 +317,7 @@ def test_every_earlier_refusal_still_comes_first_while_a_preflight_runs(workstat
         await first
         return answers, frozen, untouched
 
-    answers, frozen, untouched = asyncio.run(scenario())
+    answers, frozen, untouched = _run(scenario())
 
     assert [(status, json.loads(body)) for status, body in answers] == [
         (status, {"detail": detail}) for status, detail, _, _ in cases
@@ -332,7 +340,7 @@ def test_the_keyring_and_the_saved_revision_are_read_on_the_event_loop(workstati
     monkeypatch.setattr(StrategyDraftService, "pack_for_arm", recorded_pack_for_arm)
     reads = len(w.keyring_reads)
 
-    status, body = asyncio.run(_post(w.app, w.session, _preflight(w.revision)))
+    status, body = _run(_post(w.app, w.session, _preflight(w.revision)))
 
     assert status == 200 and json.loads(body)["order_checked"] is True
     # ``asyncio.run`` drives the event loop on this thread. The adapter is built
@@ -360,9 +368,9 @@ def test_a_waiting_check_takes_no_shared_worker_and_does_not_hold_up_exit(workst
         w.exchange.release.set()
         return taken, await preflight
 
-    taken, preflight = asyncio.run(scenario())
+    taken, preflight = _run(scenario())
 
-    # Kraken's rate limit can keep the check asleep for 900 s. It holds no worker
+    # Kraken's rate limit can keep the check asleep for minutes. It holds no worker
     # of the shared pool, whose threads the process also joins before it exits,
     # and its own thread is a daemon, which the process leaves behind at exit.
     assert taken == []
@@ -383,7 +391,7 @@ def test_a_second_preflight_is_refused_at_once_while_one_runs(workstation):
         w.exchange.release.set()
         return second, untouched, await first
 
-    second, untouched, first = asyncio.run(scenario())
+    second, untouched, first = _run(scenario())
 
     status, body = second
     assert status == 200
@@ -395,7 +403,7 @@ def test_a_second_preflight_is_refused_at_once_while_one_runs(workstation):
 
     # The place is given back: the next preflight is checked in full.
     calls = len(w.exchange.calls)
-    status, body = asyncio.run(_post(w.app, w.session, _preflight(w.revision)))
+    status, body = _run(_post(w.app, w.session, _preflight(w.revision)))
     answer = json.loads(body)
     assert status == 200
     assert answer["ok"] is True and answer["order_checked"] is True
@@ -420,7 +428,7 @@ def test_a_cancelled_preflight_keeps_its_place_until_its_check_is_done(workstati
         after = await _post(w.app, w.session, _preflight(w.revision))
         return first.cancelled(), while_running, untouched, check.is_alive(), after
 
-    cancelled, while_running, untouched, alive, after = asyncio.run(scenario())
+    cancelled, while_running, untouched, alive, after = _run(scenario())
 
     assert cancelled is True
     status, body = while_running
@@ -438,14 +446,14 @@ def test_an_unexpected_failure_answers_500_without_its_text_and_gives_the_place_
     w.exchange.release.set()  # nothing is held here
     w.candles.failure = LookupError("private candle detail")
 
-    status, body = asyncio.run(_post(w.app, w.session, _preflight(w.revision)))
+    status, body = _run(_post(w.app, w.session, _preflight(w.revision)))
 
     assert status == 500
     assert body == b"Internal Server Error"
     assert "AddOrder" not in _endpoints(w.exchange)
 
     w.candles.failure = None
-    status, body = asyncio.run(_post(w.app, w.session, _preflight(w.revision)))
+    status, body = _run(_post(w.app, w.session, _preflight(w.revision)))
     answer = json.loads(body)
     assert status == 200
     assert answer["ok"] is True and answer["order_checked"] is True
