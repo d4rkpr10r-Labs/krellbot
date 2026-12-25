@@ -99,6 +99,18 @@ _PUBLIC_MESSAGES = (
     "The local capture archive is busy. Try again shortly.",
     "The local capture archive has an unfinished write. The next capture pass clears it. Then try again.",
     "Review both legs and check the paired observations.",
+    # A frozen BTC study: create, inspect, verify or rerun one decision (api/studies.py).
+    "Send one JSON object with the study files as text.",
+    "Choose a decision in the study file.",
+    "Choose a study file of at most 24 MiB that Krellbot wrote.",
+    "The study file does not match its own digest.",
+    "Check the cases: a JSON list of 1 to 128 complete BTC study cases, one per contract.",
+    "Another study request is still running.",
+    "The study upload stopped before it finished. Try again.",
+    "The workstation is stopping. Start it again to run the study.",
+    "Temporary storage for this study is unavailable.",
+    "The local forecast records could not be read, so no study ran.",
+    "The local holdout locks could not be read, so no study ran.",
     # The shared Polymarket request window, which a wallet refresh also uses.
     "The provider is paused after failures.",
     "No local provider request slot became free.",
@@ -406,9 +418,11 @@ def register(app: FastAPI) -> None:
         return JSONResponse(recording, headers=_NO_STORE)
 
     from krellbot.api import discovery as _discovery
+    from krellbot.api import studies as _studies
     from krellbot.api import wallets as _wallets
 
     _discovery.register(app)
+    _studies.register(app)
     _wallets.register(app)
 
     @app.post("/api/v1/prediction-replay")

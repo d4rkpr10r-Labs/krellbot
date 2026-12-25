@@ -11,6 +11,7 @@ import { PredictionReplay } from "./PredictionReplay";
 import { KalshiHistory } from "./KalshiHistory";
 import { ForecastPanel } from "./ForecastPanel";
 import { HistoricalForecastPanel } from "./HistoricalForecastPanel";
+import { StudyPanel } from "./StudyPanel";
 import { useWatchlist, WatchAction, Watchlist } from "./Watchlist";
 import { DiscoveryFeed, ScanGroups, useDiscovery } from "./Discovery";
 import { PairStudy } from "./PairStudy";
@@ -372,6 +373,7 @@ export function MarketsView() {
     <Watchlist watch={watch} url={item => marketUrl({ provider: item.provider, market: item.market_id })} />
     <ForecastPanel />
     <HistoricalForecastPanel />
+    <StudyPanel />
     {!location.invalid && location.provider === "kalshi" && <KalshiHistory key={location.market ?? ""} market={location.market ?? ""} />}
     <PairStudy />
     <JointPaper />

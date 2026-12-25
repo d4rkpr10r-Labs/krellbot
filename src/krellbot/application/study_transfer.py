@@ -1,7 +1,7 @@
 """Share a frozen BTC study without its inputs, and check it again from local inputs (ADR 1306).
 
-Library only: no route, page, run or command calls it yet. A draft carries what the study decided and
-computed, in order, but none of its inputs: no market names, packs, contract terms, recordings, spot
+Only the Markets study routes (`api/studies.py`) call it, never a run or command. A draft carries what the study
+decided and computed, in order, but none of its inputs: no market names, packs, contract terms, recordings, spot
 rows or free text, only their digests. It reuses the experiment manifest's byte and field rules.
 
 Reading a draft never runs a strategy. Verification runs the whole study again on the caller's cases

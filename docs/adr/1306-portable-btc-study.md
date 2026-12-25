@@ -16,7 +16,7 @@ Reading a draft never runs a strategy. Verification checks the engine and every 
 
 ## Consequences
 
-Library only: no screen, route or command calls it, and a verified draft is research evidence, never market performance. Receivers need the original cases in order and the same release and dependency lock. The draft reveals times and simulated amounts, and low-entropy digests can be recognized. No home can verify a draft holding a decision the sender's home blocked, or its aggregates, but its other decisions are still compared, and each can be rerun.
+The Frozen BTC studies panel in Markets calls it through four loopback routes. They run behind the local API's session, CSRF, origin and host checks, read bounded JSON, refuse with fixed messages and run one study at a time (docs/btc-event-study.md). No run or command calls it, and a verified draft is research evidence, never market performance. Receivers need the original cases in order and the same release and dependency lock. The draft reveals times and simulated amounts, and low-entropy digests can be recognized. No home can verify a draft holding a decision the sender's home blocked, or its aggregates, but its other decisions are still compared, and each can be rerun.
 
 ## Reversal
 

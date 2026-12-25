@@ -22,7 +22,7 @@ Every Decimal step runs in the scorer's fixed context. The result holds no path,
 
 ## Consequences
 
-No run or command calls the study, and the workstation reaches it only through the joint paper experiment in Markets, one decision at a time (ADR 1305). Its results are research evidence, never market performance. It checks every reading and spot row, including those after the decision, so a malformed later row refuses the whole study, but no value from after the source time reaches a probability, and only readings after the decision reach a replay. A better score can come with no fills or worse cash. A fixture recording has no market midpoint, so its market alternative is always skipped.
+No run or command calls the study. The workstation reaches it through the joint paper experiment in Markets, one decision at a time (ADR 1305), and through the Frozen BTC studies panel, which shares and checks whole studies (ADR 1306). Its results are research evidence, never market performance. It checks every reading and spot row, including those after the decision, so a malformed later row refuses the whole study, but no value from after the source time reaches a probability, and only readings after the decision reach a replay. A better score can come with no fills or worse cash. A fixture recording has no market midpoint, so its market alternative is always skipped.
 
 ## Reversal
 
