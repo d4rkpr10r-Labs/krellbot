@@ -1,10 +1,12 @@
 """Krellbot local app. History is local. Orders go only to the Kraken demo host."""
 
+import contextlib
 import json
 import os
 import sys
 import threading
 import urllib.error
+import urllib.parse
 import urllib.request
 from decimal import Decimal
 from pathlib import Path
@@ -87,10 +89,26 @@ def save_state(state):
     os.chmod(STATE, 0o600)
 
 
+def _api_override(raw: str) -> str | None:
+    """KRELLBOT_API is an HTTPS origin. Accept the old CLI /api suffix once."""
+    if not raw.startswith("https://") or any(c.isspace() or c in "\\?#" for c in raw):
+        return None
+    try:
+        url = urllib.parse.urlsplit(raw.rstrip("/"))
+        if not url.hostname or url.username is not None or url.port == 0:
+            return None
+    except ValueError:
+        return None
+    if url.path not in ("", "/api"):
+        return None
+    return f"https://{url.netloc}/api"
+
+
 def api_bases():
     bases = []
-    if os.environ.get("KRELLBOT_API"):
-        bases.append(os.environ["KRELLBOT_API"].rstrip("/"))
+    override = _api_override(os.environ.get("KRELLBOT_API", ""))
+    if override:
+        bases.append(override)
     if API_FILE.exists():
         bases.append(API_FILE.read_text().strip().rstrip("/"))
     bases.extend(["https://krellbot.dev/api", "https://krellbot.pages.dev/api"])
@@ -197,14 +215,13 @@ def _print_dsl_pack(pack):
     if pack.get("schema_version") == 1.1:
         from krellbot.pack.spot_plan import recurring_plan
 
-        if "margin" in pack.get("execution", {}):
-            print("  Isolated paper replay. Use krellbot margin with contract terms, marks and rates.")
-        elif "basket" in pack.get("execution", {}):
-            print("  Shared-wallet paper replay. Use krellbot basket with a local recording. No orders are armed.")
-        elif "grid" in pack.get("execution", {}):
-            print("  Spot grid replay only. Use krellbot grid with a local recording. No orders are armed.")
+        # recurring_plan assumes a linted plan. Listing does not lint, so an invalid plan claims nothing.
+        if kb_pack_lint.check_document(pack):
+            print("  Spot execution plan 1.1. Invalid. Check the file with krellbot lint.")
         elif recurring_plan(pack):
             print("  Spot execution plan 1.1. Recurring paper buys. See Operations for installment receipts.")
+        elif isinstance(pack.get("execution"), dict) and "margin" in pack["execution"]:
+            print("  Isolated margin plan 1.1. Inspection only. Cannot arm or backtest.")
         else:
             print("  Spot execution plan 1.1. Inspection only. Cannot arm or backtest.")
     timeframe = pack.get("timeframe") or "?"
@@ -831,7 +848,7 @@ def cmd_backtest(args):
 
 def usage():
     print(
-        "Usage: krellbot list | show <plan> | search <text> | setup <license-key> | setup-kraken <key-file> | keys add <venue> --file <path> | run <plan> | lint <pack.json> | tradingview-send | margin <pack.json> <recording.json> | basket <pack.json> <recording.json> | grid <pack.json> <recording.json> | backtest <pack.json> [--venue kraken|coinbase] [--data csv] [--json] | data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF | arm <pack.json> --venue kraken|coinbase --mode paper|live [--paper-balance USD] | disarm --venue NAME --pair PAIR | stop --venue NAME --pair PAIR --price N | tick [--venue NAME] [--offline-candles csv] | status [--venue NAME] | journal --tail N | service install|uninstall|status [--dry-run] [--root PATH] | backup create --out PATH | backup restore --from PATH | doctor [--json] | workstation|ui [--port N] [--dist PATH] [--open] | community list | community install <id> | telemetry enable | telemetry disable | telemetry show | mcp",
+        "Usage: krellbot list | show <plan> | search <text> | setup <license-key> | setup-kraken <key-file> | keys add <venue> --file <path> | run <plan> | lint <pack.json> | backtest <pack.json> [--venue kraken|coinbase] [--data csv] [--json] | data import kraken-ohlcvt <zip> --pair PAIR --timeframe TF | arm <pack.json> --venue kraken|coinbase --mode paper|live [--paper-balance USD] | disarm --venue NAME --pair PAIR | stop --venue NAME --pair PAIR --price N | tick [--venue NAME] [--offline-candles csv] | status [--venue NAME] | journal --tail N | service install|uninstall|status [--dry-run] [--root PATH] | backup create --out PATH | backup restore --from PATH | doctor [--json] | workstation|ui [--port N] [--dist PATH] [--open] | community list | community install <id> | telemetry enable | telemetry disable | telemetry show | mcp",
         file=sys.stderr,
     )
     return 2
@@ -1305,10 +1322,9 @@ def _ensure_paper_instrument_rules(home, armed_list, *, transport) -> None:
                 try:
                     load(home, venue, pair)
                 except ValueError:
-                    try:
+                    # No refresh failure ever fails the tick: the rules provider emits the typed refusal.
+                    with contextlib.suppress(Exception):
                         refresh(home, venue, pair)
-                    except (OSError, ValueError, RuntimeError):
-                        pass  # The rules provider emits the typed refusal.
             continue
         ensure_instrument_rules(home, venue=venue, pairs=pairs, transport=transport)
 
@@ -1555,13 +1571,17 @@ def _record_fetch_error(
     exc_type_name: str,
     reason: str = "fetch_error",
     failure_code: str | None = None,
+    metadata_refusal: str | None = None,
 ) -> None:
     """Append a `reason: fetch_error` tick record before exit 1.
 
     Only the market whose fetch failed carries the closed ``failure_code``;
-    markets left unchecked by the abort (``check_incomplete``) do not.
+    markets left unchecked by the abort (``check_incomplete``) do not. A
+    closed instrument metadata code (``metadata_refusal``) raises its
+    Operations alert, as a refused entry's does.
     """
     from krellbot import journal as kb_journal
+    from krellbot.data.instruments import REFUSAL_CODES
 
     detail = {
         "reason": reason,
@@ -1571,6 +1591,8 @@ def _record_fetch_error(
     }
     if reason == "fetch_error" and failure_code in FEED_FAILURE_CODES:
         detail["failure_code"] = failure_code
+    if metadata_refusal in REFUSAL_CODES:
+        detail["metadata_refusal"] = metadata_refusal
     try:
         kb_journal.append(
             {
@@ -1673,8 +1695,13 @@ def _deliver_alerts_after_tick(home) -> None:
 
 
 def _tick_venues(home, *, venue, offline, fetch, transport) -> int:
-    """Tick ``venue``, or every armed venue when it is None."""
+    """Tick ``venue``, or every armed venue when it is None.
+
+    A registered public paper market is ticked apart (``_tick_public_market``),
+    so its failure never stops another venue's tick.
+    """
     from krellbot.config import tick_records
+    from krellbot.pack.venue_registry import PUBLIC_MARKETS
 
     if venue is None:
         venues = sorted({a.venue for a in tick_records(home) if a.venue})
@@ -1684,7 +1711,7 @@ def _tick_venues(home, *, venue, offline, fetch, transport) -> int:
         rc = 0
         for v in venues:
             print(f"== tick {v} ==", flush=True)
-            v_rc = _tick_one_venue(
+            v_rc = (_tick_public_market if v in PUBLIC_MARKETS else _tick_one_venue)(
                 home=home,
                 venue=v,
                 offline=None,
@@ -1695,13 +1722,49 @@ def _tick_venues(home, *, venue, offline, fetch, transport) -> int:
                 rc = 1
         return rc
 
-    return _tick_one_venue(
+    return (_tick_public_market if venue in PUBLIC_MARKETS else _tick_one_venue)(
         home=home,
         venue=venue,
         offline=offline,
         fetch=fetch,
         transport=transport,
     )
+
+
+def _tick_public_market(home, venue: str, *, offline: Path | None, fetch, transport) -> int:
+    """Tick one registered public paper market (Hyperliquid, HollaEx): an error ends only its tick, with exit 1.
+
+    Its runs need the market's public terms even to sell: past their day of
+    use and with no refresh, a stop that fired cannot settle, so the tick
+    stops. That is printed in fixed words, never the error's text or a path.
+    Each of the venue's packs that did not finish journals ``check_incomplete``,
+    as a failed candle read leaves the markets it did not check, so the run's
+    health shows it; a metadata refusal also raises its Operations alert.
+    """
+    from krellbot.config import tick_records
+    from krellbot.data.instruments import InstrumentMetadataError
+
+    completed: set[tuple[str, str]] = set()
+    try:
+        return _tick_one_venue(
+            home=home, venue=venue, offline=offline, fetch=fetch, transport=transport, completed=completed
+        )
+    except Exception as exc:  # one market's failure must not stop the others
+        print(f"tick failed: {venue} paper check did not complete", flush=True)
+        code = exc.code if isinstance(exc, InstrumentMetadataError) else None
+        try:
+            affected = [a for a in tick_records(home) if a.venue == venue and (a.pack_id, a.pair) not in completed]
+        except Exception:  # the exit code still reports the failure
+            affected = []
+        for armed in affected:
+            _record_fetch_error(
+                venue=venue,
+                armed=armed,
+                exc_type_name=type(exc).__name__,
+                reason="check_incomplete",
+                metadata_refusal=code,
+            )
+        return 1
 
 
 def _tick_one_venue(
@@ -1711,6 +1774,7 @@ def _tick_one_venue(
     offline: Path | None,
     fetch,
     transport,
+    completed: set[tuple[str, str]] | None = None,
 ) -> int:
     """Tick one venue. The single-venue and multi-venue paths share this body.
 
@@ -1718,6 +1782,8 @@ def _tick_one_venue(
     since the last tick for ``venue`` is at least ``TICK_STALE_SECONDS``.
     The tick itself is unchanged: it evaluates only the latest closed bar
     and outbox coids prevent a duplicate send for a bar that was already sent.
+    ``completed`` gathers the ``(pack_id, pair)`` of each pack whose scheduled
+    tick finished, for a caller that reports the rest after a failure.
     """
     from krellbot.config import tick_records
     from krellbot.service import supervise
@@ -1781,7 +1847,7 @@ def _tick_one_venue(
             print(result, flush=True)
             return 1
         venue_obj, reader = result
-        completed: set[tuple[str, str]] = set()
+        completed = set() if completed is None else completed
         try:
             return _tick_and_summarize(
                 home,
@@ -1812,10 +1878,10 @@ def _tick_one_venue(
 
 
 def _tick_summary_line(rec: dict, mode: str) -> str | None:
-    """One plain line for a tick journal record, or None if it is not a tick."""
-    if rec.get("kind") != "tick":
-        return None
+    """One plain line for a tick journal record, or None if it is not a tick or its detail is not an object."""
     d = rec.get("detail") or {}
+    if rec.get("kind") != "tick" or not isinstance(d, dict):
+        return None
     pair = d.get("pair") or ""
     head = f"{rec.get('venue')} {pair} {rec.get('pack')} ({mode}):"
     reason = d.get("reason")
@@ -1829,6 +1895,8 @@ def _tick_summary_line(rec: dict, mode: str) -> str | None:
         return f"{head} sold {qty('exit_qty')}"
     if qty("stop_qty") not in ("0", "0.0"):
         return f"{head} stop filled, sold {qty('stop_qty')}"
+    if mode == "paper" and reason == "entry" and d.get("metadata_refusal"):
+        return f"{head} entry signal, no simulated buy: instrument rules unavailable or invalid"
     owned = qty("owned_qty_after")
     if reason == "no_candles":
         return f"{head} no closed candle yet, nothing to do"
@@ -1842,19 +1910,78 @@ def _tick_summary_line(rec: dict, mode: str) -> str | None:
 def _tick_and_summarize(home, venue, venue_obj, reader, mode, *, on_pack_completed=None, tick_lock=None) -> int:
     """Run the tick, then print one line per journal record it wrote.
 
-    ``tick_lock`` is the venue's ``TickLock`` when the caller already holds it.
+    Those are the records appended to the journal while the tick ran
+    (``_journal_records_since``), so a journal line it cannot read neither
+    stops nor fails the tick. ``tick_lock`` is the venue's ``TickLock`` when
+    the caller already holds it.
     """
     from krellbot.run import tick as run_tick
 
-    before = len(_read_journal_records(home))
+    ends = _journal_ends(home)
     rc = run_tick(
         venue=venue, venue_obj=venue_obj, reader=reader, on_pack_completed=on_pack_completed, tick_lock=tick_lock
     )
-    for rec in _read_journal_records(home)[before:]:
+    for rec in _journal_records_since(home, ends):
         line = _tick_summary_line(rec, mode)
         if line:
             print(kb_sanitize.text(line, max_len=200), flush=True)
     return rc
+
+
+def _journal_ends(home: Path) -> dict[Path, tuple[int, int, int] | None]:
+    """Each journal file's device, inode and size, or None when they cannot be read.
+
+    Only file metadata is read: nothing is opened or decoded, and the cost
+    does not grow with the journal.
+    """
+    ends: dict[Path, tuple[int, int, int] | None] = {}
+    for path in Path(home, "journal").glob("*.jsonl"):
+        try:
+            stat = path.stat()
+        except OSError:
+            ends[path] = None
+        else:
+            ends[path] = (stat.st_dev, stat.st_ino, stat.st_size)
+    return ends
+
+
+def _journal_records_since(home: Path, ends: dict[Path, tuple[int, int, int] | None]) -> list[dict]:
+    """The journal objects appended since ``ends`` (``_journal_ends``), in journal order.
+
+    A new file is read whole, and one that grew is read from its old end, so
+    a record that was in the journal before is not read again unless an edit
+    in place moved it past that end. Records are framed on byte LF only, as
+    the writer frames them, and a line that is not UTF-8, not JSON, nested
+    too deep to parse or not an object is skipped, as the engine's reader skips it
+    (``run.reconcile._tick_records``). A file that cannot be read, whose old
+    end is unknown, or that was replaced since adds nothing: what is new in
+    it cannot be told.
+    """
+    records: list[dict] = []
+    for path in sorted(Path(home, "journal").glob("*.jsonl")):
+        try:
+            stat = path.stat()
+            start = 0
+            if path in ends:
+                end = ends[path]
+                if end is None or end[:2] != (stat.st_dev, stat.st_ino):
+                    continue
+                start = end[2]
+            if stat.st_size <= start:
+                continue
+            with path.open("rb") as stream:
+                stream.seek(start)
+                data = stream.read()
+        except OSError:
+            continue
+        for line in data.split(b"\n"):
+            try:
+                record = json.loads(line.decode("utf-8"))
+            except (ValueError, RecursionError):
+                continue
+            if isinstance(record, dict):
+                records.append(record)
+    return records
 
 
 def cmd_status(args):
@@ -2556,36 +2683,16 @@ def main(argv):
         return 0
     if len(argv) < 2 or argv[1] in {"-h", "--help", "help"}:
         return usage()
-    if argv[1] == "tradingview-send":
-        from krellbot.tradingview_sender import run
-
-        return run() if len(argv) == 2 else usage()
-    if argv[1] in {"grid", "basket", "margin"}:
-        if argv[1] == "margin":
-            from krellbot.application.margin_replay import replay_margin as replay
-        elif argv[1] == "basket":
-            from krellbot.application.basket import replay_basket as replay
-        else:
-            from krellbot.execution.grid import replay_grid as replay
-        if len(argv) != 4:
-            print(f"Usage: krellbot {argv[1]} <pack.json> <recording.json>", file=sys.stderr)
-            return 2
-        try:
-            result = replay(*(json.loads(Path(name).read_bytes()) for name in argv[2:]))
-        except (OSError, ValueError, ArithmeticError, RecursionError) as exc:
-            print(
-                f"{argv[1].title()} replay refused ({type(exc).__name__}). Check the plan and recording.",
-                file=sys.stderr,
-            )
-            return 1
-        print(json.dumps(result, separators=(",", ":")))
-        return 0
     if argv[1] == "uninstall":
         # Thin honesty pointer only — before migrate, and never a product
         # uninstall that deletes install paths or $KRELLBOT_HOME.
         return cmd_uninstall_help()
     if argv[1] == "backup" and len(argv) >= 2:
         return cmd_backup(argv[2:])
+    if argv[1] == "operations-webhook":
+        from krellbot.api.operations_webhook import serve
+
+        return serve(_resolve_backup_home(), argv[2:])
     if argv[1:3] == ["service", "heartbeat"]:
         # The scheduler's heartbeat check reads no keys, so it runs before
         # the legacy key migration below.

@@ -1,139 +1,373 @@
-"""Read a paper-only receipt window for an execution plan the single-buy replay cannot model."""
+"""What a recurring-buy paper plan did on each bar, read from its own schedule receipts (V-10). Read-only.
+
+The replay cannot model a schedule (``paper_replay_compare.CODE_SCHEDULED``), so a paged comparison of one lists
+the arm's paper ticks instead, one row per bar the run evaluated since it was armed, from the schedule receipt
+each tick journaled (``detail.installment``, written by ``execution.recurring.Installment.finish``). Each row reads
+as one of:
+
+  * ``bought``: the scheduled buy filled.
+  * ``sold``: the run sold on this bar: at a profit target, when the plan's holding time ran out, or on the
+    strategy's exit. The code still says why no buy was made.
+  * ``waited``: no buy was due, the strategy's signal did not call for one, or a limit buy is still waiting.
+  * ``blocked``: a rule or gate the receipt names held the buy, or the tick named what held a sale that was due.
+  * ``unknown``: the record cannot tell. More than one tick on the bar, no receipt, another arm's receipt, a
+    receipt that cannot be read or does not add up, or a reason this build does not know; and a buy or sale that
+    was due but that the record shows neither made nor held.
+
+Every code has one sentence: the comparison's own (``CODE_TEXT``) where it means the same for a scheduled buy,
+else this module's (``SCHEDULE_TEXT``). A code this build does not know reads ``unknown`` and is never echoed. A
+protection hold adds the armed settings behind it only when its tick recorded that it checked exactly them, as on
+the comparison. Amounts are the tick's own Decimal strings, written out in full.
+
+The answer stays bounded however long the run has been armed: counts by outcome and by code (one per code this
+build knows, and ``unknown``), and one page of at most ``page.limit`` rows of those that ``code`` selects.
+"""
+
+from __future__ import annotations
 
 import hashlib
 import json
 import re
+from dataclasses import dataclass
 from decimal import Decimal
 
-from krellbot.application.comparison_refusals import RULES
+from krellbot.application.comparison_refusals import UNKNOWN, VERSION
+from krellbot.application.paper_replay_compare import (
+    _DECISIONS,
+    _GATE_FIELDS,
+    _PROTECTION_EVIDENCE,
+    _PROTECTION_RULES,
+    CODE_TEXT,
+    FIELD_CODES,
+    GATE_TEXT,
+    REASON_TEXT,
+    SETTINGS_UNKNOWN,
+    UNKNOWN_CODE_TEXT,
+    ComparisonPage,
+    _exact,
+    _exit_gate,
+    _settings,
+)
 from krellbot.data import TF_MS
 
-_DESCRIPTIONS = {
-    **RULES,
-    "filled": "A scheduled buy filled. Its allocation counts toward this arm's cap.",
-    "not_due": "This bar was between scheduled installments.",
-    "flat": "The entry signal did not fire.",
-    "warmup": "The signal needed more candle history.",
-    "exit": "The exit rule took priority over a new buy.",
-    "take_profit": "The scheduled profit target sold units.",
-    "time_exit": "The maximum holding time triggered an exit decision.",
-    "frozen": "The entry freeze held the scheduled buy.",
-    "freeze_changed": "The freeze state changed after this limit was placed.",
-    "pause_changed": "The entry hold changed after this limit was placed.",
-    "paused": "New buys were paused or the run was stopped.",
-    "license": "The license gate held this buy.",
-    "reconciliation": "Outstanding orders or uncertain ownership prevented this buy.",
-    "protection": "An existing stop or a protection repair prevented a new buy.",
-    "protection_mismatch": "The resting stop could not be matched to the owned quantity.",
-    "cap_reached": "No allocation remained under the schedule or arm cap.",
-    "budget_exceeded": "The price and fees would exceed the installment budget.",
-    "already_processed": "This installment was already processed.",
-    "not_filled": "The due order has no confirmed fill. The cause is unknown.",
-    "holding_age_unknown": "The time of the first buy could not be established.",
-    "limit_waiting": "The limit remains open. No fill was recorded on this bar.",
-    "limit_cancelled": "The limit was cancelled without a fill.",
-    "limit_expired": "The limit reached its deadline without a fill.",
-    "limit_price_exceeded": "The execution quote exceeded the buy limit.",
-    "basis_unknown": "The cost basis for the profit target was unavailable.",
-    "scaling_out": "The remaining position is reserved for later profit exits.",
-    "profit_price_not_met": "The execution price did not meet the profit target.",
-    "profit_below_minimum": "The scaled sale or remaining quantity fell below the venue minimum.",
-    "profit_pending": "The profit exit is awaiting a confirmed fill.",
+# Read-only imports from risk paths: the reasons a schedule receipt records, and the digest a tick records for the
+# protection rules it checked.
+from krellbot.execution.ladder import PROFIT_PENDING
+from krellbot.execution.recurring import HOLDING, PLAN_CHANGED, TAKE_PROFIT
+from krellbot.execution.timing import (
+    FREEZE_CHANGED,
+    HOLDING_AGE_UNKNOWN,
+    LIMIT_CANCELLED,
+    LIMIT_EXPIRED,
+    LIMIT_MISMATCH,
+    LIMIT_WAITING,
+    PAUSE_CHANGED,
+    TIME_EXIT,
+)
+from krellbot.run.protections import protection_ref
+
+BOUGHT = "bought"
+SOLD = "sold"
+WAITED = "waited"
+BLOCKED = "blocked"
+OUTCOMES = (BOUGHT, SOLD, WAITED, BLOCKED, UNKNOWN)
+LABEL = "This run's own paper records, simulated on this machine: not live results and not market performance."
+
+# The sentence of each reason only a schedule receipt records, or that means something else for a scheduled buy.
+# tests/test_scheduled_decisions.py reads every reason the engine can record from its source and pins one each.
+SCHEDULE_TEXT: dict[str, str] = {
+    # What the plan did, or why no buy was due.
+    "filled": "The scheduled buy filled, and its budget counts toward the plan's cap.",
+    TAKE_PROFIT: "A profit target was reached, so the plan sold part or all of what the run held.",
+    TIME_EXIT: "The plan's holding time ran out on this bar, so what the run held was due to be sold.",
+    "not_due": "This bar fell between the plan's scheduled buys.",
+    "already_processed": "An earlier tick had already decided this bar's scheduled buy, so it was not decided again.",
+    "flat": "The strategy's entry signal did not call for a buy on this bar, so the plan did not buy.",
+    "warmup": "The strategy's indicators needed more candles before they could decide, so the plan did not buy.",
+    "exit": "The strategy signalled an exit on this bar, so the plan did not buy.",
+    LIMIT_WAITING: "The plan's limit buy is waiting for a price at or under its limit.",
+    "not_filled": (
+        "The scheduled buy was due and no rule recorded a hold, but no fill was recorded, so why it did not buy "
+        "is unknown."
+    ),
+    PROFIT_PENDING: "A profit target was reached, so its sale took the place of this bar's buy.",
+    # The plan's own rules.
+    HOLDING: (
+        "The run holds a position its own scheduled buys did not make, so the plan's first buy waits until the run "
+        "is flat."
+    ),
+    "cap_reached": (
+        "Nothing was left of the plan's budget, the lesser of its total cap and the run's starting cash times its "
+        "risk cap, so no buy was made."
+    ),
+    PLAN_CHANGED: (
+        "The plan read on this bar did not match this run's saved progress or its waiting limit buy, so the plan "
+        "bought nothing and sold at no profit target."
+    ),
+    LIMIT_EXPIRED: "The plan's limit buy reached its last bar without a fill, so it ended.",
+    LIMIT_CANCELLED: "The plan's immediate limit buy did not fill at its price on this bar, so it was cancelled.",
+    LIMIT_MISMATCH: "The waiting limit buy on record is not the one the plan places, so it was cancelled.",
+    FREEZE_CHANGED: "The entry freeze changed after the plan's limit buy was placed, so it was cancelled.",
+    PAUSE_CHANGED: "A pause or a close changed after the plan's limit buy was placed, so it was cancelled.",
+    HOLDING_AGE_UNKNOWN: (
+        "The records do not date the first buy of what the run holds, so the plan held its buy rather than date the "
+        "position from this bar."
+    ),
+    "basis_unknown": (
+        "The average price of what the run holds is not known, so the plan held its buy and sold at no profit target."
+    ),
+    "scaling_out": "The plan has begun selling at its profit targets, so it buys nothing more until those sales end.",
+    "stop_at_or_above_close": "The stop for a new buy was at or above the bar's close, so the plan did not buy.",
+    "profit_price_not_met": (
+        "The price the paper wallet would sell at was below the plan's profit target, so nothing was sold at it and "
+        "the plan bought nothing."
+    ),
+    "profit_below_minimum": (
+        "The profit sale, or what it would leave held, was below the market's minimum size or value, so nothing was "
+        "sold at the target and the plan bought nothing."
+    ),
+    "limit_price_exceeded": "The paper wallet's buy price was above the plan's limit, so nothing was bought.",
+    "budget_exceeded": "The price and fee came to more than this buy's budget, so nothing was bought.",
+    # The run's gates, as a scheduled buy records them.
+    "frozen": "New buys were frozen (the kill switch, or a loss limit that engages it), so the plan bought nothing.",
+    "paused": "New buys were paused, or a pause changed while this bar was decided, so the plan bought nothing.",
+    "stopped": "The run was stopped or replaced while this bar was decided, so the plan bought nothing.",
+    "license": GATE_TEXT["license"],
+    "reconciliation": (
+        "An unresolved order, holdings that could not be attributed, or a sale not linked to an order held new buys."
+    ),
+    "protection": (
+        "The run's protective stop filled on this bar, or the stop had to be placed or repaired, so the plan bought "
+        "nothing."
+    ),
+    # A code the comparison reads too, in what it means for a scheduled buy.
+    "insufficient_cash": "The paper wallet's cash was below this buy's budget, so nothing was bought.",
 }
-_ORDINARY = {"flat", "warmup", "exit", "time_exit", "take_profit", "filled", "limit_waiting", "not_due", "not_filled"}
+# Every reason a receipt can record in this build: its own, and the tick's holds and refusals it carries.
+KNOWN = frozenset(SCHEDULE_TEXT).union(*FIELD_CODES.values())
+# The reasons that are not a hold. Any other known reason is ``blocked``.
+_OUTCOME = {
+    "filled": BOUGHT,
+    TAKE_PROFIT: SOLD,
+    TIME_EXIT: SOLD,
+    "not_due": WAITED,
+    "already_processed": WAITED,
+    "flat": WAITED,
+    "warmup": WAITED,
+    "exit": WAITED,
+    LIMIT_WAITING: WAITED,
+    "not_filled": UNKNOWN,
+    PROFIT_PENDING: UNKNOWN,
+}
+# The receipt's own ``outcome`` for its reason, as ``Installment.finish`` records it.
+_RECORDED = {"filled": "filled", "not_due": "waiting", LIMIT_WAITING: "waiting"}
+_LIMITS = frozenset({LIMIT_WAITING, LIMIT_EXPIRED, LIMIT_CANCELLED})
+# Why a row is unknown when its record cannot be read as this arm's receipt.
+UNKNOWN_TEXT = {
+    "duplicate_ticks": REASON_TEXT["duplicate_ticks"],
+    "no_receipt": "This tick recorded no schedule receipt, so what the plan did on this bar is unknown.",
+    "other_arm": "This bar's schedule receipt names another arm of this strategy, so it does not show what this run did.",
+    "unreadable": (
+        "This bar's schedule receipt cannot be read, or its numbers do not add up, so what the plan did on this bar "
+        "is unknown."
+    ),
+    "unknown_code": (
+        "This version of Krellbot does not know the reason this receipt records, so whether the plan bought, waited "
+        "or was held is unknown."
+    ),
+}
+SALE_UNKNOWN = (
+    "A sale was due, but neither a sale nor anything holding it was recorded, so why nothing sold is unknown."
+)
+# An amount as a tick writes one (``str`` or ``format(value, "f")`` of a Decimal): never negative, and bounded, so
+# writing it out in full stays short.
+_AMOUNT = re.compile(r"[0-9]{1,40}(?:\.[0-9]{1,40})?(?:[Ee][+-]?[0-9]{1,2})?")
+# The latest time a browser's Date can hold.
+_LAST_MS = 8_640_000_000_000_000
+_AMOUNTS = ("bought", "sold", "stop_sold", "spent", "allocated", "cap")
 
 
-def _number(value):
-    if not isinstance(value, str) or not re.fullmatch(r"[0-9]{1,64}(?:\.[0-9]{1,64})?(?:[Ee][+-]?[0-9]{1,2})?", value):
-        raise ValueError
+@dataclass(frozen=True)
+class _Terms:
+    """What the armed pack and record set for every receipt of this arm."""
+
+    arm_id: str | None
+    period_ms: int
+    cap: Decimal
+    rules: dict | None
+    ref: str | None
+
+
+def _amount(value: object) -> Decimal:
+    if not isinstance(value, str) or not _AMOUNT.fullmatch(value):
+        raise ValueError("amount")
     return Decimal(value)
 
 
-def _receipt(tick, stamp, armed, plan, exit_gate):
-    detail = tick["detail"]
-    slot = detail["installment"]
-    reason = slot["reason"]
-    outcome = {"filled": "filled", "not_due": "waiting", "limit_waiting": "waiting"}.get(reason, "skipped")
-    signal = slot.get("signal", detail["reason"])
-    missed = slot["missed_slots"]
-    deadline = slot.get("limit", {}).get("expires_ms")
-    cap, allocated = _number(slot["cap"]), _number(slot["allocated"])
-    debit, budget = _number(slot["debit"]), _number(slot["budget"])
-    entry, sale, stop = (_number(detail[k]) for k in ("entry_qty", "exit_qty", "stop_qty"))
-    schedule = plan["execution"]["budget_schedule"]
-    if (
-        not armed.arm_id
-        or slot["arm_id"] != armed.arm_id
-        or detail["mode"] != "paper"
-        or type(slot["version"]) is not int
-        or slot["version"] != 1
-        or type(slot["bar_ms"]) is not int
-        or slot["bar_ms"] != stamp
-        or stamp > 8_640_000_000_000_000
-        or slot["period_ms"] != schedule["every_bars"] * TF_MS[plan["timeframe"]]
-        or type(missed) is not int
-        or not 0 <= missed <= 2**53 - 1
-        or (deadline is not None and (type(deadline) is not int or not 0 < deadline <= 8_640_000_000_000_000))
-        or signal not in ("warmup", "flat", "entry", "exit")
-        or reason not in _DESCRIPTIONS
-        or reason in ("entry_not_funded", "stop_bar", "unknown")
-        or slot["outcome"] != outcome
-        or cap != min(Decimal(schedule["cap_quote"]), (armed.starting_cash or Decimal(0)) * armed.cap / 100)
-        or allocated > cap
-        or (reason == "filled" and not 0 < debit <= budget <= allocated)
-        or (reason != "filled" and debit != 0)
-        or (reason == "limit_expired" and (deadline is None or deadline > stamp))
-        or (reason == "filled") != (entry > 0)
-        or (reason == "take_profit" and not sale)
-    ):
-        raise ValueError
-    # A held sale can occur between buy slots. An explicit exit blocker
-    # takes priority over an incidental "not_due" installment status.
-    if (
-        detail["reason"] == "exit"
-        and not sale
-        and _number(detail["owned_qty_after"]) > 0
-        and (gate := exit_gate(detail))
-    ):
-        reason = gate[1]
-        if reason not in RULES or reason in ("entry_not_funded", "stop_bar", "unknown"):
-            raise ValueError
+def _whole(value: object, low: int, high: int) -> int:
+    if type(value) is not int or not low <= value <= high:
+        raise ValueError("whole number")
+    return value
+
+
+def _unknown(stamp: int, why: str) -> dict:
     return {
         "bar_ts": stamp,
-        "signal": signal,
-        "reason": reason,
-        "blocked": reason not in _ORDINARY,
-        "entry_qty": str(entry),
-        "exit_qty": str(sale),
-        "stop_qty": str(stop),
-        "cap": str(cap),
-        "allocated": str(allocated),
-        "missed_slots": missed,
-        "deadline_ms": deadline,
+        "outcome": UNKNOWN,
+        "code": UNKNOWN,
+        "text": UNKNOWN_TEXT[why],
+        **dict.fromkeys(_AMOUNTS),
+        "missed_slots": None,
+        "limit_expires_ms": None,
     }
 
 
-def project(ticks, armed, plan, page, *, exit_gate):
-    rows = []
-    for stamp, records in sorted(ticks.items()):
-        try:
-            (tick,) = records
-            rows.append(_receipt(tick, stamp, armed, plan, exit_gate))
-        except (TypeError, KeyError, AttributeError, ArithmeticError, ValueError):
-            continue
-    unknown = len(ticks) - len(rows)
-    identity = json.dumps([armed.arm_id, armed.pack_sha256, rows, unknown], sort_keys=True, separators=(",", ":"))
-    start = page.start
-    if start is None:
-        focus = next((i for i, r in enumerate(rows) if r["blocked"]), max(0, len(rows) - 1))
-        start = max(0, focus - page.limit // 2)
-    rules = {r["reason"]: _DESCRIPTIONS[r["reason"]] for r in rows}
+def _receipt(detail: dict, slot: dict, stamp: int, terms: _Terms) -> dict:
+    """One bar from its tick and that tick's receipt of this arm; ``ValueError`` and the like when it cannot be read."""
+    reason = slot["reason"]
+    if type(reason) is not str:
+        raise ValueError("reason")
+    bought, sold, stop_sold, owned = (
+        _amount(detail[key]) for key in ("entry_qty", "exit_qty", "stop_qty", "owned_qty_after")
+    )
+    cap, allocated, budget, spent = (_amount(slot[key]) for key in ("cap", "allocated", "budget", "debit"))
+    missed = _whole(slot["missed_slots"], 0, 2**53 - 1)
+    limit = slot.get("limit")
+    if limit is not None and not isinstance(limit, dict):
+        raise ValueError("limit")
+    expires = limit.get("expires_ms") if limit is not None else None
+    if expires is not None:
+        _whole(expires, 1, _LAST_MS)
+    # A plan with a limit model or holding time records the pack's own decision; the tick's ``reason`` otherwise.
+    signal = slot.get("signal", detail["reason"])
+    if (
+        _whole(slot["version"], 1, 1) != 1
+        or _whole(slot["bar_ms"], 1, _LAST_MS) != stamp
+        or _whole(slot["period_ms"], 1, _LAST_MS) != terms.period_ms
+        or signal not in _DECISIONS
+        or cap != terms.cap
+        or allocated > cap
+        or budget > cap
+    ):
+        raise ValueError("receipt")
+    if reason not in KNOWN:
+        # Checked only against what every receipt of this version records: what a reason this build does not know
+        # implies, it cannot say.
+        return _unknown(stamp, "unknown_code")
+    if (
+        slot["outcome"] != _RECORDED.get(reason, "skipped")
+        or (reason == "filled") != (bought > 0)
+        or (reason == "filled" and not 0 < spent <= budget <= allocated)
+        or (reason != "filled" and spent != 0)
+        or (reason == TAKE_PROFIT and not sold > 0)
+        # A profit sale that filled reads ``take_profit`` (``venues.paper``).
+        or (reason == PROFIT_PENDING and sold > 0)
+        or (reason in _LIMITS and limit is None)
+        or (reason == LIMIT_EXPIRED and (expires is None or expires > stamp))
+        or (reason == LIMIT_WAITING and expires is not None and expires <= stamp)
+    ):
+        raise ValueError("receipt")
+    code, outcome = reason, _OUTCOME.get(reason, BLOCKED)
+    text = SCHEDULE_TEXT.get(code) or CODE_TEXT[code]
+    if sold > 0 and outcome != BOUGHT:
+        outcome = SOLD
+    # A sale was due (the pack's exit, the plan's holding time or a profit target) and none was made of what the run
+    # still holds: the hold the tick recorded on it, read as the comparison reads an exit's hold, or unknown.
+    elif (detail["reason"] == "exit" or reason in (TIME_EXIT, PROFIT_PENDING)) and owned > 0:
+        gate = _exit_gate(detail)
+        if gate is None:
+            outcome, text = UNKNOWN, f"{text} {SALE_UNKNOWN}"
+        else:
+            name, held = gate
+            field = _GATE_FIELDS.get(name)
+            known = field is None or held in FIELD_CODES[field]
+            code, outcome = (held if known else UNKNOWN), BLOCKED
+            text = CODE_TEXT[held] if known else UNKNOWN_CODE_TEXT
+    elif reason == TIME_EXIT:
+        outcome = UNKNOWN
+    if terms.rules is not None and code in (*_PROTECTION_RULES, *_PROTECTION_EVIDENCE):
+        checked = terms.ref is not None and detail.get("protection_ref") == terms.ref
+        text += " " + ((_settings(terms.rules, code) if checked else None) or SETTINGS_UNKNOWN)
     return {
-        "version": "1",
-        "identity": hashlib.sha256(identity.encode()).hexdigest(),
-        "start": start,
-        "rows": rows[start : start + page.limit],
-        "unknown": unknown,
-        "rules": rules,
-        "index": [{k: r[k] for k in ("bar_ts", "reason", "blocked")} for r in rows],
+        "bar_ts": stamp,
+        "outcome": outcome,
+        "code": code,
+        "text": text,
+        **dict(zip(_AMOUNTS, map(_exact, (bought, sold, stop_sold, spent, allocated, cap)))),
+        "missed_slots": missed,
+        "limit_expires_ms": expires,
+    }
+
+
+def _bar(records: list[dict], stamp: int, terms: _Terms) -> dict:
+    if len(records) > 1:
+        return _unknown(stamp, "duplicate_ticks")
+    detail = records[0]["detail"]
+    slot = detail.get("installment")
+    if not isinstance(slot, dict):
+        return _unknown(stamp, "no_receipt")
+    if not terms.arm_id or slot.get("arm_id") != terms.arm_id:
+        return _unknown(stamp, "other_arm")
+    try:
+        return _receipt(detail, slot, stamp, terms)
+    except (TypeError, KeyError, AttributeError, ArithmeticError, ValueError):
+        return _unknown(stamp, "unreadable")
+
+
+def project(
+    ticks: dict[int, list[dict]], armed, pack: dict, page: ComparisonPage, code: str | None, journal: dict[str, int]
+) -> dict:
+    """The arm's schedule, bar by bar: ``ticks`` by bar, of the armed ``pack`` (a recurring plan that passed the plan
+    check), one page from ``page`` of the rows whose code is ``code`` (every row when ``None``).
+
+    ``page.start`` counts the selected rows; without one the page is centred on the first blocked row among them,
+    or shows the latest. ``journal`` is what the journal read had to skip. ``evidence`` is a digest of the arm and
+    every row, so a later page can be checked against the same records.
+    """
+    schedule = pack["execution"]["budget_schedule"]
+    rules = pack.get("risk", {}).get("protections") or None
+    terms = _Terms(
+        armed.arm_id,
+        schedule["every_bars"] * TF_MS[pack["timeframe"]],
+        # The installment's own cap (``execution.recurring.installment``).
+        min(Decimal(schedule["cap_quote"]), Decimal(armed.starting_cash or 0) * armed.cap / 100),
+        rules,
+        # As the tick records it for the rules it checked (``run.tick``).
+        protection_ref(armed, rules) if rules is not None else None,
+    )
+    rows = [{"index": index, **_bar(ticks[stamp], stamp, terms)} for index, stamp in enumerate(sorted(ticks))]
+    counts = dict.fromkeys(OUTCOMES, 0)
+    codes: dict[str, int] = {}
+    for row in rows:
+        counts[row["outcome"]] += 1
+        codes[row["code"]] = codes.get(row["code"], 0) + 1
+    evidence = json.dumps([armed.arm_id, armed.pack_sha256, rows], sort_keys=True, separators=(",", ":"))
+    matching = [row for row in rows if code in (None, row["code"])]
+    focus = next((n for n, row in enumerate(matching) if row["outcome"] == BLOCKED), None)
+    first = matching[focus] if focus is not None else None
+    total, limit = len(matching), page.limit
+    if page.start is not None:
+        start = min(total, page.start)
+    elif focus is not None:
+        start = min(max(0, total - limit), max(0, focus - limit // 2))
+    else:
+        start = max(0, total - limit)
+    return {
+        "version": VERSION,
+        "label": LABEL,
+        "evidence": hashlib.sha256(evidence.encode("utf-8")).hexdigest(),
+        "bar_count": len(rows),
+        "counts": counts,
+        "codes": dict(sorted(codes.items())),
+        "filter": {"code": code},
+        "matching": total,
+        "first_blocked": {key: first[key] for key in ("index", "bar_ts", "code")} if first is not None else None,
+        "page": {
+            "start": start,
+            "limit": limit,
+            "previous": max(0, start - limit) if start else None,
+            "next": start + limit if start + limit < total else None,
+        },
+        "bars": matching[start : start + limit],
+        "journal": journal,
     }

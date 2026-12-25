@@ -1,0 +1,160 @@
+/*
+ * KRELL-SIGNAL-20261010 · a starter's example run, opened from its card in the
+ * first-run wizard or Workspace's starter chooser. Like the ETH stop example
+ * (GuidedSpot.signal.css), a hairline and spacing group it, never another
+ * panel (docs/design-system.md, Surfaces), so its classes stay out of the
+ * shell's kbot- section rule. The wizard sits outside the shell, so the
+ * toggle, the buy size and Reset take the shared 44px control height and
+ * the shared looks here, each rule specific enough to outrank the shell's
+ * button rule. It adds no motion.
+ */
+
+/* The toggle: a text link at the secondary pill's height, as Home's links. */
+:is(.kbot-shell, .kbot-first-run-wizard) button.starter-run-toggle {
+  min-height: var(--control-height);
+  padding: 0 2px;
+  border: 0;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--seafoam, #a8d8d1);
+  font: inherit;
+  font-size: var(--control-font-size);
+  font-weight: 600;
+  text-align: start;
+  text-decoration: underline;
+  text-underline-offset: 3px;
+  cursor: pointer;
+}
+
+:is(.kbot-shell, .kbot-first-run-wizard) button.starter-run-toggle:hover {
+  color: var(--text, #e9f0f5);
+}
+
+:is(.kbot-shell, .kbot-first-run-wizard) button.starter-run-toggle:focus-visible {
+  outline: 2px solid var(--focus-ring, var(--seafoam, #a8d8d1));
+  outline-offset: 2px;
+}
+
+/* In a wizard tile: beside its Try button on a phone; on a wide screen under
+ * the tile's copy, with the Try button kept at the tile's foot. */
+.kbot-first-run-wizard__tile > .starter-run-toggle {
+  justify-self: start;
+}
+
+@media (min-width: 720px) {
+  .kbot-first-run-wizard__tile > .starter-run-toggle {
+    align-self: flex-start;
+    margin-block-end: auto;
+  }
+}
+
+/* Under the tiles, across the step. */
+.kbot-first-run-wizard .starter-run-slot {
+  justify-self: stretch;
+  width: 100%;
+}
+
+/* In a chooser card: under its name and Use. */
+.kbot-starter-picker__row > .starter-run-toggle {
+  justify-self: start;
+}
+
+.starter-run-slot {
+  min-width: 0;
+}
+
+.starter-run {
+  display: grid;
+  gap: var(--space-3);
+  padding-block-start: var(--space-4);
+  border-block-start: 1px solid var(--line);
+  font-size: var(--font-size-md);
+  line-height: 1.5;
+  text-align: start;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+
+.starter-run :is(h2, h3, p) {
+  margin: 0;
+  max-width: 76ch;
+}
+
+.starter-run :is(h2, h3) {
+  font-size: var(--font-size-lg);
+  line-height: 1.3;
+}
+
+.starter-run__controls {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: var(--space-3);
+}
+
+.starter-run__controls label {
+  display: grid;
+  gap: var(--space-1);
+  font-weight: var(--font-weight-label);
+}
+
+/* The shared field. */
+.starter-run .starter-run__controls select {
+  min-width: 0;
+  max-width: 100%;
+  min-height: var(--control-height);
+  padding: var(--space-2) var(--space-3);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-field);
+  background: var(--navy);
+  color: var(--text);
+  font: inherit;
+}
+
+/* The shared secondary: a ghost pill (styles/shell.css). */
+.starter-run .starter-run__controls button {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: var(--control-height);
+  padding: 0 var(--space-5);
+  border: 1px solid var(--line);
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--text);
+  font: inherit;
+  font-size: var(--control-font-size);
+  font-weight: var(--font-weight-label);
+  cursor: pointer;
+}
+
+.starter-run .starter-run__controls button:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--seafoam) 40%, var(--line));
+}
+
+.starter-run .starter-run__controls button:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.starter-run .starter-run__controls :is(select, button):focus-visible {
+  outline: 2px solid var(--focus-ring, var(--seafoam, #a8d8d1));
+  outline-offset: 2px;
+}
+
+.starter-run__trades {
+  display: grid;
+  gap: var(--space-3);
+  margin: 0;
+  padding-inline-start: var(--space-5);
+  font-variant-numeric: tabular-nums;
+}
+
+.starter-run__trades li > p + p {
+  margin-block-start: var(--space-1);
+}
+
+.starter-run__note {
+  color: var(--muted);
+  font-size: var(--font-size-sm);
+}

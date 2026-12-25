@@ -61,10 +61,10 @@
   color: var(--text);
 }
 
+/* The market by its one name, not a code: the venue symbol is in Details (M41.15). */
 .kbot-demo-fixture__row-meta {
   font-size: var(--font-size-xs);
   color: var(--muted);
-  font-family: var(--font-mono);
 }
 
 .kbot-demo-fixture__actions {

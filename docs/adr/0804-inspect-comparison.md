@@ -14,6 +14,10 @@ in the local fragment. Do not send raw journal records.
 **Consequences** A user can reload the evidence on the same active
 market. The UI refuses a changed bar identity or a changed window
 between pages. Some historical fills and prices can remain unknown.
+An unknown bar, or a due bar neither side has, before the first
+difference is named, so the first observed difference is never read as
+the first one. The newest-1,000 response keeps its shape; only paged
+reads add fields.
 
 **Reversal** Remove the on-demand panel and its additive projection.
 No recorded evidence or state transition depends on this UI.
