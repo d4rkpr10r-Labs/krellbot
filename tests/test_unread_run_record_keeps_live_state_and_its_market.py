@@ -144,3 +144,14 @@ def test_replacing_loaded_run_keeps_concurrent_other_market(tmp_path):
 def test_unread_live_record_with_unknown_venue_keeps_marker(tmp_path, venue):
     _store(tmp_path, {**UNREAD, "venue": venue, "mode": "live"})
     assert run._may_have_live_arm(tmp_path, "kraken")
+
+
+def test_paper_service_names_the_market_reserved_by_an_unread_live_run(tmp_path):
+    from krellbot.application.paper import PaperService
+
+    before = _store(tmp_path, {**UNREAD, "mode": "live"})
+    pack = _write_pack(tmp_path, pack_id="reserved-market")
+    result = PaperService(tmp_path).arm(pack, venue="kraken", mode="paper", paper_balance=Decimal(100))
+    assert not result.ok
+    assert result.code == "already_armed"
+    assert config.config_path(tmp_path).read_bytes() == before
