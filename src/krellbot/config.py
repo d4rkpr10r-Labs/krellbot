@@ -367,7 +367,7 @@ def save_config(home: Path, config: Config) -> None:
                 continue
             if unread_market(config, *key):
                 raise ConfigConflict(*key, "has an unread run")
-            if current and (config.loaded is None or current != config.loaded.raw):
+            if current and (config.loaded is None or (key not in config.loaded.keys and current != config.loaded.raw)):
                 entries = current.get("armed")
                 if (
                     isinstance(entries, list)

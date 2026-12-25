@@ -122,3 +122,25 @@ def test_other_market_can_still_be_paused_and_removed(tmp_path):
     saved.armed.clear()
     config.save_config(tmp_path, saved)
     assert json.loads(path.read_text(encoding="utf-8"))["armed"] == [UNREAD]
+
+
+def test_replacing_loaded_run_keeps_concurrent_other_market(tmp_path):
+    from dataclasses import replace
+
+    _store(tmp_path, PAPER)
+    update = config.load_config(tmp_path)
+    update.armed[0] = replace(update.armed[0], pack_version="2", stored=None, arm_id=config.NEW_ARM_ID)
+    path = config.config_path(tmp_path)
+    other = {**PAPER, "venue": "coinbase", "pair": "ETH-USD"}
+    path.write_text(json.dumps({"armed": [PAPER, other]}), encoding="utf-8")
+    config.save_config(tmp_path, update)
+    saved = config.load_config(tmp_path)
+    assert saved.armed[0].pack_version == "2"
+    assert saved.armed[0].arm_id != config.NEW_ARM_ID
+    assert json.loads(path.read_text(encoding="utf-8"))["armed"][1] == other
+
+
+@pytest.mark.parametrize("venue", ["Kraken", "krkaen", "kraken "])
+def test_unread_live_record_with_unknown_venue_keeps_marker(tmp_path, venue):
+    _store(tmp_path, {**UNREAD, "venue": venue, "mode": "live"})
+    assert run._may_have_live_arm(tmp_path, "kraken")
