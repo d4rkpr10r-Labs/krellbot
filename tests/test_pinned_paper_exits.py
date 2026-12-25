@@ -1,22 +1,24 @@
 """A paper run whose strategy file Krellbot cannot read keeps managing its position by the rules it was armed with.
 
 A numbered paper arm keeps a copy of the exact bytes its arm checked, named by
-their digest (``run/managed-exits/<sha256>.json``); a run with no copy yet gets
-one at a tick while its file still matches. While the strategy file is
-missing, or is not a JSON object Krellbot can read (a broken link, a directory,
-bytes that are not UTF-8, a file cut short, nesting too deep, more than 1 MiB,
-not an object), each tick follows that copy, whatever its size: the stop, the
-pack's exit, the holding time, profit sales and the trail run as armed, an edit
-made before the file was lost stops applying, and every check holds new buys
-with ``strategy_file_unreadable``. Putting the file back resumes buys. A file
-edited into another plan is followed as before (``tests/test_limit_schedule.py``
-pins how). With no matching copy either, nothing is guessed: no candle is read
-for the run, online or offline, so its stop is not checked; every check records
-``strategy_rules_unavailable``, Operations raises it once while it lasts, the
-venue's other runs are checked, and Close sends nothing. A stopped run reads
-only a copy that matches its digest, in the home it runs in. An arm refuses a
-file its ticks could not read. Live arms, and paper arms saved before arm
-numbers existed, read their file as before.
+their digest (``run/managed-exits/<sha256>.json``); a run with no copy that
+matches gets one at a tick while its file still does. While the strategy file
+is missing, or is not a JSON object Krellbot can read (a broken link, a
+directory, bytes that are not UTF-8, a file cut short, nesting too deep, more
+than 1 MiB, not an object), each tick follows that copy, whatever its size: the
+stop, the pack's exit, the holding time, profit sales and the trail run as
+armed, an edit made before the file was lost stops applying, and every check
+holds new buys with ``strategy_file_unreadable``, which Operations raises once
+per loss of the file; the journal reads a sale on such a bar as the sale.
+Putting the file back resumes buys. A file edited into another plan, or into
+any other JSON object, is followed as before (``tests/test_limit_schedule.py``
+pins how a plan is). With no matching copy either, nothing is guessed: no candle
+is read for the run, online or offline, so its stop is not checked; every check
+records ``strategy_rules_unavailable``, Operations raises it once while it
+lasts, beside the lost file, the venue's other runs are checked, and Close
+sends nothing. A stopped run reads only a copy that matches its digest, in the
+home it runs in. An arm refuses a file its ticks could not read. Live arms, and
+paper arms saved before arm numbers existed, read their file as before.
 
 Paper venue, offline or recorded candles, fixture bars and an isolated home
 only. Nothing here describes market performance.
@@ -270,6 +272,41 @@ def test_a_run_armed_from_a_file_over_1_mib_keeps_its_exits_by_a_copy_of_any_siz
     assert fills(home) == ["buy", "sell"]
 
 
+def test_a_copy_that_no_longer_matches_is_kept_again_while_the_file_still_does(home, monkeypatch):
+    arm(home, rules_pack())
+    original = source(home).read_bytes()
+    kept_copy(home).write_text("{}", encoding="utf-8")  # no longer the bytes the arm checked
+    assert tick(home, monkeypatch, "11")["reason"] == "entry"
+    assert kept_copy(home).read_bytes() == original
+    source(home).unlink()
+    sold = tick(home, monkeypatch, "11", "10.6")
+    assert (sold["reason"], sold["intent_refused"]) == ("exit", KEPT)
+    assert fills(home) == ["buy", "sell"]
+
+
+def test_a_readable_object_that_is_no_plan_is_followed_as_the_file_not_the_copy(home, monkeypatch):
+    arm(home, rules_pack())
+    assert tick(home, monkeypatch, "11")["reason"] == "entry"
+    source(home).write_text(json.dumps({"note": "not a plan"}), encoding="utf-8")
+    assert kb_run.tick_rules(home, _armed(home, "SUIUSD")) == ({"note": "not a plan"}, None)
+    # The copy sells on this bar. The file can be read, so it decides, as before: no sale and no hold.
+    followed = tick(home, monkeypatch, "11", "10.6")
+    assert (followed["reason"], followed["intent_refused"], fills(home)) == ("flat", None, ["buy"])
+
+
+@pytest.mark.parametrize(("close", "sold_as"), [("10.6", "sold"), ("5", "stop filled, sold")])
+def test_a_sale_while_the_copy_decides_reads_as_the_sale_in_the_journal(home, monkeypatch, close, sold_as):
+    arm(home, rules_pack())
+    assert tick(home, monkeypatch, "11")["reason"] == "entry"
+    source(home).unlink()
+    assert tick(home, monkeypatch, "11", "11")["intent_refused"] == KEPT
+    assert kb_journal.summarize_record(record(home)) == "refused: strategy_file_unreadable (SUIUSD)"
+    sale = tick(home, monkeypatch, "11", "11", close)
+    sold = sale["exit_qty"] if close == "10.6" else sale["stop_qty"]
+    assert (sale["intent_refused"], fills(home)) == (KEPT, ["buy", "sell"])
+    assert kb_journal.summarize_record(record(home)) == f"kraken SUIUSD exits-sui (paper): {sold_as} {sold}"
+
+
 # ---- no matching copy: nothing is guessed ---------------------------------------------------------
 
 
@@ -329,12 +366,109 @@ def test_operations_raises_lost_rules_once_while_they_stay_lost_and_again_when_l
     assert (again.acknowledged, again.count) == (False, 1) and again.first_ts > first.first_ts
 
 
+def alert_for(home, code, *, hour, pair="SUIUSD"):
+    """The Operations alert of ``code`` for ``pair``, read ``hour`` hours after the second fixture bar closed."""
+    (alert,) = [a for a in alerts.collect(home, now=fixture.NOW_S + hour * 3600) if (a.code, a.pair) == (code, pair)]
+    return alert
+
+
+def journal_line(home, *, hour, bar_ts, **detail):
+    """Journals a record of the SUIUSD run a second after the check of ``hour``, as another writer would."""
+    line = {"ts": fixture.NOW_S + hour * 3600 + 1, "kind": "tick", "venue": "kraken", "bar_ts": bar_ts}
+    kb_journal.append({**line, "pack": _armed(home, "SUIUSD").pack_id, "detail": {"pair": "SUIUSD", **detail}})
+
+
+def test_operations_raises_a_lost_strategy_file_once_while_the_copy_decides_and_again_when_lost_again(
+    home, monkeypatch
+):
+    arm(home, timed(9, every=1))
+    tick(home, monkeypatch, "10")
+    path = source(home)
+    original = path.read_bytes()
+    path.unlink()
+    assert tick(home, monkeypatch, "10", "10")["intent_refused"] == KEPT
+    first = alert_for(home, KEPT, hour=1)
+    alerts.acknowledge(home, first.id, now=fixture.NOW_S + 3600)
+    # Close sells at a bar and records no hold, but the run's rules decided nothing: the loss goes on.
+    closed = kb_run.close_position(
+        venue="kraken",
+        pair="SUIUSD",
+        confirmation="SUIUSD",
+        open_venue=lambda arms: cli.venue_for_tick(home, arms, transport=_Transport(), fetch=_Fetch("10", "10")),
+        home=home,
+        clock=lambda: float(fixture.NOW_S + 3600),
+    )
+    assert closed.ok, closed.code
+    assert tick(home, monkeypatch, "10", "10", "10")["intent_refused"] == KEPT
+    still = alert_for(home, KEPT, hour=2)
+    assert (still.acknowledged, still.first_ts, still.count) == (True, first.first_ts, 2)
+    path.write_bytes(original)
+    assert tick(home, monkeypatch, "10", "10", "10", "10")["intent_refused"] is None
+    path.unlink()
+    assert tick(home, monkeypatch, "10", "10", "10", "10", "10")["intent_refused"] == KEPT
+    again = alert_for(home, KEPT, hour=4)
+    assert (again.acknowledged, again.count) == (False, 1) and again.first_ts > first.first_ts
+
+
+def test_losing_the_copy_too_raises_lost_rules_beside_the_lost_file_and_the_copy_coming_back_ends_only_that(
+    home, monkeypatch
+):
+    arm(home, timed(9, every=1))
+    tick(home, monkeypatch, "10")
+    copy = kept_copy(home)
+    saved = copy.read_bytes()
+    source(home).unlink()
+    tick(home, monkeypatch, "10", "10")
+    lost_file = alert_for(home, KEPT, hour=1)
+    alerts.acknowledge(home, lost_file.id, now=fixture.NOW_S + 3600)
+    # A bar the copy decides can carry another refusal instead, as a sale the venue refused: the loss goes on.
+    unsold = {"entry_qty": "0", "exit_qty": "0", "stop_qty": "0", "intent_refused": "order_minimum_not_met"}
+    journal_line(home, hour=1, bar_ts=fixture.T0_MS + fixture.HOUR_MS, mode="paper", reason="exit", **unsold)
+    assert tick(home, monkeypatch, "10", "10", "10")["intent_refused"] == KEPT
+    assert alert_for(home, KEPT, hour=2).first_ts == lost_file.first_ts
+    copy.unlink()
+    assert tick(home, monkeypatch, "10", "10", "10", "10")["intent_refused"] == UNAVAILABLE
+    no_rules = alert_for(home, UNAVAILABLE, hour=3)
+    alerts.acknowledge(home, no_rules.id, now=fixture.NOW_S + 3 * 3600)
+    # A check that read no candle, as one cut short by another market's failed read: the loss goes on.
+    journal_line(home, hour=3, bar_ts=0, mode="paper", reason="check_incomplete", exception="CandleFetchError")
+    assert tick(home, monkeypatch, "10", "10", "10", "10", "10")["intent_refused"] == UNAVAILABLE
+    assert alert_for(home, UNAVAILABLE, hour=4).acknowledged
+    copy.write_bytes(saved)
+    assert tick(home, monkeypatch, *["10"] * 6)["intent_refused"] == KEPT
+    copy.unlink()
+    assert tick(home, monkeypatch, *["10"] * 7)["intent_refused"] == UNAVAILABLE
+    # The file stayed lost throughout: one occurrence, still acknowledged.
+    file_lost = alert_for(home, KEPT, hour=6)
+    assert (file_lost.acknowledged, file_lost.first_ts, file_lost.count) == (True, lost_file.first_ts, 3)
+    # The copy came back, so losing it again is a new occurrence.
+    rules_lost = alert_for(home, UNAVAILABLE, hour=6)
+    assert (rules_lost.acknowledged, rules_lost.count) == (False, 1) and rules_lost.first_ts > no_rules.first_ts
+
+
 def test_a_stopped_run_never_follows_a_kept_copy_that_no_longer_matches(home, monkeypatch):
     pack = rules_pack()
     arm(home, pack)
     tick(home, monkeypatch, "11")
     copy = kept_copy(home)
     assert PaperService(home=home).disarm(**MARKET).ok
+    copy.write_text(json.dumps({**pack, "exit": ["close", ">", 1]}), encoding="utf-8")  # sells on any close
+    held = tick(home, monkeypatch, "11", "12")
+    assert held["intent_refused"] == UNAVAILABLE
+    assert fills(home) == ["buy"]
+
+
+def test_a_stopped_run_saved_without_an_arm_number_never_follows_a_copy_that_no_longer_matches(home, monkeypatch):
+    pack = rules_pack()
+    arm(home, pack)
+    tick(home, monkeypatch, "11")
+    copy = kept_copy(home)
+    assert PaperService(home=home).disarm(**MARKET).ok
+    path = home / "config.json"
+    stored = json.loads(path.read_text(encoding="utf-8"))
+    (manager,) = stored["paper_exits_v1"]
+    del manager["arm_id"]  # its record names its copy, and no arm number
+    path.write_text(json.dumps(stored), encoding="utf-8")
     copy.write_text(json.dumps({**pack, "exit": ["close", ">", 1]}), encoding="utf-8")  # sells on any close
     held = tick(home, monkeypatch, "11", "12")
     assert held["intent_refused"] == UNAVAILABLE
@@ -435,6 +569,21 @@ def test_an_online_check_reads_no_candles_for_a_run_without_rules_and_still_chec
     assert checked["detail"]["reason"] not in {"fetch_error", "check_incomplete"}
     raised = alerts.collect(home, now=fixture.NOW_S + 3600)
     assert ("intent_refused", UNAVAILABLE, "SUIUSD") in {(a.kind, a.code, a.pair) for a in raised}
+
+
+def test_another_run_on_the_venue_never_ends_a_lost_strategy_file(home, monkeypatch):
+    sui, _sol = armed_online(home, "SUIUSD", "SOLUSD")
+    assert check_online(monkeypatch, _Fetch(SUIUSD=("10", "11"), SOLUSD=("10", "10")), hour=0) == 0
+    sui.unlink()
+    assert check_online(monkeypatch, _Fetch(SUIUSD=("10", "11", "11"), SOLUSD=("10", "10", "10")), hour=1) == 0
+    first = alert_for(home, KEPT, hour=1)
+    alerts.acknowledge(home, first.id, now=fixture.NOW_S + 3600)
+    fetch = _Fetch(SUIUSD=("10", "11", "11", "11"), SOLUSD=("10", "10", "10", "10"))
+    assert check_online(monkeypatch, fetch, hour=2) == 0
+    # Each check reads SOLUSD's bar by its own file, after SUIUSD's.
+    assert latest(home, "SOLUSD")["detail"]["intent_refused"] is None
+    still = alert_for(home, KEPT, hour=2)
+    assert (still.acknowledged, still.first_ts, still.count) == (True, first.first_ts, 2)
 
 
 FOUR_HOURS_MS = 4 * fixture.HOUR_MS

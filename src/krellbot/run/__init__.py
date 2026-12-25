@@ -6493,13 +6493,16 @@ def tick_rules(home: Path, armed: kb_config.ArmedPack) -> tuple[dict, str | None
 
 
 def _keep_missing_copy(home: Path, armed: kb_config.ArmedPack) -> None:
-    """Keep a copy of its armed rules for a run that reads one but has none, as one started before copies were kept.
+    """Keep a copy of its armed rules for a run that reads one but has no copy that matches the arm's digest.
 
-    Only from its file while that still matches the arm's digest, at any size.
+    That is a run started before copies were kept, or one whose copy was
+    damaged since. Only from its file while that still matches the digest, at
+    any size. Each tick reads the copy and checks its digest, as a tick the
+    copy decides does: microseconds for a plan of a few KB.
     Best effort: a copy that cannot be written changes nothing in the tick,
     and the next tick tries again.
     """
-    if not reads_kept_copy(armed) or os.path.lexists(_kept_copy(home, armed)):
+    if not reads_kept_copy(armed) or _digest_checked_bytes(_kept_copy(home, armed), armed.pack_sha256) is not None:
         return
     data = _digest_checked_bytes(Path(armed.pack_path), armed.pack_sha256)
     if data is None:

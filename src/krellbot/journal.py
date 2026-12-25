@@ -43,6 +43,11 @@ BROWSE_MODES = frozenset({"paper", "live"})
 # Live refuse / fence reasons journalled by the live tick path (no ``detail.mode``).
 _LIVE_REASON_MARKERS = frozenset({"live_refused", "live_fenced"})
 
+# ``run.RULES_KEPT_COPY``: the hold of a paper run that follows the copy of its
+# rules kept when it started. Unlike other holds it is recorded on every bar
+# the copy decides, a sale's or a stop fill's included.
+_KEPT_COPY_HOLD = "strategy_file_unreadable"
+
 DEFAULT_TAIL = 5
 
 
@@ -120,7 +125,9 @@ def summarize_record(record: dict, *, mode: str | None = None) -> str:
         code = detail.get("code") or "store_refused"
         return f"refused: {code}" + (f" ({pair})" if pair else "")
     intent = detail.get("intent_refused")
-    if intent:
+    traded = any(qty(key) not in ("0", "0.0") for key in ("entry_qty", "exit_qty", "stop_qty"))
+    # A bar the kept copy decided that traded says what it traded, below.
+    if intent and not (intent == _KEPT_COPY_HOLD and traded):
         return f"refused: {intent}" + (f" ({pair})" if pair else "")
     if kind == "user_policy" and detail.get("event") == "refused":
         code = detail.get("code") or reason or "refused"

@@ -104,13 +104,17 @@ METADATA_REFUSAL_KEY = "metadata_refusal"
 # refused, for cash (``insufficient_cash``) or the pair's minimums
 # (``minimum_not_met``). Its value is the code; the alert's kind is the key.
 ENTRY_SKIPPED_KEY = "entry_skipped"
-# ``run.RULES_UNAVAILABLE``: a paper run that has neither its strategy file nor
-# the copy kept when it started, so it reads no candle and its stop goes
-# unchecked. A state, not one bar's event: the tick records it on every check
-# while it lasts. Its occurrence runs from the first such record of a (venue,
-# pair) until a later record of that pair reads a bar, so its checks notify
-# once, an ack holds while it lasts, and losing the rules again raises it again.
+# ``run.RULES_KEPT_COPY`` and ``run.RULES_UNAVAILABLE``: a numbered paper run
+# whose strategy file can't be read follows the copy kept when it started and
+# holds new buys; with neither the file nor the copy it reads no candle, so its
+# stop goes unchecked. Both are states, not one bar's events: the tick records
+# each on every check while it lasts. An occurrence runs from the first record
+# of a (venue, pair) that carries the code until a later record of that pair
+# shows those rules read again (``_rules_read_again``), so its checks notify
+# once, an ack holds while it lasts, and losing them again raises it again.
+RULES_KEPT_CODE = "strategy_file_unreadable"
 RULES_UNAVAILABLE_CODE = "strategy_rules_unavailable"
+_RULES_LOST_CODES = (RULES_KEPT_CODE, RULES_UNAVAILABLE_CODE)
 
 KIND_TICK_FAILURE = "tick_failure"
 KIND_SCHEDULER_STALE = "scheduler_stale"
@@ -138,6 +142,8 @@ KIND_LICENSE_CACHE_BROKEN = "license_cache_broken"
 # ``run.RECONCILED_REASON``: a record that accounts a reconciled intent's
 # outcome, not a tick that maintained a stop.
 _RECONCILED_REASON = "reconciled"
+# ``run.CLOSE_REASON``: an operator's close. It sells at a bar, but no rule of the run decides it.
+_CLOSE_REASON = "close"
 
 # Unresolved orders older than this surface as operator-supervision alerts.
 UNRESOLVED_AGING_SECONDS = 3600
@@ -400,6 +406,24 @@ def _iter_journal_records(home: Path) -> list[tuple[int, str, dict, int | float 
     return out
 
 
+def _rules_read_again(code: str, detail: dict, bar: float | None) -> bool:
+    """Whether a record of the run's (venue, pair) shows the rules that ``code`` lost read again.
+
+    Only a check reads rules, and only one that read a bar: a record of a
+    reconciled order or an operator's close reads a bar but no rules, and a
+    check cut short reads none. Any such check read some rules, so it ends
+    ``strategy_rules_unavailable``, one that followed the copy included. Only
+    one without a refusal ends ``strategy_file_unreadable``: every bar the
+    copy decides carries one, its own hold or a hold set before or over it.
+    So a lost file stays one occurrence while the copy is lost too; lost rules
+    are raised beside it, and the copy coming back ends only those.
+    """
+
+    if bar is None or detail.get("reason") in (_RECONCILED_REASON, _CLOSE_REASON):
+        return False
+    return code == RULES_UNAVAILABLE_CODE or not detail.get(INTENT_REFUSED_KEY)
+
+
 def _bucket_journal_refusal(
     buckets: dict[tuple[str, str | None, str | None, str | None], dict[str, object]],
     *,
@@ -434,24 +458,25 @@ def _collect_journal_refusals(home: Path) -> list[Alert]:
     the tick cannot fund, like a held ``intent_refused``: each bar adds to
     the one alert's count and ``last_ts``, its ``first_ts`` stays, so it
     notifies once per occurrence and an ack holds until a later skip.
-    ``strategy_rules_unavailable`` is a state instead (``RULES_UNAVAILABLE_CODE``):
-    its alert counts and dates only its latest occurrence.
+    Lost strategy rules are states instead (``_RULES_LOST_CODES``): each
+    such alert counts and dates only its latest occurrence.
     """
 
     buckets: dict[tuple[str, str | None, str | None, str | None], dict[str, object]] = {}
-    # The (venue, pair) whose rules were read again since their latest loss.
-    rules_back: set[tuple[str, str | None]] = set()
+    # The (code, venue, pair) whose lost rules were read again since that code's latest record.
+    rules_back: set[tuple[str, str, str | None]] = set()
     for ts, venue, detail, bar in _iter_journal_records(home):
         reason = detail.get("reason")
         raw_pair = detail.get("pair")
         pair = raw_pair if isinstance(raw_pair, str) else None
-        lost = (INTENT_REFUSED_KEY, RULES_UNAVAILABLE_CODE, venue, pair)
-        if detail.get(INTENT_REFUSED_KEY) == RULES_UNAVAILABLE_CODE:
-            if (venue, pair) in rules_back:
-                rules_back.discard((venue, pair))
-                del buckets[lost]  # lost again: a new occurrence
-        elif bar is not None and reason != _RECONCILED_REASON and lost in buckets:
-            rules_back.add((venue, pair))
+        for lost_code in _RULES_LOST_CODES:
+            lost = (INTENT_REFUSED_KEY, lost_code, venue, pair)
+            if detail.get(INTENT_REFUSED_KEY) == lost_code:
+                if (lost_code, venue, pair) in rules_back:
+                    rules_back.discard((lost_code, venue, pair))
+                    del buckets[lost]  # lost again: a new occurrence
+            elif lost in buckets and _rules_read_again(lost_code, detail, bar):
+                rules_back.add((lost_code, venue, pair))
         if reason == REASON_LIVE_REFUSED:
             raw_code = detail.get("code")
             code = raw_code if isinstance(raw_code, str) else None
@@ -583,7 +608,7 @@ def _occurrence_ts(alert: Alert) -> int:
     starts at ``first_ts`` and lasts until the condition clears.
     """
 
-    if alert.kind in _ONGOING_KINDS or (alert.kind, alert.code) == (INTENT_REFUSED_KEY, RULES_UNAVAILABLE_CODE):
+    if alert.kind in _ONGOING_KINDS or (alert.kind == INTENT_REFUSED_KEY and alert.code in _RULES_LOST_CODES):
         return alert.first_ts
     return alert.last_ts
 

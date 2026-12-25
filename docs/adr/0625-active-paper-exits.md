@@ -25,7 +25,8 @@ is read at any size and must match the digest. The stop, exits, timed sales
 and the candle timeframe then come from it, for ticks and for a typed close,
 so an edit made before the file was lost stops applying and the started
 rules may sell at once. New buys are held with `strategy_file_unreadable` on
-each bar the copy decides until the file can be read again. A run with no copy yet gets
+each bar the copy decides until the file can be read again, and Operations
+raises it once per loss of the file. A run with no matching copy gets
 one at a tick while its file matches the digest; a failed write changes
 nothing. With no matching copy nothing is guessed: reading candles at a
 guessed interval could fill the stop on a low from before the buy, so no
