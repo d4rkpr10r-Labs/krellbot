@@ -447,7 +447,6 @@ export function AppHome({
                 type="button"
                 className="app-home__cta-link"
                 data-testid="app-home-stop-example"
-                aria-expanded={stopExampleOpen}
                 aria-controls={stopExampleOpen ? "app-home-stop-example" : undefined}
                 onClick={(event) => {
                   // Closing removes whatever had focus inside the example. Keep it here, even
@@ -456,7 +455,7 @@ export function AppHome({
                   setStopExampleOpen(!stopExampleOpen);
                 }}
               >
-                Try a stop example
+                {stopExampleOpen ? "Close stop example" : "Try a stop example"}
               </button>
             </div>
             {stopExampleOpen ? (

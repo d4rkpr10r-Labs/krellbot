@@ -21,7 +21,7 @@ true range (ATR) below the close of an entry signal. Choose 1, 2, 4 or
 7 × ATR to see the simulation saved for that distance. Choosing one
 recalculates nothing. **Reset stop distance** returns to 2 × ATR, the
 strategy's own. The screen shows at most 8 decimal places of a price;
-hover a price for its exact saved value.
+hover over a price with a mouse to see its exact saved value.
 
 | Distance | Static v1 | Ratcheted v1 |
 | --- | --- | --- |

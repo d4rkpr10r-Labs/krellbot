@@ -36,11 +36,10 @@ it("shows the saved ETH stop answers at every distance before a session connects
   render(<AppHome sessionPending onNavigate={navigate} />);
   const watched = isolate();
   const toggle = screen.getByRole("button", { name: "Try a stop example" });
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
   fireEvent.click(toggle);
-  // The label stays; aria-expanded says whether the example is open.
-  expect(toggle.getAttribute("aria-expanded")).toBe("true");
-  expect(toggle.textContent).toBe("Try a stop example");
+  // The label says the state, once: no aria-expanded repeats it.
+  expect(toggle.textContent).toBe("Close stop example");
+  expect(toggle.hasAttribute("aria-expanded")).toBe(false);
   const trial = await screen.findByRole("region", { name: TITLE });
   expect(document.getElementById(toggle.getAttribute("aria-controls")!)?.contains(trial)).toBe(true);
   await waitFor(() => expect(document.activeElement).toBe(within(trial).getByRole("heading", { name: TITLE })));
@@ -92,10 +91,10 @@ it("shows the saved ETH stop answers at every distance before a session connects
   expect((reset as HTMLButtonElement).disabled).toBe(true);
   expect(status.textContent).toBe("2 × ATR: the ratcheted stop sold on bar 10, the static stop on bar 11.");
 
-  fireEvent.click(toggle);
+  fireEvent.click(screen.getByRole("button", { name: "Close stop example" }));
   expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
   expect(document.activeElement).toBe(toggle);
-  expect(toggle.getAttribute("aria-expanded")).toBe("false");
+  expect(toggle.textContent).toBe("Try a stop example");
   // Home is as it was: one primary action, no navigation, no request, nothing stored.
   expect(screen.getAllByTestId("app-home-cta-paper").map(cta => cta.textContent)).toEqual(["Start with a free paper strategy"]);
   for (const spy of [navigate, ...watched]) expect(spy).not.toHaveBeenCalled();
@@ -111,13 +110,44 @@ it("refuses a saved example its sentences cannot describe", () => {
     rule.stop = price;
     rule.first_stop.trigger = price;
   };
-  // One edit per check, each leaving every other check satisfied.
+  const rules = (copy: Copy) => copy.distances.flatMap(d => [d.static_v1, d.ratcheted_v1]);
+  // The same three candles and stop sales, moved to another bar.
+  const moveBar = (copy: Copy, bar: number) => {
+    const { "9": before, "10": at, "11": after } = copy.candles;
+    Object.assign(copy, { bar, candles: { [bar - 1]: before, [bar]: at, [bar + 1]: after } });
+    for (const rule of rules(copy)) rule.first_stop.index += bar - 10;
+  };
+  // One edit per check, each leaving every other check satisfied, so deleting any check fails a row.
   const malformed: [string, (copy: Copy) => void][] = [
     ["a newer schema", copy => { copy.schema = 2; }],
+    ["a venue the sentences do not name", copy => { copy.venue = "kraken"; }],
+    ["a pair the sentences do not name", copy => { copy.pair = "BTC-USD"; }],
+    ["candles that are not hourly", copy => { copy.timeframe = "4h"; }],
+    ["a bar between two candles", copy => { moveBar(copy, 9.5); }],
+    ["a bar with no bar before it", copy => { moveBar(copy, 0); }],
+    ["a fractional bar count", copy => { copy.bar_count = 23.5; }],
+    ["too few bars for a sale on bar 11", copy => { copy.bar_count = 11; }],
+    ["grouped starting cash", copy => { copy.starting_cash = "1,000"; }],
+    ["a fractional fee", copy => { copy.fee_bps = 12.5; }],
+    ["a negative slippage, with every sale above its open", copy => {
+      copy.slippage_bps = -5;
+      for (const rule of rules(copy)) rule.first_stop.price = rule.first_stop.index === 10 ? "3063.05076" : "2655.056865";
+    }],
+    ["no fill model text", copy => { copy.fill_model = ""; }],
+    ["no static rule text", copy => { copy.stop_models.static_v1 = ""; }],
+    ["no ratcheted rule text", copy => { copy.stop_models.ratcheted_v1 = ""; }],
+    ["distances that are not a list", copy => { Object.assign(copy, { distances: {} }); }],
     ["no distances", copy => { copy.distances = []; }],
     ["an original distance not offered", copy => { copy.original_atr = 3; }],
-    ["a grouped price", copy => { copy.candles["10"].open = "3,061.52"; }],
-    ["bar 10's low above its open", copy => { copy.candles["10"].low = "3100"; }],
+    ["a distance given as text", copy => { Object.assign(copy.distances[2], { atr: "4" }); }],
+    ["a distance of 0 × ATR", copy => { copy.distances[0].atr = 0; }],
+    ["the same distance twice", copy => { copy.distances[2].atr = 1; }],
+    ["a grouped bar 9 close", copy => { copy.candles["9"].close = "3,601.79"; }],
+    ["a grouped bar 10 open", copy => { copy.candles["10"].open = "3,061.52"; }],
+    ["a grouped bar 10 low", copy => { copy.candles["10"].low = "3,009.57"; }],
+    ["a grouped bar 11 open", copy => { copy.candles["11"].open = "2,653.73"; }],
+    // The screen says bar 10 "fell to" its low.
+    ["bar 10's low at its open", copy => { copy.candles["10"].low = "3061.52"; }],
     ["a price in exponent form", copy => { held(copy).first_stop.price = "1E+3"; }],
     ["a trigger other than the stop", copy => { held(copy).first_stop.trigger = "2900"; }],
     ["a sale at the open with the position still long", copy => { atOpen(copy).position = "long"; }],
@@ -173,6 +203,6 @@ it("closes when the starter chooser replaces Home's links, so going back does no
   await screen.findByRole("region", { name: TITLE });
   fireEvent.click(screen.getByTestId("app-home-cta-paper"));
   fireEvent.click(screen.getByTestId("paper-starter-chooser-dismiss"));
-  expect(screen.getByRole("button", { name: "Try a stop example" }).getAttribute("aria-expanded")).toBe("false");
+  expect(screen.getByTestId("app-home-stop-example").textContent).toBe("Try a stop example");
   expect(screen.queryByRole("region", { name: TITLE })).toBeNull();
 });

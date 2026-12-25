@@ -43,8 +43,7 @@ function units(value: unknown): bigint | null {
   return match ? BigInt(match[1] + (match[2] ?? "").padEnd(30, "0")) : null;
 }
 
-const isCount = (value: unknown, max: number): value is number =>
-  Number.isSafeInteger(value) && (value as number) >= 0 && (value as number) <= max;
+const isCount = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
 const isText = (value: unknown): value is string => typeof value === "string" && value.length > 0;
 
 type Raw = Record<string, unknown> | null | undefined;
@@ -72,20 +71,21 @@ export function readExample(value: unknown): Example | null {
   const models = raw?.stop_models as Raw;
   const bar = raw?.bar;
   if (raw?.schema !== 1 || raw.venue !== "coinbase" || raw.pair !== "ETH-USD" || raw.timeframe !== "1h" ||
-      !isCount(bar, 10_000) || bar < 1 || !isCount(raw.bar_count, 10_000) || raw.bar_count <= bar + 1 ||
-      units(raw.starting_cash) === null || !isCount(raw.fee_bps, 10_000) || !isCount(raw.slippage_bps, 10_000) ||
+      !isCount(bar) || bar < 1 || !isCount(raw.bar_count) || raw.bar_count <= bar + 1 ||
+      units(raw.starting_cash) === null || !isCount(raw.fee_bps) || !isCount(raw.slippage_bps) ||
       !isText(raw.fill_model) || !isText(models?.static_v1) || !isText(models?.ratcheted_v1) ||
-      !isCount(raw.original_atr, 100) || !Array.isArray(raw.distances) || raw.distances.length > 10) return null;
+      !Array.isArray(raw.distances)) return null;
   const [close, open, low, next] = [candles?.[bar - 1]?.close, candles?.[bar]?.open, candles?.[bar]?.low,
     candles?.[bar + 1]?.open];
   const [o, l, n] = [units(open), units(low), units(next)];
-  if (units(close) === null || o === null || l === null || n === null || l > o) return null;
+  // Bar 10 "fell to" its low, so the low is below the open.
+  if (units(close) === null || o === null || l === null || n === null || l >= o) return null;
   const read = (rule: unknown) => readRule(rule as Raw, bar, o, l, n, 10_000n - BigInt(raw.slippage_bps as number));
   const distances: Distance[] = [];
   for (const row of raw.distances as Raw[]) {
     const atr = row?.atr;
     const rules = { static_v1: read(row?.static_v1), ratcheted_v1: read(row?.ratcheted_v1) };
-    if (!isCount(atr, 100) || atr < 1 || distances.some(d => d.atr === atr) || !rules.static_v1 || !rules.ratcheted_v1)
+    if (!isCount(atr) || atr < 1 || distances.some(d => d.atr === atr) || !rules.static_v1 || !rules.ratcheted_v1)
       return null;
     distances.push({ atr, rules: rules as Record<RuleId, Rule> });
   }
@@ -93,7 +93,7 @@ export function readExample(value: unknown): Example | null {
   return { bars: raw.bar_count, bar, cash: raw.starting_cash as string, fee: raw.fee_bps, slippage: raw.slippage_bps,
     fills: raw.fill_model, models: { static_v1: models!.static_v1 as string, ratcheted_v1: models!.ratcheted_v1 as string },
     close: close as string, open: open as string, low: low as string, next: next as string,
-    original: raw.original_atr, distances };
+    original: raw.original_atr as number, distances };
 }
 
 const EXAMPLE = readExample(saved);
