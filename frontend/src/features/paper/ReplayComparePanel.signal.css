@@ -104,3 +104,27 @@
   font-variant-numeric: tabular-nums;
 }
 .kbot-stop-pair section { display: grid; align-content: start; gap: var(--space-2); }
+
+/* Three modes: one lane per mode on the page's bar times, and one shared cursor, the selected bar. */
+.kbot-sync { display: grid; gap: var(--space-2); }
+.kbot-sync__lane { display: grid; gap: var(--space-1); min-width: 0; }
+.kbot-sync__lane p { font-variant-numeric: tabular-nums; }
+/* Marks keep their size at every width; only the spacing between bars follows the lane's width.
+   The margin holds the first and last bar's marks, so they never widen the panel. */
+.kbot-sync__track {
+  display: block;
+  width: calc(100% - 2 * var(--space-3));
+  height: var(--control-height);
+  margin-inline: var(--space-3);
+  overflow: visible;
+  cursor: pointer;
+}
+.kbot-sync__cursor { display: grid; gap: var(--space-1); }
+/* The slider is the lanes' control: a whole 44px target at every width. */
+.kbot-sync__cursor input {
+  display: block;
+  width: 100%;
+  height: var(--control-height);
+  margin: 0;
+  accent-color: var(--accent);
+}

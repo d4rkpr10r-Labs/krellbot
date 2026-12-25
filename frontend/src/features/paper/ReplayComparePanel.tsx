@@ -4,6 +4,7 @@ import { useSnapshot } from "../markets/useSnapshot";
 import { conditionSentence, explainPack } from "../strategies/explainPack";
 import { DecisionMarkers, type DecisionMarker } from "./DecisionMarkers";
 import { RerunDecision, type ReplayReference } from "./RerunDecision";
+import { SynchronizedModes, type BacktestBar, type BacktestLane } from "./SynchronizedModes";
 import "./ReplayComparePanel.signal.css";
 
 type Market = { venue: string; pair: string; pack: string };
@@ -15,6 +16,7 @@ type Fill = { kind: string; qty: string | null; price: string | null; bar_ts?: n
 type Side = { signal: string; action: string | null; position: string | null; fill: Fill | null };
 type Bar = {
   markers?: DecisionMarker[];
+  backtest?: BacktestBar | null;
   bar_ts: number;
   class: string;
   reason: string;
@@ -44,6 +46,7 @@ type Answer = {
       coverage: { status: string; unobserved_rows: number; missing_both: number; first_missing_both_ms: number | null };
     };
     page: { start: number; next: number | null; previous: number | null };
+    backtest?: BacktestLane;
   };
   model_differences: Array<{ id: string; paper: string; backtest: string }>;
   counts: Record<string, number>;
@@ -203,6 +206,10 @@ function Window({ market, request, open, prefix, announce }: {
       // A bar on this page is selected like the bar list does; one off it opens a page that starts there.
       if (input < page.start || input >= page.start + data.bars.length) move(input);
       else { clearLink(prefix); announce(""); select(input); }
+    }} />
+    <SynchronizedModes bars={data.bars} start={page.start} active={index} lane={info.backtest} open={input => {
+      // The shared cursor selects a bar on this page as the bar list does.
+      clearLink(prefix); announce(""); select(input);
     }} />
     <label>Inspect bar
       <select value={index} onChange={event => { clearLink(prefix); announce(""); select(Number(event.target.value)); }}>

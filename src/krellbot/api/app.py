@@ -5749,7 +5749,9 @@ def create_app(
         differs or unknown, with paper and modelled fill prices as exact
         Decimal strings and the declared model differences. A venue other
         than Kraken or Coinbase, no covering dataset and changed pack bytes
-        are typed reasons in the body. Labelled paper evidence and backtest:
+        are typed reasons in the body. A paged read adds the linked research
+        run's stored backtest on the listed bars (``comparison.backtest``).
+        Labelled paper evidence and backtest:
         never live results or market performance. Read-only: never
         constructs a venue, writes, or reaches the network; the read runs in
         a worker thread, off the event loop. A failure answers a fixed
@@ -5783,10 +5785,17 @@ def create_app(
             return refused(400, "invalid_comparison_page", "Use first or a zero-based start and a limit of 1 to 1000.")
         jobs = getattr(s, "jobs", None)
         read_runs = jobs.run_evidence if jobs is not None else None
+        read_history = jobs.stored_backtest if jobs is not None else None
         try:
             # It reads the journal, the wallet, datasets and stored research runs, and replays a backtest.
             body = await asyncio.to_thread(
-                project_replay_compare, s.home, venue=venue, pair=pair, page=page, read_runs=read_runs
+                project_replay_compare,
+                s.home,
+                venue=venue,
+                pair=pair,
+                page=page,
+                read_runs=read_runs,
+                read_history=read_history,
             )
         except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
             return refused(500, "replay_compare_unavailable", "Krellbot could not compare this paper run.")

@@ -79,6 +79,7 @@ from krellbot import config as kb_config
 from krellbot import journal as kb_journal
 from krellbot.api.jobs import DATASET_CATALOG_FILENAME, JOB_STATE_SUCCEEDED
 from krellbot.application.comparison_attribution import attribute
+from krellbot.application.comparison_history import HistoryReader, attach_history
 from krellbot.application.comparison_markers import attach_markers
 from krellbot.application.paper import _PAPER_TAKER_BPS, _read_paper_wallet, _tick_mode, _wallet_decimal
 from krellbot.application.research import (
@@ -1224,13 +1225,17 @@ def project_replay_compare(
     page: ComparisonPage | None = None,
     read_runs: RunReader | None = None,
     variant: Callable[[ReplayInputs], dict] | None = None,
+    read_history: HistoryReader | None = None,
 ) -> dict | None:
     """Classify every bar the paper run armed on ``(venue, pair)`` evaluated since arm; ``None`` for no paper arm.
 
     ``read_runs()`` returns the stored research runs' evidence rows
     (``JobManager.run_evidence``: each run record with its M29.2 coverage);
-    without it no research run is linked and no user CSV is found. See the
-    module docstring. Read-only.
+    without it no research run is linked and no user CSV is found. A paged
+    read also asks ``read_history`` (``JobManager.stored_backtest``) for the
+    linked run's stored backtest, joined on the listed bars' times
+    (``comparison_history.attach_history``). See the module docstring.
+    Read-only.
     """
     home = Path(home)
     armed = _paper_arm(home, venue, pair)
@@ -1395,6 +1400,8 @@ def project_replay_compare(
                 listed[candle.ts_ms]["input"] = {
                     key: _exact(getattr(candle, key)) for key in ("open", "high", "low", "close", "volume")
                 }
+        # The linked run's stored backtest, on the listed bars only, after every pack, data and holdout check.
+        attach_history(body, listed, read_history)
     return body
 
 

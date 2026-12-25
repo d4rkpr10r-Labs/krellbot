@@ -237,3 +237,82 @@ compared interval answers `selected_bar_unavailable`. So does the bar
 after the interval: the replay steps it to fill and stop the last
 decision, so a first stop can land on it, but it decides nothing. The
 bar-sensitivity route takes no `selected_ms`.
+
+## Compare three modes at the same time
+
+Under the decision markers, **Backtest, paper and replay** draws the
+page's bars on one time axis, one lane per mode:
+
+- **Backtest** is the research run the comparison links, read from its
+  stored job: what the run decided on each bar and the fills it
+  recorded there.
+- **Paper** is this run's journaled ticks. A paper fill sits on the
+  tick that accounted it.
+- **Replay** is the comparison's own backtest of this run's bars. A
+  replay fill sits on the bar that executed it.
+
+All three are simulated, never market performance. Distance along a
+lane follows the time between the page's bars. A filled upward triangle
+is an entry signal, a hollow downward one an exit, a dot a flat or
+warmup bar, a ring a fill, and a dash a bar that lane cannot read, such
+as a paper tick that cannot be read as one evaluation. A lane draws
+nothing on a bar it is known not to have: no paper tick, no replay bar,
+or a bar after the backtest's last bar.
+**Shared bar** is a slider over the page's bars, and a click on a lane
+picks the nearest bar. It is the panel's one selected bar: the bar list,
+the decision markers and the evidence follow it, and move it in turn.
+A marker or page change that opens another page moves it to the bar
+opened. Each lane reads the selected bar in words.
+
+The backtest's settings sit beside the replay's: pack, data, engine
+version, first evaluated bar, first traded bar, starting cash, fee and
+slippage. The replay evaluates up to 720 bars of history before the
+first bar it trades, and trades none of them. A research run evaluates
+and trades from its own first bar: one that starts earlier can trade
+before the replay does, and one that starts at the replay's first traded
+bar has none of that history. The panel says the lanes are the same only
+when every setting is read once and is the same, because only then do
+both step the same candles from the same state. Each setting that
+differs is named above the lanes with both values, one that cannot be
+read is named as unknown, and **Backtest settings beside the replay**
+lists them all. A run that ends before a listed bar has no bar there,
+and the panel says where it ends. Its end changes no bar before it: no
+order is queued and no position is closed because a run ends. In the
+synthetic ETH fixture the research job ran at its default cash of 10000
+and the replay at the paper run's 1000. On index 5 both bought at
+3051.5650200, the backtest 1.06858924 and the replay 0.10685892: the
+lanes differ for that reason alone. A job of the same run at 1000 buys
+0.10685892. On index 10 all three decide exit while paper is already
+flat and the replay is still long.
+
+A bar joins only on its exact time, and only when the stored run's
+candle is the replay's. A time the run's trace repeats, lacks or names
+with anything but a whole number reads unknown, and so does a bar inside
+the run's own declared holdout. A bar reads "no fill" only when the
+run's fill record is complete: its fills file names the job and holds
+every leg the run's costs file counted for its receipt. Otherwise a bar
+without a recorded fill reads unknown. The lane is unavailable, with its
+reason, when no research run of this pack is stored, none used the
+replayed data, the linked run kept no bar-by-bar record (a batch
+member), its job fails its checks, or it cannot be read. The comparison
+itself is unchanged in every case.
+
+A paged response adds `comparison.backtest` and, on each listed bar,
+`backtest`: `{"signal", "fills"}`, or null when unknown. `fills` lists
+`{"side", "price", "qty", "is_stop"}` with the run's exact amounts. It
+is empty only when the record is complete, and null otherwise.
+`comparison.backtest` has `status` (`shown` or `unavailable`), `reason`
+(`no_research_run`, `other_dataset`, `no_stored_trace`, `unverified`,
+`unreadable` or `runs_not_read`; null when shown), `fills_complete` and
+`settings`: one `{"name", "backtest", "replay", "same"}` for each of
+`pack`, `data`, `engine_version`, `first_evaluated_ms`,
+`first_traded_ms`, `starting_cash`, `fee_bps`, `slippage_bps` and
+`slippage_mult`. `same` is null when either side is unknown, and cash
+compares by value. `last_bar_ms` is the run's last bar. It is null, and
+both first bars unknown, when the lane is unavailable or the run's
+coverage record and trace disagree on where it starts or ends. The
+run's newest job is read: the latest creation time, kept to the second,
+then the larger job id, so of two jobs created in one second the larger
+id is read, before and after a restart. The job's fills and costs files
+are each read once, bounded, and nothing is written. The newest-1,000
+view carries neither field.
