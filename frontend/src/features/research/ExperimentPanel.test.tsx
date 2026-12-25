@@ -431,3 +431,77 @@ it("says a read-only Tailscale session cannot make drafts, and shows a route's f
   press(make(), "Make draft");
   await within(make()).findByText(BUSY);
 });
+
+// A spot pack's candles can be the dataset CSV Research saved (docs/experiments.md). These bytes are made up.
+const CSV = "ts_ms,open,high,low,close,volume\r\n0,1E-8,2E-8,1E-8,2E-8,0E-8\r\n";
+const JSON_FILES = ".json,application/json";
+const CANDLE_FILES = ".json,application/json,.csv,text/csv";
+const NOT_CANDLE_TEXT = "Choose a JSON or CSV file saved as UTF-8 text.";
+const CSV_MARKET = "Krellbot can't tell which market or timeframe a CSV holds: it uses the pack's.";
+
+it("offers a CSV only where a spot pack's candles go, and sends its exact text without its name", async () => {
+  const sent = await workstation(exported(DOCUMENT, local));
+  const accept = (label: string) => within(make()).getByLabelText(label).getAttribute("accept");
+  fireEvent.change(within(make()).getByLabelText("Experiment"), { target: { value: "event" } });
+  expect([accept("Pack file"), accept("Data file")]).toEqual([JSON_FILES, JSON_FILES]);
+  fireEvent.change(within(make()).getByLabelText("Experiment"), { target: { value: "spot" } });
+  expect([accept("Pack file"), accept("Data file")]).toEqual([JSON_FILES, CANDLE_FILES]);
+  expect(make().textContent).toContain("If the pack lists one market, the dataset CSV Research saved for it at");
+  expect(make().textContent).toContain(CSV_MARKET);
+  choose(make(), "Pack file", '{"id":"mine"}');
+  // Its line breaks and a byte order mark reach the workstation as they are, for its own checks.
+  choose(make(), "Data file", "\ufeff" + CSV, "kraken-SUIUSD-1h.csv");
+  press(make(), "Make draft");
+  await within(make()).findByText("Draft ready: Spot experiment, 50 steps.");
+  expect(sent[0].body.data).toBe("\ufeff" + CSV);
+  expect(JSON.stringify(sent)).not.toContain("SUIUSD");
+});
+
+it("takes a spot draft's original candles as JSON or CSV, and a prediction draft's as JSON only", async () => {
+  const other = '{"draft":{"other":true}}';
+  const sent = await readDraft(
+    DOCUMENT,
+    local,
+    Response.json({ sha256: sha(DOCUMENT), result: verified }),
+    Response.json({ sha256: sha(other), draft: { ...local, kind: "event_contract" } }),
+  );
+  const accept = (label: string) => within(check()).getByLabelText(label).getAttribute("accept");
+  expect([accept("Original pack file"), accept("Original data file")]).toEqual([JSON_FILES, CANDLE_FILES]);
+  expect(check().textContent).toContain(
+    "or the dataset CSV Research saved if the pack lists one market and the draft was made at the pack's timeframe.",
+  );
+  expect(check().textContent).toContain(CSV_MARKET);
+  choose(check(), "Original pack file", '{"id":"mine"}');
+  choose(check(), "Original data file", new Uint8Array([0x74, 0xff, 0x0a]), "data.csv");
+  press(check(), "Verify draft");
+  expect((await within(check()).findByRole("alert")).textContent).toBe(NOT_CANDLE_TEXT);
+  choose(check(), "Original data file", CSV, "kraken-SUIUSD-1h.csv");
+  press(check(), "Verify draft");
+  await within(check()).findByText("Verified: all 50 steps reproduce on this workstation.");
+  expect(sent[1].body).toEqual({ document: DOCUMENT, pack: '{"id":"mine"}', data: CSV });
+
+  choose(check(), "Draft file", other, "other.json");
+  press(check(), "Read draft");
+  await within(check()).findByText(/^Draft read:/);
+  expect([accept("Original pack file"), accept("Original data file")]).toEqual([JSON_FILES, JSON_FILES]);
+  expect(check().textContent).not.toContain("CSV");
+});
+
+it("asks for a JSON or CSV file only when a spot pack's candle file is not UTF-8 text", async () => {
+  const sent = await workstation();
+  fireEvent.change(within(make()).getByLabelText("Experiment"), { target: { value: "spot" } });
+  choose(make(), "Pack file", "{}");
+  choose(make(), "Data file", new Uint8Array([0x74, 0xff, 0x0a]), "data.csv");
+  press(make(), "Make draft");
+  expect((await within(make()).findByRole("alert")).textContent).toBe(NOT_CANDLE_TEXT);
+  choose(make(), "Pack file", new Uint8Array([0x7b, 0xff, 0x7d]));
+  choose(make(), "Data file", CSV, "data.csv");
+  press(make(), "Make draft");
+  expect((await within(make()).findByRole("alert")).textContent).toBe("Choose a JSON file saved as UTF-8 text.");
+  fireEvent.change(within(make()).getByLabelText("Experiment"), { target: { value: "event" } });
+  choose(make(), "Pack file", "{}");
+  choose(make(), "Data file", new Uint8Array([0x7b, 0xff, 0x7d]));
+  press(make(), "Make draft");
+  expect((await within(make()).findByRole("alert")).textContent).toBe("Choose a JSON file saved as UTF-8 text.");
+  expect(sent).toEqual([]);
+});

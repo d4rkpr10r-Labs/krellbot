@@ -3,7 +3,8 @@
 A spot experiment runs main's research loop (`Backtester.run` and `record_legs`). An event experiment
 runs main's exact prediction replay. Both run in the manifest's fixed Decimal settings. Nothing is
 written to a home, no run, arm, order or receipt is restored, and no network is used. The home is
-read only for its holdout locks.
+read only for its holdout locks. `csv_attachment` reads a Research CSV as the spot attachment it
+stands for (ADR 0716).
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ from itertools import zip_longest
 from krellbot.application.research import CODE_NUMERIC_OUT_OF_RANGE, NUMERIC_OUT_OF_RANGE_MESSAGE, holdout_lock_key
 from krellbot.backtest.engine import Backtester
 from krellbot.backtest.trades import record_legs
+from krellbot.data.cache import CSV_HEADER
 from krellbot.data.candles import TF_MS
 from krellbot.data.spot_public import validated_candle
 from krellbot.pack import indicators, lint
@@ -29,6 +31,22 @@ CANDLES_FORMAT = "krellbot.candles.v1"
 _FIELDS = ("open", "high", "low", "close", "volume")
 _PRICE = re.compile(r"(?:0|[1-9][0-9]{0,15})(?:\.[0-9]{1,16})?")
 _LAST_MS = 253402300799999
+# A Research CSV row, as `data.cache` writes it: the time as `str()` of an int, then each amount as `str()` of its
+# Decimal. That writes an amount below 0.000001, or one held with a positive exponent, with an exponent: 1E-8, 1E+2.
+# The exponent form is bounded, so writing one out stays short. Past the bound, a zero with a positive exponent is
+# still 0. Any other amount there is longer than v1 holds, as is a time of more than 15 digits: each stays text,
+# unconverted, and `_candles` refuses it as it does in JSON.
+_CSV_STAMP = re.compile(r"0|[1-9][0-9]*")
+_CSV_PLAIN = re.compile(r"[0-9]+(?:\.[0-9]+)?")
+_CSV_EXPONENT = re.compile(r"[0-9](?:\.[0-9]{1,32})?E[+-][0-9]{1,2}")
+_CSV_LONG_EXPONENT = re.compile(r"(?:[1-9](?:\.[0-9]+)?|0)E[+-][1-9][0-9]*")
+_CSV_LAYOUT = (
+    "Use the CSV exactly as Research saved it: its first line ts_ms,open,high,low,close,volume, then one row per bar,"
+    " each ending in a line break."
+)
+_CSV_ONE_MARKET = (
+    "A CSV names no market, so its pack must list exactly one. Use a krellbot.candles.v1 file with this pack."
+)
 _UNRECONCILED = "Experiment fills do not reconcile with the ledger."
 # A spot run's work grows with its bars times what each bar evaluates. A unit is about one element of
 # an indicator window. A bar costs 200 units, an indicator its window plus 64, a condition leaf 16. The
@@ -100,6 +118,61 @@ def _candles(pack, data):
             raise ValueError("Invalid experiment candle.")
         candles.append(validated_candle(row["ts_ms"], *(row[k] for k in _FIELDS)))
     return candles
+
+
+def _csv_amount(text):
+    """An amount's attachment text: plain digits as written, or the writer's exponent written out in full."""
+    if _CSV_PLAIN.fullmatch(text):
+        return text
+    if _CSV_EXPONENT.fullmatch(text):
+        value = Decimal(text)
+        # Only a spelling `str()` writes, such as 1E-8 but never 1E-08 or 1.5E+1. `_candles` then checks its size.
+        if str(value) == text:
+            return format(value, "f")
+    elif _CSV_LONG_EXPONENT.fullmatch(text):
+        return "0" if text.startswith("0E+") else text
+    raise ValueError(_CSV_LAYOUT)
+
+
+def csv_attachment(pack, text: str):
+    """The spot attachment a complete Research CSV's text stands for, read without dropping, sorting or rounding a row.
+
+    The file names no market or interval, so the attachment takes the pack's market and the pack's timeframe,
+    and a pack with several markets is refused. Each row keeps its time and its amounts' text, with an exponent
+    written out, so the same candles as JSON have the same digest. Lines end in LF or CRLF, one kind throughout,
+    the last line too. The lines are counted before any row is read. `record` and `verify` then check the pack
+    and the rows as they check any attachment, and a time or amount too long for v1 stays text for them to refuse.
+    Raises ValueError in fixed words. Reads no path and runs nothing.
+    """
+    pack = pack if isinstance(pack, dict) else {}
+    markets = pack.get("markets")
+    if isinstance(markets, list) and len(markets) > 1:
+        raise ValueError(_CSV_ONE_MARKET)
+    # A pack that lists its market wrongly gets no market here, so it is refused for itself, as with JSON.
+    market = markets[0] if isinstance(markets, list) and markets and isinstance(markets[0], dict) else {}
+    end = "\r\n" if text.startswith(CSV_HEADER + "\r\n") else "\n"
+    start = len(CSV_HEADER) + len(end)
+    if not text.startswith(CSV_HEADER + end) or not text.endswith(end):
+        raise ValueError(_CSV_LAYOUT)
+    if text.count("\n") > manifest.MAX_STEPS + 1:
+        raise ValueError("Invalid experiment data.")
+    rows = text[start : -len(end)].split(end) if len(text) > start else []
+    candles = []
+    # `str()` spells an exponent by the context's capitals, so the caller's settings cannot change a verdict.
+    with localcontext(manifest.decimal_context()):
+        for row in rows:
+            stamp, *amounts = row.split(",", len(_FIELDS))
+            if len(amounts) != len(_FIELDS) or not _CSV_STAMP.fullmatch(stamp):
+                raise ValueError(_CSV_LAYOUT)
+            ts_ms = int(stamp) if len(stamp) <= 15 else stamp
+            candles.append({"ts_ms": ts_ms, **dict(zip(_FIELDS, map(_csv_amount, amounts)))})
+    return {
+        "format": CANDLES_FORMAT,
+        "venue": market.get("venue"),
+        "pair": market.get("pair"),
+        "timeframe": pack.get("timeframe"),
+        "candles": candles,
+    }
 
 
 def _leaves(condition):
