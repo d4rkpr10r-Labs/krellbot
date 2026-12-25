@@ -1,7 +1,7 @@
 """Checked ranges of one watched contract's archived public observations, as portable v1 recordings (ADR 0910).
 
-Nothing is written to the home and no provider is called. Each archived row is read in its own short statement,
-so a capture pass waits on an export for one row at most. Every refusal is a fixed code.
+Nothing is written to the home and no provider is called. Every archive read is a short statement of its own, so a
+capture pass waits on an export for one statement at most. Every refusal is a fixed code.
 """
 
 from __future__ import annotations
@@ -22,7 +22,14 @@ from krellbot.application.watchlist import saved_markets
 from krellbot.domain.event_contract import EventContractMarket
 from krellbot.execution.family_risk import saved_links
 from krellbot.predictions.public_http import PredictionReadError
-from krellbot.predictions.recording_stream import MAX_FRAMES, MAX_TOKEN, MAX_UPLOAD, FrameStore, _canonical
+from krellbot.predictions.recording_stream import (
+    MAX_FRAMES,
+    MAX_TOKEN,
+    MAX_UPLOAD,
+    Cancelled,
+    FrameStore,
+    _canonical,
+)
 from krellbot.predictions.replay import _digest, recording_preview
 from krellbot.storage.database import StoreBusy, _classify_operational_error
 from krellbot.storage.home_backup import _detect_secret
@@ -34,6 +41,11 @@ RECENT = 100
 MAX_EXPORT = MAX_UPLOAD - 65536
 # Seconds one read waits for a capture pass's commit, which takes milliseconds, before answering busy.
 ARCHIVE_WAIT_S = 5.0
+# While the holdout is sealed, every archived row of the market is read first, this many rows per statement. Only
+# the rows' small columns are read, about half a kilobyte each, so one statement takes about a millisecond.
+SCAN_ROWS = 256
+# The most distinct terms the rows of one market may carry while the holdout is sealed. Each costs one full read.
+MAX_TERMS = 1024
 _LAST = 2**53 - 1
 _ID = frozenset({"provider", "market_id"})
 _RANGE = _ID | {"first_sequence", "last_sequence"}
@@ -44,6 +56,11 @@ _PRIVATE = re.compile(
 )
 # Damage found while reading a stored observation.
 _MALFORMED = (ValueError, TypeError, KeyError, IndexError, AttributeError, ArithmeticError, RecursionError)
+_FIRST = "SELECT sequence,observed_ms FROM observation_v1 WHERE provider=? AND market_id=? ORDER BY sequence LIMIT 1"
+_LATEST = "SELECT sequence FROM observation_v1 WHERE provider=? AND market_id=? ORDER BY sequence DESC LIMIT 1"
+# The first row with an observation of each distinct stored terms digest in a slice of sequences.
+_TERMS = """SELECT rules_digest, MIN(sequence) FROM observation_v1
+    WHERE provider=? AND market_id=? AND sequence BETWEEN ? AND ? AND sample IS NOT NULL GROUP BY rules_digest"""
 
 
 class Refused(Exception):
@@ -101,37 +118,110 @@ def _named(row):
     return [row["provider"] + ":" + name for name in (ticker, *events)]
 
 
-def _held(db, key, events):
-    """Whether the sealed holdout withholds this market, or groups one of these events with a record it withholds.
+def _withholding(db):
+    """What the sealed holdout withholds: its markets, its groups of events, and how events join groups.
 
-    The forecast list withholds every record outside training, so this does too, test or purged, declared
-    before or after the lock. Records join every event they name, with every family link of any saved revision,
-    as the split groups them (ADR 1202). Groups that grew since the lock only withhold more.
+    None when nothing is sealed. The forecast list withholds every record outside training, so this does too, test
+    or purged, declared before or after the lock. Records join every event they name, with every family link of any
+    saved revision, as the split groups them (ADR 1202). Groups that grew since the lock only withhold more.
     """
     seal = _read(db)
     if seal is None or seal[2]:
-        return False
+        return None
     sealed = seal[0]
     visible = {_identity(row) for row in sealed["train"]}
     records = _records(db)
     held = [row for row in records if _identity(row) not in visible] + sealed["test"] + sealed["purged"]
-    if any((row["provider"], row["market_id"]) == key for row in held):
-        return True
-    if not events:
-        return False
     _, links = saved_links(db)
     root = _groups([*links, *map(_named, records), *map(_named, sealed["train"]), *map(_named, held)])
-    withheld = {root(name) for row in held for name in _named(row)}
-    return any(root(key[0] + ":" + name) in withheld for name in events)
+    groups = {root(name) for row in held for name in _named(row)}
+    return {(row["provider"], row["market_id"]) for row in held}, groups, root
 
 
-def _released(home, key, events):
-    """Refuse what the forecast holdout withholds. A registry, holdout or family link that cannot be read refuses."""
+def _holdout(home):
+    """The sealed holdout's withholding, or None. A registry, holdout or family link that cannot be read refuses."""
     try:
-        held = read_sqlite_snapshot(Path(home) / "ops.sqlite", lambda db: _held(db, key, events), missing=False)
+        return read_sqlite_snapshot(Path(home) / "ops.sqlite", _withholding, missing=None)
     except (sqlite3.Error, OSError, *_MALFORMED) as exc:
         raise Refused("forecasts_unavailable") from exc
-    if held:
+
+
+class _Named:
+    """The events every archived row of one market names, read from one proven row per distinct terms digest.
+
+    A capture pass stores each observation with the digest of that observation's own terms (``capture._terms``),
+    and the terms include the event it names. So rows that share a stored digest name one event, and a row without
+    an observation names none. The first row of each digest must prove that the digest is its own.
+    """
+
+    def __init__(self, key):
+        self.key = key
+        self.head = None
+        self.through = 0
+        self.digests = set()
+        self.events = set()
+
+    def read(self, db, stop):
+        """Read the rows archived since the last read, SCAN_ROWS sequences per statement.
+
+        Memory holds the distinct digests and events only. Raises Refused, as withheld, when a row's event cannot be
+        proven or the rows carry more than MAX_TERMS distinct terms, and Cancelled once ``stop`` is set.
+        """
+        try:
+            latest = db.execute(_LATEST, self.key).fetchall()
+            if not latest:
+                return
+            # A first row read after the latest one exists, as rows are only added between statements.
+            head, latest = tuple(db.execute(_FIRST, self.key).fetchall()[0]), latest[0][0]
+            first = head[0]
+            if type(first) is not int or type(latest) is not int or not 1 <= first <= latest <= _LAST:
+                raise ValueError("Invalid archive sequence.")
+            if head != self.head or latest < self.through:
+                # Another archive, or one restored or trimmed: read it all. Events already read still count.
+                self.head, self.through = head, 0
+            low = max(first, self.through + 1)
+            while low <= latest:
+                if stop.is_set():
+                    raise Cancelled
+                high = min(low + SCAN_ROWS - 1, latest)
+                for digest, sequence in db.execute(_TERMS, (*self.key, low, high)).fetchall():
+                    if digest not in self.digests:
+                        if len(self.digests) >= MAX_TERMS:
+                            raise ValueError("Too many distinct terms to check.")
+                        self.events.add(self._event(db, sequence, digest))
+                        self.digests.add(digest)
+                low = high + 1
+            self.through = max(self.through, latest)
+        except _MALFORMED as exc:
+            raise Refused("forecast_withheld") from exc
+
+    def _event(self, db, sequence, digest):
+        """The event one row names, once the row proves that its stored terms digest is its own."""
+        found = _row(db, self.key, sequence)
+        text = found["sample"]
+        sample = json.loads(text)
+        if _canonical(sample) != text.encode() or _terms(sample, self.key)[2] != digest:
+            raise ValueError("The stored terms digest is not the observation's own.")
+        event = sample["observations"][0]["market"]["event_ticker"]
+        if not isinstance(event, str):
+            raise TypeError("Invalid event.")
+        return event
+
+
+def _release(home, key, named, stop):
+    """Refuse a market the sealed holdout withholds, before anything about its range is read.
+
+    Every archived row of the market counts, whatever the range, so a market that left a withheld event, or joined
+    one, stays withheld. Each call reads only the rows archived since the last.
+    """
+    withholding = _holdout(home)
+    if withholding is None:
+        return
+    if ObservationStore.exists(home):
+        with _archive(home) as db:
+            named.read(db, stop)
+    markets, groups, root = withholding
+    if key in markets or any(root(key[0] + ":" + event) in groups for event in named.events):
         raise Refused("forecast_withheld")
 
 
@@ -237,31 +327,67 @@ def _observation(found, key):
     return sample, raw, at, revision, native, private
 
 
-def _stage(home, key, body, stream, stop, events):
-    """Check every observation of the range and stage its canonical bytes. Adds each event the range names."""
+def _checked(db, key, sequence, first):
+    """One archived row of a range starting at ``first``, read and checked on its own, as ``_observation`` returns it."""
+    try:
+        found = _row(db, key, sequence)
+    except _MALFORMED as exc:
+        raise Refused("observation_unverifiable") from exc
+    if found is None or found["size"] is None:
+        # A row that is missing or holds a failed read.
+        raise Refused("capture_gap")
+    if found["sample"] is None:
+        raise Refused("recording_too_large")
+    if found["gap"] not in (None, "missed_interval"):
+        raise Refused("observation_unverifiable")
+    if sequence > first and found["gap"]:
+        # The gap recorded before the first observation lies outside the range.
+        raise Refused("capture_gap")
+    return _observation(found, key)
+
+
+def _refused_alone(recording, raw):
+    """Whether the checks a preview, an import and a replay make refuse this one intact observation on its own."""
+    try:
+        recording_preview({**recording, "observations": [raw]})
+    except _MALFORMED:
+        return True
+    return False
+
+
+def _after_refused(db, key, first, last, stop):
+    """Where the latest run of observations that replay takes starts within ``first``..``last``.
+
+    A capture keeps what the provider published, so a stricter replay check can refuse an observation stored intact.
+    The run starts after the latest such observation. Read from the latest back, so any fault met on the way lies in
+    the run and refuses it.
+    """
+    for sequence in range(last, first - 1, -1):
+        if stop.is_set():
+            raise Cancelled
+        sample, raw, *_ = _checked(db, key, sequence, first)
+        if _refused_alone(sample, raw):
+            return sequence + 1
+    return first
+
+
+def _stage(home, key, body, stream, stop):
+    """Check every observation of the range and stage its canonical bytes in ``stream``."""
     if not ObservationStore.exists(home):
         raise Refused("observations_not_found")
-    frames = FrameStore(stream, stop)
-    recording = rules = native = previous = None
     with _archive(home) as db:
         first, last, latest, boundary = _range(db, key, body)
+        if "first_sequence" not in body:
+            start = _after_refused(db, key, first, last, stop)
+            if start > last:
+                # Replay refuses the latest observation, so no range ends at the latest.
+                raise Refused("observation_refused")
+            if start > first:
+                first, boundary = start, "observation_refused"
+        frames = FrameStore(stream, stop)
+        recording = rules = native = previous = None
         for sequence in range(first, last + 1):
-            try:
-                found = _row(db, key, sequence)
-            except _MALFORMED as exc:
-                raise Refused("observation_unverifiable") from exc
-            if found is None or found["size"] is None:
-                # A row that is missing or holds a failed read.
-                raise Refused("capture_gap")
-            if found["sample"] is None:
-                raise Refused("recording_too_large")
-            if found["gap"] not in (None, "missed_interval"):
-                raise Refused("observation_unverifiable")
-            if sequence > first and found["gap"]:
-                # The gap recorded before the first observation lies outside the range.
-                raise Refused("capture_gap")
-            sample, raw, at, revision, condition, private = _observation(found, key)
-            events.add(raw["market"]["event_ticker"])
+            sample, raw, at, revision, condition, private = _checked(db, key, sequence, first)
             if private:
                 raise Refused("private_content")
             if recording is None:
@@ -279,7 +405,9 @@ def _stage(home, key, body, stream, stop, events):
         # The checks a preview, an import and a replay make, on the same canonical bytes and digest.
         meta = recording_preview(recording)
     except _MALFORMED as exc:
-        raise Refused("observation_unverifiable") from exc
+        # In a chosen range, an observation replay refuses on its own, or else damage between observations.
+        alone = "first_sequence" in body and any(_refused_alone(recording, frames[i]) for i in range(len(frames)))
+        raise Refused("observation_refused" if alone else "observation_unverifiable") from exc
     size = sum(len(chunk) for chunk in frames.chunks(recording))
     if size > MAX_EXPORT:
         raise Refused("recording_too_large")
@@ -300,20 +428,20 @@ def _stage(home, key, body, stream, stop, events):
 def prepare(home, body, stream, stop):
     """Check one range of a watched contract and stage it in ``stream``: its summary and its bytes, in order.
 
-    Raises Refused with a fixed code, or Cancelled at the next observation once ``stop`` is set. The holdout
-    is checked before the archive is read. A refusal can describe the range, so it is checked again first.
+    Raises Refused with a fixed code, or Cancelled at the next observation or statement once ``stop`` is set. The
+    holdout decides before anything about the range is read. The watch, the holdout, its groups and the archive can
+    change during the read, and a refusal can describe the range, so the holdout decides again before any answer.
     """
     home = Path(home)
     key = body["provider"], body["market_id"]
     _watched(home, key)
-    _released(home, key, ())
-    events = set()
+    named = _Named(key)
+    _release(home, key, named, stop)
     try:
-        result = _stage(home, key, body, stream, stop, events)
+        result = _stage(home, key, body, stream, stop)
     except Refused:
-        _released(home, key, events)
+        _release(home, key, named, stop)
         raise
-    # The watch, the holdout and its groups can change during the read.
     _watched(home, key)
-    _released(home, key, events)
+    _release(home, key, named, stop)
     return result
