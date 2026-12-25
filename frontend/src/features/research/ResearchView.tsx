@@ -3114,6 +3114,7 @@ function SelectedBarDetail({
         index={index}
         legs={legs}
         loading={fills.status === "loading"}
+        stop={exactStop}
       />
     </div>
   );

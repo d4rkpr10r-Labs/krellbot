@@ -35,17 +35,20 @@ without a time is never matched to a fill or receipt row by its position.
 In **Jobs**, open a saved Research backtest and select a time under
 **Trace**. Then press Enter on, or tap, **Inspect bar and fills**. The panel
 shows the bar's start in UTC, its open and close as the trace recorded
-them, and each simulated fill's side, quantity, price and fee with every
-digit the run recorded, including the digits the summary above rounds.
-Quantities are in the pair's base currency; prices and fees in its quote.
-A unit the pair does not make plain reads unknown, and so does a value that
-is not a number.
+them, the stop the decision names when there is one, and each simulated
+fill's side, quantity, price and fee, with every digit the run recorded,
+including the digits the summary above rounds. Quantities are in the pair's
+base currency; prices, stops and fees in its quote. A pair written without
+a separator that reads more than one way, such as ETHTUSD (ETHT in USD, or
+ETH in TUSD), shows its units as unknown. So does a value that is not a
+number.
 
 A fill is listed on the bar the run recorded it on, so the buy after an
 entry signal appears on a later bar. The record does not link a fill to a
 rule. The panel says when this run's fills are still being read, when they
-are unavailable, when no fill is recorded on the bar, and when another row
-has the same time, so its fills cannot be matched to a row. Each newly
+are unavailable, when no fill is recorded on the bar, and when a row has no
+time, or another row has the same time, so fills cannot be matched to it.
+Each newly
 selected bar starts with the panel closed. The panel makes no request of
 its own, and nothing in it is drawn until you open it.
 [ADR 1129](adr/1129-inspect-spot-bars.md) records the choices.

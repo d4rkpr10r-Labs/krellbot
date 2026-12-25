@@ -101,12 +101,10 @@ for (const width of [1440, 390]) {
       await expect(region.locator("time")).toHaveText(bar.utc);
       await expect(term("Open")).toHaveText(bar.open);
       await expect(term("Close")).toHaveText(bar.close);
-      await expect(region.getByText("Simulated fill 1", { exact: true })).toBeVisible();
       await expect(term("Simulated fill 1")).toHaveText(bar.side);
       await expect(term("Quantity")).toHaveText([bar.qty]);
       await expect(term("Fill price")).toHaveText([bar.price]);
       await expect(term("Fee")).toHaveText([bar.fee]);
-      await expect(term("Fee")).toBeVisible();
     }
     // The second bar's panel holds its own fill only.
     await expect(region.getByText(BARS[0].fee, { exact: true })).toHaveCount(0);

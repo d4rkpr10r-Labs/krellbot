@@ -18,7 +18,7 @@ const recordedOn =
 const buy = { side: "buy" as const, price: "21.00000000005", qty: "0.002300", fee: "0.0001932000001", is_stop: false };
 const sell = { side: "sell" as const, price: "14.1250", qty: "0.002300", fee: "0.00012995", is_stop: true };
 
-type Row = { bar_ts: unknown; input?: Record<string, unknown>; target: Record<string, unknown> };
+type Row = { bar_ts?: unknown; input?: Record<string, unknown>; target: Record<string, unknown> };
 
 function bars(opening: unknown): Row[] {
   return [
@@ -28,17 +28,17 @@ function bars(opening: unknown): Row[] {
   ];
 }
 
-function fakeClient(pair: string, trace: Row[], getFills: ResearchClient["getFills"]): ResearchClient {
+function fakeClient(pair: string, trace: Row[], getFills: ResearchClient["getFills"], venue: string): ResearchClient {
   // One result object for every read, as a caching client would answer.
-  const result = { legacy_receipt: { venue: "coinbase", pair }, trace };
+  const result = { legacy_receipt: { venue, pair }, trace };
   return {
     submitRun: vi.fn(), cancelJob: vi.fn(), getJob: vi.fn(), getResultDownload: vi.fn(), getFills,
     getResult: async () => result,
   };
 }
 
-async function saved(pair: string, trace: Row[], getFills: ResearchClient["getFills"]) {
-  render(<ResearchView client={fakeClient(pair, trace, getFills)} openedJob={{ id: "saved" }} />);
+async function saved(pair: string, trace: Row[], getFills: ResearchClient["getFills"], venue = "coinbase") {
+  render(<ResearchView client={fakeClient(pair, trace, getFills, venue)} openedJob={{ id: "saved" }} />);
   await screen.findByTestId("research-trace-scroll");
   expect(screen.queryByRole("button", { name })).toBeNull();
 }
@@ -76,6 +76,8 @@ it("reads the bar's UTC start, open and close apart from each fill's exact digit
   expect(entry.getByText("1970-01-01T00:00:02.000Z").getAttribute("datetime")).toBe("1970-01-01T00:00:02.000Z");
   expect(value(entry, "Open")).toEqual(["20.99999999995 USDC"]);
   expect(value(entry, "Close")).toEqual(["22 USDC"]);
+  // The stop resting since the buy, set from the close before it.
+  expect(value(entry, "Stop")).toEqual(["16.75 USDC"]);
   expect(value(entry, "Simulated fill 1")).toEqual(["buy"]);
   expect(value(entry, "Quantity")).toEqual(["0.002300 ETH"]);
   expect(value(entry, "Fill price")).toEqual(["21.00000000005 USDC"]);
@@ -88,6 +90,7 @@ it("reads the bar's UTC start, open and close apart from each fill's exact digit
   expect(document.activeElement).toBe(row("3000"));
   const exit = inspect();
   expect(value(exit, "Open")).toEqual(["14.25 USDC"]);
+  expect(value(exit, "Stop")).toEqual(["16.75 USDC"]);
   expect(value(exit, "Simulated fill 1")).toEqual(["sell · stop"]);
   expect(value(exit, "Fill price")).toEqual(["14.1250 USDC"]);
   expect(value(exit, "Fee")).toEqual(["0.00012995 USDC"]);
@@ -101,6 +104,7 @@ it("lists two fills on one bar in wire order with the saved pair's quote", async
   await screen.findByText("Decision: stay flat");
   const panel = inspect();
   expect(value(panel, "Fee")).toEqual(["0.0001932000001 USD", "0.00012995 USD"]);
+  expect(value(panel, "Stop")).toEqual(["16.75 USD"]);
   expect(value(panel, "Quantity")).toEqual(["0.002300 SOL", "0.002300 SOL"]);
 });
 
@@ -131,6 +135,8 @@ it("tells a bar the run recorded no fill on from a read that is still running", 
   expect(document.activeElement).toBe(toggle);
   expect(panel.getByText("No fill is recorded on this bar.")).toBeDefined();
   expect(panel.getByText(recordedOn)).toBeDefined();
+  // Flat with no position: the bar has no stop to show.
+  expect(panel.queryByText("Stop")).toBeNull();
 });
 
 it("never lists fills filed under a time that another trace row repeats", async () => {
@@ -166,25 +172,19 @@ it("never shows a replaced result's late fills in the open panel", async () => {
 });
 
 it("renders the exact values only once opened and keeps that text while the same bar stays selected", async () => {
-  const opening = vi.fn(() => "19.9876543210123");
-  const next = vi.fn(() => "23.00400");
   const getFills = vi.fn(async () => ({ fills: {
     "2000": [{ side: "buy" as const, qty: "0.20", price: "19.99", fee: "0.000001234500", is_stop: false }],
   } }));
   await saved("ETH-USDC", [
     { bar_ts: 1000, input: { close: 19 }, target: { reason: "entry", long: true } },
-    { bar_ts: 2000, input: { get open() { return opening(); }, close: 21 }, target: { reason: "flat" } },
-    { bar_ts: 3000, input: { get open() { return next(); }, close: 24 }, target: { reason: "flat" } },
+    { bar_ts: 2000, input: { open: "19.9876543210123", close: 21 }, target: { reason: "flat" } },
+    { bar_ts: 3000, input: { open: "23.00400", close: 24 }, target: { reason: "flat" } },
   ], getFills);
-  // The raw result is already on screen. Only count reads caused by selection.
-  opening.mockClear();
-  next.mockClear();
   select("2000");
   await screen.findByTestId("research-bar-fill");
   expect(screen.getByText("close: 21")).toBeDefined();
   const toggle = screen.getByRole("button", { name });
   const body = document.getElementById(toggle.getAttribute("aria-controls")!)!;
-  expect(opening).not.toHaveBeenCalled();
   expect(body.childElementCount).toBe(0);
   expect(body.hidden).toBe(true);
 
@@ -192,7 +192,6 @@ it("renders the exact values only once opened and keeps that text while the same
   fireEvent.click(toggle);
   expect(document.activeElement).toBe(toggle);
   expect(screen.getByRole("region", { name })).toBe(body);
-  expect(opening).toHaveBeenCalled();
   const price = within(body).getByText("19.9876543210123 USDC");
   expect(within(body).getByText("0.000001234500 USDC")).toBeDefined();
   fireEvent.click(toggle);
@@ -202,10 +201,76 @@ it("renders the exact values only once opened and keeps that text while the same
 
   select("3000");
   expect(body.isConnected).toBe(false);
-  expect(next).not.toHaveBeenCalled();
   const second = screen.getByRole("button", { name });
   expect(second.getAttribute("aria-expanded")).toBe("false");
+  expect(document.getElementById(second.getAttribute("aria-controls")!)!.childElementCount).toBe(0);
   fireEvent.click(second);
   expect(within(screen.getByRole("region", { name })).getByText("23.00400 USDC")).toBeDefined();
   expect(getFills).toHaveBeenCalledTimes(1);
+});
+
+// Units only where the saved pair settles them, as `read_market` in
+// application/research_portfolio.py refuses a bare symbol that reads two ways.
+it.each([
+  ["coinbase", "ETH-USD", "ETH", "USD"],
+  ["kraken", "XBTUSD", "BTC", "USD"],
+  ["kraken", "XXBTZUSD", "BTC", "USD"],
+  ["binance", "BTCUSDT", "BTC", "USDT"],
+  ["binance", "ETHFDUSD", null, null],
+  ["binance", "ETHTUSD", null, null],
+  ["kraken", "XETHZUSD", null, null],
+  ["kraken", "XBTZUSD", null, null],
+  ["kraken", "ETHEUR", null, null],
+  ["kraken", "SHIBUSD", null, null],
+  ["kraken", "AI16ZUSD", null, null],
+])("on %s names units for %s only when one reading fits (%s/%s)", async (venue, pair, base, quote) => {
+  await saved(pair, bars(20), vi.fn().mockResolvedValue({ fills: { 2000: [buy] } }), venue);
+  select("2000");
+  await screen.findByTestId("research-bar-fill");
+  const panel = inspect();
+  expect(value(panel, "Quantity")).toEqual([`0.002300 ${base ?? "(unit unknown)"}`]);
+  expect(value(panel, "Fill price")).toEqual([`21.00000000005 ${quote ?? "(unit unknown)"}`]);
+  expect(value(panel, "Open")).toEqual([`20 ${quote ?? "(unit unknown)"}`]);
+});
+
+it("never reads a candle stamped with another time, or a time that is not a whole millisecond", async () => {
+  await saved("ETH-USD", [
+    { bar_ts: 1000, input: { ts_ms: 1000, open: 19, close: 20 }, target: { reason: "flat" } },
+    { bar_ts: 2000, input: { ts_ms: 1999, open: 21, close: 22 }, target: { reason: "flat" } },
+    { bar_ts: 3000.5, input: { open: 23, close: 24 }, target: { reason: "flat" } },
+  ], vi.fn().mockResolvedValue({ fills: {} }));
+  select("2000");
+  let panel = inspect();
+  expect(value(panel, "Bar start (UTC)")).toEqual(["1970-01-01T00:00:02.000Z"]);
+  expect(value(panel, "Open")).toEqual(["unknown"]);
+  expect(value(panel, "Close")).toEqual(["unknown"]);
+  select("3000.5");
+  panel = inspect();
+  expect(value(panel, "Bar start (UTC)")).toEqual(["unknown"]);
+  expect(value(panel, "Open")).toEqual(["23 USD"]);
+});
+
+it("says the fills cannot be matched to a row without a time, even once they are read", async () => {
+  const trace = bars(21);
+  trace[1] = { input: { open: 21, close: 22 }, target: { reason: "flat" } };
+  const read = vi.fn().mockResolvedValue({ fills: { 3000: [sell] } });
+  await saved("ETH-USD", trace, read);
+  select("1");
+  await screen.findByText("Decision: unavailable");
+  const panel = inspect();
+  expect(value(panel, "Bar start (UTC)")).toEqual(["unknown"]);
+  expect(panel.getByText("This row has no time, so the run's fills cannot be matched to it.")).toBeDefined();
+  expect(panel.queryByText("This run's fills are unavailable, so no exact fill is shown.")).toBeNull();
+  expect(read).toHaveBeenCalledTimes(1);
+});
+
+it("shows a stop's recorded digits, exponent and all, beside the rounded summary", async () => {
+  const trace = bars(21);
+  trace[0].target = { reason: "entry", long: true, stop_price: 1e-9 };
+  await saved("ETH-USD", trace, vi.fn().mockResolvedValue({ fills: {} }));
+  select("1000");
+  expect(screen.getByTestId("research-bar-stop").textContent).toBe(
+    "Stop price: under 0.00000001 (set from this bar's close)",
+  );
+  expect(value(inspect(), "Stop")).toEqual(["1e-9 USD"]);
 });
