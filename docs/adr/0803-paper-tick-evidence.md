@@ -8,7 +8,7 @@ tick observed alongside its existing decision.
 
 **Decision** Keep every journal byte unchanged. After a successful paper
 journal append, write a separate record under `evidence/paper-ticks-v1/`
-keyed by the digest of the redacted JSON object. Verify the body digest,
+keyed by the digest of the redacted JSON object with sorted keys, leaving out `detail.fill_model`, which the journal stores in its own verified sidecar and the reader re-adds last. A file that is not a regular file of at most 4 KiB reads as unknown. Verify the body digest,
 tick digest and armed pack hash on read. `reconcile_blocked` records the evaluated gate. `modeled_px` copies the
 per-order telemetry reference for a newly sent market order in that
 evaluation. Neither field drives execution. Old records remain readable.

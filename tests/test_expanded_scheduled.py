@@ -35,6 +35,19 @@ def test_v2_is_opt_in_and_observed_fee_is_unknown_until_refreshed(workstation): 
         assert not rows[venue]["history_fetch"]
 
 
+def test_only_a_bad_registry_is_refused_and_other_query_names_are_ignored(workstation):  # noqa: F811
+    v1, v2 = (workstation(PATH + query)[1] for query in ("", "?registry=2"))
+    for query in ("?x=1", "?registry=1&x=1", "?x=2&registry=1"):
+        status, result = workstation(PATH + query)
+        assert (status, result["coverage"]) == (200, v1["coverage"]), query
+    for query in ("?registry=2&x=1", "?x=1&registry=2"):
+        status, result = workstation(PATH + query)
+        assert (status, result["coverage"]) == (200, v2["coverage"]), query
+    for query in ("?registry=", "?registry=02", "?registry=3", "?registry=1&registry=1", "?registry=2&x=1&registry=1"):
+        status, result = workstation(PATH + query)
+        assert (status, result) == (400, {"code": "unknown_registry"}), query
+
+
 def wire(monkeypatch, tf, *, broken=False, stale=False, stop=False):
     now = NOW + TF_MS[tf] if stop else NOW
     monkeypatch.setattr(time, "time_ns", lambda: (now + 5) * 1000000)
@@ -132,7 +145,8 @@ def test_paper_fees_reconcile_against_actual_wallet(home, workstation, monkeypat
     assert fills[0]["fee_asset"] == fill["fee_asset"]
     assert Decimal(fills[0]["fee"]) == Decimal(fill["fee"])
     assumptions = workstation("/api/v1/paper/assumptions" + query)[1]
-    assert Decimal(str(assumptions["fee_bps"])) == (Decimal("12.5") if venue == "hollaex" else Decimal(7))
+    # HollaEx's 0.125% tier fee is 12.5 bps: not a whole number of basis points, so not sent as one.
+    assert assumptions["fee_bps"] == (None if venue == "hollaex" else 7)
     assert assumptions["quote"] == quote
     ledger = workstation("/api/v1/paper/pnl-ledger" + query)[1]
     assert all(item["status"] == "matches" for item in ledger["wallet"]["rows"]), ledger["wallet"]
@@ -223,3 +237,75 @@ def test_resting_exit_consumes_only_attributed_lot_after_restart(home, workstati
     assert Decimal(project_portfolio_history(home)["equity"][-1]["value"]) == expected
     query = f"?venue={venue}&pair={MARKETS[venue]}"
     assert workstation("/api/v1/paper/pnl-ledger" + query)[1]["runs"][0]["quantity_check"]["status"] == "matches"
+
+
+@pytest.mark.parametrize("venue", MARKETS)
+def test_a_usd_loss_limit_reads_a_v2_wallet_as_its_own_quote_pool(home, workstation, monkeypatch, fresh_keyring, venue):  # noqa: F811
+    from krellbot.application import global_loss, live_gate
+    from krellbot.application.exposure import paper_exposure
+
+    global_loss.save(home, {"revision": 0, "limits": {"USD": "10"}, "max_age_seconds": 300})
+    wire(monkeypatch, "1h")
+    prepare(workstation, venue, "1h")
+    assert cli.cmd_tick(["--venue", venue]) == 0
+    [fill] = json.loads((home / "run" / f"paper-{venue}.json").read_bytes())["recent_fills"]
+    assert fill["side"] == "buy"
+    assert not live_gate.freeze_state(home).engaged
+    assert global_loss.refusal(home) is None
+    exposure = paper_exposure(home, observed=False)
+    assert exposure["sources"]["spot"] == "available"
+    [pool] = exposure["pools"]
+    assert (pool["pool_id"], pool["currency"]) == ("spot:" + venue, MARKETS[venue].split("-")[1])
+    assert pool["status"] == "matches" and pool["positions"][0]["market"] == MARKETS[venue]
+
+
+@pytest.mark.parametrize("venue", MARKETS)
+def test_the_entry_freeze_report_counts_a_registry_v2_paper_buy(home, workstation, monkeypatch, fresh_keyring, venue):  # noqa: F811
+    from krellbot.application import live_gate
+    from krellbot.application.freeze_report import committed
+
+    wire(monkeypatch, "1h")
+    prepare(workstation, venue, "1h")
+    assert cli.cmd_tick(["--venue", venue]) == 0
+    live_gate.engage_kill(home, reason="test", now=NOW // 1000)
+    assert committed(home)["markets"] == [{"venue": venue, "market": MARKETS[venue], "buy_fills": 1}]
+
+
+@pytest.mark.parametrize("venue", MARKETS)
+def test_a_raised_v2_stop_reports_the_price_its_market_step_rests(home, workstation, monkeypatch, fresh_keyring, venue):  # noqa: F811
+    wire(monkeypatch, "1h")
+    prepare(workstation, venue, "1h")
+    assert cli.cmd_tick(["--venue", venue]) == 0
+    [before] = json.loads((home / "run" / f"paper-{venue}.json").read_bytes())["open_orders"]
+    requested = Decimal(before["stop_price"]) + Decimal("3.37")
+    payload = {"venue": venue, "pair": MARKETS[venue], "new_stop": str(requested)}
+    body = {"schema_version": "1", "command": "paper.raise_stop", "correlation_id": "raise", "expected_revision": None}
+    status, result = workstation("/api/v1/commands", {**body, "payload": payload})
+    [after] = json.loads((home / "run" / f"paper-{venue}.json").read_bytes())["open_orders"]
+    assert Decimal(before["stop_price"]) < Decimal(after["stop_price"]) < requested
+    assert status == 200 and result["ok"], result
+    assert result["message"] == f"Stop raised to {after['stop_price']} (was {before['stop_price']})"
+
+
+@pytest.mark.parametrize(("venue", "steps"), [("hollaex", ("0.00005", "0.05")), ("hyperliquid", ("0.00001", None))])
+def test_size_preview_names_only_the_steps_v2_markets_use(home, workstation, monkeypatch, fresh_keyring, venue, steps):  # noqa: F811
+    wire(monkeypatch, "1h")
+    prepare(workstation, venue, "1h")
+    assert cli.cmd_tick(["--venue", venue]) == 0
+    status, preview = workstation(f"/api/v1/paper/size-preview?venue={venue}&pair={MARKETS[venue]}")
+    assert status == 200, preview
+    # Hyperliquid's price step follows the price (five significant figures), so no one step is named.
+    assert (preview["quantity_increment"], preview["price_increment"]) == steps
+
+
+@pytest.mark.parametrize(("taker", "bps"), [("0.1", 10), ("0.125", None)])
+def test_paper_assumptions_send_the_hollaex_tier_fee_only_as_whole_basis_points(home, monkeypatch, taker, bps):
+    from krellbot.application.paper import project_paper_assumptions
+    from tests.test_expanded_spot_rules import NOW as TERMS_AT
+    from tests.test_expanded_spot_rules import mocked, qualify
+
+    mocked(monkeypatch, tiers={"1": {"id": "1", "fees": {"taker": {"btc-usdt": taker}}}})
+    qualify(home, "hollaex")
+    monkeypatch.setattr(time, "time", lambda: TERMS_AT + 1)
+    body = project_paper_assumptions(home, venue="hollaex", pair="BTC-USDT")
+    assert body["fee_bps"] == bps and type(body["fee_bps"]) is type(bps)
