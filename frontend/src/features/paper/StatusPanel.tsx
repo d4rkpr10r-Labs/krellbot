@@ -2903,6 +2903,10 @@ function ClientStatusPanel({
   // Stop live run: the same flow as Stop paper run, through ``live.disarm``.
   const handleStopLive = async (): Promise<void> => {
     const current = state.status;
+    if (
+      !current?.armed || current.mode !== "live" || !current.venue || !current.pair ||
+      (statusSelect && (current.venue !== statusSelect.venue || current.pair !== statusSelect.pair))
+    ) return;
     const focusFrom = watchStopFocus(document);
     try {
       let confirmed = false;
@@ -3013,8 +3017,9 @@ function ClientStatusPanel({
     state.status.mode === "paper";
   // A live run offers Stop only; the engine's stored record decides again.
   const liveStopMarket =
-    state.status?.armed === true && state.status.mode === "live" && state.status.venue && state.status.pair
-      ? { venue: state.status.venue, pair: state.status.pair }
+    live?.armed === true && live.mode === "live" && live.venue && live.pair &&
+    (!statusSelect || (live.venue === statusSelect.venue && live.pair === statusSelect.pair))
+      ? { venue: live.venue, pair: live.pair }
       : null;
   // The strategy this status shows, so its charts are its own.
   const chartMarket =

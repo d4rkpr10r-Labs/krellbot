@@ -98,6 +98,18 @@ function stopButton(): Promise<HTMLButtonElement> {
 }
 
 describe("Stop live run in Paper status", () => {
+  it("never offers Stop for a different market than the one selected", async () => {
+    const fetchMock = vi.fn();
+    vi.stubGlobal("fetch", fetchMock);
+    const client = makeClient();
+    render(<StatusPanel client={client} select={{ venue: "kraken", pair: "SOLUSD" }} />);
+
+    await waitFor(() => expect(client.getStatus).toHaveBeenCalledWith({ venue: "kraken", pair: "SOLUSD" }));
+    expect(await screen.findByText("Controls unavailable")).toBeDefined();
+    expect(screen.queryByRole("button", { name: /^stop live run$/i })).toBeNull();
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("is the one control a live run offers, says what stays at the exchange beside it, and reads nothing", async () => {
     const fetchMock = vi.fn();
     vi.stubGlobal("fetch", fetchMock);
