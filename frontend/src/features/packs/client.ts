@@ -223,6 +223,13 @@ export type PackEvidenceHistoricalRun = {
 export type PackEvidenceRefusal = { run_id: string | null; code: string };
 
 export type PackEvidenceHistorical = {
+  linked_jobs?: Array<{
+    kind: string;
+    job_id: string;
+    state: string;
+    runs: Array<{ run_id: string; matches_pack: boolean; state: string }>;
+  }>;
+  unverifiable_jobs?: number | null;
   label: string | null;
   runs: PackEvidenceHistoricalRun[];
   out_of_sample: "available" | "unavailable";
@@ -231,8 +238,16 @@ export type PackEvidenceHistorical = {
   trials: { runs_recorded: number | null; distinct_pack_sha256: number | null };
 };
 
-/** Paper fills joined to the pack through its journal ticks: counts only, never P&L. */
+const PAPER_FIELDS = [
+  "status", "checks", "base", "quote", "bought_qty", "sold_qty", "owned_qty",
+  "average_buy", "average_sell", "mark_price", "mark_source",
+  "fees", "fee_source", "realized_pnl", "unrealized_pnl", "net_pnl",
+] as const;
+type PaperFigures = Record<(typeof PAPER_FIELDS)[number], string | null>;
+
+/** Tick counts with an independent ownership-ledger breakdown in v2. */
 export type PackEvidencePaperRun = {
+  ledger?: PaperFigures | null;
   venue: string | null;
   pair: string | null;
   tick_count: number | null;
@@ -309,7 +324,9 @@ export type TelemetryConsent = {
 export type PacksClient = PackLibraryClient & {
   listCatalogue(): Promise<CatalogueDocument>;
   install(pack_id: string): Promise<PackInstallResult>;
-  /** Start live checkout for a paid catalogue SKU; refreshes entitlements on paid. */
+  subscriptionAvailable?(): Promise<boolean>;
+  startSubscription?(): Promise<{status: string; url: string; session_id: string}>;
+  /** Legacy per-pack fake processor. */
   startCheckout(sku: string): Promise<CheckoutResult>;
   /** Request a refund; on success revokes the local SKU entitlement. */
   requestRefund(sku: string): Promise<RefundResult>;
@@ -927,6 +944,24 @@ function adaptEvidenceHistorical(raw: unknown): PackEvidenceHistorical {
   return {
     label: evidenceText(section.label),
     runs: requireArray(section.runs).map(adaptHistoricalRun),
+    ...(section.linked_jobs === undefined ? {} : {
+      unverifiable_jobs: evidenceCount(section.unverifiable_jobs),
+      linked_jobs: requireArray(section.linked_jobs).map((rawJob) => {
+        const job = requireObject(rawJob);
+        const { kind, job_id, state } = job;
+        if (typeof kind !== "string" || typeof job_id !== "string" || typeof state !== "string") {
+          throw new PackEvidenceUnreadableError();
+        }
+        const runs = requireArray(job.runs).map((rawRun) => {
+          const { run_id, matches_pack, state } = requireObject(rawRun);
+          if (typeof run_id !== "string" || typeof matches_pack !== "boolean" || typeof state !== "string") {
+            throw new PackEvidenceUnreadableError();
+          }
+          return { run_id, matches_pack, state };
+        });
+        return { kind, job_id, state, runs };
+      }),
+    }),
     out_of_sample: section.out_of_sample === "available" ? "available" : "unavailable",
     out_of_sample_reason: evidenceText(section.out_of_sample_reason),
     refused: requireArray(section.refused).map((entry) => {
@@ -944,6 +979,14 @@ function adaptEvidenceHistorical(raw: unknown): PackEvidenceHistorical {
   };
 }
 
+function adaptLedger(raw: unknown): PaperFigures | null {
+  const ledger = evidenceObject(raw);
+  if (ledger === null) return null;
+  const result = {} as PaperFigures;
+  for (const field of PAPER_FIELDS) result[field] = evidenceText(ledger[field]);
+  return result;
+}
+
 function adaptPaperRun(raw: unknown): PackEvidencePaperRun {
   const run = requireObject(raw);
   if (run.kind !== "forward_paper") {
@@ -952,6 +995,7 @@ function adaptPaperRun(raw: unknown): PackEvidencePaperRun {
   return {
     venue: evidenceText(run.venue),
     pair: evidenceText(run.pair),
+    ...(run.ledger === undefined ? {} : { ledger: adaptLedger(run.ledger) }),
     tick_count: evidenceCount(run.tick_count),
     first_tick_ts: evidenceFinite(run.first_tick_ts),
     last_tick_ts: evidenceFinite(run.last_tick_ts),
@@ -1056,6 +1100,7 @@ export async function fetchPackEvidence(packId: string): Promise<PackEvidenceRec
     method: "GET",
     credentials: "include",
     headers: {
+      "X-Krellbot-Evidence": "2",
       "X-Krellbot-CSRF": getCsrf(),
     },
   });
@@ -1084,6 +1129,25 @@ export function createHttpClient(): PacksClient {
     },
     install(pack_id: string): Promise<PackInstallResult> {
       return postInstall(pack_id);
+    },
+    async subscriptionAvailable() {
+      const response = await fetch("/api/v1/checkout/availability", {
+        credentials: "include",
+      });
+      return response.ok && (await response.json()).subscription === true;
+    },
+    async startSubscription() {
+      const response = await fetch("/api/v1/checkout/start", {
+        method: "POST",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json",
+          "X-Krellbot-CSRF": getCsrf(),
+        },
+        body: JSON.stringify({ subscription: true }),
+      });
+      if (!response.ok) throw new PackLibraryHttpError(response.status, "Checkout unavailable");
+      return response.json();
     },
     startCheckout(sku: string): Promise<CheckoutResult> {
       return postStartCheckout(sku);

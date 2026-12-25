@@ -11,6 +11,7 @@
  */
 import { formatMarket } from "../../components/format/marketName";
 import type { PaperArmDraftSummary } from "../paper/client";
+import { publicPair, publicVenue } from "../paper/marketAvailability";
 import { isValidPaperBalance } from "../paper/StatusPanel";
 import { VENUES } from "../strategies/ownedStrategy";
 
@@ -24,7 +25,11 @@ export const WATCH_STEP = "watch";
 /** What `data-guided-step` names: a setup step, the watch step, or the first runs read. */
 export type GuidedViewId = GuidedStepId | typeof WATCH_STEP | "loading";
 
-/** The venues the Advanced arm form offers (pinned equal by a test). */
+/**
+ * The venues the Advanced arm form offers for any revision (pinned equal by a
+ * test). A registry v2 public paper venue (Hyperliquid, HollaEx) is added
+ * only beside a revision whose own market is on it, in both forms.
+ */
 export const GUIDED_VENUES: readonly string[] = VENUES;
 
 export type GuidedMarket = { venue: string; pair: string };
@@ -63,18 +68,20 @@ export function runnableStrategies(rows: readonly PaperArmDraftSummary[]): Paper
  * The draft's markets a paper run can use: one per paper arm venue.
  * `paper.arm` sends only the venue, and the engine arms that venue's first
  * market (`application/paper.py`), as the Advanced form's `find` shows, so
- * a later market on the same venue is never offered.
+ * a later market on the same venue is never offered. On a public paper
+ * venue that first market must be the one pair registry v2 lists there.
  */
 export function armableMarkets(draft: PaperArmDraftSummary): GuidedMarket[] {
   const seen = new Set<string>();
   const offered: GuidedMarket[] = [];
-  for (const market of draft.markets ?? []) {
-    if (!GUIDED_VENUES.includes(market.venue) || seen.has(market.venue)) {
+  for (const { venue, pair } of draft.markets ?? []) {
+    const isPublic = publicVenue(venue);
+    if (!(GUIDED_VENUES.includes(venue) || isPublic) || seen.has(venue)) {
       continue;
     }
-    seen.add(market.venue);
-    if (market.pair !== "") {
-      offered.push({ venue: market.venue, pair: market.pair });
+    seen.add(venue);
+    if (pair !== "" && (!isPublic || publicPair(venue) === pair)) {
+      offered.push({ venue, pair });
     }
   }
   return offered;

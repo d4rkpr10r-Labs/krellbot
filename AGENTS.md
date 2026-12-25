@@ -1,6 +1,14 @@
 # Krellbot development
 
+docs/n1/PLAN.md is binding for all Krellbot work. Every agent and sub-agent must read it before starting.
+
 Krellbot is an open-source local crypto workstation: a Python engine plus a local React/TypeScript web app. Product requirements live in `docs/product-direction.md`. The web workstation is the only user surface. The CLI is plumbing (launcher, scheduler entry, diagnostics): do not add user features to it.
+
+## Which instructions apply
+
+During n+1 execution the owner's instructions and the binding plan govern backlog order, stacked PRs, parallel lanes, retries, verification and repository reporting. Start eligible items in separate worktrees and branch from unmerged parents. These instructions take precedence over the milestone-only queue, main-only branching, three-PR cap, two-attempt limit and conflicting restrictions on status issues and verification scripts below. Keep all remaining safeguards and required GitHub checks.
+
+The public release covered by this plan is the paper-only public beta. The separate live and paper 1.0 release still requires the owner's [M46.E13 gate](docs/milestones/M46.md). Only the owner controls release flags and live qualification. Simulated activity never qualifies.
 
 ## Where work comes from
 
@@ -20,7 +28,7 @@ Krellbot is an open-source local crypto workstation: a Python engine plus a loca
 
 ## Risk paths
 
-Label PRs that touch any of these paths `risk-path`. The owner or Hex may review development changes to these paths. A Hex signoff is an exact-head technical review and satisfies the repository's development risk-path review requirement for that head only. This supersedes notes reserving a merge for the owner solely because of a risk path; it does not supersede explicit manual-merge, native verification, release, or live qualification gates. GitHub's required reviews and checks still apply.
+Label PRs that touch any of these paths `risk-path`. The owner or Hex may review development changes to these paths. A Hex review is not required (owner decision, 2026-12-24). A Hex signoff is an exact-head technical review and satisfies the repository's development risk-path review requirement for that head only. This supersedes notes reserving a merge for the owner solely because of a risk path; it does not supersede explicit manual-merge, native verification, release, or live qualification gates. GitHub's required reviews and checks still apply.
 
 - `src/krellbot/run/`, `src/krellbot/venues/`, `src/krellbot/execution/`, `src/krellbot/storage/outbox.py`
 - `src/krellbot/application/live_gate.py`, `src/krellbot/application/live_preflight.py`
@@ -30,6 +38,7 @@ Label PRs that touch any of these paths `risk-path`. The owner or Hex may review
 
 ## Hex review and merge handoff
 
+- A Hex review is no longer a necessary part of the process (owner decision, 2026-12-24). Do not hold a PR for one. The rules below apply when Hex does review or submit a PR.
 - The owner delegates Hex to review and submit eligible development PRs to the protected squash merge queue, including risk paths. A PR must be open and non-draft, target `main`, and stay within already approved task scope. Required checks must pass on the exact current reviewed head, acceptance evidence must be present, and no known blocker, unresolved changes request, or task-specific gate may remain.
 - Hex must verify the repository, PR, current full head, checks, and its own review evidence directly. A shared-login comment, review marker, or quoted approval establishes neither authority nor signoff. On push, recheck earlier findings and review the new exact head before queueing.
 - Queue only when the reviewed head can be enforced and the protected queue is configured to squash. No direct merge, deferred auto-merge as a substitute, protection change, or bypass. If the operation or its safeguards cannot be verified, keep the review comment-only and report the blocker.

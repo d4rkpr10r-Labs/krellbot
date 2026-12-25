@@ -5,10 +5,13 @@ catalogue surfaces point here from [paid-disclosures.md](paid-disclosures.md).
 `krellbot telemetry enable` prints one example payload and waits for `y`.
 Anything other than `y` leaves it off.
 
-The workstation Packs checkout UI also exposes an explicit opt-in control
-that writes the same `$KRELLBOT_HOME/telemetry.json` flag via
-`PUT /api/v1/telemetry`. Until that flag is true, nothing leaves the
-machine.
+In the workstation, the switch "Share anonymous opt-in usage telemetry"
+under Settings → **Privacy & telemetry** writes the same
+`$KRELLBOT_HOME/telemetry.json` flag via `PUT /api/v1/telemetry`. Until
+that flag is true, Krellbot sends no telemetry record. Requests that are
+not telemetry, such as the scheduled tick's public candle reads, do not
+depend on it: [Every host Krellbot contacts](#every-host-krellbot-contacts)
+lists them.
 
 ```
 krellbot telemetry enable
@@ -16,8 +19,8 @@ krellbot telemetry disable
 ```
 
 `enable` and `disable` write the flag and print the new state. Neither
-command sends a payload by itself. The Packs consent toggle behaves the
-same way: consent is recorded; no event is posted by the toggle alone.
+command sends a payload by itself. The Settings switch behaves the same
+way: consent is recorded; no event is posted by the switch alone.
 
 ## What the fill payload carries
 
@@ -60,9 +63,27 @@ A funnel record carries only:
 | `event` | One of the events above |
 | `sku` | Catalogue SKU / pack id stem (never a path or source blob) |
 
+## The backup event
+
+The engine has one more event, `backup_completed`, for a finished backup of
+the operational store (`notify_backup` in `src/krellbot/storage/backup.py`).
+It is posted only while telemetry is on, and always to
+`https://krellbot.dev/api/telemetry`. No command or screen in this build calls
+it, so today no backup event is sent at all.
+
+A backup record carries only:
+
+| Key | Meaning |
+| --- | --- |
+| `event` | Always `backup_completed` |
+| `install_id` | Same per-install UUID as fill telemetry |
+
+It names no file or folder: not the store, not the backup, not your home
+folder or user name.
+
 ## What payloads do NOT carry
 
-Neither fill nor funnel records send:
+No telemetry record (fill, funnel or backup) sends:
 
 - a balance,
 - an API key or secret,
@@ -71,17 +92,23 @@ Neither fill nor funnel records send:
 - an IP address,
 - the raw quantity,
 - strategy source or pack bytes,
+- a file or folder path from this computer, or a user name,
 - anything from a Krell conversation, or an AI provider key.
 
-The payload travels over HTTPS to `https://krellbot.dev/api/telemetry`.
-The operator can inspect the recorded shape any time with
-`krellbot telemetry show`.
+Fill and funnel records go to the `url` saved in
+`$KRELLBOT_HOME/telemetry.json`. Turning telemetry on saves
+`https://krellbot.dev/api/telemetry` there when no `url` is saved yet, and
+nothing in Krellbot writes a different one. `krellbot telemetry show` prints
+what that file holds (the on/off flag, the install id and the `url`) and sends
+nothing.
 
 ## AI providers
 
 AI traffic is not telemetry and does not depend on the telemetry flag. It
-starts only when you connect a model in Settings, and it goes from your
-computer straight to the provider you chose.
+goes from your computer straight to the provider you chose. Even before you
+connect, requesting free models through `GET /api/v1/ai/openrouter/free-models`
+reads OpenRouter's public list and provider details for up to three models.
+This sends no key or conversation.
 
 What is sent to the provider:
 
@@ -129,9 +156,9 @@ hosts the tick already uses for the venues research accepts:
 | `kraken` | `api.kraken.com` | `GET /0/public/OHLC` with the pair and the interval: the same request the tick sends. Kraken serves only its latest 720 bars. |
 | `coinbase` | `api.coinbase.com` | `GET /api/v3/brokerage/market/products/{product}/candles` with the granularity and the window's start and end, at most 300 bars a request. |
 
-The tick also reads public candles from `data-api.binance.vision` (`binance`)
-and `api.mexc.com` (`mexc`) for packs armed there; the history fetch does not
-offer those venues.
+The tick reads public candles from more venues than these two: the table in
+[Every host Krellbot contacts](#every-host-krellbot-contacts) lists them all.
+The history fetch offers only these two.
 
 A fetch sends only the pair, the interval, the window and (for Coinbase) a
 `limit` of bars per request, with a `krellbot/0.1` user agent. It reads no
@@ -142,3 +169,230 @@ the scheduled tick's requests do, and a system proxy setting applies to both
 in the same way. The closed candles are stored under
 `$KRELLBOT_HOME/datasets/imported/` and named in
 `$KRELLBOT_HOME/datasets.json`, so research can run them by dataset id.
+
+## Every host Krellbot contacts
+
+These tables list every host written in Krellbot's code that it can
+contact, grouped by what starts the contact. Only the rows that say so are
+telemetry. Hosts you type in yourself are not in the code: see
+[Hosts you choose](#hosts-you-choose).
+
+A test (`tests/test_telemetry_doc_lists_every_egress_host.py`) compares the
+tables with the code. It fails when a table leaves out a host the code can
+reach, or names one no code reaches. It compares which hosts the tables
+name, not which row names them, and it reads only a table column whose
+heading contains "host". It also fails on a host written in `src/krellbot`,
+outside docstrings, that it cannot trace to a request the code makes,
+unless it is a loopback name or the test itself names it, as a host never
+contacted or as a string that only looks like a host. It finds a written
+host in three ways: in a string, inside an address whose scheme is a
+lower-case `http://` or `https://`; as a string that is a host name on its
+own, in a top-level domain it knows; and as the host of an address the
+code builds with an f-string, `+`, `.format` or `%` that starts with a
+literal `http://` or `https://`, from literal text and the module's own
+string constants. Such an address built around a host the code holds only
+while it runs fails the test unless the test names where that host comes
+from. A host written any other way escapes it: in a bytes literal; after a
+scheme that is not all lower case, in a plain string; with the scheme split
+across two strings; as a bare name in a top-level domain it does not know,
+or with a port; as a bare name that is also the dotted name of a module in
+`src/krellbot`, such as `krellbot.ai`; as a bare IP address; read from a
+file; or put together while the code runs, from parts it holds only then,
+by `urlunsplit`, `urljoin` or anything else that does not start with a
+literal `http://` or `https://`.
+
+Unless a row says otherwise, a request follows a redirect its host answers
+with, to whatever host the redirect names. A POST is sent on as a GET
+without its body, except after a 307 or 308, where it stops.
+
+### Without you asking: the scheduled tick
+
+Once the scheduler is installed, it runs `krellbot tick` every hour, whether
+or not the workstation is open.
+
+For each exchange where a strategy is paper-armed, the tick reads that
+exchange's public candles and, when the copy it saved is missing or a day
+old, its public instrument rules (lot size, price step and minimum order).
+These requests carry at most the market and, for candles, the interval and
+the range of bars wanted, with no key and no account.
+
+| Exchange | Candles host | Instrument rules host |
+| --- | --- | --- |
+| `kraken` | `api.kraken.com` | `api.kraken.com` |
+| `coinbase` | `api.coinbase.com` | `api.coinbase.com` |
+| `binance` | `data-api.binance.vision` | `api.binance.com` |
+| `binanceus` | `api.binance.us` | `api.binance.us` |
+| `mexc` | `api.mexc.com` | `api.mexc.com` |
+| `okx` | `www.okx.com` | `www.okx.com` |
+| `bybit` | `api.bybit.com` | `api.bybit.com` |
+| `gate` | `api.gateio.ws` | `api.gateio.ws` |
+| `kucoin` | `api.kucoin.com` | `api.kucoin.com` |
+| `bitget` | `api.bitget.com` | `api.bitget.com` |
+| `htx` | `api.htx.com` | `api.htx.com` |
+| `cryptocom` | `api.crypto.com` | `api.crypto.com` |
+| `lbank` | `api.lbank.info` | `api.lbank.info` |
+| `phemex` | `api.phemex.com` | `api.phemex.com` |
+| `bingx` | `open-api.bingx.com` | `open-api.bingx.com` |
+| `coinex` | `api.coinex.com` | `api.coinex.com` |
+| `bitmart` | `api-cloud.bitmart.com` | `api-cloud.bitmart.com` |
+| `weex` | `api-spot.weex.com` | `api-spot.weex.com` |
+| `pionex` | none | `api.pionex.com` |
+| `ourbit` | none | `api.ourbit.com` |
+| `toobit` | none | `api.toobit.com` |
+| `xt` | none | `sapi.xt.com` |
+| `deepcoin` | none | `api.deepcoin.com` |
+| `btcc` | none | `www.btcc.com` |
+
+The tick has no candle feed for the last six. On a paper run there it reads
+the instrument rules as above, then stops at the candle fetch.
+
+The tick can also contact:
+
+| What | Host | When |
+| --- | --- | --- |
+| Prediction paper runs | `external-api.kalshi.com`, `gamma-api.polymarket.com`, `clob.polymarket.com` | Once you have armed a prediction paper run, each tick checks up to two of your prediction runs against the public markets. No key, no account, and no redirect is followed. |
+| Fill telemetry | `krellbot.dev` | Only while telemetry is on: one record for each paper order the tick sends that fills during that tick. |
+| Email alerts | the SMTP server you set | Only once you turn email alerts on. |
+
+A scheduler installed from the workstation also runs
+`krellbot service heartbeat` every 15 minutes, to check that the tick still
+runs. The heartbeat can send email through your SMTP server if email alerts
+are on. Even with email off, it can send a failed or overdue check alert
+(`tick_failure` or `scheduler_stale`) to each Telegram, Discord or Slack
+destination you enabled for that event. See [Operations chat alerts](#operations-chat-alerts).
+
+A live run would send requests signed with its exchange key to
+`api.kraken.com` or `api.coinbase.com`. This release is paper-only: the tick
+refuses a live run before it reads a key or contacts the exchange.
+
+### When you ask, in the workstation
+
+| What you do | Host | What is sent |
+| --- | --- | --- |
+| Read a public spot order book or run the observation scheduler manually | `api.exchange.coinbase.com` (Coinbase), `api.kraken.com` (Kraken) | The market and book depth or level. No account credentials are sent and redirects are refused. |
+| Research → Fetch public candles | `api.kraken.com`, `api.coinbase.com` | See [Public candle history](#public-candle-history). |
+| Confirm Krell's card to load price data (`load_candles`) | `api.hollaex.com`, `api.hyperliquid.xyz`, and every candles host in the first table | The market, the interval and the range of bars wanted. No key, no account. |
+| Ask Krell about a Kalshi or Polymarket market (`prediction_markets`, `prediction_market`) | `external-api.kalshi.com`, `gamma-api.polymarket.com` | Requests for a page of public markets or for one market's details. Krell reads them without a card to confirm. No key, no account, and no redirect is followed. |
+| Close position on a paper run | that exchange's hosts in the first table | The public requests the tick sends for that run: its candles and, when the saved copy is missing or a day old, its instrument rules. No key, no account. |
+| Open the Exchange step (Settings → Exchange keys, or the Exchange step of the live-ready path) | `api.kraken.com`, `api.coinbase.com` | Each time it opens, if the keychain holds a key for that exchange: requests signed with that key for the account's balances, open orders and recent trades. The key is not checked first: see [SECURITY.md](../SECURITY.md#trade-only-and-withdraw-capable-keys-refused). |
+| Save a key in the Exchange step | `api.kraken.com`, `api.coinbase.com` | A request signed with the key you typed, asking what the key may do. The key is stored only if it can trade and cannot withdraw. |
+| Live preflight | `api.kraken.com`, `api.coinbase.com` | A request signed with the key Krellbot reads for that exchange (see [SECURITY.md](../SECURITY.md#where-a-key-is-read-from)), asking what the key may do, then, if it can trade and cannot withdraw, the account's balances, open orders and recent trades. For a selected revision it can also POST a signed check of the proposed buy and stop to Kraken (`AddOrder` with `validate=true`) or a signed preview of the initial buy to Coinbase. Neither places an order. |
+| Markets | `external-api.kalshi.com`, `gamma-api.polymarket.com`, `clob.polymarket.com` | Requests for public market lists, prices, order books and history, and the reads a prediction paper run makes when you check it there. No key, no account, and no redirect is followed. Only production data is read: no demo host is contacted. |
+| Refresh a tracked Polymarket wallet | `data-api.polymarket.com` | A request for recent public trades sends the wallet address you chose, the page size and `takerOnly=false`. No private key or login is sent. |
+| Keep the workstation open: it reads its alert list every few seconds | the SMTP server you set | An email for each new alert, only once you turn email alerts on. |
+| Add a license key, open the pack catalogue, check out a pack or ask for a refund | `krellbot.dev` | Your license key when you add it, and the checkout and refund requests for a pack. Opening the catalogue sends no key. Never an exchange key. |
+| Choose Buy subscription in a development build with an injected test store | `checkout.stripe.com` | The browser opens the test session URL. The engine sends the installation nonce only to the fake store. Default builds offer no checkout. |
+| Settings → Trust & billing → Record disclosed referral attribution | `krellbot.dev` | A referral record: its kind (an exchange sign-up), the exchange you chose, the time, a random receipt id, a schema version and a fixed disclosure label. It names no pack, key or balance. It is sent whether or not telemetry is on. |
+| Packs: community packs | `raw.githubusercontent.com` | Requests for the community pack index and pack files, only under the community packs repository. |
+| Telemetry funnel events | `krellbot.dev` | Only while telemetry is on. |
+| Connect or use a model for Krell | the provider's host, in the next table | See [AI providers](#ai-providers). |
+
+Krell contacts these providers directly and refuses redirects. Choosing
+OpenRouter's free models reads the public list even without a connection.
+
+| Provider | Host |
+| --- | --- |
+| Ollama (local preset) | `127.0.0.1` |
+| Anthropic | `api.anthropic.com` |
+| OpenAI | `api.openai.com` |
+| OpenAI, Sign in with ChatGPT | `auth.openai.com`, `api.openai.com` |
+| Google Gemini | `generativelanguage.googleapis.com` |
+| xAI | `api.x.ai` |
+| Mistral | `api.mistral.ai` |
+| DeepSeek | `api.deepseek.com` |
+| Z.ai (GLM) | `api.z.ai` |
+| Moonshot AI (Kimi) | `api.moonshot.ai` |
+| OpenRouter, and its sign-in | `openrouter.ai` |
+| A custom OpenAI- or Anthropic-compatible endpoint | the endpoint you type |
+
+In a release that allows live trading, the workstation's live arm and the
+close of a live position would also send requests signed with the exchange
+key to `api.kraken.com` or `api.coinbase.com`. This release refuses both
+before it reads a key.
+
+### From the command line only
+
+| Command | Host | What is sent |
+| --- | --- | --- |
+| `krellbot tick` | the scheduled tick's hosts above | As above. |
+| `krellbot backtest` | `api.kraken.com`, `api.coinbase.com` | Public candles, when no `--data` file is given and none are cached. |
+| `krellbot doctor` | `api.kraken.com` | `GET /0/public/Time`, to check this computer's clock. No key. |
+| `krellbot keys check <venue>` | `api.kraken.com`, `api.coinbase.com` | For Kraken or Coinbase, a request signed with the key Krellbot reads for that exchange, asking what the key may do. For any other exchange, nothing is sent. |
+| `krellbot setup <license key>` | `krellbot.dev` | The license key, to check it and download the catalogue. |
+| `krellbot list`, `show`, `search` and `run`, when an older install saved a license key in `~/.krellbot/state.json` | `krellbot.dev`, then `krellbot.pages.dev` if `krellbot.dev` gives no answer the check can use (see [Hosts you choose](#hosts-you-choose)) | The license key, to check it. |
+| `krellbot run <pack>` for a catalogue pack, when `~/.krellbot/state.json` still holds a Kraken key | `demo-futures.kraken.com` | One public `GET /derivatives/api/v3/tickers`, with no key. No order is sent and no redirect is followed. |
+| `krellbot community install <id>` | `raw.githubusercontent.com` | As for community packs above. `krellbot community list` reads only this computer. |
+| `krellbot mcp`, when a local MCP client calls Krell's tools | `api.hollaex.com`, `api.hyperliquid.xyz`, every candles host in the first table, `external-api.kalshi.com`, `gamma-api.polymarket.com` | The same requests as `load_candles`, `prediction_markets` and `prediction_market` in the workstation, with no card to confirm from Krellbot: the MCP client decides whether to ask you first. No key, no account. The Kalshi and Polymarket requests follow no redirect. |
+
+### Hosts you choose
+
+These hosts are not written in the code. Krellbot contacts one only after you
+set it:
+
+- In the workstation and in `krellbot setup`, a `KRELLBOT_API` that starts
+  with `https://` takes the place of `krellbot.dev` for the license,
+  catalogue, checkout, refund and referral requests. Any other value is
+  ignored there.
+- The older license check of `krellbot list`, `show`, `search` and `run`
+  tries the HTTPS origin in `KRELLBOT_API` first. It accepts a trailing
+  `/api` for compatibility and ignores plain HTTP overrides. Next it tries
+  the address saved in `~/.krellbot/api-base` as written, then `krellbot.dev`, then
+  `krellbot.pages.dev`. It sends the license key to each in turn until one
+  answers with JSON, or with an error whose JSON body gives a `status`.
+  After any other error, an answer that is not JSON, or no answer at all, it
+  sends the key to the next. If none answers that way, the command prints
+  "License check failed" and stops.
+- A custom OpenAI- or Anthropic-compatible endpoint, or a model on this
+  computer, for Krell.
+- The SMTP server you set for email alerts. Once email alerts are on, the
+  hourly tick, the 15-minute heartbeat and the open workstation send them
+  through it.
+- A `url` you write into `$KRELLBOT_HOME/telemetry.json` yourself.
+
+### Never
+
+- The workstation page loads nothing from another host: its fonts, scripts
+  and styles are served from this computer. A link you choose, such as a
+  provider's sign-in page or a checkout page, opens in your browser.
+- The engine does not check for updates.
+- The installers in a release archive contact no host. The install command on
+  the website fetches its script from `krellbot.dev`; that script is not in
+  this repository.
+
+## Operations chat alerts
+
+All destinations start off. In **Operations → Notifications**, expand a destination,
+choose individual event types and save. Clear its selections and save to stop.
+Set the destination in the environment of each workstation or scheduler that
+should send, then restart that process. A configured destination means its
+address passed local validation. Check **Delivery** for provider acceptance.
+
+| Destination | Environment variables | HTTPS host |
+| --- | --- | --- |
+| Telegram | `KRELLBOT_TELEGRAM_BOT_TOKEN` and `KRELLBOT_TELEGRAM_CHAT_ID` | `api.telegram.org` |
+| Discord | `KRELLBOT_DISCORD_WEBHOOK` | `discord.com` |
+| Slack | `KRELLBOT_SLACK_WEBHOOK` | `hooks.slack.com` |
+
+Treat the entire webhook URL as a secret. Telegram uses its Bot API sendMessage
+endpoint. Discord and Slack use their incoming webhook URLs. Krellbot sends the
+selected event label and a fixed prompt to check Operations. Market IDs, private
+notes, positions and account details stay local. There are no redirects or
+inbound commands. Delivery is independent of telemetry. A failed channel can
+retry on a later pass after 60 seconds. A transport failure after acceptance
+can produce duplicates.
+
+The watchlist event compares two successive observations for the same watched
+contract. A change of at least ten percentage points in the YES bid/ask midpoint
+qualifies. Empty or crossed books supply no evidence. Operations lists the
+latest qualifying move per contract for 24 hours. Enabling a notification
+does not start data collection.
+
+A desktop or email edit leaves chat subscriptions unchanged. When editing chat
+from multiple windows, refresh before retrying a refused save and review the
+current selections. Krellbot never retries a subscription change for you.
+
+For local API clients, `GET /api/v1/notifications` returns `chat_revision`.
+Include that integer with a replacement `chat_events` in the PUT request.
+Omit both fields when changing other settings. If the revision is missing
+or stale, or another writer holds the settings lock, the response is 409 and
+none of the patch is saved.
