@@ -2,18 +2,20 @@
 
 An account is one file, ``run/forward-v1/<revision_id>.json``. Its first line is a small head: the account's
 pool, as paper risk reads it, and the size and SHA-256 of the second line. The second line holds what every step
-replays from the first bar: the plan, the bars, the bars that placed no new buy, the close and the earlier fills'
-digest. The head's own digest is the receipt the next step must present.
+replays from the first bar: the plan, the bars, the bars that placed no new buy, the close, the freeze snapshots a
+later bar may rely on and the earlier fills' digest. The head's own digest is the receipt the next step must present.
 
 A step replays in a worker thread with no lock held and writes its candidate files beside the account. Only then
-does it take the entry-freeze lock, check that the account still holds the receipt, choose a candidate and
-rename it into place. Nothing here places an order or touches a paper wallet.
+does it take the entry-freeze lock, check that the account still holds the receipt and rename the candidate in which
+the new bar only sells into place. The candidate in which it may also buy replaces that one, under the same lock,
+only if entries are allowed with those sales counted. Nothing here places an order or touches a paper wallet.
 """
 
 from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import os
 import re
 import secrets
@@ -35,7 +37,7 @@ MAX_FILE_BYTES = 128 * 1024 * 1024
 MAX_HEAD_BYTES = 64 * 1024
 _NAME = re.compile(r"[0-9a-f]{64}\.json")
 _HEAD = {"version", "kind", "revision_id", "body", "pool", "receipt"}
-_BODY = {"pack", "tape", "frozen_ms", "close_ms", "started_ms", "generation", "fills"}
+_BODY = {"pack", "tape", "frozen_ms", "close_ms", "snapshots", "fills"}
 _AMOUNTS = ("cash", "reserved", "available", "open_cost", "realized_after_fees")
 _POOL = {"pool_id", "venue", "currency", "status", "positions", *_AMOUNTS}
 _POSITION = {"market", "owner", "side", "quantity", "cost_basis", "status", "mark"}
@@ -202,8 +204,8 @@ def _load(home, revision_id):
             or not isinstance(frozen, list)
             or any(type(ts) is not int for ts in frozen)
             or frozen != sorted(set(frozen))
-            or not all(type(body[key]) in (int, type(None)) for key in ("close_ms", "generation"))
-            or type(body["started_ms"]) is not int
+            or type(body["close_ms"]) not in (int, type(None))
+            or not _snapshots_valid(body["snapshots"])
             or set(body["fills"]) != {"count", "sha256"}
             or type(body["fills"]["count"]) is not int
         ):
@@ -213,6 +215,42 @@ def _load(home, revision_id):
     except (OSError, ValueError, TypeError, KeyError, AttributeError, IndexError, RecursionError):
         raise Refusal("forward_account_unreadable") from None
     return head, body
+
+
+def _snapshots_valid(rows) -> bool:
+    """1 to MAX_BARS ``[time_ms, generation]`` pairs in time order. A null generation means entries were frozen."""
+    return (
+        isinstance(rows, list)
+        and 1 <= len(rows) <= MAX_BARS
+        and all(
+            isinstance(row, list) and len(row) == 2 and type(row[0]) is int and type(row[1]) in (int, type(None))
+            for row in rows
+        )
+        and [row[0] for row in rows] == sorted(row[0] for row in rows)
+    )
+
+
+def _basis(rows, opened):
+    """The freeze generation the newest snapshot taken at or before ``opened`` saw.
+
+    None when entries were frozen at that snapshot, or when no step had looked yet: the bar may then only sell.
+    """
+    seen = [generation for taken, generation in rows if taken <= opened]
+    return seen[-1] if seen else None
+
+
+def _snapshot(rows, taken, generation, next_open):
+    """Add a step's freeze snapshot and drop those no later bar can rely on.
+
+    A bar relies on the newest snapshot taken at or before it opened, and bars only move forward, so the account
+    keeps the newest one at or before the next bar opens and every later one. A snapshot that repeats the one before
+    it changes no decision. A clock set back never records a snapshot before an earlier one: a later time is the
+    cautious one, because the generation never returns to a value it has left.
+    """
+    if rows[-1][1] != generation:
+        rows = [*rows, [max(taken, rows[-1][0]), generation]]
+    first = max((i for i, row in enumerate(rows) if row[0] <= next_open), default=0)
+    return rows[first:]
 
 
 def _run(pack, tape, frozen, close_ms):
@@ -317,29 +355,50 @@ def _view(head, body, result):
     }
 
 
-def _stage(path, data, staged, name):
+def _stage(path, data, staged):
     """Write and sync one candidate beside the account before the lock is taken."""
     tmp = path.with_name(f"{path.stem}.{secrets.token_hex(8)}.tmp")
     fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0), 0o600)
-    staged[name] = tmp
+    staged.append(tmp)
     with os.fdopen(fd, "wb") as file:
         file.write(data)
         file.flush()
         os.fsync(file.fileno())
 
 
-def _commit(home, path, base, candidates, choose):
-    """Under the entry-freeze lock, replace the account with one staged candidate if it still holds ``base``.
+def _rename(tmp, path):
+    os.replace(tmp, path)
+    if os.name != "nt":
+        with suppress(OSError):
+            fd = os.open(path.parent, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
 
-    ``base`` is the receipt the command started from, or None for a new account. ``choose`` runs under the lock
-    and names the candidate. The loss limits are checked again once the new account counts.
+
+def _admitted(upgrade) -> bool:
+    try:
+        return upgrade()
+    except Exception as exc:  # noqa: BLE001 — the step without its buys is saved; a failed check is a denial.
+        logging.getLogger(__name__).warning("forward entry check failed: %s", type(exc).__name__)
+        return False
+
+
+def _commit(home, path, base, candidates, *, guard=None, upgrade=None) -> int:
+    """Under the entry-freeze lock, save ``candidates[0]`` if the account still holds ``base``.
+
+    ``base`` is the receipt the command started from, or None for a new account. ``guard`` can refuse under the
+    lock before anything is saved. A second candidate, the same step with the new bar's buys, then replaces the
+    first only if ``upgrade()`` allows it under the same lock; if not, or if that rename fails, the first stays.
+    Returns the index of the candidate saved. Every candidate is written and synced before the lock is taken.
     """
-    staged = {}
+    staged = []
     try:
         try:
             path.parent.mkdir(parents=True, exist_ok=True)
-            for name, data in candidates.items():
-                _stage(path, data, staged, name)
+            for data in candidates:
+                _stage(path, data, staged)
         except OSError:
             raise Refusal("forward_account_unwritable") from None
         with live_gate.entry_lock(home) as acquired:
@@ -357,27 +416,38 @@ def _commit(home, path, base, candidates, choose):
                     raise Refusal("forward_account_unreadable") from None
                 if current != base:
                     raise Refusal("forward_receipt_stale")
-            name = choose()
+            if guard is not None:
+                guard()
             try:
-                os.replace(staged[name], path)
+                _rename(staged[0], path)
             except PermissionError:
-                raise Refusal("forward_busy") from None  # Windows refuses while a reader holds the file open.
+                # Windows refuses while a reader holds the file open. Elsewhere the folder cannot be written.
+                raise Refusal("forward_busy" if os.name == "nt" else "forward_account_unwritable") from None
             except OSError:
                 raise Refusal("forward_account_unwritable") from None
-            del staged[name]
-            if os.name != "nt":
-                with suppress(OSError):
-                    fd = os.open(path.parent, os.O_RDONLY)
-                    try:
-                        os.fsync(fd)
-                    finally:
-                        os.close(fd)
-            live_gate.check_paper_loss(home)
-            return name
+            if len(staged) == 1 or not _admitted(upgrade):
+                return 0
+            try:
+                _rename(staged[1], path)
+            except OSError:
+                return 0
+            return 1
     finally:
-        for tmp in staged.values():
+        for tmp in staged:
             with suppress(OSError):
                 os.unlink(tmp)
+
+
+def _check_loss(home):
+    """Freeze entries now if the saved step breaches a loss limit.
+
+    Every entry's admission checks the limits again under the lock, so a failure here only delays the freeze. It
+    never admits an entry, and the step stays saved and answered.
+    """
+    try:
+        live_gate.check_paper_loss(home)
+    except Exception as exc:  # noqa: BLE001 — the step is saved, and its answer must say so.
+        logging.getLogger(__name__).warning("paper loss check after a forward step failed: %s", type(exc).__name__)
 
 
 def start(home, revision_id, pack, observation):
@@ -399,25 +469,25 @@ def start(home, revision_id, pack, observation):
         raise Refusal("invalid_forward_observation") from None
     if not close <= now < close + period:
         raise Refusal("invalid_forward_observation")  # The last bar must be the latest closed one.
-    generation = live_gate.freeze_state(home).generation
+    freeze = live_gate.freeze_state(home)
+    # The first snapshot: only a bar that opens at or after it can buy.
+    taken = _now()
     body = {
         "pack": pack,
         "tape": observation,
         "frozen_ms": frozen,
         "close_ms": None,
-        "started_ms": now,
-        "generation": generation,
+        "snapshots": [[taken, None if freeze.engaged else freeze.generation]],
         "fills": {"count": len(result["fills"]), "sha256": digest(result["fills"])},
     }
     head, data = _encode(revision_id, body, pool)
 
-    def choose():
-        with live_gate.entry_decision(home, generation) as allowed:
+    def guard():
+        with live_gate.entry_decision(home, freeze.generation) as allowed:
             if not allowed:
                 raise Refusal("forward_entries_frozen")
-        return "start"
 
-    _commit(home, path, None, {"start": data}, choose)
+    _commit(home, path, None, [data], guard=guard)
     return _view(head, body, result)
 
 
@@ -429,10 +499,17 @@ def _same(body):
     return result
 
 
+def _priced(revision_id, pack, tape, result):
+    try:
+        return _pool(revision_id, pack, tape, result)
+    except (ValueError, TypeError, KeyError, ArithmeticError):
+        raise Refusal("forward_replay_changed") from None
+
+
 def read(home, revision_id):
     head, body = _load(home, revision_id)
     result = _same(body)
-    if _pool(revision_id, body["pack"], body["tape"], result) != head["pool"]:
+    if _priced(revision_id, body["pack"], body["tape"], result) != head["pool"]:
         raise Refusal("forward_replay_changed")
     return _view(head, body, result)
 
@@ -449,26 +526,25 @@ def close(home, revision_id, receipt):
     # A sale cannot happen at an opening price already in the past.
     body = {**body, "close_ms": opens + max(0, -(-(_now() - opens) // period)) * period}
     result = _same(body)
-    head, data = _encode(revision_id, body, _pool(revision_id, body["pack"], body["tape"], result))
-    _commit(home, _path(home, revision_id), receipt, {"close": data}, lambda: "close")
+    head, data = _encode(revision_id, body, _priced(revision_id, body["pack"], body["tape"], result))
+    _commit(home, _path(home, revision_id), receipt, [data])
     return _view(head, body, result)
 
 
-def _entries_clear(home, pool, closed_ms) -> bool:
-    """Whether every loss limit stays clear once this bar's sales count, and the bar is recent enough to price."""
-    if not global_loss.enabled(home):
-        return True
+def _fresh(home, currency, closed_ms) -> bool:
+    """With a loss limit in the account's currency, whether the limit's price age still covers this bar's close.
+
+    A buy on an older bar would be valued stale at once and freeze every entry.
+    """
     try:
-        report = global_loss.report(home, candidate=pool)
-    except (OSError, ValueError, TypeError, KeyError, ArithmeticError, RecursionError):
-        return False  # Unknown risk adds no exposure.
-    if pool["currency"] in report["limits"] and _now() - closed_ms > report["max_age_seconds"] * 1000:
+        policy = global_loss._policy(home)
+    except (OSError, ValueError):
         return False
-    return all(usage["state"] == "clear" for usage in report["usage"].values())
+    return currency not in policy["limits"] or _now() - closed_ms <= policy["max_age_seconds"] * 1000
 
 
 def advance(home, revision_id, receipt, observation):
-    """Add the next closed bar. It may buy only if nothing has frozen entries since the last step."""
+    """Add the next closed bar. It may buy only if the freeze has not changed since a step before the bar opened."""
     head, body = _load(home, revision_id)
     if receipt != head["receipt"]:
         raise Refusal("forward_receipt_stale")
@@ -499,13 +575,17 @@ def advance(home, revision_id, receipt, observation):
         or body["fills"]["count"] >= grid.MAX_FILLS * 99 // 100
     )
     close_ms = closed_ms if near and body["close_ms"] is None else body["close_ms"]
+    # The bar's buys rest from its open. A freeze engaged and released since then leaves a new generation, so
+    # the bar may buy only if the generation is still the one a snapshot taken at or before its open saw.
+    basis = _basis(body["snapshots"], bar["ts_ms"])
     freeze = live_gate.freeze_state(home)
+    snapshots = _snapshot(body["snapshots"], _now(), None if freeze.engaged else freeze.generation, closed_ms)
     eligible = (
         close_ms is None
-        and bar["ts_ms"] >= body["started_ms"]
+        and basis is not None
         and 0 <= now - closed_ms < period
         and not freeze.engaged
-        and freeze.generation == body["generation"]
+        and freeze.generation == basis
     )
     candidate = {**tape, "frames": frames}
     index = len(frames) - 1
@@ -525,25 +605,21 @@ def advance(home, revision_id, receipt, observation):
             "tape": candidate,
             "frozen_ms": body["frozen_ms"] + ([bar["ts_ms"]] if name == "reductions" else []),
             "close_ms": close_ms,
-            "generation": freeze.generation,
+            "snapshots": snapshots,
             "fills": {"count": len(result["fills"]), "sha256": digest(result["fills"])},
         }
-        try:
-            pool = _pool(revision_id, pack, candidate, result)
-        except (ValueError, TypeError, KeyError, ArithmeticError):
-            raise Refusal("forward_replay_changed") from None
+        pool = _priced(revision_id, pack, candidate, result)
         accounts[name] = (new, pool, *_encode(revision_id, new, pool))
+    names = [name for name in ("reductions", "entries") if name in accounts]
+    currency = accounts["reductions"][1]["currency"]
 
-    def choose():
-        if "entries" in accounts:
-            with live_gate.entry_decision(home, body["generation"]) as allowed:
-                # Replay and the risk check can outlast the bar. Only a bar still current may add exposure.
-                current = 0 <= _now() - closed_ms < period
-                if allowed and current and _entries_clear(home, accounts["reductions"][1], closed_ms):
-                    return "entries"
-        return "reductions"
+    def upgrade():
+        # This bar's sales are saved by now, so the limits count them. Replay can outlast the bar: only a bar still
+        # current may add exposure.
+        with live_gate.entry_decision(home, basis) as allowed:
+            return allowed and 0 <= _now() - closed_ms < period and _fresh(home, currency, closed_ms)
 
-    staged = {key: account[3] for key, account in accounts.items()}
-    name = _commit(home, _path(home, revision_id), receipt, staged, choose)
-    new, _candidate, head, _data = accounts[name]
-    return _view(head, new, results[name])
+    saved = names[_commit(home, _path(home, revision_id), receipt, [accounts[n][3] for n in names], upgrade=upgrade)]
+    _check_loss(home)
+    new, _candidate, head, _data = accounts[saved]
+    return _view(head, new, results[saved])

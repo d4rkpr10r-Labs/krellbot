@@ -1,17 +1,19 @@
 """A validated grid receives future bars one at a time, under the real freeze and loss limits."""
 
 import json
+from contextlib import contextmanager
 from decimal import Decimal
 
 import pytest
 
-from krellbot.application import global_loss, live_gate
+from krellbot.application import exposure, forward, global_loss, live_gate
 from krellbot.application.exposure import paper_exposure
 from krellbot.application.strategy import StrategyDraftService
 from tests.test_grid_replay import booked, pack, recording
 from tests.test_ns06_jobs import _auth_headers, _bootstrap_session, _build_app, _post_json
 
 H = 3600000
+MINUTE = 60000
 
 
 class Session:
@@ -136,6 +138,120 @@ def test_a_freeze_or_a_new_freeze_generation_stops_buying_while_sales_continue(h
     assert not s.pool()["positions"]
     frozen = s.tick(6)
     assert len(frozen["result"]["fills"]) == 2 and frozen["blocked"]
+
+
+def test_a_freeze_while_a_bar_is_open_stops_it_buying_even_after_a_late_step(home, monkeypatch):
+    s = Session(home, monkeypatch)
+    s.start()
+    s.now = 4 * H + 10 * MINUTE  # Bar 4 has opened. A freeze comes and goes.
+    live_gate.engage_kill(home, reason="stop", now=1)
+    s.now = 4 * H + 20 * MINUTE
+    live_gate.release_kill(home)
+    s.now = 4 * H + 50 * MINUTE  # Bar 3 is still the latest closed bar.
+    assert s.step(3)["blocked"]
+    s.now = 5 * H
+    late = s.step(4)
+    assert late["blocked"] and late["result"]["fills"] == []
+    s.tick(5)
+    assert sides(s.tick(6)) == [(6, "buy", "limit")]
+
+
+def test_an_account_whose_bars_arrive_a_minute_late_still_buys(home, monkeypatch):
+    s = Session(home, monkeypatch)
+    s.drafts.validate(s.id)
+    s.now = 3 * H + MINUTE
+    s.post({"action": "start", "observation": s.sample(3, True)})
+    rows = {}
+    for i in range(3, 7):
+        s.now = (i + 1) * H + MINUTE
+        rows[i] = s.step(i)
+    assert rows[3]["blocked"] and not rows[4]["blocked"] and not rows[6]["blocked"]
+    assert sides(rows[6]) == [(4, "buy", "limit"), (4, "buy", "limit"), *sides(rows[5])[2:], (6, "buy", "limit")]
+    # With no freeze change, the start's snapshot is all a later bar needs.
+    assert forward._load(home, s.id)[1]["snapshots"] == [[3 * H + MINUTE, 0]]
+
+
+def test_after_a_release_buying_waits_for_a_bar_that_opens_after_a_step_has_seen_it(home, monkeypatch):
+    s = Session(home, monkeypatch)
+    s.start()
+    s.now = 4 * H + 10 * MINUTE
+    live_gate.engage_kill(home, reason="stop", now=1)
+    s.now = 4 * H + 50 * MINUTE
+    assert s.step(3)["blocked"]  # It records entries as frozen.
+    s.now = 4 * H + 55 * MINUTE
+    live_gate.release_kill(home)  # Before bar 5 opens, but no step saw it then.
+    rows = {}
+    for i in (4, 5, 6):
+        s.now = (i + 1) * H + MINUTE
+        rows[i] = s.step(i)
+    assert rows[4]["blocked"] and rows[5]["blocked"] and not rows[6]["blocked"]
+    assert sides(rows[6]) == [(6, "buy", "limit")]
+
+
+def test_a_clock_set_back_between_steps_keeps_the_account_readable_and_cautious(home, monkeypatch):
+    s = Session(home, monkeypatch)
+    s.start()
+    s.now = 3 * H + 5 * MINUTE
+    live_gate.engage_kill(home, reason="stop", now=1)
+    live_gate.release_kill(home)
+    s.now = 5 * H + 30 * MINUTE  # Bar 3 arrives after bar 4 has closed.
+    assert s.step(3)["blocked"]
+    s.now = 5 * H + 10 * MINUTE  # The clock goes back 20 minutes, then the freeze changes again.
+    live_gate.engage_kill(home, reason="stop", now=2)
+    live_gate.release_kill(home)
+    assert s.step(4)["blocked"]  # Its read-back would fail on snapshots out of order.
+    assert s.tick(5)["blocked"]
+    assert sides(s.tick(6)) == [(6, "buy", "limit")]
+
+
+def test_a_buying_step_prices_the_limits_once_under_its_lock_and_again_after_it(home, monkeypatch):
+    s = Session(home, monkeypatch)
+    s.start()
+    live_gate.check_paper_loss(home, update={"revision": 0, "limits": {"USD": "1000"}, "max_age_seconds": 7200})
+    held, projections = [], []
+    lock, project = live_gate.entry_lock, exposure.paper_exposure
+
+    @contextmanager
+    def watched(at):
+        with lock(at) as acquired:
+            held.append(None)
+            try:
+                yield acquired
+            finally:
+                held.pop()
+
+    def counted(*args, **kwargs):
+        projections.append(bool(held))
+        return project(*args, **kwargs)
+
+    monkeypatch.setattr(live_gate, "entry_lock", watched)
+    monkeypatch.setattr(exposure, "paper_exposure", counted)
+    assert sides(s.tick(3)) == [(3, "buy", "limit")]
+    # One with the step's lock held, its sales saved; one after, which takes the lock for itself.
+    assert projections == [True, False]
+
+
+def test_a_failed_loss_check_after_a_saved_step_still_answers_with_the_step(home, monkeypatch):
+    s = Session(home, monkeypatch)
+    s.start()
+
+    def broken(*args, **kwargs):
+        raise KeyError("damaged")
+
+    monkeypatch.setattr(live_gate, "check_paper_loss", broken)
+    assert sides(s.tick(3)) == [(3, "buy", "limit")]
+
+
+def test_a_failed_entry_check_saves_the_bar_without_its_buys(home, monkeypatch):
+    s = Session(home, monkeypatch)
+    s.start()
+
+    def broken(*args, **kwargs):
+        raise KeyError("damaged")
+
+    monkeypatch.setattr(live_gate, "entry_decision", broken)
+    row = s.tick(3)
+    assert row["blocked"] and row["result"]["fills"] == []
 
 
 def test_a_close_while_frozen_sells_at_the_next_open_and_ends_the_account(home, monkeypatch):

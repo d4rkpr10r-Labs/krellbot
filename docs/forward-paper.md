@@ -32,20 +32,70 @@ the account again before the next step.
 
 ## When a bar may buy
 
-A new bar may buy only if it is the latest closed bar by this computer's clock, it opened at
-or after the start, no close was requested, entries are not frozen, the freeze has not
-changed since the last step, and, with a paper loss limit set, every limit stays clear with
-that bar's sales counted and the bar is no older than the limit's price age. These are checked
-again when the step is saved. Otherwise the bar still counts and its sales and stops still
-fill, but it buys nothing. A bar sent after downtime can therefore only sell.
+A bar's buys wait from the moment it opens, so a freeze during the bar must stop them even if
+you send the bar later. The account therefore checks the entry freeze when it starts and at
+every step, and records when it looked and the freeze generation it saw. The generation
+changes on every freeze and every release. A new bar may buy only if:
+
+- the newest check taken at or before the bar opened found entries not frozen, and the
+  generation has not changed since;
+- it is the latest closed bar by this computer's clock and no close was requested;
+- with paper loss limits set, every limit stays clear with the bar's sales counted, and, if
+  the account's currency has a limit, the bar closed no longer ago than the price age.
+
+These are checked again when the step is saved. Otherwise the bar still counts and its sales
+and stops still fill, but it buys nothing. In practice:
+
+- The bar open at the start never buys. The next one can.
+- A freeze engaged and released while a bar is open stops that bar's buys, even if the step
+  for the bar before it was sent after the release.
+- After a release, buying resumes from the first bar that opens after your next step.
+- If you send every bar a minute after it closes, the account still buys. Each bar relies on
+  the check from the step you sent a minute after the bar before it opened, so one freeze
+  change stops the buys of at most two bars.
+- A bar sent after downtime can only sell.
+
+These rules trust this computer's clock. A clock that runs behind lets a bar rely on a check
+taken after it opened, by as much as the clock is behind. A clock set back between steps never
+records a check before an earlier one.
 
 ## In paper risk
 
 Paper risk shows each account as its own pool, valued at its own last closed bar under the
 same age rule as the shared marks. Its bars never price anything else, and its gains never
-offset another pool's loss. If an account file cannot be read, paper risk says forward paper
-accounts are unavailable and every loss limit reads as unknown, which freezes new entries
-while a limit is set. The file is never repaired or reset for you.
+offset another pool's loss.
+
+Paper risk reads only an account's first line, its head, and checks it against the file's
+size. If a head cannot be read, paper risk says forward paper accounts are unavailable and
+every loss limit reads as unknown, which freezes new entries while a limit is set. Damage
+further into the file, behind an intact head, shows when a command reads the whole file: read,
+advance and close refuse it with `forward_account_unreadable`. Until you retire that account,
+paper risk keeps showing the pool its head records. The file is never repaired or reset for
+you.
+
+## With a paper loss limit
+
+An account is valued only at the close of the last bar you sent. With a paper loss limit in
+its currency, an account that holds anything goes stale once that close is older than the
+limit's price age: 300 seconds unless you change it, against a shortest bar of 1 hour. The
+limit is then stale, and the next loss check freezes every new entry in this home, live ones
+included, until you send the next bar and release the freeze in **Operations → Release entry
+freeze**. A bar you send later than the price age after its close buys nothing, and while the
+account holds it freezes entries at once.
+
+To avoid this, set the price age (`max_age_seconds`, see [Global paper loss](global-paper-loss.md))
+longer than one bar plus your usual delay in sending it: for example 4,500 seconds for 1-hour
+bars sent up to 15 minutes late. The price age applies to every paper price, so a longer one
+also lets older spot closes and bids count as current.
+
+## Retiring an account by hand
+
+There is no command to delete an account yet. To retire a stuck or damaged one, stop the
+workstation and delete `run/forward-v1/<revision_id>.json` in the Krellbot home, with any
+`<revision_id>.<random>.tmp` file beside it. This loses the account's bars, fills, holding and
+receipt. Its pool leaves paper risk, so the loss limits stop counting it, including any loss
+it realized. Start the workstation and release the freeze if it is engaged. The revision can
+then start a new, flat account.
 
 ## Refusals
 
@@ -70,7 +120,7 @@ Every refusal leaves the account as it was and carries a fixed code:
 | 409 | `forward_account_closed` | The account is closed |
 | 409 | `forward_history_full` | 100,000 bars, 1,000,000 book rows or 100,000 fills |
 | 409 | `forward_replay_changed` | This version replays the account's bars differently |
-| 409 | `forward_busy` | Another entry change holds the freeze lock; retry after a second |
+| 409 | `forward_busy` | Another entry change holds the freeze lock, or on Windows a reader holds the file open; retry after a second |
 | 500 | `forward_account_unreadable` | The account file fails its checks |
 | 500 | `forward_account_unwritable` | The account could not be saved |
 

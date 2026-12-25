@@ -43,6 +43,17 @@ it("lists a forward account with its own closed bar and no warning", async () =>
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
+it("says a stale forward account refreshes when its next bar is sent", async () => {
+  const position = {...account.positions[0], valuation: {
+    state: "stale", price: null, observed_ms: 1_700_000_000_000, fresh_for_ms: 0, source: "closed_candle",
+  }};
+  show({spot: "available", events: "available", forward: "available"},
+    [{...account, positions: [position], valuation: {state: "stale", open_value: null, net_after_fees: null}}]);
+  const row = await screen.findByRole("article");
+  expect(row.textContent).toContain("refresh after the next bar is sent");
+  expect(row.textContent).not.toContain("the next bar closes");
+});
+
 it("still finds no accounts in a home without forward accounts", async () => {
   show({spot: "available", events: "available"}, []);
   expect(await screen.findByText("No paper accounts found.")).toBeTruthy();

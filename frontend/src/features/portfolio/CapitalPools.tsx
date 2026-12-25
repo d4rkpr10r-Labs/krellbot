@@ -32,7 +32,9 @@ function expired(mark: Mark | undefined, age: number) {
     (mark?.state === "fresh" && Number.isSafeInteger(mark.fresh_for_ms) && age >= mark.fresh_for_ms);
 }
 
-function Observation({ mark, spot, unit, age }: { mark?: Mark; spot: boolean; unit: string; age: number }) {
+function Observation({ mark, spot, forward, unit, age }: {
+  mark?: Mark; spot: boolean; forward: boolean; unit: string; age: number;
+}) {
   // Without a valuation the pool decides, so an event row never reads as a closed candle.
   const bid = mark?.source === "held_bid" || (mark?.source !== "closed_candle" && !spot);
   const source = bid ? "Bid" : "Closed candle";
@@ -42,7 +44,9 @@ function Observation({ mark, spot, unit, age }: { mark?: Mark; spot: boolean; un
   if (!expired(mark, age)) return <span>{source} unknown</span>;
   const from = Number.isSafeInteger(mark!.observed_ms) && mark!.observed_ms! > 0
     ? " · " + source.toLowerCase() + " from " + new Date(mark!.observed_ms!).toLocaleString() : "";
-  return <span>Stale observation{from} · refresh after {bid ? "a new market check" : "the next bar closes"}</span>;
+  // A forward paper account is priced only by the bars sent to it.
+  const next = bid ? "a new market check" : forward ? "the next bar is sent" : "the next bar closes";
+  return <span>Stale observation{from} · refresh after {next}</span>;
 }
 
 function PoolRow({ pool, requested }: { pool: Pool; requested: number }) {
@@ -85,7 +89,8 @@ function PoolRow({ pool, requested }: { pool: Pool; requested: number }) {
     {pool.positions.length > 0 && <ul>
       {pool.positions.map((p, index) => <li key={index}>
         {p.market} · {p.owner} · {amount(p.quantity, p.side)}<br />
-        <Observation mark={p.valuation} spot={spot} unit={pool.currency} age={age} />
+        <Observation mark={p.valuation} spot={spot} forward={pool.pool_id.startsWith("forward:")}
+          unit={pool.currency} age={age} />
       </li>)}
     </ul>}
   </article>;

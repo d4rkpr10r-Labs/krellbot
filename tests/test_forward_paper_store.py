@@ -115,6 +115,14 @@ def test_paper_risk_reads_the_head_alone_and_a_command_checks_the_whole_file(hom
     assert s.code({"action": "read"}, 500) == "forward_account_unreadable"
 
 
+def test_a_head_that_prices_the_account_differently_from_its_bars_is_refused_on_read(home, monkeypatch):
+    s = _holding(home, monkeypatch)
+    head, body = forward._load(home, s.id)
+    _file(s).write_bytes(forward._encode(s.id, body, {**head["pool"], "cash": "1"})[1])
+    assert [pool["cash"] for pool in paper_exposure(home)["pools"]] == ["1"]  # Paper risk reads the head alone.
+    assert s.code({"action": "read"}, 409) == "forward_replay_changed"
+
+
 def test_files_beside_the_accounts_that_are_not_named_as_accounts_are_ignored(home):
     root = home / "run" / "forward-v1"
     root.mkdir(parents=True)
@@ -157,6 +165,28 @@ def test_two_tabs_sending_one_receipt_change_the_account_once(home, monkeypatch)
     assert s.code(step, 409) == "forward_receipt_stale"
     assert s.post({"action": "read"}) == first[1]
     assert sides(first[1]) == [(3, "buy", "limit")]
+
+
+def test_two_starts_for_one_revision_open_one_account(home, monkeypatch):
+    s = Session(home, monkeypatch)
+    s.drafts.validate(s.id)
+    s.now = 3 * H
+    command = {"action": "start", "observation": s.sample(3, True)}
+    original = live_gate.entry_lock
+    first = []
+
+    @contextmanager
+    def racing(at):
+        if not first:  # The other tab's start passed the same early check and saves first.
+            first.append(None)
+            first.append(s.post(command))
+        with original(at) as acquired:
+            yield acquired
+
+    monkeypatch.setattr(live_gate, "entry_lock", racing)
+    assert s.code(command, 409) == "forward_account_exists"
+    assert s.post({"action": "read"}) == first[1]
+    assert os.listdir(_file(s).parent) == [_file(s).name]
 
 
 def test_a_replay_that_holds_no_lock_never_holds_up_another_account_or_the_freeze(home, monkeypatch):

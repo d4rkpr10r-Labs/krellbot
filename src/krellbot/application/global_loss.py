@@ -192,8 +192,7 @@ def _usage(home, pools, unit, limit, now_ms, age):
     return {"state": "breach" if loss >= Decimal(limit) else "clear", "loss": format(loss, "f")}
 
 
-def report(home, *, candidate=None):
-    """Each limit's usage. A forward step passes its account as it would stand, to price it before buying."""
+def report(home):
     from krellbot.application.exposure import paper_exposure
 
     policy = _policy(home)
@@ -203,9 +202,6 @@ def report(home, *, candidate=None):
             ctx.prec = 128
             ctx.traps[Inexact] = True
             snapshot = paper_exposure(home, observed=False)
-            if candidate is not None:
-                others = [pool for pool in snapshot["pools"] if pool["pool_id"] != candidate["pool_id"]]
-                snapshot["pools"] = [*others, candidate]
             now_ms = time.time_ns() // 1_000_000
             for unit, limit in policy["limits"].items():
                 if "unavailable" in snapshot["sources"].values():
