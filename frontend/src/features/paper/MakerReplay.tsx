@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { plainTime } from "../../components/format/timeFormat";
 import { getCsrf } from "../../session";
+import coverage from "./paperCoverage.json";
 
 type Observation = { sequence: number; observed_ms: number; source_sequence: string | null };
 type Item = { venue: string; pair: string; recent: Observation[] };
@@ -83,20 +84,34 @@ const RECEIPT =
   "ordered_events_sha256 ordered_fill_sha256 ledger_sha256 receipt_sha256";
 const PLAN = "venue pair first last cash inventory max_inventory quantity lifetime reprice_bps frozen";
 
+// The engine replays a book only when it comes under two capture intervals after the one before.
+// tests/test_maker_replay_panel_examples.py holds this to the engine.
+const BOOK_SPACING_MS = 30_000;
+// The engine's words for model maker_book, the only ones shown. The workstation's own answers in
+// makerReplayExamples.json hold this copy to them.
+const ASSUMPTIONS =
+  "Requires an unbroken run of recorded books. A quote joins the best price of one book and fills only from " +
+  "later books, at its own price, from opposing size shown at or beyond that price once no recorded size can be " +
+  "ahead of it. Size shown at its price bounds the queue ahead. Size taken stays spent while its price is shown. " +
+  "Trades between books are unknown and never fill a quote.";
+// The checked-in coverage, pinned to the rate the engine charges each venue by test_paper_capabilities.
+const RATES: Record<string, { fee_bps: number | null }> = coverage.spot;
+const paperRate = (venue: string) => (Object.hasOwn(RATES, venue) ? RATES[venue].fee_bps : null);
+
 // Fixed words only: the text of a network or parsing failure never reaches the page.
 const INVALID =
-  "Check the replay settings. Book sequences are whole numbers, the last after the first and at most 63 later. " +
-  "Cash and units are plain decimals with up to 12 digits before the point, and units up to 8 after it. Units " +
-  "per quote is above zero, and neither it nor starting units can pass the maximum. Lifetime is 1 to 63 books, " +
-  "the threshold 0 to 10,000 bps, and each frozen book is listed once, inside the range.";
+  "Check the replay settings. Book sequences are whole numbers from 1, the last after the first and at most 63 " +
+  "later. Cash and units are plain decimals with up to 12 digits before the point, and units up to 8 after it. " +
+  "Units per quote is above zero, and neither it nor starting units can pass the maximum. Lifetime is 1 to 63 " +
+  "books, the threshold 0 to 10,000 bps, and each frozen book is listed once, inside the range.";
 const UNAVAILABLE = "Replay unavailable. The answer could not be checked, so nothing is shown. Try again.";
 
 function refusal(status: number, code: unknown) {
   if (status === 400 || status === 413) return INVALID;
   if (status === 409)
     return (
-      "Those books can't be replayed. Choose 2 to 64 books in a row from the pair's latest 64, each recorded " +
-      "on time with no gap or repeat."
+      "Those books can't be replayed. Choose 2 to 64 books in a row from the pair's latest 64 observations, " +
+      "each recorded under 30 seconds after the one before, with no gap or repeat."
     );
   // Only Tailscale answers 401: it no longer knows this login, as after a restart.
   if (status === 401) return "This page's session has ended. Reload the page and log in again.";
@@ -184,10 +199,9 @@ export function wellFormed(r: unknown, sent: Plan): r is Receipt {
     model.resolution === "order_book" &&
     model.timeframe === "unknown" &&
     model.size === "observed_depth_only" &&
-    typeof model.assumptions === "string" &&
+    model.assumptions === ASSUMPTIONS &&
     whole(r.fee_bps) &&
-    r.fee_bps >= 0 &&
-    r.fee_bps <= 10000 &&
+    r.fee_bps === paperRate(sent.venue) &&
     samePlan(r.plan, sent) &&
     Array.isArray(r.books) &&
     r.books.every(isBook) &&
@@ -208,9 +222,12 @@ export function wellFormed(r: unknown, sent: Plan): r is Receipt {
 type Resting = { order: number; price: bigint; remaining: bigint; placed: number; ahead: bigint };
 
 /**
- * Whether a well-formed receipt follows from its own plan and books: every quote's life, every fill, fee and
- * balance, and every reservation, step by step as ADR 1008 sets them out. Amounts are compared as exact
- * decimals, never as floats. Each book the recorder listed when the replay was sent must be the one replayed.
+ * Whether a well-formed receipt agrees with its own plan and with what it shows of each book: the best bid and
+ * ask, the time and the exchange sequence. From those it checks every quote's life, every fill's price, fee and
+ * balances, and every reservation, step by step as ADR 1008 sets them out, as exact decimals, never as floats.
+ * A receipt carries no sizes or deeper levels, so it can't show whether a level a fill took was there, the size
+ * ahead when a quote joined, or a fill that should have happened. A book the recorder listed when the replay was
+ * sent must have the time and exchange sequence it listed; nothing else ties a book to the recording.
  */
 export function reconciles(r: Receipt, sent: Plan, listed: Observation[]): boolean {
   const { first, last, lifetime } = sent;
@@ -234,6 +251,8 @@ export function reconciles(r: Receipt, sent: Plan, listed: Observation[]): boole
   const lot = x(sent.quantity);
   const cap = x(sent.max_inventory);
   const frozen = new Set(sent.frozen);
+  // The recorder keeps Coinbase's exchange sequence with every book, and Kraken sends none.
+  const sequenced = sent.venue === "coinbase";
   const known = new Map(listed.map((row) => [row.sequence, row]));
   const min = (a: bigint, b: bigint) => (a < b ? a : b);
   const moved = (quote: Resting, best: bigint) => (quote.price > best ? quote.price - best : best - quote.price);
@@ -260,11 +279,13 @@ export function reconciles(r: Receipt, sent: Plan, listed: Observation[]): boole
       balance.sequence !== sequence ||
       balance.observed_ms !== book.observed_ms ||
       balance.frozen !== frozen.has(sequence) ||
+      (book.source_sequence !== null) !== sequenced ||
       (listedRow !== undefined &&
         (listedRow.observed_ms !== book.observed_ms || listedRow.source_sequence !== book.source_sequence)) ||
-      // Books are in time and exchange order, and never crossed or locked.
+      // Books are in time and exchange order, each under 30 seconds after the last, and never crossed or locked.
       (before !== undefined &&
         (book.observed_ms <= before.observed_ms ||
+          book.observed_ms - before.observed_ms >= BOOK_SPACING_MS ||
           (book.source_sequence !== null &&
             before.source_sequence !== null &&
             BigInt(book.source_sequence) <= BigInt(before.source_sequence)))) ||
@@ -521,15 +542,28 @@ function Result({ receipt: r, bytes }: { receipt: Receipt; bytes: string }) {
   return (
     <>
       <p>
-        Started with cash {r.plan.cash} and {r.plan.inventory} units. After book #{r.plan.last}: cash {r.cash} and{" "}
-        {r.inventory} units. Nothing here is in your paper wallet, and no profit or loss is reported.
+        Starting cash {r.plan.cash} and units {r.plan.inventory}. After book #{r.plan.last}: cash {r.cash} and
+        units {r.inventory}. Nothing here is in your paper wallet, and no profit or loss is reported.
       </p>
       <p>
-        Each fill pays the paper taker rate, {r.fee_bps} bps, exact. {r.fill_model.assumptions}
+        Each fill pays the venue's paper taker rate, {r.fee_bps} bps, exact. {ASSUMPTIONS}
       </p>
       <p>
         The real place in line is unknown. Ahead, at most, is the most recorded size that could still be ahead of a
         quote. Hidden size and trades between books are never seen, so a replay can miss fills that happened.
+      </p>
+      <p>
+        Before showing this, the panel checked that the answer is for this pair and these settings and that its five
+        digests match. Its books run in time and exchange order, each under 30 seconds after the one before, and
+        match the times and exchange sequences the recorder listed. From each book's best bid and ask, it checked
+        where and when each quote was placed and ended, that each fill is at the quote's own price with no size
+        counted ahead, and every fee, balance and reservation, exactly.
+      </p>
+      <p>
+        It sees only each book's best bid and ask, time and exchange sequence. It does not check sizes or deeper
+        levels, whether a level a fill took was there, the size ahead when a quote joined, a fill that should have
+        happened, each book's own digest, or the time and exchange sequence of a book outside the observations
+        listed.
       </p>
       {r.events.length === 0 ? (
         <p>
@@ -544,9 +578,9 @@ function Result({ receipt: r, bytes }: { receipt: Receipt; bytes: string }) {
             <tr key={i}>
               <td className="kbot-paper-runs__num">#{e.sequence}</td>
               <td className="kbot-paper-runs__num">{e.order}</td>
-              <td>{SIDES[e.side]}</td>
+              <td className="kbot-paper-runs__word">{SIDES[e.side]}</td>
               <td className="kbot-paper-runs__num">{e.price}</td>
-              <td>{EVENTS[e.reason ?? e.status]}</td>
+              <td className="kbot-paper-runs__word">{EVENTS[e.reason ?? e.status]}</td>
               <td className="kbot-paper-runs__num">{e.remaining}</td>
               <td className="kbot-paper-runs__num">{e.queue_ahead}</td>
             </tr>
@@ -564,7 +598,7 @@ function Result({ receipt: r, bytes }: { receipt: Receipt; bytes: string }) {
             <tr key={i}>
               <td className="kbot-paper-runs__num">#{fill.sequence}</td>
               <td className="kbot-paper-runs__num">{fill.order}</td>
-              <td>{SIDES[fill.side]}</td>
+              <td className="kbot-paper-runs__word">{SIDES[fill.side]}</td>
               <td className="kbot-paper-runs__num">{fill.quantity}</td>
               <td className="kbot-paper-runs__num">{fill.price}</td>
               <td className="kbot-paper-runs__num">{fill.fee}</td>
@@ -588,7 +622,9 @@ function Result({ receipt: r, bytes }: { receipt: Receipt; bytes: string }) {
             <tr key={row.sequence}>
               <td className="kbot-paper-runs__num">#{row.sequence}</td>
               <td className="kbot-paper-runs__num">
-                <time dateTime={at.iso ?? undefined}>{at.text}</time>
+                <time dateTime={at.iso ?? undefined} title={at.iso ?? undefined}>
+                  {at.text}
+                </time>
               </td>
               <td className="kbot-paper-runs__num">{book.best_bid}</td>
               <td className="kbot-paper-runs__num">{book.best_ask}</td>
@@ -596,7 +632,7 @@ function Result({ receipt: r, bytes }: { receipt: Receipt; bytes: string }) {
               <td className="kbot-paper-runs__num">{row.reserved_cash}</td>
               <td className="kbot-paper-runs__num">{row.inventory}</td>
               <td className="kbot-paper-runs__num">{row.reserved_units}</td>
-              <td>{row.frozen ? "Frozen" : "Open"}</td>
+              <td className="kbot-paper-runs__word">{row.frozen ? "Frozen" : "Open"}</td>
             </tr>
           );
         })}
@@ -659,7 +695,7 @@ function Replay({ item }: { item: Item }) {
       setError(INVALID);
       return;
     }
-    // The books listed now, so an answer about other recordings of them is refused.
+    // The observations listed now: an answer giving one of them another time or exchange sequence is refused.
     const listed = item.recent;
     const controller = new AbortController();
     active.current = controller;
@@ -712,8 +748,8 @@ function Replay({ item }: { item: Item }) {
       <fieldset className="kbot-paper-runs__intrabar" onChange={clear}>
         <legend>Quotes to replay</legend>
         <p>
-          Choose 2 to 64 books in a row from the pair's latest 64. Frozen books, separated by commas, withdraw the
-          bid and place none. The last book cancels what is left.
+          Choose 2 to 64 books in a row from the pair's latest 64 observations. Frozen books, separated by commas,
+          withdraw the bid and place none. The last book cancels what is left.
         </p>
         {FIELDS.map(([key, label]) => (
           <label key={key}>

@@ -1,8 +1,12 @@
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, expect, it, vi } from "vitest";
 import type { Plan, Receipt } from "./MakerReplay";
 import examples from "./makerReplayExamples.json";
+import coverage from "./paperCoverage.json";
 import { SpotBooks } from "./SpotBooks";
 
 vi.mock("../../session", () => ({ getCsrf: () => "test-token" }));
@@ -130,6 +134,11 @@ it.each(honest)("shows the workstation's %s receipt in full, sent exactly as pla
   expect(within(maker()).getByText(body.receipt_sha256)).toBeTruthy();
   expect(within(maker()).getByRole("button", { name: "Download replay" })).toBeTruthy();
   expect(screen.queryByRole("alert")).toBeNull();
+  // The rate the workstation's checked-in coverage gives the venue, and the engine's own model words.
+  const rate = coverage.spot[request.venue as "coinbase" | "kraken"].fee_bps;
+  expect(body.fee_bps).toBe(rate);
+  expect(maker().textContent).toContain(`Each fill pays the venue's paper taker rate, ${rate} bps, exact.`);
+  expect(maker().textContent).toContain(body.fill_model.assumptions);
 });
 
 it("shows a partial fill, the bound on size ahead and the reserved cash in exact amounts, with no profit claimed", async () => {
@@ -147,7 +156,7 @@ it("shows a partial fill, the bound on size ahead and the reserved cash in exact
   expect([book, ...account]).toEqual(["#1", "99", "101", "1000", "200.376", "1", "1", "Open"]);
   const fill = within(rows("Simulated fills")[0]).getAllByRole("cell");
   expect(fill.map((cell) => cell.className)).toEqual(
-    [1, 1, 0, 1, 1, 1, 1, 1, 1].map((amount) => (amount ? "kbot-paper-runs__num" : "")),
+    [1, 1, 0, 1, 1, 1, 1, 1, 1].map((amount) => (amount ? "kbot-paper-runs__num" : "kbot-paper-runs__word")),
   );
   expect(within(maker()).getByText(/The real place in line is unknown\. Ahead, at most/)).toBeTruthy();
   expect(within(maker()).getByText(/Nothing here is in your paper wallet, and no profit or loss is reported/)).toBeTruthy();
@@ -189,7 +198,14 @@ it("downloads exactly the receipt it checked", async () => {
 });
 
 it.each([
-  ["a gap in the window", "gap", /^Those books can't be replayed\. Choose 2 to 64 books in a row/],
+  [
+    "a gap in the window",
+    "gap",
+    new RegExp(
+      "^Those books can't be replayed\\. Choose 2 to 64 books in a row from the pair's latest 64 observations, " +
+        "each recorded under 30 seconds after the one before, with no gap or repeat\\.$",
+    ),
+  ],
   ["an invalid scenario", "invalid", invalid],
   ["a request too large to read", "too_large", invalid],
 ])("explains %s in fixed words", async (_, name, said) => {
@@ -270,10 +286,61 @@ it.each(["books_sha256", "ordered_events_sha256", "ordered_fill_sha256", "ledger
   },
 );
 
-it("refuses an answer about another recording of a book the recorder listed", async () => {
+it("refuses an answer that gives a book the recorder listed another time", async () => {
   const body = answers.partial_fill.body;
   await open("partial_fill", answer("partial_fill"), listed(body, { observed_ms: body.books[6].observed_ms + 1000 }));
   expect((await screen.findByRole("alert")).textContent).toBe(unavailable);
+});
+
+/** Books 1 and 2 recorded `ms` earlier, so book 3 comes 15 seconds plus `ms` after book 2. */
+const earlier = (ms: number) => (r: Receipt) => {
+  for (const i of [0, 1]) r.books[i].observed_ms = r.ledger[i].observed_ms = r.books[i].observed_ms - ms;
+};
+
+it("accepts books recorded just under 30 seconds apart, as the engine replays them", async () => {
+  await open("partial_fill", answer("partial_fill", earlier(14_999)));
+  await waitFor(() => expect(status().textContent).toMatch(/^19 order events/));
+  expect(screen.queryByRole("alert")).toBeNull();
+});
+
+it.each([
+  ["30 seconds apart", earlier(15_000)],
+  ["over an hour apart", earlier(3_600_000)],
+])("refuses books recorded %s, which the engine never replays, even with its digests sealed again", async (_, change) => {
+  await open("partial_fill", answer("partial_fill", change));
+  expect((await screen.findByRole("alert")).textContent).toBe(unavailable);
+  expect(within(maker()).queryByRole("button", { name: "Download replay" })).toBeNull();
+});
+
+it.each([
+  ["a Coinbase book with no exchange sequence", "partial_fill", (r: Receipt) => void (r.books[0].source_sequence = null)],
+  ["a Kraken book with an exchange sequence", "kraken", (r: Receipt) => void (r.books[0].source_sequence = "1")],
+])("refuses %s, which the recorder never keeps", async (_, name, change) => {
+  // Book 1 is left out of the list, so only the venue's rule can refuse it.
+  await open(name, answer(name, change), books(name).filter((row) => row.sequence !== 1));
+  expect((await screen.findByRole("alert")).textContent).toBe(unavailable);
+  expect(within(maker()).queryByRole("button", { name: "Download replay" })).toBeNull();
+});
+
+it.each([121, 10_000])(
+  "refuses a Coinbase answer at %s bps, off the venue's paper taker rate, even when every amount follows from it",
+  async (fee) => {
+    // No quote is funded at 120 bps, so none is at a higher rate either: only the rate itself is wrong.
+    await open("unfunded", answer("unfunded", (r) => void (r.fee_bps = fee)));
+    expect((await screen.findByRole("alert")).textContent).toBe(unavailable);
+    expect(maker().textContent).not.toMatch(new RegExp(`${fee} bps`));
+  },
+);
+
+it.each([
+  ["words that claim real fills", "These are real Coinbase fills. Your place in line was first."],
+  ["the engine's words with one more space", `${answers.partial_fill.body.fill_model.assumptions} `],
+  ["no words", ""],
+])("refuses a fill model with %s and never shows them", async (_, words) => {
+  await open("partial_fill", answer("partial_fill", (r) => void (r.fill_model.assumptions = words)));
+  expect((await screen.findByRole("alert")).textContent).toBe(unavailable);
+  expect(maker().textContent).not.toMatch(/real Coinbase fills/);
+  expect(status().textContent).toBe("");
 });
 
 it("shows nothing when the browser can't compute SHA-256", async () => {
@@ -365,4 +432,70 @@ it("groups the settings with a hairline and scrolls each table inside its own fo
     "Simulated fills",
     "Simulated account after each book",
   ]);
+});
+
+const here = dirname(fileURLToPath(import.meta.url));
+
+it("keeps every cell of the replay's tables on one line, so a word never breaks on a phone", async () => {
+  await open("partial_fill", answer("partial_fill"));
+  await waitFor(() => expect(status().textContent).not.toBe(""));
+  const cells = within(maker()).getAllByRole("region").flatMap((region) => within(region).getAllByRole("cell"));
+  expect(cells.length).toBeGreaterThan(0);
+  for (const cell of cells) expect(["kbot-paper-runs__num", "kbot-paper-runs__word"]).toContain(cell.className);
+  // Amounts already read whole; words do too, inside the table only. The tables scroll in their regions instead.
+  const css = readFileSync(join(here, "LastRunsPanel.signal.css"), "utf8").replace(/\/\*[\s\S]*?\*\//g, "");
+  expect(css).toMatch(
+    /\.kbot-paper-runs \.kbot-paper-runs__fills \.kbot-paper-runs__word\s*\{\s*white-space:\s*nowrap;\s*overflow-wrap:\s*normal;\s*\}/,
+  );
+  expect(css).not.toMatch(/kbot-paper-runs__word[^{]*\{[^}]*(?:overflow-wrap:\s*anywhere|white-space:\s*normal)/);
+});
+
+it("gives each book's time its exact stamp", async () => {
+  const { body } = answers.partial_fill;
+  await open("partial_fill", answer("partial_fill"));
+  await waitFor(() => expect(status().textContent).not.toBe(""));
+  const times = rows("Simulated account after each book").map((row) => row.querySelector("time") as HTMLTimeElement);
+  const stamps = body.books.map((book) => new Date(book.observed_ms).toISOString());
+  expect(times.map((time) => time.dateTime)).toEqual(stamps);
+  expect(times.map((time) => time.title)).toEqual(stamps);
+});
+
+it("states the balances without a wrong plural, and counts the listed rows as observations", async () => {
+  await open("partial_fill", answer("partial_fill"));
+  await waitFor(() => expect(status().textContent).not.toBe(""));
+  expect(
+    within(maker()).getByText(
+      "Starting cash 1000 and units 1. After book #7: cash 995.24800000 and units 1.00000000. Nothing here is in " +
+        "your paper wallet, and no profit or loss is reported.",
+    ),
+  ).toBeTruthy();
+  expect(maker().textContent).not.toMatch(/\b1 units\b/);
+  expect(within(maker()).getByText(/^Choose 2 to 64 books in a row from the pair's latest 64 observations\./)).toBeTruthy();
+});
+
+it("says sequences start at 1 when the settings are refused", async () => {
+  await open("invalid", answer("invalid"));
+  expect((await screen.findByRole("alert")).textContent).toMatch(
+    /^Check the replay settings\. Book sequences are whole numbers from 1, the last after the first and at most 63 later\./,
+  );
+});
+
+it("says what it checked before showing the replay, and what it could not check", async () => {
+  await open("partial_fill", answer("partial_fill"));
+  await waitFor(() => expect(status().textContent).not.toBe(""));
+  const text = maker().textContent ?? "";
+  expect(text).toContain(
+    "It sees only each book's best bid and ask, time and exchange sequence. It does not check sizes or deeper " +
+      "levels, whether a level a fill took was there, the size ahead when a quote joined, a fill that should have " +
+      "happened, each book's own digest, or the time and exchange sequence of a book outside the observations " +
+      "listed.",
+  );
+  expect(text).toContain(
+    "Before showing this, the panel checked that the answer is for this pair and these settings and that its five " +
+      "digests match. Its books run in time and exchange order, each under 30 seconds after the one before, and " +
+      "match the times and exchange sequences the recorder listed. From each book's best bid and ask, it checked " +
+      "where and when each quote was placed and ended, that each fill is at the quote's own price with no size " +
+      "counted ahead, and every fee, balance and reservation, exactly.",
+  );
+  expect(text).not.toMatch(/follows from the settings and the books|is the one replayed/);
 });

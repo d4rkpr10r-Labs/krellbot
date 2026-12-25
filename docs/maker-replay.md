@@ -83,7 +83,7 @@ replayed 409 `maker_books_unavailable`.
 In **Paper runs → Spot order books → Record watched pairs**, watch a pair and
 record at least two books. Open **Replay two-sided quotes** under the pair.
 The first and last book sequences start at the oldest and newest of the five
-books listed. Set the balances, the units per quote, the lifetime, the
+observations listed. Set the balances, the units per quote, the lifetime, the
 reprice threshold and any frozen book sequences, separated by commas, then
 select **Replay quotes**. Changing any setting stops a replay that is still
 running and clears the last result.
@@ -97,16 +97,31 @@ can't accept, books that can't be replayed, an ended or read-only session,
 or no answer.
 
 Before it shows anything or offers **Download replay**, the workstation
-checks the whole answer:
+checks the answer against what the receipt shows of each book: its best bid
+and ask, its time and its exchange sequence.
 
 - It has exactly the receipt's fields, for the venue, pair and settings that
-  were sent, with model `maker_book` version 1.
-- Each event, fill, fee, balance and reservation follows from the settings
-  and the books, step by step, as set out above. Amounts are compared as
-  exact decimals. Each book the recorder listed when the replay was sent is
-  the one replayed.
+  were sent, with model `maker_book` version 1 and the engine's own words for
+  it. The fee rate is the venue's paper taker rate in the workstation's
+  checked-in coverage, the rate the engine charges.
+- Its books run in time and exchange order, each under 30 seconds after the
+  one before, as the engine requires. Coinbase books carry an exchange
+  sequence and Kraken books none. A book among the observations the recorder
+  listed when the replay was sent has the time and exchange sequence listed.
+- From each book's best bid and ask, it checks where and when each quote was
+  placed and ended, that each fill is at the quote's own price with no size
+  counted ahead, and every fee, balance and reservation. Amounts are compared
+  as exact decimals.
 - The five SHA-256 digests match, computed with the engine's encoding:
   sorted keys, no spaces, ASCII escapes.
+
+The receipt holds no sizes or deeper levels, so the workstation can't check
+sizes, whether a level a fill took was in the book, the size ahead when a
+quote joined, or a fill that should have happened. It does not check each
+book's own digest, or the time and exchange sequence of a book outside the
+listed observations. An answer replayed over other books with the same best
+prices, times and exchange sequences passes these checks. The panel says so
+beside each result.
 
 If any check fails, or the browser can't compute SHA-256, nothing is shown
 and nothing can be downloaded. The download is the checked receipt in that
