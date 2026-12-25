@@ -1,6 +1,6 @@
 """One launch pack family — honesty contract (M21.2).
 
-Paid 1.0 ships a **single** launch pack family. The default family is the
+The per-pack purchase lane is parked (M46.B9). Its fixture is the
 DCA mode pack family (SKU ``paid-launch-dca``), built from the same
 long-only DCA mode shape as ``mode-dca``. This module documents and
 enforces honesty copy:
@@ -10,7 +10,7 @@ enforces honesty copy:
   * packs are tools — not personalized advice
   * signed catalogue entry ``pack_sha256`` matches installed bytes
 
-Package data lives under ``krellbot.packs.launch``. The module never
+Only the honesty tests supply this resource. The module never
 opens a socket, never touches exchange credentials, and never flips
 ``PAPER_ONLY_RELEASE``. Catalogue metadata validation here is additive
 to ``krellbot.license`` (which stays untouched — risk path).
@@ -32,7 +32,6 @@ FAMILY_ID = "dca"
 FAMILY_LABEL = "DCA mode pack family"
 SKU_ID = "paid-launch-dca"
 PACK_FILENAME = "paid-launch-dca.json"
-_LAUNCH_PACKAGE = "krellbot.packs.launch"
 
 NOT_PERSONALIZED_ADVICE = "not personalized advice"
 FIXTURE_BACKTEST_LABEL = "backtest or pinned fixture — not live market performance"
@@ -81,14 +80,14 @@ class LaunchFamilyHonestyError(ValueError):
 
 
 def _read_pack_resource() -> str:
-    path = resources.files(_LAUNCH_PACKAGE).joinpath(PACK_FILENAME)
+    path = resources.files("krellbot.packs").joinpath("launch").joinpath(PACK_FILENAME)
     if not path.is_file():
         raise LaunchFamilyHonestyError("pack_missing", f"launch pack {PACK_FILENAME!r} is not shipped")
     return path.read_text(encoding="utf-8")
 
 
 def load_pack() -> dict[str, Any]:
-    """Load the shipped launch DCA pack as a fresh dict."""
+    """Load the launch DCA pack or refuse if the resource is absent."""
     pack = json.loads(_read_pack_resource())
     if not isinstance(pack, dict):
         raise LaunchFamilyHonestyError("pack_invalid", "launch pack must be a JSON object")
@@ -153,7 +152,7 @@ def catalogue_entry() -> dict[str, Any]:
     Includes ``pack_sha256`` so a signed catalogue entry can be checked
     against installed bytes. ``krellbot.license._normalize_catalogue``
     may drop unknown fields on the wire cache; honesty tests use this
-    closed entry (and the shipped fixture) directly.
+    closed entry and the catalogue fixture directly.
     """
     pack = load_pack()
     description = CATALOGUE_DESCRIPTION
@@ -181,8 +180,7 @@ def validate_catalogue_entry(entry: dict[str, Any], *, installed_bytes: bytes | 
     """Validate a catalogue entry for the launch family honesty contract.
 
     When ``installed_bytes`` is provided, they must match ``pack_sha256``.
-    When omitted, ``pack_sha256`` must still match the shipped package
-    pack bytes.
+    When omitted, ``pack_sha256`` must still match the canonical pack bytes.
     """
     if not isinstance(entry, dict):
         raise LaunchFamilyHonestyError("catalogue_invalid", "catalogue entry must be an object")
@@ -202,7 +200,7 @@ def validate_catalogue_entry(entry: dict[str, Any], *, installed_bytes: bytes | 
     if declared != expected:
         raise LaunchFamilyHonestyError(
             "bytes_mismatch",
-            "signed catalogue pack_sha256 does not match shipped launch pack bytes",
+            "signed catalogue pack_sha256 does not match canonical launch pack bytes",
         )
     if installed_bytes is not None:
         actual = hashlib.sha256(installed_bytes).hexdigest()
