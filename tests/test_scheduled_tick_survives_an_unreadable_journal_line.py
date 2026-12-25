@@ -528,6 +528,15 @@ def test_records_journaled_in_several_files_while_the_tick_runs_print_in_journal
     ]
 
 
+def test_records_a_lone_carriage_return_joins_while_the_tick_runs_print_no_line(home, monkeypatch, capsys):
+    """They are one line that is not JSON, and the engine's reader skips both."""
+    _bought(home, monkeypatch, capsys)
+
+    _exit(home, monkeypatch, during=_append(home, _record(5)[:-1] + b"\r" + _record(6)))
+
+    assert _summary(capsys) == [f"{HEAD} sold {_sold(home)}"]
+
+
 def test_records_journaled_while_the_tick_runs_are_framed_on_byte_lf_only(home, monkeypatch, capsys):
     _bought(home, monkeypatch, capsys)
     separators = _record(5, note="line\u2028paragraph\u2029next\u0085line")

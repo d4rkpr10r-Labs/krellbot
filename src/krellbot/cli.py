@@ -1873,7 +1873,7 @@ def _tick_one_venue(
 
 
 def _tick_summary_line(rec: dict, mode: str) -> str | None:
-    """One plain line for a tick journal record, or None if it is not a tick."""
+    """One plain line for a tick journal record, or None if it is not a tick or its detail is not an object."""
     d = rec.get("detail") or {}
     if rec.get("kind") != "tick" or not isinstance(d, dict):
         return None
@@ -1946,8 +1946,8 @@ def _journal_records_since(home: Path, ends: dict[Path, tuple[int, int, int] | N
     A new file is read whole, and one that grew is read from its old end, so
     a record that was in the journal before is not read again unless an edit
     in place moved it past that end. Records are framed on byte LF only, as
-    the writer frames them, and a line that is not UTF-8, not JSON or not an
-    object is skipped, as the engine's reader skips it
+    the writer frames them, and a line that is not UTF-8, not JSON, nested
+    too deep to parse or not an object is skipped, as the engine's reader skips it
     (``run.reconcile._tick_records``). A file that cannot be read, whose old
     end is unknown, or that was replaced since adds nothing: what is new in
     it cannot be told.
