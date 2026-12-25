@@ -4,6 +4,14 @@ Choose **Browse markets** on the welcome screen, **Browse prediction markets** i
 
 Choose **Kalshi** or **Polymarket**, open a contract, and inspect its question, resolution rules, close time and YES/NO quotes. The URL identifies both the provider and market, so a saved link reopens that contract.
 
+The provider, the contract search and any open contract come first. Use
+**Paper runs**, **Wallets**, **Feed** or **Watchlist** under the page title
+to move to that section further down. The button moves keyboard focus there
+and scrolls to it. It does not open the section, read anything, change your
+search or leave the current contract. Use the controls in the section when
+you want to read saved information or request an update.
+[Page order and jumps](adr/0411-markets-first-viewport.md)
+
 ## Search across pages
 
 Type a question fragment, outcome, group or ID to preview the loaded page.

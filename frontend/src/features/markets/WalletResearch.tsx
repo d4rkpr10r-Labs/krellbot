@@ -564,7 +564,7 @@ export function WalletResearch({ market }: { market: string }) {
   const full = (wallets?.length ?? 0) >= MAX_WALLETS;
   return <section className="market-panel wallet-research" aria-label="Wallet research" ref={panel}>
     <div className="market-heading">
-      <h2 tabIndex={-1} ref={heading}>Polymarket wallet research</h2>
+      <h2 tabIndex={-1} ref={heading} data-market-tool="wallets">Polymarket wallet research</h2>
       <button type="button" aria-disabled={busy !== null || undefined} onClick={() => void update()}>
         {wallets ? "Reload saved wallets" : "Open wallet research"}</button>
     </div>
