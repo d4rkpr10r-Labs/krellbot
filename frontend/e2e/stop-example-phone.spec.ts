@@ -6,8 +6,8 @@
  * viewport. Opening the example loads its saved simulations without an
  * API call, moves focus to its heading and keeps every control at least
  * 44px tall with no sideways scroll. Reset leaves focus on the distance,
- * and closing returns it to the link. Every wait is an auto-waiting
- * assertion; no step sleeps on time.
+ * and closing from the same link returns focus to it. Every wait is an
+ * auto-waiting assertion; no step sleeps on time.
  */
 import { test, expect } from "./journey-harness/journey-harness";
 
@@ -34,6 +34,9 @@ test("at phone width the ETH stop example opens, resets and closes from stored a
   const toggle = page.getByTestId("app-home-stop-example");
   await expect(toggle).toHaveText("Try a stop example");
   await toggle.click();
+  // The label stays; aria-expanded says whether the example is open.
+  await expect(toggle).toHaveAttribute("aria-expanded", "true");
+  await expect(toggle).toHaveText("Try a stop example");
   const example = page.getByRole("region", { name: TITLE });
   await expect(example.getByRole("heading", { name: TITLE })).toBeFocused();
   await expect(example.getByRole("status")).toHaveText(

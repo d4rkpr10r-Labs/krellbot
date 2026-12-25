@@ -456,7 +456,7 @@ export function AppHome({
                   setStopExampleOpen(!stopExampleOpen);
                 }}
               >
-                {stopExampleOpen ? "Close stop example" : "Try a stop example"}
+                Try a stop example
               </button>
             </div>
             {stopExampleOpen ? (

@@ -5,7 +5,7 @@ breakout pack at each offered ATR distance, through ``stop_variant``, the call b
 other rule. It keeps only what the example shows. The shipped file must equal it, so a changed engine
 answer fails here before the screen can show it. After an intended engine change, rewrite the file:
 
-    uv run python -m tests.test_guided_spot
+    uv run python -m tests.test_eth_stop_example_matches_the_engine
 
 Every candle is synthetic fixture data and every figure a local simulation, never market performance.
 """
@@ -61,6 +61,8 @@ def example(scratch: Path) -> dict:
     # Shown once, so the same in all eight answers.
     shared = ("venue", "pair", "bar_count", "starting_cash", "fee_bps", "slippage_bps", "fill_model")
     assert all({key: a[key] for key in shared} == {key: first[key] for key in shared} for a in answers)
+    # The example's note says a candle cannot show executable size.
+    assert first["fill_model"]["size"] == "unknown"
     assert all(rules[r]["stop_model"] == runs[DISTANCES[0]][r]["stop_model"] for rules in runs.values() for r in rules)
     # The example says both rules hold ETH at the bar's open and its close meets the exit rule.
     assert all(a["selected"]["index"] == BAR for a in answers)
