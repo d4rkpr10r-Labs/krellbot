@@ -212,3 +212,71 @@ test("A stored backtest shares one cursor with paper and replay after a restart"
   expect((await cursor.boundingBox())!.height).toBeGreaterThanOrEqual(44);
   journey.assertGuards();
 });
+
+test("Blocked entries and exits list each held decision with its input bar and rule, filtered by reason", async ({ journey }) => {
+  const { page, workstation } = journey;
+  // Paper ticks where the daily loss limit held the first entry, new buys were paused on the next bar, and a code
+  // from another version of Krellbot held the one after, with the same bars as a stored dataset.
+  const seed = runGuardedCli(["-c", [
+    "import os",
+    "from pathlib import Path",
+    "from tests.test_paper_vs_replay_attribution import J10_ROWS, _arm_eth, _flat_until_entry, _journal, _store_dataset, _tick",
+    "home = Path(os.environ['KRELLBOT_HOME'])",
+    "arm = _arm_eth(home)",
+    "_store_dataset(home, J10_ROWS)",
+    "_journal(home, *_flat_until_entry(arm, intent_refused='daily_loss_limit'),",
+    "         _tick(arm, 5, 'entry', entries_paused=True), _tick(arm, 6, 'entry', entry_skipped='budget_exhausted'))",
+  ].join("\n")], { home: workstation.homeDir, commandLog: workstation.commandLog });
+  expect(seed.status, seed.stderr).toBe(0);
+  await chooseAdvancedRunMode(page);
+  await page.goto(workstation.baseURL);
+  await journey.waitForSessionReady(page);
+  await clickNav(page, "Run");
+  await page.getByRole("button", { name: "Why different?" }).click();
+  const panel = page.getByRole("region", { name: "Paper and replay" });
+  await expect(panel.getByRole("heading", { name: "Bar 4 · A gate held the signal" })).toBeVisible();
+  const blocks = panel.locator("details", { has: page.locator("summary", { hasText: "Blocked entries and exits" }) });
+  const summary = blocks.locator("summary");
+  await expect(summary).toHaveText("Blocked entries and exits · 3");
+  // By keyboard, the list opens from its summary.
+  await summary.focus();
+  await page.keyboard.press("Enter");
+  await expect(blocks).toContainText("3 blocks on 3 bars, across all 7 compared bars. List times are UTC; "
+    + "the markers and bars above use this browser's time zone.");
+  const items = blocks.getByRole("listitem");
+  await expect(items).toHaveCount(3);
+  await expect(items.nth(0)).toContainText("Paper · Entry · daily loss limit");
+  await expect(items.nth(0)).toContainText("The daily loss limit held new entries.");
+  await expect(items.nth(0)).toContainText(
+    /Bar 4 · Candle opened Mar 2, (2026, )?4:00 AM UTC · Counted as: A gate held the signal/);
+  // A code this version does not know reads as unknown, never as its gate's own reasons.
+  await expect(items.nth(2)).toContainText("Paper · Entry · unknown code");
+  await expect(items.nth(2)).toContainText("This version of Krellbot does not know this code");
+  await expect(blocks).not.toContainText("not enough cash, or below the venue minimum");
+  // One reason: only the list is read again, and the bar on screen stays.
+  await blocks.getByLabel("Reason").selectOption("entries_paused");
+  await expect(items).toHaveCount(1);
+  await expect(items.first()).toContainText("New buys were paused");
+  await expect(blocks).toContainText("Showing blocks 1–1 of 1 matching, of 3.");
+  await expect(panel.getByRole("heading", { name: "Bar 4 · A gate held the signal" })).toBeVisible();
+  // Its input bar opens by keyboard, and focus follows to that bar's evidence.
+  const openFive = blocks.getByRole("button", { name: "Open bar 5 · Paper entry", exact: true });
+  await expect(openFive).toHaveText("Open bar 5");
+  await openFive.focus();
+  await page.keyboard.press("Enter");
+  await expect(panel.getByRole("heading", { name: "Bar 5 · Decisions differ" })).toBeFocused();
+  for (const width of [1440, 390, 320]) {
+    await page.setViewportSize({ width, height: 900 });
+    // The list fits the screen at every width, and nothing scrolls sideways.
+    expect(await blocks.evaluate(node =>
+      node.scrollWidth <= node.clientWidth + 1 && node.getBoundingClientRect().right <= innerWidth + 1)).toBe(true);
+    expect(await panel.evaluate(node => node.scrollWidth <= node.clientWidth + 1)).toBe(true);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    if (width <= 640) {
+      for (const control of [summary, blocks.getByLabel("Reason"), openFive]) {
+        expect((await control.boundingBox())!.height).toBeGreaterThanOrEqual(44);
+      }
+    }
+  }
+  journey.assertGuards();
+});

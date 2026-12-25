@@ -6026,7 +6026,12 @@ def create_app(
         Decimal strings and the declared model differences. A venue other
         than Kraken or Coinbase, no covering dataset and changed pack bytes
         are typed reasons in the body. A paged read adds the linked research
-        run's stored backtest on the listed bars (``comparison.backtest``).
+        run's stored backtest on the listed bars (``comparison.backtest``),
+        and one page of the decisions either side held across the interval
+        (``comparison.refusals``), filtered by ``refusal_source``,
+        ``refusal_signal`` and ``refusal_code`` from ``refusal_start``; a bad
+        or repeated field, or one on an unpaged read, is a 400
+        (``invalid_refusal_filter``) before any evidence is read.
         Labelled paper evidence and backtest:
         never live results or market performance. Read-only: never
         constructs a venue, writes, or reaches the network; the read runs in
@@ -6034,6 +6039,7 @@ def create_app(
         message, never its text.
         """
 
+        from krellbot.application.comparison_refusals import refusal_query
         from krellbot.application.paper_replay_compare import comparison_page, project_replay_compare
         from krellbot.pack.venue_registry import paper_venues
 
@@ -6059,6 +6065,19 @@ def create_app(
             page = comparison_page(request.query_params.getlist("start"), request.query_params.getlist("limit"))
         except ValueError:
             return refused(400, "invalid_comparison_page", "Use first or a zero-based start and a limit of 1 to 1000.")
+        try:
+            refusal_filter = refusal_query(
+                *(request.query_params.getlist("refusal_" + key) for key in ("source", "signal", "code", "start"))
+            )
+            if refusal_filter is not None and page is None:
+                raise ValueError("A refusal filter needs a paged read")
+        except ValueError:
+            return refused(
+                400,
+                "invalid_refusal_filter",
+                "On a paged read, use refusal_source paper or replay, refusal_signal entry or exit, a refusal_code of "
+                "1 to 64 lowercase letters, digits and underscores, and a zero-based refusal_start, each at most once.",
+            )
         jobs = getattr(s, "jobs", None)
         read_runs = jobs.run_evidence if jobs is not None else None
         read_history = jobs.stored_backtest if jobs is not None else None
@@ -6072,6 +6091,7 @@ def create_app(
                 page=page,
                 read_runs=read_runs,
                 read_history=read_history,
+                refusal_query=refusal_filter,
             )
         except Exception:  # noqa: BLE001 — any failure reads "unavailable", never its text.
             return refused(500, "replay_compare_unavailable", "Krellbot could not compare this paper run.")
